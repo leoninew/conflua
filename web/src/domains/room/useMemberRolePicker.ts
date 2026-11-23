@@ -34,7 +34,7 @@ export function useMemberRolePicker() {
     try {
       const result = await listMemberRoles(current.signal);
       if (controller === current) {
-        roles.value = result.filter((role) => role.id !== rejected.value?.id);
+        roles.value = result.filter((role) => role.isActive && role.id !== rejected.value?.id);
       }
     } catch (caught) {
       if (controller === current) {

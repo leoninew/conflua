@@ -14,58 +14,16 @@
         />
       </svg>
     </a>
-    <DropdownMenuRoot :modal="false" @update:open="onMenuOpen">
-      <DropdownMenuTrigger as-child>
-        <button
-          type="button"
-          class="icon-button app-menu-trigger"
-          :aria-label="themeLabel"
-          :title="themeLabel"
-        >
-          <AppIcon :name="themeIcons[preferences.theme]" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuContent
-          class="room-switcher-menu app-menu-content"
-          :aria-label="t('settings.appearance')"
-          side="bottom"
-          align="end"
-          :side-offset="8"
-          :collision-padding="12"
-        >
-          <DropdownMenuRadioGroup
-            :model-value="preferences.theme"
-            :aria-label="t('settings.appearance')"
-          >
-            <DropdownMenuRadioItem
-              v-for="option in themeOptions"
-              :key="option.value"
-              :value="option.value"
-              :disabled="preferences.loading || preferences.saving"
-              class="room-menu-action app-menu-option"
-              @select.prevent="selectTheme(option.value)"
-            >
-              <span class="app-menu-option-label">
-                <AppIcon :name="themeIcons[option.value]" />
-                <span>{{ option.label }}</span>
-              </span>
-              <DropdownMenuItemIndicator><AppIcon name="check" /></DropdownMenuItemIndicator>
-            </DropdownMenuRadioItem>
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenuPortal>
-    </DropdownMenuRoot>
-    <a
+    <button
+      type="button"
       class="icon-button app-menu-trigger"
-      href="https://leoninew.github.io/conflua/"
-      target="_blank"
-      rel="noopener noreferrer"
-      :aria-label="t('appMenu.help')"
-      :title="t('appMenu.help')"
+      :disabled="preferences.loading || preferences.saving"
+      :aria-label="themeLabel"
+      :title="themeLabel"
+      @click="cycleTheme"
     >
-      <AppIcon name="book-open" />
-    </a>
+      <AppIcon :name="themeIcons[preferences.theme]" />
+    </button>
     <DropdownMenuRoot :modal="false">
       <DropdownMenuTrigger as-child>
         <button
@@ -88,6 +46,16 @@
         >
           <DropdownMenuItem class="room-menu-action" @select="openSettings">
             <AppIcon name="settings" />{{ t("settings.title") }}
+          </DropdownMenuItem>
+          <DropdownMenuItem as-child>
+            <a
+              class="room-menu-action"
+              href="https://leoninew.github.io/conflua/"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <AppIcon name="book-open" />{{ t("appMenu.help") }}
+            </a>
           </DropdownMenuItem>
           <DropdownMenuItem class="room-menu-action" @select="openAbout">
             <AppIcon name="info" />{{ t("appMenu.about") }}
@@ -120,10 +88,7 @@
   import {
     DropdownMenuContent,
     DropdownMenuItem,
-    DropdownMenuItemIndicator,
     DropdownMenuPortal,
-    DropdownMenuRadioGroup,
-    DropdownMenuRadioItem,
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
@@ -134,9 +99,9 @@
   import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import { fetchAppInfo } from "@/services/appInfoApi";
-  import type { ThemePreference } from "@/services/preferencesApi";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
+  import { nextThemePreference } from "@/theme";
 
   const { t } = useI18n();
   const route = useRoute();
@@ -148,27 +113,17 @@
   const loadingVersion = ref(false);
   const brandIconUrl = `${import.meta.env.BASE_URL}conflua.png`;
   const githubRepositoryUrl = "https://github.com/leoninew/conflua";
-  const themeOptions = computed(() => [
-    { value: "system" as const, label: t("settings.system") },
-    { value: "light" as const, label: t("settings.light") },
-    { value: "dark" as const, label: t("settings.dark") },
-  ]);
   const themeIcons = { system: "monitor", light: "sun", dark: "moon" } as const;
-  const themeLabel = computed(
-    () => `${t("settings.appearance")}: ${t(`settings.${preferences.theme}`)}`,
+  const nextTheme = computed(() => nextThemePreference(preferences.theme));
+  const themeLabel = computed(() =>
+    t("appMenu.cycleTheme", {
+      current: t(`settings.${preferences.theme}`),
+      next: t(`settings.${nextTheme.value}`),
+    }),
   );
 
-  function onMenuOpen(open: boolean): void {
-    if (open && !preferences.saving && !preferences.loading) {
-      void preferences.load();
-    }
-  }
-
-  async function selectTheme(theme: ThemePreference): Promise<void> {
-    if (preferences.loading || preferences.saving || theme === preferences.theme) {
-      return;
-    }
-    if (await preferences.saveTheme(theme)) {
+  async function cycleTheme(): Promise<void> {
+    if (await preferences.saveTheme(nextTheme.value)) {
       toasts.success({ key: "appMenu.themeSaved" });
     }
   }
@@ -214,18 +169,6 @@
   }
   .app-menu-content {
     min-width: 172px;
-  }
-  .app-menu-option {
-    justify-content: space-between;
-    gap: 16px;
-  }
-  .app-menu-option[data-disabled] {
-    opacity: 0.5;
-  }
-  .app-menu-option-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
   }
   .about-content {
     display: flex;

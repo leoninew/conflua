@@ -48,6 +48,9 @@ class MemberRoleRecord(Base):
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     name: Mapped[str] = mapped_column(Text, unique=True)
     prompt: Mapped[str] = mapped_column(Text)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean(create_constraint=True), server_default=text("1")
+    )
 
 
 class RoomRecord(SoftDelete, Base):
@@ -138,6 +141,9 @@ class TopicSettingRecord(Base):
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     name: Mapped[str | None] = mapped_column(Text, unique=True)
     description: Mapped[str | None] = mapped_column(Text)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean(create_constraint=True), server_default=text("1")
+    )
     room_id: Mapped[str | None] = mapped_column(Text)
     channel_id: Mapped[str | None] = mapped_column(Text)
     topic_id: Mapped[str | None] = mapped_column(Text)

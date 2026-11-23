@@ -44,7 +44,12 @@ def test_role_crud(database: Database, tmp_path: Path) -> None:
     response = request(app, "POST", body={"name": "  Reviewer  ", "prompt": "  Read\nReview  "})
     assert response.status_code == 201
     role = response.json()
-    assert role == {"id": role["id"], "name": "Reviewer", "prompt": "Read\nReview"}
+    assert role == {
+        "id": role["id"],
+        "name": "Reviewer",
+        "prompt": "Read\nReview",
+        "isActive": True,
+    }
     for name in ("reviewer", "Developer"):
         assert request(app, "POST", body={"name": name, "prompt": "Test"}).status_code == 201
     assert {item["name"] for item in request(app, "GET").json()} == {
@@ -54,9 +59,13 @@ def test_role_crud(database: Database, tmp_path: Path) -> None:
     }
 
     path = f"{ROLE_PATH}/{role['id']}"
-    update = request(app, "PATCH", path, {"name": "Editor", "prompt": "Check"})
+    update = request(app, "PATCH", path, {"name": "Editor", "prompt": "Check", "isActive": False})
     assert update.status_code == 200
-    assert update.json() == {"id": role["id"], "name": "Editor", "prompt": "Check"}
+    disabled = {"id": role["id"], "name": "Editor", "prompt": "Check", "isActive": False}
+    assert update.json() == disabled
+    assert disabled in request(app, "GET").json()
+    activated = request(app, "PUT", f"{path}/activation", {"isActive": True})
+    assert activated.json() == {**disabled, "isActive": True}
     deleted = request(app, "DELETE", path)
     assert deleted.status_code == 204 and not deleted.content
     assert {item["name"] for item in request(app, "GET").json()} == {

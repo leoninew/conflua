@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createSystemThemeMediaQuery, createThemeRuntime, resolveTheme } from "@/theme";
+import {
+  createSystemThemeMediaQuery,
+  createThemeRuntime,
+  nextThemePreference,
+  resolveTheme,
+} from "@/theme";
 import type { ThemeMediaQuery, ThemeRoot } from "@/theme";
 
 function createRoot(): ThemeRoot & { classes: Set<string> } {
@@ -47,6 +52,12 @@ function createMedia(initial: boolean): ThemeMediaQuery & {
 }
 
 describe("theme", () => {
+  it("cycles through system, light and dark", () => {
+    expect(nextThemePreference("system")).toBe("light");
+    expect(nextThemePreference("light")).toBe("dark");
+    expect(nextThemePreference("dark")).toBe("system");
+  });
+
   it("falls back to light when system theme detection is unavailable", () => {
     expect(createSystemThemeMediaQuery(() => undefined).matches).toBe(false);
     expect(

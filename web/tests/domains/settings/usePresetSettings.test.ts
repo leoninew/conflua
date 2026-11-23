@@ -12,16 +12,17 @@ import {
   createTopicTemplate,
   deleteTopicTemplate,
   listTopicTemplates,
+  setTopicTemplateActivation,
   updateTopicTemplate,
 } from "@/services/topicTemplateApi";
 
 vi.mock("@/services/memberRoleApi");
 vi.mock("@/services/topicTemplateApi");
 
-const reviewer = { id: "reviewer", name: "Reviewer", prompt: "Read\nReview" };
+const reviewer = { id: "reviewer", name: "Reviewer", prompt: "Read\nReview", isActive: true };
 
-function rolePreset({ id, name, prompt }: typeof reviewer) {
-  return { id, name, detail: prompt };
+function rolePreset({ id, name, prompt, isActive }: typeof reviewer) {
+  return { id, name, detail: prompt, isActive };
 }
 
 beforeEach(() => {
@@ -33,6 +34,7 @@ it("validates fields and saves the normalized draft using the server response", 
   const model = usePresetSettings("roles");
   await model.load();
   model.openEditor();
+  expect(model.isActive.value).toBe(true);
   await model.save();
   expect(model.fieldErrors.value).toMatchObject({
     name: { key: "memberRoles.invalidName" },
@@ -42,16 +44,20 @@ it("validates fields and saves the normalized draft using the server response", 
 
   model.name.value = "  Developer ";
   model.detail.value = "  Plan\nBuild  ";
-  const created = { id: "developer", name: "Developer", prompt: "Plan\nBuild" };
+  const created = { id: "developer", name: "Developer", prompt: "Plan\nBuild", isActive: true };
   vi.mocked(createMemberRole).mockResolvedValue(created);
   await model.save();
-  expect(createMemberRole).toHaveBeenCalledWith({ name: "Developer", prompt: "Plan\nBuild" });
+  expect(createMemberRole).toHaveBeenCalledWith({
+    name: "Developer",
+    prompt: "Plan\nBuild",
+    isActive: true,
+  });
   expect(model.presets.value).toEqual([rolePreset(reviewer), rolePreset(created)]);
   expect(model.dialog.value).toBeUndefined();
 });
 
 it("keeps the API order and updates a renamed role in place", async () => {
-  const architect = { id: "architect", name: "Architect", prompt: "Plan" };
+  const architect = { id: "architect", name: "Architect", prompt: "Plan", isActive: true };
   vi.mocked(listMemberRoles).mockResolvedValue([reviewer, architect]);
   const model = usePresetSettings("roles");
   await model.load();
@@ -59,9 +65,15 @@ it("keeps the API order and updates a renamed role in place", async () => {
 
   model.openEditor(rolePreset(reviewer));
   model.name.value = "Verifier";
-  const renamed = { ...reviewer, name: "Verifier" };
+  model.isActive.value = false;
+  const renamed = { ...reviewer, name: "Verifier", isActive: false };
   vi.mocked(updateMemberRole).mockResolvedValue(renamed);
   await model.save();
+  expect(updateMemberRole).toHaveBeenCalledWith("reviewer", {
+    name: "Verifier",
+    prompt: reviewer.prompt,
+    isActive: false,
+  });
   expect(model.presets.value).toEqual([rolePreset(renamed), rolePreset(architect)]);
 });
 
@@ -93,10 +105,17 @@ it("keeps the edit draft on a name conflict and keeps the row if deletion fails"
 });
 
 it("manages topic templates with an optional description independently of roles", async () => {
-  const created = { id: "triage", name: "Triage", description: "" };
+  const created = { id: "triage", name: "Triage", description: "", isActive: true };
   vi.mocked(listTopicTemplates).mockResolvedValue([]);
   vi.mocked(createTopicTemplate).mockResolvedValue(created);
-  vi.mocked(updateTopicTemplate).mockResolvedValue({ ...created, description: "Inbox" });
+  const disabled = { ...created, isActive: false };
+  vi.mocked(setTopicTemplateActivation)
+    .mockResolvedValueOnce(disabled)
+    .mockResolvedValueOnce({
+      ...created,
+      description: "Inbox",
+    });
+  vi.mocked(updateTopicTemplate).mockResolvedValue({ ...disabled, description: "Inbox" });
   vi.mocked(deleteTopicTemplate).mockResolvedValue(undefined);
   const model = usePresetSettings("topics");
   await model.load();
@@ -105,21 +124,37 @@ it("manages topic templates with an optional description independently of roles"
   model.openEditor();
   model.name.value = "  Triage  ";
   await model.save();
-  expect(createTopicTemplate).toHaveBeenCalledWith({ name: "Triage", description: "" });
-  const preset = { id: "triage", name: "Triage", detail: "" };
+  expect(createTopicTemplate).toHaveBeenCalledWith({
+    name: "Triage",
+    description: "",
+    isActive: true,
+  });
+  const preset = { id: "triage", name: "Triage", detail: "", isActive: true };
   expect(model.presets.value).toEqual([preset]);
 
-  model.openEditor(preset);
+  await model.toggleActivation(preset);
+  expect(setTopicTemplateActivation).toHaveBeenCalledWith("triage", false);
+  const disabledPreset = { ...preset, isActive: false };
+  expect(model.presets.value).toEqual([disabledPreset]);
+
+  model.openEditor(disabledPreset);
+  expect(model.isActive.value).toBe(false);
   model.detail.value = " Inbox ";
   await model.save();
   expect(updateTopicTemplate).toHaveBeenCalledWith("triage", {
     name: "Triage",
     description: "Inbox",
+    isActive: false,
   });
-  const edited = { ...preset, detail: "Inbox" };
+  const edited = { ...disabledPreset, detail: "Inbox" };
   expect(model.presets.value).toEqual([edited]);
 
-  model.openDelete(edited);
+  await model.toggleActivation(edited);
+  expect(setTopicTemplateActivation).toHaveBeenLastCalledWith("triage", true);
+  const reenabled = { ...edited, isActive: true };
+  expect(model.presets.value).toEqual([reenabled]);
+
+  model.openDelete(reenabled);
   await model.remove();
   expect(deleteTopicTemplate).toHaveBeenCalledWith("triage");
   expect(model.presets.value).toEqual([]);

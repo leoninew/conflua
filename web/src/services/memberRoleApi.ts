@@ -1,7 +1,7 @@
 import { apiClient } from "@/services/api";
 
-export type MemberRole = { id: string; name: string; prompt: string };
-export type MemberRoleInput = Pick<MemberRole, "name" | "prompt">;
+export type MemberRole = { id: string; name: string; prompt: string; isActive: boolean };
+export type MemberRoleInput = Pick<MemberRole, "name" | "prompt" | "isActive">;
 
 const rolesPath = "/api/member-role";
 
@@ -29,4 +29,12 @@ export async function updateMemberRole(
 
 export async function deleteMemberRole(roleId: string): Promise<void> {
   await apiClient.delete(rolePath(roleId));
+}
+
+export async function setMemberRoleActivation(
+  roleId: string,
+  isActive: boolean,
+): Promise<MemberRole> {
+  const { data } = await apiClient.put<MemberRole>(`${rolePath(roleId)}/activation`, { isActive });
+  return data;
 }

@@ -18,7 +18,7 @@ CONFLUA_SERVER__PORT=9082
 
 修改没有生效？桌面用的是 `app` profile，不读开发用的 `.env.dev`。用户的 `.env` 覆盖内置 `config/conflua.yaml`，而进程环境变量又会覆盖 `.env`。换程序目录不用搬聊天记录：数据在 `~/.conflua/data/`，日志在 `~/.conflua/logs/`，WebView 和偏好分别保存在 `~/.conflua/webview/` 和 `~/.conflua/preferences.json`。
 
-默认跟随系统语言；右上角齿轮菜单可手动切换「跟随系统 / 简体中文 / English」。
+默认跟随系统语言。打开右上角齿轮菜单的「设置」，可直接在「语言」一栏切换「跟随系统 / 简体中文 / English」，无需另存。
 
 ## CLI 与 MCP
 

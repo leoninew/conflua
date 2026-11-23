@@ -41,13 +41,13 @@ uv run --locked alembic upgrade head --sql
 
 ## 基线与旧库
 
-`0001_baseline`（`schema_governance_20261119`）包含基线建库 SQL 和角色种子。从此版本运行 `make migrate` 或启动服务，会增量升级到 `topic_templates_20261122`：只新增 `topic_settings` 表并写入「产品、架构、开发、测试」四条模板。频道话题默认启动，只有停用时才在该表保存一条频道作用域记录。迁移不修改已有表或回填已有频道。不支持降级；升级前备份数据库和对应图片目录。
+`0001_baseline`（`schema_governance_20261119`）包含基线建库 SQL。`topic_templates_20261122` 新增 `topic_settings` 表；`topic_activation_20261123` 增加话题启停状态，已有设置项默认启用，已有频道停用记录保持停用。`role_activation_20261123` 增加角色启停状态，已有角色默认启用。新库不预填话题模板或角色提示词；已经写入旧库的模板不会自动删除。不支持降级；升级前备份数据库和对应图片目录。
 
 离线转换只接收 `member_roles_20261118`，输出 `schema_governance_20261119`，随后可用当前版本执行上述增量升级。更早的 revision 须先在停机副本上用兼容的旧版迁移链升级并复核到 `member_roles_20261118`。
 
 不保留历史数据时，单独备份原资产，再把当前版本配置到新的空数据库及图片目录。迁移命令不会自动清理旧文件。
 
-实体表先定义自身 `id`（事件表为 `event_id`），随后是外键。物理列序不改变复合主键的既有顺序。内置角色的 TSID 由 `tests/unit/domain/test_identifiers.py::test_generate_offline_role_seed_batch` 在离线节点一次性生成并固定到种子 SQL，建库不重新发号。
+实体表先定义自身 `id`（事件表为 `event_id`），随后是外键。物理列序不改变复合主键的既有顺序。
 
 ## 离线转换与切换
 

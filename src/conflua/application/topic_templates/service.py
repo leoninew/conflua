@@ -23,7 +23,12 @@ class TopicTemplateService:
             return templates.list_topic_templates()
 
     def create(self, request: TopicTemplateInput) -> TopicTemplate:
-        template = TopicTemplate(id=new_tsid(), name=request.name, description=request.description)
+        template = TopicTemplate(
+            id=new_tsid(),
+            name=request.name,
+            description=request.description,
+            is_active=request.is_active,
+        )
         with self.store.write() as templates:
             try:
                 templates.insert(template)
@@ -37,6 +42,13 @@ class TopicTemplateService:
                 template = templates.update(template_id, request)
             except TopicTemplateNameConflict as exc:
                 raise _name_conflict() from exc
+            if template is None:
+                raise _not_found()
+            return template
+
+    def set_activation(self, template_id: str, is_active: bool) -> TopicTemplate:
+        with self.store.write() as templates:
+            template = templates.set_activation(template_id, is_active)
             if template is None:
                 raise _not_found()
             return template

@@ -36,6 +36,19 @@ describe("preferences", () => {
     expect(store.error?.key).toBe("settings.saveFailed");
   });
 
+  it("applies the confirmed language without changing the theme", async () => {
+    vi.mocked(updatePreferences).mockResolvedValue({
+      language: "zh-CN",
+      resolvedLanguage: "zh-CN",
+      theme: "system",
+    });
+    const store = usePreferencesStore();
+    expect(await store.save("zh-CN")).toBe(true);
+    expect(updatePreferences).toHaveBeenCalledWith({ language: "zh-CN" });
+    expect(store.resolvedLanguage).toBe("zh-CN");
+    expect(store.theme).toBe("system");
+  });
+
   it("checks an unknown write result without repeating the patch", async () => {
     const store = usePreferencesStore();
     vi.mocked(updatePreferences).mockRejectedValue(new ApiClientError("timeout", "timeout"));

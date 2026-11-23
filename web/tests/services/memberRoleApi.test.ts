@@ -6,6 +6,7 @@ import {
   createMemberRole,
   deleteMemberRole,
   listMemberRoles,
+  setMemberRoleActivation,
   updateMemberRole,
 } from "@/services/memberRoleApi";
 
@@ -16,7 +17,7 @@ afterEach(() => {
 });
 
 it("uses the site role endpoints and preserves the complete prompt", async () => {
-  const input = { name: "Reviewer", prompt: "Read\nReview" };
+  const input = { name: "Reviewer", prompt: "Read\nReview", isActive: true };
   const role = { id: "role/one", ...input };
   const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
     config,
@@ -30,13 +31,16 @@ it("uses the site role endpoints and preserves the complete prompt", async () =>
   await expect(listMemberRoles()).resolves.toEqual([role]);
   await expect(createMemberRole(input)).resolves.toEqual(role);
   await expect(updateMemberRole(role.id, input)).resolves.toEqual(role);
+  await expect(setMemberRoleActivation(role.id, true)).resolves.toEqual(role);
   await expect(deleteMemberRole(role.id)).resolves.toBeUndefined();
   expect(adapter.mock.calls.map(([config]) => [config.method, config.url])).toEqual([
     ["get", "/api/member-role"],
     ["post", "/api/member-role"],
     ["patch", "/api/member-role/role%2Fone"],
+    ["put", "/api/member-role/role%2Fone/activation"],
     ["delete", "/api/member-role/role%2Fone"],
   ]);
   expect(adapter.mock.calls[1][0].data).toBe(JSON.stringify(input));
   expect(adapter.mock.calls[2][0].data).toBe(JSON.stringify(input));
+  expect(adapter.mock.calls[3][0].data).toBe(JSON.stringify({ isActive: true }));
 });

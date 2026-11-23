@@ -6,15 +6,6 @@ from tsidpy import TSID
 from conflua.domain.identifiers import TsidSource, is_tsid, require_tsid
 
 
-def test_generate_offline_role_seed_batch() -> None:
-    source = TsidSource(node=1023)
-    batch = [source.next() for _ in range(3)]
-    assert batch == sorted(set(batch))
-    assert all(is_tsid(value) and TSID.from_string(value).number >> 22 > 0 for value in batch)
-    assert all((TSID.from_string(value).number >> 12) & 1023 == 1023 for value in batch)
-    print("Role seed TSIDs:", *batch)
-
-
 def test_canonical_tsid_vectors_cover_the_sqlite_schema_range() -> None:
     vectors = {"0000000000000": 0, "0C04Q2BR40003": 432511671823499267, "7ZZZZZZZZZZZZ": 2**63 - 1}
     for encoded, number in vectors.items():

@@ -38,15 +38,16 @@ def test_initial_resources_are_a_business_value_with_a_fixed_human(state: RoomSt
     assert state.members[0].session_id is None
 
 
-def test_topic_templates_create_independent_topics(state: RoomState) -> None:
+def test_only_active_topic_templates_create_independent_topics(state: RoomState) -> None:
     now = datetime.now(UTC)
     template = TopicTemplate(id="template", name="Planning", description="Plan the next change")
+    disabled = TopicTemplate(id="disabled", name="Triage", description="", is_active=False)
     initialized = new_room_state(
         state.room,
         now,
         channel_id=state.channel_id,
         working_path=state.working_path,
-        topic_templates=[template],
+        topic_templates=[template, disabled],
     )
     (topic,) = initialized.topics
     assert topic.name == template.name and topic.description == template.description

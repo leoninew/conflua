@@ -9,8 +9,12 @@ from sqlalchemy.engine import Connection
 
 from conflua.resources import resource_root
 
-MIGRATION_HEAD = "topic_templates_20261122"
-UPGRADEABLE_REVISIONS = {"schema_governance_20261119"}
+MIGRATION_HEAD = "role_activation_20261123"
+UPGRADEABLE_REVISIONS = {
+    "schema_governance_20261119",
+    "topic_templates_20261122",
+    "topic_activation_20261123",
+}
 
 
 def check_database_revision(connection: Connection, *, for_migration: bool = False) -> None:

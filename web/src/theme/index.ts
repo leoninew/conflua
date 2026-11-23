@@ -20,6 +20,7 @@ export type ThemeRuntime = {
 };
 
 const systemThemeQuery = "(prefers-color-scheme: dark)";
+const themeCycle = { system: "light", light: "dark", dark: "system" } as const;
 
 export type MatchMediaFactory = (query: string) => ThemeMediaQuery;
 
@@ -67,6 +68,10 @@ export function resolveTheme(preference: ThemePreference, prefersDark: boolean):
     return preference;
   }
   return prefersDark ? "dark" : "light";
+}
+
+export function nextThemePreference(preference: ThemePreference): ThemePreference {
+  return themeCycle[preference];
 }
 
 export function createThemeRuntime(root: ThemeRoot, mediaQuery: ThemeMediaQuery): ThemeRuntime {

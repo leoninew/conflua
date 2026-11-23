@@ -138,6 +138,7 @@ class SQLAlchemyRoomRepository(SQLAlchemyRoomReads):
                                 room_id=room_id,
                                 channel_id=channel_id,
                                 topic_id=topic.id,
+                                is_active=False,
                             )
                         )
                         self.session.flush()

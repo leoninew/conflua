@@ -12,7 +12,12 @@ from conflua.infrastructure.persistence.models import TopicSettingRecord
 
 def _template(record: TopicSettingRecord) -> TopicTemplate:
     assert record.name is not None and record.description is not None
-    return TopicTemplate(id=record.id, name=record.name, description=record.description)
+    return TopicTemplate(
+        id=record.id,
+        name=record.name,
+        description=record.description,
+        is_active=record.is_active,
+    )
 
 
 class SQLAlchemyTopicTemplateRepository:
@@ -37,7 +42,17 @@ class SQLAlchemyTopicTemplateRepository:
             return None
         record.name = request.name
         record.description = request.description
+        if "is_active" in request.model_fields_set:
+            record.is_active = request.is_active
         self._flush_template()
+        return _template(record)
+
+    def set_activation(self, template_id: str, is_active: bool) -> TopicTemplate | None:
+        record = self.session.get(TopicSettingRecord, template_id)
+        if record is None or record.topic_id is not None:
+            return None
+        record.is_active = is_active
+        self.session.flush()
         return _template(record)
 
     def delete(self, template_id: str) -> bool:

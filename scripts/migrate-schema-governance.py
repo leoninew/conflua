@@ -341,7 +341,6 @@ class Conversion:
         self, target: sqlite3.Connection, assets: dict[tuple[str, str, str], str]
     ) -> dict[str, dict[str, int]]:
         target.execute("PRAGMA defer_foreign_keys = ON")
-        target.execute("DELETE FROM member_roles")
         counts: dict[str, dict[str, int]] = {}
         for table in TABLES:
             columns = [str(column[1]) for column in target.execute(f'PRAGMA table_info("{table}")')]

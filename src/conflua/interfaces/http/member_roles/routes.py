@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from conflua.application.dto.member_roles import MemberRole, MemberRoleInput
+from conflua.application.dto.member_roles import MemberRole, MemberRoleInput, SetRoleActivation
 from conflua.interfaces.http.member_roles.dependencies import MemberRoleServiceDependency
 
 router = APIRouter(prefix="/member-role", tags=["member-role"])
@@ -21,6 +21,13 @@ def update_role(
     role_id: str, request: MemberRoleInput, service: MemberRoleServiceDependency
 ) -> MemberRole:
     return service.update(role_id, request)
+
+
+@router.put("/{role_id}/activation")
+def set_role_activation(
+    role_id: str, request: SetRoleActivation, service: MemberRoleServiceDependency
+) -> MemberRole:
+    return service.set_activation(role_id, request.is_active)
 
 
 @router.delete("/{role_id}", status_code=204)

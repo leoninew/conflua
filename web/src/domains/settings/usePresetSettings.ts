@@ -7,6 +7,7 @@ import {
   createMemberRole,
   deleteMemberRole,
   listMemberRoles,
+  setMemberRoleActivation,
   updateMemberRole,
   type MemberRole,
 } from "@/services/memberRoleApi";
@@ -14,22 +15,23 @@ import {
   createTopicTemplate,
   deleteTopicTemplate,
   listTopicTemplates,
+  setTopicTemplateActivation,
   updateTopicTemplate,
   type TopicTemplate,
 } from "@/services/topicTemplateApi";
 
-type PresetDraft = { name: string; detail: string };
+type PresetDraft = { name: string; detail: string; isActive: boolean };
 type Preset = PresetDraft & { id: string };
-type FieldErrors = Partial<Record<keyof PresetDraft, MessageDescriptor>>;
+type FieldErrors = Partial<Record<"name" | "detail", MessageDescriptor>>;
 type PresetDialog = { kind: "edit"; preset?: Preset } | { kind: "delete"; preset: Preset };
 export type PresetSection = "roles" | "topics";
 
-function rolePreset({ id, name, prompt }: MemberRole): Preset {
-  return { id, name, detail: prompt };
+function rolePreset({ id, name, prompt, isActive }: MemberRole): Preset {
+  return { id, name, detail: prompt, isActive };
 }
 
-function topicPreset({ id, name, description }: TopicTemplate): Preset {
-  return { id, name, detail: description };
+function topicPreset({ id, name, description, isActive }: TopicTemplate): Preset {
+  return { id, name, detail: description, isActive };
 }
 
 const sections = {
@@ -40,12 +42,14 @@ const sections = {
     detailRequired: true,
     conflict: "member_role_name_conflict",
     list: async () => (await listMemberRoles()).map(rolePreset),
-    save: async ({ name, detail }: PresetDraft, id?: string) =>
+    save: async ({ name, detail, isActive }: PresetDraft, id?: string) =>
       rolePreset(
         id
-          ? await updateMemberRole(id, { name, prompt: detail })
-          : await createMemberRole({ name, prompt: detail }),
+          ? await updateMemberRole(id, { name, prompt: detail, isActive })
+          : await createMemberRole({ name, prompt: detail, isActive }),
       ),
+    setActivation: async (id: string, active: boolean) =>
+      rolePreset(await setMemberRoleActivation(id, active)),
     remove: deleteMemberRole,
   },
   topics: {
@@ -55,12 +59,14 @@ const sections = {
     detailRequired: false,
     conflict: "topic_template_name_conflict",
     list: async () => (await listTopicTemplates()).map(topicPreset),
-    save: async ({ name, detail }: PresetDraft, id?: string) =>
+    save: async ({ name, detail, isActive }: PresetDraft, id?: string) =>
       topicPreset(
         id
-          ? await updateTopicTemplate(id, { name, description: detail })
-          : await createTopicTemplate({ name, description: detail }),
+          ? await updateTopicTemplate(id, { name, description: detail, isActive })
+          : await createTopicTemplate({ name, description: detail, isActive }),
       ),
+    setActivation: async (id: string, active: boolean) =>
+      topicPreset(await setTopicTemplateActivation(id, active)),
     remove: deleteTopicTemplate,
   },
 } as const;
@@ -73,8 +79,10 @@ export function usePresetSettings(section: PresetSection) {
   const dialog = ref<PresetDialog>();
   const busy = ref(false);
   const actionError = ref<MessageDescriptor | null>(null);
+  const activationError = ref<MessageDescriptor | null>(null);
   const name = ref("");
   const detail = ref("");
+  const isActive = ref(true);
   const fieldErrors = ref<FieldErrors>({});
 
   async function load(): Promise<void> {
@@ -83,6 +91,7 @@ export function usePresetSettings(section: PresetSection) {
     }
     loading.value = true;
     loadError.value = null;
+    activationError.value = null;
     try {
       presets.value = await config.list();
     } catch (caught) {
@@ -95,6 +104,7 @@ export function usePresetSettings(section: PresetSection) {
   function openEditor(preset?: Preset): void {
     name.value = preset?.name ?? "";
     detail.value = preset?.detail ?? "";
+    isActive.value = preset?.isActive ?? true;
     fieldErrors.value = {};
     actionError.value = null;
     dialog.value = { kind: "edit", preset };
@@ -134,7 +144,11 @@ export function usePresetSettings(section: PresetSection) {
     if (target?.kind !== "edit" || busy.value) {
       return;
     }
-    const request = { name: name.value.trim(), detail: detail.value.trim() };
+    const request = {
+      name: name.value.trim(),
+      detail: detail.value.trim(),
+      isActive: isActive.value,
+    };
     fieldErrors.value = checkInput(request);
     actionError.value = null;
     if (fieldErrors.value.name || fieldErrors.value.detail) {
@@ -179,6 +193,22 @@ export function usePresetSettings(section: PresetSection) {
     }
   }
 
+  async function toggleActivation(preset: Preset): Promise<void> {
+    if (busy.value) {
+      return;
+    }
+    busy.value = true;
+    activationError.value = null;
+    try {
+      const updated = await config.setActivation(preset.id, !preset.isActive);
+      presets.value = presets.value.map((item) => (item.id === updated.id ? updated : item));
+    } catch (caught) {
+      activationError.value = describeApiError(caught, "errors.save");
+    } finally {
+      busy.value = false;
+    }
+  }
+
   return {
     messages: config.messages,
     detailRequired: config.detailRequired,
@@ -188,8 +218,10 @@ export function usePresetSettings(section: PresetSection) {
     dialog,
     busy,
     actionError,
+    activationError,
     name,
     detail,
+    isActive,
     fieldErrors,
     load,
     openEditor,
@@ -197,5 +229,6 @@ export function usePresetSettings(section: PresetSection) {
     close,
     save,
     remove,
+    toggleActivation,
   };
 }

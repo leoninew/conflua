@@ -5,19 +5,21 @@ import { listMemberRoles, type MemberRole } from "@/services/memberRoleApi";
 
 vi.mock("@/services/memberRoleApi");
 
-const reviewer = { id: "role-reviewer", name: "Reviewer", prompt: "Review" };
-const developer = { id: "role-developer", name: "Developer", prompt: "Implement" };
+const reviewer = { id: "role-reviewer", name: "Reviewer", prompt: "Review", isActive: true };
+const developer = { id: "role-developer", name: "Developer", prompt: "Implement", isActive: true };
 const draft = { name: "Member", sessionId: "thread", topicIds: ["backend"] };
 
 beforeEach(() => {
   vi.mocked(listMemberRoles).mockReset().mockResolvedValue([reviewer, developer]);
 });
 
-it("keeps the role optional and sends only the chosen identifier", async () => {
+it("offers only enabled roles and sends only the chosen identifier", async () => {
   const picker = useMemberRolePicker();
+  vi.mocked(listMemberRoles).mockResolvedValueOnce([reviewer, { ...developer, isActive: false }]);
   const loading = picker.load();
   expect(picker.withRole(draft)).toEqual(draft);
   await loading;
+  expect(picker.roles.value).toEqual([reviewer]);
   picker.select(reviewer.id);
   expect(picker.withRole(draft)).toEqual({ ...draft, roleId: reviewer.id });
   picker.select("");

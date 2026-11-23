@@ -24,12 +24,14 @@ class MemberRoleService:
     def get(self, role_id: str) -> MemberRole:
         with self.store.read() as roles:
             role = roles.get(role_id)
-            if role is None:
+            if role is None or not role.is_active:
                 raise _not_found()
             return role
 
     def create(self, request: MemberRoleInput) -> MemberRole:
-        role = MemberRole(id=new_tsid(), name=request.name, prompt=request.prompt)
+        role = MemberRole(
+            id=new_tsid(), name=request.name, prompt=request.prompt, is_active=request.is_active
+        )
         with self.store.write() as roles:
             try:
                 roles.insert(role)
@@ -43,6 +45,13 @@ class MemberRoleService:
                 role = roles.update(role_id, request)
             except MemberRoleNameConflict as exc:
                 raise _name_conflict() from exc
+            if role is None:
+                raise _not_found()
+            return role
+
+    def set_activation(self, role_id: str, is_active: bool) -> MemberRole:
+        with self.store.write() as roles:
+            role = roles.set_activation(role_id, is_active)
             if role is None:
                 raise _not_found()
             return role

@@ -1,7 +1,7 @@
 import { apiClient } from "@/services/api";
 
-export type TopicTemplate = { id: string; name: string; description: string };
-export type TopicTemplateInput = Pick<TopicTemplate, "name" | "description">;
+export type TopicTemplate = { id: string; name: string; description: string; isActive: boolean };
+export type TopicTemplateInput = Pick<TopicTemplate, "name" | "description" | "isActive">;
 
 const templatesPath = "/api/topic-template";
 
@@ -29,4 +29,14 @@ export async function updateTopicTemplate(
 
 export async function deleteTopicTemplate(templateId: string): Promise<void> {
   await apiClient.delete(templatePath(templateId));
+}
+
+export async function setTopicTemplateActivation(
+  templateId: string,
+  isActive: boolean,
+): Promise<TopicTemplate> {
+  const { data } = await apiClient.put<TopicTemplate>(`${templatePath(templateId)}/activation`, {
+    isActive,
+  });
+  return data;
 }

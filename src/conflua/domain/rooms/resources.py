@@ -41,6 +41,7 @@ def new_room_state(
                 created_at=created_at,
             )
             for template in topic_templates
+            if template.is_active
         ],
     )
 

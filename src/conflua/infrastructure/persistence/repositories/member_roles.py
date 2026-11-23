@@ -10,7 +10,9 @@ from conflua.infrastructure.persistence.models import MemberRoleRecord
 
 
 def _role(record: MemberRoleRecord) -> MemberRole:
-    return MemberRole(id=record.id, name=record.name, prompt=record.prompt)
+    return MemberRole(
+        id=record.id, name=record.name, prompt=record.prompt, is_active=record.is_active
+    )
 
 
 class SQLAlchemyMemberRoleRepository:
@@ -28,7 +30,7 @@ class SQLAlchemyMemberRoleRepository:
         return _role(record) if record is not None else None
 
     def insert(self, role: MemberRole) -> None:
-        self.session.add(MemberRoleRecord(id=role.id, name=role.name, prompt=role.prompt))
+        self.session.add(MemberRoleRecord(**role.model_dump()))
         self._flush_role()
 
     def update(self, role_id: str, request: MemberRoleInput) -> MemberRole | None:
@@ -37,7 +39,17 @@ class SQLAlchemyMemberRoleRepository:
             return None
         record.name = request.name
         record.prompt = request.prompt
+        if "is_active" in request.model_fields_set:
+            record.is_active = request.is_active
         self._flush_role()
+        return _role(record)
+
+    def set_activation(self, role_id: str, is_active: bool) -> MemberRole | None:
+        record = self.session.get(MemberRoleRecord, role_id)
+        if record is None:
+            return None
+        record.is_active = is_active
+        self.session.flush()
         return _role(record)
 
     def delete(self, role_id: str) -> bool:

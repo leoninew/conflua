@@ -256,6 +256,7 @@ class SQLAlchemyRoomReads(SQLAlchemyChannelScope):
                 select(TopicSettingRecord.topic_id).where(
                     TopicSettingRecord.room_id == room_id,
                     TopicSettingRecord.channel_id == channel_id,
+                    TopicSettingRecord.is_active.is_(False),
                 )
             )
         )

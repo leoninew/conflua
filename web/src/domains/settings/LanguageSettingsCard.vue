@@ -1,71 +1,31 @@
 <template>
   <SettingsCard :title="t('settings.language')" :section-id="sectionId">
-    <form class="language-form" @submit.prevent="save">
-      <SelectRoot v-model="draftLanguage" :disabled="unavailable">
-        <div class="app-input language-select" :class="{ 'is-disabled': unavailable }">
-          <SelectTrigger
-            class="app-input-control language-trigger"
-            :aria-label="t('settings.language')"
-          >
-            <SelectValue class="truncate" />
-            <AppIcon name="chevron-down" class="size-4 shrink-0 text-muted-foreground" />
-          </SelectTrigger>
-        </div>
-        <SelectPortal>
-          <SelectContent
-            class="room-switcher-menu language-menu"
-            position="popper"
-            align="start"
-            :side-offset="4"
-            :collision-padding="12"
-            :aria-label="t('settings.language')"
-          >
-            <SelectViewport>
-              <SelectItem
-                v-for="option in languageOptions"
-                :key="option.value"
-                :value="option.value"
-                class="room-menu-action justify-between"
-              >
-                <SelectItemText>{{ option.label }}</SelectItemText>
-                <SelectItemIndicator><AppIcon name="check" /></SelectItemIndicator>
-              </SelectItem>
-            </SelectViewport>
-          </SelectContent>
-        </SelectPortal>
-      </SelectRoot>
-      <AppButton
-        type="submit"
-        :disabled="!canSave"
-        :loading="saving"
-        :loading-label="t('settings.saving')"
+    <RadioGroupRoot
+      class="language-options"
+      orientation="horizontal"
+      :aria-label="t('settings.language')"
+      :aria-busy="preferences.saving"
+      :model-value="preferences.language"
+      :disabled="preferences.loading || loadFailed"
+      @update:model-value="selectLanguage"
+    >
+      <RadioGroupItem
+        v-for="option in languageOptions"
+        :key="option.value"
+        class="language-option"
+        :value="option.value"
       >
-        {{ t("settings.save") }}
-      </AppButton>
-    </form>
-    <p v-if="!loadFailed" class="language-current">
-      {{ t("settings.current", { language: languageNames[preferences.resolvedLanguage] }) }}
-    </p>
+        {{ option.label }}
+      </RadioGroupItem>
+    </RadioGroupRoot>
   </SettingsCard>
 </template>
 
 <script setup lang="ts">
-  import {
-    SelectContent,
-    SelectItem,
-    SelectItemIndicator,
-    SelectItemText,
-    SelectPortal,
-    SelectRoot,
-    SelectTrigger,
-    SelectValue,
-    SelectViewport,
-  } from "reka-ui";
-  import { computed, ref, watch } from "vue";
+  import { RadioGroupItem, RadioGroupRoot } from "reka-ui";
+  import { computed } from "vue";
   import { useI18n } from "vue-i18n";
 
-  import AppButton from "@/components/AppButton.vue";
-  import AppIcon from "@/components/AppIcon.vue";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
@@ -75,72 +35,57 @@
   const preferences = usePreferencesStore();
   const toasts = useToastsStore();
   const languageNames = { "zh-CN": "简体中文", en: "English" } as const;
-  const languageOptions = computed(() => [
-    { value: "system", label: t("settings.system") },
-    { value: "zh-CN", label: languageNames["zh-CN"] },
-    { value: "en", label: languageNames.en },
-  ]);
-  const draftLanguage = ref(preferences.language);
-  const saving = ref(false);
+  const languageOptions = computed(
+    () =>
+      [
+        { value: "system", label: t("settings.system") },
+        { value: "zh-CN", label: languageNames["zh-CN"] },
+        { value: "en", label: languageNames.en },
+      ] as const,
+  );
   const loadFailed = computed(() => preferences.error?.key === "settings.loadFailed");
-  const unavailable = computed(() => preferences.loading || preferences.saving || loadFailed.value);
-  const canSave = computed(
-    () => !unavailable.value && draftLanguage.value !== preferences.language,
-  );
 
-  watch(
-    () => preferences.language,
-    (language, previous) => {
-      if (draftLanguage.value === previous) {
-        draftLanguage.value = language;
-      }
-    },
-  );
-
-  async function save(): Promise<void> {
-    if (!canSave.value) {
-      return;
-    }
-    saving.value = true;
-    try {
-      if (await preferences.save(draftLanguage.value)) {
-        draftLanguage.value = preferences.language;
-        toasts.success({ key: "settings.languageSaved" });
-      }
-    } finally {
-      saving.value = false;
+  async function selectLanguage(value: unknown): Promise<void> {
+    const option = languageOptions.value.find(({ value: language }) => language === value);
+    if (option && option.value !== preferences.language && (await preferences.save(option.value))) {
+      toasts.success({ key: "settings.languageSaved" });
     }
   }
 </script>
 
 <style scoped>
-  .language-form {
-    display: flex;
+  .language-options {
+    display: inline-flex;
     flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
+    gap: 2px;
+    max-width: 100%;
+    padding: 3px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 6px;
+    background: hsl(var(--muted));
+    vertical-align: middle;
   }
-  .language-select {
-    width: min(100%, 16rem);
+  .language-option {
+    flex: 1 1 auto;
+    min-height: 32px;
+    padding: 4px 10px;
+    border-radius: 4px;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
   }
-  .language-trigger {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding-inline-end: 12px;
-    text-align: start;
+  .language-option:not(:disabled) {
     cursor: pointer;
   }
-  .language-trigger:disabled {
-    cursor: default;
+  .language-option:not(:disabled):hover {
+    color: hsl(var(--foreground));
   }
-  .language-menu {
-    width: var(--reka-select-trigger-width);
-    max-height: var(--reka-select-content-available-height);
+  .language-option[data-state="checked"] {
+    background: hsl(var(--primary) / 0.16);
+    color: hsl(var(--primary));
   }
-  .language-current {
-    margin: 8px 0 0;
-    color: hsl(var(--muted-foreground));
+  .language-option:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: -2px;
   }
 </style>
