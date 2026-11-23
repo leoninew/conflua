@@ -34,9 +34,11 @@
         />
         <TopicSidebar
           v-model:topics="activeTopics"
+          :disabled-topics="disabledTopics"
           :busy="sending || saving"
           :selected-topic-id="selectedTopicId"
           @move="moveTopic"
+          @activate-topic="toggleTopicActivation"
           @select="
             selectSidebar('topic', $event);
             closeNavigation();
@@ -193,6 +195,7 @@
         @edit-channel="editChannel"
         @delete-channel="openDelete({ kind: 'channel', node: $event })"
         @edit-topic="editTopic"
+        @toggle-topic-activation="toggleTopicActivation"
         @delete-topic="openDelete({ kind: 'topic', node: $event })"
         @edit-member="editMember"
         @select-member="composer?.selectOnlyMember($event)"
@@ -344,6 +347,7 @@
     fetchRoomMessage,
     fetchRoomMetadata,
     fetchRoomSessions,
+    setRoomTopicActivation,
     updateRoomMember,
     updateRoomTopic,
   } from "@/services/roomApi";
@@ -402,6 +406,7 @@
     topics: orderedTopics,
     members: orderedMembers,
     activeTopics,
+    disabledTopics,
     activeAgents,
     moveTopic,
     moveMember,
@@ -461,7 +466,7 @@
   const detailTopic = computed(() => {
     const target = detailTarget.value;
     return target?.kind === "topic"
-      ? activeTopics.value.find((topic) => topic.id === target.id)
+      ? orderedTopics.value.find((topic) => topic.id === target.id && !topic.deletedAt)
       : undefined;
   });
   const detailMember = computed(() => {
@@ -669,7 +674,7 @@
           roomsStore.syncActivity(roomId, state, channelId);
         }
         queueCursor.advance(page);
-        if (clearDeletedFilters()) {
+        if (clearUnavailableFilters()) {
           await loadRoom();
           return;
         }
@@ -695,10 +700,10 @@
     );
   }
 
-  function clearDeletedFilters(): boolean {
+  function clearUnavailableFilters(): boolean {
     let changed = false;
     const target = detailTarget.value;
-    if (target?.kind === "topic" && !activeTopics.value.some((topic) => topic.id === target.id)) {
+    if (target?.kind === "topic" && !detailTopic.value) {
       roomPanel.closeDetails();
     } else if (
       target?.kind === "member" &&
@@ -766,7 +771,7 @@
         }
         timeline.value?.restorePosition(position);
       }
-      if (clearDeletedFilters()) {
+      if (clearUnavailableFilters()) {
         return await loadRoom();
       }
       await refreshDetailMessage(roomId, version);
@@ -1336,7 +1341,7 @@
     if (
       metadata.room.id === currentRoomId.value &&
       channelId === currentChannelId.value &&
-      clearDeletedFilters()
+      clearUnavailableFilters()
     ) {
       void loadRoom();
     }
@@ -1388,6 +1393,25 @@
       const result = await updateRoomTopic(roomId, topicId, request, channelId);
       applyResourceChange(result.metadata, channelId);
     }, "notice.topicSaved");
+  }
+
+  async function toggleTopicActivation(topic: Topic): Promise<void> {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    if (!roomId || !channelId || saving.value || sending.value || clearing.value) {
+      return;
+    }
+    const isActive = !topic.isActive;
+    saving.value = true;
+    try {
+      const result = await setRoomTopicActivation(roomId, topic.id, isActive, channelId);
+      applyResourceChange(result.metadata, channelId);
+      toasts.success({ key: isActive ? "notice.topicActivated" : "notice.topicDeactivated" });
+    } catch (caught) {
+      toasts.error(describeApiError(caught, "errors.save"));
+    } finally {
+      saving.value = false;
+    }
   }
 
   async function deleteNode(): Promise<void> {

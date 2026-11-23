@@ -24,7 +24,7 @@
     <div class="composer-fields">
       <fieldset class="composer-routing" :disabled="sending">
         <legend class="sr-only">{{ t("composer.routing") }}</legend>
-        <div class="routing-row">
+        <div v-if="topics.length" class="routing-row">
           <span class="routing-label">{{ t("sidebar.topics") }}</span>
           <AppCheckboxGroup
             v-model="topicIds"

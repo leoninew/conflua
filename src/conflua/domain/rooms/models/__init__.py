@@ -17,6 +17,7 @@ from conflua.domain.rooms.models.rooms import (
     RoomState,
     Session,
     Topic,
+    TopicTemplate,
 )
 
 __all__ = [
@@ -37,5 +38,6 @@ __all__ = [
     "SubmissionFailure",
     "SubmissionMethod",
     "Topic",
+    "TopicTemplate",
     "VisibilityScope",
 ]

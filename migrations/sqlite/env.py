@@ -37,7 +37,7 @@ def run_migrations_online() -> None:
             connection=supplied_connection, target_metadata=None, transactional_ddl=True
         )
         with context.begin_transaction():
-            check_database_revision(supplied_connection, allow_empty=True)
+            check_database_revision(supplied_connection, for_migration=True)
             context.run_migrations()
         return
     config.set_main_option("sqlalchemy.url", database_url().replace("%", "%%"))
@@ -65,7 +65,7 @@ def run_migrations_online() -> None:
         with connectable.connect() as connection:
             context.configure(connection=connection, target_metadata=None, transactional_ddl=True)
             with context.begin_transaction():
-                check_database_revision(connection, allow_empty=True)
+                check_database_revision(connection, for_migration=True)
                 context.run_migrations()
     finally:
         connectable.dispose()

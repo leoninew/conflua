@@ -96,6 +96,7 @@ def room_repository(room_state: RoomState) -> Mock:
         member.session_id: member.id for member in room_state.members if member.session_id
     }
     repository.joined_channels.return_value = {}
+    repository.list_topic_templates.return_value = []
     repository.bindings.return_value = [
         (room_state.room.id, room_state.channel_id, member.session_id)
         for member in room_state.members

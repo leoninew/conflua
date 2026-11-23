@@ -1,0 +1,47 @@
+<template>
+  <section :id="sectionId" class="settings-section" :aria-labelledby="titleId" tabindex="-1">
+    <header class="settings-card-header">
+      <h2 :id="titleId">{{ title }}</h2>
+      <slot name="actions" />
+    </header>
+    <div class="settings-card-body">
+      <slot />
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+  import { useId } from "vue";
+
+  defineProps<{ title: string; sectionId: string }>();
+  const titleId = useId();
+</script>
+
+<style scoped>
+  .settings-section {
+    min-width: 0;
+    border-top: 1px solid hsl(var(--border));
+    scroll-margin-block-start: 16px;
+  }
+  .settings-section:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+  }
+  .settings-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 12px 0 8px;
+  }
+  .settings-card-header h2 {
+    margin: 0;
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 600;
+  }
+  .settings-card-body {
+    padding: 0 0 20px;
+  }
+</style>

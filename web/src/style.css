@@ -800,7 +800,8 @@
   border-color: hsl(var(--input));
   background: hsl(var(--primary) / 0.04);
 }
-.app-dialog button:not([role="radio"], [role="checkbox"], .app-clear-button):focus-visible {
+.app-dialog
+  button:not([role="radio"], [role="checkbox"], .app-clear-button, .role-select):focus-visible {
   outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
   outline-offset: 2px;
 }

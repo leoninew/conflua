@@ -2,11 +2,13 @@ from datetime import UTC, datetime
 
 from sqlalchemy import delete, false, func, or_, select, update
 
+from conflua.domain.identifiers import new_tsid
 from conflua.domain.rooms.errors import RoomConflictError
 from conflua.domain.rooms.members import observation_cutoff
 from conflua.domain.rooms.models import (
     RoomChangeKind,
     RoomState,
+    TopicTemplate,
 )
 from conflua.infrastructure.persistence.models import (
     ChannelRecord,
@@ -18,13 +20,20 @@ from conflua.infrastructure.persistence.models import (
     RoomRecord,
     SessionRecord,
     TopicRecord,
+    TopicSettingRecord,
     audit_now,
 )
 from conflua.infrastructure.persistence.repositories._room_reads import SQLAlchemyRoomReads
+from conflua.infrastructure.persistence.repositories.topic_templates import (
+    SQLAlchemyTopicTemplateRepository,
+)
 from conflua.infrastructure.persistence.sqlite import time_at_or_before
 
 
 class SQLAlchemyRoomRepository(SQLAlchemyRoomReads):
+    def list_topic_templates(self) -> list[TopicTemplate]:
+        return SQLAlchemyTopicTemplateRepository(self.session).list_topic_templates()
+
     def _event(self, room_id: str, kind: RoomChangeKind, entity_id: str) -> None:
         self.session.add(
             RoomEventRecord(
@@ -90,14 +99,15 @@ class SQLAlchemyRoomRepository(SQLAlchemyRoomReads):
             self._event(room_id, "room", room_id)
         old_topics = {topic.id: topic for topic in original.topics}
         for topic in state.topics:
-            if old_topics.get(topic.id) != topic:
+            previous_topic = old_topics.get(topic.id)
+            if previous_topic != topic:
                 topic_record = self.session.get(TopicRecord, (room_id, topic.id, channel_id))
                 if topic_record is None:
                     self.session.add(
                         TopicRecord(
                             room_id=room_id,
                             channel_id=channel_id,
-                            **topic.model_dump(),
+                            **topic.model_dump(exclude={"is_active"}),
                             is_deleted=topic.deleted_at is not None,
                             updated_at=topic.deleted_at,
                         )
@@ -112,6 +122,25 @@ class SQLAlchemyRoomRepository(SQLAlchemyRoomReads):
                 else:
                     continue
                 self.session.flush()
+                if previous_topic is not None and previous_topic.is_active != topic.is_active:
+                    if topic.is_active:
+                        self.session.execute(
+                            delete(TopicSettingRecord).where(
+                                TopicSettingRecord.room_id == room_id,
+                                TopicSettingRecord.channel_id == channel_id,
+                                TopicSettingRecord.topic_id == topic.id,
+                            )
+                        )
+                    else:
+                        self.session.add(
+                            TopicSettingRecord(
+                                id=new_tsid(),
+                                room_id=room_id,
+                                channel_id=channel_id,
+                                topic_id=topic.id,
+                            )
+                        )
+                        self.session.flush()
                 self._event(room_id, "topic", topic.id)
         old_sessions = {item.id: item for item in original.sessions}
         for item in state.sessions:

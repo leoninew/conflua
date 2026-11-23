@@ -10,13 +10,15 @@ from conflua.application.members.sessions import SessionDriver, SessionUnavailab
 from conflua.application.rooms.service import RoomService
 from conflua.domain.identifiers import is_tsid
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError, RoomNotFoundError
-from conflua.domain.rooms.models import RoomState
+from conflua.domain.rooms.models import RoomState, TopicTemplate
 
 
 def test_room_creation_persists_business_initialization_without_database_defaults(
     room_store: MagicMock,
     room_repository: Mock,
 ) -> None:
+    template = TopicTemplate(id="template", name="Planning", description="Plan the next change")
+    room_repository.list_topic_templates.return_value = [template]
     room = RoomService(room_store).create_room(
         CreateRoom(name="Another", workspace_path="D:/another")
     )
@@ -25,7 +27,8 @@ def test_room_creation_persists_business_initialization_without_database_default
     assert room.raw_workspace_path == "D:/another"
     assert is_tsid(room.id) and is_tsid(state.channel_id)
     assert state.members[0].kind == "human" and is_tsid(state.members[0].id)
-    assert state.topics and all(is_tsid(topic.id) for topic in state.topics)
+    (topic,) = state.topics
+    assert topic.name == template.name and is_tsid(topic.id) and topic.id != template.id
     room_repository.insert_room.assert_called_once_with(state)
     room_store.write.return_value.__exit__.assert_called_once_with(None, None, None)
 

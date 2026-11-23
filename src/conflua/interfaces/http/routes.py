@@ -12,12 +12,14 @@ from conflua.interfaces.http.members.routes import router as member_router
 from conflua.interfaces.http.preferences.routes import router as preferences_router
 from conflua.interfaces.http.rooms.routes import channel_router as channel_resource_router
 from conflua.interfaces.http.rooms.routes import router as room_router
+from conflua.interfaces.http.topic_templates.routes import router as topic_template_router
 
 api_router = APIRouter(prefix="/api")
 api_router.include_router(app_info_router)
 api_router.include_router(diagnostics_router)
 api_router.include_router(preferences_router)
 api_router.include_router(member_role_router)
+api_router.include_router(topic_template_router)
 api_router.include_router(room_router)
 api_router.include_router(channel_router)
 api_router.include_router(channel_resource_router)

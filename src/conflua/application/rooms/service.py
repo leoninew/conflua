@@ -46,6 +46,7 @@ class RoomService:
                 datetime.now(UTC),
                 channel_id=new_tsid(),
                 working_path=room.workspace_path,
+                topic_templates=rooms.list_topic_templates(),
             )
             rooms.insert_room(state)
             return room.model_copy(deep=True)
@@ -130,6 +131,15 @@ class RoomService:
             validate_topic_name(state, request.name, topic_id)
             topic.name = request.name
             topic.description = request.description.strip()
+            rooms.save_resources(state, original)
+            return ChangedTopic(**topic.model_dump(), metadata=rooms.metadata(room_id))
+
+    def set_topic_activation(self, room_id: str, topic_id: str, is_active: bool) -> ChangedTopic:
+        with self.store.write() as rooms:
+            state = rooms.resources(room_id)
+            original = deepcopy(state)
+            topic = require_topic(state, topic_id)
+            topic.is_active = is_active
             rooms.save_resources(state, original)
             return ChangedTopic(**topic.model_dump(), metadata=rooms.metadata(room_id))
 

@@ -15,7 +15,6 @@ from conflua.application.rooms.ports import RoomQueries
 from conflua.application.rooms.service import RoomService
 from conflua.domain.identifiers import is_tsid
 from conflua.domain.rooms.inline_images import inline_images
-from conflua.domain.rooms.resources import DEFAULT_TOPIC_NAMES
 from conflua.infrastructure.images.files import FileImageStore
 from conflua.infrastructure.persistence.channel_store import SQLAlchemyChannelStore
 from conflua.infrastructure.persistence.database import Database
@@ -80,12 +79,12 @@ def test_room_and_independent_channel_have_distinct_scoped_humans(
             human = repository.publisher(room.id, None)
             assert human.kind == "human" and human.name == "你" and human.session_id is None
             assert state.channel_id == channel.id and state.members == [human]
-            assert [topic.name for topic in state.topics] == list(DEFAULT_TOPIC_NAMES)
+            assert state.topics == []
             events = repository.events(room.id, 0).events
             event_entities = {event.entity_id for event in events}
-            assert {topic.id for topic in state.topics} <= event_entities
+            assert all(event.kind != "topic" for event in events)
             assert (room.id if channel.is_default else channel.id) in event_entities
-        ids.extend([human.id, *(topic.id for topic in state.topics)])
+        ids.append(human.id)
         with database.read() as session:
             assert (
                 session.scalars(

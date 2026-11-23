@@ -56,7 +56,17 @@
         </DropdownMenuContent>
       </DropdownMenuPortal>
     </DropdownMenuRoot>
-    <DropdownMenuRoot :modal="false" @update:open="onMenuOpen">
+    <a
+      class="icon-button app-menu-trigger"
+      href="https://leoninew.github.io/conflua/"
+      target="_blank"
+      rel="noopener noreferrer"
+      :aria-label="t('appMenu.help')"
+      :title="t('appMenu.help')"
+    >
+      <AppIcon name="book-open" />
+    </a>
+    <DropdownMenuRoot :modal="false">
       <DropdownMenuTrigger as-child>
         <button
           type="button"
@@ -76,49 +86,8 @@
           :side-offset="8"
           :collision-padding="12"
         >
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger class="room-menu-action">
-              <AppIcon name="language" />
-              <span>{{ t("settings.language") }}</span>
-              <AppIcon name="chevron" class="app-menu-chevron" />
-            </DropdownMenuSubTrigger>
-            <DropdownMenuPortal>
-              <DropdownMenuSubContent
-                class="room-switcher-menu app-menu-content"
-                :side-offset="4"
-                :collision-padding="12"
-              >
-                <DropdownMenuRadioGroup
-                  :model-value="preferences.language"
-                  :aria-label="t('settings.language')"
-                >
-                  <DropdownMenuRadioItem
-                    v-for="option in options"
-                    :key="option.value"
-                    :value="option.value"
-                    :disabled="preferences.loading || preferences.saving"
-                    class="room-menu-action app-menu-option"
-                    @select.prevent="selectLanguage(option.value)"
-                  >
-                    <span>{{ option.label }}</span>
-                    <DropdownMenuItemIndicator><AppIcon name="check" /></DropdownMenuItemIndicator>
-                  </DropdownMenuRadioItem>
-                </DropdownMenuRadioGroup>
-              </DropdownMenuSubContent>
-            </DropdownMenuPortal>
-          </DropdownMenuSub>
-          <DropdownMenuItem class="room-menu-action" @select="openMemberRoles">
-            <AppIcon name="skill" />{{ t("memberRoles.title") }}
-          </DropdownMenuItem>
-          <DropdownMenuItem as-child>
-            <a
-              class="room-menu-action"
-              href="https://leoninew.github.io/conflua/"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <AppIcon name="skill" />{{ t("appMenu.help") }}
-            </a>
+          <DropdownMenuItem class="room-menu-action" @select="openSettings">
+            <AppIcon name="settings" />{{ t("settings.title") }}
           </DropdownMenuItem>
           <DropdownMenuItem class="room-menu-action" @select="openAbout">
             <AppIcon name="info" />{{ t("appMenu.about") }}
@@ -156,9 +125,6 @@
     DropdownMenuRadioGroup,
     DropdownMenuRadioItem,
     DropdownMenuRoot,
-    DropdownMenuSub,
-    DropdownMenuSubContent,
-    DropdownMenuSubTrigger,
     DropdownMenuTrigger,
   } from "reka-ui";
   import { computed, ref } from "vue";
@@ -168,7 +134,7 @@
   import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import { fetchAppInfo } from "@/services/appInfoApi";
-  import type { LanguagePreference, ThemePreference } from "@/services/preferencesApi";
+  import type { ThemePreference } from "@/services/preferencesApi";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
 
@@ -182,11 +148,6 @@
   const loadingVersion = ref(false);
   const brandIconUrl = `${import.meta.env.BASE_URL}conflua.png`;
   const githubRepositoryUrl = "https://github.com/leoninew/conflua";
-  const options = computed(() => [
-    { value: "system" as const, label: t("settings.system") },
-    { value: "zh-CN" as const, label: "简体中文" },
-    { value: "en" as const, label: "English" },
-  ]);
   const themeOptions = computed(() => [
     { value: "system" as const, label: t("settings.system") },
     { value: "light" as const, label: t("settings.light") },
@@ -203,15 +164,6 @@
     }
   }
 
-  async function selectLanguage(language: LanguagePreference): Promise<void> {
-    if (preferences.loading || preferences.saving || language === preferences.language) {
-      return;
-    }
-    if (await preferences.save(language)) {
-      toasts.success({ key: "appMenu.languageSaved" });
-    }
-  }
-
   async function selectTheme(theme: ThemePreference): Promise<void> {
     if (preferences.loading || preferences.saving || theme === preferences.theme) {
       return;
@@ -221,7 +173,7 @@
     }
   }
 
-  function openMemberRoles(): void {
+  function openSettings(): void {
     if (route.name === "settings") {
       return;
     }
@@ -262,9 +214,6 @@
   }
   .app-menu-content {
     min-width: 172px;
-  }
-  .app-menu-chevron {
-    margin-left: auto;
   }
   .app-menu-option {
     justify-content: space-between;

@@ -17,7 +17,7 @@ from typing import Any
 from conflua.domain.identifiers import TsidSource
 from conflua.domain.rooms.inline_images import inline_images
 from conflua.domain.rooms.markdown import inline_matches
-from conflua.infrastructure.persistence.migrations import MIGRATION_HEAD, run_migrations
+from conflua.infrastructure.persistence.migrations import run_migrations
 
 SOURCE_REVISION = "member_roles_20261118"
 TARGET_REVISION = "schema_governance_20261119"
@@ -396,8 +396,6 @@ def convert(
     sidecars = (source_db.with_name(source_db.name + ext) for ext in ("-wal", "-shm", "-journal"))
     if any(path.exists() for path in sidecars):
         raise MigrationError("Source has SQLite sidecars; use a closed, consistent SQLite snapshot")
-    if MIGRATION_HEAD != TARGET_REVISION:
-        raise MigrationError(f"Expected frozen target {TARGET_REVISION}, found {MIGRATION_HEAD}")
     source_digest = sha256(source_db)
     with closing(sqlite3.connect(f"{source_db.as_uri()}?mode=ro&immutable=1", uri=True)) as source:
         source.row_factory = sqlite3.Row
@@ -416,7 +414,7 @@ def convert(
         output.mkdir(exist_ok=False)
         assets = conversion.copy_assets(source_images, output / "rooms")
         target_db = output / "conflua.db"
-        run_migrations(target_db, resources=ROOT)
+        run_migrations(target_db, resources=ROOT, revision=TARGET_REVISION)
         with closing(sqlite3.connect(target_db)) as target:
             target.execute("PRAGMA foreign_keys = ON")
             require_revision(target, TARGET_REVISION, "Target")

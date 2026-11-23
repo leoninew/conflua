@@ -6,9 +6,8 @@ from pydantic import ValidationError
 from conflua.domain.identifiers import is_tsid
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
 from conflua.domain.rooms.members import rename_member, retire_member
-from conflua.domain.rooms.models import Member, Room, RoomState
+from conflua.domain.rooms.models import Member, Room, RoomState, Topic, TopicTemplate
 from conflua.domain.rooms.resources import (
-    DEFAULT_TOPIC_NAMES,
     new_room_state,
     retire_topic,
     validate_topic_name,
@@ -32,23 +31,33 @@ def state() -> RoomState:
 
 
 def test_initial_resources_are_a_business_value_with_a_fixed_human(state: RoomState) -> None:
-    room = state.room
-    now = datetime.now(UTC)
-    state = new_room_state(
-        room, now, channel_id="channel-default", working_path=room.workspace_path
-    )
-    assert [topic.name for topic in state.topics] == list(DEFAULT_TOPIC_NAMES)
-    assert all(topic.created_at == now for topic in state.topics)
+    assert state.topics == []
     assert len(state.members) == 1
     assert is_tsid(state.members[0].id)
     assert state.members[0].kind == "human"
     assert state.members[0].session_id is None
 
 
+def test_topic_templates_create_independent_topics(state: RoomState) -> None:
+    now = datetime.now(UTC)
+    template = TopicTemplate(id="template", name="Planning", description="Plan the next change")
+    initialized = new_room_state(
+        state.room,
+        now,
+        channel_id=state.channel_id,
+        working_path=state.working_path,
+        topic_templates=[template],
+    )
+    (topic,) = initialized.topics
+    assert topic.name == template.name and topic.description == template.description
+    assert topic.created_at == now and is_tsid(topic.id) and topic.id != template.id
+
+
 def test_retiring_a_topic_removes_subscriptions_and_allows_reusing_its_name(
     state: RoomState,
 ) -> None:
-    topic = state.topics[0]
+    topic = Topic(id="topic", name="Planning", description="")
+    state.topics.append(topic)
     state.members[0].topic_ids = [topic.id]
     with pytest.raises(RoomConflictError):
         validate_topic_name(state, topic.name)

@@ -17,7 +17,7 @@ $env:CONFLUA_PROFILE = 'dev'
 uv run --locked python -m conflua.migrate
 ```
 
-默认数据库为 `data/conflua.db`。服务启动时也会初始化空库；该命令不会自动转换旧版数据库。不要用 `alembic stamp` 绕过版本检查。
+默认数据库为 `data/conflua.db`。服务启动时同样会初始化空库或升级已支持的版本；更早版本须走离线转换。不要用 `alembic stamp` 绕过版本检查。
 
 ## 修改结构
 
@@ -41,7 +41,9 @@ uv run --locked alembic upgrade head --sql
 
 ## 基线与旧库
 
-当前新库的 `0001_baseline` 对应 `schema_governance_20261119`，包含当前完整建库 SQL 和种子。开发库的离线转换只接收旧版 `member_roles_20261118`；更早的 revision 须先在停机副本上用兼容的旧版迁移链升级并复核到这个 revision。当前版本不提供原地更新或降级，新旧版本不能混用同一套数据。
+`0001_baseline`（`schema_governance_20261119`）包含基线建库 SQL 和角色种子。从此版本运行 `make migrate` 或启动服务，会增量升级到 `topic_templates_20261122`：只新增 `topic_settings` 表并写入「产品、架构、开发、测试」四条模板。频道话题默认启动，只有停用时才在该表保存一条频道作用域记录。迁移不修改已有表或回填已有频道。不支持降级；升级前备份数据库和对应图片目录。
+
+离线转换只接收 `member_roles_20261118`，输出 `schema_governance_20261119`，随后可用当前版本执行上述增量升级。更早的 revision 须先在停机副本上用兼容的旧版迁移链升级并复核到 `member_roles_20261118`。
 
 不保留历史数据时，单独备份原资产，再把当前版本配置到新的空数据库及图片目录。迁移命令不会自动清理旧文件。
 

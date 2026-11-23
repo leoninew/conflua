@@ -11,7 +11,7 @@ from tsidpy import TSID, tsid
 
 from conflua.application.dto.members import CreateMember, SessionInfo
 from conflua.application.dto.messages import CreateMessage
-from conflua.application.dto.rooms import CreateRoom
+from conflua.application.dto.rooms import CreateRoom, CreateTopic
 from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.messages.service import MessageService
@@ -77,8 +77,9 @@ def test_publication_persists_tsids_and_paginates_by_sequence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = SQLAlchemyRoomStore(database)
-    room = RoomService(store).create_room(CreateRoom(name="TSID", workspace_path=str(tmp_path)))
-    topic = store.queries.metadata(room.id).topics[0]
+    rooms = RoomService(store)
+    room = rooms.create_room(CreateRoom(name="TSID", workspace_path=str(tmp_path)))
+    topic = rooms.add_topic(room.id, CreateTopic(name="Planning"))
     driver = Mock(spec=SessionDriver)
     driver.inspect.return_value = SessionInfo(
         id="test-session", provider="codex", name="Test agent", status="idle"

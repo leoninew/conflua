@@ -133,6 +133,11 @@
   padding: 4px 16px;
   border-bottom: 1px solid hsl(var(--border));
 }
+.sidebar-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
 .sidebar-list {
   display: grid;
   gap: 2px;
@@ -1324,6 +1329,11 @@ button.topic-chip:hover:not(:disabled) {
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
+}
+.topic-activation-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
 }
 .detail-copyable-id {
   display: flex;

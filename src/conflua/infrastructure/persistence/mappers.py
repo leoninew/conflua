@@ -29,11 +29,12 @@ def room_from_model(record: RoomRecord) -> Room:
     )
 
 
-def topic_from_model(record: TopicRecord) -> Topic:
+def topic_from_model(record: TopicRecord, *, is_active: bool) -> Topic:
     return Topic(
         id=record.id,
         name=record.name,
         description=record.description,
+        is_active=is_active,
         created_at=record.created_at,
         deleted_at=record.deleted_at,
     )

@@ -80,6 +80,31 @@ describe("room resource order", () => {
     expect(order.activeTopics.value[0].id).toBe("backend");
   });
 
+  it("hides inactive topics without dropping history or their saved position", () => {
+    const snapshot = ref(roomFixture());
+    const topic = snapshot.value.topics[1];
+    topic.isActive = false;
+    const order = scope.run(() =>
+      useRoomResourceOrder(
+        () => snapshot.value,
+        () => "default",
+      ),
+    )!;
+
+    expect(order.activeTopics.value.map(({ id }) => id)).toEqual(["summary", "backend"]);
+    expect(order.disabledTopics.value).toEqual([topic]);
+    expect(order.topics.value).toContainEqual(topic);
+
+    order.moveTopic("backend", -1);
+    topic.isActive = true;
+    expect(order.activeTopics.value.map(({ id }) => id)).toEqual([
+      "backend",
+      "frontend",
+      "summary",
+    ]);
+    expect(order.disabledTopics.value).toEqual([]);
+  });
+
   it("orders referenced subsets by panel order and retains unknown historical IDs at the end", () => {
     const ids = ["missing-a", "first", "second", "missing-b"];
     expect(orderResourceIds(ids, [{ id: "second" }, { id: "first" }])).toEqual([

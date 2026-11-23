@@ -111,6 +111,19 @@
             </dd>
             <dt>{{ t("details.description") }}</dt>
             <dd>{{ topic.description }}</dd>
+            <dt>{{ t("details.topicStatus") }}</dt>
+            <dd class="topic-activation-status">
+              {{ t(topic.isActive ? "details.topicActive" : "details.topicInactive") }}
+              <button
+                v-if="!topic.deletedAt"
+                type="button"
+                class="detail-action-link"
+                :disabled="busy"
+                @click="$emit('toggleTopicActivation', topic)"
+              >
+                {{ t(topic.isActive ? "details.deactivateTopic" : "details.activateTopic") }}
+              </button>
+            </dd>
           </dl>
         </section>
         <section class="message-detail-section">
@@ -303,6 +316,7 @@
     deleteChannel: [channel: Channel];
     editChannel: [channel: Channel];
     editTopic: [topic: Topic];
+    toggleTopicActivation: [topic: Topic];
     deleteTopic: [topic: Topic];
     editMember: [member: Member];
     selectMember: [memberId: string];

@@ -1,10 +1,9 @@
+from collections.abc import Sequence
 from datetime import datetime
 
 from conflua.domain.identifiers import new_tsid
 from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
-from conflua.domain.rooms.models import Member, Room, RoomState, Topic
-
-DEFAULT_TOPIC_NAMES = ("产品", "架构", "开发", "测试")
+from conflua.domain.rooms.models import Member, Room, RoomState, Topic, TopicTemplate
 
 
 def fixed_user() -> Member:
@@ -22,7 +21,12 @@ def fixed_user() -> Member:
 
 
 def new_room_state(
-    room: Room, created_at: datetime, *, channel_id: str, working_path: str
+    room: Room,
+    created_at: datetime,
+    *,
+    channel_id: str,
+    working_path: str,
+    topic_templates: Sequence[TopicTemplate] = (),
 ) -> RoomState:
     return RoomState(
         room=room,
@@ -32,11 +36,11 @@ def new_room_state(
         topics=[
             Topic(
                 id=new_tsid(),
-                name=name,
-                description="",
+                name=template.name,
+                description=template.description,
                 created_at=created_at,
             )
-            for name in DEFAULT_TOPIC_NAMES
+            for template in topic_templates
         ],
     )
 

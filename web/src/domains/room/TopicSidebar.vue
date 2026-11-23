@@ -5,7 +5,41 @@
     :busy="busy"
     @create="$emit('createTopic')"
   >
-    <nav class="sidebar-list" :aria-label="t('sidebar.filterTopics')">
+    <template #actions>
+      <DropdownMenuRoot v-if="disabledTopics?.length" :modal="false">
+        <DropdownMenuTrigger as-child>
+          <button
+            type="button"
+            class="icon-button"
+            :aria-label="t('sidebar.disabledTopics')"
+            :title="t('sidebar.disabledTopics')"
+            :disabled="busy"
+          >
+            <AppIcon name="more" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal>
+          <DropdownMenuContent
+            class="room-switcher-menu"
+            :aria-label="t('sidebar.disabledTopics')"
+            align="start"
+            :side-offset="6"
+            :collision-padding="8"
+          >
+            <DropdownMenuItem
+              v-for="topic in disabledTopics"
+              :key="topic.id"
+              class="room-menu-action"
+              :disabled="busy"
+              @select="$emit('activateTopic', topic)"
+            >
+              {{ t("sidebar.activateTopic", { name: topic.name }) }}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenuRoot>
+    </template>
+    <nav v-if="topics.length" class="sidebar-list" :aria-label="t('sidebar.filterTopics')">
       <div class="sidebar-node sidebar-node-fixed">
         <button
           type="button"
@@ -61,6 +95,13 @@
 </template>
 
 <script setup lang="ts">
+  import {
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal,
+    DropdownMenuRoot,
+    DropdownMenuTrigger,
+  } from "reka-ui";
   import { VueDraggable } from "vue-draggable-plus";
   import { useI18n } from "vue-i18n";
 
@@ -72,11 +113,13 @@
   const { t } = useI18n();
   defineProps<{
     busy: boolean;
+    disabledTopics?: Topic[];
     selectedTopicId?: string;
   }>();
   const emit = defineEmits<{
     select: [topicId: string | undefined];
     createTopic: [];
+    activateTopic: [topic: Topic];
     move: [topicId: string, offset: number];
   }>();
   const topics = defineModel<Topic[]>("topics", { required: true });

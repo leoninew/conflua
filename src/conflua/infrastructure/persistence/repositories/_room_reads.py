@@ -41,6 +41,7 @@ from conflua.infrastructure.persistence.models import (
     SessionRecord,
     TopicPositionRecord,
     TopicRecord,
+    TopicSettingRecord,
 )
 from conflua.infrastructure.persistence.repositories._channel_scope import SQLAlchemyChannelScope
 from conflua.infrastructure.persistence.sqlite import insertion_order
@@ -250,8 +251,16 @@ class SQLAlchemyRoomReads(SQLAlchemyChannelScope):
         room = self.room(room_id)
         working_path = self.working_path(room_id)
         channel_id = self.channel_id_for(room_id)
+        disabled_topic_ids = set(
+            self.session.scalars(
+                select(TopicSettingRecord.topic_id).where(
+                    TopicSettingRecord.room_id == room_id,
+                    TopicSettingRecord.channel_id == channel_id,
+                )
+            )
+        )
         topics = [
-            topic_from_model(record)
+            topic_from_model(record, is_active=record.id not in disabled_topic_ids)
             for record in self.session.scalars(
                 select(TopicRecord)
                 .where(

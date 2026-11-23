@@ -272,6 +272,7 @@ describe("room state", () => {
       id: "review",
       name: "审查",
       description: "",
+      isActive: true,
       createdAt: "2026-11-06T10:00:00Z",
       deletedAt: null,
     };
@@ -318,6 +319,7 @@ describe("room state", () => {
       id: "review",
       name: "Review",
       description: "",
+      isActive: true,
       createdAt: null,
       deletedAt: null,
     };

@@ -12,6 +12,7 @@
   import {
     AtSign,
     ArrowRight,
+    BookOpen,
     Check,
     ChevronDown,
     ChevronRight,
@@ -49,6 +50,7 @@
     "chevron-down": ChevronDown,
     arrow: ArrowRight,
     at: AtSign,
+    "book-open": BookOpen,
     chat: MessagesSquare,
     check: Check,
     chevron: ChevronRight,

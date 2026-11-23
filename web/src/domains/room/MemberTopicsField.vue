@@ -3,17 +3,18 @@
     class="setup-field"
     :disabled="disabled"
     :aria-invalid="!!error"
-    :aria-describedby="`${idPrefix}-topics-error`"
+    :aria-describedby="error ? `${idPrefix}-topics-error` : undefined"
   >
     <legend>{{ t("forms.subscribeOptional") }}</legend>
     <AppCheckboxGroup
+      v-if="topics.length"
       v-model="topicIds"
       class="setup-topics"
       :aria-label="t('forms.subscribe')"
       :clear-label="t('forms.clearSubscriptions')"
       :disabled="disabled"
       :invalid="!!error"
-      :described-by="`${idPrefix}-topics-error`"
+      :described-by="error ? `${idPrefix}-topics-error` : undefined"
     >
       <AppCheckbox v-for="topic in topics" :key="topic.id" class="routing-choice" :value="topic.id">
         <span># {{ topic.name }}</span>

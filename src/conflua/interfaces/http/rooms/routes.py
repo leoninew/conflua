@@ -29,6 +29,7 @@ from conflua.application.dto.rooms import (
     RoomActivity,
     RoomEventPage,
     RoomMetadata,
+    SetTopicActivation,
     UpdateRoom,
 )
 from conflua.application.dto.session_models import SessionModelCatalog, UpdateSessionModel
@@ -293,6 +294,13 @@ def update_topic(
     room_id: str, topic_id: str, request: CreateTopic, service: RoomServiceDependency
 ) -> ChangedTopic:
     return service.update_topic(room_id, topic_id, request)
+
+
+@channel_router.put("/topic/{topic_id}/activation")
+def set_topic_activation(
+    room_id: str, topic_id: str, request: SetTopicActivation, service: RoomServiceDependency
+) -> ChangedTopic:
+    return service.set_topic_activation(room_id, topic_id, request.is_active)
 
 
 @channel_router.delete("/topic/{topic_id}")

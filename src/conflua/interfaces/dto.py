@@ -9,6 +9,7 @@ from conflua.application.images.ports import ImageStore
 from conflua.application.member_roles.service import MemberRoleService
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.rooms.ports import RoomStore
+from conflua.application.topic_templates.service import TopicTemplateService
 from conflua.application.transactions import RepositoryScope
 from conflua.interfaces.http.transactions import RequestTransaction
 
@@ -28,6 +29,7 @@ class HttpDependencies:
     request_room_store: Callable[[RequestTransaction], RoomStore]
     request_channel_service: Callable[[RequestTransaction], ChannelService]
     request_member_role_service: Callable[[RequestTransaction], MemberRoleService]
+    request_topic_template_service: Callable[[RequestTransaction], TopicTemplateService]
     room_store: RoomStore
     context_for_channel: Callable[[str], RepositoryScope[ContextData]]
     session_driver: SessionDriver

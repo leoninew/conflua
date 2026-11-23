@@ -36,10 +36,17 @@ class Channel(RoomModel):
     archived_at: datetime | None = None
 
 
+class TopicTemplate(RoomModel):
+    id: str
+    name: str
+    description: str
+
+
 class Topic(RoomModel):
     id: str
     name: str
     description: str
+    is_active: bool = True
     created_at: datetime | None = None
     deleted_at: datetime | None = None
 

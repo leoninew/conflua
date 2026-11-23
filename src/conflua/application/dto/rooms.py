@@ -101,3 +101,9 @@ class CreateTopic(RoomModel):
         if not value:
             raise ValueError("Topic name cannot be blank")
         return value
+
+
+class SetTopicActivation(RoomModel):
+    model_config = ConfigDict(extra="forbid")
+
+    is_active: bool = Field(strict=True)

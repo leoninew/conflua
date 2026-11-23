@@ -132,6 +132,25 @@ class TopicRecord(ScopedEntity, SoftDelete, Base):
     )
 
 
+class TopicSettingRecord(Base):
+    __tablename__ = "topic_settings"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str | None] = mapped_column(Text, unique=True)
+    description: Mapped[str | None] = mapped_column(Text)
+    room_id: Mapped[str | None] = mapped_column(Text)
+    channel_id: Mapped[str | None] = mapped_column(Text)
+    topic_id: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        UniqueConstraint("room_id", "channel_id", "topic_id"),
+        ForeignKeyConstraint(
+            ["room_id", "channel_id", "topic_id"],
+            ["topics.room_id", "topics.channel_id", "topics.id"],
+        ),
+    )
+
+
 class SessionRecord(Base):
     __tablename__ = "sessions"
 

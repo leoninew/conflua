@@ -5,6 +5,7 @@ export type Topic = {
   id: string;
   name: string;
   description: string;
+  isActive: boolean;
   createdAt: string | null;
   deletedAt: string | null;
 };
@@ -525,6 +526,19 @@ export async function updateRoomTopic(
   const { data } = await apiClient.patch<ChangedTopic>(
     roomResourcePath(roomId, channelId, `/topic/${encodeURIComponent(topicId)}`),
     request,
+  );
+  return data;
+}
+
+export async function setRoomTopicActivation(
+  roomId: string,
+  topicId: string,
+  isActive: boolean,
+  channelId: string,
+): Promise<ChangedTopic> {
+  const { data } = await apiClient.put<ChangedTopic>(
+    roomResourcePath(roomId, channelId, `/topic/${encodeURIComponent(topicId)}/activation`),
+    { isActive },
   );
   return data;
 }
