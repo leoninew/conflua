@@ -22,7 +22,7 @@ CONFLUA_SERVER__PORT=9082
 
 ## CLI 与 MCP
 
-默认地址为 `http://127.0.0.1:9081`。使用包内 `conflua.exe --help` 验证 CLI，`conflua.exe mcp` 是 stdio MCP 入口。可把包目录加入 `PATH`，或在 MCP 配置中把 `command` 设为 `conflua.exe` 的绝对路径，参数为 `["mcp"]`。改端口后同步设置 `CONFLUA_URL`。
+默认地址为 `http://127.0.0.1:9081`。使用包内 `conflua.exe --help` 验证 CLI，`conflua.exe mcp` 是 stdio MCP 入口。CLI 默认输出文本；需要 JSON 时在命令前或末尾加 `-o json`。可把包目录加入 `PATH`，或在 MCP 配置中把 `command` 设为 `conflua.exe` 的绝对路径，参数为 `["mcp"]`。改端口后同步设置 `CONFLUA_URL`。
 
 ## 关闭窗口
 

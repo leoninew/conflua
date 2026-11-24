@@ -48,7 +48,7 @@ export const expectedPageFiles = [
 const expectedContentDirectories = ['guide', 'illustrations', 'reference']
 const expectedFrameworkFiles = ['hashmap.json', 'vp-icons.css']
 const acceptedSnapshotHash =
-  '62b41c236927b1aa76a7af2a79cbf42c173b78902c8ccd6c0478149365f73c26'
+  'b076e05029ec16955f9bfadee27152fe804048d7081324feae99936f3cf4936a'
 const allowedAssetExtensions = new Set(['.css', '.js', '.png', '.svg', '.woff2'])
 const acceptedSnapshotFiles = [
   'docs/guide/windows-desktop.md',

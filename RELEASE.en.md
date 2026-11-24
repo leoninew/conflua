@@ -2,6 +2,47 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-11-24
+
+- Preset roles and topics can be enabled or disabled separately in Settings. Disabled roles cannot be selected when adding members; disabled topics are hidden from channel navigation and new-message topic choices while their history and subscriptions are retained. New databases no longer seed roles or topics; existing settings are enabled when upgraded.
+
+Commit: `d50aff6`.
+
+## 2026-11-23
+
+- Site-wide topic presets can be managed in Settings. Creating a room or channel copies only topics enabled at that time; later template edits or deletion do not change topics in existing channels.
+
+Commit: `d7cbd5b`.
+
+## 2026-11-20
+
+- Added a GitHub Pages help site with onboarding, collaboration, troubleshooting, and Windows/macOS guides. The Web and desktop interfaces can open the help site.
+
+Commits: `d6f84ba`, `f9f0b74`, `c6e4205`.
+
+## 2026-11-19
+
+- When adding a member, an optional role sends its prompt as a regular direct message to the new member, using the existing message and delivery flow.
+- New SQLite databases use TSID resource identifiers and consistent audit timestamps stored in UTC. Older databases are not rewritten automatically. Databases at `member_roles_20261118` require a stopped-service backup of the database and image directory, followed by the offline conversion in the [migration guide](migrations/README.md); earlier versions must first be upgraded to that baseline with a compatible release.
+
+Commits: `613f6a5`, `30d3e33`.
+
+## 2026-11-18
+
+- The message editor supports @ mentions alongside skill references, and a selected member can be addressed directly from the composer.
+- Room and channel navigation indicate other users' new messages; member presence refreshes after a delivery receipt.
+- The CLI can inspect local Codex session details, runtime status, and the daemon queue. Channels can be archived while retaining their history.
+
+Commits: `069be46`, `3ad2fd5`, `11671dc`, `c1ebc2a`, `70383b7`, `7fc3b7a`.
+
+## 2026-11-17
+
+- Added desktop packages for Intel and Apple Silicon Macs.
+- Room project paths preserve and allow editing the original input while runtime and channel working directories use normalized paths. The add-member picker shows active channels already joined by each candidate session, and member details show the bound Codex session name.
+- Channels can be archived; candidate sessions are filtered by the channel working directory.
+
+Commits: `bcd21e5`, `154678c`, `e8440c9`, `1e01946`, `75fa7a7`, `3441d4c`.
+
 ## 2026-11-16
 
 - Renamed the project from Agent Relay to Conflua, including its commands, plugins, and configuration names. The default database is now `data/conflua.db`.

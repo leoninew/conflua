@@ -46,6 +46,30 @@ def test_no_arguments_displays_top_level_help(capsys: pytest.CaptureFixture[str]
     assert output.err == help_text
 
 
+def test_success_is_text_by_default_and_json_is_explicit(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        assert request.get_method() == "GET"
+        return BufferedResponse(200, {}, b"[]")
+
+    assert main(["room", "list"], opener=open_request) == 0
+    assert capsys.readouterr().out == "（无数据）\n"
+
+    assert main(["-o", "json", "room", "list"], opener=open_request) == 0
+    assert json.loads(capsys.readouterr().out) == {"requestId": None, "data": []}
+
+
+def test_failure_is_text_by_default(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("CONFLUA_CHANNEL_ID")
+    assert main(["topic", "list", ROOM]) == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err == "请显式指定频道 ID\n"
+
+
 def test_queue_clear_unknown_transport_result_is_not_retried(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -58,7 +82,11 @@ def test_queue_clear_unknown_transport_result_is_not_retried(
         raise URLError("connection lost")
 
     assert (
-        main(["queue", "clear", ROOM, "--member-id", "frontend-worker"], opener=fail_request) == 5
+        main(
+            ["queue", "clear", ROOM, "--member-id", "frontend-worker", "-o", "json"],
+            opener=fail_request,
+        )
+        == 5
     )
     payload = json.loads(capsys.readouterr().err)
     assert payload["error"]["code"] == "transport_error"
@@ -91,7 +119,7 @@ def test_channel_archive_posts_status_instead_of_deleting(
         calls.append(request)
         return BufferedResponse(200, {}, b'{"id":"channel-api","status":"archived"}')
 
-    assert main(["channel", "archive", ROOM, "channel-api"], opener=open_request) == 0
+    assert main(["channel", "archive", ROOM, "channel-api", "-o", "json"], opener=open_request) == 0
     assert calls[0].get_method() == "POST"
     assert urlsplit(calls[0].full_url).path == f"/api/room/{ROOM}/channel/channel-api/archive"
     assert json.loads(capsys.readouterr().out)["data"]["status"] == "archived"
@@ -108,7 +136,13 @@ def test_channel_resources_require_an_explicit_scope(
     def reject_request(request: Request, *, timeout: float) -> HttpResponse:
         raise AssertionError("A missing channel must not send a request")
 
-    assert main(["--session-id", "test-session", *arguments, ROOM], opener=reject_request) == 2
+    assert (
+        main(
+            ["--session-id", "test-session", *arguments, ROOM, "-o", "json"],
+            opener=reject_request,
+        )
+        == 2
+    )
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "channel_required"
 
 
@@ -135,7 +169,17 @@ def test_channel_creation_issues_id_then_creates_with_same_id(
 
     assert (
         main(
-            ["channel", "create", ROOM, "--name", "API", "--description", "Backend work"],
+            [
+                "channel",
+                "create",
+                ROOM,
+                "--name",
+                "API",
+                "--description",
+                "Backend work",
+                "-o",
+                "json",
+            ],
             opener=open_request,
         )
         == 0
@@ -170,6 +214,8 @@ def test_channel_creation_preserves_operation_id_when_response_is_unknown(
                 "--description",
                 "Backend work",
                 "--worktree",
+                "-o",
+                "json",
             ],
             opener=open_request,
         )
@@ -189,7 +235,7 @@ def test_clear_codex_rejects_old_conflua_response(capsys: pytest.CaptureFixture[
         assert request.get_method() == "DELETE"
         return BufferedResponse(200, {"X-Request-Id": "old-conflua"}, b'{"removedMessages": 1}')
 
-    assert main(["queue", "clear", ROOM, "--clear-codex"], opener=old_service) == 4
+    assert main(["queue", "clear", ROOM, "--clear-codex", "-o", "json"], opener=old_service) == 4
     payload = json.loads(capsys.readouterr().err)
     assert payload["requestId"] == "old-conflua" and payload["error"]["outcome"] == "unknown"
 
@@ -289,6 +335,8 @@ def test_publish_encodes_explicit_targets_and_publisher(
                 "--reply-to",
                 "original",
                 *targets,
+                "-o",
+                "json",
             ],
             opener=open_request,
         )

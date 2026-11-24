@@ -156,7 +156,7 @@ def test_codex_session_list_reports_daemon_failure(
 
     monkeypatch.setattr(CodexDriver, "list_sessions", list_sessions)
 
-    assert main(["codex", "session", "list"]) == 5
+    assert main(["codex", "session", "list", "-o", "json"]) == 5
     output = capsys.readouterr()
     assert not output.out
     assert json.loads(output.err)["error"]["code"] == "codex_session_list_failed"
@@ -285,7 +285,7 @@ def test_codex_queue_list_rejects_a_different_directory(
 
     monkeypatch.setattr(CodexDriver, "list_queue_entries", unexpected_query)
 
-    assert main(["codex", "queue", "list", session_id, "--cwd", str(tmp_path)]) == 5
+    assert main(["codex", "queue", "list", session_id, "--cwd", str(tmp_path), "-o", "json"]) == 5
     output = capsys.readouterr()
     assert not output.out
     assert json.loads(output.err)["error"]["code"] == "codex_session_directory_mismatch"
@@ -308,7 +308,7 @@ def test_codex_queue_list_distinguishes_empty_queue_and_unsupported_protocol(
         raise RpcRejected("Method not found", -32601)
 
     monkeypatch.setattr(CodexDriver, "list_queue_entries", unsupported_query)
-    assert main(["codex", "queue", "list", session_id]) == 5
+    assert main(["codex", "queue", "list", session_id, "-o", "json"]) == 5
     output = capsys.readouterr()
     assert not output.out
     assert json.loads(output.err)["error"]["code"] == "codex_queue_unsupported"

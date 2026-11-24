@@ -73,10 +73,7 @@ def _codex_display(value: str | None) -> str:
     show_default=True,
     help="按完整目录匹配，不包含子目录",
 )
-@click.option(
-    "-o", "--output", type=click.Choice(("text", "json")), default="text", show_default=True
-)
-def codex_session_list(cwd: Path, output: str) -> ApiResult | None:
+def codex_session_list(cwd: Path) -> ApiResult | None:
     from websockets.exceptions import WebSocketException
 
     from conflua.domain.rooms.rules import normalize_workspace_path
@@ -108,6 +105,7 @@ def codex_session_list(cwd: Path, output: str) -> ApiResult | None:
             }
         )
     rows.sort(key=lambda row: row["id"], reverse=True)
+    output = click.get_current_context().find_root().meta["output"]
     if output == "json":
         return ApiResult(rows, request_id=None)
     click.echo(f"{'ID':36}  {'DAEMON':10}  {'STATUS':10}  NAME")
@@ -146,10 +144,7 @@ def _read_codex_session(
     type=click.Path(exists=True, file_okay=False, resolve_path=True, path_type=Path),
     help="核对会话的完整目录",
 )
-@click.option(
-    "-o", "--output", type=click.Choice(("text", "json")), default="text", show_default=True
-)
-def codex_session_get(session_id: UUID, cwd: Path | None, output: str) -> ApiResult | None:
+def codex_session_get(session_id: UUID, cwd: Path | None) -> ApiResult | None:
     from conflua.domain.rooms.rules import normalize_workspace_path
     from conflua.infrastructure.codex.processes import running_session_ids
 
@@ -171,6 +166,7 @@ def codex_session_get(session_id: UUID, cwd: Path | None, output: str) -> ApiRes
         "model": session.model,
         "reasoningEffort": session.reasoning_effort,
     }
+    output = click.get_current_context().find_root().meta["output"]
     if output == "json":
         return ApiResult(data, request_id=None)
     for label, value in zip(
@@ -194,10 +190,7 @@ def codex_queue_commands() -> None:
     type=click.Path(exists=True, file_okay=False, resolve_path=True, path_type=Path),
     help="核对会话的完整目录",
 )
-@click.option(
-    "-o", "--output", type=click.Choice(("text", "json")), default="text", show_default=True
-)
-def codex_queue_list(session_id: UUID, cwd: Path | None, output: str) -> ApiResult | None:
+def codex_queue_list(session_id: UUID, cwd: Path | None) -> ApiResult | None:
     from websockets.exceptions import WebSocketException
 
     from conflua.infrastructure.codex.driver import RpcDisconnected, RpcRejected
@@ -213,6 +206,7 @@ def codex_queue_list(session_id: UUID, cwd: Path | None, output: str) -> ApiResu
             ) from exc
         raise ConfluaClientError(5, "codex_queue_list_failed", "无法查询 Codex 等待队列") from exc
 
+    output = click.get_current_context().find_root().meta["output"]
     if output == "json":
         return ApiResult(
             {

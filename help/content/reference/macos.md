@@ -33,7 +33,7 @@ CONFLUA_CODEX__COMMAND='["/absolute/path/to/codex", "app-server", "proxy"]'
 /Applications/Conflua.app/Contents/MacOS/conflua --help
 ```
 
-MCP 的 `command` 可设为 `/Applications/Conflua.app/Contents/MacOS/conflua`，参数为 `["mcp"]`。CLI/MCP 连接已启动的桌面服务；改端口后同步设置 `CONFLUA_URL`。
+MCP 的 `command` 可设为 `/Applications/Conflua.app/Contents/MacOS/conflua`，参数为 `["mcp"]`。CLI 默认输出文本；需要 JSON 时在命令前或末尾加 `-o json`。CLI/MCP 连接已启动的桌面服务；改端口后同步设置 `CONFLUA_URL`。
 
 ## 签名与 Gatekeeper
 

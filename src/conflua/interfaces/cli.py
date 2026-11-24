@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import cast
 
 import click
@@ -21,8 +21,37 @@ from conflua.interfaces.cmds.topic import topic_commands
 from conflua.interfaces.dto import ApiResult
 
 
+class OutputGroup(click.Group):
+    """Accept the global output option before or after the command path."""
+
+    def parse_args(self, context: click.Context, args: list[str]) -> list[str]:
+        output_args: list[str] = []
+        remaining: list[str] = []
+        index = 0
+        while index < len(args):
+            argument = args[index]
+            if (
+                argument in ("-o", "--output")
+                and index + 1 < len(args)
+                and args[index + 1] in ("text", "json")
+            ):
+                output_args.append(argument)
+                output_args.append(args[index + 1])
+                index += 1
+            elif argument.startswith("--output=") and argument.partition("=")[2] in (
+                "text",
+                "json",
+            ):
+                output_args.append(argument)
+            else:
+                remaining.append(argument)
+            index += 1
+        return super().parse_args(context, output_args + remaining)
+
+
 @click.group(
     context_settings={"help_option_names": ["-h", "--help"]},
+    cls=OutputGroup,
     commands=[
         mcp_server,
         codex_commands,
@@ -63,6 +92,14 @@ from conflua.interfaces.dto import ApiResult
     show_envvar=True,
     help="单次 HTTP 请求超时秒数",
 )
+@click.option(
+    "-o",
+    "--output",
+    type=click.Choice(("text", "json")),
+    default="text",
+    show_default=True,
+    help="输出格式；仅显式选择 json 时输出 JSON",
+)
 @click.pass_context
 def cli(
     context: click.Context,
@@ -70,8 +107,10 @@ def cli(
     timeout: float,
     session_id: str | None,
     channel_id: str | None,
+    output: str,
 ) -> None:
     """管理 Conflua 聊天室和查询本机 Codex 会话。"""
+    context.meta["output"] = output
     if context.invoked_subcommand == "codex":
         return
     if session_id is None and context.invoked_subcommand != "mcp":
@@ -86,30 +125,96 @@ def cli(
 
 
 @cli.result_callback()
-def emit_result(result: ApiResult | None, **_options: object) -> None:
+@click.pass_context
+def emit_result(context: click.Context, /, result: ApiResult | None, **_options: object) -> None:
     if result is not None:
-        _emit_success(result)
+        _emit_success(result, context.meta["output"])
 
 
-def _emit_success(result: ApiResult) -> None:
-    print(
-        json.dumps(
-            {"requestId": result.request_id, "data": result.data},
-            ensure_ascii=False,
-            indent=2,
+def _emit_success(result: ApiResult, output: str) -> None:
+    if output == "json":
+        print(
+            json.dumps(
+                {"requestId": result.request_id, "data": result.data},
+                ensure_ascii=False,
+                indent=2,
+            )
         )
-    )
+        return
+    _emit_text(result.data)
 
 
-def _emit_failure(failure: ConfluaClientError) -> None:
-    print(
-        json.dumps(
-            {"requestId": failure.request_id, "error": failure.error},
-            ensure_ascii=False,
-            indent=2,
-        ),
-        file=sys.stderr,
-    )
+def _emit_failure(failure: ConfluaClientError, output: str = "text") -> None:
+    if output == "json":
+        print(
+            json.dumps(
+                {"requestId": failure.request_id, "error": failure.error},
+                ensure_ascii=False,
+                indent=2,
+            ),
+            file=sys.stderr,
+        )
+        return
+    click.echo(failure.error.get("message", "请求失败"), err=True)
+
+
+def _emit_text(value: object) -> None:
+    lines = _text_lines(value)
+    if lines:
+        click.echo("\n".join(lines))
+
+
+def _text_lines(value: object, *, indent: int = 0) -> list[str]:
+    prefix = " " * indent
+    if isinstance(value, Mapping):
+        if not value:
+            return [f"{prefix}（无数据）"]
+        lines: list[str] = []
+        for key, item in value.items():
+            label = str(key)
+            if isinstance(item, (Mapping, list, tuple)):
+                lines.append(f"{prefix}{label}:")
+                lines.extend(_text_lines(item, indent=indent + 2))
+            else:
+                lines.append(f"{prefix}{label}: {_text_value(item)}")
+        return lines
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return [f"{prefix}（无数据）"]
+        lines = []
+        for item in value:
+            if isinstance(item, (Mapping, list, tuple)):
+                lines.append(f"{prefix}-")
+                lines.extend(_text_lines(item, indent=indent + 2))
+            else:
+                lines.append(f"{prefix}- {_text_value(item)}")
+        return lines
+    return [f"{prefix}{_text_value(value)}"]
+
+
+def _text_value(value: object) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    return str(value)
+
+
+def _output_from_arguments(arguments: Sequence[str] | None) -> str:
+    values = list(arguments) if arguments is not None else sys.argv[1:]
+    for index, argument in enumerate(values):
+        if (
+            argument in ("-o", "--output")
+            and index + 1 < len(values)
+            and values[index + 1] in ("text", "json")
+        ):
+            return values[index + 1]
+        if argument.startswith("--output=") and argument.partition("=")[2] in (
+            "text",
+            "json",
+        ):
+            return argument.partition("=")[2]
+    return "text"
 
 
 def main(
@@ -130,13 +235,19 @@ def main(
         if not (sys.argv[1:] if arguments is None else arguments):
             failure.show()
             return failure.exit_code
-        _emit_failure(ConfluaClientError(2, "invalid_arguments", failure.format_message()))
+        _emit_failure(
+            ConfluaClientError(2, "invalid_arguments", failure.format_message()),
+            _output_from_arguments(arguments),
+        )
         return 2
     except click.Abort:
-        _emit_failure(ConfluaClientError(130, "interrupted", "请求已中断"))
+        _emit_failure(
+            ConfluaClientError(130, "interrupted", "请求已中断"),
+            _output_from_arguments(arguments),
+        )
         return 130
     except ConfluaClientError as failure:
-        _emit_failure(failure)
+        _emit_failure(failure, _output_from_arguments(arguments))
         return failure.exit_code
 
 
