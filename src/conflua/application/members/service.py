@@ -8,7 +8,9 @@ from uuid import uuid4
 from conflua.application.dto.members import (
     ChangedMember,
     CreatedMember,
+    CreatedSessionMember,
     CreateMember,
+    CreateSessionMember,
     MemberInterruptResult,
     SessionCandidate,
     SessionInfo,
@@ -18,6 +20,9 @@ from conflua.application.dto.messages import CreateMessage
 from conflua.application.dto.session_models import SessionModelCatalog, UpdateSessionModel
 from conflua.application.member_roles.service import MemberRoleService
 from conflua.application.members.sessions import (
+    SessionCreationPartialError,
+    SessionCreationRejected,
+    SessionCreationUnknown,
     SessionDriver,
     SessionInterruptRejected,
     SessionModelRejected,
@@ -26,7 +31,7 @@ from conflua.application.members.sessions import (
 from conflua.application.messages.service import MessageService
 from conflua.application.rooms.ports import RoomStore
 from conflua.domain.identifiers import new_tsid
-from conflua.domain.rooms.errors import RoomConflictError
+from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
 from conflua.domain.rooms.members import (
     observation_cutoff,
     rename_member,
@@ -34,6 +39,11 @@ from conflua.domain.rooms.members import (
     validate_join,
 )
 from conflua.domain.rooms.models import Member, RoomState, Session
+from conflua.domain.rooms.rules import (
+    normalize_workspace_identity,
+    normalize_workspace_path,
+    validate_member,
+)
 
 T = TypeVar("T")
 
@@ -121,6 +131,18 @@ class MemberService:
     def _validate_add(state: RoomState, request: CreateMember) -> None:
         validate_join(state, request.name, request.topic_ids, request.session_id)
 
+    @staticmethod
+    def _validate_create(state: RoomState, request: CreateSessionMember, working_path: str) -> None:
+        validate_member(state, request.name, request.topic_ids)
+        requested_path = normalize_workspace_path(request.cwd or working_path)
+        if normalize_workspace_identity(requested_path) != normalize_workspace_identity(
+            working_path
+        ):
+            raise RoomInputError(
+                "创建会话的工作目录必须与目标频道一致",
+                code="session_directory_mismatch",
+            )
+
     def update_member(self, room_id: str, member_id: str, request: UpdateMember) -> ChangedMember:
         with self.store.write() as rooms:
             state = rooms.resources(room_id)
@@ -185,6 +207,16 @@ class MemberService:
             raise SessionUnavailableError(
                 "Codex 返回的会话身份不匹配", code="session_identity_mismatch"
             )
+        return self._join_info(room_id, request, info, roles=roles)
+
+    def _join_info(
+        self,
+        room_id: str,
+        request: CreateMember,
+        info: SessionInfo,
+        *,
+        roles: MemberRoleService | None = None,
+    ) -> CreatedMember:
         if not info.usable:
             raise RoomConflictError(
                 info.unavailable_reason or "所选 Codex 会话当前不可用",
@@ -239,6 +271,56 @@ class MemberService:
                 session=session.model_copy(deep=True),
                 metadata=rooms.metadata(room_id),
             )
+
+    def create(
+        self,
+        room_id: str,
+        request: CreateSessionMember,
+        *,
+        roles: MemberRoleService | None = None,
+    ) -> CreatedSessionMember:
+        with self.store.read() as rooms:
+            state = rooms.resources(room_id)
+            working_path = rooms.working_path(room_id)
+            self._validate_create(state, request, working_path)
+        requested_path = normalize_workspace_path(request.cwd or working_path)
+
+        try:
+            info = self.driver.create_session(requested_path, request.model)
+        except SessionCreationRejected as exc:
+            raise RoomConflictError(str(exc), code=exc.code) from exc
+        except SessionCreationUnknown as exc:
+            raise SessionUnavailableError(str(exc), code=exc.code) from exc
+
+        try:
+            joined = self._join_info(
+                room_id,
+                CreateMember(
+                    name=request.name,
+                    topic_ids=request.topic_ids,
+                    session_id=info.id,
+                    role_id=request.role_id,
+                ),
+                info,
+                roles=roles,
+            )
+        except Exception as exc:
+            raise SessionCreationPartialError(
+                "Codex 会话已创建，但加入聊天室失败；请使用返回的 sessionId 执行 member add",
+                session_id=info.id,
+            ) from exc
+        return CreatedSessionMember(
+            **joined.model_dump(),
+            channel_id=self._channel_id(room_id),
+            requested_model=request.model,
+            provider=info.provider,
+            model=info.model,
+            cwd=info.cwd,
+        )
+
+    def _channel_id(self, room_id: str) -> str:
+        with self.store.read() as rooms:
+            return rooms.resources(room_id).channel_id
 
     def _inspect_presence(self, session_id: str, logger: logging.Logger) -> SessionInfo | None:
         try:

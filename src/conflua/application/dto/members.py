@@ -107,3 +107,28 @@ class CreateMember(UpdateMember):
         if not value:
             raise ValueError("Session ID cannot be blank")
         return value
+
+
+class CreateSessionMember(UpdateMember):
+    model: str = Field(min_length=1, max_length=200)
+    cwd: str | None = Field(default=None, min_length=1, max_length=500)
+    topic_ids: list[str] = Field(default_factory=list)
+    role_id: str | None = Field(default=None, min_length=1)
+
+    @field_validator("model", "cwd")
+    @classmethod
+    def strip_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Field cannot be blank")
+        return value
+
+
+class CreatedSessionMember(CreatedMember):
+    channel_id: str
+    requested_model: str
+    provider: str
+    model: str | None = None
+    cwd: str | None = None

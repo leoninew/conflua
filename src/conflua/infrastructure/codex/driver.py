@@ -39,6 +39,8 @@ from conflua.application.dto.delivery import (
 from conflua.application.dto.members import MemberInterruptResult, SessionInfo, SessionStatus
 from conflua.application.dto.session_models import SessionModelCatalog, UpdateSessionModel
 from conflua.application.members.sessions import (
+    SessionCreationRejected,
+    SessionCreationUnknown,
     SessionInterruptRejected,
     SessionModelRejected,
     SessionUnavailableError,
@@ -353,6 +355,48 @@ class CodexDriver:
                     replace(info, archived=result[sid].archived) if sid in result else info
                 )
         return list(result.values())
+
+    @staticmethod
+    def _model_matches(requested: str, session: SessionInfo) -> bool:
+        if session.model is None:
+            return False
+        return requested in {session.model, f"{session.provider}/{session.model}"}
+
+    def create_session(self, working_path: str, model: str) -> SessionInfo:
+        try:
+            with ProxyRpc(self.command, self.timeout) as rpc:
+                try:
+                    result = rpc.call(
+                        "thread/start",
+                        {
+                            "cwd": working_path,
+                            "model": model,
+                        },
+                    )
+                except RpcRejected as exc:
+                    raise SessionCreationRejected(
+                        "Codex 拒绝创建会话", code="session_create_rejected"
+                    ) from exc
+                info = self._session(result.get("thread"))
+                if info.cwd is None:
+                    raise RpcDisconnected("Created Codex session has no working directory")
+                if normalize_workspace_identity(info.cwd) != normalize_workspace_identity(
+                    working_path
+                ):
+                    raise RpcDisconnected("Created Codex session directory does not match")
+                if not self._model_matches(model, info):
+                    raise RpcDisconnected("Created Codex session model does not match")
+                return info
+        except SessionCreationRejected:
+            raise
+        except (ProxyConfigurationError, FileNotFoundError, PermissionError) as exc:
+            raise SessionCreationRejected(
+                "Codex 共享 daemon 启动配置不可用", code="codex_daemon_unavailable"
+            ) from exc
+        except (ConnectionError, TimeoutError, RpcDisconnected, ConnectionClosed, OSError) as exc:
+            raise SessionCreationUnknown(
+                "Codex 会话创建结果待确认，请先查询会话，不要重复创建"
+            ) from exc
 
     def _session_history(
         self, rpc: ProxyRpc, working_path: str | None, *, archived: bool

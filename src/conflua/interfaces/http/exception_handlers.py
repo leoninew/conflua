@@ -4,7 +4,10 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from conflua.application.capabilities.ports import CapabilityUnavailableError
-from conflua.application.members.sessions import SessionUnavailableError
+from conflua.application.members.sessions import (
+    SessionCreationPartialError,
+    SessionUnavailableError,
+)
 from conflua.application.preferences.ports import PreferenceReadError, PreferenceWriteError
 from conflua.domain.rooms.errors import (
     RoomConflictError,
@@ -19,6 +22,7 @@ from conflua.interfaces.http.middleware import log_request_failure
 def register_exception_handlers(app: FastAPI) -> None:
     app.exception_handler(PreferenceReadError)(preferences_exception_handler)
     app.exception_handler(PreferenceWriteError)(preferences_exception_handler)
+    app.exception_handler(SessionCreationPartialError)(session_creation_partial_handler)
     app.exception_handler(SessionUnavailableError)(session_unavailable_handler)
     app.exception_handler(CapabilityUnavailableError)(session_unavailable_handler)
     app.exception_handler(StarletteHTTPException)(http_exception_handler)
@@ -90,3 +94,19 @@ async def session_unavailable_handler(
         "Codex metadata unavailable request_id=%s", response.headers["X-Request-Id"], exc_info=exc
     )
     return response
+
+
+async def session_creation_partial_handler(
+    request: Request, exc: SessionCreationPartialError
+) -> JSONResponse:
+    return error_json_response(
+        request,
+        409,
+        str(exc),
+        code=exc.code,
+        extra={
+            "outcome": "partial",
+            "sessionId": exc.session_id,
+            "recovery": "member_add",
+        },
+    )

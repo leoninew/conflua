@@ -23,6 +23,30 @@ def member_sessions(client: ConfluaClient, room_id: str) -> ApiResult:
     return client.member_sessions(room_id)
 
 
+@member_commands.command("create", help="创建指定模型的 Codex 会话并加入当前频道")
+@click.argument("room_id")
+@click.option("--name", required=True, help="聊天室中的成员名称")
+@click.option("-m", "--model", required=True, help="完整模型值，例如 sub2api/gpt-6.1-terra")
+@click.option(
+    "--cwd",
+    type=click.Path(exists=True, file_okay=False, resolve_path=True, path_type=str),
+    help="创建会话的工作目录；省略时使用当前频道目录",
+)
+@click.option("--topic-id", multiple=True, help="订阅话题，可重复；省略时不订阅话题")
+@click.option("--role-id", help="创建后发送给成员的角色 ID")
+@click.pass_obj
+def member_create(
+    client: ConfluaClient,
+    room_id: str,
+    name: str,
+    model: str,
+    cwd: str | None,
+    topic_id: tuple[str, ...],
+    role_id: str | None,
+) -> ApiResult:
+    return client.member_create(room_id, name, model, cwd, list(topic_id), role_id)
+
+
 @member_commands.command("add", help="添加已存在的会话为成员")
 @click.argument("room_id")
 @click.option("--session-id", required=True)

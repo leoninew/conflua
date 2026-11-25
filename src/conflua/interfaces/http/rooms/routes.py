@@ -8,7 +8,9 @@ from conflua.application.dto.images import UploadedImage
 from conflua.application.dto.members import (
     ChangedMember,
     CreatedMember,
+    CreatedSessionMember,
     CreateMember,
+    CreateSessionMember,
     MemberInterruptResult,
     SessionCandidate,
     UpdateMember,
@@ -239,6 +241,16 @@ def get_publication(
 @channel_router.get("/session")
 def list_sessions(room_id: str, service: MemberServiceDependency) -> list[SessionCandidate]:
     return service.candidates(room_id)
+
+
+@channel_router.post("/session", status_code=201)
+def create_session_member(
+    room_id: str,
+    request: CreateSessionMember,
+    service: MemberCreationServiceDependency,
+    roles: MemberRoleServiceDependency,
+) -> CreatedSessionMember:
+    return service.create(room_id, request, roles=roles)
 
 
 @channel_router.get("/session/{session_id}/member")

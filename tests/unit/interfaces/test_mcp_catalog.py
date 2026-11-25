@@ -26,6 +26,7 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "member_list",
         "member_sessions",
         "member_add",
+        "member_create",
         "member_update",
         "member_delete",
         "member_catalog",
@@ -62,6 +63,15 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
     assert {"topic_ids", "mentioned_member_ids"} <= set(publish.input_schema["properties"])
     assert "to_console" not in publish.input_schema["properties"]
     assert "as_member" not in publish.input_schema["properties"]
+    create = tools["member_create"]
+    assert set(create.input_schema["required"]) == {
+        "room_id",
+        "channel_id",
+        "name",
+        "model",
+    }
+    assert "cwd" in create.input_schema["properties"]
+    assert create.annotations and create.annotations.open_world_hint
     assert "member_id" not in tools["member_catalog"].input_schema["properties"]
     assert publish.annotations and publish.annotations.idempotent_hint
     for name in ("member_context", "member_sessions"):

@@ -1,6 +1,7 @@
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request
@@ -403,3 +404,49 @@ def test_member_commands_send_empty_subscriptions_when_topics_are_omitted(
     assert payload["name"] == "协作成员" and payload["topicIds"] == []
     if action == "add":
         assert payload["sessionId"] == "candidate"
+
+
+def test_member_create_sends_model_directory_and_topics(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[Request] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        calls.append(request)
+        return BufferedResponse(201, {}, b'{"sessionId":"session","memberId":"member"}')
+
+    assert (
+        main(
+            [
+                "member",
+                "create",
+                ROOM,
+                "--name",
+                "副手",
+                "-m",
+                "sub2api/gpt-6.1-terra",
+                "--cwd",
+                str(tmp_path),
+                "--topic-id",
+                "backend",
+                "--role-id",
+                "reviewer",
+                "-o",
+                "json",
+            ],
+            opener=open_request,
+        )
+        == 0
+    )
+
+    assert len(calls) == 1 and calls[0].get_method() == "POST"
+    assert urlsplit(calls[0].full_url).path == f"/api/room/{ROOM}/channel/channel-default/session"
+    assert isinstance(calls[0].data, bytes)
+    assert json.loads(calls[0].data) == {
+        "name": "副手",
+        "model": "sub2api/gpt-6.1-terra",
+        "cwd": str(tmp_path),
+        "topicIds": ["backend"],
+        "roleId": "reviewer",
+    }
+    assert json.loads(capsys.readouterr().out)["data"]["sessionId"] == "session"

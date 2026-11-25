@@ -45,6 +45,7 @@ WRITE_TOOLS = frozenset(
         "topic_delete",
         "member_sessions",
         "member_add",
+        "member_create",
         "member_update",
         "member_delete",
         "member_context",
@@ -136,6 +137,11 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "to discover channels; pass channel_id explicitly for channel operations. "
             "For a new channel, first use channel_issue_id, then call channel_create once with "
             "that ID. For an unknown outcome, use channel_get with the same ID. "
+            "To create a Codex deputy, call member_create with explicit room_id, channel_id, "
+            "name and the complete model value; cwd defaults to the channel working directory. "
+            "A successful response contains sessionId and memberId. If the response reports a "
+            "partial join, use that sessionId with member_add; if creation is unknown, query "
+            "member_sessions or codex session get before taking any action and do not retry. "
             "Publish explicit messages "
             "using topics and/or member mentions; ordinary model output is not published. "
             "Human recipients never enter the Codex queue. queue_list reads active unfinished "
@@ -298,7 +304,13 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                 destructive_hint=name.endswith(("_update", "_delete")) or name == "queue_clear",
                 idempotent_hint=read_only or name == "message_publish",
                 open_world_hint=name
-                in {"message_publish", "member_sessions", "member_add", "queue_clear"},
+                in {
+                    "message_publish",
+                    "member_sessions",
+                    "member_add",
+                    "member_create",
+                    "queue_clear",
+                },
             ),
         )
     return server

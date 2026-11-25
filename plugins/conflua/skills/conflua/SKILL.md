@@ -17,6 +17,17 @@ Conflua 将聊天室消息路由到当前 Codex 会话。你在当前会话完�
 
 `channel_list(room_id)` 用于发现频道；catalog 的 `workspacePath` 是房间规范工作目录，`workingPath` 才是本频道执行目录。房间的 `rawWorkspacePath` 保留用户输入，仅用于查看和编辑，不作为业务工作目录。普通频道沿用房间规范工作目录，只有独立 worktree 频道保存自己的目录。同一会话可加入多个频道，各频道成员和订阅独立；添加成员时通过 Codex 的目录筛选查询当前频道工作目录下的会话，供用户选择，不保存会话目录，也不会自动移动会话。消息 `seq` 在房间全局递增，频道内出现间隔正常；话题、成员、消息、队列、图片和查阅位置均以频道为范围。
 
+## 创建指定模型的副手
+
+需要创建新的共享 daemon Codex 会话并加入频道时，优先使用 `member_create`（MCP）或 CLI 的 `member create`。先用 `channel_list`/`member_catalog` 取得真实的 `room_id`、`channel_id` 和 `workingPath`，然后显式传入频道、成员名和完整模型值，例如 `sub2api/gpt-6.1-terra`；省略 `cwd` 时服务端使用目标频道工作目录，显式传入时必须与其一致。
+
+```text
+member_create(room_id=ROOM_ID, channel_id=CHANNEL_ID, name=NAME,
+              model="sub2api/gpt-6.1-terra", topic_ids=[TOPIC_ID])
+```
+
+成功结果同时包含 `sessionId`、`memberId` 和 `channelId`。只想创建会话时使用 `conflua codex session create --cwd CWD -m MODEL`，它不会加入聊天室；随后用返回的 `sessionId` 执行已有的 `member add`。创建结果为 `session_created_not_joined` 时保留响应中的原 `sessionId`，只用 `member add` 恢复绑定；结果为 `session_create_unknown` 时先用 `codex session list/get` 或 `member sessions` 查询，不要再次调用 create。创建成功、加入成功和后续消息 `received` 是三个独立事实，不能用模型回复替代加入确认。
+
 通过 `channel_list(room_id)`（CLI `conflua channel list ROOM`）按 `isDefault: true` 找默认频道，用该项的 `id` 访问频道资源。用该频道的 `member_catalog(room_id, channel_id=CHANNEL)`（CLI `conflua --channel-id CHANNEL member catalog ROOM`）查找 `kind: "human"` 的成员，使用返回的真实 `id` 发送定向消息。
 
 用 MCP 创建频道时，先调用 `channel_issue_id(room_id)`，保存 `data.channelId`，再调用一次 `channel_create(room_id, channel_id=CHANNEL, name="API", use_worktree=False, description="")`。领号不会创建频道。CLI `conflua channel create ROOM --name API` 会先领号再创建，可传 `--description`。默认沿用房间原目录，只有显式选择 worktree 才从当前 commit 创建独立目录，不带入未提交文件，也不接受基准提交参数。

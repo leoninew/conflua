@@ -163,6 +163,53 @@ def test_codex_session_list_reports_daemon_failure(
     assert "internal connection detail" not in output.err
 
 
+def test_codex_session_create_uses_shared_driver_and_returns_model_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session_id = "01234567-89ab-cdef-0123-456789abcdef"
+
+    def create_session(_driver: CodexDriver, working_path: str, model: str) -> SessionInfo:
+        assert working_path == normalize_workspace_path(str(tmp_path))
+        assert model == "sub2api/gpt-6.1-terra"
+        return SessionInfo(
+            session_id,
+            "sub2api",
+            "未命名会话",
+            "idle",
+            model="gpt-6.1-terra",
+            cwd=working_path,
+        )
+
+    monkeypatch.setattr(CodexDriver, "create_session", create_session)
+    monkeypatch.setenv("CONFLUA_URL", "invalid-http-address")
+
+    assert (
+        main(
+            [
+                "codex",
+                "session",
+                "create",
+                "--cwd",
+                str(tmp_path),
+                "-m",
+                "sub2api/gpt-6.1-terra",
+                "-o",
+                "json",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["data"] == {
+        "id": session_id,
+        "name": "未命名会话",
+        "cwd": normalize_workspace_path(str(tmp_path)),
+        "status": "idle",
+        "modelProvider": "sub2api",
+        "model": "gpt-6.1-terra",
+        "requestedModel": "sub2api/gpt-6.1-terra",
+    }
+
+
 def test_codex_session_get_reports_directory_model_and_runtime_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

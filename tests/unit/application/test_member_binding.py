@@ -4,9 +4,18 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from conflua.application.dto.members import CreateMember, SessionChannel, SessionInfo, SessionStatus
+from conflua.application.dto.members import (
+    CreateMember,
+    CreateSessionMember,
+    SessionChannel,
+    SessionInfo,
+    SessionStatus,
+)
 from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import (
+    SessionCreationPartialError,
+    SessionCreationRejected,
+    SessionCreationUnknown,
     SessionDriver,
     SessionUnavailableError,
 )
@@ -76,6 +85,85 @@ def test_join_stores_session_metadata_without_a_directory(
     )
     assert member.session.id == "fresh" and member.session.name == "Original"
     assert "projectPath" not in member.session.model_dump(by_alias=True)
+
+
+def test_create_session_uses_channel_directory_and_joins_the_confirmed_session(
+    room_store: MagicMock, room_repository: Mock, session_driver: Mock
+) -> None:
+    session_driver.create_session.return_value = SessionInfo(
+        "fresh", "sub2api", "New session", "idle", model="gpt-6.1-terra", cwd="D:/project"
+    )
+
+    created = MemberService(room_store, session_driver).create(
+        "conflua",
+        CreateSessionMember(name="New member", model="sub2api/gpt-6.1-terra", topic_ids=[]),
+    )
+
+    session_driver.create_session.assert_called_once_with("d:/project", "sub2api/gpt-6.1-terra")
+    assert created.session_id == "fresh"
+    assert created.channel_id == "channel-default"
+    assert created.session.model_dump() == {
+        "id": "fresh",
+        "name": "New session",
+        "provider": "sub2api",
+        "presence": "available",
+        "observed_at": created.session.observed_at,
+    }
+    assert room_repository.save_resources.call_count == 1
+
+
+def test_create_session_rejects_a_different_directory_before_start(
+    room_store: MagicMock, session_driver: Mock
+) -> None:
+    with pytest.raises(RoomInputError, match="工作目录"):
+        MemberService(room_store, session_driver).create(
+            "conflua",
+            CreateSessionMember(name="New member", model="sub2api/gpt-6.1-terra", cwd="D:/other"),
+        )
+
+    session_driver.create_session.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        (SessionCreationRejected("rejected"), RoomConflictError),
+        (SessionCreationUnknown("unknown"), SessionUnavailableError),
+    ],
+)
+def test_create_session_maps_driver_outcomes_without_joining(
+    room_store: MagicMock,
+    room_repository: Mock,
+    session_driver: Mock,
+    failure: Exception,
+    error: type[Exception],
+) -> None:
+    session_driver.create_session.side_effect = failure
+
+    with pytest.raises(error):
+        MemberService(room_store, session_driver).create(
+            "conflua", CreateSessionMember(name="New member", model="provider/model")
+        )
+
+    room_repository.save_resources.assert_not_called()
+
+
+def test_create_session_preserves_session_id_when_join_write_fails(
+    room_store: MagicMock, room_repository: Mock, session_driver: Mock
+) -> None:
+    session_driver.create_session.return_value = SessionInfo(
+        "fresh", "provider", "New session", "idle", model="model", cwd="D:/project"
+    )
+    room_repository.save_resources.side_effect = RoomConflictError(
+        "database conflict", code="session_already_joined"
+    )
+
+    with pytest.raises(SessionCreationPartialError) as caught:
+        MemberService(room_store, session_driver).create(
+            "conflua", CreateSessionMember(name="New member", model="provider/model")
+        )
+
+    assert caught.value.session_id == "fresh"
 
 
 @pytest.mark.parametrize("working_path", ["d:/project", "d:/worktrees/feature"])

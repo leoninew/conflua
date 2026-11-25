@@ -65,6 +65,66 @@ def _codex_display(value: str | None) -> str:
     return "".join(character if character.isprintable() else " " for character in value)
 
 
+def _session_data(session: SessionInfo, *, requested_model: str | None = None) -> dict[str, object]:
+    data: dict[str, object] = {
+        "id": session.id,
+        "name": session.name,
+        "cwd": session.cwd,
+        "status": session.status,
+        "modelProvider": session.provider,
+        "model": session.model,
+    }
+    if requested_model is not None:
+        data["requestedModel"] = requested_model
+    return data
+
+
+@codex_session_commands.command("create", help="在共享 daemon 中创建指定模型的 Codex 会话")
+@click.option(
+    "--cwd",
+    type=click.Path(exists=True, file_okay=False, resolve_path=True, path_type=Path),
+    default=".",
+    show_default=True,
+    help="会话工作目录，必须是绝对目录",
+)
+@click.option("-m", "--model", required=True, help="完整模型值，例如 sub2api/gpt-6.1-terra")
+def codex_session_create(cwd: Path, model: str) -> ApiResult | None:
+    from websockets.exceptions import WebSocketException
+
+    from conflua.application.members.sessions import SessionCreationRejected, SessionCreationUnknown
+    from conflua.domain.rooms.rules import normalize_workspace_path
+    from conflua.infrastructure.codex.driver import RpcDisconnected, RpcRejected
+
+    try:
+        working_path = normalize_workspace_path(str(cwd))
+        session = _codex_driver().create_session(working_path, model)
+    except SessionCreationRejected as exc:
+        raise ConfluaClientError(3, exc.code, str(exc), outcome="rejected") from exc
+    except SessionCreationUnknown as exc:
+        raise ConfluaClientError(5, exc.code, str(exc), outcome="unknown") from exc
+    except (OSError, ValueError, RpcDisconnected, RpcRejected, WebSocketException) as exc:
+        raise ConfluaClientError(
+            5, "codex_session_create_failed", "无法创建本机共享 Codex daemon 会话"
+        ) from exc
+
+    data = _session_data(session, requested_model=model)
+    output = click.get_current_context().find_root().meta["output"]
+    if output == "json":
+        return ApiResult(data, request_id=None)
+    for label, key in (
+        ("ID", "id"),
+        ("NAME", "name"),
+        ("CWD", "cwd"),
+        ("STATUS", "status"),
+        ("PROVIDER", "modelProvider"),
+        ("MODEL", "model"),
+        ("REQUESTED", "requestedModel"),
+    ):
+        value = _codex_display(str(data[key]) if data[key] is not None else None)
+        click.echo(f"{label:10}  {value}")
+    return None
+
+
 @codex_session_commands.command("list", help="列出指定目录未归档的 Codex 会话及其状态")
 @click.option(
     "--cwd",

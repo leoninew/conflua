@@ -219,15 +219,23 @@ class ConfluaClient:
             message = f"Conflua 返回 HTTP {status}，错误响应不符合约定"
         else:
             request_id = body_request_id
+        server_outcome = _string(error.get("outcome"))
         rejected = 400 <= status < 500
-        raise ConfluaClientError(
+        failure = ConfluaClientError(
             3 if rejected else 4,
             api_code,
             message,
             request_id=request_id,
             http_status=status,
-            outcome=("rejected" if rejected else "unknown") if is_write else None,
+            outcome=(server_outcome or ("rejected" if rejected else "unknown"))
+            if is_write
+            else None,
         )
+        for key in ("sessionId", "recovery"):
+            value = _string(error.get(key))
+            if value is not None:
+                failure.error[key] = value
+        raise failure
 
     def room_list(self) -> ApiResult:
         """List the available chatrooms."""
@@ -362,6 +370,27 @@ class ConfluaClient:
             f"{self._channel_path(room_id)}/member",
             body={"sessionId": session_id, "name": name, "topicIds": topic_ids or []},
         )
+
+    def member_create(
+        self,
+        room_id: str,
+        name: str,
+        model: str,
+        cwd: str | None = None,
+        topic_ids: list[str] | None = None,
+        role_id: str | None = None,
+    ) -> ApiResult:
+        """Create a Codex session in the channel directory and join it as a member."""
+        body: dict[str, object] = {
+            "name": name,
+            "model": model,
+            "topicIds": topic_ids or [],
+        }
+        if cwd is not None:
+            body["cwd"] = cwd
+        if role_id is not None:
+            body["roleId"] = role_id
+        return self.request("POST", f"{self._channel_path(room_id)}/session", body=body)
 
     def member_update(
         self, room_id: str, member_id: str, name: str, topic_ids: list[str] | None = None

@@ -27,6 +27,7 @@ def error_json_response(
     *,
     code: str | None = None,
     headers: Mapping[str, str] | None = None,
+    extra: Mapping[str, object] | None = None,
 ) -> JSONResponse:
     request_id = ensure_request_id(request)
     try:
@@ -42,9 +43,16 @@ def error_json_response(
         message = detail
     error_code = code or default_code
     request.state.error_kind = error_code
+    content: dict[str, object] = {
+        "code": error_code,
+        "error": message,
+        "requestId": request_id,
+    }
+    if extra:
+        content.update(extra)
     response = JSONResponse(
         status_code=status_code,
-        content={"code": error_code, "error": message, "requestId": request_id},
+        content=content,
     )
     if headers:
         for name, value in headers.items():

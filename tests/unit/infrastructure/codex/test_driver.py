@@ -7,6 +7,7 @@ from pytest import MonkeyPatch
 
 from conflua.application.delivery.ports import InputHistoryUnavailable
 from conflua.application.dto.delivery import InputPage, ReceivedInput
+from conflua.application.members.sessions import SessionCreationRejected, SessionCreationUnknown
 from conflua.infrastructure.codex.driver import (
     CodexDriver,
     ProxyRpc,
@@ -225,6 +226,49 @@ def test_directory_query_includes_loaded_session_without_history(
         "thread/loaded/list",
         "thread/read",
     ]
+
+
+def test_create_session_passes_the_complete_model_and_confirms_thread_metadata(
+    history_rpc: Mock,
+) -> None:
+    history_rpc.call.return_value = {
+        "thread": {
+            "id": "created",
+            "modelProvider": "sub2api",
+            "model": "gpt-6.1-terra",
+            "cwd": "D:/Work/project",
+            "status": {"type": "idle"},
+        }
+    }
+
+    session = CodexDriver(["unused"], 1).create_session("D:/Work/project", "sub2api/gpt-6.1-terra")
+
+    assert session.id == "created"
+    assert session.provider == "sub2api"
+    assert session.model == "gpt-6.1-terra"
+    history_rpc.call.assert_called_once_with(
+        "thread/start", {"cwd": "D:/Work/project", "model": "sub2api/gpt-6.1-terra"}
+    )
+
+
+def test_create_session_does_not_retry_explicit_rejection(history_rpc: Mock) -> None:
+    history_rpc.call.side_effect = RpcRejected("model unavailable", -32602)
+
+    with pytest.raises(SessionCreationRejected) as caught:
+        CodexDriver(["unused"], 1).create_session("D:/Work/project", "missing/model")
+
+    assert caught.value.code == "session_create_rejected"
+    history_rpc.call.assert_called_once()
+
+
+def test_create_session_marks_connection_loss_as_unknown(history_rpc: Mock) -> None:
+    history_rpc.call.side_effect = TimeoutError("private")
+
+    with pytest.raises(SessionCreationUnknown) as caught:
+        CodexDriver(["unused"], 1).create_session("D:/Work/project", "provider/model")
+
+    assert caught.value.code == "session_create_unknown"
+    history_rpc.call.assert_called_once()
 
 
 def test_connected_sessions_only_reads_requested_loaded_ids(history_rpc: Mock) -> None:
