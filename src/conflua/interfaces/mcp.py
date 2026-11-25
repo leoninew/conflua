@@ -19,6 +19,7 @@ READ_TOOLS = frozenset(
     {
         "room_list",
         "room_get",
+        "activity",
         "queue_list",
         "room_metadata",
         "room_events",
@@ -26,33 +27,51 @@ READ_TOOLS = frozenset(
         "member_list",
         "member_catalog",
         "member_positions",
+        "member_model",
         "message_list",
         "message_get",
+        "message_updates",
         "publication_get",
         "delivery_list",
         "delivery_get",
         "channel_list",
         "channel_get",
+        "image_read",
+        "member_role_list",
     }
 )
 
 WRITE_TOOLS = frozenset(
     {
         "room_create",
+        "room_update",
+        "room_delete",
+        "room_clear",
         "queue_clear",
+        "queue_delete_message",
         "topic_create",
         "topic_update",
+        "topic_set_activation",
         "topic_delete",
         "member_sessions",
         "member_add",
         "member_create",
         "member_update",
+        "member_interrupt",
+        "member_model_update",
         "member_delete",
         "member_context",
         "message_publish",
         "channel_issue_id",
         "channel_create",
         "channel_archive",
+        "channel_update",
+        "channel_delete",
+        "image_upload",
+        "member_role_create",
+        "member_role_update",
+        "member_role_set_activation",
+        "member_role_delete",
     }
 )
 
@@ -64,10 +83,19 @@ def _tool_handler(
     scoped = action.__name__ not in {
         "room_list",
         "room_create",
+        "room_update",
+        "room_delete",
         "channel_list",
         "channel_get",
         "channel_create",
         "channel_archive",
+        "channel_update",
+        "channel_delete",
+        "member_role_list",
+        "member_role_create",
+        "member_role_update",
+        "member_role_set_activation",
+        "member_role_delete",
     }
 
     @wraps(action)
@@ -144,6 +172,11 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "member_sessions or codex session get before taking any action and do not retry. "
             "Publish explicit messages "
             "using topics and/or member mentions; ordinary model output is not published. "
+            "message_publish rejects empty targets before HTTP. "
+            "Use member_interrupt and member_model_update for member control, and the "
+            "member-role tools for global role CRUD. "
+            "activity and message_updates are channel-scoped; image_upload reads a local path "
+            "and returns URL metadata, while image_read returns the binary endpoint URL. "
             "Human recipients never enter the Codex queue. queue_list reads active unfinished "
             "deliveries; delivery_list and delivery_get preserve history, including deletedAt. "
             "queue_clear defaults to Conflua only. Set clear_codex=true only when authorized to "
@@ -301,8 +334,9 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             structured_output=False,
             annotations=ToolAnnotations(
                 read_only_hint=read_only,
-                destructive_hint=name.endswith(("_update", "_delete")) or name == "queue_clear",
-                idempotent_hint=read_only or name == "message_publish",
+                destructive_hint=name.endswith(("_update", "_delete", "_activation"))
+                or name in {"queue_clear", "queue_delete_message", "room_clear"},
+                idempotent_hint=read_only or name in {"message_publish", "image_upload"},
                 open_world_hint=name
                 in {
                     "message_publish",
@@ -310,6 +344,7 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                     "member_add",
                     "member_create",
                     "queue_clear",
+                    "image_upload",
                 },
             ),
         )

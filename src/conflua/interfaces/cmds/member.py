@@ -79,6 +79,34 @@ def member_delete(client: ConfluaClient, room_id: str, member_id: str) -> ApiRes
     return client.member_delete(room_id, member_id)
 
 
+@member_commands.command("interrupt", help="中断成员当前运行轮次")
+@click.argument("room_id")
+@click.argument("member_id")
+@click.pass_obj
+def member_interrupt(client: ConfluaClient, room_id: str, member_id: str) -> ApiResult:
+    return client.member_interrupt(room_id, member_id)
+
+
+@member_commands.command("model", help="读取成员会话模型目录")
+@click.argument("room_id")
+@click.argument("member_id")
+@click.pass_obj
+def member_model(client: ConfluaClient, room_id: str, member_id: str) -> ApiResult:
+    return client.member_model(room_id, member_id)
+
+
+@member_commands.command("model-update", help="设置成员后续轮次使用的模型")
+@click.argument("room_id")
+@click.argument("member_id")
+@click.option("--session-id", required=True)
+@click.option("-m", "--model", required=True)
+@click.pass_obj
+def member_model_update(
+    client: ConfluaClient, room_id: str, member_id: str, session_id: str, model: str
+) -> ApiResult:
+    return client.member_model_update(room_id, member_id, session_id, model)
+
+
 @member_commands.command("catalog", help="查看聊天室、同伴、话题及自身订阅")
 @click.argument("room_id")
 @click.argument("member_id", required=False)

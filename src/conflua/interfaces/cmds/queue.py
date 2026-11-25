@@ -43,3 +43,11 @@ def queue_clear(
     clear_codex: bool,
 ) -> ApiResult:
     return client.queue_clear(room_id, topic_id, member_id, clear_codex=clear_codex)
+
+
+@queue_commands.command("delete", help="清空单条消息的未完成投递，保留历史")
+@click.argument("room_id")
+@click.argument("message_id")
+@click.pass_obj
+def queue_delete(client: ConfluaClient, room_id: str, message_id: str) -> ApiResult:
+    return client.queue_delete_message(room_id, message_id)

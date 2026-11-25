@@ -450,3 +450,111 @@ def test_member_create_sends_model_directory_and_topics(
         "roleId": "reviewer",
     }
     assert json.loads(capsys.readouterr().out)["data"]["sessionId"] == "session"
+
+
+def test_publish_requires_a_topic_or_mention_before_http(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def reject_request(request: Request, *, timeout: float) -> HttpResponse:
+        raise AssertionError("An empty publication target must not send HTTP")
+
+    assert (
+        main(
+            [
+                "message",
+                "publish",
+                ROOM,
+                "--publication-id",
+                "publication",
+                "--content",
+                "内容",
+                "-o",
+                "json",
+            ],
+            opener=reject_request,
+        )
+        == 2
+    )
+    error = json.loads(capsys.readouterr().err)
+    assert error["error"]["code"] == "message_targets_required"
+
+
+def test_extended_resource_methods_use_expected_paths_and_bodies() -> None:
+    calls: list[Request] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        calls.append(request)
+        return BufferedResponse(200, {}, b"{}")
+
+    client = ConfluaClient("http://unused", 10, opener=open_request, channel_id="channel-default")
+    client.room_update(ROOM, "Renamed", "D:/workspace")
+    client.room_delete(ROOM)
+    client.room_clear(ROOM)
+    client.channel_update(ROOM, "channel-other", "API", "Backend")
+    client.channel_delete(ROOM, "channel-other")
+    client.topic_set_activation(ROOM, "topic", False)
+    client.member_interrupt(ROOM, "member")
+    client.member_model_update(ROOM, "member", "session", "sub2api/gpt-6.1-terra")
+    client.activity(ROOM)
+    client.message_updates(ROOM, ["message"], ["retained"], "topic", "member", "needle")
+    client.queue_delete_message(ROOM, "message")
+    client.member_role_create("Reviewer", "Review changes")
+    client.member_role_set_activation("role", False)
+
+    assert [(request.get_method(), urlsplit(request.full_url).path) for request in calls] == [
+        ("PATCH", f"/api/room/{ROOM}"),
+        ("DELETE", f"/api/room/{ROOM}"),
+        ("POST", f"/api/room/{ROOM}/channel/channel-default/clear"),
+        ("PATCH", f"/api/room/{ROOM}/channel/channel-other"),
+        ("DELETE", f"/api/room/{ROOM}/channel/channel-other"),
+        ("PUT", f"/api/room/{ROOM}/channel/channel-default/topic/topic/activation"),
+        ("POST", f"/api/room/{ROOM}/channel/channel-default/member/member/interrupt"),
+        ("PATCH", f"/api/room/{ROOM}/channel/channel-default/member/member/model"),
+        ("GET", f"/api/room/{ROOM}/channel/channel-default/activity"),
+        ("POST", f"/api/room/{ROOM}/channel/channel-default/message/updates"),
+        ("DELETE", f"/api/room/{ROOM}/channel/channel-default/queue/message"),
+        ("POST", "/api/member-role"),
+        ("PUT", "/api/member-role/role/activation"),
+    ]
+    assert json.loads(calls[0].data or b"{}") == {
+        "name": "Renamed",
+        "workspacePath": "D:/workspace",
+    }
+    assert json.loads(calls[5].data or b"{}") == {"isActive": False}
+    assert json.loads(calls[7].data or b"{}") == {
+        "sessionId": "session",
+        "model": "sub2api/gpt-6.1-terra",
+    }
+    assert json.loads(calls[9].data or b"{}") == {
+        "messageIds": ["message"],
+        "retainedIds": ["retained"],
+        "topicId": "topic",
+        "memberId": "member",
+        "keyword": "needle",
+    }
+
+
+def test_image_upload_encodes_one_local_file_as_multipart(
+    tmp_path: Path,
+) -> None:
+    image = tmp_path / "screen shot.png"
+    image.write_bytes(b"png-bytes")
+    calls: list[Request] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        calls.append(request)
+        return BufferedResponse(201, {}, b'{"id":"image"}')
+
+    client = ConfluaClient("http://unused", 10, opener=open_request, channel_id="channel-default")
+    result = client.image_upload(ROOM, str(image))
+
+    assert result.data == {"id": "image"}
+    request = calls[0]
+    assert request.get_method() == "POST"
+    assert urlsplit(request.full_url).path == f"/api/room/{ROOM}/channel/channel-default/image"
+    assert request.headers["Content-type"].startswith("multipart/form-data; boundary=")
+    assert request.data and b'name="file"' in request.data
+    assert b'filename="screen shot.png"' in request.data
+    assert b"Content-Type: image/png" in request.data
+    boundary = request.headers["Content-type"].split("boundary=", 1)[1]
+    assert request.data.endswith(f"--{boundary}--\r\n".encode())

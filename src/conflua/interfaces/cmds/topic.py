@@ -43,3 +43,12 @@ def topic_update(
 @click.pass_obj
 def topic_delete(client: ConfluaClient, room_id: str, topic_id: str) -> ApiResult:
     return client.topic_delete(room_id, topic_id)
+
+
+@topic_commands.command("activation", help="启用或停用话题")
+@click.argument("room_id")
+@click.argument("topic_id")
+@click.option("--active/--inactive", default=True)
+@click.pass_obj
+def topic_activation(client: ConfluaClient, room_id: str, topic_id: str, active: bool) -> ApiResult:
+    return client.topic_set_activation(room_id, topic_id, active)

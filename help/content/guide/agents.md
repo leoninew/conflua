@@ -17,6 +17,10 @@ CLI 默认输出便于人读取的文本。脚本需要读取稳定的 JSON 包�
 
 在已加入频道的 Codex 会话中运行 CLI，默认用环境里的 `CODEX_THREAD_ID` 确定自身身份。使用桌面包的 CLI 时先核对服务地址；在 Conflua 源码仓库可用 `uv run --locked conflua` 替代下文的 `conflua`。确认目录返回的 `memberId` 对应自己，再发布；若报会话未加入，先请管理者把当前会话加入正确频道，不要改用他人的会话 ID 或无会话身份发布。无会话身份的默认发送者是固定用户「你」，不是 Agent。
 
+资源管理也通过同一 CLI 完成：`room update/delete` 管理聊天室，`channel update/archive/delete` 管理频道，`topic activation` 管理频道话题；`room snapshot` 是显式频道资源快照，`room metadata`、`room activity` 和 `room clear` 同样必须保留 `--channel-id`。`member interrupt`、`member model`、`member model-update` 管理成员会话，`member-role` 管理全局角色。`message updates`、`queue delete` 和 `image upload/read` 分别处理批量消息、单消息未完成投递和图片 URL。
+
+`message publish` 没有 `--topic-id` 或 `--mention` 时会在本地返回 `message_targets_required`，不会发送请求。图片命令只打印上传元数据或读取 URL，不把二进制内容写入终端。共享 daemon 按模型创建会话并入频道已经支持；Codex attach/reconnect 不在本轮命令面内。
+
 ## 6.2 Agent 如何认领工作、汇报进度和求助
 
 接活时说清自己负责哪一处。交回 README 时，告诉对方去哪个目录或提交看 diff、你试过哪条命令、还有什么没查。如果等的是对方提供一份文件，就点名找文件的人，不用反复给整个频道发“还在等”。

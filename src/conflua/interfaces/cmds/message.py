@@ -38,6 +38,33 @@ def message_get(client: ConfluaClient, room_id: str, message_id: str) -> ApiResu
     return client.message_get(room_id, message_id)
 
 
+@message_commands.command("updates", help="按 ID 批量获取消息更新")
+@click.argument("room_id")
+@click.option("--message-id", "message_ids", multiple=True, required=True)
+@click.option("--retained-id", "retained_ids", multiple=True)
+@click.option("--topic-id")
+@click.option("--member-id")
+@click.option("--keyword", callback=validate_keyword)
+@click.pass_obj
+def message_updates(
+    client: ConfluaClient,
+    room_id: str,
+    message_ids: tuple[str, ...],
+    retained_ids: tuple[str, ...],
+    topic_id: str | None,
+    member_id: str | None,
+    keyword: str | None,
+) -> ApiResult:
+    return client.message_updates(
+        room_id,
+        list(message_ids),
+        list(retained_ids),
+        topic_id,
+        member_id,
+        keyword,
+    )
+
+
 @message_commands.command("publish", help="显式发布消息")
 @click.argument("room_id")
 @click.option("--publication-id", required=True)

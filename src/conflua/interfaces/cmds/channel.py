@@ -42,3 +42,23 @@ def channel_get(client: ConfluaClient, room_id: str, channel_id: str) -> ApiResu
 @click.pass_obj
 def channel_archive(client: ConfluaClient, room_id: str, channel_id: str) -> ApiResult:
     return client.channel_archive(room_id, channel_id)
+
+
+@channel_commands.command("update")
+@click.argument("room_id")
+@click.argument("channel_id")
+@click.option("--name", required=True)
+@click.option("--description", default="")
+@click.pass_obj
+def channel_update(
+    client: ConfluaClient, room_id: str, channel_id: str, name: str, description: str
+) -> ApiResult:
+    return client.channel_update(room_id, channel_id, name, description)
+
+
+@channel_commands.command("delete")
+@click.argument("room_id")
+@click.argument("channel_id")
+@click.pass_obj
+def channel_delete(client: ConfluaClient, room_id: str, channel_id: str) -> ApiResult:
+    return client.channel_delete(room_id, channel_id)

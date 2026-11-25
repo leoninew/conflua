@@ -12,8 +12,10 @@ from conflua.interfaces.client import ConfluaClient, ConfluaClientError, Request
 from conflua.interfaces.cmds.channel import channel_commands
 from conflua.interfaces.cmds.codex import codex_commands
 from conflua.interfaces.cmds.delivery import delivery_commands
+from conflua.interfaces.cmds.image import image_commands
 from conflua.interfaces.cmds.mcp import mcp_server
 from conflua.interfaces.cmds.member import member_commands
+from conflua.interfaces.cmds.member_role import member_role_commands
 from conflua.interfaces.cmds.message import message_commands
 from conflua.interfaces.cmds.queue import queue_commands
 from conflua.interfaces.cmds.room import room_commands
@@ -62,6 +64,8 @@ class OutputGroup(click.Group):
         message_commands,
         queue_commands,
         delivery_commands,
+        image_commands,
+        member_role_commands,
     ],
 )
 @click.option(
