@@ -43,7 +43,6 @@ class RoomReader:
     def snapshot(
         self,
         room_id: str,
-        topic_id: str | None = None,
         *,
         member_id: str | None = None,
         keyword: str | None = None,
@@ -54,7 +53,6 @@ class RoomReader:
             metadata = repository.metadata(room_id)
             page = repository.page(
                 room_id,
-                topic_id=topic_id,
                 member_id=member_id,
                 keyword=keyword,
                 before_seq=before_seq,
@@ -66,7 +64,6 @@ class RoomReader:
         self,
         room_id: str,
         *,
-        topic_id: str | None = None,
         member_id: str | None = None,
         keyword: str | None = None,
         before_seq: int | None = None,
@@ -76,7 +73,6 @@ class RoomReader:
             repository.room(room_id)
             return repository.page(
                 room_id,
-                topic_id=topic_id,
                 member_id=member_id,
                 keyword=keyword,
                 before_seq=before_seq,
@@ -92,7 +88,6 @@ class RoomReader:
         self,
         room_id: str,
         *,
-        topic_id: str | None = None,
         member_id: str | None = None,
         before_seq: int | None = None,
         limit: int = 50,
@@ -101,7 +96,6 @@ class RoomReader:
             repository.room(room_id)
             return repository.queue(
                 room_id,
-                topic_id=topic_id,
                 member_id=member_id,
                 before_seq=before_seq,
                 limit=limit,

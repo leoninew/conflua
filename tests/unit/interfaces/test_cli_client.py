@@ -15,6 +15,12 @@ ROOM = "conflua"
 ISSUED_CHANNEL_ID = "0000000000124"
 
 
+def request_body(request: Request) -> bytes:
+    body = request.data
+    assert isinstance(body, bytes)
+    return body
+
+
 @pytest.fixture(autouse=True)
 def operator_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
@@ -65,7 +71,7 @@ def test_failure_is_text_by_default(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.delenv("CONFLUA_CHANNEL_ID")
-    assert main(["topic", "list", ROOM]) == 2
+    assert main(["room", "metadata", ROOM]) == 2
     output = capsys.readouterr()
     assert output.out == ""
     assert output.err == "请显式指定频道 ID\n"
@@ -101,10 +107,10 @@ def test_channel_scope_applies_to_resource_requests_and_preserves_discovery(
 
     def open_request(request: Request, *, timeout: float) -> HttpResponse:
         calls.append(request)
-        payload = b'{"topics":[]}' if request.full_url.endswith("/metadata") else b"[]"
+        payload = b'{"members":[]}' if request.full_url.endswith("/metadata") else b"[]"
         return BufferedResponse(200, {}, payload)
 
-    assert main(["--channel-id", "channel-api", "topic", "list", ROOM], opener=open_request) == 0
+    assert main(["--channel-id", "channel-api", "room", "metadata", ROOM], opener=open_request) == 0
     assert urlsplit(calls[-1].full_url).path == f"/api/room/{ROOM}/channel/channel-api/metadata"
     capsys.readouterr()
     assert main(["--channel-id", "channel-api", "channel", "list", ROOM], opener=open_request) == 0
@@ -127,7 +133,7 @@ def test_channel_archive_posts_status_instead_of_deleting(
 
 
 @pytest.mark.parametrize(
-    "arguments", [["topic", "list"], ["room", "get"], ["member", "catalog"], ["message", "list"]]
+    "arguments", [["room", "metadata"], ["room", "get"], ["member", "catalog"], ["message", "list"]]
 )
 def test_channel_resources_require_an_explicit_scope(
     arguments: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -289,30 +295,27 @@ def test_client_encodes_base_path_and_query_values() -> None:
         return BufferedResponse(200, {"x-request-id": "request-encoding"}, b"[]")
 
     client = ConfluaClient("http://localhost/conflua/", 4, opener=open_request)
-    result = client.request("GET", "/api/room", params={"topic_id": "话题 +&", "limit": 10})
+    result = client.request("GET", "/api/room", params={"keyword": "关键词 +&", "limit": 10})
     url = urlsplit(calls[0].full_url)
     assert url.path == "/conflua/api/room"
-    assert parse_qs(url.query) == {"topic_id": ["话题 +&"], "limit": ["10"]}
+    assert parse_qs(url.query) == {"keyword": ["关键词 +&"], "limit": ["10"]}
     assert result.request_id == "request-encoding"
 
 
 @pytest.mark.parametrize(
-    ("targets", "topic_ids", "mentions", "publisher"),
+    ("targets", "mentions", "publisher"),
     [
-        (["--topic-id", "backend"], ["backend"], [], None),
-        (["--mention", "frontend-worker"], [], ["frontend-worker"], None),
+        (["--mention", "frontend-worker"], ["frontend-worker"], None),
         (
-            ["--topic-id", "frontend", "--topic-id", "backend", "--mention", "test-worker"],
-            ["frontend", "backend"],
-            ["test-worker"],
+            ["--mention", "frontend-worker", "--mention", "test-worker"],
+            ["frontend-worker", "test-worker"],
             None,
         ),
-        (["--mention", "user", "--as-member", "coordinator"], [], ["user"], "coordinator"),
+        (["--mention", "user", "--as-member", "coordinator"], ["user"], "coordinator"),
     ],
 )
 def test_publish_encodes_explicit_targets_and_publisher(
     targets: list[str],
-    topic_ids: list[str],
     mentions: list[str],
     publisher: str | None,
     capsys: pytest.CaptureFixture[str],
@@ -353,7 +356,6 @@ def test_publish_encodes_explicit_targets_and_publisher(
     assert json.loads(calls[0].data) == {
         "publicationId": "publication",
         "content": "请核对接口与路由",
-        "topicIds": topic_ids,
         "mentionedMemberIds": mentions,
         "replyToMessageId": "original",
     }
@@ -372,20 +374,20 @@ def test_queue_clear_codex_flag_is_opt_in(capsys: pytest.CaptureFixture[str]) ->
 
     for options in ([], ["--clear-codex"]):
         assert (
-            main(["queue", "clear", ROOM, "--topic-id", "frontend", *options], opener=open_request)
+            main(["queue", "clear", ROOM, "--member-id", "frontend", *options], opener=open_request)
             == 0
         )
         capsys.readouterr()
     assert all(request.get_method() == "DELETE" for request in calls)
-    assert parse_qs(urlsplit(calls[0].full_url).query) == {"topic_id": ["frontend"]}
+    assert parse_qs(urlsplit(calls[0].full_url).query) == {"member_id": ["frontend"]}
     assert parse_qs(urlsplit(calls[1].full_url).query) == {
-        "topic_id": ["frontend"],
+        "member_id": ["frontend"],
         "clear_codex": ["true"],
     }
 
 
 @pytest.mark.parametrize("action", ["add", "update"])
-def test_member_commands_send_empty_subscriptions_when_topics_are_omitted(
+def test_member_commands_send_name_and_existing_session_for_add(
     action: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     calls: list[Request] = []
@@ -401,12 +403,13 @@ def test_member_commands_send_empty_subscriptions_when_topics_are_omitted(
     assert calls[0].get_method() == ("POST" if action == "add" else "PATCH")
     assert isinstance(calls[0].data, bytes)
     payload = json.loads(calls[0].data)
-    assert payload["name"] == "协作成员" and payload["topicIds"] == []
     if action == "add":
-        assert payload["sessionId"] == "candidate"
+        assert payload == {"name": "协作成员", "sessionId": "candidate"}
+    else:
+        assert payload == {"name": "协作成员"}
 
 
-def test_member_create_sends_model_directory_and_topics(
+def test_member_create_sends_model_and_directory(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     calls: list[Request] = []
@@ -427,10 +430,6 @@ def test_member_create_sends_model_directory_and_topics(
                 "sub2api/gpt-6.1-terra",
                 "--cwd",
                 str(tmp_path),
-                "--topic-id",
-                "backend",
-                "--role-id",
-                "reviewer",
                 "-o",
                 "json",
             ],
@@ -446,13 +445,11 @@ def test_member_create_sends_model_directory_and_topics(
         "name": "副手",
         "model": "sub2api/gpt-6.1-terra",
         "cwd": str(tmp_path),
-        "topicIds": ["backend"],
-        "roleId": "reviewer",
     }
     assert json.loads(capsys.readouterr().out)["data"]["sessionId"] == "session"
 
 
-def test_publish_requires_a_topic_or_mention_before_http(
+def test_publish_requires_a_member_target_before_http(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     def reject_request(request: Request, *, timeout: float) -> HttpResponse:
@@ -492,14 +489,11 @@ def test_extended_resource_methods_use_expected_paths_and_bodies() -> None:
     client.room_clear(ROOM)
     client.channel_update(ROOM, "channel-other", "API", "Backend")
     client.channel_delete(ROOM, "channel-other")
-    client.topic_set_activation(ROOM, "topic", False)
     client.member_interrupt(ROOM, "member")
     client.member_model_update(ROOM, "member", "session", "sub2api/gpt-6.1-terra")
     client.activity(ROOM)
-    client.message_updates(ROOM, ["message"], ["retained"], "topic", "member", "needle")
+    client.message_updates(ROOM, ["message"], ["retained"], "member", "needle")
     client.queue_delete_message(ROOM, "message")
-    client.member_role_create("Reviewer", "Review changes")
-    client.member_role_set_activation("role", False)
 
     assert [(request.get_method(), urlsplit(request.full_url).path) for request in calls] == [
         ("PATCH", f"/api/room/{ROOM}"),
@@ -507,28 +501,23 @@ def test_extended_resource_methods_use_expected_paths_and_bodies() -> None:
         ("POST", f"/api/room/{ROOM}/channel/channel-default/clear"),
         ("PATCH", f"/api/room/{ROOM}/channel/channel-other"),
         ("DELETE", f"/api/room/{ROOM}/channel/channel-other"),
-        ("PUT", f"/api/room/{ROOM}/channel/channel-default/topic/topic/activation"),
         ("POST", f"/api/room/{ROOM}/channel/channel-default/member/member/interrupt"),
         ("PATCH", f"/api/room/{ROOM}/channel/channel-default/member/member/model"),
         ("GET", f"/api/room/{ROOM}/channel/channel-default/activity"),
         ("POST", f"/api/room/{ROOM}/channel/channel-default/message/updates"),
         ("DELETE", f"/api/room/{ROOM}/channel/channel-default/queue/message"),
-        ("POST", "/api/member-role"),
-        ("PUT", "/api/member-role/role/activation"),
     ]
-    assert json.loads(calls[0].data or b"{}") == {
+    assert json.loads(request_body(calls[0])) == {
         "name": "Renamed",
         "workspacePath": "D:/workspace",
     }
-    assert json.loads(calls[5].data or b"{}") == {"isActive": False}
-    assert json.loads(calls[7].data or b"{}") == {
+    assert json.loads(request_body(calls[6])) == {
         "sessionId": "session",
         "model": "sub2api/gpt-6.1-terra",
     }
-    assert json.loads(calls[9].data or b"{}") == {
+    assert json.loads(request_body(calls[8])) == {
         "messageIds": ["message"],
         "retainedIds": ["retained"],
-        "topicId": "topic",
         "memberId": "member",
         "keyword": "needle",
     }
@@ -553,8 +542,9 @@ def test_image_upload_encodes_one_local_file_as_multipart(
     assert request.get_method() == "POST"
     assert urlsplit(request.full_url).path == f"/api/room/{ROOM}/channel/channel-default/image"
     assert request.headers["Content-type"].startswith("multipart/form-data; boundary=")
-    assert request.data and b'name="file"' in request.data
-    assert b'filename="screen shot.png"' in request.data
-    assert b"Content-Type: image/png" in request.data
+    body = request_body(request)
+    assert b'name="file"' in body
+    assert b'filename="screen shot.png"' in body
+    assert b"Content-Type: image/png" in body
     boundary = request.headers["Content-type"].split("boundary=", 1)[1]
-    assert request.data.endswith(f"--{boundary}--\r\n".encode())
+    assert body.endswith(f"--{boundary}--\r\n".encode())

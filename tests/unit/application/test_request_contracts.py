@@ -7,10 +7,10 @@ from conflua.application.dto.messages import CreateMessage
 @pytest.mark.parametrize(
     ("payload", "error"),
     [
-        ({"content": "   ", "topicIds": ["frontend"]}, "content cannot be blank"),
+        ({"content": "   ", "mentionedMemberIds": ["frontend-worker"]}, "content cannot be blank"),
         (
-            {"content": "必须选择投递目标", "topicIds": [], "mentionedMemberIds": []},
-            "requires a topic or a directly mentioned member",
+            {"content": "必须选择投递目标", "mentionedMemberIds": []},
+            "requires a directly mentioned member",
         ),
     ],
 )

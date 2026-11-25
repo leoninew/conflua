@@ -47,9 +47,9 @@ def create_sqlite_engine(path: Path | URL) -> Engine:
 
 
 def insertion_order(
-    table: Literal["rooms", "topics", "sessions", "members", "messages", "deliveries"],
+    table: Literal["rooms", "sessions", "members", "messages", "deliveries"],
 ) -> ColumnElement[int]:
-    if table not in {"rooms", "topics", "sessions", "members", "messages", "deliveries"}:
+    if table not in {"rooms", "sessions", "members", "messages", "deliveries"}:
         raise ValueError(f"Unsupported insertion-order table: {table!r}")
     return literal_column(f"{table}.rowid", Integer)
 

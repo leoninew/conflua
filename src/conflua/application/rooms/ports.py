@@ -17,12 +17,11 @@ from conflua.application.dto.rooms import (
     RoomSnapshot,
 )
 from conflua.application.messages.ports import MessageRepository
-from conflua.application.topic_templates.ports import TopicTemplateReader
 from conflua.application.transactions import RepositoryScope
 from conflua.domain.rooms.models import Member, Message, Room, RoomState
 
 
-class RoomRepository(TopicTemplateReader, Protocol):
+class RoomRepository(Protocol):
     def channel_message_heads(self) -> list[ChannelMessageHead]: ...
     def working_path(self, room_id: str) -> str: ...
     def rooms(self) -> list[Room]: ...
@@ -77,7 +76,6 @@ class RoomQueries(Protocol):
     def snapshot(
         self,
         room_id: str,
-        topic_id: str | None = None,
         *,
         member_id: str | None = None,
         keyword: str | None = None,
@@ -88,7 +86,6 @@ class RoomQueries(Protocol):
         self,
         room_id: str,
         *,
-        topic_id: str | None = None,
         member_id: str | None = None,
         keyword: str | None = None,
         before_seq: int | None = None,
@@ -99,7 +96,6 @@ class RoomQueries(Protocol):
         self,
         room_id: str,
         *,
-        topic_id: str | None = None,
         member_id: str | None = None,
         before_seq: int | None = None,
         limit: int = 50,

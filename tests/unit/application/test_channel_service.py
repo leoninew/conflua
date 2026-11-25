@@ -8,7 +8,7 @@ from conflua.application.channels.service import ChannelService
 from conflua.application.dto.channels import CreateChannel
 from conflua.domain.identifiers import is_tsid
 from conflua.domain.rooms.errors import RoomConflictError
-from conflua.domain.rooms.models import RoomState, TopicTemplate
+from conflua.domain.rooms.models import RoomState
 
 
 @pytest.mark.parametrize("use_worktree", [False, True])
@@ -19,8 +19,6 @@ def test_channel_creation_supplies_initial_resources_to_persistence(
     repository.room.return_value = room_state.room
     repository.channel_id_exists.return_value = False
     repository.workspace_exists.return_value = False
-    template = TopicTemplate(id="template", name="Planning", description="Plan the next change")
-    repository.list_topic_templates.return_value = [template]
     store = MagicMock(spec=ChannelStore)
     store.write.return_value.__enter__.return_value = repository
     driver = Mock(spec=WorktreeDriver)
@@ -45,8 +43,6 @@ def test_channel_creation_supplies_initial_resources_to_persistence(
     assert state.working_path == channel.working_path
     assert len(state.members) == 1 and state.members[0].kind == "human"
     assert is_tsid(state.members[0].id)
-    (topic,) = state.topics
-    assert topic.name == template.name and topic.created_at == channel.created_at
     if use_worktree:
         assert channel.working_path == (tmp_path / room_state.room.id / channel.id).as_posix()
         driver.inspect.assert_called_once_with(room_state.room.workspace_path)

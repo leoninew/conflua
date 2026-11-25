@@ -90,7 +90,12 @@ describe("room API", () => {
 
   it("sends a scoped batch body and a separate lightweight activity request", async () => {
     const signal = new AbortController().signal;
-    const query = { messageIds: ["changed"], retainedIds: [], topicId: "topic", keyword: "needle" };
+    const query = {
+      messageIds: ["changed"],
+      retainedIds: [],
+      memberId: "worker",
+      keyword: "needle",
+    };
     await fetchRoomMessageUpdates("room/a", query, signal, "channel/b");
     expect(adapterMock.mock.calls[0][0]).toMatchObject({
       method: "post",
@@ -153,7 +158,6 @@ describe("room API", () => {
     await fetchRoom(
       "conflua",
       {
-        topicId: "frontend",
         memberId: "frontend-worker",
         keyword: "接口%_",
         beforeSeq: 80,
@@ -167,7 +171,6 @@ describe("room API", () => {
         method: "get",
         url: "/api/room/conflua/channel/channel-default/snapshot",
         params: {
-          topic_id: "frontend",
           member_id: "frontend-worker",
           keyword: "接口%_",
           before_seq: 80,
@@ -220,7 +223,6 @@ describe("room API", () => {
     const request: CreateMessage = {
       publicationId: "test-publication",
       content: "核对契约",
-      topicIds: ["frontend", "backend"],
       mentionedMemberIds: ["test-worker"],
       replyToMessageId: "msg-0001",
       capabilities: [
@@ -244,7 +246,7 @@ describe("room API", () => {
     const signal = new AbortController().signal;
     await fetchMessageQueue(
       "room/one",
-      { topicId: "frontend", memberId: "test-worker", beforeSeq: 50, limit: 25 },
+      { memberId: "test-worker", beforeSeq: 50, limit: 25 },
       signal,
       "channel-default",
     );
@@ -253,7 +255,6 @@ describe("room API", () => {
         method: "get",
         url: "/api/room/room%2Fone/channel/channel-default/queue",
         params: {
-          topic_id: "frontend",
           member_id: "test-worker",
           before_seq: 50,
           limit: 25,
@@ -264,7 +265,7 @@ describe("room API", () => {
     await fetchMessageQueue("room/one", {}, undefined, "channel-default");
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        params: { topic_id: undefined, member_id: undefined, before_seq: undefined, limit: 50 },
+        params: { member_id: undefined, before_seq: undefined, limit: 50 },
       }),
     );
   });
@@ -329,31 +330,12 @@ describe("room API", () => {
     const request = {
       sessionId: "existing-session",
       name: "Worker",
-      topicIds: ["frontend"],
     };
     await addRoomMember("room/one", request, "channel-default");
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         method: "post",
         url: "/api/room/room%2Fone/channel/channel-default/member",
-        data: JSON.stringify(request),
-      }),
-    );
-  });
-
-  it("adds an optional role ID to the existing join request", async () => {
-    const request = {
-      name: "Worker",
-      sessionId: "existing",
-      topicIds: [],
-      roleId: "role-reviewer",
-    };
-    await addRoomMember("room", request, "channel-default");
-    expect(adapterMock).toHaveBeenCalledOnce();
-    expect(adapterMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        method: "post",
-        url: "/api/room/room/channel/channel-default/member",
         data: JSON.stringify(request),
       }),
     );
@@ -367,7 +349,6 @@ describe("room API", () => {
         {
           sessionId: "existing",
           name: "Worker",
-          topicIds: ["frontend"],
         },
         "channel-default",
       ),

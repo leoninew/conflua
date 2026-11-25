@@ -43,7 +43,6 @@ describe("room draft editing", () => {
     editing.open("first");
     editing.drafts.value.first = {
       content: "first draft",
-      topicIds: ["topic"],
       mentionedMemberIds: ["member"],
       replyToMessageId: "quote",
     };
@@ -64,7 +63,6 @@ describe("room draft editing", () => {
     editing.open("room");
     editing.drafts.value.room = {
       content,
-      topicIds: ["topic"],
       mentionedMemberIds: ["member"],
       memberMentions,
       capabilities: referencedCapabilities(content, [skill]),
@@ -99,7 +97,6 @@ describe("room draft editing", () => {
   it("restores an editable draft independently of a cached publication and respects clearing it", () => {
     const original = {
       content: "  @Worker  ",
-      topicIds: ["topic"],
       mentionedMemberIds: ["agent"],
       memberMentions: [{ id: "agent", name: "Worker", start: 2, end: 9 }],
     };
@@ -107,7 +104,6 @@ describe("room draft editing", () => {
     const pending = {
       publicationId: "original-id",
       content: "sent snapshot",
-      topicIds: ["original-topic"],
       mentionedMemberIds: ["original-member"],
     };
     const key = channelResourceKey("room", "publication");
@@ -119,7 +115,7 @@ describe("room draft editing", () => {
     const restored = editor();
     restored.open("room");
     expect(restored.drafts.value.room.content).toBe("corrected text");
-    restored.drafts.value.room = { content: "", topicIds: [], mentionedMemberIds: [] };
+    restored.drafts.value.room = { content: "", mentionedMemberIds: [] };
     const reopened = editor();
     reopened.open("room");
     expect(reopened.drafts.value.room.content).toBe("");
@@ -133,7 +129,6 @@ describe("room draft editing", () => {
     editing.open("sent");
     editing.drafts.value.sent = {
       content: "sent text",
-      topicIds: ["topic"],
       mentionedMemberIds: ["member"],
       capabilities: [{ type: "skill", id: "skill", name: "example" }],
       replyToMessageId: "quote",
@@ -143,14 +138,12 @@ describe("room draft editing", () => {
 
     expect(storage.load("sent")).toEqual({
       content: "",
-      topicIds: ["topic"],
       mentionedMemberIds: ["member"],
     });
     expect(storage.load("other")?.content).toBe("other draft");
     const restored = editor();
     restored.open("sent");
     expect(restored.drafts.value.sent.content).toBe("");
-    expect(restored.drafts.value.sent.topicIds).toEqual(["topic"]);
     expect(restored.drafts.value.sent.mentionedMemberIds).toEqual(["member"]);
     expect(restored.drafts.value.sent.capabilities).toBeUndefined();
     expect(restored.drafts.value.sent.replyToMessageId).toBeUndefined();

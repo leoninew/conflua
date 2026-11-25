@@ -17,7 +17,6 @@ class MessageRepository(Protocol):
         self,
         room_id: str,
         *,
-        topic_id: str | None = None,
         member_id: str | None = None,
         keyword: str | None = None,
         before_seq: int | None = None,
@@ -27,7 +26,6 @@ class MessageRepository(Protocol):
         self,
         room_id: str,
         *,
-        topic_id: str | None = None,
         member_id: str | None = None,
         before_seq: int | None = None,
         limit: int = 50,
@@ -42,11 +40,10 @@ class MessageRepository(Protocol):
         self,
         room_id: str,
         *,
-        topic_id: str | None,
         member_id: str | None,
         deleted_at: datetime,
         message_id: str | None = None,
     ) -> int: ...
     def codex_queue_targets(
-        self, room_id: str, *, topic_id: str | None, member_id: str | None
+        self, room_id: str, *, member_id: str | None
     ) -> list[CodexQueueTarget]: ...

@@ -17,11 +17,9 @@ from conflua.infrastructure.persistence.models import (
     MemberRecord,
     MessageRecipientRecord,
     MessageRecord,
-    MessageTopicRecord,
     RoomEventRecord,
     RoomRecord,
     SessionRecord,
-    TopicRecord,
 )
 from conflua.infrastructure.persistence.repositories.channels import SQLAlchemyChannelRepository
 from conflua.infrastructure.persistence.repositories.deliveries import SQLAlchemyDeliveryRepository
@@ -38,11 +36,8 @@ OTHER_CHANNEL = "0000000000204"
 CURRENT = "0000000000205"
 HISTORICAL = "0000000000206"
 ELSEWHERE = "0000000000207"
-FRONTEND = "0000000000208"
-BACKEND = "0000000000209"
 MATCHING = "0000000000210"
 RECIPIENT = "0000000000211"
-WRONG_TOPIC = "0000000000212"
 WRONG_MEMBER = "0000000000213"
 WRONG_KEYWORD = "0000000000214"
 OTHER_CHANNEL_MESSAGE = "0000000000215"
@@ -97,14 +92,13 @@ def scoped_session() -> Iterator[Session]:
                 initials="M",
                 presence="available",
                 activity="",
-                topic_ids=[],
                 deleted_at=datetime.now(UTC) if deleted else None,
             )
             session.add(
                 MemberRecord(
                     room_id=ROOM_ID,
                     channel_id=channel_id,
-                    **member.model_dump(exclude={"topic_ids"}),
+                    **member.model_dump(),
                     is_deleted=deleted,
                 )
             )
@@ -294,11 +288,7 @@ def test_joined_channels_are_room_scoped_and_exclude_inactive_memberships(
         MemberRecord(
             room_id=ROOM_ID,
             channel_id=OTHER_CHANNEL,
-            **{
-                field: getattr(shared, field)
-                for field in Member.model_fields
-                if field != "topic_ids"
-            },
+            **{field: getattr(shared, field) for field in Member.model_fields},
         )
     )
     scoped_session.add(
@@ -333,11 +323,7 @@ def test_joined_channels_are_room_scoped_and_exclude_inactive_memberships(
         MemberRecord(
             room_id=ANOTHER_ROOM_ID,
             channel_id=DEFAULT_CHANNEL,
-            **{
-                field: getattr(shared, field)
-                for field in Member.model_fields
-                if field != "topic_ids"
-            },
+            **{field: getattr(shared, field) for field in Member.model_fields},
         )
     )
     scoped_session.flush()
@@ -356,30 +342,17 @@ def test_event_message_query_applies_all_filters_and_bounds_retained_ids(
     scoped_session: Session,
     retain: bool,
 ) -> None:
-    for known_topic_id in (FRONTEND, BACKEND):
-        scoped_session.add(
-            TopicRecord(
-                room_id=ROOM_ID,
-                channel_id=DEFAULT_CHANNEL,
-                id=known_topic_id,
-                name=known_topic_id,
-                description="",
-            )
-        )
     now = datetime.now(UTC)
     fixtures = [
-        (MATCHING, DEFAULT_CHANNEL, CURRENT, FRONTEND, "needle%", False),
-        (RECIPIENT, DEFAULT_CHANNEL, HISTORICAL, FRONTEND, "needle%", False),
-        (WRONG_TOPIC, DEFAULT_CHANNEL, CURRENT, BACKEND, "needle%", False),
-        (WRONG_MEMBER, DEFAULT_CHANNEL, HISTORICAL, FRONTEND, "needle%", False),
-        (WRONG_KEYWORD, DEFAULT_CHANNEL, CURRENT, FRONTEND, "needleX", False),
-        (OTHER_CHANNEL_MESSAGE, OTHER_CHANNEL, ELSEWHERE, None, "needle%", False),
-        (UNREQUESTED, DEFAULT_CHANNEL, CURRENT, FRONTEND, "needle%", False),
-        (DELETED_MESSAGE, DEFAULT_CHANNEL, CURRENT, FRONTEND, "needle%", True),
+        (MATCHING, DEFAULT_CHANNEL, CURRENT, "needle%", False),
+        (RECIPIENT, DEFAULT_CHANNEL, HISTORICAL, "needle%", False),
+        (WRONG_MEMBER, DEFAULT_CHANNEL, HISTORICAL, "needle%", False),
+        (WRONG_KEYWORD, DEFAULT_CHANNEL, CURRENT, "needleX", False),
+        (OTHER_CHANNEL_MESSAGE, OTHER_CHANNEL, ELSEWHERE, "needle%", False),
+        (UNREQUESTED, DEFAULT_CHANNEL, CURRENT, "needle%", False),
+        (DELETED_MESSAGE, DEFAULT_CHANNEL, CURRENT, "needle%", True),
     ]
-    for sequence, (message_id, channel_id, publisher, topic_id, content, deleted) in enumerate(
-        fixtures, 1
-    ):
+    for sequence, (message_id, channel_id, publisher, content, deleted) in enumerate(fixtures, 1):
         scoped_session.add(
             MessageRecord(
                 room_id=ROOM_ID,
@@ -393,16 +366,6 @@ def test_event_message_query_applies_all_filters_and_bounds_retained_ids(
                 deleted_at=now if deleted else None,
             )
         )
-        if topic_id:
-            scoped_session.add(
-                MessageTopicRecord(
-                    room_id=ROOM_ID,
-                    channel_id=channel_id,
-                    message_id=message_id,
-                    topic_id=topic_id,
-                    position=0,
-                )
-            )
     scoped_session.add(
         MessageRecipientRecord(
             room_id=ROOM_ID,
@@ -420,7 +383,6 @@ def test_event_message_query_applies_all_filters_and_bounds_retained_ids(
             retained_ids=[WRONG_KEYWORD, OTHER_CHANNEL_MESSAGE, UNREQUESTED, DELETED_MESSAGE]
             if retain
             else [],
-            topic_id=FRONTEND,
             member_id=CURRENT,
             keyword="needle%",
         ),
@@ -434,4 +396,3 @@ def test_activity_summarizes_new_channel(scoped_session: Session) -> None:
     repository = SQLAlchemyRoomRepository(scoped_session, DEFAULT_CHANNEL)
     activity = repository.activity(ROOM_ID)
     assert activity.summary.total_messages == 0
-    assert activity.positions == []

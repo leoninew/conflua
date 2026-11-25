@@ -141,7 +141,6 @@
   <RoomSetupDialog
     :mode="roomDialogMode"
     :room="editingRoom"
-    :topics="[]"
     :saving="saving"
     :error="roomDialogError"
     @close="closeRoomDialog"

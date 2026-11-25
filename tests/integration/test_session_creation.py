@@ -66,7 +66,6 @@ def test_create_session_and_join_channel_returns_confirmed_identity(
             "name": "副手",
             "model": "sub2api/gpt-6.1-terra",
             "cwd": working_path,
-            "topicIds": [],
         },
     )
 

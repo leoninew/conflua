@@ -2,7 +2,7 @@
 
 使用 SQL-first Alembic，配置入口为仓库根目录的 `alembic.ini`。
 
-## 初始化空库
+## 初始化或升级数据库
 
 在仓库根目录运行，默认使用 `dev`，可追加 `profile=<名称>` 覆盖。目标数据库取自对应环境的 `database.path`：
 
@@ -17,7 +17,7 @@ $env:CONFLUA_PROFILE = 'dev'
 uv run --locked python -m conflua.migrate
 ```
 
-默认数据库为 `data/conflua.db`。服务启动时同样会初始化空库或升级已支持的版本；更早版本须走离线转换。不要用 `alembic stamp` 绕过版本检查。
+默认数据库为 `data/conflua.db`。服务启动和显式迁移命令都会执行当前 Alembic 链；已在当前版本的数据库不执行变更。不要用 `alembic stamp` 绕过版本检查。
 
 ## 修改结构
 
@@ -39,17 +39,19 @@ uv run --locked alembic heads
 uv run --locked alembic upgrade head --sql
 ```
 
-## 基线与旧库
+## 话题和角色清理迁移
 
-`0001_baseline`（`schema_governance_20261119`）包含基线建库 SQL。`topic_templates_20261122` 新增 `topic_settings` 表；`topic_activation_20261123` 增加话题启停状态，已有设置项默认启用，已有频道停用记录保持停用。`role_activation_20261123` 增加角色启停状态，已有角色默认启用。新库不预填话题模板或角色提示词；已经写入旧库的模板不会自动删除。不支持降级；升级前备份数据库和对应图片目录。
+`remove_topics_roles_20261125` 删除话题、模板、订阅、消息的话题关系、话题查阅位置和预置角色。保留成员、会话绑定、消息正文、实际接收人、投递、上下文查阅明细和图片。以前通过角色发送的提示已是普通历史消息，不删除。迁移不会调用 Codex。
 
-离线转换只接收 `member_roles_20261118`，输出 `schema_governance_20261119`，随后可用当前版本执行上述增量升级。更早的 revision 须先在停机副本上用兼容的旧版迁移链升级并复核到 `member_roles_20261118`。
+`schema_governance_20261119` 及之后的当前链 revision 会由服务启动或上文的 `make migrate`、`python -m conflua.migrate` 自动升级；迁移原子推进版本，失败时回滚，不支持降级。更早的数据库见下节。
 
 不保留历史数据时，单独备份原资产，再把当前版本配置到新的空数据库及图片目录。迁移命令不会自动清理旧文件。
 
 实体表先定义自身 `id`（事件表为 `event_id`），随后是外键。物理列序不改变复合主键的既有顺序。
 
-## 离线转换与切换
+## 更早版本的离线转换
+
+`migrate-schema-governance.py` 仅接收 `member_roles_20261118`，输出冻结的 `schema_governance_20261119` 基线。更早的 revision 先用支持它的旧版迁移链升级到 `member_roles_20261118`。转换成功后，使用当前迁移链升级输出数据库。
 
 1. 获得切换授权后，核对实际 `database.path` 及其同级 `rooms/`。停止在用服务、dispatcher 和所有写入者，保持停机直到两项资产都已切换或恢复。记录旧应用版本和配置；对留在外部队列中的投递另行确认，转换脚本不查询、取消或重发。
 2. 用 SQLite Backup API 或 `sqlite3` 的 `.backup` 命令生成一致的数据库快照，关闭并核对快照没有 `-wal`、`-shm`、`-journal` 伴随文件；不要通过单独复制活库主文件或删除伴随文件来生成快照。同一停机窗口完整备份 `rooms/`，保留目录结构；没有历史图片时准备一个空目录。将数据库和图片备份作为一对保存，并用它们生成独立的转换输入副本。

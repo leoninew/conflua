@@ -85,7 +85,6 @@ class UpdateMember(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=80)
-    topic_ids: list[str]
 
     @field_validator("name")
     @classmethod
@@ -98,7 +97,6 @@ class UpdateMember(RoomModel):
 
 class CreateMember(UpdateMember):
     session_id: str = Field(min_length=1, max_length=128)
-    role_id: str | None = Field(default=None, min_length=1)
 
     @field_validator("session_id")
     @classmethod
@@ -112,8 +110,6 @@ class CreateMember(UpdateMember):
 class CreateSessionMember(UpdateMember):
     model: str = Field(min_length=1, max_length=200)
     cwd: str | None = Field(default=None, min_length=1, max_length=500)
-    topic_ids: list[str] = Field(default_factory=list)
-    role_id: str | None = Field(default=None, min_length=1)
 
     @field_validator("model", "cwd")
     @classmethod

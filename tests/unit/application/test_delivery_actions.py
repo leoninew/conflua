@@ -46,7 +46,6 @@ def work() -> ClaimedDelivery:
         sender_id="user",
         sender_name="你",
         content="Work",
-        topic_ids=[],
         mentioned_member_ids=["target"],
         recipient_ids=["target"],
         created_at=now,

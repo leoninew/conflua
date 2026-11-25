@@ -45,7 +45,6 @@ def get_channel_snapshot(
     queries: ChannelQueriesDependency,
     rooms: RoomQueriesDependency,
     output: MessageOutputDependency,
-    topic_id: Annotated[str | None, Query()] = None,
     member_id: Annotated[str | None, Query()] = None,
     keyword: Annotated[str | None, Query(max_length=200)] = None,
     before_seq: Annotated[int | None, Query(ge=1)] = None,
@@ -54,7 +53,6 @@ def get_channel_snapshot(
     channel = queries.channel(room_id, channel_id)
     snapshot = rooms.snapshot(
         room_id,
-        topic_id,
         member_id=member_id,
         keyword=keyword,
         before_seq=before_seq,

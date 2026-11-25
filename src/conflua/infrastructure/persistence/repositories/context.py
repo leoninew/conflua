@@ -1,30 +1,22 @@
 from datetime import datetime
 
-from sqlalchemy import false, or_, select, update
+from sqlalchemy import false, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from conflua.application.dto.context import (
     CatalogMember,
-    CatalogTopic,
     ContextMessage,
     ContextQuery,
     MemberCatalog,
 )
-from conflua.application.dto.positions import TopicPosition
 from conflua.domain.rooms.errors import RoomNotFoundError
-from conflua.domain.rooms.models import VisibilityScope
 from conflua.infrastructure.persistence.models import (
     ContextMessageRecord,
     ContextQueryRecord,
-    DeliveryRecord,
     MemberRecord,
-    MemberTopicRecord,
+    MessageRecipientRecord,
     MessageRecord,
-    MessageTopicRecord,
-    RoomEventRecord,
-    TopicPositionRecord,
-    TopicRecord,
 )
 from conflua.infrastructure.persistence.repositories.messages import SQLAlchemyMessageRepository
 from conflua.infrastructure.persistence.repositories.rooms import SQLAlchemyRoomRepository
@@ -38,7 +30,7 @@ class SQLAlchemyContextRepository:
         self.resources = SQLAlchemyRoomRepository(session, channel_id)
         self.messages = SQLAlchemyMessageRepository(session, channel_id)
 
-    def subscriptions(self, room_id: str, member_id: str) -> set[str]:
+    def require_member(self, room_id: str, member_id: str) -> None:
         self.resources.working_path(room_id)
         member = self.session.scalar(
             select(MemberRecord.id).where(
@@ -50,61 +42,16 @@ class SQLAlchemyContextRepository:
         )
         if member is None:
             raise RoomNotFoundError("聊天室成员不存在", code="member_not_found")
-        return set(
-            self.session.scalars(
-                select(MemberTopicRecord.topic_id)
-                .join(
-                    TopicRecord,
-                    (TopicRecord.room_id == MemberTopicRecord.room_id)
-                    & (TopicRecord.channel_id == MemberTopicRecord.channel_id)
-                    & (TopicRecord.id == MemberTopicRecord.topic_id)
-                    & (TopicRecord.is_deleted == false()),
-                )
-                .where(
-                    MemberTopicRecord.room_id == room_id,
-                    MemberTopicRecord.channel_id == self.channel_id,
-                    MemberTopicRecord.member_id == member_id,
-                )
-            )
-        )
 
     def catalog(self, room_id: str, member_id: str) -> MemberCatalog:
-        subscriptions = self.subscriptions(room_id, member_id)
+        self.require_member(room_id, member_id)
         room = self.resources.room(room_id)
-        topics = [
-            CatalogTopic(
-                id=record.id,
-                name=record.name,
-                description=record.description,
-                subscribed=record.id in subscriptions,
-            )
-            for record in self.session.scalars(
-                select(TopicRecord)
-                .where(
-                    TopicRecord.room_id == room_id,
-                    TopicRecord.channel_id == self.channel_id,
-                    (TopicRecord.is_deleted == false()),
-                )
-                .order_by(insertion_order("topics"))
-            )
-        ]
-        member_topics: dict[str, list[str]] = {}
-        for target_id, topic_id in self.session.execute(
-            select(MemberTopicRecord.member_id, MemberTopicRecord.topic_id)
-            .where(
-                MemberTopicRecord.room_id == room_id,
-                MemberTopicRecord.channel_id == self.channel_id,
-            )
-            .order_by(MemberTopicRecord.position)
-        ):
-            member_topics.setdefault(target_id, []).append(topic_id)
         members = [
             CatalogMember.model_validate(
                 {
                     "id": record.id,
                     "kind": record.kind,
                     "name": record.name,
-                    "topic_ids": member_topics.get(record.id, []),
                 }
             )
             for record in self.session.scalars(
@@ -125,61 +72,34 @@ class SQLAlchemyContextRepository:
             channel_id=self.channel_id,
             working_path=self.resources.working_path(room_id),
             member_id=member_id,
-            topics=topics,
             members=members,
         )
 
-    def load_positions(self, room_id: str, member_id: str) -> list[TopicPosition]:
-        return self.resources.positions(room_id, member_id)
-
     @staticmethod
-    def _visibility(scope: VisibilityScope) -> ColumnElement[bool]:
-        delivered = (
-            select(DeliveryRecord.message_id)
+    def _visibility(member_id: str) -> ColumnElement[bool]:
+        received = (
+            select(MessageRecipientRecord.message_id)
             .where(
-                DeliveryRecord.room_id == MessageRecord.room_id,
-                DeliveryRecord.channel_id == MessageRecord.channel_id,
-                DeliveryRecord.message_id == MessageRecord.id,
-                DeliveryRecord.target_member_id == scope.delivery_member_id,
+                MessageRecipientRecord.room_id == MessageRecord.room_id,
+                MessageRecipientRecord.channel_id == MessageRecord.channel_id,
+                MessageRecipientRecord.message_id == MessageRecord.id,
+                MessageRecipientRecord.member_id == member_id,
             )
             .correlate(MessageRecord)
             .exists()
         )
-        subscribed = (
-            select(MessageTopicRecord.message_id)
-            .where(
-                MessageTopicRecord.room_id == MessageRecord.room_id,
-                MessageTopicRecord.channel_id == MessageRecord.channel_id,
-                MessageTopicRecord.message_id == MessageRecord.id,
-                MessageTopicRecord.topic_id.in_(scope.topic_ids),
-            )
-            .correlate(MessageRecord)
-            .exists()
-        )
-        return or_(MessageRecord.publisher_id == scope.publisher_id, delivered, subscribed)
+        return or_(MessageRecord.publisher_id == member_id, received)
 
     def select_messages(
-        self, room_id: str, request: ContextQuery, scope: VisibilityScope
+        self, room_id: str, request: ContextQuery, member_id: str
     ) -> tuple[list[ContextMessage], bool]:
         statement = self.messages.statement().where(
             MessageRecord.room_id == room_id,
             MessageRecord.channel_id == self.channel_id,
-            self._visibility(scope),
+            self._visibility(member_id),
         )
         if request.message_id is not None:
             statement = statement.where(MessageRecord.id == request.message_id)
-        if request.topic_id is not None:
-            statement = statement.where(
-                select(MessageTopicRecord.message_id)
-                .where(
-                    MessageTopicRecord.room_id == MessageRecord.room_id,
-                    MessageTopicRecord.channel_id == MessageRecord.channel_id,
-                    MessageTopicRecord.message_id == MessageRecord.id,
-                    MessageTopicRecord.topic_id == request.topic_id,
-                )
-                .correlate(MessageRecord)
-                .exists()
-            )
         if request.keyword is not None:
             statement = statement.where(
                 literal_contains(MessageRecord.content.expression, request.keyword)
@@ -205,51 +125,12 @@ class SQLAlchemyContextRepository:
             messages.reverse()
         return messages, len(rows) > request.limit
 
-    def _advance_position(
-        self, room_id: str, member_id: str, topic_id: str, seq: int, now: datetime
-    ) -> None:
-        criteria = (
-            (TopicPositionRecord.room_id == room_id)
-            & (TopicPositionRecord.channel_id == self.channel_id)
-            & (TopicPositionRecord.member_id == member_id)
-            & (TopicPositionRecord.topic_id == topic_id)
-        )
-        current = self.session.scalar(select(TopicPositionRecord.seq).where(criteria))
-        if current is None:
-            self.session.add(
-                TopicPositionRecord(
-                    room_id=room_id,
-                    channel_id=self.channel_id,
-                    member_id=member_id,
-                    topic_id=topic_id,
-                    seq=seq,
-                    updated_at=now,
-                )
-            )
-            self.session.flush()
-        else:
-            changed = self.session.scalar(
-                update(TopicPositionRecord)
-                .where(criteria, TopicPositionRecord.seq < seq)
-                .values(seq=seq, updated_at=now)
-                .returning(TopicPositionRecord.topic_id)
-                .execution_options(synchronize_session="fetch")
-            )
-            if changed is None:
-                return
-        self.session.add(
-            RoomEventRecord(
-                room_id=room_id, channel_id=self.channel_id, kind="position", entity_id=member_id
-            )
-        )
-
     def record_provision(
         self,
         room_id: str,
         member_id: str,
         request: ContextQuery,
         messages: list[ContextMessage],
-        updates: dict[str, int],
         query_id: str,
         provided_at: datetime,
     ) -> None:
@@ -260,7 +141,6 @@ class SQLAlchemyContextRepository:
                 channel_id=self.channel_id,
                 member_id=member_id,
                 message_id=request.message_id,
-                topic_id=request.topic_id,
                 keyword=request.keyword,
                 before_seq=request.before_seq,
                 after_seq=request.after_seq,
@@ -279,7 +159,4 @@ class SQLAlchemyContextRepository:
             )
             for position, message in enumerate(messages)
         )
-        self.session.flush()
-        for topic_id, seq in sorted(updates.items()):
-            self._advance_position(room_id, member_id, topic_id, seq, provided_at)
         self.session.flush()

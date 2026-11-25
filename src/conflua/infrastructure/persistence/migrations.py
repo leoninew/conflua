@@ -9,11 +9,12 @@ from sqlalchemy.engine import Connection
 
 from conflua.resources import resource_root
 
-MIGRATION_HEAD = "role_activation_20261123"
+MIGRATION_HEAD = "remove_topics_roles_20261125"
 UPGRADEABLE_REVISIONS = {
     "schema_governance_20261119",
     "topic_templates_20261122",
     "topic_activation_20261123",
+    "role_activation_20261123",
 }
 
 
@@ -38,8 +39,8 @@ def check_database_revision(connection: Connection, *, for_migration: bool = Fal
         return
     raise RuntimeError(
         f"Room database revisions are {revisions!r}; expected {MIGRATION_HEAD!r}. "
-        "Run `python -m conflua.migrate` for supported upgrades. For older databases, "
-        "use the offline SQLite migration on a backup copy; do not stamp this database."
+        "Use `python -m conflua.migrate` for supported upgrades; "
+        "see migrations/README.md for older databases. Do not stamp this database."
     )
 
 

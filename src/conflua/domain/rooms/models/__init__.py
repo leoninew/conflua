@@ -5,7 +5,6 @@ from conflua.domain.rooms.models.capabilities import (
     McpServerReference,
     SkillReference,
 )
-from conflua.domain.rooms.models.context import VisibilityScope
 from conflua.domain.rooms.models.delivery import Delivery, SubmissionFailure, SubmissionMethod
 from conflua.domain.rooms.models.messages import Message
 from conflua.domain.rooms.models.rooms import (
@@ -16,8 +15,6 @@ from conflua.domain.rooms.models.rooms import (
     RoomChangeKind,
     RoomState,
     Session,
-    Topic,
-    TopicTemplate,
 )
 
 __all__ = [
@@ -37,7 +34,4 @@ __all__ = [
     "SkillReference",
     "SubmissionFailure",
     "SubmissionMethod",
-    "Topic",
-    "TopicTemplate",
-    "VisibilityScope",
 ]

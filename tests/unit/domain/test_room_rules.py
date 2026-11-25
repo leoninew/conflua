@@ -12,7 +12,6 @@ from conflua.domain.rooms.models import (
     Room,
     RoomState,
     SkillReference,
-    Topic,
 )
 from conflua.domain.rooms.rules import (
     build_message,
@@ -34,7 +33,6 @@ def room_state() -> RoomState:
         ),
         channel_id="channel-default",
         working_path="d:/project",
-        topics=[Topic(id="work", name="Work", description="")],
         members=[
             Member(
                 id="sender",
@@ -43,7 +41,6 @@ def room_state() -> RoomState:
                 initials="S",
                 presence="available",
                 activity="",
-                topic_ids=["work"],
             ),
             Member(
                 id="target",
@@ -52,7 +49,6 @@ def room_state() -> RoomState:
                 initials="T",
                 presence="available",
                 activity="",
-                topic_ids=["work"],
             ),
             Member(
                 id="user",
@@ -62,27 +58,25 @@ def room_state() -> RoomState:
                 initials="你",
                 presence="available",
                 activity="",
-                topic_ids=[],
             ),
         ],
     )
 
 
 @pytest.mark.parametrize(
-    ("topics", "mentions", "recipients"),
+    ("mentions", "recipients"),
     [
-        (["work"], ["target", "sender"], ["target"]),
-        ([], ["user"], ["user"]),
-        (["work"], ["user"], ["target", "user"]),
+        (["target", "sender"], ["target"]),
+        (["user"], ["user"]),
+        (["target", "user"], ["target", "user"]),
     ],
 )
 def test_routing_freezes_distinct_recipients_and_only_agents_have_deliveries(
-    topics: list[str], mentions: list[str], recipients: list[str]
+    mentions: list[str], recipients: list[str]
 ) -> None:
     message = build_message(
         room_state(),
         content="Message",
-        topic_ids=topics,
         mentioned_member_ids=mentions,
         sender_id="sender",
         sender_name="Sender",
@@ -101,15 +95,14 @@ def test_routing_freezes_distinct_recipients_and_only_agents_have_deliveries(
 
 
 @pytest.mark.parametrize(
-    ("topics", "mentions"),
-    [(["work"], ["sender", "missing"]), (["work", "missing"], ["target"])],
+    "mentions",
+    [["sender", "missing"], ["target", "missing"]],
 )
-def test_invalid_target_rejects_the_whole_routing(topics: list[str], mentions: list[str]) -> None:
+def test_invalid_target_rejects_the_whole_routing(mentions: list[str]) -> None:
     with pytest.raises(RoomInputError, match="不存在"):
         build_message(
             room_state(),
             content="Message",
-            topic_ids=topics,
             mentioned_member_ids=mentions,
             sender_id="sender",
             sender_name="Sender",
@@ -119,12 +112,10 @@ def test_invalid_target_rejects_the_whole_routing(topics: list[str], mentions: l
 
 
 @pytest.mark.parametrize(
-    ("topic_ids", "mentions"),
-    [(["work"], []), ([], ["sender"]), (["work"], ["sender"])],
+    "mentions",
+    [[], ["sender"]],
 )
-def test_publication_with_no_other_recipient_is_rejected(
-    topic_ids: list[str], mentions: list[str]
-) -> None:
+def test_publication_with_no_other_recipient_is_rejected(mentions: list[str]) -> None:
     state = room_state()
     state.members = [member for member in state.members if member.id == "sender"]
 
@@ -133,7 +124,6 @@ def test_publication_with_no_other_recipient_is_rejected(
             state,
             seq=1,
             content="只有自己接收",
-            topic_ids=topic_ids,
             mentioned_member_ids=mentions,
             sender_id="sender",
             sender_name="Sender",
@@ -175,14 +165,12 @@ def test_user_publisher_cannot_address_itself() -> None:
         validate_sender_targets(user, ["user"])
 
 
-def test_empty_topic_needs_an_explicit_recipient_and_body_mentions_do_not_route() -> None:
+def test_body_mentions_do_not_route() -> None:
     state = room_state()
-    state.topics.append(Topic(id="empty", name="Empty", description=""))
-    with pytest.raises(RoomInputError, match="所选话题暂无成员"):
+    with pytest.raises(RoomInputError, match="没有可用的接收成员"):
         build_message(
             state,
-            content="同步进展 @target #work",
-            topic_ids=["empty"],
+            content="同步进展 @target",
             mentioned_member_ids=[],
             sender_id="user",
             sender_name="你",
@@ -192,7 +180,6 @@ def test_empty_topic_needs_an_explicit_recipient_and_body_mentions_do_not_route(
     message = build_message(
         state,
         content="同步进展",
-        topic_ids=["empty"],
         mentioned_member_ids=["target"],
         sender_id="user",
         sender_name="你",
@@ -208,7 +195,6 @@ def publication() -> Message:
     return build_message(
         room_state(),
         content="Message",
-        topic_ids=["work"],
         mentioned_member_ids=["target"],
         sender_id="sender",
         sender_name="Sender",
@@ -226,7 +212,6 @@ def test_capabilities_are_frozen_and_deduplicated_by_typed_identity(publication:
     validate_publication_replay(
         publication,
         content=publication.content,
-        topic_ids=publication.topic_ids,
         mentions=publication.mentioned_member_ids,
         reply_to_message_id=None,
         capabilities=[
@@ -240,7 +225,6 @@ def test_capabilities_are_frozen_and_deduplicated_by_typed_identity(publication:
     "changes",
     [
         {"content": "Different"},
-        {"topic_ids": []},
         {"mentioned_member_ids": ["user"]},
         {"reply_to_message_id": "another"},
         {"capabilities": []},
@@ -260,7 +244,6 @@ def test_publication_replay_rejects_changed_facts(
         validate_publication_replay(
             publication,
             content=proposed.content,
-            topic_ids=proposed.topic_ids,
             mentions=proposed.mentioned_member_ids,
             reply_to_message_id=proposed.reply_to_message_id,
             capabilities=proposed.capabilities,

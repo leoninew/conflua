@@ -2,7 +2,6 @@ from fastapi import APIRouter
 
 from conflua.application.dto.context import ContextQuery, ContextResult, MemberCatalog
 from conflua.application.dto.messages import CreateMessage
-from conflua.application.dto.positions import TopicPosition
 from conflua.domain.rooms.models import Message
 from conflua.interfaces.http.message_output import MessageOutputDependency
 from conflua.interfaces.http.persistence import (
@@ -19,13 +18,6 @@ router = APIRouter(
 @router.get("/catalog")
 def get_catalog(room_id: str, member_id: str, context: ContextQueriesDependency) -> MemberCatalog:
     return context.catalog(room_id, member_id)
-
-
-@router.get("/position")
-def get_positions(
-    room_id: str, member_id: str, context: ContextQueriesDependency
-) -> list[TopicPosition]:
-    return context.positions(room_id, member_id)
 
 
 @router.post("/context")

@@ -60,26 +60,6 @@
                     @select="$emit('selectMember', $event)"
                   />
                   <div
-                    v-if="message.topicIds.length"
-                    class="message-topics"
-                    :aria-label="t('timeline.topics')"
-                  >
-                    <button
-                      v-for="topicId in message.topicIds"
-                      :key="topicId"
-                      type="button"
-                      class="message-heading-action topic-chip"
-                      :data-topic="topicId"
-                      :aria-label="
-                        t('timeline.selectTopic', { name: findTopic(topicId)?.name ?? topicId })
-                      "
-                      :disabled="findTopic(topicId)?.deletedAt !== null"
-                      @click.stop="$emit('addTopic', topicId)"
-                    >
-                      # {{ findTopic(topicId)?.name ?? topicId }}
-                    </button>
-                  </div>
-                  <div
                     v-if="message.mentionedMemberIds.length"
                     class="message-mentions"
                     :aria-label="t('timeline.mentions')"
@@ -182,7 +162,7 @@
   import { memberSessionName } from "@/domains/room/memberSessionName";
   import { messageText } from "@/domains/room/inlineSkills";
   import { renderMessage } from "@/domains/room/messageMarkdown";
-  import type { Member, RoomMessage, Session, Topic } from "@/services/roomApi";
+  import type { Member, RoomMessage, Session } from "@/services/roomApi";
   import { useToastsStore } from "@/stores/toasts";
   import { formatDate, formatMinute, sameLocalDay } from "@/utils/time";
 
@@ -191,7 +171,6 @@
       messages: RoomMessage[];
       members: Member[];
       sessions: Session[];
-      topics: Topic[];
       skillDescriptions?: ReadonlyMap<string, string>;
       selectedMessageId?: string;
       detailsOpen: boolean;
@@ -217,7 +196,6 @@
     reference: [messageId: string];
     select: [messageId: string];
     viewDetails: [messageId: string];
-    addTopic: [topicId: string];
     selectMember: [memberId: string];
     loadOlder: [];
     latest: [];
@@ -304,10 +282,6 @@
 
   function findMember(memberId: string | null): Member | undefined {
     return props.members.find((member) => member.id === memberId);
-  }
-
-  function findTopic(topicId: string): Topic | undefined {
-    return props.topics.find((topic) => topic.id === topicId);
   }
 
   function memberName(memberId: string): string {

@@ -35,7 +35,6 @@ class MessageUpdatesQuery(RoomModel):
 
     message_ids: list[str] = Field(max_length=200)
     retained_ids: list[str] = Field(default_factory=list, max_length=200)
-    topic_id: str | None = None
     member_id: str | None = None
     keyword: str | None = Field(default=None, max_length=200)
 
@@ -66,7 +65,6 @@ class CreateMessage(RoomModel):
     publication_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     content: str = Field(min_length=1, max_length=MAX_MESSAGE_CONTENT_LENGTH)
     capabilities: list[CapabilityReference] = Field(default_factory=list, max_length=100)
-    topic_ids: list[str] = Field(default_factory=list)
     mentioned_member_ids: list[str] = Field(default_factory=list)
     reply_to_message_id: str | None = None
 
@@ -82,6 +80,6 @@ class CreateMessage(RoomModel):
     def require_targets(self) -> Self:
         skills = {reference.id for reference in self.capabilities if reference.type == "skill"}
         validate_message_content(self.content, skills)
-        if not self.topic_ids and not self.mentioned_member_ids:
-            raise ValueError("Message requires a topic or a directly mentioned member")
+        if not self.mentioned_member_ids:
+            raise ValueError("Message requires a directly mentioned member")
         return self

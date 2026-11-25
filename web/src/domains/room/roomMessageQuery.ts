@@ -5,13 +5,7 @@ export function messageQueryKey(
   channelId: string | undefined,
   query: MessageQuery,
 ): string {
-  return JSON.stringify([
-    roomId,
-    channelId,
-    query.topicId || null,
-    query.memberId || null,
-    query.keyword?.trim() || null,
-  ]);
+  return JSON.stringify([roomId, channelId, query.memberId || null, query.keyword?.trim() || null]);
 }
 
 export function mergeRefreshedSnapshot(

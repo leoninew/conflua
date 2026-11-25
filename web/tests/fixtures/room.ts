@@ -6,12 +6,6 @@ export function roomFixture(): RoomSnapshot {
     hasMore: false,
     nextBeforeSeq: null,
     hasNewer: false,
-    positions: [
-      { memberId: "frontend-worker", topicId: "frontend", seq: 0, updatedAt: null, laterCount: 1 },
-      { memberId: "backend-worker", topicId: "backend", seq: 0, updatedAt: null, laterCount: 1 },
-      { memberId: "test-worker", topicId: "frontend", seq: 0, updatedAt: null, laterCount: 1 },
-      { memberId: "test-worker", topicId: "backend", seq: 0, updatedAt: null, laterCount: 1 },
-    ],
     room: {
       id: "conflua",
       name: "Conflua 开发室",
@@ -19,32 +13,6 @@ export function roomFixture(): RoomSnapshot {
       rawWorkspacePath: "D:\\work\\conflua",
       description: "项目讨论",
     },
-    topics: [
-      {
-        id: "summary",
-        name: "汇总",
-        description: "协作约定",
-        isActive: true,
-        createdAt: null,
-        deletedAt: null,
-      },
-      {
-        id: "frontend",
-        name: "前端",
-        description: "聊天室界面",
-        isActive: true,
-        createdAt: "2026-11-06T09:00:00Z",
-        deletedAt: null,
-      },
-      {
-        id: "backend",
-        name: "后端",
-        description: "接口契约",
-        isActive: true,
-        createdAt: "2026-11-06T09:00:00Z",
-        deletedAt: null,
-      },
-    ],
     members: [
       {
         id: "frontend-worker",
@@ -57,7 +25,6 @@ export function roomFixture(): RoomSnapshot {
         activitySource: "codex",
         observedAt: null,
         deletedAt: null,
-        topicIds: ["frontend"],
       },
       {
         id: "backend-worker",
@@ -70,7 +37,6 @@ export function roomFixture(): RoomSnapshot {
         activitySource: "codex",
         observedAt: null,
         deletedAt: null,
-        topicIds: ["backend"],
       },
       {
         id: "test-worker",
@@ -83,7 +49,6 @@ export function roomFixture(): RoomSnapshot {
         activitySource: "codex",
         observedAt: null,
         deletedAt: null,
-        topicIds: ["frontend", "backend"],
       },
       {
         id: "user",
@@ -96,7 +61,6 @@ export function roomFixture(): RoomSnapshot {
         activitySource: "user",
         observedAt: null,
         deletedAt: null,
-        topicIds: [],
       },
     ],
     sessions: [
@@ -116,7 +80,6 @@ export function roomFixture(): RoomSnapshot {
         senderId: "user",
         senderName: "你",
         content: "前端讨论内容",
-        topicIds: ["frontend"],
         mentionedMemberIds: [],
         recipientIds: ["frontend-worker", "test-worker"],
         replyToMessageId: null,
@@ -165,7 +128,6 @@ export function roomFixture(): RoomSnapshot {
         senderId: "backend-worker",
         senderName: "后端 Worker",
         content: "后端讨论内容",
-        topicIds: ["backend"],
         mentionedMemberIds: ["test-worker"],
         recipientIds: ["test-worker"],
         replyToMessageId: null,

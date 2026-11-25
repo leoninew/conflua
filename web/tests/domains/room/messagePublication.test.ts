@@ -18,7 +18,6 @@ const scope = channelCacheKey(roomId, channelId);
 const key = channelCacheKey(roomId, channelId, "publication");
 const draft: MessageDraft = {
   content: "@Worker hello",
-  topicIds: ["topic"],
   mentionedMemberIds: ["worker"],
   replyToMessageId: "quote",
   capabilities: [{ type: "skill", id: "skill", name: "dev-check" }],

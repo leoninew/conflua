@@ -13,7 +13,6 @@ class Message(RoomModel):
     sender_name: str
     content: str
     capabilities: tuple[CapabilityReference, ...] = ()
-    topic_ids: list[str]
     mentioned_member_ids: list[str]
     recipient_ids: list[str]
     reply_to_message_id: str | None = None

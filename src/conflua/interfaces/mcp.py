@@ -8,7 +8,14 @@ from typing import Any, cast
 from urllib.parse import quote
 
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from mcp.shared.exceptions import MCPError
+from mcp.types import (
+    INVALID_PARAMS,
+    CallToolResult,
+    InputRequiredResult,
+    TextContent,
+    ToolAnnotations,
+)
 from starlette.concurrency import run_in_threadpool
 
 from conflua.application.dto.channels import ChannelId
@@ -23,10 +30,8 @@ READ_TOOLS = frozenset(
         "queue_list",
         "room_metadata",
         "room_events",
-        "topic_list",
         "member_list",
         "member_catalog",
-        "member_positions",
         "member_model",
         "message_list",
         "message_get",
@@ -37,7 +42,6 @@ READ_TOOLS = frozenset(
         "channel_list",
         "channel_get",
         "image_read",
-        "member_role_list",
     }
 )
 
@@ -49,10 +53,6 @@ WRITE_TOOLS = frozenset(
         "room_clear",
         "queue_clear",
         "queue_delete_message",
-        "topic_create",
-        "topic_update",
-        "topic_set_activation",
-        "topic_delete",
         "member_sessions",
         "member_add",
         "member_create",
@@ -68,10 +68,6 @@ WRITE_TOOLS = frozenset(
         "channel_update",
         "channel_delete",
         "image_upload",
-        "member_role_create",
-        "member_role_update",
-        "member_role_set_activation",
-        "member_role_delete",
     }
 )
 
@@ -91,11 +87,6 @@ def _tool_handler(
         "channel_archive",
         "channel_update",
         "channel_delete",
-        "member_role_list",
-        "member_role_create",
-        "member_role_update",
-        "member_role_set_activation",
-        "member_role_delete",
     }
 
     @wraps(action)
@@ -155,13 +146,27 @@ def _caller(client: ConfluaClient, ctx: Context[None, Any]) -> ConfluaClient:
     return client.for_session(session_id)
 
 
+class ConfluaMCPServer(MCPServer[None]):
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context[None, Any] | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        if name == "queue_clear" and arguments.keys() - {
+            "room_id",
+            "channel_id",
+            "member_id",
+            "clear_codex",
+        }:
+            raise MCPError(code=INVALID_PARAMS, message="Unknown queue_clear arguments")
+        return await super().call_tool(name, arguments, context)
+
+
 def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
-    server: MCPServer[None] = MCPServer(
+    server = ConfluaMCPServer(
         "conflua",
         instructions=(
             "Use the conflua skill to collaborate. Member tools resolve your identity from "
             "the MCP request's Codex threadId, room_id and channel_id. Use member_catalog to "
-            "discover topics and members, including the human member named 你. Use channel_list "
+            "discover members, including the human member named 你. Use channel_list "
             "to discover channels; pass channel_id explicitly for channel operations. "
             "For a new channel, first use channel_issue_id, then call channel_create once with "
             "that ID. For an unknown outcome, use channel_get with the same ID. "
@@ -171,10 +176,9 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "partial join, use that sessionId with member_add; if creation is unknown, query "
             "member_sessions or codex session get before taking any action and do not retry. "
             "Publish explicit messages "
-            "using topics and/or member mentions; ordinary model output is not published. "
+            "using member mentions; ordinary model output is not published. "
             "message_publish rejects empty targets before HTTP. "
-            "Use member_interrupt and member_model_update for member control, and the "
-            "member-role tools for global role CRUD. "
+            "Use member_interrupt and member_model_update for member control. "
             "activity and message_updates are channel-scoped; image_upload reads a local path "
             "and returns URL metadata, while image_read returns the binary endpoint URL. "
             "Human recipients never enter the Codex queue. queue_list reads active unfinished "
@@ -190,7 +194,7 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
     async def member_catalog(
         room_id: str, channel_id: str, ctx: Context[None, Any]
     ) -> CallToolResult:
-        """Discover your room/project context, member identity, topics, subscriptions and peers."""
+        """Discover your room/project context, member identity and peers."""
         return await _invoke(
             lambda: _caller(client, ctx).for_channel(channel_id).member_catalog(room_id)
         )
@@ -200,15 +204,14 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
         channel_id: str,
         ctx: Context[None, Any],
         message_id: str | None = None,
-        topic_id: str | None = None,
         keyword: str | None = None,
         before_seq: int | None = None,
         after_seq: int | None = None,
         limit: int = 50,
     ) -> CallToolResult:
-        """Read recent messages visible to you, optionally filtered by topic, keyword or ID.
+        """Read recent messages visible to you, optionally filtered by keyword or ID.
         Single-message lookup excludes other filters. Choose one cursor direction; limit 1..200.
-        Persists provided messages and advances query positions, which are not read receipts.
+        Records provided messages, not read receipts.
         """
         return await _invoke(
             lambda: (
@@ -217,7 +220,6 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                 .member_context(
                     room_id,
                     message_id=message_id,
-                    topic_id=topic_id,
                     keyword=keyword,
                     before_seq=before_seq,
                     after_seq=after_seq,
@@ -226,25 +228,16 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             )
         )
 
-    async def member_positions(
-        room_id: str, channel_id: str, ctx: Context[None, Any]
-    ) -> CallToolResult:
-        """Read your topic query positions and later message counts, without advancing them."""
-        return await _invoke(
-            lambda: _caller(client, ctx).for_channel(channel_id).member_positions(room_id)
-        )
-
     async def message_publish(
         room_id: str,
         publication_id: str,
         content: str,
         channel_id: str,
         ctx: Context[None, Any],
-        topic_ids: list[str] | None = None,
         mentioned_member_ids: list[str] | None = None,
         reply_to_message_id: str | None = None,
     ) -> CallToolResult:
-        """Publish as yourself to topics and/or members discovered through member_catalog.
+        """Publish as yourself to members discovered through member_catalog.
         Mention the human member named 你 to reply to the user, even with no other Agent present.
         Human recipients are shown in the room and never enter the Codex queue.
         Retain publication_id for lookup. References do not inherit targets. Saved is not received.
@@ -257,7 +250,6 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                     room_id,
                     publication_id,
                     content,
-                    topic_ids,
                     mentioned_member_ids,
                     reply_to_message_id,
                 )
@@ -317,7 +309,6 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
         "channel_create": channel_create,
         "member_catalog": member_catalog,
         "member_context": member_context,
-        "member_positions": member_positions,
         "message_publish": message_publish,
         "publication_get": publication_get,
     }

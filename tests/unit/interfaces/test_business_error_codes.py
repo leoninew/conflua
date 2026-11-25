@@ -21,7 +21,7 @@ from conflua.interfaces.http.exception_handlers import (
     ("error", "status", "code"),
     [
         (RoomNotFoundError("原文", code="room_not_found"), 404, "room_not_found"),
-        (RoomConflictError("原文", code="topic_name_conflict"), 409, "topic_name_conflict"),
+        (RoomConflictError("原文", code="member_name_conflict"), 409, "member_name_conflict"),
         (RoomInputError("原文", code="no_recipients"), 422, "no_recipients"),
     ],
 )

@@ -32,7 +32,7 @@ def test_exit_notifications_build_direct_requests_with_stable_publication_ids() 
     room_id, request = messages.post_message.call_args.args
     assert room_id == "conflua"
     assert published[0][1] is messages.post_message.return_value
-    assert request.content == OFFLINE_MESSAGE and request.topic_ids == []
+    assert request.content == OFFLINE_MESSAGE
     assert request.mentioned_member_ids == ["coordinator", "test-worker"]
     messages.for_channel.assert_called_once_with("channel-default")
     room_key = hashlib.sha256(b"conflua:channel-default").hexdigest()[:12]

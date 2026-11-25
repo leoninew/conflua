@@ -10,10 +10,6 @@ const routes: RouteRecordRaw[] = [
     component: SettingsPage,
   },
   {
-    path: "/settings/topics",
-    redirect: { name: "settings", hash: "#settings-topics" },
-  },
-  {
     path: "/",
     name: "room",
     component: RoomPage,

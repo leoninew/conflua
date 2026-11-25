@@ -32,22 +32,6 @@
             closeNavigation();
           "
         />
-        <TopicSidebar
-          v-model:topics="activeTopics"
-          :disabled-topics="disabledTopics"
-          :busy="sending || saving"
-          :selected-topic-id="selectedTopicId"
-          @move="moveTopic"
-          @activate-topic="toggleTopicActivation"
-          @select="
-            selectSidebar('topic', $event);
-            closeNavigation();
-          "
-          @create-topic="
-            closeNavigation();
-            openSetup('topic');
-          "
-        />
         <MemberPanel
           v-model:members="activeAgents"
           :snapshot="snapshot"
@@ -58,12 +42,12 @@
           @interrupt="interruptMember"
           @delete-member="openDelete({ kind: 'member', node: $event })"
           @select="
-            selectSidebar('member', $event);
+            selectMember($event);
             closeNavigation();
           "
           @add-member="
             closeNavigation();
-            openSetup('member');
+            openMemberSetup();
           "
         />
       </aside>
@@ -142,7 +126,6 @@
           :unavailable="loadError !== null && !messagesCurrent"
           :members="snapshot.members"
           :sessions="snapshot.sessions"
-          :topics="snapshot.topics"
           :skill-descriptions="skillDescriptions"
           :selected-message-id="detailMessage?.id"
           :details-open="drawerOpen"
@@ -156,7 +139,6 @@
           @reference="showReference"
           @select="selectMessage"
           @view-details="viewMessageDetails"
-          @add-topic="composer?.addTopic($event)"
           @select-member="composer?.selectOnlyMember($event)"
         />
       </div>
@@ -166,7 +148,6 @@
         v-model:draft="drafts[composerScope]"
         :channel-id="currentChannelId!"
         :room-id="snapshot.room.id"
-        :topics="activeTopics"
         :members="orderedMembers"
         :sessions="snapshot.sessions"
         :reply-to="replyTo"
@@ -184,9 +165,7 @@
       <MessageDetails
         :message="detailMessage"
         :channel="detailChannel"
-        :topic="detailTopic"
         :member="detailMember"
-        :topics="orderedTopics"
         :members="orderedMembers"
         :sessions="snapshot.sessions"
         :busy="sending || saving || clearing"
@@ -194,9 +173,6 @@
         @collapse="collapse"
         @edit-channel="editChannel"
         @delete-channel="openDelete({ kind: 'channel', node: $event })"
-        @edit-topic="editTopic"
-        @toggle-topic-activation="toggleTopicActivation"
-        @delete-topic="openDelete({ kind: 'topic', node: $event })"
         @edit-member="editMember"
         @select-member="composer?.selectOnlyMember($event)"
         @delete-member="openDelete({ kind: 'member', node: $event })"
@@ -242,7 +218,6 @@
   />
   <RoomSetupDialog
     :mode="setupMode"
-    :topics="activeTopics"
     :saving="saving"
     :error="setupError"
     :sessions="sessions"
@@ -250,19 +225,14 @@
     :sessions-error="sessionsError"
     :room-id="currentRoomId"
     :channel-id="currentChannelId"
-    :topic="editingTopic"
     @close="setupMode = undefined"
     @create-member="saveNewMember"
-    @create-topic="saveNewTopic"
-    @update-topic="saveTopic"
     @reload-sessions="loadSessions"
   />
   <MemberEditDialog
     :member="editingMember"
     :linked-session="snapshot?.sessions.find((session) => session.id === editingMember?.sessionId)"
-    :topics="activeTopics"
     :room-id="currentRoomId"
-    :channel-id="currentChannelId"
     :saving="saving"
     :error="setupError"
     @close="editingMember = undefined"
@@ -323,9 +293,7 @@
   import type { DeleteTarget } from "@/domains/room/RoomDeleteDialog.vue";
   import RoomLoadingSkeleton from "@/domains/room/RoomLoadingSkeleton.vue";
   import RoomSetupDialog from "@/domains/room/RoomSetupDialog.vue";
-  import { memberRoleNotFound } from "@/domains/room/useMemberRolePicker";
   import RoomWorkbench from "@/domains/room/RoomWorkbench.vue";
-  import TopicSidebar from "@/domains/room/TopicSidebar.vue";
   import { useMessageQueue } from "@/domains/room/useMessageQueue";
   import { useMemberInterrupt } from "@/domains/room/useMemberInterrupt";
   import { useRoomPanel } from "@/domains/room/useRoomPanel";
@@ -339,21 +307,16 @@
   import { roomCacheKey } from "@/services/cacheKeys";
   import {
     addRoomMember,
-    addRoomTopic,
     deleteRoomMember,
-    deleteRoomTopic,
     fetchRoom,
     fetchRoomMessages,
     fetchRoomMessage,
     fetchRoomMetadata,
     fetchRoomSessions,
-    setRoomTopicActivation,
     updateRoomMember,
-    updateRoomTopic,
   } from "@/services/roomApi";
   import type {
     CreateMember,
-    CreateTopic,
     Member,
     MessageDraft,
     RoomMessage,
@@ -361,7 +324,6 @@
     RoomEventPage,
     RoomMetadata,
     SessionCandidate,
-    Topic,
     UpdateMember,
   } from "@/services/roomApi";
   import { subscribeRoomEvents } from "@/services/roomEvents";
@@ -403,12 +365,8 @@
   const searchText = ref("");
   const keyword = ref("");
   const {
-    topics: orderedTopics,
     members: orderedMembers,
-    activeTopics,
-    disabledTopics,
     activeAgents,
-    moveTopic,
     moveMember,
   } = useRoomResourceOrder(
     () => snapshot.value,
@@ -420,7 +378,6 @@
   const visibleMessages = computed(() => snapshot.value?.messages ?? []);
   const roomPanel = useRoomPanel(() => visibleMessages.value);
   const {
-    selectedTopicId,
     selectedMemberId,
     target: detailTarget,
     message: detailMessage,
@@ -463,12 +420,6 @@
     error: queueError,
     removeError: queueRemoveError,
   } = messageQueue;
-  const detailTopic = computed(() => {
-    const target = detailTarget.value;
-    return target?.kind === "topic"
-      ? orderedTopics.value.find((topic) => topic.id === target.id && !topic.deletedAt)
-      : undefined;
-  });
   const detailMember = computed(() => {
     const target = detailTarget.value;
     return target?.kind === "member"
@@ -508,7 +459,6 @@
       loading.value ||
       loadError.value ||
       !messagesCurrent.value ||
-      selectedTopicId.value ||
       selectedMemberId.value ||
       keyword.value
     ) {
@@ -533,9 +483,8 @@
   const skillDescriptions = computed(
     () => new Map(capabilities.catalog.value.skills.map((skill) => [skill.id, skill.description])),
   );
-  const setupMode = ref<"member" | "topic">();
+  const setupMode = ref<"member">();
   const editingMember = ref<Member>();
-  const editingTopic = ref<Topic>();
   const editingChannel = ref<Channel>();
   const deleteTarget = ref<ResourceDeleteTarget>();
   const saving = ref(false);
@@ -570,7 +519,6 @@
 
   function filters(): MessageQuery {
     return {
-      topicId: selectedTopicId.value,
       memberId: selectedMemberId.value,
       keyword: keyword.value || undefined,
     };
@@ -703,20 +651,11 @@
   function clearUnavailableFilters(): boolean {
     let changed = false;
     const target = detailTarget.value;
-    if (target?.kind === "topic" && !detailTopic.value) {
-      roomPanel.closeDetails();
-    } else if (
+    if (
       target?.kind === "member" &&
       !activeMembers.value.some((member) => member.id === target.id)
     ) {
       roomPanel.closeDetails();
-    }
-    if (
-      selectedTopicId.value &&
-      !activeTopics.value.some((topic) => topic.id === selectedTopicId.value)
-    ) {
-      selectedTopicId.value = undefined;
-      changed = true;
     }
     if (
       selectedMemberId.value &&
@@ -982,7 +921,6 @@
     delete roomsStore.snapshots[scope];
     setupMode.value = undefined;
     editingMember.value = undefined;
-    editingTopic.value = undefined;
     editingChannel.value = undefined;
     deleteTarget.value = undefined;
     clearOpen.value = false;
@@ -1049,18 +987,11 @@
     await selectChannel(channelId);
   }
 
-  async function selectSidebar(
-    kind: "topic" | "member",
-    resourceId: string | undefined,
-  ): Promise<void> {
-    if (!roomPanel.selectSidebar(kind, resourceId)) {
+  async function selectMember(memberId: string | undefined): Promise<void> {
+    if (!roomPanel.selectMember(memberId)) {
       return;
     }
-    if (kind === "topic") {
-      composer.value?.selectTopic(resourceId);
-    } else {
-      composer.value?.selectMember(resourceId);
-    }
+    composer.value?.selectMember(memberId);
     await loadLatest();
   }
 
@@ -1121,9 +1052,6 @@
       }
       roomPanel.selectMessage(sentMessage);
       selectedMemberId.value = undefined;
-      if (selectedTopicId.value && !draft.topicIds.includes(selectedTopicId.value)) {
-        selectedTopicId.value = draft.topicIds[0];
-      }
       await loadRoom({ preservePosition: false });
     } finally {
       sending.value = false;
@@ -1134,15 +1062,12 @@
     }
   }
 
-  function openSetup(mode: "member" | "topic"): void {
+  function openMemberSetup(): void {
     setupError.value = null;
     editingMember.value = undefined;
-    editingTopic.value = undefined;
     deleteTarget.value = undefined;
-    setupMode.value = mode;
-    if (mode === "member") {
-      void loadSessions();
-    }
+    setupMode.value = "member";
+    void loadSessions();
   }
 
   async function loadSessions(): Promise<void> {
@@ -1236,18 +1161,9 @@
 
   function editMember(member: Member): void {
     setupError.value = null;
-    editingTopic.value = undefined;
     deleteTarget.value = undefined;
     editingMember.value = member;
     setupMode.value = undefined;
-  }
-
-  function editTopic(topic: Topic): void {
-    setupError.value = null;
-    editingMember.value = undefined;
-    editingTopic.value = topic;
-    deleteTarget.value = undefined;
-    setupMode.value = "topic";
   }
 
   function openDelete(target: ResourceDeleteTarget): void {
@@ -1326,9 +1242,6 @@
       const message = describeApiError(caught, "errors.save");
       if (roomId === currentRoomId.value && channelId === currentChannelId.value) {
         setupError.value = message;
-        if (setupMode.value === "member" && message.key === memberRoleNotFound) {
-          return;
-        }
       }
       toasts.error(message);
     } finally {
@@ -1371,49 +1284,6 @@
     }, "notice.memberSaved");
   }
 
-  async function saveNewTopic(request: CreateTopic): Promise<void> {
-    if (!currentRoomId.value || !currentChannelId.value) {
-      return;
-    }
-    const roomId = currentRoomId.value;
-    const channelId = currentChannelId.value;
-    await saveSetup(async () => {
-      const result = await addRoomTopic(roomId, request, channelId);
-      applyResourceChange(result.metadata, channelId);
-    }, "notice.topicCreated");
-  }
-
-  async function saveTopic(topicId: string, request: CreateTopic): Promise<void> {
-    if (!currentRoomId.value || !currentChannelId.value) {
-      return;
-    }
-    const roomId = currentRoomId.value;
-    const channelId = currentChannelId.value;
-    await saveSetup(async () => {
-      const result = await updateRoomTopic(roomId, topicId, request, channelId);
-      applyResourceChange(result.metadata, channelId);
-    }, "notice.topicSaved");
-  }
-
-  async function toggleTopicActivation(topic: Topic): Promise<void> {
-    const roomId = currentRoomId.value;
-    const channelId = currentChannelId.value;
-    if (!roomId || !channelId || saving.value || sending.value || clearing.value) {
-      return;
-    }
-    const isActive = !topic.isActive;
-    saving.value = true;
-    try {
-      const result = await setRoomTopicActivation(roomId, topic.id, isActive, channelId);
-      applyResourceChange(result.metadata, channelId);
-      toasts.success({ key: isActive ? "notice.topicActivated" : "notice.topicDeactivated" });
-    } catch (caught) {
-      toasts.error(describeApiError(caught, "errors.save"));
-    } finally {
-      saving.value = false;
-    }
-  }
-
   async function deleteNode(): Promise<void> {
     if (
       saving.value ||
@@ -1451,14 +1321,9 @@
         toasts.success({ key: "notice.channelDeleted" });
         return;
       }
-      const result =
-        target.kind === "topic"
-          ? await deleteRoomTopic(roomId, target.node.id, channelId)
-          : await deleteRoomMember(roomId, target.node.id, channelId);
+      const result = await deleteRoomMember(roomId, target.node.id, channelId);
       applyResourceChange(result.metadata, channelId);
-      toasts.success({
-        key: target.kind === "topic" ? "notice.topicDeleted" : "notice.memberDeleted",
-      });
+      toasts.success({ key: "notice.memberDeleted" });
       if (currentRoomId.value === roomId) {
         deleteTarget.value = undefined;
       }
@@ -1491,7 +1356,6 @@
         if (version !== loadVersion) {
           return;
         }
-        selectedTopicId.value = undefined;
         selectedMemberId.value = undefined;
         resetSearch();
         if (!(await loadRoom({ beforeSeq: message.seq + 1 }))) {

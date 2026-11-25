@@ -2,10 +2,8 @@ from copy import deepcopy
 from datetime import UTC, datetime
 
 from conflua.application.dto.rooms import (
-    ChangedTopic,
     ClearedRoom,
     CreateRoom,
-    CreateTopic,
     UpdateRoom,
 )
 from conflua.application.members.sessions import SessionDriver, SessionUnavailableError
@@ -13,13 +11,8 @@ from conflua.application.rooms.ports import RoomStore
 from conflua.domain.identifiers import new_tsid
 from conflua.domain.rooms.errors import RoomConflictError
 from conflua.domain.rooms.members import retire_member
-from conflua.domain.rooms.models import Room, Topic
-from conflua.domain.rooms.resources import (
-    new_room_state,
-    require_topic,
-    retire_topic,
-    validate_topic_name,
-)
+from conflua.domain.rooms.models import Room
+from conflua.domain.rooms.resources import new_room_state
 from conflua.domain.rooms.rules import normalize_workspace_path
 
 
@@ -43,10 +36,8 @@ class RoomService:
             )
             state = new_room_state(
                 room,
-                datetime.now(UTC),
                 channel_id=new_tsid(),
                 working_path=room.workspace_path,
-                topic_templates=rooms.list_topic_templates(),
             )
             rooms.insert_room(state)
             return room.model_copy(deep=True)
@@ -107,46 +98,3 @@ class RoomService:
             state.room.name = request.name
             rooms.save_resources(state, original)
             return state.room.model_copy(deep=True)
-
-    def add_topic(self, room_id: str, request: CreateTopic) -> ChangedTopic:
-        with self.store.write() as rooms:
-            state = rooms.resources(room_id)
-            original = deepcopy(state)
-            validate_topic_name(state, request.name)
-            topic = Topic(
-                id=new_tsid(),
-                name=request.name,
-                description=request.description.strip(),
-                created_at=datetime.now(UTC),
-            )
-            state.topics.append(topic)
-            rooms.save_resources(state, original)
-            return ChangedTopic(**topic.model_dump(), metadata=rooms.metadata(room_id))
-
-    def update_topic(self, room_id: str, topic_id: str, request: CreateTopic) -> ChangedTopic:
-        with self.store.write() as rooms:
-            state = rooms.resources(room_id)
-            original = deepcopy(state)
-            topic = require_topic(state, topic_id)
-            validate_topic_name(state, request.name, topic_id)
-            topic.name = request.name
-            topic.description = request.description.strip()
-            rooms.save_resources(state, original)
-            return ChangedTopic(**topic.model_dump(), metadata=rooms.metadata(room_id))
-
-    def set_topic_activation(self, room_id: str, topic_id: str, is_active: bool) -> ChangedTopic:
-        with self.store.write() as rooms:
-            state = rooms.resources(room_id)
-            original = deepcopy(state)
-            topic = require_topic(state, topic_id)
-            topic.is_active = is_active
-            rooms.save_resources(state, original)
-            return ChangedTopic(**topic.model_dump(), metadata=rooms.metadata(room_id))
-
-    def delete_topic(self, room_id: str, topic_id: str) -> ChangedTopic:
-        with self.store.write() as rooms:
-            state = rooms.resources(room_id)
-            original = deepcopy(state)
-            topic = retire_topic(state, topic_id, datetime.now(UTC))
-            rooms.save_resources(state, original)
-            return ChangedTopic(**topic.model_dump(), metadata=rooms.metadata(room_id))

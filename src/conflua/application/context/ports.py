@@ -6,26 +6,21 @@ from conflua.application.dto.context import (
     ContextQuery,
     MemberCatalog,
 )
-from conflua.application.dto.positions import TopicPosition
-from conflua.domain.rooms.models import VisibilityScope
 
 
 class ContextQueries(Protocol):
     def catalog(self, room_id: str, member_id: str) -> MemberCatalog: ...
-    def positions(self, room_id: str, member_id: str) -> list[TopicPosition]: ...
 
 
 class ContextReadRepository(Protocol):
     def catalog(self, room_id: str, member_id: str) -> MemberCatalog: ...
-    def subscriptions(self, room_id: str, member_id: str) -> set[str]: ...
-    def load_positions(self, room_id: str, member_id: str) -> list[TopicPosition]: ...
+    def require_member(self, room_id: str, member_id: str) -> None: ...
 
 
 class ContextRepository(Protocol):
-    def subscriptions(self, room_id: str, member_id: str) -> set[str]: ...
-    def load_positions(self, room_id: str, member_id: str) -> list[TopicPosition]: ...
+    def require_member(self, room_id: str, member_id: str) -> None: ...
     def select_messages(
-        self, room_id: str, request: ContextQuery, scope: VisibilityScope
+        self, room_id: str, request: ContextQuery, member_id: str
     ) -> tuple[list[ContextMessage], bool]: ...
     def record_provision(
         self,
@@ -33,7 +28,6 @@ class ContextRepository(Protocol):
         member_id: str,
         request: ContextQuery,
         messages: list[ContextMessage],
-        updates: dict[str, int],
         query_id: str,
         provided_at: datetime,
     ) -> None: ...

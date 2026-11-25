@@ -46,17 +46,14 @@ export function useMessageQueue(
   function followEvents() {
     const revision = ref(0);
     let eventCursor: number | undefined;
-    watch(
-      [() => scope().topicId, () => scope().memberId, revision],
-      ([topic, member], [previousTopic, previousMember]) => {
-        if (topic !== previousTopic || member !== previousMember) {
-          reset();
-        }
-        if (eventCursor !== undefined && roomId() && channelId()) {
-          void refresh();
-        }
-      },
-    );
+    watch([() => scope().memberId, revision], ([member], [previousMember]) => {
+      if (member !== previousMember) {
+        reset();
+      }
+      if (eventCursor !== undefined && roomId() && channelId()) {
+        void refresh();
+      }
+    });
     return {
       reset() {
         eventCursor = undefined;
@@ -203,7 +200,6 @@ export function useMessageQueue(
       if (
         currentRoom === roomId() &&
         currentChannel === channelId() &&
-        currentScope.topicId === selectedScope.topicId &&
         currentScope.memberId === selectedScope.memberId
       ) {
         removeError.value = describeApiError(caught, "errors.queueRemove");

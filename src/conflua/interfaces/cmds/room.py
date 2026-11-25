@@ -44,7 +44,6 @@ def room_delete(client: ConfluaClient, room_id: str) -> ApiResult:
 
 @room_commands.command("get", help="读取当前频道资源快照和消息页（兼容别名）")
 @click.argument("room_id")
-@click.option("--topic-id")
 @click.option("--member-id", help="筛选发送者或实际接收成员")
 @click.option("--keyword", callback=validate_keyword, help="正文中的字面子串，最多 200 字符")
 @click.option("--before-seq", type=click.IntRange(min=1))
@@ -53,18 +52,16 @@ def room_delete(client: ConfluaClient, room_id: str) -> ApiResult:
 def room_get(
     client: ConfluaClient,
     room_id: str,
-    topic_id: str | None,
     member_id: str | None,
     keyword: str | None,
     before_seq: int | None,
     limit: int,
 ) -> ApiResult:
-    return client.room_get(room_id, topic_id, member_id, before_seq, limit, keyword=keyword)
+    return client.room_get(room_id, member_id, before_seq, limit, keyword=keyword)
 
 
 @room_commands.command("snapshot", help="读取指定频道的资源快照和消息页")
 @click.argument("room_id")
-@click.option("--topic-id")
 @click.option("--member-id", help="筛选发送者或实际接收成员")
 @click.option("--keyword", callback=validate_keyword, help="正文中的字面子串，最多 200 字符")
 @click.option("--before-seq", type=click.IntRange(min=1))
@@ -73,13 +70,12 @@ def room_get(
 def room_snapshot(
     client: ConfluaClient,
     room_id: str,
-    topic_id: str | None,
     member_id: str | None,
     keyword: str | None,
     before_seq: int | None,
     limit: int,
 ) -> ApiResult:
-    return client.room_get(room_id, topic_id, member_id, before_seq, limit, keyword=keyword)
+    return client.room_get(room_id, member_id, before_seq, limit, keyword=keyword)
 
 
 @room_commands.command("metadata", help="读取当前频道资源和统计")

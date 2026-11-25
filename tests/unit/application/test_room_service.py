@@ -1,24 +1,21 @@
 from dataclasses import replace
-from datetime import UTC, datetime
 from unittest.mock import MagicMock, Mock
 
 import pytest
 
 from conflua.application.dto.members import SessionInfo
-from conflua.application.dto.rooms import CreateRoom, CreateTopic, UpdateRoom
+from conflua.application.dto.rooms import CreateRoom, UpdateRoom
 from conflua.application.members.sessions import SessionDriver, SessionUnavailableError
 from conflua.application.rooms.service import RoomService
 from conflua.domain.identifiers import is_tsid
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError, RoomNotFoundError
-from conflua.domain.rooms.models import RoomState, TopicTemplate
+from conflua.domain.rooms.models import RoomState
 
 
 def test_room_creation_persists_business_initialization_without_database_defaults(
     room_store: MagicMock,
     room_repository: Mock,
 ) -> None:
-    template = TopicTemplate(id="template", name="Planning", description="Plan the next change")
-    room_repository.list_topic_templates.return_value = [template]
     room = RoomService(room_store).create_room(
         CreateRoom(name="Another", workspace_path="D:/another")
     )
@@ -27,8 +24,6 @@ def test_room_creation_persists_business_initialization_without_database_default
     assert room.raw_workspace_path == "D:/another"
     assert is_tsid(room.id) and is_tsid(state.channel_id)
     assert state.members[0].kind == "human" and is_tsid(state.members[0].id)
-    (topic,) = state.topics
-    assert topic.name == template.name and is_tsid(topic.id) and topic.id != template.id
     room_repository.insert_room.assert_called_once_with(state)
     room_store.write.return_value.__exit__.assert_called_once_with(None, None, None)
 
@@ -162,12 +157,12 @@ def test_room_clear_soft_deletes_only_unreachable_members_after_fresh_discovery(
     driver.list_sessions.assert_not_called()
 
     assert result.removed_messages == 5 and result.removed_members == 1
-    assert target.deleted_at is not None and target.topic_ids == []
+    assert target.deleted_at is not None
     assert all(member.deleted_at is None for member in room_state.members if member.id != target.id)
     assert room_state.members[0].kind == "human"
     saved, original = room_repository.save_resources.call_args.args
     assert saved is room_state and original.members[1].deleted_at is None
-    assert saved.topics == original.topics and saved.sessions == original.sessions
+    assert saved.sessions == original.sessions
     room_repository.clear_messages.assert_called_once_with(room_state.room.id, target.deleted_at)
     room_repository.delete_room.assert_not_called()
 
@@ -211,29 +206,3 @@ def test_room_clear_checks_room_existence_before_contacting_codex(
 
     driver.list_sessions.assert_not_called()
     room_store.write.assert_not_called()
-
-
-@pytest.mark.parametrize("operation", ["update", "delete"])
-def test_topic_changes_preserve_creation_time_and_original_resources(
-    room_state: RoomState,
-    room_store: MagicMock,
-    room_repository: Mock,
-    operation: str,
-) -> None:
-    topic = room_state.topics[0]
-    topic.created_at = datetime.now(UTC)
-    before = room_state.room.model_copy(deep=True)
-    original_topic = topic.model_copy(deep=True)
-    service = RoomService(room_store)
-    if operation == "update":
-        changed = service.update_topic(
-            room_state.room.id, topic.id, CreateTopic(name="团队讨论", description="  讨论  ")
-        )
-        assert changed.name == "团队讨论" and changed.description == "讨论"
-    else:
-        changed = service.delete_topic(room_state.room.id, topic.id)
-        assert changed.deleted_at is not None
-    assert changed.created_at == original_topic.created_at
-    saved, original = room_repository.save_resources.call_args.args
-    assert saved is room_state and original.room == before
-    assert original.topics[0] == original_topic

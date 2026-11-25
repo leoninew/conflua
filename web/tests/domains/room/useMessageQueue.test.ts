@@ -189,7 +189,7 @@ describe("message queue", () => {
   });
 
   it("keeps the detail scope while paging and resets it when the detail changes", async () => {
-    let scope: MessageQueueScope = { topicId: "frontend" };
+    let scope: MessageQueueScope = { memberId: "frontend-worker" };
     const sample = roomFixture().messages[0];
     const first = Array.from({ length: 50 }, (_, index) => ({
       ...sample,
@@ -209,7 +209,7 @@ describe("message queue", () => {
     await queue.loadMore();
     expect(fetchQueue).toHaveBeenLastCalledWith(
       "room",
-      { topicId: "frontend", beforeSeq: 2, limit: 50 },
+      { memberId: "frontend-worker", beforeSeq: 2, limit: 50 },
       expect.any(AbortSignal),
       "channel-default",
     );
@@ -248,7 +248,7 @@ describe("message queue", () => {
     );
     const queue = useMessageQueue(
       () => "room",
-      () => ({ topicId: "frontend" }),
+      () => ({ memberId: "frontend-worker" }),
       () => "channel-default",
     );
     await queue.refresh();
@@ -264,7 +264,7 @@ describe("message queue", () => {
     expect(deleteMessage).toHaveBeenLastCalledWith("room", first[0].id, "channel-default");
     expect(fetchQueue).toHaveBeenLastCalledWith(
       "room",
-      { topicId: "frontend", beforeSeq: undefined, limit: 50 },
+      { memberId: "frontend-worker", beforeSeq: undefined, limit: 50 },
       expect.any(AbortSignal),
       "channel-default",
     );

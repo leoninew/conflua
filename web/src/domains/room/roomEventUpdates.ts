@@ -25,7 +25,7 @@ export async function loadRoomEventUpdates(
     ...new Set(events.flatMap((event) => (event.messageId ? [event.messageId] : []))),
   ];
   const resourcesChanged = events.some((event) =>
-    ["room", "topic", "member", "session"].includes(event.kind),
+    ["room", "member", "session"].includes(event.kind),
   );
   const [state, messages] = await Promise.all([
     resourcesChanged
@@ -37,7 +37,6 @@ export async function loadRoomEventUpdates(
           {
             messageIds,
             retainedIds: messageIds.filter((id) => retainedIds.has(id)),
-            topicId: query.topicId,
             memberId: query.memberId,
             keyword: query.keyword,
           },

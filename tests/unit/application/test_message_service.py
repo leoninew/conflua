@@ -19,7 +19,6 @@ def message() -> Message:
         sender_id="frontend-worker",
         sender_name="Frontend",
         content="Message",
-        topic_ids=["backend"],
         mentioned_member_ids=["test-worker"],
         recipient_ids=["test-worker"],
         created_at=datetime.now(UTC),
@@ -40,7 +39,6 @@ def test_publication_normalizes_targets_and_saves_the_domain_result(
     request = CreateMessage(
         publication_id="publication-one",
         content=message.content,
-        topic_ids=["backend", "backend"],
         mentioned_member_ids=["test-worker", "test-worker"],
     )
 
@@ -51,7 +49,6 @@ def test_publication_normalizes_targets_and_saves_the_domain_result(
     build.assert_called_once_with(
         room_state,
         content=request.content,
-        topic_ids=["backend"],
         mentioned_member_ids=["test-worker"],
         sender_id="frontend-worker",
         sender_name="frontend-worker",
@@ -76,7 +73,11 @@ def test_domain_rejection_does_not_save_a_partial_publication(
     with pytest.raises(RoomInputError, match="无接收人"):
         MessageService(room_store).post_message(
             "conflua",
-            CreateMessage(publication_id="invalid", content="Message", topic_ids=["frontend"]),
+            CreateMessage(
+                publication_id="invalid",
+                content="Message",
+                mentioned_member_ids=["frontend-worker"],
+            ),
         )
 
     room_repository.insert_message.assert_not_called()
@@ -94,7 +95,6 @@ def test_publication_replay_returns_saved_facts_without_routing_or_writing_again
     request = CreateMessage(
         publication_id="publication-one",
         content=message.content,
-        topic_ids=message.topic_ids,
         mentioned_member_ids=message.mentioned_member_ids,
     )
 
@@ -104,7 +104,6 @@ def test_publication_replay_returns_saved_facts_without_routing_or_writing_again
     validate_replay.assert_called_once_with(
         message,
         content=request.content,
-        topic_ids=request.topic_ids,
         mentions=request.mentioned_member_ids,
         reply_to_message_id=request.reply_to_message_id,
         capabilities=request.capabilities,
@@ -120,7 +119,9 @@ def test_cleared_publication_cannot_be_replayed_or_found_by_publication_id(
     room_repository.publication.return_value = message
     room_repository.message_exists.return_value = False
     service = MessageService(room_store)
-    request = CreateMessage(publication_id="cleared", content="Message", topic_ids=["frontend"])
+    request = CreateMessage(
+        publication_id="cleared", content="Message", mentioned_member_ids=["frontend-worker"]
+    )
 
     with pytest.raises(RoomConflictError, match="该发布记录已清空"):
         service.post_message("conflua", request)
@@ -141,7 +142,7 @@ def test_queue_message_deletion_targets_only_the_requested_message(
 
     room_repository.message_exists.assert_called_once_with("conflua", "message-one")
     room_repository.clear_queue.assert_called_once_with(
-        "conflua", topic_id=None, member_id=None, message_id="message-one", deleted_at=ANY
+        "conflua", member_id=None, message_id="message-one", deleted_at=ANY
     )
     assert result.removed_messages == removed
     assert result.codex_queue is None
@@ -177,14 +178,12 @@ def test_queue_clear_releases_the_store_before_deleting_remote_items(
     room_repository.clear_queue.return_value = 2
     room_repository.codex_queue_targets.return_value = targets
     result = MessageService(room_store).clear_queue_with_codex(
-        "conflua", driver, topic_id="backend", member_id="test-worker"
+        "conflua", driver, member_id="test-worker"
     )
     room_repository.clear_queue.assert_called_once_with(
-        "conflua", topic_id="backend", member_id="test-worker", deleted_at=ANY
+        "conflua", member_id="test-worker", deleted_at=ANY
     )
-    room_repository.codex_queue_targets.assert_called_once_with(
-        "conflua", topic_id="backend", member_id="test-worker"
-    )
+    room_repository.codex_queue_targets.assert_called_once_with("conflua", member_id="test-worker")
     assert driver.delete.call_args_list == [
         call("session-alpha", "queue-alpha"),
         call("session-beta", "queue-beta"),

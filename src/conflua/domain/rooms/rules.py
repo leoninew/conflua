@@ -37,29 +37,21 @@ def normalize_workspace_identity(value: str) -> str:
     return path
 
 
-def validate_member(
-    state: RoomState, name: str, topic_ids: list[str], member_id: str | None = None
-) -> None:
+def validate_member(state: RoomState, name: str, member_id: str | None = None) -> None:
     if any(
         not member.deleted_at and member.name == name and member.id != member_id
         for member in state.members
     ):
         raise RoomConflictError("聊天室中已有同名成员", code="member_name_conflict")
-    if not set(topic_ids) <= {topic.id for topic in state.topics if not topic.deleted_at}:
-        raise RoomInputError("成员订阅的话题不存在", code="member_topic_not_found")
 
 
 def resolve_recipient_ids(
     state: RoomState,
-    topic_ids: list[str],
     mentioned_member_ids: list[str],
     *,
     sender_id: str,
 ) -> list[str]:
-    topics = set(topic_ids)
     mentions = set(mentioned_member_ids)
-    if not topics <= {topic.id for topic in state.topics if not topic.deleted_at}:
-        raise RoomInputError("消息包含不存在的话题", code="message_topic_not_found")
     if not mentions <= {member.id for member in state.members if not member.deleted_at}:
         raise RoomInputError("@ 成员不存在", code="message_member_not_found")
     recipients = [
@@ -67,15 +59,16 @@ def resolve_recipient_ids(
         for member in state.members
         if not member.deleted_at
         and member.id != sender_id
-        and (member.id in mentions or topics.intersection(member.topic_ids))
+        and member.id in mentions
+        and (member.kind == "human" or member.session_id is not None)
     ]
     if not recipients:
         if not any(member.id == sender_id and member.kind == "human" for member in state.members):
             raise RoomInputError(
-                "排除发布成员后没有实际接收人，请选择其他话题或 @ 其他成员",
+                "排除发布成员后没有实际接收人，请 @ 其他成员",
                 code="no_other_recipients",
             )
-        raise RoomInputError("所选话题暂无成员，请选择其他话题或 @ 成员", code="no_recipients")
+        raise RoomInputError("没有可用的接收成员", code="no_recipients")
     return recipients
 
 
@@ -88,14 +81,12 @@ def validate_publication_replay(
     existing: Message,
     *,
     content: str,
-    topic_ids: list[str],
     mentions: list[str],
     reply_to_message_id: str | None,
     capabilities: Sequence[CapabilityReference] = (),
 ) -> None:
     if (
         existing.content != content
-        or set(existing.topic_ids) != set(topic_ids)
         or set(existing.mentioned_member_ids) != set(mentions)
         or existing.reply_to_message_id != reply_to_message_id
         or {(item.type, item.id) for item in existing.capabilities}
@@ -108,7 +99,6 @@ def build_message(
     state: RoomState,
     *,
     content: str,
-    topic_ids: list[str],
     mentioned_member_ids: list[str],
     sender_id: str,
     sender_name: str,
@@ -118,9 +108,7 @@ def build_message(
     publication_id: str | None = None,
     capabilities: Sequence[CapabilityReference] = (),
 ) -> Message:
-    recipient_ids = resolve_recipient_ids(
-        state, topic_ids, mentioned_member_ids, sender_id=sender_id
-    )
+    recipient_ids = resolve_recipient_ids(state, mentioned_member_ids, sender_id=sender_id)
     references: dict[tuple[str, str], CapabilityReference] = {}
     for capability in capabilities:
         references.setdefault((capability.type, capability.id), capability)
@@ -132,7 +120,6 @@ def build_message(
         sender_name=sender_name,
         content=content,
         capabilities=tuple(references.values()),
-        topic_ids=topic_ids,
         mentioned_member_ids=mentioned_member_ids,
         recipient_ids=recipient_ids,
         reply_to_message_id=reply_to_message_id,

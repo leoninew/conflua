@@ -2,7 +2,7 @@
   <AppDialog
     :open="!!member"
     :title="t('forms.editMember')"
-    :busy="saving || topicSaving"
+    :busy="saving"
     initial-focus="#edit-member-name"
     @close="$emit('close')"
   >
@@ -44,27 +44,13 @@
             {{ translateMessage(errors.name) }}
           </p>
         </div>
-        <MemberTopicsField
-          v-model="topicIds"
-          v-model:busy="topicSaving"
-          id-prefix="edit-member"
-          :topics="topics"
-          :room-id="roomId"
-          :channel-id="channelId"
-          :disabled="saving"
-        />
         <p v-if="error" class="field-error" role="alert">{{ translateMessage(error) }}</p>
       </div>
       <footer class="dialog-actions">
-        <AppButton variant="secondary" :disabled="saving || topicSaving" @click="$emit('close')">
+        <AppButton variant="secondary" :disabled="saving" @click="$emit('close')">
           {{ t("common.cancel") }}
         </AppButton>
-        <AppButton
-          type="submit"
-          :loading="saving"
-          :loading-label="t('settings.saving')"
-          :disabled="topicSaving"
-        >
+        <AppButton type="submit" :loading="saving" :loading-label="t('settings.saving')">
           {{ t("forms.saveMember") }}
         </AppButton>
       </footer>
@@ -81,8 +67,7 @@
   import AppButton from "@/components/AppButton.vue";
   import AppDialog from "@/components/AppDialog.vue";
   import AppInput from "@/components/AppInput.vue";
-  import MemberTopicsField from "@/domains/room/MemberTopicsField.vue";
-  import type { Member, Session, Topic, UpdateMember } from "@/services/roomApi";
+  import type { Member, Session, UpdateMember } from "@/services/roomApi";
 
   import "./member-session.css";
 
@@ -90,9 +75,7 @@
   const props = defineProps<{
     member?: Member;
     linkedSession?: Pick<Session, "id" | "name">;
-    topics: Topic[];
     roomId?: string;
-    channelId?: string;
     saving: boolean;
     error: MessageDescriptor | null;
   }>();
@@ -101,15 +84,12 @@
     save: [memberId: string, request: UpdateMember];
   }>();
   const name = ref("");
-  const topicIds = ref<string[]>([]);
-  const topicSaving = ref(false);
   const errors = ref<Record<string, MessageDescriptor>>({});
 
   watch(
     [() => props.member?.id, () => props.roomId],
     () => {
       name.value = props.member?.name ?? "";
-      topicIds.value = [...(props.member?.topicIds ?? [])];
       errors.value = {};
     },
     { immediate: true },
@@ -121,7 +101,7 @@
   });
 
   function submit(): void {
-    if (!props.member || props.saving || topicSaving.value) {
+    if (!props.member || props.saving) {
       return;
     }
     errors.value = {};
@@ -131,7 +111,7 @@
     if (Object.keys(errors.value).length) {
       return;
     }
-    emit("save", props.member.id, { name: name.value.trim(), topicIds: [...topicIds.value] });
+    emit("save", props.member.id, { name: name.value.trim() });
   }
 </script>
 

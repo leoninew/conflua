@@ -23,25 +23,22 @@ describe("message drafts", () => {
     const scope = channelKey("room", DEFAULT_CHANNEL_ID);
     const draft: MessageDraft = {
       content: "  第一行\nsecond line  ",
-      topicIds: ["topic"],
       mentionedMemberIds: ["member"],
       capabilities: [{ type: "skill", id: "skill", name: "example" }],
       replyToMessageId: "message",
     };
 
     drafts.save(scope, draft);
-    draft.topicIds.push("later-topic");
 
     expect(createMessageDraftStorage(storage).load(scope)).toEqual({
       ...draft,
-      topicIds: ["topic"],
     });
   });
 
   it("deletes only the selected room draft and preserves pending publications", () => {
     const storage = storageFixture();
     const drafts = createMessageDraftStorage(storage);
-    const draft: MessageDraft = { content: "first", topicIds: [], mentionedMemberIds: [] };
+    const draft: MessageDraft = { content: "first", mentionedMemberIds: [] };
     const first = channelKey("room", "channel-first");
     const second = channelKey("room", "channel-second");
     const publication = channelResourceKey(first, "publication");
@@ -61,7 +58,6 @@ describe("message drafts", () => {
     const storage = storageFixture();
     const draft: MessageDraft = {
       content: "default",
-      topicIds: [],
       mentionedMemberIds: [],
     };
     const drafts = createMessageDraftStorage(storage);

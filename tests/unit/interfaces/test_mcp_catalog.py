@@ -1,8 +1,27 @@
 import asyncio
 from urllib.request import Request
 
+import pytest
+from mcp.shared.exceptions import MCPError
+
 from conflua.interfaces.client import ConfluaClient, HttpResponse
 from conflua.interfaces.mcp import create_mcp_server
+
+
+def test_queue_clear_rejects_removed_filter_without_sending_a_request() -> None:
+    def reject_request(request: Request, *, timeout: float) -> HttpResponse:
+        raise AssertionError("Unknown queue filters must not reach the service")
+
+    server = create_mcp_server(
+        ConfluaClient("http://unused", 10, opener=reject_request, session_id="session")
+    )
+    with pytest.raises(MCPError, match="Unknown queue_clear arguments"):
+        asyncio.run(
+            server.call_tool(
+                "queue_clear",
+                {"room_id": "room", "channel_id": "channel", "topic_id": "removed"},
+            )
+        )
 
 
 def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
@@ -24,11 +43,6 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "queue_delete_message",
         "room_metadata",
         "room_events",
-        "topic_list",
-        "topic_create",
-        "topic_update",
-        "topic_set_activation",
-        "topic_delete",
         "member_list",
         "member_sessions",
         "member_add",
@@ -40,7 +54,6 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "member_delete",
         "member_catalog",
         "member_context",
-        "member_positions",
         "message_list",
         "message_get",
         "message_updates",
@@ -57,11 +70,6 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "channel_delete",
         "image_upload",
         "image_read",
-        "member_role_list",
-        "member_role_create",
-        "member_role_update",
-        "member_role_set_activation",
-        "member_role_delete",
     }
     publish = tools["message_publish"]
     assert set(publish.input_schema["required"]) == {
@@ -81,14 +89,8 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "channel_archive",
         "channel_update",
         "channel_delete",
-        "member_role_list",
-        "member_role_create",
-        "member_role_update",
-        "member_role_set_activation",
-        "member_role_delete",
     }:
         assert "channel_id" in tools[name].input_schema["required"]
-    assert {"topic_ids", "mentioned_member_ids"} <= set(publish.input_schema["properties"])
     assert "to_console" not in publish.input_schema["properties"]
     assert "as_member" not in publish.input_schema["properties"]
     create = tools["member_create"]
@@ -105,8 +107,6 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
     for name in ("member_context", "member_sessions"):
         annotations = tools[name].annotations
         assert annotations and not annotations.read_only_hint
-    position_annotations = tools["member_positions"].annotations
-    assert position_annotations and position_annotations.read_only_hint
     queue_list = tools["queue_list"]
     assert queue_list.annotations
     assert queue_list.annotations.read_only_hint

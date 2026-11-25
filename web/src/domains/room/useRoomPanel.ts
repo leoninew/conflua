@@ -5,21 +5,14 @@ import type { MessageQueueScope, RoomMessage } from "@/services/roomApi";
 type PanelTarget =
   | { kind: "message"; message: RoomMessage }
   | { kind: "channel"; id: string }
-  | { kind: "topic"; id: string }
   | { kind: "member"; id: string };
 
-type SidebarKind = "topic" | "member";
-
 export function useRoomPanel(messages: () => RoomMessage[]) {
-  const selectedTopicId = ref<string>();
   const selectedMemberId = ref<string>();
   const target = ref<PanelTarget>();
   const drawerOpen = ref(false);
   const queueScope = computed<MessageQueueScope>(() => {
     const selected = target.value;
-    if (selected?.kind === "topic") {
-      return { topicId: selected.id };
-    }
     if (selected?.kind === "member") {
       return { memberId: selected.id };
     }
@@ -33,17 +26,10 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
     return selected.kind === "message" ? selected.message : undefined;
   });
 
-  function selectSidebar(kind: SidebarKind, resourceId: string | undefined): boolean {
-    const selection = kind === "topic" ? selectedTopicId : selectedMemberId;
-    const changed = selection.value !== resourceId;
-    selection.value = resourceId;
-    if (resourceId !== undefined) {
-      target.value = { kind, id: resourceId };
-    } else if (selectedTopicId.value === undefined && selectedMemberId.value === undefined) {
-      closeDetails();
-    } else if (target.value?.kind === kind) {
-      closeDetails();
-    }
+  function selectMember(memberId: string | undefined): boolean {
+    const changed = selectedMemberId.value !== memberId;
+    selectedMemberId.value = memberId;
+    target.value = memberId === undefined ? undefined : { kind: "member", id: memberId };
     return changed;
   }
 
@@ -56,7 +42,6 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
   }
 
   function changeChannel(): void {
-    selectedTopicId.value = undefined;
     selectedMemberId.value = undefined;
     closeDetails();
   }
@@ -81,20 +66,18 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
   }
 
   function reset(): void {
-    selectedTopicId.value = undefined;
     selectedMemberId.value = undefined;
     target.value = undefined;
     drawerOpen.value = false;
   }
 
   return {
-    selectedTopicId,
     selectedMemberId,
     target,
     drawerOpen,
     message,
     queueScope,
-    selectSidebar,
+    selectMember,
     selectMessage,
     selectChannel,
     changeChannel,

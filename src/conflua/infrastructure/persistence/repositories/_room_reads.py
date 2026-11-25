@@ -7,7 +7,6 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from conflua.application.dto.desktop import ShutdownNotificationTarget
 from conflua.application.dto.members import SessionChannel
-from conflua.application.dto.positions import TopicPosition
 from conflua.application.dto.rooms import (
     ChannelMessageHead,
     RoomActivity,
@@ -27,21 +26,15 @@ from conflua.infrastructure.persistence.mappers import (
     member_from_model,
     room_from_model,
     session_from_model,
-    topic_from_model,
 )
 from conflua.infrastructure.persistence.models import (
     ChannelRecord,
     DeliveryRecord,
     MemberRecord,
-    MemberTopicRecord,
     MessageRecord,
-    MessageTopicRecord,
     RoomEventRecord,
     RoomRecord,
     SessionRecord,
-    TopicPositionRecord,
-    TopicRecord,
-    TopicSettingRecord,
 )
 from conflua.infrastructure.persistence.repositories._channel_scope import SQLAlchemyChannelScope
 from conflua.infrastructure.persistence.sqlite import insertion_order
@@ -139,20 +132,6 @@ class SQLAlchemyRoomReads(SQLAlchemyChannelScope):
             for path in channel_paths
         )
 
-    def _member(self, record: MemberRecord) -> Member:
-        topic_ids = list(
-            self.session.scalars(
-                select(MemberTopicRecord.topic_id)
-                .where(
-                    MemberTopicRecord.room_id == record.room_id,
-                    MemberTopicRecord.channel_id == record.channel_id,
-                    MemberTopicRecord.member_id == record.id,
-                )
-                .order_by(MemberTopicRecord.position)
-            )
-        )
-        return member_from_model(record, topic_ids)
-
     def publisher(self, room_id: str, member_id: str | None) -> Member:
         identity = (
             MemberRecord.kind == "human" if member_id is None else MemberRecord.id == member_id
@@ -167,7 +146,7 @@ class SQLAlchemyRoomReads(SQLAlchemyChannelScope):
         )
         if record is None:
             raise RoomNotFoundError("聊天室成员不存在", code="member_not_found")
-        return self._member(record)
+        return member_from_model(record)
 
     def member_for_session(self, room_id: str, session_id: str) -> Member:
         self.room(room_id)
@@ -181,7 +160,7 @@ class SQLAlchemyRoomReads(SQLAlchemyChannelScope):
         )
         if record is None:
             raise RoomNotFoundError("该 Codex 会话尚未加入此频道", code="session_not_joined")
-        return self._member(record)
+        return member_from_model(record)
 
     def joined_members(self, room_id: str) -> dict[str, str]:
         return {
@@ -251,38 +230,8 @@ class SQLAlchemyRoomReads(SQLAlchemyChannelScope):
         room = self.room(room_id)
         working_path = self.working_path(room_id)
         channel_id = self.channel_id_for(room_id)
-        disabled_topic_ids = set(
-            self.session.scalars(
-                select(TopicSettingRecord.topic_id).where(
-                    TopicSettingRecord.room_id == room_id,
-                    TopicSettingRecord.channel_id == channel_id,
-                    TopicSettingRecord.is_active.is_(False),
-                )
-            )
-        )
-        topics = [
-            topic_from_model(record, is_active=record.id not in disabled_topic_ids)
-            for record in self.session.scalars(
-                select(TopicRecord)
-                .where(
-                    TopicRecord.room_id == room_id,
-                    TopicRecord.channel_id == channel_id,
-                )
-                .order_by(insertion_order("topics"))
-            )
-        ]
-        subscriptions: dict[str, list[str]] = {}
-        for member_id, topic_id in self.session.execute(
-            select(MemberTopicRecord.member_id, MemberTopicRecord.topic_id)
-            .where(
-                MemberTopicRecord.room_id == room_id,
-                MemberTopicRecord.channel_id == channel_id,
-            )
-            .order_by(MemberTopicRecord.position)
-        ):
-            subscriptions.setdefault(member_id, []).append(topic_id)
         members = [
-            member_from_model(record, subscriptions.get(record.id, []))
+            member_from_model(record)
             for record in self.session.scalars(
                 select(MemberRecord)
                 .where(
@@ -313,90 +262,14 @@ class SQLAlchemyRoomReads(SQLAlchemyChannelScope):
             room=room,
             channel_id=channel_id,
             working_path=working_path,
-            topics=topics,
             members=members,
             sessions=sessions,
         )
-
-    def positions(self, room_id: str, member_id: str | None = None) -> list[TopicPosition]:
-        position_seq = func.coalesce(TopicPositionRecord.seq, 0)
-        topic_matches = (
-            select(MessageTopicRecord.message_id)
-            .where(
-                MessageTopicRecord.room_id == MessageRecord.room_id,
-                MessageTopicRecord.channel_id == MessageRecord.channel_id,
-                MessageTopicRecord.message_id == MessageRecord.id,
-                MessageTopicRecord.topic_id == MemberTopicRecord.topic_id,
-            )
-            .correlate(MessageRecord, MemberTopicRecord)
-            .exists()
-        )
-        later_count = (
-            select(func.count())
-            .select_from(MessageRecord)
-            .where(
-                MessageRecord.room_id == MemberTopicRecord.room_id,
-                MessageRecord.channel_id == MemberTopicRecord.channel_id,
-                (MessageRecord.is_deleted == false()),
-                MessageRecord.seq > position_seq,
-                topic_matches,
-            )
-            .correlate(MemberTopicRecord, TopicPositionRecord)
-            .scalar_subquery()
-        )
-        statement = (
-            select(
-                MemberTopicRecord.member_id,
-                MemberTopicRecord.topic_id,
-                position_seq.label("seq"),
-                TopicPositionRecord.updated_at,
-                later_count.label("later_count"),
-            )
-            .select_from(MemberTopicRecord)
-            .join(
-                MemberRecord,
-                (
-                    (MemberRecord.room_id == MemberTopicRecord.room_id)
-                    & (MemberRecord.channel_id == MemberTopicRecord.channel_id)
-                    & (MemberRecord.id == MemberTopicRecord.member_id)
-                    & (MemberRecord.is_deleted == false())
-                ),
-            )
-            .join(
-                TopicRecord,
-                (
-                    (TopicRecord.room_id == MemberTopicRecord.room_id)
-                    & (TopicRecord.channel_id == MemberTopicRecord.channel_id)
-                    & (TopicRecord.id == MemberTopicRecord.topic_id)
-                    & (TopicRecord.is_deleted == false())
-                ),
-            )
-            .outerjoin(
-                TopicPositionRecord,
-                (
-                    (TopicPositionRecord.room_id == MemberTopicRecord.room_id)
-                    & (TopicPositionRecord.channel_id == MemberTopicRecord.channel_id)
-                    & (TopicPositionRecord.member_id == MemberTopicRecord.member_id)
-                    & (TopicPositionRecord.topic_id == MemberTopicRecord.topic_id)
-                ),
-            )
-            .where(
-                MemberTopicRecord.room_id == room_id,
-                MemberTopicRecord.channel_id == self.channel_id_for(room_id),
-            )
-        )
-        if member_id is not None:
-            statement = statement.where(MemberTopicRecord.member_id == member_id)
-        statement = statement.order_by(insertion_order("members"), MemberTopicRecord.position)
-        return [
-            TopicPosition.model_validate(row._mapping) for row in self.session.execute(statement)
-        ]
 
     def metadata(self, room_id: str) -> RoomMetadata:
         state = self.resources(room_id)
         return RoomMetadata(
             room=state.room,
-            topics=state.topics,
             members=state.members,
             sessions=state.sessions,
             **self.activity(room_id).model_dump(),
@@ -439,7 +312,6 @@ class SQLAlchemyRoomReads(SQLAlchemyChannelScope):
             or 0
         )
         return RoomActivity(
-            positions=self.positions(room_id),
             summary=RoomSummary(
                 total_messages=total,
                 queued_count=statuses.get("queued", 0),

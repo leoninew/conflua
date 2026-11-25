@@ -2,7 +2,7 @@
   <AppDialog
     :open="mode !== undefined"
     :title="title"
-    :busy="saving || topicSaving"
+    :busy="saving"
     initial-focus="#setup-name"
     @close="$emit('close')"
   >
@@ -16,7 +16,7 @@
           <AppInput
             id="setup-name"
             v-model="name"
-            :maxlength="mode === 'topic' ? 40 : 80"
+            :maxlength="80"
             :disabled="saving"
             :invalid="!!errors.name"
             :clear-label="t('forms.clearName')"
@@ -46,70 +46,6 @@
             {{ translateMessage(errors.workspacePath) }}
           </p>
         </div>
-        <MemberTopicsField
-          v-if="mode === 'member'"
-          v-model="topicIds"
-          v-model:busy="topicSaving"
-          id-prefix="setup-member"
-          :topics="topics"
-          :room-id="roomId"
-          :channel-id="channelId"
-          :disabled="saving"
-        />
-        <div v-if="mode === 'member'" class="setup-field">
-          <label for="setup-role">{{ t("setup.memberRole") }}</label>
-          <SelectRoot v-model="selectedRole" :disabled="saving">
-            <div class="app-input" :class="{ 'is-invalid': !!rejectedRole, 'is-disabled': saving }">
-              <SelectTrigger
-                id="setup-role"
-                class="app-input-control role-select"
-                :aria-invalid="!!rejectedRole"
-                :aria-describedby="rejectedRole ? 'setup-role-error' : undefined"
-              >
-                <SelectValue class="truncate" />
-                <AppIcon name="chevron-down" class="size-4 shrink-0 text-muted-foreground" />
-              </SelectTrigger>
-            </div>
-            <SelectPortal>
-              <SelectContent
-                class="room-switcher-menu role-select-menu"
-                position="popper"
-                align="start"
-                :side-offset="4"
-                :collision-padding="12"
-                :aria-label="t('setup.memberRole')"
-              >
-                <SelectViewport>
-                  <SelectItem
-                    v-for="option in roleOptions"
-                    :key="option.id"
-                    :value="option.id"
-                    :disabled="option.disabled"
-                    class="room-menu-action justify-between data-disabled:cursor-default data-disabled:opacity-50"
-                  >
-                    <SelectItemText class="truncate">{{ option.name }}</SelectItemText>
-                    <SelectItemIndicator class="shrink-0">
-                      <AppIcon name="check" />
-                    </SelectItemIndicator>
-                  </SelectItem>
-                </SelectViewport>
-              </SelectContent>
-            </SelectPortal>
-          </SelectRoot>
-          <p v-if="rejectedRole" id="setup-role-error" class="field-error" role="alert">
-            {{ translateMessage(rejectedRole.error) }}
-          </p>
-          <AppLoading v-if="rolesLoading">{{ t("common.loading") }}</AppLoading>
-          <div v-else-if="rolesError" class="setup-field-heading">
-            <p class="field-error" role="alert">{{ translateMessage(rolesError) }}</p>
-            <AppButton variant="plain" :disabled="saving" @click="loadRoles">
-              {{ t("common.retry") }}
-            </AppButton>
-          </div>
-          <p v-else-if="!roles.length && !rejectedRole" class="text-muted-foreground">
-            {{ t("memberRoles.empty") }}
-          </p>
-        </div>
         <div v-if="mode === 'member'" class="setup-field grid-cols-1">
           <div class="setup-field-heading">
             <label id="setup-session-label"
@@ -119,7 +55,7 @@
               v-if="!sessionsLoading"
               variant="plain"
               class="session-reload"
-              :disabled="saving || topicSaving"
+              :disabled="saving"
               @click="$emit('reloadSessions')"
             >
               {{ t("setup.refreshSessions") }}
@@ -236,38 +172,21 @@
             {{ translateMessage(errors.session) }}
           </p>
         </div>
-        <div v-if="mode === 'topic'" class="setup-field">
-          <label for="setup-description">{{ t("setup.topicDescription") }}</label>
-          <AppInput
-            id="setup-description"
-            v-model="description"
-            maxlength="300"
-            :disabled="saving"
-            :clear-label="t('setup.clearDescription')"
-          />
-        </div>
-        <p
-          v-if="error && (mode !== 'member' || error.key !== memberRoleNotFound)"
-          class="field-error"
-          role="alert"
-        >
+        <p v-if="error" class="field-error" role="alert">
           {{ translateMessage(error) }}
         </p>
       </div>
       <footer class="dialog-actions">
-        <AppButton variant="secondary" :disabled="saving || topicSaving" @click="$emit('close')">
+        <AppButton variant="secondary" :disabled="saving" @click="$emit('close')">
           {{ t("common.cancel") }}
         </AppButton>
         <AppButton
           type="submit"
           :loading="saving"
           :loading-label="t('settings.saving')"
-          :disabled="
-            topicSaving ||
-            (mode === 'member' && (sessionsLoading || !!sessionsError || !!rejectedRole))
-          "
+          :disabled="mode === 'member' && (sessionsLoading || !!sessionsError)"
         >
-          {{ topic ? t("setup.saveTopic") : mode === "room" && room ? t("setup.saveName") : title }}
+          {{ mode === "room" && room ? t("setup.saveName") : title }}
         </AppButton>
       </footer>
     </form>
@@ -284,17 +203,8 @@
     CollapsibleTrigger,
     RadioGroupItem,
     RadioGroupRoot,
-    SelectContent,
-    SelectItem,
-    SelectItemIndicator,
-    SelectItemText,
-    SelectPortal,
-    SelectRoot,
-    SelectTrigger,
-    SelectValue,
-    SelectViewport,
   } from "reka-ui";
-  import { computed, onScopeDispose, ref, watch } from "vue";
+  import { computed, ref, watch } from "vue";
 
   import AppButton from "@/components/AppButton.vue";
   import AppDialog from "@/components/AppDialog.vue";
@@ -302,24 +212,19 @@
   import AppInput from "@/components/AppInput.vue";
   import AppLoading from "@/components/AppLoading.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
-  import MemberTopicsField from "@/domains/room/MemberTopicsField.vue";
-  import { memberRoleNotFound, useMemberRolePicker } from "@/domains/room/useMemberRolePicker";
   import type {
     CreateMember,
     CreateRoom,
-    CreateTopic,
     SessionCandidate,
     Room,
-    Topic,
     UpdateRoom,
   } from "@/services/roomApi";
 
   import "./member-session.css";
 
   const props = defineProps<{
-    mode: "room" | "member" | "topic" | undefined;
+    mode: "room" | "member" | undefined;
     room?: Room;
-    topics: Topic[];
     saving: boolean;
     error: MessageDescriptor | null;
     sessions?: SessionCandidate[];
@@ -327,15 +232,12 @@
     sessionsError?: MessageDescriptor | null;
     roomId?: string;
     channelId?: string;
-    topic?: Topic;
   }>();
   const emit = defineEmits<{
     close: [];
     createRoom: [request: CreateRoom];
     updateRoom: [request: UpdateRoom];
     createMember: [request: CreateMember];
-    createTopic: [request: CreateTopic];
-    updateTopic: [topicId: string, request: CreateTopic];
     reloadSessions: [];
   }>();
 
@@ -343,37 +245,8 @@
   const sessionId = ref("");
   const unavailableOpen = ref(false);
   const workspacePath = ref(props.room?.rawWorkspacePath ?? "");
-  const description = ref("");
-  const topicIds = ref<string[]>([]);
-  const topicSaving = ref(false);
   const errors = ref<Record<string, MessageDescriptor>>({});
-  const {
-    roles,
-    roleId,
-    loading: rolesLoading,
-    loadError: rolesError,
-    rejected: rejectedRole,
-    load: loadRoles,
-    reset: resetRoles,
-    select: selectRole,
-    reject: rejectRole,
-    withRole,
-  } = useMemberRolePicker();
   const { t, te } = useI18n();
-  const noRoleOption = "no-role";
-  const selectedRole = computed({
-    get: () => roleId.value || noRoleOption,
-    set: (value) => selectRole(value === noRoleOption ? "" : value),
-  });
-  const roleOptions = computed(() => [
-    { id: noRoleOption, name: t("setup.noMemberRole"), disabled: false },
-    ...[
-      ...roles.value.map(({ id, name }) => ({ id, name, disabled: false })),
-      ...(rejectedRole.value
-        ? [{ id: rejectedRole.value.id, name: rejectedRole.value.name, disabled: true }]
-        : []),
-    ].toSorted((left, right) => left.id.localeCompare(right.id)),
-  ]);
   const sortedSessions = computed(() =>
     (props.sessions ?? []).toSorted((left, right) => right.id.localeCompare(left.id)),
   );
@@ -388,20 +261,10 @@
       ? props.room
         ? t("setup.editRoom")
         : t("setup.createRoom")
-      : props.mode === "member"
-        ? t("sidebar.addMember")
-        : props.topic
-          ? t("setup.editTopic")
-          : t("sidebar.newTopic"),
+      : t("sidebar.addMember"),
   );
   const nameLabel = computed(() =>
-    t(
-      props.mode === "room"
-        ? "setup.roomName"
-        : props.mode === "member"
-          ? "forms.memberName"
-          : "setup.topicName",
-    ),
+    t(props.mode === "room" ? "setup.roomName" : "forms.memberName"),
   );
 
   function sessionStatus(session: SessionCandidate): string {
@@ -428,35 +291,13 @@
     return t("session.unavailableReason");
   }
 
-  watch([() => props.mode, () => props.topic?.id, () => props.roomId, () => props.room?.id], () => {
-    name.value = props.room?.name ?? props.topic?.name ?? "";
+  watch([() => props.mode, () => props.channelId, () => props.roomId, () => props.room?.id], () => {
+    name.value = props.room?.name ?? "";
     sessionId.value = "";
     unavailableOpen.value = false;
     workspacePath.value = props.room?.rawWorkspacePath ?? "";
-    description.value = props.topic?.description ?? "";
-    topicIds.value = [];
     errors.value = {};
   });
-
-  watch(
-    [() => props.mode, () => props.roomId, () => props.channelId],
-    ([mode]) => {
-      resetRoles();
-      if (mode === "member") {
-        void loadRoles();
-      }
-    },
-    { immediate: true },
-  );
-  watch(
-    () => props.error,
-    (message) => {
-      if (props.mode === "member" && message?.key === memberRoleNotFound) {
-        void rejectRole(message);
-      }
-    },
-  );
-  onScopeDispose(resetRoles);
 
   watch(sessionId, (selected, previous) => {
     if (props.mode !== "member") {
@@ -496,7 +337,7 @@
   });
 
   function submit(): void {
-    if (props.saving || topicSaving.value) {
+    if (props.saving) {
       return;
     }
     if (props.mode === "member" && (props.sessionsLoading || props.sessionsError)) {
@@ -531,41 +372,7 @@
       emit("createRoom", { name: name.value.trim(), workspacePath: workspacePath.value });
     }
     if (props.mode === "member") {
-      const request = withRole({
-        name: name.value.trim(),
-        topicIds: [...topicIds.value],
-        sessionId: sessionId.value,
-      });
-      if (request) {
-        emit("createMember", request);
-      }
-    }
-    if (props.mode === "topic") {
-      const request = { name: name.value.trim(), description: description.value.trim() };
-      if (props.topic) {
-        emit("updateTopic", props.topic.id, request);
-      } else {
-        emit("createTopic", request);
-      }
+      emit("createMember", { name: name.value.trim(), sessionId: sessionId.value });
     }
   }
 </script>
-
-<style scoped>
-  .role-select {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding-inline-end: 12px;
-    text-align: start;
-  }
-  :global(.room-switcher-menu.role-select-menu) {
-    z-index: 60;
-    width: var(--reka-select-trigger-width);
-    min-width: 0;
-    max-width: none;
-    max-height: var(--reka-select-content-available-height);
-    overflow: hidden;
-  }
-</style>

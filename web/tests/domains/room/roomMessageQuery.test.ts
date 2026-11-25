@@ -18,15 +18,14 @@ describe("message query ownership", () => {
     expect(messageQueryKey("room", "channel", {})).toBe(
       messageQueryKey("room", "channel", { keyword: "  ", beforeSeq: 20, limit: 100 }),
     );
-    expect(messageQueryKey("room", "channel", { topicId: "topic", keyword: " word " })).toBe(
-      messageQueryKey("room", "channel", { keyword: "word", topicId: "topic" }),
+    expect(messageQueryKey("room", "channel", { memberId: "worker", keyword: " word " })).toBe(
+      messageQueryKey("room", "channel", { keyword: "word", memberId: "worker" }),
     );
   });
 
   it.each<[string, string, MessageQuery]>([
     ["other-room", "channel", {}],
     ["room", "other-channel", {}],
-    ["room", "channel", { topicId: "topic" }],
     ["room", "channel", { memberId: "member" }],
     ["room", "channel", { keyword: "word" }],
   ])("separates a changed query: %s / %s / %j", (roomId, channelId, query) => {

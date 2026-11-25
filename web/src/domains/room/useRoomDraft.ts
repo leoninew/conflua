@@ -7,7 +7,6 @@ import { createMessageDraftStorage } from "@/stores/messageDrafts";
 export function draftSnapshot(draft: ComposerDraft): string {
   return JSON.stringify([
     draft.content,
-    draft.topicIds,
     draft.mentionedMemberIds,
     draft.replyToMessageId ?? null,
     draft.capabilities?.map(({ type, id, name }) => [type, id, name]) ?? [],
@@ -28,7 +27,6 @@ export function useRoomDraft(storage = createMessageDraftStorage()) {
       }
       if (
         draft.content ||
-        draft.topicIds.length ||
         draft.mentionedMemberIds.length ||
         draft.capabilities?.length ||
         draft.replyToMessageId
@@ -47,7 +45,6 @@ export function useRoomDraft(storage = createMessageDraftStorage()) {
     drafts.value[scope] = saved
       ? {
           content: saved.content,
-          topicIds: [...saved.topicIds],
           mentionedMemberIds: [...saved.mentionedMemberIds],
           ...(saved.capabilities
             ? { capabilities: saved.capabilities.map((reference) => ({ ...reference })) }
@@ -57,7 +54,7 @@ export function useRoomDraft(storage = createMessageDraftStorage()) {
             : {}),
           ...(saved.replyToMessageId ? { replyToMessageId: saved.replyToMessageId } : {}),
         }
-      : { content: "", topicIds: [], mentionedMemberIds: [] };
+      : { content: "", mentionedMemberIds: [] };
     currentScope.value = scope;
   }
 
@@ -73,11 +70,10 @@ export function useRoomDraft(storage = createMessageDraftStorage()) {
     }
     const draft: MessageDraft = {
       content: "",
-      topicIds: [...sent.topicIds],
       mentionedMemberIds: [...sent.mentionedMemberIds],
     };
     drafts.value[scope] = draft;
-    if (draft.topicIds.length || draft.mentionedMemberIds.length) {
+    if (draft.mentionedMemberIds.length) {
       storage.save(scope, draft);
     } else {
       storage.remove(scope);

@@ -7,9 +7,7 @@ from pydantic import model_validator
 from conflua.domain.rooms.models.base import RoomModel
 
 type ChannelStatus = Literal["active", "archived"]
-RoomChangeKind = Literal[
-    "room", "topic", "member", "session", "message", "delivery", "position", "clear"
-]
+RoomChangeKind = Literal["room", "member", "session", "message", "delivery", "clear"]
 
 
 class Room(RoomModel):
@@ -36,22 +34,6 @@ class Channel(RoomModel):
     archived_at: datetime | None = None
 
 
-class TopicTemplate(RoomModel):
-    id: str
-    name: str
-    description: str
-    is_active: bool = True
-
-
-class Topic(RoomModel):
-    id: str
-    name: str
-    description: str
-    is_active: bool = True
-    created_at: datetime | None = None
-    deleted_at: datetime | None = None
-
-
 class Member(RoomModel):
     id: str
     kind: Literal["human", "agent"] = "agent"
@@ -62,13 +44,10 @@ class Member(RoomModel):
     activity: str
     activity_source: str = "unknown"
     observed_at: datetime | None = None
-    topic_ids: list[str]
     deleted_at: datetime | None = None
 
     @model_validator(mode="after")
     def validate_session(self) -> Self:
-        if self.kind == "agent" and not self.session_id:
-            raise ValueError("Agent members require a session")
         if self.kind == "human" and self.session_id is not None:
             raise ValueError("Human members cannot bind a session")
         return self
@@ -87,6 +66,5 @@ class RoomState:
     room: Room
     channel_id: str
     working_path: str
-    topics: list[Topic] = field(default_factory=list)
     members: list[Member] = field(default_factory=list)
     sessions: list[Session] = field(default_factory=list)

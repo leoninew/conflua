@@ -85,7 +85,7 @@ class SQLAlchemyChannelRepository(SQLAlchemyRoomRepository):
             MemberRecord(
                 room_id=room.id,
                 channel_id=channel.id,
-                **user.model_dump(exclude={"topic_ids"}),
+                **user.model_dump(),
             )
         )
         self.session.flush()

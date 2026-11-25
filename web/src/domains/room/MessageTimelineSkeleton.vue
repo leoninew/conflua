@@ -11,7 +11,6 @@
         <div class="skeleton-message-heading">
           <AppSkeleton class="skeleton-message-marker" />
           <AppSkeleton class="skeleton-message-author" />
-          <AppSkeleton class="skeleton-message-topic" />
         </div>
         <div class="skeleton-message-lines">
           <AppSkeleton
@@ -63,9 +62,6 @@
   }
   .skeleton-message-author {
     width: 96px;
-  }
-  .skeleton-message-topic {
-    width: 56px;
   }
   .skeleton-message-lines {
     display: grid;

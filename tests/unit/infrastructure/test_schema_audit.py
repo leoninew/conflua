@@ -8,7 +8,7 @@ from conflua.infrastructure.persistence.types import ISODateTime
 
 
 def test_orm_audit_contract_covers_every_business_table() -> None:
-    assert len(Base.metadata.tables) == 17
+    assert len(Base.metadata.tables) == 11
     for table in Base.metadata.tables.values():
         created_at = table.c.created_at
         updated_at = table.c.updated_at

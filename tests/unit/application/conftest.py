@@ -5,7 +5,7 @@ import pytest
 from conflua.application.dto.rooms import RoomMetadata, RoomSummary
 from conflua.application.rooms.ports import RoomData, RoomStore
 from conflua.domain.rooms.errors import RoomNotFoundError
-from conflua.domain.rooms.models import Member, Room, RoomState, Session, Topic
+from conflua.domain.rooms.models import Member, Room, RoomState, Session
 
 
 @pytest.fixture
@@ -19,7 +19,6 @@ def room_state() -> RoomState:
             initials="你",
             presence="available",
             activity="",
-            topic_ids=[],
         ),
         *[
             Member(
@@ -29,13 +28,12 @@ def room_state() -> RoomState:
                 initials=member_id[:2],
                 presence="available",
                 activity="",
-                topic_ids=topics,
             )
-            for member_id, topics in [
-                ("coordinator", ["frontend", "backend"]),
-                ("frontend-worker", ["frontend"]),
-                ("backend-worker", ["backend"]),
-                ("test-worker", ["frontend", "backend"]),
+            for member_id in [
+                "coordinator",
+                "frontend-worker",
+                "backend-worker",
+                "test-worker",
             ]
         ],
     ]
@@ -49,7 +47,6 @@ def room_state() -> RoomState:
         ),
         channel_id="channel-default",
         working_path="d:/project",
-        topics=[Topic(id=topic, name=topic, description="") for topic in ["frontend", "backend"]],
         members=members,
         sessions=[
             Session(
@@ -96,7 +93,6 @@ def room_repository(room_state: RoomState) -> Mock:
         member.session_id: member.id for member in room_state.members if member.session_id
     }
     repository.joined_channels.return_value = {}
-    repository.list_topic_templates.return_value = []
     repository.bindings.return_value = [
         (room_state.room.id, room_state.channel_id, member.session_id)
         for member in room_state.members
@@ -106,10 +102,8 @@ def room_repository(room_state: RoomState) -> Mock:
     def metadata(room_id: str) -> RoomMetadata:
         return RoomMetadata(
             room=room_state.room,
-            topics=room_state.topics,
             members=room_state.members,
             sessions=room_state.sessions,
-            positions=[],
             summary=RoomSummary(total_messages=0, queued_count=0),
             event_id=0,
         )

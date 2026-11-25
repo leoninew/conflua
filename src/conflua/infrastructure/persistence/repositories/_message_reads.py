@@ -14,8 +14,6 @@ from conflua.infrastructure.persistence.models import (
     MessageMentionRecord,
     MessageRecipientRecord,
     MessageRecord,
-    MessageTopicRecord,
-    TopicRecord,
 )
 from conflua.infrastructure.persistence.repositories._channel_scope import SQLAlchemyChannelScope
 from conflua.infrastructure.persistence.sqlite import insertion_order, literal_contains
@@ -34,34 +32,13 @@ class SQLAlchemyMessageReads(SQLAlchemyChannelScope):
             return statement
         return statement.where(MessageRecord.is_deleted == false())
 
-    def scope(
-        self, room_id: str, *, topic_id: str | None, member_id: str | None
-    ) -> ColumnElement[bool]:
+    def scope(self, room_id: str, *, member_id: str | None) -> ColumnElement[bool]:
         channel_id = self.channel_id_for(room_id)
         criteria: list[ColumnElement[bool]] = [
             MessageRecord.room_id == room_id,
             MessageRecord.channel_id == channel_id,
             (MessageRecord.is_deleted == false()),
         ]
-        if topic_id is not None:
-            if (
-                self.session.get(
-                    TopicRecord, {"room_id": room_id, "channel_id": channel_id, "id": topic_id}
-                )
-                is None
-            ):
-                raise RoomNotFoundError("话题不存在", code="topic_not_found")
-            criteria.append(
-                select(MessageTopicRecord.message_id)
-                .where(
-                    MessageTopicRecord.room_id == MessageRecord.room_id,
-                    MessageTopicRecord.channel_id == MessageRecord.channel_id,
-                    MessageTopicRecord.message_id == MessageRecord.id,
-                    MessageTopicRecord.topic_id == topic_id,
-                )
-                .correlate(MessageRecord)
-                .exists()
-            )
         if member_id is not None:
             if (
                 self.session.get(
@@ -96,7 +73,7 @@ class SQLAlchemyMessageReads(SQLAlchemyChannelScope):
     def message_updates(self, room_id: str, request: MessageUpdatesQuery) -> list[Message]:
         if not request.message_ids:
             return []
-        matches = self.scope(room_id, topic_id=request.topic_id, member_id=request.member_id)
+        matches = self.scope(room_id, member_id=request.member_id)
         if request.keyword and request.keyword.strip():
             matches = and_(
                 matches, literal_contains(MessageRecord.content.expression, request.keyword.strip())
@@ -124,15 +101,6 @@ class SQLAlchemyMessageReads(SQLAlchemyChannelScope):
             return []
         channel_id = self.channel_id_for(room_id)
         message_ids = [record.id for record, sender_name in rows]
-        topics = self._relations(
-            select(MessageTopicRecord.message_id, MessageTopicRecord.topic_id)
-            .where(
-                MessageTopicRecord.room_id == room_id,
-                MessageTopicRecord.channel_id == channel_id,
-                MessageTopicRecord.message_id.in_(message_ids),
-            )
-            .order_by(MessageTopicRecord.position)
-        )
         mentions = self._relations(
             select(MessageMentionRecord.message_id, MessageMentionRecord.member_id)
             .where(
@@ -167,7 +135,6 @@ class SQLAlchemyMessageReads(SQLAlchemyChannelScope):
             message_from_model(
                 record,
                 sender_name=sender_name,
-                topic_ids=topics.get(record.id, []),
                 mentioned_member_ids=mentions.get(record.id, []),
                 recipient_ids=recipients.get(record.id, []),
                 deliveries=deliveries.get(record.id, []),
@@ -240,13 +207,12 @@ class SQLAlchemyMessageReads(SQLAlchemyChannelScope):
         self,
         room_id: str,
         *,
-        topic_id: str | None = None,
         member_id: str | None = None,
         keyword: str | None = None,
         before_seq: int | None = None,
         limit: int = 50,
     ) -> MessagePage:
-        criteria = self.scope(room_id, topic_id=topic_id, member_id=member_id)
+        criteria = self.scope(room_id, member_id=member_id)
         if keyword and keyword.strip():
             criteria = and_(
                 criteria, literal_contains(MessageRecord.content.expression, keyword.strip())
@@ -280,7 +246,6 @@ class SQLAlchemyMessageReads(SQLAlchemyChannelScope):
         self,
         room_id: str,
         *,
-        topic_id: str | None = None,
         member_id: str | None = None,
         before_seq: int | None = None,
         limit: int = 50,
@@ -297,7 +262,7 @@ class SQLAlchemyMessageReads(SQLAlchemyChannelScope):
             .correlate(MessageRecord)
             .exists()
         )
-        criteria = and_(self.scope(room_id, topic_id=topic_id, member_id=member_id), active)
+        criteria = and_(self.scope(room_id, member_id=member_id), active)
         total = self.session.scalar(select(func.count()).select_from(MessageRecord).where(criteria))
         if before_seq is not None:
             criteria = and_(criteria, MessageRecord.seq < before_seq)

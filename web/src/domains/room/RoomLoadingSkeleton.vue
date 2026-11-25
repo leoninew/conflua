@@ -100,7 +100,6 @@
   const { t } = useI18n();
   const sections = [
     { name: "channels", rows: 2 },
-    { name: "topics", rows: 4 },
     { name: "members", rows: 5 },
   ];
 </script>

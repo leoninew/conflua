@@ -25,7 +25,7 @@ describe("room panel", () => {
   it("opens the drawer without changing selection and clears selection on close or room reset", () => {
     const messages = roomFixture().messages;
     const panel = useRoomPanel(() => messages);
-    panel.selectSidebar("member", "test-worker");
+    panel.selectMember("test-worker");
     panel.drawerOpen.value = false;
     panel.openDrawer();
     expect(panel.drawerOpen.value).toBe(true);
@@ -35,46 +35,11 @@ describe("room panel", () => {
     expect(panel.target.value).toBeUndefined();
     expect(panel.message.value?.id).toBe(messages.at(-1)?.id);
     expect(panel.drawerOpen.value).toBe(true);
-    panel.selectSidebar("topic", "frontend");
     panel.reset();
     expect(panel.target.value).toBeUndefined();
-    expect(panel.selectedTopicId.value).toBeUndefined();
     expect(panel.selectedMemberId.value).toBeUndefined();
     expect(panel.drawerOpen.value).toBe(false);
     expect(panel.message.value?.id).toBe(messages.at(-1)?.id);
-  });
-
-  it("uses one sidebar transition for combined filters, repeated selections and both all entries", () => {
-    const messages = roomFixture().messages;
-    const panel = useRoomPanel(() => messages);
-    panel.openDrawer();
-    expect(panel.selectSidebar("topic", "frontend")).toBe(true);
-    expect(panel.selectSidebar("topic", "frontend")).toBe(false);
-    expect(panel.selectedTopicId.value).toBe("frontend");
-    expect(panel.target.value).toEqual({ kind: "topic", id: "frontend" });
-    expect(panel.queueScope.value).toEqual({ topicId: "frontend" });
-    expect(panel.message.value).toBeUndefined();
-    expect(panel.selectSidebar("member", "test-worker")).toBe(true);
-    expect(panel.target.value).toEqual({ kind: "member", id: "test-worker" });
-    expect(panel.queueScope.value).toEqual({ memberId: "test-worker" });
-    panel.selectMessage(messages[0]);
-    expect(panel.queueScope.value).toEqual({});
-    expect(panel.selectSidebar("member", "test-worker")).toBe(false);
-    expect(panel.queueScope.value).toEqual({ memberId: "test-worker" });
-    expect(panel.selectSidebar("topic", undefined)).toBe(true);
-    expect(panel.selectedMemberId.value).toBe("test-worker");
-    expect(panel.target.value).toEqual({ kind: "member", id: "test-worker" });
-    expect(panel.selectSidebar("member", undefined)).toBe(true);
-    expect(panel.target.value).toBeUndefined();
-    expect(panel.queueScope.value).toEqual({});
-    expect(panel.message.value?.id).toBe(messages.at(-1)?.id);
-    panel.selectMessage(messages[0]);
-    expect(panel.selectSidebar("topic", undefined)).toBe(false);
-    expect(panel.message.value?.id).toBe(messages.at(-1)?.id);
-    panel.closeDetails();
-    expect(panel.selectSidebar("member", undefined)).toBe(false);
-    expect(panel.message.value?.id).toBe(messages.at(-1)?.id);
-    expect(panel.drawerOpen.value).toBe(true);
   });
 
   it("keeps explicit selection across result changes and updates only matching receipts", () => {
@@ -104,32 +69,30 @@ describe("room panel", () => {
     expect(panel.message.value?.id).toBe(newer.id);
   });
 
-  it.each([
-    ["topic", "frontend"],
-    ["member", "test-worker"],
-  ] as const)("preserves the drawer state when selecting and clearing a %s", (kind, id) => {
+  it("preserves the drawer state when selecting and clearing a member", () => {
+    const id = "test-worker";
     const panel = useRoomPanel(() => roomFixture().messages);
 
     panel.openDrawer();
     panel.drawerOpen.value = false;
 
-    expect(panel.selectSidebar(kind, id)).toBe(true);
-    expect(panel.target.value).toEqual({ kind, id });
-    expect(panel.queueScope.value).toEqual(kind === "topic" ? { topicId: id } : { memberId: id });
+    expect(panel.selectMember(id)).toBe(true);
+    expect(panel.target.value).toEqual({ kind: "member", id });
+    expect(panel.queueScope.value).toEqual({ memberId: id });
     expect(panel.drawerOpen.value).toBe(false);
 
-    expect(panel.selectSidebar(kind, id)).toBe(false);
+    expect(panel.selectMember(id)).toBe(false);
     expect(panel.drawerOpen.value).toBe(false);
 
-    expect(panel.selectSidebar(kind, undefined)).toBe(true);
+    expect(panel.selectMember(undefined)).toBe(true);
     expect(panel.target.value).toBeUndefined();
     expect(panel.queueScope.value).toEqual({});
     expect(panel.drawerOpen.value).toBe(false);
 
     panel.openDrawer();
-    panel.selectSidebar(kind, id);
+    panel.selectMember(id);
     expect(panel.drawerOpen.value).toBe(true);
-    expect(panel.target.value).toEqual({ kind, id });
+    expect(panel.target.value).toEqual({ kind: "member", id });
   });
 
   it("opens a collapsed drawer only through its explicit control", () => {
@@ -160,8 +123,7 @@ describe("room panel", () => {
       const messages = roomFixture().messages;
       const panel = useRoomPanel(() => messages);
       panel.drawerOpen.value = drawerOpen;
-      panel.selectSidebar("topic", "frontend");
-      panel.selectSidebar("member", "test-worker");
+      panel.selectMember("test-worker");
 
       panel.selectChannel("channel-default");
       panel.syncMessages(messages);
@@ -169,7 +131,6 @@ describe("room panel", () => {
       expect(panel.target.value).toEqual({ kind: "channel", id: "channel-default" });
       expect(panel.message.value).toBeUndefined();
       expect(panel.queueScope.value).toEqual({});
-      expect(panel.selectedTopicId.value).toBe("frontend");
       expect(panel.selectedMemberId.value).toBe("test-worker");
       expect(panel.drawerOpen.value).toBe(drawerOpen);
 
@@ -186,15 +147,13 @@ describe("room panel", () => {
       const messages = ref(roomFixture().messages);
       const panel = useRoomPanel(() => messages.value);
       panel.drawerOpen.value = drawerOpen;
-      panel.selectSidebar("topic", "frontend");
-      panel.selectSidebar("member", "test-worker");
+      panel.selectMember("test-worker");
 
       panel.changeChannel();
       messages.value = [];
 
       expect(panel.target.value).toBeUndefined();
       expect(panel.message.value).toBeUndefined();
-      expect(panel.selectedTopicId.value).toBeUndefined();
       expect(panel.selectedMemberId.value).toBeUndefined();
       expect(panel.queueScope.value).toEqual({});
       expect(panel.drawerOpen.value).toBe(drawerOpen);
@@ -220,9 +179,7 @@ describe("room panel", () => {
     expect(panel.target.value).toEqual({ kind: "channel", id: "channel-feature" });
     expect(panel.message.value).toBeUndefined();
 
-    panel.selectSidebar("topic", "frontend");
-    expect(panel.target.value).toEqual({ kind: "topic", id: "frontend" });
-    panel.selectSidebar("member", "test-worker");
+    panel.selectMember("test-worker");
     expect(panel.target.value).toEqual({ kind: "member", id: "test-worker" });
     panel.selectMessage(first);
     expect(panel.message.value?.id).toBe(first.id);
@@ -231,8 +188,7 @@ describe("room panel", () => {
     panel.closeDetails();
     expect(panel.message.value?.id).toBe(next.id);
     panel.selectChannel("channel-feature");
-    panel.selectSidebar("topic", undefined);
-    panel.selectSidebar("member", undefined);
+    panel.selectMember(undefined);
     expect(panel.target.value).toBeUndefined();
     expect(panel.message.value?.id).toBe(next.id);
   });

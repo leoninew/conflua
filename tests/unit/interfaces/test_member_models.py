@@ -33,7 +33,6 @@ def model_api() -> tuple[FastAPI, MagicMock, Mock]:
         ),
         channel_id="channel",
         working_path="D:/worktree",
-        topics=[],
         sessions=[],
         members=[
             Member(
@@ -43,7 +42,6 @@ def model_api() -> tuple[FastAPI, MagicMock, Mock]:
                 initials="W",
                 activity="",
                 presence="busy",
-                topic_ids=[],
             )
         ],
     )

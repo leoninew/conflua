@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { addRoomTopic, clearRoom, deleteRoom, fetchRooms, updateRoom } from "@/services/roomApi";
+import { clearRoom, deleteRoom, fetchRooms, updateRoom } from "@/services/roomApi";
 import { appCacheKey, channelCacheKey, roomCacheKey } from "@/services/cacheKeys";
 import { useChannelsStore } from "@/stores/channels";
 import { useRoomsStore } from "@/stores/rooms";
@@ -9,7 +9,6 @@ import { useRoomsStore } from "@/stores/rooms";
 import { roomFixture } from "../fixtures/room";
 
 vi.mock("@/services/roomApi", () => ({
-  addRoomTopic: vi.fn(),
   clearRoom: vi.fn(),
   createRoom: vi.fn(),
   deleteRoom: vi.fn(),
@@ -53,12 +52,11 @@ describe("room state", () => {
     store.sync(initial, "channel-default");
     store.sync(roomFixture(), "other");
     const summary = { ...initial.summary, totalMessages: 100 };
-    store.syncActivity(initial.room.id, { positions: [], summary, eventId: 30 }, "channel-default");
-    store.syncMetadata({ ...initial, topics: [], eventId: 20 }, "channel-default");
+    store.syncActivity(initial.room.id, { summary, eventId: 30 }, "channel-default");
+    store.syncMetadata({ ...initial, members: [], eventId: 20 }, "channel-default");
     const snapshot = store.snapshots[store.snapshotKey(initial.room.id, "channel-default")];
-    expect(snapshot.topics).toEqual([]);
+    expect(snapshot.members).toEqual([]);
     expect(snapshot.summary.totalMessages).toBe(100);
-    expect(snapshot.positions).toEqual([]);
     expect(snapshot.eventId).toBe(10);
     store.syncActivity(initial.room.id, initial, "channel-default");
     expect(snapshot.summary.totalMessages).toBe(100);
@@ -110,7 +108,6 @@ describe("room state", () => {
       channels.remember(roomId, "unopened");
       channels.loadedRooms[roomCacheKey(roomId, "channels")] = true;
       channels.byRoom[roomCacheKey(roomId, "channels")] = [];
-      local.setItem(channelCacheKey(roomId, "unopened", "topics-order"), '["topic"]');
       local.setItem(channelCacheKey(roomId, "unopened", "members-order"), '["member"]');
       session.setItem(channelCacheKey(roomId, "unopened", "draft"), "draft");
       session.setItem(channelCacheKey(roomId, "unopened", "publication"), "pending");
@@ -122,10 +119,9 @@ describe("room state", () => {
 
     await store.remove(room.id);
 
-    expect(local.length).toBe(6);
+    expect(local.length).toBe(5);
     expect(session.length).toBe(3);
     expect(local.getItem(roomCacheKey(room.id, "selected-channel"))).toBeNull();
-    expect(local.getItem(channelCacheKey(room.id, "unopened", "topics-order"))).toBeNull();
     expect(session.getItem(channelCacheKey(room.id, "unopened", "draft"))).toBeNull();
     expect(local.getItem(channelCacheKey(otherId, "unopened", "members-order"))).toBe('["member"]');
     expect(session.getItem(channelCacheKey(otherId, "unopened", "publication"))).toBe("pending");
@@ -170,9 +166,8 @@ describe("room state", () => {
     const metadata = {
       ...snapshot,
       members: snapshot.members.map((member, index) =>
-        index === 0 ? { ...member, deletedAt: "2026-11-12T10:00:00Z", topicIds: [] } : member,
+        index === 0 ? { ...member, deletedAt: "2026-11-12T10:00:00Z" } : member,
       ),
-      positions: [],
       summary: {
         totalMessages: 0,
         queuedCount: 0,
@@ -257,92 +252,6 @@ describe("room state", () => {
     expect(store.snapshots[store.snapshotKey(snapshot.room.id, "other")].room).toEqual(updated);
   });
 
-  it("applies saved resources in one room while keeping messages and the applied cursor", async () => {
-    const store = useRoomsStore();
-    const first = roomFixture();
-    const second = {
-      ...roomFixture(),
-      room: { ...first.room, id: "other-project" },
-      topics: [],
-      members: [],
-    };
-    store.sync(first, "channel-default");
-    store.sync(second, "channel-default");
-    const topic = {
-      id: "review",
-      name: "审查",
-      description: "",
-      isActive: true,
-      createdAt: "2026-11-06T10:00:00Z",
-      deletedAt: null,
-    };
-    vi.mocked(addRoomTopic).mockResolvedValue({
-      ...topic,
-      metadata: {
-        ...first,
-        topics: [...first.topics, topic],
-        positions: [
-          { ...first.positions[0], seq: 1, laterCount: 0, updatedAt: "2026-11-06T10:00:00Z" },
-        ],
-        eventId: 20,
-      },
-    });
-
-    await store.createTopic(first.room.id, { name: "审查", description: "" }, "channel-default");
-
-    expect(
-      store.snapshots[store.snapshotKey(first.room.id, "channel-default")].topics,
-    ).toContainEqual(topic);
-    expect(store.snapshots[store.snapshotKey(first.room.id, "channel-default")].messages).toEqual(
-      first.messages,
-    );
-    expect(store.snapshots[store.snapshotKey(first.room.id, "channel-default")].eventId).toBe(10);
-    expect(
-      store.snapshots[store.snapshotKey(first.room.id, "channel-default")].positions[0].seq,
-    ).toBe(1);
-    expect(store.snapshots[store.snapshotKey(second.room.id, "channel-default")].topics).toEqual(
-      [],
-    );
-    store.syncMetadata({ ...first, topics: [], eventId: 15 }, "channel-default");
-    expect(
-      store.snapshots[store.snapshotKey(first.room.id, "channel-default")].topics,
-    ).toContainEqual(topic);
-  });
-
-  it("applies topic creation only to the explicitly selected channel", async () => {
-    const store = useRoomsStore();
-    const original = roomFixture();
-    const channel = { ...original, topics: [], members: [], messages: [] };
-    store.sync(original, "channel-default");
-    store.sync(channel, "channel-api");
-    const topic = {
-      id: "review",
-      name: "Review",
-      description: "",
-      isActive: true,
-      createdAt: null,
-      deletedAt: null,
-    };
-    vi.mocked(addRoomTopic).mockResolvedValue({
-      ...topic,
-      metadata: { ...channel, topics: [topic], eventId: 20 },
-    });
-
-    await store.createTopic(original.room.id, { name: "Review", description: "" }, "channel-api");
-
-    expect(addRoomTopic).toHaveBeenCalledWith(
-      original.room.id,
-      { name: "Review", description: "" },
-      "channel-api",
-    );
-    expect(store.snapshots[store.snapshotKey(original.room.id, "channel-api")].topics).toEqual([
-      topic,
-    ]);
-    expect(store.snapshots[store.snapshotKey(original.room.id, "channel-default")].topics).toEqual(
-      original.topics,
-    );
-  });
-
   it("prepends earlier pages once while retaining live delivery updates and global totals", () => {
     const store = useRoomsStore();
     const initial = roomFixture();
@@ -374,7 +283,7 @@ describe("room state", () => {
     expect(snapshot.summary.totalMessages).toBe(2);
   });
 
-  it("applies delivery updates and appends new messages matching topic and member", () => {
+  it("applies delivery updates and appends new messages matching member", () => {
     const store = useRoomsStore();
     const initial = roomFixture();
     store.sync(initial, "channel-default");
@@ -384,7 +293,6 @@ describe("room state", () => {
       initial.room.id,
       [newest, unrelated],
       {
-        topicId: "backend",
         memberId: "backend-worker",
       },
       "channel-default",
@@ -437,14 +345,9 @@ describe("room state", () => {
 
   it.each([
     { query: {}, expected: [3, 4, 5, 6, 7] },
-    { query: { topicId: "backend" }, expected: [3, 4] },
     { query: { memberId: "backend-worker" }, expected: [3, 4, 5, 6] },
     { query: { memberId: "user" }, expected: [5, 7] },
-    { query: { topicId: "backend", memberId: "backend-worker" }, expected: [3, 4] },
-    { query: { topicId: "frontend", memberId: "backend-worker" }, expected: [5] },
-    { query: { topicId: "frontend", memberId: "user" }, expected: [5] },
-    { query: { topicId: "backend", memberId: "user" }, expected: [] },
-  ])("matches topic and member filters: $query", ({ query, expected }) => {
+  ])("matches member filters: $query", ({ query, expected }) => {
     const store = useRoomsStore();
     const initial = roomFixture();
     const sent = { ...initial.messages[1], id: "sent", seq: 3 };
@@ -456,27 +359,25 @@ describe("room state", () => {
       mentionedMemberIds: [],
       recipientIds: ["backend-worker", "test-worker"],
     };
-    const otherTopic = {
+    const anotherDirect = {
       ...sent,
-      id: "other-topic",
+      id: "another-direct",
       seq: 5,
-      topicIds: ["frontend"],
       mentionedMemberIds: ["user"],
       recipientIds: ["user"],
     };
-    const direct = { ...received, id: "direct", seq: 6, topicIds: [] };
+    const direct = { ...received, id: "direct", seq: 6 };
     const userOnly = {
-      ...otherTopic,
+      ...anotherDirect,
       id: "user-only",
       seq: 7,
       senderId: "frontend-worker",
-      topicIds: [],
       deliveries: [],
     };
     store.sync({ ...initial, messages: [] }, "channel-default");
     store.applyMessages(
       initial.room.id,
-      [sent, received, otherTopic, direct, userOnly],
+      [sent, received, anotherDirect, direct, userOnly],
       query,
       "channel-default",
     );

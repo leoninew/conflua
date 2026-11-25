@@ -11,7 +11,6 @@ from conflua.infrastructure.persistence.models import (
     MessageMentionRecord,
     MessageRecipientRecord,
     MessageRecord,
-    MessageTopicRecord,
     RoomEventRecord,
 )
 from conflua.infrastructure.persistence.repositories._message_reads import (
@@ -37,16 +36,6 @@ class SQLAlchemyMessageRepository(SQLAlchemyMessageReads):
             )
         )
         self.session.flush()
-        self.session.add_all(
-            MessageTopicRecord(
-                room_id=room_id,
-                channel_id=channel_id,
-                message_id=message.id,
-                topic_id=topic_id,
-                position=position,
-            )
-            for position, topic_id in enumerate(message.topic_ids)
-        )
         self.session.add_all(
             MessageMentionRecord(
                 room_id=room_id,
@@ -96,13 +85,12 @@ class SQLAlchemyMessageRepository(SQLAlchemyMessageReads):
         self,
         room_id: str,
         *,
-        topic_id: str | None,
         member_id: str | None,
         deleted_at: datetime,
         message_id: str | None = None,
     ) -> int:
         channel_id = self.channel_id_for(room_id)
-        scope = self.scope(room_id, topic_id=topic_id, member_id=member_id)
+        scope = self.scope(room_id, member_id=member_id)
         if message_id is not None:
             scope &= MessageRecord.id == message_id
         criteria = (
@@ -138,10 +126,8 @@ class SQLAlchemyMessageRepository(SQLAlchemyMessageReads):
         self.session.flush()
         return len({message_id for delivery_id, message_id in events})
 
-    def codex_queue_targets(
-        self, room_id: str, *, topic_id: str | None, member_id: str | None
-    ) -> list[CodexQueueTarget]:
-        scope = self.scope(room_id, topic_id=topic_id, member_id=member_id)
+    def codex_queue_targets(self, room_id: str, *, member_id: str | None) -> list[CodexQueueTarget]:
+        scope = self.scope(room_id, member_id=member_id)
         return [
             CodexQueueTarget(session_id, submission_id)
             for session_id, submission_id in self.session.execute(

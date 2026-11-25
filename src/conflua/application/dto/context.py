@@ -3,22 +3,13 @@ from typing import Literal, Self
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from conflua.application.dto.positions import TopicPosition
 from conflua.domain.rooms.models import CapabilityReference, RoomModel
-
-
-class CatalogTopic(RoomModel):
-    id: str
-    name: str
-    description: str
-    subscribed: bool
 
 
 class CatalogMember(RoomModel):
     id: str
     kind: Literal["human", "agent"]
     name: str
-    topic_ids: list[str]
 
 
 class MemberCatalog(RoomModel):
@@ -29,7 +20,6 @@ class MemberCatalog(RoomModel):
     room_description: str
     workspace_path: str
     member_id: str
-    topics: list[CatalogTopic]
     members: list[CatalogMember]
 
 
@@ -37,7 +27,6 @@ class ContextQuery(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
     message_id: str | None = Field(default=None, min_length=1, max_length=128)
-    topic_id: str | None = Field(default=None, min_length=1, max_length=128)
     keyword: str | None = Field(default=None, min_length=1, max_length=200)
     before_seq: int | None = Field(default=None, ge=1)
     after_seq: int | None = Field(default=None, ge=0)
@@ -58,7 +47,6 @@ class ContextQuery(RoomModel):
         if self.message_id is not None and any(
             value is not None
             for value in (
-                self.topic_id,
                 self.keyword,
                 self.before_seq,
                 self.after_seq,
@@ -77,7 +65,6 @@ class ContextMessage(RoomModel):
     sender_name: str
     content: str
     capabilities: tuple[CapabilityReference, ...] = ()
-    topic_ids: list[str]
     mentioned_member_ids: list[str]
     reply_to_message_id: str | None
     created_at: datetime
@@ -89,4 +76,3 @@ class ContextResult(RoomModel):
     has_more: bool
     next_before_seq: int | None
     next_after_seq: int | None
-    positions: list[TopicPosition]

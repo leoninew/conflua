@@ -1,8 +1,7 @@
 from pydantic import ConfigDict, Field, field_validator
 
 from conflua.application.dto.messages import MessagePage
-from conflua.application.dto.positions import TopicPosition
-from conflua.domain.rooms.models import Member, Room, RoomChangeKind, RoomModel, Session, Topic
+from conflua.domain.rooms.models import Member, Room, RoomChangeKind, RoomModel, Session
 
 
 class ChannelMessageHead(RoomModel):
@@ -22,20 +21,14 @@ class RoomSummary(RoomModel):
 
 
 class RoomActivity(RoomModel):
-    positions: list[TopicPosition]
     summary: RoomSummary
     event_id: int
 
 
 class RoomMetadata(RoomActivity):
     room: Room
-    topics: list[Topic]
     members: list[Member]
     sessions: list[Session]
-
-
-class ChangedTopic(Topic):
-    metadata: RoomMetadata
 
 
 class RoomSnapshot(RoomMetadata, MessagePage):
@@ -88,22 +81,3 @@ class UpdateRoom(RoomModel):
         if not value:
             raise ValueError("Field cannot be blank")
         return value
-
-
-class CreateTopic(RoomModel):
-    name: str = Field(min_length=1, max_length=40)
-    description: str = Field(default="", max_length=300)
-
-    @field_validator("name")
-    @classmethod
-    def strip_name(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Topic name cannot be blank")
-        return value
-
-
-class SetTopicActivation(RoomModel):
-    model_config = ConfigDict(extra="forbid")
-
-    is_active: bool = Field(strict=True)

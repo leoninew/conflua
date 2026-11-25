@@ -28,7 +28,6 @@ describe("room resource order", () => {
 
   it("shares drag and keyboard order with composer and detail lists, retaining history", () => {
     const snapshot = ref(roomFixture());
-    snapshot.value.topics[1].deletedAt = "2026-11-15T00:00:00Z";
     snapshot.value.members[1].deletedAt = "2026-11-15T00:00:00Z";
     const order = scope.run(() =>
       useRoomResourceOrder(
@@ -37,10 +36,7 @@ describe("room resource order", () => {
       ),
     )!;
 
-    order.moveTopic("backend", -1);
     order.moveMember("test-worker", -1);
-    expect(order.activeTopics.value.map((topic) => topic.id)).toEqual(["backend", "summary"]);
-    expect(order.topics.value.map((topic) => topic.id)).toEqual(["backend", "summary", "frontend"]);
     expect(order.activeAgents.value.map((member) => member.id)).toEqual([
       "test-worker",
       "frontend-worker",
@@ -52,19 +48,13 @@ describe("room resource order", () => {
       "backend-worker",
     ]);
 
-    order.activeTopics.value = order.activeTopics.value.toReversed();
     order.activeAgents.value = order.activeAgents.value.toReversed();
-    expect(order.topics.value[0].id).toBe("summary");
     expect(order.members.value[1].id).toBe("frontend-worker");
-    expect(snapshot.value.topics[0].id).toBe("summary");
     expect(snapshot.value.members[0].id).toBe("frontend-worker");
   });
 
   it("restores saved room and channel orders without leaking changes between channels", () => {
-    saved.set(
-      channelCacheKey("conflua", "channel-a", "topics-order"),
-      '["backend","summary","frontend"]',
-    );
+    saved.set(channelCacheKey("conflua", "channel-a", "members-order"), '["backend-worker"]');
     const channel = ref("channel-a");
     const snapshot = roomFixture();
     const order = scope.run(() =>
@@ -73,36 +63,11 @@ describe("room resource order", () => {
         () => channel.value,
       ),
     )!;
-    expect(order.activeTopics.value[0].id).toBe("backend");
+    expect(order.activeAgents.value[0].id).toBe("backend-worker");
     channel.value = "channel-b";
-    expect(order.activeTopics.value[0].id).toBe("summary");
+    expect(order.activeAgents.value[0].id).toBe("frontend-worker");
     channel.value = "channel-a";
-    expect(order.activeTopics.value[0].id).toBe("backend");
-  });
-
-  it("hides inactive topics without dropping history or their saved position", () => {
-    const snapshot = ref(roomFixture());
-    const topic = snapshot.value.topics[1];
-    topic.isActive = false;
-    const order = scope.run(() =>
-      useRoomResourceOrder(
-        () => snapshot.value,
-        () => "default",
-      ),
-    )!;
-
-    expect(order.activeTopics.value.map(({ id }) => id)).toEqual(["summary", "backend"]);
-    expect(order.disabledTopics.value).toEqual([topic]);
-    expect(order.topics.value).toContainEqual(topic);
-
-    order.moveTopic("backend", -1);
-    topic.isActive = true;
-    expect(order.activeTopics.value.map(({ id }) => id)).toEqual([
-      "backend",
-      "frontend",
-      "summary",
-    ]);
-    expect(order.disabledTopics.value).toEqual([]);
+    expect(order.activeAgents.value[0].id).toBe("backend-worker");
   });
 
   it("orders referenced subsets by panel order and retains unknown historical IDs at the end", () => {

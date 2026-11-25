@@ -25,7 +25,7 @@ describe("event update queries", () => {
       { eventId: 12, kind: "delivery", entityId: "delivery", messageId: "new" },
       { eventId: 13, kind: "delivery", entityId: "delivery2", messageId: "detail" },
     ];
-    const query = { topicId: "frontend", memberId: "worker", keyword: "needle", beforeSeq: 5 };
+    const query = { memberId: "worker", keyword: "needle", beforeSeq: 5 };
     const signal = new AbortController().signal;
     await loadRoomEventUpdates(
       "room",
@@ -42,7 +42,6 @@ describe("event update queries", () => {
       {
         messageIds: ["new", "detail"],
         retainedIds: ["detail"],
-        topicId: "frontend",
         memberId: "worker",
         keyword: "needle",
       },
@@ -55,7 +54,7 @@ describe("event update queries", () => {
   });
 
   it.each([
-    ["position", false],
+    ["room", false],
     ["member", false],
     ["session", false],
     ["message", false],

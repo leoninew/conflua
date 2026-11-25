@@ -3,7 +3,6 @@ from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import TypeVar
-from uuid import uuid4
 
 from conflua.application.dto.members import (
     ChangedMember,
@@ -16,9 +15,7 @@ from conflua.application.dto.members import (
     SessionInfo,
     UpdateMember,
 )
-from conflua.application.dto.messages import CreateMessage
 from conflua.application.dto.session_models import SessionModelCatalog, UpdateSessionModel
-from conflua.application.member_roles.service import MemberRoleService
 from conflua.application.members.sessions import (
     SessionCreationPartialError,
     SessionCreationRejected,
@@ -28,7 +25,6 @@ from conflua.application.members.sessions import (
     SessionModelRejected,
     SessionUnavailableError,
 )
-from conflua.application.messages.service import MessageService
 from conflua.application.rooms.ports import RoomStore
 from conflua.domain.identifiers import new_tsid
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
@@ -95,7 +91,7 @@ class MemberService:
     def record_observations(
         self, room_id: str, sessions: list[SessionInfo], observed_at: datetime
     ) -> None:
-        """Refresh session metadata without changing member names or subscriptions."""
+        """Refresh session metadata without changing member names or bindings."""
         by_id = {info.id: info for info in sessions}
         with self.store.write() as rooms:
             for member_id, session_id in rooms.active_bindings(room_id).items():
@@ -129,11 +125,11 @@ class MemberService:
 
     @staticmethod
     def _validate_add(state: RoomState, request: CreateMember) -> None:
-        validate_join(state, request.name, request.topic_ids, request.session_id)
+        validate_join(state, request.name, request.session_id)
 
     @staticmethod
     def _validate_create(state: RoomState, request: CreateSessionMember, working_path: str) -> None:
-        validate_member(state, request.name, request.topic_ids)
+        validate_member(state, request.name)
         requested_path = normalize_workspace_path(request.cwd or working_path)
         if normalize_workspace_identity(requested_path) != normalize_workspace_identity(
             working_path
@@ -147,7 +143,7 @@ class MemberService:
         with self.store.write() as rooms:
             state = rooms.resources(room_id)
             original = deepcopy(state)
-            member = rename_member(state, member_id, request.name, request.topic_ids)
+            member = rename_member(state, member_id, request.name)
             rooms.save_resources(state, original)
             return ChangedMember(**member.model_dump(), metadata=rooms.metadata(room_id))
 
@@ -195,9 +191,7 @@ class MemberService:
         except SessionModelRejected as exc:
             raise RoomConflictError(str(exc), code=exc.code) from exc
 
-    def add(
-        self, room_id: str, request: CreateMember, *, roles: MemberRoleService | None = None
-    ) -> CreatedMember:
+    def add(self, room_id: str, request: CreateMember) -> CreatedMember:
         with self.store.read() as rooms:
             state = rooms.resources(room_id)
             self._validate_add(state, request)
@@ -207,15 +201,13 @@ class MemberService:
             raise SessionUnavailableError(
                 "Codex 返回的会话身份不匹配", code="session_identity_mismatch"
             )
-        return self._join_info(room_id, request, info, roles=roles)
+        return self._join_info(room_id, request, info)
 
     def _join_info(
         self,
         room_id: str,
         request: CreateMember,
         info: SessionInfo,
-        *,
-        roles: MemberRoleService | None = None,
     ) -> CreatedMember:
         if not info.usable:
             raise RoomConflictError(
@@ -225,12 +217,6 @@ class MemberService:
         with self.store.write() as rooms:
             state = rooms.resources(room_id)
             self._validate_add(state, request)
-            if request.role_id is None:
-                role = None
-            elif roles is None:
-                raise RuntimeError("Adding a member with a role requires the role service")
-            else:
-                role = roles.get(request.role_id)
             original = deepcopy(state)
             now = datetime.now(UTC)
             session = Session(
@@ -252,20 +238,9 @@ class MemberService:
                 activity=self.activity(info),
                 activity_source="codex",
                 observed_at=now,
-                topic_ids=list(dict.fromkeys(request.topic_ids)),
             )
             state.members.append(member)
             rooms.save_resources(state, original)
-            if role is not None:
-                MessageService.post_in_scope(
-                    rooms,
-                    room_id,
-                    CreateMessage(
-                        publication_id=f"role-prompt-{uuid4().hex}",
-                        content=role.prompt,
-                        mentioned_member_ids=[member.id],
-                    ),
-                )
             return CreatedMember(
                 **member.model_dump(),
                 session=session.model_copy(deep=True),
@@ -276,8 +251,6 @@ class MemberService:
         self,
         room_id: str,
         request: CreateSessionMember,
-        *,
-        roles: MemberRoleService | None = None,
     ) -> CreatedSessionMember:
         with self.store.read() as rooms:
             state = rooms.resources(room_id)
@@ -297,12 +270,9 @@ class MemberService:
                 room_id,
                 CreateMember(
                     name=request.name,
-                    topic_ids=request.topic_ids,
                     session_id=info.id,
-                    role_id=request.role_id,
                 ),
                 info,
-                roles=roles,
             )
         except Exception as exc:
             raise SessionCreationPartialError(

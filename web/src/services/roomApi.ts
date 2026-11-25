@@ -1,15 +1,6 @@
 import { apiClient } from "@/services/api";
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
 
-export type Topic = {
-  id: string;
-  name: string;
-  description: string;
-  isActive: boolean;
-  createdAt: string | null;
-  deletedAt: string | null;
-};
-
 export type Member = {
   id: string;
   kind: "human" | "agent";
@@ -20,7 +11,6 @@ export type Member = {
   activity: string;
   activitySource: string;
   observedAt: string | null;
-  topicIds: string[];
   deletedAt: string | null;
 };
 
@@ -151,7 +141,6 @@ export type RoomMessage = {
   senderName: string;
   content: string;
   capabilities?: CapabilityReference[];
-  topicIds: string[];
   mentionedMemberIds: string[];
   recipientIds: string[];
   replyToMessageId: string | null;
@@ -159,20 +148,10 @@ export type RoomMessage = {
   deliveries: Delivery[];
 };
 
-export type TopicPosition = {
-  memberId: string;
-  topicId: string;
-  seq: number;
-  updatedAt: string | null;
-  laterCount: number;
-};
-
 export type RoomMetadata = {
   room: Room;
-  topics: Topic[];
   members: Member[];
   sessions: Session[];
-  positions: TopicPosition[];
   eventId: number;
   summary: {
     totalMessages: number;
@@ -185,8 +164,8 @@ export type RoomMetadata = {
   };
 };
 
-export type RoomActivity = Pick<RoomMetadata, "positions" | "summary" | "eventId">;
-export type MessageUpdatesQuery = Pick<MessageQuery, "topicId" | "memberId" | "keyword"> & {
+export type RoomActivity = Pick<RoomMetadata, "summary" | "eventId">;
+export type MessageUpdatesQuery = Pick<MessageQuery, "memberId" | "keyword"> & {
   messageIds: string[];
   retainedIds: string[];
 };
@@ -215,7 +194,6 @@ export type MessageQueuePage = {
   nextBeforeSeq: number | null;
 };
 export type MessageQueueScope = {
-  topicId?: string;
   memberId?: string;
 };
 export type QueueRemovalResult = {
@@ -227,7 +205,6 @@ export type MessageQueueQuery = MessageQueueScope & {
 };
 
 export type MessageQuery = {
-  topicId?: string;
   memberId?: string;
   keyword?: string;
   beforeSeq?: number;
@@ -235,7 +212,7 @@ export type MessageQuery = {
 };
 export type RoomEvent = {
   eventId: number;
-  kind: "room" | "topic" | "member" | "session" | "message" | "delivery" | "position" | "clear";
+  kind: "room" | "member" | "session" | "message" | "delivery" | "clear";
   entityId: string;
   messageId: string | null;
 };
@@ -250,7 +227,6 @@ export type CreateMessage = {
   publicationId: string;
   content: string;
   capabilities?: CapabilityReference[];
-  topicIds: string[];
   mentionedMemberIds: string[];
   replyToMessageId?: string;
 };
@@ -267,8 +243,8 @@ export type Room = {
 
 export type CreateRoom = { name: string; workspacePath: string };
 export type UpdateRoom = { name: string; workspacePath?: string };
-export type UpdateMember = { name: string; topicIds: string[] };
-export type CreateMember = UpdateMember & { sessionId: string; roleId?: string };
+export type UpdateMember = { name: string };
+export type CreateMember = UpdateMember & { sessionId: string };
 export type Session = {
   id: string;
   name: string;
@@ -284,10 +260,8 @@ export type SessionCandidate = Session & {
   unavailableReason: string | null;
   unavailableReasonCode?: string | null;
 };
-export type CreateTopic = { name: string; description: string };
 export type ChangedMember = Member & { metadata: RoomMetadata };
 export type CreatedMember = ChangedMember & { session: Session };
-export type ChangedTopic = Topic & { metadata: RoomMetadata };
 
 export async function fetchRooms(): Promise<Room[]> {
   const { data } = await apiClient.get<Room[]>("/api/room");
@@ -315,7 +289,6 @@ export async function clearRoom(roomId: string, channelId: string): Promise<Clea
 
 function queryParams(query: MessageQuery) {
   return {
-    topic_id: query.topicId,
     member_id: query.memberId,
     keyword: query.keyword,
     before_seq: query.beforeSeq,
@@ -398,7 +371,6 @@ export async function fetchMessageQueue(
     roomResourcePath(roomId, channelId, "/queue"),
     {
       params: {
-        topic_id: query.topicId,
         member_id: query.memberId,
         before_seq: query.beforeSeq,
         limit: query.limit ?? 50,
@@ -501,55 +473,6 @@ export async function updateRoomMember(
   const { data } = await apiClient.patch<ChangedMember>(
     roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}`),
     request,
-  );
-  return data;
-}
-
-export async function addRoomTopic(
-  roomId: string,
-  request: CreateTopic,
-  channelId: string,
-): Promise<ChangedTopic> {
-  const { data } = await apiClient.post<ChangedTopic>(
-    roomResourcePath(roomId, channelId, "/topic"),
-    request,
-  );
-  return data;
-}
-
-export async function updateRoomTopic(
-  roomId: string,
-  topicId: string,
-  request: CreateTopic,
-  channelId: string,
-): Promise<ChangedTopic> {
-  const { data } = await apiClient.patch<ChangedTopic>(
-    roomResourcePath(roomId, channelId, `/topic/${encodeURIComponent(topicId)}`),
-    request,
-  );
-  return data;
-}
-
-export async function setRoomTopicActivation(
-  roomId: string,
-  topicId: string,
-  isActive: boolean,
-  channelId: string,
-): Promise<ChangedTopic> {
-  const { data } = await apiClient.put<ChangedTopic>(
-    roomResourcePath(roomId, channelId, `/topic/${encodeURIComponent(topicId)}/activation`),
-    { isActive },
-  );
-  return data;
-}
-
-export async function deleteRoomTopic(
-  roomId: string,
-  topicId: string,
-  channelId: string,
-): Promise<ChangedTopic> {
-  const { data } = await apiClient.delete<ChangedTopic>(
-    roomResourcePath(roomId, channelId, `/topic/${encodeURIComponent(topicId)}`),
   );
   return data;
 }

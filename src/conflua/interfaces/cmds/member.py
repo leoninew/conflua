@@ -32,8 +32,6 @@ def member_sessions(client: ConfluaClient, room_id: str) -> ApiResult:
     type=click.Path(exists=True, file_okay=False, resolve_path=True, path_type=str),
     help="创建会话的工作目录；省略时使用当前频道目录",
 )
-@click.option("--topic-id", multiple=True, help="订阅话题，可重复；省略时不订阅话题")
-@click.option("--role-id", help="创建后发送给成员的角色 ID")
 @click.pass_obj
 def member_create(
     client: ConfluaClient,
@@ -41,34 +39,26 @@ def member_create(
     name: str,
     model: str,
     cwd: str | None,
-    topic_id: tuple[str, ...],
-    role_id: str | None,
 ) -> ApiResult:
-    return client.member_create(room_id, name, model, cwd, list(topic_id), role_id)
+    return client.member_create(room_id, name, model, cwd)
 
 
 @member_commands.command("add", help="添加已存在的会话为成员")
 @click.argument("room_id")
 @click.option("--session-id", required=True)
 @click.option("--name", required=True)
-@click.option("--topic-id", multiple=True, help="订阅话题，可重复；省略时不订阅话题")
 @click.pass_obj
-def member_add(
-    client: ConfluaClient, room_id: str, session_id: str, name: str, topic_id: tuple[str, ...]
-) -> ApiResult:
-    return client.member_add(room_id, session_id, name, list(topic_id))
+def member_add(client: ConfluaClient, room_id: str, session_id: str, name: str) -> ApiResult:
+    return client.member_add(room_id, session_id, name)
 
 
 @member_commands.command("update", help="更新成员")
 @click.argument("room_id")
 @click.argument("member_id")
 @click.option("--name", required=True)
-@click.option("--topic-id", multiple=True, help="订阅话题，可重复；省略时清空订阅")
 @click.pass_obj
-def member_update(
-    client: ConfluaClient, room_id: str, member_id: str, name: str, topic_id: tuple[str, ...]
-) -> ApiResult:
-    return client.member_update(room_id, member_id, name, list(topic_id))
+def member_update(client: ConfluaClient, room_id: str, member_id: str, name: str) -> ApiResult:
+    return client.member_update(room_id, member_id, name)
 
 
 @member_commands.command("delete", help="删除成员")
@@ -107,7 +97,7 @@ def member_model_update(
     return client.member_model_update(room_id, member_id, session_id, model)
 
 
-@member_commands.command("catalog", help="查看聊天室、同伴、话题及自身订阅")
+@member_commands.command("catalog", help="查看聊天室和同伴")
 @click.argument("room_id")
 @click.argument("member_id", required=False)
 @click.pass_obj
@@ -115,11 +105,10 @@ def member_catalog(client: ConfluaClient, room_id: str, member_id: str | None) -
     return client.member_catalog(room_id, member_id)
 
 
-@member_commands.command("context", help="查阅成员最近可见消息，可筛选；记录提供位置，不代表已读")
+@member_commands.command("context", help="查阅成员最近可见消息，可筛选；记录提供内容，不代表已读")
 @click.argument("room_id")
 @click.argument("member_id", required=False)
 @click.option("--message-id", help="查单条消息，与其他筛选和游标互斥")
-@click.option("--topic-id")
 @click.option("--keyword", help="正文中的字面子串")
 @click.option("--before-seq", type=click.IntRange(min=1))
 @click.option("--after-seq", type=click.IntRange(min=0))
@@ -130,20 +119,11 @@ def member_context(
     room_id: str,
     member_id: str | None,
     message_id: str | None,
-    topic_id: str | None,
     keyword: str | None,
     before_seq: int | None,
     after_seq: int | None,
     limit: int,
 ) -> ApiResult:
     return client.member_context(
-        room_id, member_id, message_id, topic_id, keyword, before_seq, after_seq, limit
+        room_id, member_id, message_id, keyword, before_seq, after_seq, limit
     )
-
-
-@member_commands.command("positions", help="查看成员话题查阅位置，不推进位置")
-@click.argument("room_id")
-@click.argument("member_id", required=False)
-@click.pass_obj
-def member_positions(client: ConfluaClient, room_id: str, member_id: str | None) -> ApiResult:
-    return client.member_positions(room_id, member_id)

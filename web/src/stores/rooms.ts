@@ -6,18 +6,10 @@ import { snapshotScope } from "@/domains/channel/channelRoutes";
 import { roomCacheKey } from "@/services/cacheKeys";
 import { removeRoomCacheStorage } from "@/services/cacheStorage";
 
-import {
-  addRoomTopic,
-  clearRoom,
-  createRoom,
-  deleteRoom,
-  fetchRooms,
-  updateRoom,
-} from "@/services/roomApi";
+import { clearRoom, createRoom, deleteRoom, fetchRooms, updateRoom } from "@/services/roomApi";
 import type {
   ClearedRoom,
   CreateRoom,
-  CreateTopic,
   MessagePage,
   MessageQuery,
   Room,
@@ -25,7 +17,6 @@ import type {
   RoomMessage,
   RoomMetadata,
   RoomSnapshot,
-  Topic,
   UpdateRoom,
 } from "@/services/roomApi";
 
@@ -137,7 +128,6 @@ export const useRoomsStore = defineStore("rooms", () => {
     }
     metadataVersions[scope] = metadata.eventId;
     snapshot.room = metadata.room;
-    snapshot.topics = metadata.topics;
     snapshot.members = metadata.members;
     snapshot.sessions = metadata.sessions;
     syncActivity(metadata.room.id, metadata, channelId);
@@ -151,7 +141,6 @@ export const useRoomsStore = defineStore("rooms", () => {
       return;
     }
     activityVersions[scope] = activity.eventId;
-    snapshot.positions = activity.positions;
     snapshot.summary = activity.summary;
   }
 
@@ -178,23 +167,12 @@ export const useRoomsStore = defineStore("rooms", () => {
         included.has(message.id) ||
         (!snapshot.hasNewer &&
           message.seq > newestSeq &&
-          (!query.topicId || message.topicIds.includes(query.topicId)) &&
           (!query.memberId ||
             message.senderId === query.memberId ||
             message.recipientIds.includes(query.memberId)) &&
           (!query.keyword || message.content.includes(query.keyword))),
     );
     snapshot.messages = orderedMessages([...snapshot.messages, ...updates]);
-  }
-
-  async function createTopic(
-    roomId: string,
-    request: CreateTopic,
-    channelId: string,
-  ): Promise<Topic> {
-    const topic = await addRoomTopic(roomId, request, channelId);
-    syncMetadata(topic.metadata, channelId);
-    return topic;
   }
 
   return {
@@ -213,6 +191,5 @@ export const useRoomsStore = defineStore("rooms", () => {
     syncActivity,
     prependPage,
     applyMessages,
-    createTopic,
   };
 });

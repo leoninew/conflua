@@ -21,7 +21,6 @@ def updates_api() -> tuple[FastAPI, Mock]:
     queries = Mock(spec=RoomQueries)
     queries.message_updates.return_value = []
     queries.activity.return_value = RoomActivity(
-        positions=[],
         summary=RoomSummary(total_messages=5, queued_count=2),
         event_id=11,
     )
@@ -56,7 +55,6 @@ def test_batch_updates_passes_filters_and_retention_with_camel_case(
     payload = {
         "messageIds": ["new", "detail"],
         "retainedIds": ["detail"],
-        "topicId": "topic",
         "memberId": "member",
         "keyword": "needle",
     }
@@ -80,6 +78,6 @@ def test_activity_response_excludes_full_resources(updates_api: tuple[FastAPI, M
     app, queries = updates_api
     response = request(app, "activity")
     assert response.status_code == 200
-    assert set(response.json()) == {"positions", "summary", "eventId"}
+    assert set(response.json()) == {"summary", "eventId"}
     queries.activity.assert_called_once_with("room")
     queries.metadata.assert_not_called()

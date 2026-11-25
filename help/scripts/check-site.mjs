@@ -23,9 +23,7 @@ export const expectedContentFiles = [
   'reference/windows.md',
   'reference/macos.md',
   'illustrations/review-timeline.png',
-  'illustrations/member-setup.png',
   'illustrations/workspaces.svg',
-  'illustrations/routing.svg',
   'illustrations/tracking.svg',
   'illustrations/architecture.svg',
   'illustrations/handoff-sequence.svg',
@@ -48,7 +46,7 @@ export const expectedPageFiles = [
 const expectedContentDirectories = ['guide', 'illustrations', 'reference']
 const expectedFrameworkFiles = ['hashmap.json', 'vp-icons.css']
 const acceptedSnapshotHash =
-  'b076e05029ec16955f9bfadee27152fe804048d7081324feae99936f3cf4936a'
+  '6b5147470bbce23d2f40aa442f90b39a43fa0c9514a645576d05a6825991622c'
 const allowedAssetExtensions = new Set(['.css', '.js', '.png', '.svg', '.woff2'])
 const acceptedSnapshotFiles = [
   'docs/guide/windows-desktop.md',

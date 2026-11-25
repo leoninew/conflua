@@ -46,14 +46,14 @@ def test_join_releases_read_scope_and_validates_current_resources_before_saving(
 
     session_driver.inspect.side_effect = inspect
     service = MemberService(room_store, session_driver)
-    request = CreateMember(name="New member", session_id="fresh", topic_ids=[])
+    request = CreateMember(name="New member", session_id="fresh")
     if changed_facts:
         with pytest.raises(RoomConflictError, match="同名"):
             service.add(room_state.room.id, request)
         room_repository.save_resources.assert_not_called()
     else:
         member = service.add(room_state.room.id, request)
-        assert member.session_id == "fresh" and member.topic_ids == []
+        assert member.session_id == "fresh"
         assert member.metadata.members[-1].id == member.id
         room_repository.save_resources.assert_called_once()
     session_driver.inspect.assert_called_once_with("fresh")
@@ -71,7 +71,7 @@ def test_empty_sessions_and_driver_failure_do_not_create_members(
     with pytest.raises(SessionUnavailableError):
         service.candidates("conflua")
     with pytest.raises(SessionUnavailableError):
-        service.add("conflua", CreateMember(name="Worker", session_id="one", topic_ids=[]))
+        service.add("conflua", CreateMember(name="Worker", session_id="one"))
     room_repository.save_resources.assert_not_called()
 
 
@@ -81,7 +81,7 @@ def test_join_stores_session_metadata_without_a_directory(
 ) -> None:
     session_driver.inspect.return_value = SessionInfo("fresh", "codex", "Original", "idle")
     member = MemberService(room_store, session_driver).add(
-        "conflua", CreateMember(name="New member", session_id="fresh", topic_ids=[])
+        "conflua", CreateMember(name="New member", session_id="fresh")
     )
     assert member.session.id == "fresh" and member.session.name == "Original"
     assert "projectPath" not in member.session.model_dump(by_alias=True)
@@ -96,7 +96,7 @@ def test_create_session_uses_channel_directory_and_joins_the_confirmed_session(
 
     created = MemberService(room_store, session_driver).create(
         "conflua",
-        CreateSessionMember(name="New member", model="sub2api/gpt-6.1-terra", topic_ids=[]),
+        CreateSessionMember(name="New member", model="sub2api/gpt-6.1-terra"),
     )
 
     session_driver.create_session.assert_called_once_with("d:/project", "sub2api/gpt-6.1-terra")
@@ -236,40 +236,17 @@ def test_candidates_include_joined_channels_without_changing_current_membership(
     room_repository.joined_channels.assert_called_once_with("conflua")
 
 
-@pytest.mark.parametrize(
-    ("info", "topics", "error", "message"),
-    [
-        (
-            SessionInfo("other", "codex", "Other", "idle"),
-            [],
-            SessionUnavailableError,
-            "身份不匹配",
-        ),
-        (
-            SessionInfo("one", "codex", "One", "idle"),
-            ["missing"],
-            RoomInputError,
-            "话题不存在",
-        ),
-    ],
-)
 def test_invalid_join_does_not_save_resources(
     room_store: MagicMock,
     room_repository: Mock,
     session_driver: Mock,
-    info: SessionInfo,
-    topics: list[str],
-    error: type[Exception],
-    message: str,
 ) -> None:
-    session_driver.inspect.return_value = info
-    with pytest.raises(error, match=message):
+    session_driver.inspect.return_value = SessionInfo("other", "codex", "Other", "idle")
+    with pytest.raises(SessionUnavailableError, match="身份不匹配"):
         MemberService(room_store, session_driver).add(
-            "conflua", CreateMember(name="Worker", session_id="one", topic_ids=topics)
+            "conflua", CreateMember(name="Worker", session_id="one")
         )
     room_repository.save_resources.assert_not_called()
-    if topics == ["missing"]:
-        session_driver.inspect.assert_not_called()
 
 
 @pytest.mark.parametrize("failure", ["unavailable", "identity"])

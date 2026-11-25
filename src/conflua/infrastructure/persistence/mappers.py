@@ -6,7 +6,6 @@ from conflua.domain.rooms.models import (
     Message,
     Room,
     Session,
-    Topic,
 )
 from conflua.infrastructure.persistence.models import (
     DeliveryRecord,
@@ -14,7 +13,6 @@ from conflua.infrastructure.persistence.models import (
     MessageRecord,
     RoomRecord,
     SessionRecord,
-    TopicRecord,
 )
 
 
@@ -26,17 +24,6 @@ def room_from_model(record: RoomRecord) -> Room:
         raw_workspace_path=record.raw_workspace_path,
         description=record.description,
         archived_at=record.deleted_at,
-    )
-
-
-def topic_from_model(record: TopicRecord, *, is_active: bool) -> Topic:
-    return Topic(
-        id=record.id,
-        name=record.name,
-        description=record.description,
-        is_active=is_active,
-        created_at=record.created_at,
-        deleted_at=record.deleted_at,
     )
 
 
@@ -52,7 +39,7 @@ def session_from_model(record: SessionRecord) -> Session:
     )
 
 
-def member_from_model(record: MemberRecord, topic_ids: list[str]) -> Member:
+def member_from_model(record: MemberRecord) -> Member:
     return Member.model_validate(
         {
             "id": record.id,
@@ -65,7 +52,6 @@ def member_from_model(record: MemberRecord, topic_ids: list[str]) -> Member:
             "activity_source": record.activity_source,
             "observed_at": record.observed_at,
             "deleted_at": record.deleted_at,
-            "topic_ids": list(topic_ids),
         }
     )
 
@@ -131,7 +117,6 @@ def message_from_model(
     record: MessageRecord,
     *,
     sender_name: str,
-    topic_ids: list[str],
     mentioned_member_ids: list[str],
     recipient_ids: list[str],
     deliveries: list[Delivery],
@@ -144,7 +129,6 @@ def message_from_model(
         sender_name=sender_name,
         content=record.content,
         capabilities=record.capabilities,
-        topic_ids=list(topic_ids),
         mentioned_member_ids=list(mentioned_member_ids),
         recipient_ids=list(recipient_ids),
         reply_to_message_id=record.reply_to_message_id,

@@ -24,30 +24,6 @@
     <div class="composer-fields">
       <fieldset class="composer-routing" :disabled="sending">
         <legend class="sr-only">{{ t("composer.routing") }}</legend>
-        <div v-if="topics.length" class="routing-row">
-          <span class="routing-label">{{ t("sidebar.topics") }}</span>
-          <AppCheckboxGroup
-            v-model="topicIds"
-            class="routing-options"
-            :aria-label="t('composer.topics')"
-            :disabled="sending"
-            :invalid="showRecipientError"
-            :described-by="showRecipientError ? 'routing-error' : undefined"
-          >
-            <AppCheckbox
-              v-for="topic in topics"
-              :key="topic.id"
-              class="routing-choice"
-              :data-topic="topic.id"
-              :value="topic.id"
-              :aria-label="t('composer.topic', { name: topic.name })"
-              :aria-invalid="showRecipientError"
-              :aria-describedby="showRecipientError ? 'routing-error' : undefined"
-            >
-              <span># {{ topic.name }}</span>
-            </AppCheckbox>
-          </AppCheckboxGroup>
-        </div>
         <div class="routing-row">
           <span class="routing-label">{{ t("sidebar.members") }}</span>
           <AppCheckboxGroup
@@ -266,14 +242,12 @@
     RoomMessage,
     Session,
     SkillReference,
-    Topic,
   } from "@/services/roomApi";
 
   const props = withDefaults(
     defineProps<{
       roomId: string;
       channelId: string;
-      topics: Topic[];
       members: Member[];
       sessions: Session[];
       replyTo?: RoomMessage;
@@ -297,7 +271,7 @@
   }>();
 
   const draft = defineModel<ComposerDraft>("draft", {
-    default: () => ({ content: "", topicIds: [], mentionedMemberIds: [] }),
+    default: () => ({ content: "", mentionedMemberIds: [] }),
   });
   const content = computed(() => draft.value.content);
   const draftSkills = computed(() =>
@@ -320,12 +294,6 @@
     return draft.value.capabilities?.filter(
       (reference) => reference.type !== "skill" || !inline.has(reference.id),
     );
-  });
-  const topicIds = computed({
-    get: () => draft.value.topicIds,
-    set: (topicIds) => {
-      draft.value = { ...draft.value, topicIds };
-    },
   });
   const mentionedMemberIds = computed({
     get: () => draft.value.mentionedMemberIds,
@@ -474,20 +442,11 @@
   const agentMembers = computed(() =>
     props.members.filter((member) => member.kind === "agent" && !member.deletedAt),
   );
-  const recipients = computed(() =>
-    agentMembers.value.filter(
-      (member) =>
-        mentionedMemberIds.value.includes(member.id) ||
-        member.topicIds.some((topicId) => topicIds.value.includes(topicId)),
-    ),
+  const hasRecipients = computed(() =>
+    agentMembers.value.some((member) => mentionedMemberIds.value.includes(member.id)),
   );
-  const hasRecipients = computed(() => recipients.value.length > 0);
   const showRecipientError = computed(() => attempted.value && !hasRecipients.value);
-  const routingError = computed(() =>
-    topicIds.value.length || mentionedMemberIds.value.length
-      ? t("validation.noRecipients")
-      : t("validation.recipients"),
-  );
+  const routingError = computed(() => t("validation.recipients"));
   const sendDisabledReason = computed(() => {
     if (uploading.value) {
       return t("composer.imagesUploading");
@@ -502,41 +461,24 @@
   });
 
   watch(
-    [() => props.topics, () => props.members, () => props.ready, () => props.sending],
+    [() => props.members, () => props.ready, () => props.sending],
     () => {
       if (!props.ready || props.sending) {
         return;
       }
-      const validTopicIds = topicIds.value.filter((id) =>
-        props.topics.some((topic) => topic.id === id),
-      );
       const validMemberIds = mentionedMemberIds.value.filter((id) =>
         agentMembers.value.some((member) => member.id === id),
       );
-      if (
-        validTopicIds.length === topicIds.value.length &&
-        validMemberIds.length === mentionedMemberIds.value.length
-      ) {
+      if (validMemberIds.length === mentionedMemberIds.value.length) {
         return;
       }
       draft.value = {
         ...draft.value,
-        topicIds: validTopicIds,
         mentionedMemberIds: validMemberIds,
       };
     },
     { immediate: true },
   );
-
-  function addTopic(topicId: string): void {
-    if (props.sending || topicIds.value.includes(topicId)) {
-      return;
-    }
-    if (!props.topics.some((topic) => topic.id === topicId && !topic.deletedAt)) {
-      return;
-    }
-    topicIds.value = [...topicIds.value, topicId];
-  }
 
   function selectOnlyMember(memberId: string): void {
     if (!props.ready || props.sending) {
@@ -545,17 +487,7 @@
     if (!agentMembers.value.some((member) => member.id === memberId)) {
       return;
     }
-    draft.value = { ...draft.value, topicIds: [], mentionedMemberIds: [memberId] };
-  }
-
-  function selectTopic(topicId?: string): void {
-    if (props.sending) {
-      return;
-    }
-    topicIds.value =
-      topicId && props.topics.some((topic) => topic.id === topicId && !topic.deletedAt)
-        ? [topicId]
-        : [];
+    draft.value = { ...draft.value, mentionedMemberIds: [memberId] };
   }
 
   function selectMember(memberId?: string): void {
@@ -570,10 +502,6 @@
     draft.value = {
       ...draft.value,
       replyToMessageId: message.id,
-      topicIds: message.topicIds.filter((id) => props.topics.some((topic) => topic.id === id)),
-      mentionedMemberIds: message.mentionedMemberIds.filter((id) =>
-        agentMembers.value.some((member) => member.id === id),
-      ),
     };
     await nextTick();
     editor.value?.focus();
@@ -590,7 +518,6 @@
     const capabilities = capabilitiesForContent(content.value);
     emit("send", {
       content: content.value.trim(),
-      topicIds: [...topicIds.value],
       mentionedMemberIds: [...mentionedMemberIds.value],
       ...(capabilities.length ? { capabilities } : {}),
       ...(draft.value.replyToMessageId ? { replyToMessageId: draft.value.replyToMessageId } : {}),
@@ -642,7 +569,7 @@
     editor.value?.focus();
   }
 
-  defineExpose({ reset, quote, addTopic, selectOnlyMember, selectTopic, selectMember });
+  defineExpose({ reset, quote, selectOnlyMember, selectMember });
 </script>
 
 <style scoped>

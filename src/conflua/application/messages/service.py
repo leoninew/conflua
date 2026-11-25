@@ -37,7 +37,6 @@ class MessageService:
         rooms.room(room_id)
         sender = rooms.publisher(room_id, member_id)
         validate_sender_targets(sender, request.mentioned_member_ids)
-        topic_ids = list(dict.fromkeys(request.topic_ids))
         mentions = list(dict.fromkeys(request.mentioned_member_ids))
         existing = rooms.publication(room_id, sender.id, request.publication_id)
         if existing is not None:
@@ -48,7 +47,6 @@ class MessageService:
             validate_publication_replay(
                 existing,
                 content=request.content,
-                topic_ids=topic_ids,
                 mentions=mentions,
                 reply_to_message_id=request.reply_to_message_id,
                 capabilities=request.capabilities,
@@ -61,7 +59,6 @@ class MessageService:
         message = build_message(
             rooms.resources(room_id),
             content=request.content,
-            topic_ids=topic_ids,
             mentioned_member_ids=mentions,
             sender_id=sender.id,
             sender_name=sender.name,
@@ -85,14 +82,10 @@ class MessageService:
                 raise RoomNotFoundError("发布记录不存在", code="publication_not_found")
             return message.model_copy(deep=True)
 
-    def clear_queue(
-        self, room_id: str, *, topic_id: str | None = None, member_id: str | None = None
-    ) -> ClearedMessageQueue:
+    def clear_queue(self, room_id: str, *, member_id: str | None = None) -> ClearedMessageQueue:
         with self.store.write() as rooms:
             rooms.room(room_id)
-            removed = rooms.clear_queue(
-                room_id, topic_id=topic_id, member_id=member_id, deleted_at=datetime.now(UTC)
-            )
+            removed = rooms.clear_queue(room_id, member_id=member_id, deleted_at=datetime.now(UTC))
             return ClearedMessageQueue(removed_messages=removed)
 
     def delete_queue_message(self, room_id: str, message_id: str) -> ClearedMessageQueue:
@@ -102,7 +95,6 @@ class MessageService:
                 raise RoomNotFoundError("消息不存在", code="message_not_found")
             removed = rooms.clear_queue(
                 room_id,
-                topic_id=None,
                 member_id=None,
                 message_id=message_id,
                 deleted_at=datetime.now(UTC),
@@ -114,15 +106,12 @@ class MessageService:
         room_id: str,
         driver: QueueDriver,
         *,
-        topic_id: str | None = None,
         member_id: str | None = None,
     ) -> ClearedMessageQueue:
         with self.store.write() as rooms:
             rooms.room(room_id)
-            removed = rooms.clear_queue(
-                room_id, topic_id=topic_id, member_id=member_id, deleted_at=datetime.now(UTC)
-            )
-            targets = rooms.codex_queue_targets(room_id, topic_id=topic_id, member_id=member_id)
+            removed = rooms.clear_queue(room_id, member_id=member_id, deleted_at=datetime.now(UTC))
+            targets = rooms.codex_queue_targets(room_id, member_id=member_id)
         summary = CodexQueueClearResult()
         logger = logging.getLogger(__name__)
         for target in targets:

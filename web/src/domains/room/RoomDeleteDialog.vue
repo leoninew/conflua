@@ -37,12 +37,11 @@
   import AppButton from "@/components/AppButton.vue";
   import AppDialog from "@/components/AppDialog.vue";
   import type { Channel } from "@/services/channelApi";
-  import type { Member, Room, Topic } from "@/services/roomApi";
+  import type { Member, Room } from "@/services/roomApi";
 
   export type DeleteTarget =
     | { kind: "room"; node: Room }
     | { kind: "channel"; node: Channel }
-    | { kind: "topic"; node: Topic }
     | { kind: "member"; node: Member };
 
   const props = defineProps<{

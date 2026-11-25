@@ -60,10 +60,8 @@ class ChannelService(ChannelQueries):
             )
             state = new_room_state(
                 room,
-                created_at,
                 channel_id=channel.id,
                 working_path=channel.working_path,
-                topic_templates=channels.list_topic_templates(),
             )
             channels.insert(channel, state)
             if branch and commit:

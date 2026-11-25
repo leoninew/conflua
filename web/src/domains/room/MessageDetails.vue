@@ -26,26 +26,6 @@
             {{ t("common.delete") }}
           </button>
         </div>
-        <div v-else-if="topic && !topic.deletedAt" class="detail-heading-actions">
-          <button
-            type="button"
-            class="detail-action-link"
-            :disabled="busy"
-            :aria-label="t('details.editTopic', { name: topic.name })"
-            @click="$emit('editTopic', topic)"
-          >
-            {{ t("common.edit") }}
-          </button>
-          <button
-            type="button"
-            class="detail-action-link detail-delete-link"
-            :disabled="busy"
-            :aria-label="t('details.deleteTopic', { name: topic.name })"
-            @click="$emit('deleteTopic', topic)"
-          >
-            {{ t("common.delete") }}
-          </button>
-        </div>
         <div
           v-else-if="member?.kind === 'agent' && !member.deletedAt"
           class="detail-heading-actions"
@@ -101,51 +81,6 @@
           </dl>
         </section>
       </template>
-      <template v-else-if="topic">
-        <section class="message-detail-section detail-object-summary">
-          <h3>{{ t("sidebar.topics") }}</h3>
-          <dl class="detail-message-meta">
-            <dt>{{ t("details.name") }}</dt>
-            <dd>
-              <TopicIdentity :topic="topic" />
-            </dd>
-            <dt>{{ t("details.description") }}</dt>
-            <dd>{{ topic.description }}</dd>
-            <dt>{{ t("details.topicStatus") }}</dt>
-            <dd class="topic-activation-status">
-              {{ t(topic.isActive ? "details.topicActive" : "details.topicInactive") }}
-              <button
-                v-if="!topic.deletedAt"
-                type="button"
-                class="detail-action-link"
-                :disabled="busy"
-                @click="$emit('toggleTopicActivation', topic)"
-              >
-                {{ t(topic.isActive ? "details.deactivateTopic" : "details.activateTopic") }}
-              </button>
-            </dd>
-          </dl>
-        </section>
-        <section class="message-detail-section">
-          <h3>{{ t("sidebar.members") }}</h3>
-          <ul v-if="topicMembers.length" class="detail-members">
-            <li v-for="subscriber in topicMembers" :key="subscriber.id">
-              <div class="member-row">
-                <MemberIdentity :member="subscriber" :session-name="sessionName(subscriber)" />
-                <span
-                  v-if="subscriber.kind === 'agent'"
-                  class="member-row-status detail-presence"
-                  :data-presence="subscriber.presence"
-                >
-                  {{ t(`sidebar.${subscriber.presence}`) }}
-                </span>
-                <span v-else class="member-row-status">{{ t("details.user") }}</span>
-              </div>
-            </li>
-          </ul>
-          <p v-else class="detail-empty">{{ t("details.noSubscribers") }}</p>
-        </section>
-      </template>
       <template v-else-if="member">
         <section class="message-detail-section detail-object-summary">
           <h3>{{ t("sidebar.members") }}</h3>
@@ -198,15 +133,6 @@
             </dd>
           </dl>
         </section>
-        <section class="message-detail-section">
-          <h3>{{ t("sidebar.topics") }}</h3>
-          <ul v-if="memberTopics.length" class="detail-topics">
-            <li v-for="topicItem in memberTopics" :key="topicItem.id">
-              <span class="detail-topic"># {{ topicItem.name }}</span>
-            </li>
-          </ul>
-          <p v-else class="detail-empty">{{ t("details.noSubscriptions") }}</p>
-        </section>
       </template>
       <template v-else-if="message">
         <section v-if="sender" class="message-detail-section">
@@ -228,15 +154,6 @@
               <time :datetime="message.createdAt">{{ formatDateTime(message.createdAt) }}</time>
             </dd>
           </dl>
-        </section>
-        <section class="message-detail-section">
-          <h3>{{ t("sidebar.topics") }}</h3>
-          <div v-if="message.topicIds.length" class="detail-topics">
-            <span v-for="topicId in messageTopicIds" :key="topicId" class="detail-topic">
-              # {{ topics.find((topic) => topic.id === topicId)?.name ?? topicId }}
-            </span>
-          </div>
-          <p v-else class="detail-empty">{{ t("details.noTopics") }}</p>
         </section>
         <section v-if="dispatchRows.length" class="message-detail-section">
           <h3>{{ t("sidebar.members") }}</h3>
@@ -283,15 +200,13 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
-  import MemberIdentity from "@/domains/room/MemberIdentity.vue";
   import MemberRecipientButton from "@/domains/room/MemberRecipientButton.vue";
-  import TopicIdentity from "@/domains/room/TopicIdentity.vue";
   import { deliveryStage } from "@/domains/room/deliveryStage";
   import { useI18n } from "vue-i18n";
   import { memberSessionName } from "@/domains/room/memberSessionName";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
   import type { Channel } from "@/services/channelApi";
-  import type { Member, RoomMessage, Session, Topic } from "@/services/roomApi";
+  import type { Member, RoomMessage, Session } from "@/services/roomApi";
   import { useToastsStore } from "@/stores/toasts";
   import { formatDateTime } from "@/utils/time";
 
@@ -299,14 +214,12 @@
     defineProps<{
       message?: RoomMessage;
       channel?: Channel;
-      topic?: Topic;
       member?: Member;
-      topics: Topic[];
       members: Member[];
       sessions: Session[];
       busy?: boolean;
     }>(),
-    { message: undefined, channel: undefined, topic: undefined, member: undefined, busy: false },
+    { message: undefined, channel: undefined, member: undefined, busy: false },
   );
   const { t } = useI18n();
   const toasts = useToastsStore();
@@ -315,9 +228,6 @@
     collapse: [];
     deleteChannel: [channel: Channel];
     editChannel: [channel: Channel];
-    editTopic: [topic: Topic];
-    toggleTopicActivation: [topic: Topic];
-    deleteTopic: [topic: Topic];
     editMember: [member: Member];
     selectMember: [memberId: string];
     deleteMember: [member: Member];
@@ -337,15 +247,7 @@
   }
 
   const detailLabel = computed(() =>
-    t(
-      props.channel
-        ? "details.channel"
-        : props.topic
-          ? "details.topic"
-          : props.member
-            ? "details.member"
-            : "details.message",
-    ),
+    t(props.channel ? "details.channel" : props.member ? "details.member" : "details.message"),
   );
 
   const sender = computed(() => {
@@ -357,25 +259,6 @@
         })
       : undefined;
   });
-
-  const topicMembers = computed(() => {
-    const topic = props.topic;
-    return topic
-      ? props.members.filter(
-          (subscriber) => !subscriber.deletedAt && subscriber.topicIds.includes(topic.id),
-        )
-      : [];
-  });
-
-  const memberTopics = computed(() => {
-    const member = props.member;
-    return member
-      ? props.topics.filter((topic) => !topic.deletedAt && member.topicIds.includes(topic.id))
-      : [];
-  });
-  const messageTopicIds = computed(() =>
-    orderResourceIds(props.message?.topicIds ?? [], props.topics),
-  );
 
   function resolveMember(memberId: string) {
     return (

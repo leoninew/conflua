@@ -23,14 +23,6 @@
     --warning: 32 90% 36%;
     --new-message: 45 94% 38%;
     --success: 158 35% 30%;
-    --topic: 215 20% 95%;
-    --topic-foreground: 215 20% 38%;
-    --topic-frontend: 217 90% 97%;
-    --topic-frontend-foreground: 217 62% 42%;
-    --topic-backend: 29 80% 97%;
-    --topic-backend-foreground: 29 58% 36%;
-    --topic-summary: 257 65% 97%;
-    --topic-summary-foreground: 257 38% 45%;
     --reference: 216 25% 98%;
     --border: 214 25% 89%;
     --input: 214 25% 85%;
@@ -65,14 +57,6 @@
     --warning: 43 96% 56%;
     --new-message: var(--warning);
     --success: 158 45% 62%;
-    --topic: 220 14% 17%;
-    --topic-foreground: 215 18% 72%;
-    --topic-frontend: 217 40% 20%;
-    --topic-frontend-foreground: 217 85% 78%;
-    --topic-backend: 29 35% 19%;
-    --topic-backend-foreground: 29 85% 72%;
-    --topic-summary: 257 30% 23%;
-    --topic-summary-foreground: 257 70% 82%;
     --reference: 220 14% 14%;
     --border: 220 13% 22%;
     --input: 220 13% 22%;
@@ -733,33 +717,6 @@
   height: 10px;
   stroke-width: 2;
 }
-.setup-topics {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-  margin-top: 8px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-}
-.setup-topics[aria-invalid="true"] {
-  border-color: hsl(var(--destructive));
-}
-.setup-roles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.inline-topic-create {
-  display: flex;
-  gap: 8px;
-  margin-top: 8px;
-}
-.inline-topic-create .secondary-button {
-  flex-shrink: 0;
-}
-.inline-topic-create .app-input {
-  flex: 1;
-}
 .session-options {
   display: grid;
   gap: 8px;
@@ -800,8 +757,7 @@
   border-color: hsl(var(--input));
   background: hsl(var(--primary) / 0.04);
 }
-.app-dialog
-  button:not([role="radio"], [role="checkbox"], .app-clear-button, .role-select):focus-visible {
+.app-dialog button:not([role="radio"], [role="checkbox"], .app-clear-button):focus-visible {
   outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
   outline-offset: 2px;
 }

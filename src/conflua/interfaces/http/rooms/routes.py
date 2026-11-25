@@ -2,6 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict
 from starlette.concurrency import run_in_threadpool
 
 from conflua.application.dto.images import UploadedImage
@@ -23,21 +24,17 @@ from conflua.application.dto.messages import (
     MessageUpdatesQuery,
 )
 from conflua.application.dto.rooms import (
-    ChangedTopic,
     ChannelMessageHead,
     ClearedRoom,
     CreateRoom,
-    CreateTopic,
     RoomActivity,
     RoomEventPage,
     RoomMetadata,
-    SetTopicActivation,
     UpdateRoom,
 )
 from conflua.application.dto.session_models import SessionModelCatalog, UpdateSessionModel
 from conflua.application.images.ports import MAX_IMAGE_BYTES
 from conflua.domain.rooms.models import Member, Message, Room
-from conflua.interfaces.http.member_roles.dependencies import MemberRoleServiceDependency
 from conflua.interfaces.http.members.dependencies import (
     MemberCreationServiceDependency,
     MemberServiceDependency,
@@ -56,6 +53,13 @@ from conflua.interfaces.http.rooms.dependencies import (
 
 router = APIRouter(prefix="/room", tags=["room"])
 channel_router = APIRouter(prefix="/room/{room_id}/channel/{channel_id}", tags=["channel"])
+
+
+class QueueClearQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    member_id: str | None = None
+    clear_codex: bool = False
 
 
 @channel_router.post("/image", status_code=201)
@@ -124,7 +128,6 @@ def list_messages(
     room_id: str,
     queries: RoomQueriesDependency,
     output: MessageOutputDependency,
-    topic_id: Annotated[str | None, Query()] = None,
     member_id: Annotated[str | None, Query()] = None,
     keyword: Annotated[str | None, Query(max_length=200)] = None,
     before_seq: Annotated[int | None, Query(ge=1)] = None,
@@ -132,7 +135,6 @@ def list_messages(
 ) -> MessagePage:
     page = queries.page(
         room_id,
-        topic_id=topic_id,
         member_id=member_id,
         keyword=keyword,
         before_seq=before_seq,
@@ -163,14 +165,11 @@ def get_message_queue(
     room_id: str,
     queries: RoomQueriesDependency,
     output: MessageOutputDependency,
-    topic_id: Annotated[str | None, Query()] = None,
     member_id: Annotated[str | None, Query()] = None,
     before_seq: Annotated[int | None, Query(ge=1)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> MessageQueuePage:
-    page = queries.queue(
-        room_id, topic_id=topic_id, member_id=member_id, before_seq=before_seq, limit=limit
-    )
+    page = queries.queue(room_id, member_id=member_id, before_seq=before_seq, limit=limit)
     return output.page(room_id, page)
 
 
@@ -190,15 +189,13 @@ def clear_message_queue(
     service: MessageServiceDependency,
     queue_clear_service: QueueClearServiceDependency,
     driver: QueueDriverDependency,
-    topic_id: Annotated[str | None, Query()] = None,
-    member_id: Annotated[str | None, Query()] = None,
-    clear_codex: Annotated[bool, Query()] = False,
+    query: Annotated[QueueClearQuery, Query()],
 ) -> ClearedMessageQueue:
-    if clear_codex:
+    if query.clear_codex:
         return queue_clear_service.clear_queue_with_codex(
-            room_id, driver, topic_id=topic_id, member_id=member_id
+            room_id, driver, member_id=query.member_id
         )
-    return service.clear_queue(room_id, topic_id=topic_id, member_id=member_id)
+    return service.clear_queue(room_id, member_id=query.member_id)
 
 
 @channel_router.delete("/queue/{message_id}", response_model_exclude_none=True)
@@ -248,9 +245,8 @@ def create_session_member(
     room_id: str,
     request: CreateSessionMember,
     service: MemberCreationServiceDependency,
-    roles: MemberRoleServiceDependency,
 ) -> CreatedSessionMember:
-    return service.create(room_id, request, roles=roles)
+    return service.create(room_id, request)
 
 
 @channel_router.get("/session/{session_id}/member")
@@ -263,9 +259,8 @@ def add_member(
     room_id: str,
     request: CreateMember,
     service: MemberCreationServiceDependency,
-    roles: MemberRoleServiceDependency,
 ) -> CreatedMember:
-    return service.add(room_id, request, roles=roles)
+    return service.add(room_id, request)
 
 
 @channel_router.patch("/member/{member_id}")
@@ -294,30 +289,6 @@ def update_member_model(
     room_id: str, member_id: str, request: UpdateSessionModel, service: MemberServiceDependency
 ) -> SessionModelCatalog:
     return service.update_model(room_id, member_id, request)
-
-
-@channel_router.post("/topic", status_code=201)
-def add_topic(room_id: str, request: CreateTopic, service: RoomServiceDependency) -> ChangedTopic:
-    return service.add_topic(room_id, request)
-
-
-@channel_router.patch("/topic/{topic_id}")
-def update_topic(
-    room_id: str, topic_id: str, request: CreateTopic, service: RoomServiceDependency
-) -> ChangedTopic:
-    return service.update_topic(room_id, topic_id, request)
-
-
-@channel_router.put("/topic/{topic_id}/activation")
-def set_topic_activation(
-    room_id: str, topic_id: str, request: SetTopicActivation, service: RoomServiceDependency
-) -> ChangedTopic:
-    return service.set_topic_activation(room_id, topic_id, request.is_active)
-
-
-@channel_router.delete("/topic/{topic_id}")
-def delete_topic(room_id: str, topic_id: str, service: RoomServiceDependency) -> ChangedTopic:
-    return service.delete_topic(room_id, topic_id)
 
 
 @channel_router.delete("/member/{member_id}")

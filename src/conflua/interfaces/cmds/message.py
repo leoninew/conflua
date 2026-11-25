@@ -12,7 +12,6 @@ def message_commands() -> None:
 
 @message_commands.command("list", help="查询消息页")
 @click.argument("room_id")
-@click.option("--topic-id")
 @click.option("--member-id", help="筛选发送者或实际接收成员")
 @click.option("--keyword", callback=validate_keyword, help="正文中的字面子串，最多 200 字符")
 @click.option("--before-seq", type=click.IntRange(min=1))
@@ -21,13 +20,12 @@ def message_commands() -> None:
 def message_list(
     client: ConfluaClient,
     room_id: str,
-    topic_id: str | None,
     member_id: str | None,
     keyword: str | None,
     before_seq: int | None,
     limit: int,
 ) -> ApiResult:
-    return client.message_list(room_id, topic_id, member_id, before_seq, limit, keyword=keyword)
+    return client.message_list(room_id, member_id, before_seq, limit, keyword=keyword)
 
 
 @message_commands.command("get", help="查询单条消息")
@@ -42,7 +40,6 @@ def message_get(client: ConfluaClient, room_id: str, message_id: str) -> ApiResu
 @click.argument("room_id")
 @click.option("--message-id", "message_ids", multiple=True, required=True)
 @click.option("--retained-id", "retained_ids", multiple=True)
-@click.option("--topic-id")
 @click.option("--member-id")
 @click.option("--keyword", callback=validate_keyword)
 @click.pass_obj
@@ -51,7 +48,6 @@ def message_updates(
     room_id: str,
     message_ids: tuple[str, ...],
     retained_ids: tuple[str, ...],
-    topic_id: str | None,
     member_id: str | None,
     keyword: str | None,
 ) -> ApiResult:
@@ -59,7 +55,6 @@ def message_updates(
         room_id,
         list(message_ids),
         list(retained_ids),
-        topic_id,
         member_id,
         keyword,
     )
@@ -69,7 +64,6 @@ def message_updates(
 @click.argument("room_id")
 @click.option("--publication-id", required=True)
 @click.option("--content", required=True)
-@click.option("--topic-id", multiple=True)
 @click.option("--mention", multiple=True)
 @click.option("--reply-to")
 @click.option("--as-member", help="以此成员发布；省略时使用固定用户身份")
@@ -79,7 +73,6 @@ def message_publish(
     room_id: str,
     publication_id: str,
     content: str,
-    topic_id: tuple[str, ...],
     mention: tuple[str, ...],
     reply_to: str | None,
     as_member: str | None,
@@ -88,7 +81,6 @@ def message_publish(
         room_id,
         publication_id,
         content,
-        list(topic_id),
         list(mention),
         reply_to,
         as_member,

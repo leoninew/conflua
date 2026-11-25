@@ -15,7 +15,7 @@ def test_snapshot_reads_metadata_and_filtered_messages_in_one_repository_scope(
     )
 
     snapshot = RoomReader(room_store).snapshot(
-        "conflua", "frontend", member_id="user", keyword="接口", before_seq=163, limit=20
+        "conflua", member_id="user", keyword="接口", before_seq=163, limit=20
     )
 
     assert snapshot.room.id == "conflua" and snapshot.messages == []
@@ -23,7 +23,6 @@ def test_snapshot_reads_metadata_and_filtered_messages_in_one_repository_scope(
     room_repository.metadata.assert_called_once_with("conflua")
     room_repository.page.assert_called_once_with(
         "conflua",
-        topic_id="frontend",
         member_id="user",
         keyword="接口",
         before_seq=163,

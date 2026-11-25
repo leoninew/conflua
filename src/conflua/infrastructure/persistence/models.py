@@ -42,17 +42,6 @@ class SoftDelete:
     deleted_at: Mapped[datetime | None] = mapped_column(ISODateTime)
 
 
-class MemberRoleRecord(Base):
-    __tablename__ = "member_roles"
-
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
-    name: Mapped[str] = mapped_column(Text, unique=True)
-    prompt: Mapped[str] = mapped_column(Text)
-    is_active: Mapped[bool] = mapped_column(
-        Boolean(create_constraint=True), server_default=text("1")
-    )
-
-
 class RoomRecord(SoftDelete, Base):
     __tablename__ = "rooms"
 
@@ -110,51 +99,6 @@ class ChannelScoped:
 class ScopedEntity:
     id: Mapped[str] = mapped_column(Text, primary_key=True, sort_order=-3)
     channel_id: Mapped[str] = mapped_column(Text, primary_key=True, sort_order=-1)
-
-
-class TopicRecord(ScopedEntity, SoftDelete, Base):
-    __tablename__ = "topics"
-
-    room_id: Mapped[str] = mapped_column(
-        Text, ForeignKey("rooms.id"), primary_key=True, sort_order=-2
-    )
-    name: Mapped[str] = mapped_column(Text)
-    description: Mapped[str] = mapped_column(Text)
-
-    __table_args__ = (
-        PrimaryKeyConstraint("room_id", "id", "channel_id"),
-        ForeignKeyConstraint(["room_id", "channel_id"], ["channels.room_id", "channels.id"]),
-        Index(
-            "topics_active_name",
-            "room_id",
-            "channel_id",
-            "name",
-            unique=True,
-            sqlite_where=text("is_deleted = 0"),
-        ),
-    )
-
-
-class TopicSettingRecord(Base):
-    __tablename__ = "topic_settings"
-
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
-    name: Mapped[str | None] = mapped_column(Text, unique=True)
-    description: Mapped[str | None] = mapped_column(Text)
-    is_active: Mapped[bool] = mapped_column(
-        Boolean(create_constraint=True), server_default=text("1")
-    )
-    room_id: Mapped[str | None] = mapped_column(Text)
-    channel_id: Mapped[str | None] = mapped_column(Text)
-    topic_id: Mapped[str | None] = mapped_column(Text)
-
-    __table_args__ = (
-        UniqueConstraint("room_id", "channel_id", "topic_id"),
-        ForeignKeyConstraint(
-            ["room_id", "channel_id", "topic_id"],
-            ["topics.room_id", "topics.channel_id", "topics.id"],
-        ),
-    )
 
 
 class SessionRecord(Base):
@@ -220,26 +164,6 @@ class MemberRecord(ScopedEntity, SoftDelete, Base):
     )
 
 
-class MemberTopicRecord(ChannelScoped, Base):
-    __tablename__ = "member_topics"
-
-    room_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    member_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    topic_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    position: Mapped[int]
-
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["room_id", "channel_id", "member_id"],
-            ["members.room_id", "members.channel_id", "members.id"],
-        ),
-        ForeignKeyConstraint(
-            ["room_id", "channel_id", "topic_id"],
-            ["topics.room_id", "topics.channel_id", "topics.id"],
-        ),
-    )
-
-
 class MessageRecord(ScopedEntity, SoftDelete, Base):
     __tablename__ = "messages"
 
@@ -276,28 +200,6 @@ class MessageRecord(ScopedEntity, SoftDelete, Base):
             unique=True,
         ),
         Index("messages_sender_page", "room_id", "channel_id", "publisher_id", "seq"),
-    )
-
-
-class MessageTopicRecord(ChannelScoped, Base):
-    __tablename__ = "message_topics"
-
-    room_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    message_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    topic_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    position: Mapped[int]
-
-    __table_args__ = (
-        CheckConstraint("position >= 0"),
-        ForeignKeyConstraint(
-            ["room_id", "channel_id", "message_id"],
-            ["messages.room_id", "messages.channel_id", "messages.id"],
-        ),
-        ForeignKeyConstraint(
-            ["room_id", "channel_id", "topic_id"],
-            ["topics.room_id", "topics.channel_id", "topics.id"],
-        ),
-        Index("message_topics_topic", "room_id", "topic_id", "message_id"),
     )
 
 
@@ -414,7 +316,6 @@ class ContextQueryRecord(Base):
     channel_id: Mapped[str] = mapped_column(Text)
     member_id: Mapped[str] = mapped_column(Text)
     message_id: Mapped[str | None] = mapped_column(Text)
-    topic_id: Mapped[str | None] = mapped_column(Text)
     keyword: Mapped[str | None] = mapped_column(Text)
     before_seq: Mapped[int | None]
     after_seq: Mapped[int | None]
@@ -433,10 +334,6 @@ class ContextQueryRecord(Base):
         ForeignKeyConstraint(
             ["room_id", "channel_id", "message_id"],
             ["messages.room_id", "messages.channel_id", "messages.id"],
-        ),
-        ForeignKeyConstraint(
-            ["room_id", "channel_id", "topic_id"],
-            ["topics.room_id", "topics.channel_id", "topics.id"],
         ),
         Index("member_context_queries_member", "room_id", "member_id"),
     )
@@ -463,26 +360,5 @@ class ContextMessageRecord(ChannelScoped, Base):
         ForeignKeyConstraint(
             ["room_id", "channel_id", "message_id"],
             ["messages.room_id", "messages.channel_id", "messages.id"],
-        ),
-    )
-
-
-class TopicPositionRecord(ChannelScoped, Base):
-    __tablename__ = "member_topic_positions"
-
-    room_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    member_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    topic_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    seq: Mapped[int]
-
-    __table_args__ = (
-        CheckConstraint("seq >= 0"),
-        ForeignKeyConstraint(
-            ["room_id", "channel_id", "member_id"],
-            ["members.room_id", "members.channel_id", "members.id"],
-        ),
-        ForeignKeyConstraint(
-            ["room_id", "channel_id", "topic_id"],
-            ["topics.room_id", "topics.channel_id", "topics.id"],
         ),
     )

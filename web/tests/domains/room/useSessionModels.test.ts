@@ -108,14 +108,13 @@ describe("session model selection", () => {
     expect(selectionIsInMore(full)).toBe(false);
   });
 
-  it("reads real current model without treating a default or topic recipients as the target", async () => {
+  it("reads real current model without treating a default recipient as the target", async () => {
     vi.mocked(fetchMemberModels).mockResolvedValueOnce(catalog("session-frontend", "unlisted"));
-    const { models, members } = setup();
+    const { models } = setup();
     await setImmediate();
     expect(models.catalog.value?.currentModel).toBe("unlisted");
     expect(fetchMemberModels).toHaveBeenCalledTimes(1);
     expect(fetchMemberModels).toHaveBeenCalledWith("room", "frontend-worker", "channel");
-    members.value[0].topicIds = ["frontend", "backend"];
     await setImmediate();
     expect(fetchMemberModels).toHaveBeenCalledTimes(1);
   });

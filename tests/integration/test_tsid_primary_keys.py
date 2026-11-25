@@ -11,7 +11,7 @@ from tsidpy import TSID, tsid
 
 from conflua.application.dto.members import CreateMember, SessionInfo
 from conflua.application.dto.messages import CreateMessage
-from conflua.application.dto.rooms import CreateRoom, CreateTopic
+from conflua.application.dto.rooms import CreateRoom
 from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.messages.service import MessageService
@@ -79,17 +79,18 @@ def test_publication_persists_tsids_and_paginates_by_sequence(
     store = SQLAlchemyRoomStore(database)
     rooms = RoomService(store)
     room = rooms.create_room(CreateRoom(name="TSID", workspace_path=str(tmp_path)))
-    topic = rooms.add_topic(room.id, CreateTopic(name="Planning"))
     driver = Mock(spec=SessionDriver)
     driver.inspect.return_value = SessionInfo(
         id="test-session", provider="codex", name="Test agent", status="idle"
     )
-    MemberService(store, driver).add(
-        room.id, CreateMember(name="Test agent", session_id="test-session", topic_ids=[topic.id])
+    member = MemberService(store, driver).add(
+        room.id, CreateMember(name="Test agent", session_id="test-session")
     )
 
     service = MessageService(store)
-    initial = CreateMessage(publication_id="first", content="First", topic_ids=[topic.id])
+    initial = CreateMessage(
+        publication_id="first", content="First", mentioned_member_ids=[member.id]
+    )
     first = service.post_message(room.id, initial)
     (delivery,) = first.deliveries
     assert is_tsid(first.id) and is_tsid(delivery.id)
@@ -101,7 +102,7 @@ def test_publication_persists_tsids_and_paginates_by_sequence(
     followup = CreateMessage(
         publication_id="second",
         content="Second",
-        topic_ids=[topic.id],
+        mentioned_member_ids=[member.id],
         reply_to_message_id=first.id,
     )
 

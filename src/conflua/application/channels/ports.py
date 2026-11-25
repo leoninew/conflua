@@ -1,7 +1,6 @@
 from contextlib import AbstractContextManager
 from typing import Protocol
 
-from conflua.application.topic_templates.ports import TopicTemplateReader
 from conflua.application.transactions import RepositoryScope
 from conflua.domain.rooms.models import Channel, Room, RoomState
 
@@ -11,7 +10,7 @@ class ChannelQueries(Protocol):
     def channel(self, room_id: str, channel_id: str) -> Channel: ...
 
 
-class ChannelData(ChannelQueries, TopicTemplateReader, Protocol):
+class ChannelData(ChannelQueries, Protocol):
     def room(self, room_id: str) -> Room: ...
     def channel_id_exists(self, room_id: str, channel_id: str) -> bool: ...
     def workspace_exists(self, workspace_path: str) -> bool: ...
