@@ -1,6 +1,7 @@
 import axios from "axios";
 import type { RawAxiosHeaders } from "axios";
 import type { MessageDescriptor } from "@/i18n";
+import type { ChangedMember } from "@/services/roomApi";
 import en from "@/i18n/en";
 
 export type ApiClientErrorKind =
@@ -11,12 +12,27 @@ export type ApiClientErrorOptions = {
   requestId?: string;
   retryAfter?: string;
   status?: number;
+  outcome?: string;
+  sessionId?: string;
+  bindings?: SessionBinding[];
+  removedMember?: ChangedMember;
+};
+
+export type SessionBinding = {
+  roomId: string;
+  channelId: string;
+  memberId: string;
+  memberName: string;
 };
 
 type ApiErrorBody = {
   code: string;
   error: string;
   requestId: string;
+  outcome?: unknown;
+  sessionId?: unknown;
+  bindings?: unknown;
+  member?: unknown;
 };
 
 export class ApiClientError extends Error {
@@ -25,6 +41,10 @@ export class ApiClientError extends Error {
   readonly requestId: string | undefined;
   readonly retryAfter: string | undefined;
   readonly status: number | undefined;
+  readonly outcome: string | undefined;
+  readonly sessionId: string | undefined;
+  readonly bindings: SessionBinding[] | undefined;
+  readonly removedMember: ChangedMember | undefined;
 
   constructor(message: string, kind: ApiClientErrorKind, options: ApiClientErrorOptions = {}) {
     super(message);
@@ -34,7 +54,20 @@ export class ApiClientError extends Error {
     this.requestId = options.requestId;
     this.retryAfter = options.retryAfter;
     this.status = options.status;
+    this.outcome = options.outcome;
+    this.sessionId = options.sessionId;
+    this.bindings = options.bindings;
+    this.removedMember = options.removedMember;
   }
+}
+
+export function isUnknownWrite(caught: unknown): boolean {
+  return (
+    !(caught instanceof ApiClientError) ||
+    caught.outcome === "unknown" ||
+    (caught.outcome !== "rejected" &&
+      (caught.kind !== "http_error" || caught.status === undefined || caught.status >= 500))
+  );
 }
 
 export function describeApiError(caught: unknown, fallback: string): MessageDescriptor {
@@ -116,8 +149,37 @@ function normalizeApiError(caught: unknown): ApiClientError {
 
   return new ApiClientError(data.error, "http_error", {
     code: data.code,
+    outcome: typeof data.outcome === "string" ? data.outcome : undefined,
+    sessionId: typeof data.sessionId === "string" ? data.sessionId : undefined,
+    bindings: Array.isArray(data.bindings) ? data.bindings.filter(isSessionBinding) : undefined,
+    removedMember: isRemovedMember(data.member) ? data.member : undefined,
     ...options,
   });
+}
+
+function isRemovedMember(value: unknown): value is ChangedMember {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const member = value as Record<string, unknown>;
+  return (
+    typeof member.id === "string" &&
+    typeof member.deletedAt === "string" &&
+    !!member.deletedAt &&
+    (member.sessionId === null || typeof member.sessionId === "string") &&
+    !!member.metadata &&
+    typeof member.metadata === "object"
+  );
+}
+
+function isSessionBinding(value: unknown): value is SessionBinding {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const binding = value as Record<string, unknown>;
+  return ["roomId", "channelId", "memberId", "memberName"].every(
+    (key) => typeof binding[key] === "string",
+  );
 }
 
 function isJsonContentType(contentType: string | undefined): boolean {

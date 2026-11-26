@@ -3,6 +3,7 @@
     :open="mode !== undefined"
     :title="title"
     :busy="saving"
+    :content-class="mode === 'member' ? 'member-session-dialog' : undefined"
     initial-focus="#setup-name"
     @close="$emit('close')"
   >
@@ -46,132 +47,167 @@
             {{ translateMessage(errors.workspacePath) }}
           </p>
         </div>
-        <div v-if="mode === 'member'" class="setup-field grid-cols-1">
-          <div class="setup-field-heading">
-            <label id="setup-session-label"
-              >{{ t("setup.selectSession") }} <span class="required-mark">*</span></label
-            >
+        <TabsRoot
+          v-if="mode === 'member'"
+          v-model="sessionSource"
+          activation-mode="manual"
+          class="setup-field"
+        >
+          <TabsList class="member-session-tabs" :aria-label="t('setup.sessionSource')">
+            <TabsTrigger value="existing" :disabled="saving">{{
+              t("setup.existingSession")
+            }}</TabsTrigger>
+            <TabsTrigger value="new" :disabled="saving">{{ t("setup.newSession") }}</TabsTrigger>
+          </TabsList>
+          <TabsContent value="existing" class="setup-field">
             <AppButton
               v-if="!sessionsLoading"
               variant="plain"
-              class="session-reload"
+              class="session-reload justify-self-end"
               :disabled="saving"
               @click="$emit('reloadSessions')"
             >
               {{ t("setup.refreshSessions") }}
             </AppButton>
-          </div>
-          <AppLoading v-if="sessionsLoading" class="session-state">{{
-            t("setup.loadingSessions")
-          }}</AppLoading>
-          <p v-else-if="sessionsError" class="field-error" role="alert">
-            {{ translateMessage(sessionsError) }}
-          </p>
-          <template v-else>
+            <AppLoading v-if="sessionsLoading" class="session-state">{{
+              t("setup.loadingSessions")
+            }}</AppLoading>
+            <p v-else-if="sessionsError" class="field-error" role="alert">
+              {{ translateMessage(sessionsError) }}
+            </p>
             <RadioGroupRoot
+              v-else
               v-model="sessionId"
-              class="grid grid-cols-1 gap-2 rounded-md"
+              class="session-candidate-list"
               :disabled="saving"
-              aria-labelledby="setup-session-label"
-              :aria-invalid="!!errors.session"
-              aria-describedby="setup-session-error"
+              :aria-label="t('setup.existingSession')"
+              :aria-invalid="sessionSelectionUnavailable || !!errors.session"
+              :aria-describedby="
+                sessionSelectionUnavailable || errors.session ? 'setup-session-error' : undefined
+              "
             >
-              <div
-                class="max-h-72 overflow-x-hidden overflow-y-auto rounded-md border border-border bg-card"
-                :class="{ 'border-destructive': !!errors.session }"
+              <RadioGroupItem
+                v-for="session in availableSessions"
+                :key="session.id"
+                :value="session.id"
+                class="session-candidate session-candidate-choice"
               >
-                <template v-if="availableSessions.length">
-                  <div
-                    v-for="session in availableSessions"
-                    :key="session.id"
-                    class="relative border-b border-border last:border-b-0"
-                  >
-                    <RadioGroupItem
-                      :value="session.id"
-                      class="group block w-full border-s-2 border-transparent px-3 py-2.5 text-start outline-none transition-colors hover:bg-muted/40 focus-visible:z-10 focus-visible:outline focus-visible:outline-1 focus-visible:outline-dashed focus-visible:outline-muted-foreground disabled:opacity-60 data-[state=checked]:border-s-primary data-[state=checked]:bg-primary/5 motion-reduce:transition-none"
-                      :aria-invalid="!!errors.session"
-                    >
-                      <span class="grid min-w-0 grid-cols-1 gap-1">
-                        <span class="flex min-w-0 items-center gap-3">
-                          <span class="min-w-0 flex-1 truncate font-medium" :title="session.name">
-                            {{ session.name }}
-                          </span>
-                          <span class="shrink-0 text-xs text-muted-foreground">
-                            {{ sessionStatus(session) }}
-                          </span>
-                        </span>
-                        <span
-                          class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground"
-                        >
-                          <span>{{ t("setup.joinedChannels") }}</span>
-                          <span
-                            v-for="channel in session.joinedChannels"
-                            :key="channel.id"
-                            class="max-w-full rounded bg-muted px-1.5 py-0.5 break-all group-data-[state=checked]:bg-card"
-                          >
-                            {{ channel.name }}
-                          </span>
-                          <span v-if="!session.joinedChannels.length">
-                            {{ t("setup.noJoinedChannels") }}
-                          </span>
-                        </span>
-                      </span>
-                    </RadioGroupItem>
-                  </div>
-                </template>
-                <div v-else class="px-3 py-3 text-sm text-muted-foreground">
-                  {{ t(sessions?.length ? "setup.noAvailable" : "setup.noSessions") }}
-                </div>
-              </div>
+                <span class="session-candidate-heading">
+                  <span class="session-candidate-name" :title="session.name">{{
+                    session.name
+                  }}</span>
+                  <span class="session-candidate-meta">{{ sessionStatus(session) }}</span>
+                </span>
+                <span
+                  class="session-candidate-meta session-candidate-text"
+                  :title="joinedChannels(session)"
+                >
+                  {{ t("setup.joinedChannels") }} {{ joinedChannels(session) }}
+                </span>
+              </RadioGroupItem>
+              <p v-if="!availableSessions.length" class="session-candidate session-candidate-meta">
+                {{ t(sessions?.length ? "setup.noAvailable" : "setup.noSessions") }}
+              </p>
             </RadioGroupRoot>
+            <p
+              v-if="sessionSelectionUnavailable || errors.session"
+              id="setup-session-error"
+              class="field-error"
+            >
+              {{
+                t(
+                  sessionSelectionUnavailable
+                    ? "validation.sessionUnavailable"
+                    : "validation.session",
+                )
+              }}
+            </p>
             <CollapsibleRoot
-              v-if="unavailableSessions.length"
+              v-if="!sessionsLoading && !sessionsError && unavailableSessions.length"
               v-model:open="unavailableOpen"
               :disabled="saving"
-              class="mt-2"
             >
-              <CollapsibleTrigger
-                class="group inline-flex items-center gap-1.5 rounded-sm py-1 text-start text-xs text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-dashed focus-visible:outline-muted-foreground"
-              >
-                <AppIcon
-                  name="chevron"
-                  class="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-90 motion-reduce:transition-none"
-                />
-                <span>{{ t("setup.unavailableSessions") }}</span>
+              <CollapsibleTrigger class="session-candidate-toggle">
+                <AppIcon name="chevron" />{{ t("setup.unavailableSessions") }}
               </CollapsibleTrigger>
               <CollapsibleContent>
-                <ul
-                  :aria-label="t('setup.unavailableSessions')"
-                  class="mt-1 max-h-48 overflow-x-hidden overflow-y-auto rounded-md border border-border bg-card"
-                >
+                <ul class="session-candidate-list" :aria-label="t('setup.unavailableSessions')">
                   <li
                     v-for="session in unavailableSessions"
                     :key="session.id"
-                    class="flex min-w-0 items-center gap-3 border-b border-border px-3 py-2 last:border-b-0"
+                    class="session-candidate"
                   >
-                    <span
-                      class="min-w-0 flex-1 truncate text-sm text-muted-foreground"
-                      :title="session.name"
-                    >
-                      {{ session.name }}
+                    <span class="session-candidate-heading">
+                      <span class="session-candidate-name" :title="session.name">{{
+                        session.name
+                      }}</span>
+                      <AppTooltip :text="unavailableReason(session)">
+                        <button type="button" class="session-candidate-status">
+                          {{ sessionStatus(session) }}
+                        </button>
+                      </AppTooltip>
                     </span>
-                    <AppTooltip :text="unavailableReason(session)">
-                      <button
-                        type="button"
-                        class="shrink-0 cursor-help rounded-sm text-xs text-muted-foreground underline decoration-dotted underline-offset-2 focus-visible:outline-1 focus-visible:outline-dashed focus-visible:outline-muted-foreground"
-                      >
-                        {{ sessionStatus(session) }}
-                      </button>
-                    </AppTooltip>
                   </li>
                 </ul>
               </CollapsibleContent>
             </CollapsibleRoot>
-          </template>
-          <p v-if="errors.session" id="setup-session-error" class="field-error">
-            {{ translateMessage(errors.session) }}
-          </p>
-        </div>
+          </TabsContent>
+          <TabsContent value="new" class="setup-field">
+            <div class="setup-field-heading">
+              <span id="setup-model-label">
+                {{ t("models.label") }} <span class="required-mark" aria-hidden="true">*</span>
+              </span>
+              <AppButton
+                v-if="modelsError || (!modelsLoading && !models.length)"
+                variant="plain"
+                class="session-reload"
+                :disabled="saving"
+                @click="loadModels"
+              >
+                {{ t("setup.refreshModels") }}
+              </AppButton>
+            </div>
+            <AppLoading v-if="modelsLoading" class="session-state">{{
+              t("models.loading")
+            }}</AppLoading>
+            <p v-else-if="modelsError" class="field-error" role="alert">
+              {{ translateMessage(modelsError) }}
+            </p>
+            <p v-else-if="!models.length" class="session-state">{{ t("setup.noModels") }}</p>
+            <RadioGroupRoot
+              v-else
+              v-model="model"
+              class="session-candidate-list"
+              :disabled="saving || newSessionCreated"
+              aria-labelledby="setup-model-label"
+              aria-required="true"
+              :aria-invalid="!!errors.model"
+              :aria-describedby="errors.model ? 'setup-model-error' : undefined"
+            >
+              <RadioGroupItem
+                v-for="option in models"
+                :key="option.id"
+                :value="option.model"
+                class="session-candidate session-candidate-choice"
+              >
+                <span class="session-candidate-heading">
+                  <span class="session-candidate-name" :title="option.displayName">
+                    {{ option.displayName }}
+                  </span>
+                  <span
+                    class="session-candidate-meta session-candidate-text model-candidate-code"
+                    :title="option.model"
+                  >
+                    {{ option.model }}
+                  </span>
+                </span>
+              </RadioGroupItem>
+            </RadioGroupRoot>
+            <p v-if="errors.model" id="setup-model-error" class="field-error">
+              {{ translateMessage(errors.model) }}
+            </p>
+          </TabsContent>
+        </TabsRoot>
         <p v-if="error" class="field-error" role="alert">
           {{ translateMessage(error) }}
         </p>
@@ -184,9 +220,9 @@
           type="submit"
           :loading="saving"
           :loading-label="t('settings.saving')"
-          :disabled="mode === 'member' && (sessionsLoading || !!sessionsError)"
+          :disabled="submitBlocked"
         >
-          {{ mode === "room" && room ? t("setup.saveName") : title }}
+          {{ submitLabel }}
         </AppButton>
       </footer>
     </form>
@@ -194,17 +230,21 @@
 </template>
 
 <script setup lang="ts">
-  import { useI18n } from "vue-i18n";
-  import { translateMessage } from "@/i18n";
-  import type { MessageDescriptor } from "@/i18n";
   import {
     CollapsibleContent,
     CollapsibleRoot,
     CollapsibleTrigger,
     RadioGroupItem,
     RadioGroupRoot,
+    TabsContent,
+    TabsList,
+    TabsRoot,
+    TabsTrigger,
   } from "reka-ui";
-  import { computed, ref, watch } from "vue";
+  import { computed, onScopeDispose, ref, watch } from "vue";
+  import { useI18n } from "vue-i18n";
+  import { translateMessage } from "@/i18n";
+  import type { MessageDescriptor } from "@/i18n";
 
   import AppButton from "@/components/AppButton.vue";
   import AppDialog from "@/components/AppDialog.vue";
@@ -212,11 +252,14 @@
   import AppInput from "@/components/AppInput.vue";
   import AppLoading from "@/components/AppLoading.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
+  import { describeApiError } from "@/services/api";
+  import { fetchSessionModels } from "@/services/roomApi";
   import type {
-    CreateMember,
     CreateRoom,
-    SessionCandidate,
+    NewMember,
     Room,
+    SessionCandidate,
+    SessionModelOption,
     UpdateRoom,
   } from "@/services/roomApi";
 
@@ -232,30 +275,60 @@
     sessionsError?: MessageDescriptor | null;
     roomId?: string;
     channelId?: string;
+    newSessionCreated?: boolean;
   }>();
   const emit = defineEmits<{
     close: [];
     createRoom: [request: CreateRoom];
     updateRoom: [request: UpdateRoom];
-    createMember: [request: CreateMember];
+    createMember: [request: NewMember];
     reloadSessions: [];
   }>();
 
   const name = ref("");
+  const model = ref("");
+  const modelCatalog = ref<SessionModelOption[]>();
+  const models = computed(() => modelCatalog.value ?? []);
+  const modelsLoading = ref(false);
+  const modelsError = ref<MessageDescriptor | null>(null);
+  const modelsController = new AbortController();
+  onScopeDispose(() => modelsController.abort());
+  const sessionSource = ref("existing");
   const sessionId = ref("");
   const unavailableOpen = ref(false);
   const workspacePath = ref(props.room?.rawWorkspacePath ?? "");
   const errors = ref<Record<string, MessageDescriptor>>({});
   const { t, te } = useI18n();
   const sortedSessions = computed(() =>
-    (props.sessions ?? []).toSorted((left, right) => right.id.localeCompare(left.id)),
+    (props.sessions ?? [])
+      .filter((session) => !session.memberId)
+      .sort((left, right) => right.id.localeCompare(left.id)),
   );
   const availableSessions = computed(() =>
-    sortedSessions.value.filter((session) => session.usable && !session.memberId),
+    sortedSessions.value.filter((session) => session.usable),
   );
   const unavailableSessions = computed(() =>
-    sortedSessions.value.filter((session) => !session.usable && !session.memberId),
+    sortedSessions.value.filter((session) => !session.usable),
   );
+  const choosingModel = computed(() => props.mode === "member" && sessionSource.value === "new");
+  const sessionSelectionUnavailable = computed(
+    () =>
+      !!sessionId.value &&
+      !props.sessionsLoading &&
+      !props.sessionsError &&
+      !availableSessions.value.some((session) => session.id === sessionId.value),
+  );
+  const submitBlocked = computed(() => {
+    if (props.mode !== "member") {
+      return false;
+    }
+    return choosingModel.value
+      ? modelsLoading.value || !models.value.length
+      : props.sessionsLoading ||
+          !!props.sessionsError ||
+          !availableSessions.value.length ||
+          sessionSelectionUnavailable.value;
+  });
   const title = computed(() =>
     props.mode === "room"
       ? props.room
@@ -266,6 +339,15 @@
   const nameLabel = computed(() =>
     t(props.mode === "room" ? "setup.roomName" : "forms.memberName"),
   );
+  const submitLabel = computed(() => {
+    if (props.mode === "room") {
+      return t(props.room ? "setup.saveName" : "setup.createRoom");
+    }
+    if (choosingModel.value && props.newSessionCreated) {
+      return t("setup.retryAddMember");
+    }
+    return t(choosingModel.value ? "setup.createSessionAndAdd" : "setup.bindAndAdd");
+  });
 
   function sessionStatus(session: SessionCandidate): string {
     if (session.archived) {
@@ -291,12 +373,44 @@
     return t("session.unavailableReason");
   }
 
+  function joinedChannels(session: SessionCandidate): string {
+    return (
+      session.joinedChannels.map((channel) => channel.name).join(", ") ||
+      t("setup.noJoinedChannels")
+    );
+  }
+
   watch([() => props.mode, () => props.channelId, () => props.roomId, () => props.room?.id], () => {
     name.value = props.room?.name ?? "";
+    model.value = "";
+    sessionSource.value = "existing";
     sessionId.value = "";
     unavailableOpen.value = false;
     workspacePath.value = props.room?.rawWorkspacePath ?? "";
     errors.value = {};
+  });
+
+  watch(
+    choosingModel,
+    (enabled) => {
+      if (!enabled) {
+        return;
+      }
+      if (modelCatalog.value === undefined && !modelsError.value) {
+        void loadModels();
+        return;
+      }
+      if (!model.value && modelCatalog.value?.[0]) {
+        model.value = modelCatalog.value[0].model;
+      }
+    },
+    { immediate: true },
+  );
+
+  watch(model, (value) => {
+    if (value) {
+      delete errors.value.model;
+    }
   });
 
   watch(sessionId, (selected, previous) => {
@@ -304,7 +418,7 @@
       return;
     }
     const previousName = props.sessions?.find((session) => session.id === previous)?.name;
-    if (!name.value || name.value === previousName) {
+    if (selected && (!name.value || name.value === previousName)) {
       name.value =
         props.sessions?.find((session) => session.id === selected)?.name.slice(0, 80) ?? "";
     }
@@ -312,19 +426,6 @@
       delete errors.value.session;
     }
   });
-  watch(
-    () => props.sessions,
-    (sessions) => {
-      if (
-        sessionId.value &&
-        !sessions?.some(
-          (session) => session.id === sessionId.value && !session.memberId && session.usable,
-        )
-      ) {
-        sessionId.value = "";
-      }
-    },
-  );
   watch(name, (value) => {
     if (value.trim()) {
       delete errors.value.name;
@@ -336,11 +437,28 @@
     }
   });
 
-  function submit(): void {
-    if (props.saving) {
+  async function loadModels(): Promise<void> {
+    if (modelsLoading.value || !choosingModel.value) {
       return;
     }
-    if (props.mode === "member" && (props.sessionsLoading || props.sessionsError)) {
+    modelsError.value = null;
+    modelsLoading.value = true;
+    try {
+      modelCatalog.value = await fetchSessionModels(modelsController.signal);
+      if (!model.value && modelCatalog.value[0]) {
+        model.value = modelCatalog.value[0].model;
+      }
+    } catch (caught) {
+      if (!modelsController.signal.aborted) {
+        modelsError.value = describeApiError(caught, "errors.session_model_unavailable");
+      }
+    } finally {
+      modelsLoading.value = false;
+    }
+  }
+
+  function submit(): void {
+    if (!props.mode || props.saving || submitBlocked.value) {
       return;
     }
     errors.value = {};
@@ -354,14 +472,11 @@
         errors.value.workspacePath = { key: "validation.absolutePath" };
       }
     }
-    if (props.mode === "member") {
-      if (
-        !props.sessions?.some(
-          (session) => session.id === sessionId.value && !session.memberId && session.usable,
-        )
-      ) {
-        errors.value.session = { key: "validation.session" };
-      }
+    if (choosingModel.value && !models.value.some((option) => option.model === model.value)) {
+      errors.value.model = { key: "validation.model" };
+    }
+    if (props.mode === "member" && !choosingModel.value && !sessionId.value) {
+      errors.value.session = { key: "validation.session" };
     }
     if (Object.keys(errors.value).length) {
       return;
@@ -372,7 +487,10 @@
       emit("createRoom", { name: name.value.trim(), workspacePath: workspacePath.value });
     }
     if (props.mode === "member") {
-      emit("createMember", { name: name.value.trim(), sessionId: sessionId.value });
+      const session = choosingModel.value
+        ? { kind: "new" as const, model: model.value }
+        : { kind: "existing" as const, id: sessionId.value };
+      emit("createMember", { name: name.value.trim(), session });
     }
   }
 </script>

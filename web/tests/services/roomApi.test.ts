@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiClient } from "@/services/api";
 import type { CreateMessage, SessionCandidate } from "@/services/roomApi";
 import {
-  addRoomMember,
+  bindRoomMember,
   clearRoom,
   deleteQueueMessage,
   deleteRoom,
@@ -327,32 +327,27 @@ describe("room API", () => {
         signal,
       }),
     );
-    const request = {
-      sessionId: "existing-session",
-      name: "Worker",
-    };
-    await addRoomMember("room/one", request, "channel-default");
+    const metadata = roomFixture();
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: { ...metadata.members[0], id: "worker", sessionId: "existing-session", metadata },
+      headers: { "content-type": "application/json" },
+      status: 201,
+      statusText: "Created",
+    }));
+    await bindRoomMember("room/one", "worker", "existing-session", "channel-default");
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         method: "post",
-        url: "/api/room/room%2Fone/channel/channel-default/member",
-        data: JSON.stringify(request),
+        url: "/api/room/room%2Fone/channel/channel-default/member/worker/bind",
+        data: JSON.stringify({ sessionId: "existing-session" }),
       }),
     );
   });
 
   it("does not automatically retry a failed join request", async () => {
     adapterMock.mockRejectedValueOnce(new Error("connection lost"));
-    await expect(
-      addRoomMember(
-        "room",
-        {
-          sessionId: "existing",
-          name: "Worker",
-        },
-        "channel-default",
-      ),
-    ).rejects.toThrow();
+    await expect(bindRoomMember("room", "worker", "existing", "channel-default")).rejects.toThrow();
     expect(adapterMock).toHaveBeenCalledTimes(1);
   });
 

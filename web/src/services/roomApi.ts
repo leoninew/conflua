@@ -1,4 +1,5 @@
-import { apiClient } from "@/services/api";
+import { ApiClientError, apiClient } from "@/services/api";
+import type { SessionBinding } from "@/services/api";
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
 
 export type Member = {
@@ -19,12 +20,24 @@ export type MemberInterruptResult = {
   turnId: string | null;
 };
 
+export type SessionModelOption = {
+  id: string;
+  model: string;
+  displayName: string;
+  description: string;
+};
+
 export type SessionModelCatalog = {
   sessionId: string;
   provider: string;
   currentModel: string | null;
-  models: { id: string; model: string; displayName: string; description: string }[];
+  models: SessionModelOption[];
 };
+
+export async function fetchSessionModels(signal: AbortSignal): Promise<SessionModelOption[]> {
+  const { data } = await apiClient.get<SessionModelOption[]>("/api/session/models", { signal });
+  return data;
+}
 
 export async function fetchMemberModels(
   roomId: string,
@@ -244,7 +257,9 @@ export type Room = {
 export type CreateRoom = { name: string; workspacePath: string };
 export type UpdateRoom = { name: string; workspacePath?: string };
 export type UpdateMember = { name: string };
-export type CreateMember = UpdateMember & { sessionId: string };
+export type NewMember = UpdateMember & {
+  session: { kind: "new"; model: string } | { kind: "existing"; id: string };
+};
 export type Session = {
   id: string;
   name: string;
@@ -261,7 +276,43 @@ export type SessionCandidate = Session & {
   unavailableReasonCode?: string | null;
 };
 export type ChangedMember = Member & { metadata: RoomMetadata };
-export type CreatedMember = ChangedMember & { session: Session };
+export type MemberRemovalResult = ChangedMember & {
+  sessionClose: { sessionId: string; status: "closed" } | null;
+};
+export type CodexSession = {
+  id: string;
+  archived: boolean;
+  status: "unavailable" | "idle" | "active" | "error";
+};
+
+function sessionPath(sessionId: string): string {
+  return `/api/session/${encodeURIComponent(sessionId)}`;
+}
+
+export async function fetchCodexSession(sessionId: string): Promise<CodexSession> {
+  const { data } = await apiClient.get<CodexSession>(sessionPath(sessionId));
+  if (
+    data?.id !== sessionId ||
+    typeof data.archived !== "boolean" ||
+    !["unavailable", "idle", "active", "error"].includes(data.status)
+  ) {
+    throw new ApiClientError("Invalid session status response.", "contract_mismatch");
+  }
+  return data;
+}
+
+export async function fetchSessionBindings(
+  sessionId: string,
+  signal: AbortSignal,
+): Promise<SessionBinding[]> {
+  const { data } = await apiClient.get<SessionBinding[]>(`${sessionPath(sessionId)}/bindings`, {
+    signal,
+  });
+  if (!Array.isArray(data)) {
+    throw new ApiClientError("Invalid session bindings response.", "contract_mismatch");
+  }
+  return data;
+}
 
 export async function fetchRooms(): Promise<Room[]> {
   const { data } = await apiClient.get<Room[]>("/api/room");
@@ -431,13 +482,51 @@ export async function postRoomMessage(
 
 export async function addRoomMember(
   roomId: string,
-  request: CreateMember,
+  request: NewMember,
   channelId: string,
-): Promise<CreatedMember> {
-  const { data } = await apiClient.post<CreatedMember>(
-    roomResourcePath(roomId, channelId, "/member"),
+): Promise<ChangedMember> {
+  const { data } = await apiClient.post<ChangedMember>(
+    roomResourcePath(roomId, channelId, "/member/add"),
     request,
   );
+  if (
+    !data?.id ||
+    !data.sessionId ||
+    (request.session.kind === "existing" && data.sessionId !== request.session.id) ||
+    !data.metadata
+  ) {
+    throw new ApiClientError("Invalid member creation receipt.", "contract_mismatch");
+  }
+  return data;
+}
+
+export async function bindRoomMember(
+  roomId: string,
+  memberId: string,
+  sessionId: string,
+  channelId: string,
+): Promise<ChangedMember> {
+  const { data } = await apiClient.post<ChangedMember>(
+    roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/bind`),
+    { sessionId },
+  );
+  if (data?.id !== memberId || data.sessionId !== sessionId || !data.metadata) {
+    throw new ApiClientError("Invalid member binding receipt.", "contract_mismatch");
+  }
+  return data;
+}
+
+export async function unbindRoomMember(
+  roomId: string,
+  memberId: string,
+  channelId: string,
+): Promise<ChangedMember> {
+  const { data } = await apiClient.post<ChangedMember>(
+    roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/unbind`),
+  );
+  if (data?.id !== memberId || data.sessionId !== null || !data.metadata) {
+    throw new ApiClientError("Invalid member unbinding receipt.", "contract_mismatch");
+  }
   return data;
 }
 
@@ -477,13 +566,25 @@ export async function updateRoomMember(
   return data;
 }
 
-export async function deleteRoomMember(
+export async function removeRoomMember(
   roomId: string,
   memberId: string,
+  request: { closeSession: boolean; expectedSessionId?: string | null },
   channelId: string,
-): Promise<ChangedMember> {
-  const { data } = await apiClient.delete<ChangedMember>(
-    roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}`),
+): Promise<MemberRemovalResult> {
+  const { data } = await apiClient.post<MemberRemovalResult>(
+    roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/remove`),
+    request,
   );
+  if (
+    data?.id !== memberId ||
+    !data.deletedAt ||
+    !data.metadata ||
+    (request.closeSession && data.sessionId
+      ? data.sessionClose?.sessionId !== data.sessionId || data.sessionClose.status !== "closed"
+      : data.sessionClose !== null)
+  ) {
+    throw new ApiClientError("Invalid member removal receipt.", "contract_mismatch");
+  }
   return data;
 }

@@ -225,6 +225,7 @@
     :sessions-error="sessionsError"
     :room-id="currentRoomId"
     :channel-id="currentChannelId"
+    :new-session-created="!!newMemberSessionId"
     @close="setupMode = undefined"
     @create-member="saveNewMember"
     @reload-sessions="loadSessions"
@@ -232,7 +233,6 @@
   <MemberEditDialog
     :member="editingMember"
     :linked-session="snapshot?.sessions.find((session) => session.id === editingMember?.sessionId)"
-    :room-id="currentRoomId"
     :saving="saving"
     :error="setupError"
     @close="editingMember = undefined"
@@ -240,8 +240,14 @@
   />
   <RoomDeleteDialog
     :target="deleteTarget"
+    :room-id="currentRoomId"
+    :channel-id="currentChannelId"
+    :locked="memberDeleteLocked"
+    :member-deleted="memberDeleted"
     :saving="saving"
     :error="setupError"
+    :session-bindings="deleteSessionBindings"
+    :recovery-session-id="deleteRecoverySessionId"
     @close="deleteTarget = undefined"
     @confirm="deleteNode"
   />
@@ -303,20 +309,21 @@
   import { loadRoomEventUpdates } from "@/domains/room/roomEventUpdates";
   import { messageQueryKey, mergeRefreshedSnapshot } from "@/domains/room/roomMessageQuery";
   import { useDelayedSkeleton } from "@/domains/room/useDelayedSkeleton";
-  import { ApiClientError, describeApiError } from "@/services/api";
+  import { ApiClientError, describeApiError, isUnknownWrite } from "@/services/api";
+  import type { SessionBinding } from "@/services/api";
   import { roomCacheKey } from "@/services/cacheKeys";
   import {
     addRoomMember,
-    deleteRoomMember,
     fetchRoom,
     fetchRoomMessages,
     fetchRoomMessage,
     fetchRoomMetadata,
     fetchRoomSessions,
+    removeRoomMember,
     updateRoomMember,
   } from "@/services/roomApi";
   import type {
-    CreateMember,
+    NewMember,
     Member,
     MessageDraft,
     RoomMessage,
@@ -504,6 +511,11 @@
   );
   const clearError = ref<MessageDescriptor | null>(null);
   const setupError = ref<MessageDescriptor | null>(null);
+  const newMemberSessionId = ref<string>();
+  const memberDeleteLocked = ref(false);
+  const memberDeleted = ref(false);
+  const deleteSessionBindings = ref<SessionBinding[]>([]);
+  const deleteRecoverySessionId = ref<string>();
   const sessions = ref<SessionCandidate[]>([]);
   const sessionsLoading = ref(false);
   const sessionsError = ref<MessageDescriptor | null>(null);
@@ -1067,6 +1079,7 @@
     editingMember.value = undefined;
     deleteTarget.value = undefined;
     setupMode.value = "member";
+    newMemberSessionId.value = undefined;
     void loadSessions();
   }
 
@@ -1173,6 +1186,10 @@
     setupMode.value = undefined;
     editingMember.value = undefined;
     setupError.value = null;
+    memberDeleteLocked.value = false;
+    memberDeleted.value = false;
+    deleteSessionBindings.value = [];
+    deleteRecoverySessionId.value = undefined;
     deleteTarget.value = target;
   }
 
@@ -1260,16 +1277,52 @@
     }
   }
 
-  async function saveNewMember(request: CreateMember): Promise<void> {
+  async function saveNewMember(request: NewMember): Promise<void> {
     if (!currentRoomId.value || !currentChannelId.value) {
       return;
     }
     const roomId = currentRoomId.value;
     const channelId = currentChannelId.value;
-    await saveSetup(async () => {
-      const result = await addRoomMember(roomId, request, channelId);
-      applyResourceChange(result.metadata, channelId);
-    }, "notice.memberAdded");
+    const version = initializationVersion;
+    const current = () =>
+      version === initializationVersion &&
+      roomId === currentRoomId.value &&
+      channelId === currentChannelId.value;
+    if (saving.value) {
+      return;
+    }
+    saving.value = true;
+    setupError.value = null;
+    const submitted =
+      request.session.kind === "new" && newMemberSessionId.value
+        ? { ...request, session: { kind: "existing" as const, id: newMemberSessionId.value } }
+        : request;
+    try {
+      const added = await addRoomMember(roomId, submitted, channelId);
+      applyResourceChange(added.metadata, channelId);
+      toasts.success({ key: "notice.memberAdded" });
+      if (current()) {
+        setupMode.value = undefined;
+      }
+    } catch (caught) {
+      if (
+        current() &&
+        request.session.kind === "new" &&
+        caught instanceof ApiClientError &&
+        caught.code === "member_add_failed" &&
+        caught.sessionId
+      ) {
+        newMemberSessionId.value = caught.sessionId;
+      }
+      const message = describeApiError(caught, "errors.memberAddFailed");
+      if (current()) {
+        setupError.value = message;
+      } else {
+        toasts.error(message);
+      }
+    } finally {
+      saving.value = false;
+    }
   }
 
   async function saveMember(memberId: string, request: UpdateMember): Promise<void> {
@@ -1284,9 +1337,10 @@
     }, "notice.memberSaved");
   }
 
-  async function deleteNode(): Promise<void> {
+  async function deleteNode(closeSession = false): Promise<void> {
     if (
       saving.value ||
+      memberDeleteLocked.value ||
       sending.value ||
       clearing.value ||
       !currentRoomId.value ||
@@ -1298,11 +1352,17 @@
     const roomId = currentRoomId.value;
     const channelId = currentChannelId.value;
     const target = deleteTarget.value;
+    const current = () =>
+      deleteTarget.value === target &&
+      roomId === currentRoomId.value &&
+      channelId === currentChannelId.value;
     if (target.kind === "channel" && target.node.isDefault) {
       return;
     }
     saving.value = true;
     setupError.value = null;
+    deleteSessionBindings.value = [];
+    deleteRecoverySessionId.value = undefined;
     try {
       if (target.kind === "channel") {
         await channelsStore.remove(roomId, target.node.id);
@@ -1321,18 +1381,60 @@
         toasts.success({ key: "notice.channelDeleted" });
         return;
       }
-      const result = await deleteRoomMember(roomId, target.node.id, channelId);
+      const sessionId = target.kind === "member" ? target.node.sessionId : null;
+      const result = await removeRoomMember(
+        roomId,
+        target.node.id,
+        { closeSession, expectedSessionId: sessionId },
+        channelId,
+      );
       applyResourceChange(result.metadata, channelId);
-      toasts.success({ key: "notice.memberDeleted" });
-      if (currentRoomId.value === roomId) {
+      toasts.success({
+        key: result.sessionClose ? "notice.memberDeletedAndClosed" : "notice.memberDeleted",
+      });
+      if (current()) {
         deleteTarget.value = undefined;
       }
     } catch (caught) {
-      const message = describeApiError(caught, "errors.remove");
-      if (currentRoomId.value === roomId) {
-        setupError.value = message;
+      if (
+        target.kind === "member" &&
+        caught instanceof ApiClientError &&
+        caught.outcome === "partial" &&
+        caught.removedMember?.id === target.node.id
+      ) {
+        applyResourceChange(caught.removedMember.metadata, channelId);
+        const message = describeApiError(
+          caught,
+          isUnknownWrite(caught) ? "errors.sessionCloseUnknown" : "errors.sessionCloseFailed",
+        );
+        if (current()) {
+          memberDeleted.value = true;
+          memberDeleteLocked.value = true;
+          deleteSessionBindings.value = caught.bindings ?? [];
+          deleteRecoverySessionId.value = caught.sessionId;
+          setupError.value = message;
+        } else {
+          toasts.success({ key: "notice.memberDeleted" });
+          toasts.error(message);
+        }
+        return;
       }
-      toasts.error(message);
+      const unknown = target.kind === "member" && isUnknownWrite(caught);
+      const message = describeApiError(
+        caught,
+        unknown ? "errors.memberDeleteUnknown" : "errors.remove",
+      );
+      if (current()) {
+        setupError.value = message;
+        memberDeleteLocked.value = unknown;
+        deleteSessionBindings.value =
+          caught instanceof ApiClientError ? (caught.bindings ?? []) : [];
+        if (unknown) {
+          void loadRoom();
+        }
+      } else {
+        toasts.error(message);
+      }
     } finally {
       saving.value = false;
     }

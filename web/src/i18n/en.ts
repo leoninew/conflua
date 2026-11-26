@@ -78,7 +78,15 @@ export default {
     updating: "Switching model...",
   },
   setup: {
-    selectSession: "Choose a session",
+    recoverySessionId: "Codex session: {id}",
+    sessionSource: "Session source",
+    existingSession: "Existing session",
+    newSession: "New session",
+    bindAndAdd: "Bind session and add member",
+    createSessionAndAdd: "Create session and add member",
+    retryAddMember: "Retry adding member",
+    refreshModels: "Refresh models",
+    noModels: "No models available",
     refreshSessions: "Refresh sessions",
     loadingSessions: "Loading sessions...",
     joinedChannels: "Joined channels:",
@@ -147,6 +155,13 @@ export default {
     editMember: "Edit member",
     linkedSession: "Linked session",
     noSessionName: "Session name unavailable",
+    unboundSession: "No session bound",
+    bindSession: "Bind session",
+    unbindSession: "Unbind session",
+    closeSession: "Also close the Codex session",
+    deleteAndClose: "Delete and close session",
+    sessionBindings: "Cannot close: the session is still bound to other members.",
+    sessionBinding: "{memberName} ({roomId}/{channelId})",
     memberName: "Member name",
     clearName: "Clear name",
     saveMember: "Save member",
@@ -162,8 +177,7 @@ export default {
       "This permanently removes this room's members, messages and delivery records. Linked Codex sessions are unaffected.",
     removeChannel:
       "This removes the channel from the list. Existing messages and delivery records remain; its working directory and linked Codex sessions are unaffected.",
-    removeMember:
-      "This removes the member from the room. Existing messages and delivery records remain; the linked Codex session is unaffected.",
+    removeMember: "Existing messages and delivery records remain.",
   },
   sidebar: {
     members: "Members",
@@ -199,7 +213,9 @@ export default {
     name: "Enter a name.",
     path: "Enter a workspace path.",
     absolutePath: "Enter an absolute workspace path.",
-    session: "Choose a session to join.",
+    session: "Choose a session to bind.",
+    sessionUnavailable: "The selected session is unavailable. Choose another session.",
+    model: "Choose a model from the list.",
     content: "Enter a message.",
     contentTooLong: "Message content and skill references must not exceed 6000 characters.",
     skillReference: "Invalid skill reference. Select the skill again from the $ list.",
@@ -216,6 +232,9 @@ export default {
     memberAdded: "Member added.",
     memberSaved: "Member saved.",
     memberDeleted: "Member removed.",
+    memberDeletedAndClosed: "Member removed and Codex session closed.",
+    memberBound: "Session bound.",
+    memberUnbound: "Session unbound. The old session is kept.",
     memberInterrupted: "Interrupted {name}'s current turn.",
     memberNotRunning: "{name} has no running turn to interrupt.",
     published: "Message published.",
@@ -306,6 +325,35 @@ export default {
     session_archived: "The session is archived.",
     session_error: "The session has an error.",
     session_not_connected: "The session is not connected.",
+    sessionLookup: "Unable to query the session.",
+    sessionBindingsLoad:
+      "Unable to check bindings. The member can still be removed without closing the session.",
+    session_bound_elsewhere: "The session is still bound to other members. It was not closed.",
+    session_directory_mismatch: "The session directory does not match the channel.",
+    member_session_conflict:
+      "The session is already bound in this channel, or this member is already bound.",
+    sessionCreateUnknown: "Codex did not confirm session creation.",
+    session_create_unknown: "Codex did not confirm session creation.",
+    session_not_found: "Session not found or unavailable.",
+    memberAddFailed: "Could not confirm that the member was added.",
+    member_add_failed: "The session was created, but adding the member failed. Try adding again.",
+    session_create_rejected:
+      "Codex rejected the session request. Check the selected model and working directory, then try again.",
+    memberBindingUnknown:
+      "Binding change is unconfirmed. Check the current member before acting again.",
+    memberDeleteUnknown:
+      "Member removal or session closure is unconfirmed. Refresh the member list before acting again.",
+    sessionCloseUnknown:
+      "Session closure is unconfirmed. Query the original session before acting again.",
+    sessionCloseFailed: "The session was not closed.",
+    session_close_rejected:
+      "Codex rejected closing this session (it may no longer be active or archivable).",
+    session_close_unsupported: "The current Codex version does not support closing sessions.",
+    session_close_unconfirmed:
+      "Session close was requested, but unloading and archiving could not be confirmed. Query the original session before acting again.",
+    session_close_unknown:
+      "Session closure is unconfirmed. Query the original session before acting again.",
+    codex_daemon_unavailable: "The shared Codex daemon is unavailable.",
     member_mcp_unsupported: "This member does not support the MCP catalog.",
     capability_metadata_unavailable: "The capability catalog is unavailable.",
     validation_error: "Check the entered values and try again.",
@@ -343,6 +391,13 @@ export default {
     sessionUnavailable: "Codex session name unavailable",
   },
   session: {
+    lookup: "Check session",
+    lookupStatus: {
+      unavailable: "Session is not loaded.",
+      idle: "Session is idle.",
+      active: "Session is active.",
+      error: "Session has an error.",
+    },
     joined: "Joined",
     archived: "Archived",
     unavailable: "Unavailable",

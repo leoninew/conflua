@@ -43,6 +43,26 @@ describe("apiClient", () => {
         "errors.roomLoad",
       ),
     ).toEqual({ key: "errors.roomLoad", requestId: "req2" });
+    expect(
+      describeApiError(
+        new ApiClientError("private", "http_error", {
+          code: "session_close_rejected",
+          requestId: "req3",
+          status: 409,
+        }),
+        "errors.sessionCloseFailed",
+      ),
+    ).toEqual({ key: "errors.session_close_rejected", requestId: "req3" });
+    expect(
+      describeApiError(
+        new ApiClientError("private", "http_error", {
+          code: "codex_daemon_unavailable",
+          requestId: "req4",
+          status: 409,
+        }),
+        "errors.sessionCloseFailed",
+      ),
+    ).toEqual({ key: "errors.codex_daemon_unavailable", requestId: "req4" });
   });
   beforeEach(() => {
     adapterMock.mockReset();

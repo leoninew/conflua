@@ -440,7 +440,9 @@
     props.members.find((member) => member.id === props.replyTo?.senderId),
   );
   const agentMembers = computed(() =>
-    props.members.filter((member) => member.kind === "agent" && !member.deletedAt),
+    props.members.filter(
+      (member) => member.kind === "agent" && !member.deletedAt && member.sessionId,
+    ),
   );
   const hasRecipients = computed(() =>
     agentMembers.value.some((member) => mentionedMemberIds.value.includes(member.id)),

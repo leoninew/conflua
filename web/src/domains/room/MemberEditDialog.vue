@@ -3,29 +3,12 @@
     :open="!!member"
     :title="t('forms.editMember')"
     :busy="saving"
+    content-class="member-session-dialog"
     initial-focus="#edit-member-name"
     @close="$emit('close')"
   >
     <form class="setup-form" novalidate @submit.prevent="submit">
       <div class="setup-form-content">
-        <div class="setup-field">
-          <label id="edit-member-session-label">{{ t("forms.linkedSession") }}</label>
-          <div class="session-options" role="group" aria-labelledby="edit-member-session-label">
-            <div class="session-option-row">
-              <div class="session-option linked-session-card">
-                <span class="session-option-label">
-                  <strong :title="linkedSession?.name">
-                    {{ linkedSession?.name ?? t("forms.noSessionName") }}
-                  </strong>
-                  <span :title="member?.sessionId ?? undefined">{{ member?.sessionId }}</span>
-                </span>
-              </div>
-              <span v-if="member" class="session-option-meta">
-                {{ t(`sidebar.${member.presence}`) }}
-              </span>
-            </div>
-          </div>
-        </div>
         <div class="setup-field">
           <label for="edit-member-name"
             >{{ t("forms.memberName") }} <span class="required-mark">*</span></label
@@ -43,6 +26,19 @@
           <p v-if="errors.name" id="edit-member-name-error" class="field-error">
             {{ translateMessage(errors.name) }}
           </p>
+        </div>
+        <div v-if="member?.sessionId" class="setup-field">
+          <p id="edit-member-session-label">{{ t("forms.linkedSession") }}</p>
+          <ul class="session-candidate-list" aria-labelledby="edit-member-session-label">
+            <li class="session-candidate">
+              <span class="session-candidate-name" :title="linkedSession?.name">
+                {{ linkedSession?.name ?? t("forms.noSessionName") }}
+              </span>
+              <span class="session-candidate-meta session-candidate-text" :title="member.sessionId">
+                {{ member.sessionId }}
+              </span>
+            </li>
+          </ul>
         </div>
         <p v-if="error" class="field-error" role="alert">{{ translateMessage(error) }}</p>
       </div>
@@ -75,7 +71,6 @@
   const props = defineProps<{
     member?: Member;
     linkedSession?: Pick<Session, "id" | "name">;
-    roomId?: string;
     saving: boolean;
     error: MessageDescriptor | null;
   }>();
@@ -87,7 +82,7 @@
   const errors = ref<Record<string, MessageDescriptor>>({});
 
   watch(
-    [() => props.member?.id, () => props.roomId],
+    () => props.member?.id,
     () => {
       name.value = props.member?.name ?? "";
       errors.value = {};
@@ -114,9 +109,3 @@
     emit("save", props.member.id, { name: name.value.trim() });
   }
 </script>
-
-<style scoped>
-  .linked-session-card:hover {
-    background: hsl(var(--card));
-  }
-</style>
