@@ -4,7 +4,7 @@ import inspect
 import json
 from collections.abc import Awaitable, Callable
 from functools import wraps
-from typing import Any, cast
+from typing import Any, cast, get_type_hints
 from urllib.parse import quote
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -19,8 +19,9 @@ from mcp.types import (
 from starlette.concurrency import run_in_threadpool
 
 from conflua.application.dto.channels import ChannelId
-from conflua.interfaces.client import ConfluaClient, ConfluaClientError
+from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.dto import ApiResult
+from conflua.interfaces.errors import ConfluaClientError
 
 READ_TOOLS = frozenset(
     {
@@ -42,6 +43,9 @@ READ_TOOLS = frozenset(
         "channel_list",
         "channel_get",
         "image_read",
+        "session_get",
+        "session_models",
+        "session_bindings",
     }
 )
 
@@ -54,12 +58,17 @@ WRITE_TOOLS = frozenset(
         "queue_clear",
         "queue_delete_message",
         "member_sessions",
-        "member_add",
         "member_create",
+        "member_add",
         "member_update",
         "member_interrupt",
         "member_model_update",
         "member_delete",
+        "member_remove",
+        "member_bind",
+        "member_unbind",
+        "session_create",
+        "session_close",
         "member_context",
         "message_publish",
         "channel_issue_id",
@@ -87,6 +96,11 @@ def _tool_handler(
         "channel_archive",
         "channel_update",
         "channel_delete",
+        "session_create",
+        "session_get",
+        "session_models",
+        "session_close",
+        "session_bindings",
     }
 
     @wraps(action)
@@ -99,7 +113,11 @@ def _tool_handler(
 
         return await _invoke(invoke)
 
-    parameters = list(inspect.signature(action).parameters.values())
+    annotations = get_type_hints(action, include_extras=True)
+    parameters = [
+        parameter.replace(annotation=annotations.get(parameter.name, parameter.annotation))
+        for parameter in inspect.signature(action).parameters.values()
+    ]
     parameters.append(
         inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context[None, Any])
     )
@@ -109,7 +127,7 @@ def _tool_handler(
         )
     handle.__dict__["__signature__"] = inspect.signature(action).replace(parameters=parameters)
     handle.__annotations__ = {
-        **action.__annotations__,
+        **annotations,
         "ctx": Context[None, Any],
     }
     if scoped:
@@ -150,13 +168,28 @@ class ConfluaMCPServer(MCPServer[None]):
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[None, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
-        if name == "queue_clear" and arguments.keys() - {
-            "room_id",
-            "channel_id",
-            "member_id",
-            "clear_codex",
-        }:
-            raise MCPError(code=INVALID_PARAMS, message="Unknown queue_clear arguments")
+        strict_tools = {
+            "queue_clear",
+            "member_create",
+            "member_add",
+            "member_update",
+            "member_bind",
+            "member_unbind",
+            "member_delete",
+            "member_remove",
+            "session_create",
+            "session_get",
+            "session_models",
+            "session_close",
+            "session_bindings",
+        }
+        if name in strict_tools:
+            parameters = inspect.signature(getattr(ConfluaClient, name)).parameters
+            allowed = parameters.keys() - {"self"}
+            if "room_id" in allowed:
+                allowed.add("channel_id")
+            if arguments.keys() - allowed:
+                raise MCPError(code=INVALID_PARAMS, message=f"Unknown {name} arguments")
         return await super().call_tool(name, arguments, context)
 
 
@@ -170,11 +203,18 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "to discover channels; pass channel_id explicitly for channel operations. "
             "For a new channel, first use channel_issue_id, then call channel_create once with "
             "that ID. For an unknown outcome, use channel_get with the same ID. "
-            "To create a Codex deputy, call member_create with explicit room_id, channel_id, "
-            "name and the complete model value; cwd defaults to the channel working directory. "
-            "A successful response contains sessionId and memberId. If the response reports a "
-            "partial join, use that sessionId with member_add; if creation is unknown, query "
-            "member_sessions or codex session get before taking any action and do not retry. "
+            "To add a member, call member_add once with room_id, channel_id, name and session: "
+            "{kind: new, model: MODEL} or {kind: existing, id: SESSION_ID}. New sessions use the "
+            "channel directory and shared daemon; existing sessions do not accept a model. "
+            "Use session_models to discover available models for new sessions. "
+            "session_create, member_create and member_bind remain available for explicit "
+            "composition. member_create alone creates an unbound member. "
+            "To remove a member, call member_remove once with room_id, channel_id and member_id. "
+            "It closes the bound session by default; use close_session=false to preserve it. "
+            "A partial error includes the removed member and the sessionClose outcome. "
+            "Continue with the session only; do not repeat member_remove. "
+            "If a write reports unknown, query the original ID before taking any action and do "
+            "not retry create, bind, unbind or close blindly. "
             "Publish explicit messages "
             "using member mentions; ordinary model output is not published. "
             "message_publish rejects empty targets before HTTP. "
@@ -326,14 +366,26 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             annotations=ToolAnnotations(
                 read_only_hint=read_only,
                 destructive_hint=name.endswith(("_update", "_delete", "_activation"))
-                or name in {"queue_clear", "queue_delete_message", "room_clear"},
+                or name
+                in {
+                    "queue_clear",
+                    "queue_delete_message",
+                    "room_clear",
+                    "member_unbind",
+                    "member_remove",
+                    "session_close",
+                },
                 idempotent_hint=read_only or name in {"message_publish", "image_upload"},
                 open_world_hint=name
                 in {
                     "message_publish",
                     "member_sessions",
                     "member_add",
-                    "member_create",
+                    "member_remove",
+                    "member_bind",
+                    "session_create",
+                    "session_get",
+                    "session_close",
                     "queue_clear",
                     "image_upload",
                 },

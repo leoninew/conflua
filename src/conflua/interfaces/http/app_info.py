@@ -1,13 +1,9 @@
 from fastapi import APIRouter
-from pydantic import BaseModel
 
 from conflua import __version__
+from conflua.interfaces.http.dto import AppInfo
 
 router = APIRouter(tags=["application"])
-
-
-class AppInfo(BaseModel):
-    version: str
 
 
 @router.get("/app", response_model=AppInfo)

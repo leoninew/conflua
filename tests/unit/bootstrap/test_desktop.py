@@ -103,7 +103,9 @@ def test_exit_notifications_bound_wait_without_waiting_for_receipts(
     logger = Mock()
     monkeypatch.setattr(desktop, "DesktopExitNotificationService", lambda *_: notifications)
     monkeypatch.setattr(desktop, "DesktopExitNotificationReader", lambda _: Mock())
-    monkeypatch.setattr(desktop, "create_room_store", lambda _: Mock(queries=queries))
+    monkeypatch.setattr(desktop, "MessageService", lambda _: Mock())
+    monkeypatch.setattr(desktop, "RoomReader", lambda _: queries)
+    monkeypatch.setattr(desktop, "create_repository_scope", lambda _: Mock())
     monkeypatch.setattr("conflua.bootstrap.desktop.time.sleep", sleep)
     monkeypatch.setattr(
         "conflua.bootstrap.desktop.time.monotonic",

@@ -12,7 +12,7 @@ from conflua.application.dto.preferences import (
     StoredPreferences,
     ThemePreference,
 )
-from conflua.application.preferences.ports import PreferenceReadError, PreferenceWriteError
+from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
 
 logger = logging.getLogger(__name__)
 

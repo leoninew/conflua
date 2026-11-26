@@ -4,11 +4,13 @@ from unittest.mock import MagicMock, Mock, call
 import pytest
 from pytest import MonkeyPatch
 
-from conflua.application.members.sessions import (
-    SessionInterruptRejected,
+from conflua.application.errors.members import (
+    SessionInterruptRejectedError,
     SessionUnavailableError,
 )
-from conflua.infrastructure.codex.driver import CodexDriver, ProxyRpc, RpcRejected
+from conflua.infrastructure.codex.driver import CodexDriver
+from conflua.infrastructure.codex.errors import RpcRejectedError
+from conflua.infrastructure.codex.rpc import ProxyRpc
 
 
 def metadata(status: str = "active", **changes: Any) -> dict[str, Any]:
@@ -79,14 +81,14 @@ def test_identity_and_connection_are_verified_before_interrupt(
     interrupt_rpc: Mock, thread: dict[str, Any]
 ) -> None:
     interrupt_rpc.call.return_value = thread
-    with pytest.raises(SessionInterruptRejected):
+    with pytest.raises(SessionInterruptRejectedError):
         CodexDriver(["unused"], 1).interrupt("thread")
     assert interrupt_rpc.call.call_count == 1
 
 
 def test_active_session_without_resolvable_turn_is_not_interrupted(interrupt_rpc: Mock) -> None:
     interrupt_rpc.call.side_effect = [metadata(), {"data": []}]
-    with pytest.raises(SessionInterruptRejected) as caught:
+    with pytest.raises(SessionInterruptRejectedError) as caught:
         CodexDriver(["unused"], 1).interrupt("thread")
     assert caught.value.code == "session_interrupt_turn_unavailable"
     assert interrupt_rpc.call.call_count == 2
@@ -99,8 +101,12 @@ def test_active_session_without_resolvable_turn_is_not_interrupted(interrupt_rpc
 def test_explicit_rejection_is_safe_and_never_retried(
     interrupt_rpc: Mock, code: int, expected: str
 ) -> None:
-    interrupt_rpc.call.side_effect = [metadata(), turns("inProgress"), RpcRejected("private", code)]
-    with pytest.raises(SessionInterruptRejected) as caught:
+    interrupt_rpc.call.side_effect = [
+        metadata(),
+        turns("inProgress"),
+        RpcRejectedError("private", code),
+    ]
+    with pytest.raises(SessionInterruptRejectedError) as caught:
         CodexDriver(["unused"], 1).interrupt("thread")
     assert caught.value.code == expected
     assert "private" not in str(caught.value)

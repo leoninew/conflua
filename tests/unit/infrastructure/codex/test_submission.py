@@ -3,20 +3,20 @@ from typing import Any, Self
 
 import pytest
 
-from conflua.application.delivery.ports import (
-    QueueRejected,
-    SubmissionDeferred,
-    SubmissionRejected,
-    SubmissionUnknown,
-)
 from conflua.application.dto.delivery import QueueReceipt, QueueRequest, SteerReceipt
+from conflua.application.errors.delivery import (
+    QueueRejectedError,
+    SubmissionDeferredError,
+    SubmissionRejectedError,
+    SubmissionUnknownError,
+)
 from conflua.domain.rooms.models import McpServerReference, SkillReference
 from conflua.infrastructure.codex.catalog import decode_skills, server_option
-from conflua.infrastructure.codex.driver import (
-    CodexDriver,
+from conflua.infrastructure.codex.driver import CodexDriver
+from conflua.infrastructure.codex.errors import (
     ProxyConfigurationError,
-    RpcDisconnected,
-    RpcRejected,
+    RpcDisconnectedError,
+    RpcRejectedError,
 )
 from conflua.infrastructure.codex.models import McpPage
 
@@ -195,7 +195,7 @@ def test_failed_capability_preflight_never_submits(wire: QueueWire, failure: str
         wire.thread["id"] = "other"
     else:
         wire.thread["status"] = {"type": "notLoaded"}
-    with pytest.raises(QueueRejected):
+    with pytest.raises(QueueRejectedError):
         runtime().enqueue("original", "client", request)
     assert "thread/queue/add" not in [method for method, _ in wire.calls]
 
@@ -222,10 +222,10 @@ def test_add_outcome_is_not_retried_or_reclassified_as_preflight_failure(
         error: type[Exception] = TimeoutError
     elif failure == "receipt":
         wire.bad_receipt = True
-        error = RpcDisconnected
+        error = RpcDisconnectedError
     else:
-        wire.add_error = RpcRejected("Explicit rejection", -32602)
-        error = QueueRejected
+        wire.add_error = RpcRejectedError("Explicit rejection", -32602)
+        error = QueueRejectedError
     with pytest.raises(error):
         runtime().enqueue("original", "client", wire.request())
     assert [method for method, _ in wire.calls].count("thread/queue/add") == 1
@@ -236,7 +236,7 @@ def test_each_target_rechecks_its_own_mcp_availability(wire: QueueWire) -> None:
     runtime().enqueue("original", "first-client", request)
     wire.thread["id"] = "second"
     wire.server["runtimeStatus"] = "failed"
-    with pytest.raises(QueueRejected):
+    with pytest.raises(QueueRejectedError):
         runtime().enqueue("second", "second-client", request)
     assert [
         params["threadId"] for method, params in wire.calls if method == "mcpServerStatus/list"
@@ -276,11 +276,11 @@ def test_only_known_unaccepted_or_unattempted_steering_can_fall_back_to_queue(
     elif fallback == "no-turn":
         wire.turns = []
     elif fallback == "turn-api":
-        wire.turn_error = RpcRejected("Method not found", -32601)
+        wire.turn_error = RpcRejectedError("Method not found", -32601)
     elif fallback == "steer-api":
-        wire.steer_error = RpcRejected("Method not found", -32601)
+        wire.steer_error = RpcRejectedError("Method not found", -32601)
     else:
-        wire.steer_error = RpcRejected("Turn no longer matches", -32600)
+        wire.steer_error = RpcRejectedError("Turn no longer matches", -32600)
         if fallback == "ended":
             wire.after_steer_status = "idle"
         else:
@@ -307,25 +307,25 @@ def test_only_known_unaccepted_or_unattempted_steering_can_fall_back_to_queue(
 )
 def test_steering_failure_never_blindly_adds_another_input(wire: QueueWire, failure: str) -> None:
     wire.thread["status"] = {"type": "active"}
-    expected: type[Exception] = SubmissionUnknown
+    expected: type[Exception] = SubmissionUnknownError
     if failure == "timeout":
         wire.steer_error = TimeoutError("Lost acknowledgement")
     elif failure == "disconnect":
-        wire.steer_error = RpcDisconnected("Disconnected")
+        wire.steer_error = RpcDisconnectedError("Disconnected")
     elif failure == "bad-receipt":
         wire.steer_reply = {"turnId": "another-turn"}
     elif failure == "internal":
-        wire.steer_error = RpcRejected("Internal failure", -32603)
+        wire.steer_error = RpcRejectedError("Internal failure", -32603)
     else:
-        wire.steer_error = RpcRejected("Invalid steer request", -32602)
-        expected = SubmissionRejected
+        wire.steer_error = RpcRejectedError("Invalid steer request", -32602)
+        expected = SubmissionRejectedError
         if failure == "recheck":
             wire.recheck_error = True
         elif failure == "unavailable":
             wire.after_steer_status = "notLoaded"
     with pytest.raises(expected) as raised:
         runtime().submit("original", "client", wire.request())
-    assert isinstance(raised.value, (SubmissionRejected, SubmissionUnknown))
+    assert isinstance(raised.value, (SubmissionRejectedError, SubmissionUnknownError))
     assert raised.value.method == "steer"
     assert [method for method, _ in wire.calls].count("turn/steer") == 1
     assert not any(method.startswith("thread/queue/") for method, _ in wire.calls)
@@ -336,11 +336,11 @@ def test_queue_failure_after_steer_fallback_is_not_sent_again(
     wire: QueueWire, rejected: bool
 ) -> None:
     wire.thread["status"] = {"type": "active"}
-    wire.steer_error = RpcRejected("Method not found", -32601)
-    wire.add_error = RpcRejected("Rejected", -32602) if rejected else TimeoutError("Unknown")
-    with pytest.raises(SubmissionRejected if rejected else SubmissionUnknown) as raised:
+    wire.steer_error = RpcRejectedError("Method not found", -32601)
+    wire.add_error = RpcRejectedError("Rejected", -32602) if rejected else TimeoutError("Unknown")
+    with pytest.raises(SubmissionRejectedError if rejected else SubmissionUnknownError) as raised:
         runtime().submit("original", "client", wire.request())
-    assert isinstance(raised.value, (SubmissionRejected, SubmissionUnknown))
+    assert isinstance(raised.value, (SubmissionRejectedError, SubmissionUnknownError))
     assert raised.value.method == "queue"
     assert [method for method, _ in wire.calls].count("turn/steer") == 1
     assert [method for method, _ in wire.calls].count("thread/queue/add") == 1
@@ -349,7 +349,7 @@ def test_queue_failure_after_steer_fallback_is_not_sent_again(
 def test_submit_preflight_failure_is_definite_and_has_no_input_write(wire: QueueWire) -> None:
     request = wire.request()
     wire.server["authStatus"] = "notLoggedIn"
-    with pytest.raises(SubmissionRejected) as raised:
+    with pytest.raises(SubmissionRejectedError) as raised:
         runtime().submit("original", "client", request)
     assert raised.value.method is None
     assert not any(method in {"turn/steer", "thread/queue/add"} for method, _ in wire.calls)
@@ -359,7 +359,7 @@ def test_submit_preflight_failure_is_definite_and_has_no_input_write(wire: Queue
 def test_temporary_mcp_runtime_state_is_deferred_before_input(wire: QueueWire, state: str) -> None:
     request = wire.request()
     wire.server["runtimeStatus"] = state
-    with pytest.raises(SubmissionDeferred):
+    with pytest.raises(SubmissionDeferredError):
         runtime().submit("original", "client", request)
     assert not any(method in {"turn/steer", "thread/queue/add"} for method, _ in wire.calls)
 
@@ -368,7 +368,7 @@ def test_temporary_mcp_runtime_state_is_deferred_before_input(wire: QueueWire, s
 def test_mcp_configuration_failure_is_rejected_before_input(wire: QueueWire, state: str) -> None:
     request = wire.request()
     wire.server["runtimeStatus"] = state
-    with pytest.raises(SubmissionRejected):
+    with pytest.raises(SubmissionRejectedError):
         runtime().submit("original", "client", request)
     assert not any(method in {"turn/steer", "thread/queue/add"} for method, _ in wire.calls)
 
@@ -377,7 +377,7 @@ def test_mcp_tools_error_does_not_hide_required_authentication(wire: QueueWire) 
     request = wire.request()
     wire.server["authStatus"] = "notLoggedIn"
     wire.server["toolsError"] = "cannot read tools before authentication"
-    with pytest.raises(SubmissionRejected):
+    with pytest.raises(SubmissionRejectedError):
         runtime().submit("original", "client", request)
     assert not any(method in {"turn/steer", "thread/queue/add"} for method, _ in wire.calls)
 
@@ -385,13 +385,13 @@ def test_mcp_tools_error_does_not_hide_required_authentication(wire: QueueWire) 
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
-        (TimeoutError("timeout"), SubmissionDeferred),
-        (ConnectionResetError("disconnected"), SubmissionDeferred),
-        (RpcDisconnected("lost metadata connection"), SubmissionDeferred),
-        (FileNotFoundError("missing executable"), SubmissionRejected),
-        (PermissionError("not executable"), SubmissionRejected),
-        (ProxyConfigurationError("invalid shim"), SubmissionRejected),
-        (OSError("invalid executable format"), SubmissionRejected),
+        (TimeoutError("timeout"), SubmissionDeferredError),
+        (ConnectionResetError("disconnected"), SubmissionDeferredError),
+        (RpcDisconnectedError("lost metadata connection"), SubmissionDeferredError),
+        (FileNotFoundError("missing executable"), SubmissionRejectedError),
+        (PermissionError("not executable"), SubmissionRejectedError),
+        (ProxyConfigurationError("invalid shim"), SubmissionRejectedError),
+        (OSError("invalid executable format"), SubmissionRejectedError),
     ],
 )
 def test_proxy_preparation_errors_are_classified_without_input(
@@ -414,9 +414,9 @@ def test_add_internal_error_is_uncertain_even_after_known_steer_refusal(
 ) -> None:
     if steer_first:
         wire.thread["status"] = {"type": "active"}
-        wire.steer_error = RpcRejected("unsupported", -32601)
-    wire.add_error = RpcRejected("internal failure after write", -32603)
-    with pytest.raises(SubmissionUnknown) as raised:
+        wire.steer_error = RpcRejectedError("unsupported", -32601)
+    wire.add_error = RpcRejectedError("internal failure after write", -32603)
+    with pytest.raises(SubmissionUnknownError) as raised:
         runtime().submit("original", "client", wire.request())
     assert raised.value.method == "queue"
     assert [method for method, _ in wire.calls].count("thread/queue/add") == 1
@@ -425,6 +425,6 @@ def test_add_internal_error_is_uncertain_even_after_known_steer_refusal(
 def test_unloaded_target_is_deferred_without_input(wire: QueueWire) -> None:
     request = wire.request()
     wire.thread["status"] = {"type": "notLoaded"}
-    with pytest.raises(SubmissionDeferred):
+    with pytest.raises(SubmissionDeferredError):
         runtime().submit("original", "client", request)
     assert not any(method in {"turn/steer", "thread/queue/add"} for method, _ in wire.calls)

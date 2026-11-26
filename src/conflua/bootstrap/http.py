@@ -23,8 +23,8 @@ from conflua.infrastructure.dispatch.dependencies import (
     create_delivery_runner,
     create_presence_runner,
 )
-from conflua.infrastructure.persistence.database import Database
 from conflua.infrastructure.persistence.dependencies import create_database
+from conflua.infrastructure.persistence.orm.database import Database
 from conflua.interfaces.http.exception_handlers import (
     register_exception_handlers,
     unexpected_exception_handler,

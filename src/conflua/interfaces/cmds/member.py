@@ -23,36 +23,36 @@ def member_sessions(client: ConfluaClient, room_id: str) -> ApiResult:
     return client.member_sessions(room_id)
 
 
-@member_commands.command("create", help="创建指定模型的 Codex 会话并加入当前频道")
+@member_commands.command("create", help="创建未绑定 Codex 会话的成员")
 @click.argument("room_id")
 @click.option("--name", required=True, help="聊天室中的成员名称")
-@click.option("-m", "--model", required=True, help="完整模型值，例如 sub2api/gpt-6.1-terra")
-@click.option(
-    "--cwd",
-    type=click.Path(exists=True, file_okay=False, resolve_path=True, path_type=str),
-    help="创建会话的工作目录；省略时使用当前频道目录",
-)
 @click.pass_obj
 def member_create(
     client: ConfluaClient,
     room_id: str,
     name: str,
-    model: str,
-    cwd: str | None,
 ) -> ApiResult:
-    return client.member_create(room_id, name, model, cwd)
+    return client.member_create(room_id, name)
 
 
-@member_commands.command("add", help="添加已存在的会话为成员")
+@member_commands.command("bind", help="将已有 Codex 会话绑定到未绑定成员")
 @click.argument("room_id")
-@click.option("--session-id", required=True)
-@click.option("--name", required=True)
+@click.argument("member_id")
+@click.option("--session-id", required=True, help="完整 Codex 会话 UUID")
 @click.pass_obj
-def member_add(client: ConfluaClient, room_id: str, session_id: str, name: str) -> ApiResult:
-    return client.member_add(room_id, session_id, name)
+def member_bind(client: ConfluaClient, room_id: str, member_id: str, session_id: str) -> ApiResult:
+    return client.member_bind(room_id, member_id, session_id)
 
 
-@member_commands.command("update", help="更新成员")
+@member_commands.command("unbind", help="解绑成员与 Codex 会话，保留成员和会话")
+@click.argument("room_id")
+@click.argument("member_id")
+@click.pass_obj
+def member_unbind(client: ConfluaClient, room_id: str, member_id: str) -> ApiResult:
+    return client.member_unbind(room_id, member_id)
+
+
+@member_commands.command("update", help="仅修改成员名称，不改变会话绑定")
 @click.argument("room_id")
 @click.argument("member_id")
 @click.option("--name", required=True)
@@ -61,7 +61,7 @@ def member_update(client: ConfluaClient, room_id: str, member_id: str, name: str
     return client.member_update(room_id, member_id, name)
 
 
-@member_commands.command("delete", help="删除成员")
+@member_commands.command("delete", help="删除成员，保留历史且不关闭会话")
 @click.argument("room_id")
 @click.argument("member_id")
 @click.pass_obj

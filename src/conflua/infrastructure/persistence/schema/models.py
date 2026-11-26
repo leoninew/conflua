@@ -1,7 +1,7 @@
-from datetime import UTC, datetime
+from datetime import datetime
+from typing import Literal
 
 from sqlalchemy import (
-    Boolean,
     CheckConstraint,
     ForeignKey,
     ForeignKeyConstraint,
@@ -12,34 +12,25 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.sql.elements import ColumnElement
 
 from conflua.domain.rooms.models import CapabilityReference
-from conflua.infrastructure.persistence.types import (
+from conflua.infrastructure.persistence.orm.base import Base, SoftDelete
+from conflua.infrastructure.persistence.orm.dialect import rowid_column
+from conflua.infrastructure.persistence.orm.types import ISODateTime
+from conflua.infrastructure.persistence.schema.types import (
     CapabilityReferences,
-    ISODateTime,
     ReceiptMetadata,
 )
 
-CREATED_AT_DEFAULT = "(strftime('%Y-%m-%dT%H:%M:%f', 'now') || '000+00:00')"
 
-
-def audit_now() -> datetime:
-    return datetime.now(UTC)
-
-
-class Base(DeclarativeBase):
-    created_at: Mapped[datetime] = mapped_column(
-        ISODateTime, server_default=text(CREATED_AT_DEFAULT)
-    )
-    updated_at: Mapped[datetime | None] = mapped_column(ISODateTime, onupdate=audit_now)
-
-
-class SoftDelete:
-    is_deleted: Mapped[bool] = mapped_column(
-        Boolean(create_constraint=True), server_default=text("0")
-    )
-    deleted_at: Mapped[datetime | None] = mapped_column(ISODateTime)
+def insertion_order(
+    table: Literal["rooms", "sessions", "members", "messages", "deliveries"],
+) -> ColumnElement[int]:
+    if table not in {"rooms", "sessions", "members", "messages", "deliveries"}:
+        raise ValueError(f"Unsupported insertion-order table: {table!r}")
+    return rowid_column(table)
 
 
 class RoomRecord(SoftDelete, Base):

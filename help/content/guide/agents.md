@@ -19,6 +19,28 @@ CLI 默认输出便于人读取的文本。脚本需要读取稳定的 JSON 包�
 
 资源管理也通过同一 CLI 完成：`room update/delete` 管理聊天室，`channel update/archive/delete` 管理频道；`room snapshot` 是显式频道资源快照，`room metadata`、`room activity` 和 `room clear` 同样必须保留 `--channel-id`。`member interrupt`、`member model`、`member model-update` 管理成员会话，`message updates`、`queue delete` 和 `image upload/read` 分别处理批量消息、单消息未完成投递和图片 URL。
 
+### 新建成员并绑定指定模型
+
+Web 与 MCP 使用统一的添加成员组合。MCP 先用 `session_models()` 取得新会话可选模型，然后调用 `member_add(room_id=ROOM_ID, channel_id=CHANNEL_ID, name=NAME, session={"kind": "new", "model": "sub2api/gpt-6.1-terra"})`；已有会话则在同一个工具中传 `session={"kind": "existing", "id": SESSION_ID}`，不传模型。服务端按频道目录处理会话并一次保存成员和绑定。成功返回成员 ID 与 `sessionId`。
+
+用 `conflua channel list ROOM_ID` 取得目标频道的 `workingPath`。会话创建连接 Conflua 服务，`--cwd` 是服务端上的绝对目录。先记下会话和成员各自返回的 `data.id`，再执行绑定：
+
+```bash
+conflua codex session create --cwd "$CWD" -m sub2api/gpt-6.1-terra -o json
+conflua --channel-id "$CHANNEL_ID" member create "$ROOM_ID" --name "$NAME" -o json
+conflua --channel-id "$CHANNEL_ID" member bind "$ROOM_ID" "$MEMBER_ID" --session-id "$SESSION_ID"
+```
+
+CLI 保持最小粒度；`conflua codex session models` 查询可选模型。只创建成员不会创建会话，绑定由独立 `member bind` 完成。组合添加若返回 `member_add_failed` 和 `outcome: partial`，使用返回的 `sessionId` 按已有会话继续添加。
+
+已有会话时跳过第一步。`member update ROOM_ID MEMBER_ID --name NAME` 只改名称；改绑须先 `member unbind ROOM_ID MEMBER_ID`，再 `member bind`。MCP 有对应的 `session_create/get/close/bindings` 和 `member_create/bind/unbind/update/delete` 原子工具，成员工具同样须显式指定房间和频道。
+
+### 移除成员并选择是否关闭会话
+
+Web 与 MCP 共用一个移除接口。MCP 调用 `member_remove(room_id=ROOM_ID, channel_id=CHANNEL_ID, member_id=MEMBER_ID)` 默认移除成员并关闭原绑定会话；保留会话时在同一工具中传 `close_session=False`。可选 `expected_session_id=SESSION_ID` 用于核对已知绑定。成功返回已移除成员、频道 metadata 和 `sessionClose` 回执；保留会话或未绑定时回执为 null。
+
+CLI 仍分为 `member delete ROOM_ID MEMBER_ID` 和 `codex session close SESSION_ID`：先保存原会话 ID，删除后再决定是否关闭。仍绑定其他成员时服务端拒绝关闭，`codex session bindings SESSION_ID` 可查看影响；关闭保留历史。组合移除若返回 `outcome: partial`，成员已经删除，错误中的 `member.metadata` 可同步成员列表，`sessionClose.status` 表示关闭被拒绝或结果未知。只处理尚未完成的会话步骤，不重复移除成员。结果未知时，用 `codex session get SESSION_ID --server` 或目标频道的 `member list` 核对。
+
 `message publish` 没有 `--mention` 时会在本地返回 `message_targets_required`，不会发送请求。图片命令只打印上传元数据或读取 URL，不把二进制内容写入终端。共享 daemon 按模型创建会话并入频道已经支持；Codex attach/reconnect 不在本轮命令面内。
 
 ## 6.2 Agent 如何认领工作、汇报进度和求助

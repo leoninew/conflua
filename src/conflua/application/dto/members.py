@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, field_validator
 
@@ -59,6 +59,41 @@ class SessionChannel(RoomModel):
     name: str
 
 
+class SessionBinding(RoomModel):
+    room_id: str
+    channel_id: str
+    member_id: str
+    member_name: str
+
+
+class ClosedSession(RoomModel):
+    session_id: str
+    status: Literal["closed"]
+
+
+class CreatedSession(RoomModel):
+    id: str
+    provider: str
+    name: str
+    status: SessionStatus
+    archived: bool = False
+    model: str | None = None
+    reasoning_effort: str | None = None
+    cwd: str | None = None
+    requested_model: str
+    usable: bool | None = None
+
+
+class SessionSnapshot(RoomModel):
+    id: str
+    provider: str
+    name: str
+    status: SessionStatus
+    archived: bool
+    cwd: str | None
+    usable: bool
+
+
 class SessionCandidate(Session):
     archived: bool
     member_id: str | None = None
@@ -77,8 +112,25 @@ class ChangedMember(Member):
     metadata: RoomMetadata
 
 
-class CreatedMember(ChangedMember):
-    session: Session
+class MemberRemovalResult(ChangedMember):
+    session_close: ClosedSession | None = None
+
+
+class RemoveMemberRequest(RoomModel):
+    model_config = ConfigDict(extra="forbid")
+
+    close_session: bool = True
+    expected_session_id: str | None = Field(default=None, max_length=128)
+
+    @field_validator("expected_session_id")
+    @classmethod
+    def strip_expected_session_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Session ID cannot be blank")
+        return value
 
 
 class UpdateMember(RoomModel):
@@ -96,6 +148,51 @@ class UpdateMember(RoomModel):
 
 
 class CreateMember(UpdateMember):
+    pass
+
+
+class ExistingMemberSession(RoomModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["existing"]
+    id: str = Field(min_length=1, max_length=128)
+
+    @field_validator("id")
+    @classmethod
+    def strip_id(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Session ID cannot be blank")
+        return value
+
+
+class NewMemberSession(RoomModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["new"]
+    model: str = Field(min_length=1, max_length=200)
+
+    @field_validator("model")
+    @classmethod
+    def strip_model(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Model cannot be blank")
+        return value
+
+
+class AddMember(UpdateMember):
+    model_config = ConfigDict(extra="forbid")
+
+    session: Annotated[
+        ExistingMemberSession | NewMemberSession,
+        Field(discriminator="kind"),
+    ]
+
+
+class BindMember(RoomModel):
+    model_config = ConfigDict(extra="forbid")
+
     session_id: str = Field(min_length=1, max_length=128)
 
     @field_validator("session_id")
@@ -107,9 +204,11 @@ class CreateMember(UpdateMember):
         return value
 
 
-class CreateSessionMember(UpdateMember):
+class CreateSessionRequest(RoomModel):
+    model_config = ConfigDict(extra="forbid")
+
     model: str = Field(min_length=1, max_length=200)
-    cwd: str | None = Field(default=None, min_length=1, max_length=500)
+    cwd: str = Field(min_length=1, max_length=500)
 
     @field_validator("model", "cwd")
     @classmethod
@@ -120,11 +219,3 @@ class CreateSessionMember(UpdateMember):
         if not value:
             raise ValueError("Field cannot be blank")
         return value
-
-
-class CreatedSessionMember(CreatedMember):
-    channel_id: str
-    requested_model: str
-    provider: str
-    model: str | None = None
-    cwd: str | None = None

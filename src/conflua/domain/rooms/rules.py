@@ -4,10 +4,11 @@ from ntpath import normcase as windows_normcase
 from ntpath import normpath as windows_normpath
 from pathlib import PurePosixPath, PureWindowsPath
 from posixpath import normpath as posix_normpath
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from conflua.domain.identifiers import new_tsid
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
+from conflua.domain.rooms.inline_skills import inline_skills, without_inline_skills
 from conflua.domain.rooms.models import (
     CapabilityReference,
     Delivery,
@@ -35,6 +36,26 @@ def normalize_workspace_identity(value: str) -> str:
     if PureWindowsPath(path).drive:
         return PureWindowsPath(windows_normcase(path)).as_posix()
     return path
+
+
+def workspace_in_use(workspace_path: str, existing_paths: Sequence[str]) -> bool:
+    identity = normalize_workspace_identity(workspace_path)
+    return any(normalize_workspace_identity(path) == identity for path in existing_paths)
+
+
+def ensure_workspace_available(
+    workspace_path: str,
+    existing_paths: Sequence[str],
+    *,
+    message: str = "该路径已有聊天室，请直接打开",
+    code: str = "workspace_room_exists",
+) -> None:
+    if workspace_in_use(workspace_path, existing_paths):
+        raise RoomConflictError(message, code=code)
+
+
+def is_message_visible(message: Message, member_id: str) -> bool:
+    return message.sender_id == member_id or member_id in message.recipient_ids
 
 
 def validate_member(state: RoomState, name: str, member_id: str | None = None) -> None:
@@ -75,6 +96,33 @@ def resolve_recipient_ids(
 def validate_sender_targets(sender: Member, mentioned_member_ids: list[str]) -> None:
     if sender.kind == "human" and sender.id in mentioned_member_ids:
         raise RoomInputError("不能将消息发送给自己", code="self_recipient_forbidden")
+
+
+def canonical_session_id(value: str) -> str:
+    try:
+        canonical = str(UUID(value))
+    except (ValueError, AttributeError) as exc:
+        raise RoomInputError("会话 ID 必须为规范 UUID", code="session_id_invalid") from exc
+    if value != canonical:
+        raise RoomInputError("会话 ID 必须为规范 UUID", code="session_id_invalid")
+    return canonical
+
+
+def same_session_id(value: str | None, canonical: str) -> bool:
+    if value is None:
+        return False
+    try:
+        return str(UUID(value)) == canonical
+    except ValueError:
+        return value == canonical
+
+
+def validate_message_content(content: str, skill_ids: set[str]) -> None:
+    inline = inline_skills(content)
+    if any(reference.id not in skill_ids for reference in inline):
+        raise ValueError("Inline skill requires a matching capability reference")
+    if not without_inline_skills(content).strip() and not inline:
+        raise ValueError("Message content cannot be blank")
 
 
 def validate_publication_replay(

@@ -1,10 +1,10 @@
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 
 from sqlalchemy.orm import Session
 
-from conflua.infrastructure.persistence.database import Database
-from conflua.infrastructure.persistence.transaction import SQLAlchemyTransaction
+from conflua.infrastructure.persistence.orm.database import Database
+from conflua.infrastructure.persistence.orm.transaction import SQLAlchemyTransaction
 
 
 class SQLAlchemyScope[RepositoryT]:
@@ -21,7 +21,7 @@ class SQLAlchemyScope[RepositoryT]:
         self.transaction = transaction
 
     @contextmanager
-    def read(self) -> Iterator[RepositoryT]:
+    def read(self) -> Generator[RepositoryT, None, None]:
         if isinstance(self.source, Session):
             yield self.factory(self.source)
         else:
@@ -29,7 +29,7 @@ class SQLAlchemyScope[RepositoryT]:
                 yield self.factory(session)
 
     @contextmanager
-    def write(self) -> Iterator[RepositoryT]:
+    def write(self) -> Generator[RepositoryT, None, None]:
         if isinstance(self.source, Session):
             yield self.factory(self.source)
         else:

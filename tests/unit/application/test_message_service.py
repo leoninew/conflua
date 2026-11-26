@@ -17,7 +17,7 @@ def message() -> Message:
         publication_id="publication-one",
         seq=7,
         sender_id="frontend-worker",
-        sender_name="Frontend",
+        sender_name="frontend-worker",
         content="Message",
         mentioned_member_ids=["test-worker"],
         recipient_ids=["test-worker"],
@@ -28,21 +28,21 @@ def message() -> Message:
 
 def test_publication_normalizes_targets_and_saves_the_domain_result(
     room_state: RoomState,
-    room_store: MagicMock,
-    room_repository: Mock,
+    room_scope: MagicMock,
+    repositories: Mock,
     message: Message,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     build = Mock(return_value=message)
     monkeypatch.setattr("conflua.application.messages.service.build_message", build)
-    room_repository.next_message_seq.return_value = message.seq
+    repositories.messages.next_seq.return_value = message.seq
     request = CreateMessage(
         publication_id="publication-one",
         content=message.content,
         mentioned_member_ids=["test-worker", "test-worker"],
     )
 
-    result = MessageService(room_store).post_message(
+    result = MessageService(room_scope).post_message(
         "conflua", request, member_id="frontend-worker"
     )
 
@@ -58,12 +58,12 @@ def test_publication_normalizes_targets_and_saves_the_domain_result(
         seq=message.seq,
         capabilities=request.capabilities,
     )
-    room_repository.insert_message.assert_called_once_with("conflua", message)
+    repositories.messages.insert.assert_called_once_with("conflua", "channel-default", message)
     assert result == message and result is not message
 
 
 def test_domain_rejection_does_not_save_a_partial_publication(
-    room_store: MagicMock, room_repository: Mock, monkeypatch: pytest.MonkeyPatch
+    room_scope: MagicMock, repositories: Mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
         "conflua.application.messages.service.build_message",
@@ -71,7 +71,7 @@ def test_domain_rejection_does_not_save_a_partial_publication(
     )
 
     with pytest.raises(RoomInputError, match="无接收人"):
-        MessageService(room_store).post_message(
+        MessageService(room_scope).post_message(
             "conflua",
             CreateMessage(
                 publication_id="invalid",
@@ -80,25 +80,25 @@ def test_domain_rejection_does_not_save_a_partial_publication(
             ),
         )
 
-    room_repository.insert_message.assert_not_called()
+    repositories.messages.insert.assert_not_called()
 
 
 def test_publication_replay_returns_saved_facts_without_routing_or_writing_again(
-    room_store: MagicMock, room_repository: Mock, message: Message, monkeypatch: pytest.MonkeyPatch
+    room_scope: MagicMock, repositories: Mock, message: Message, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     validate_replay = Mock()
     monkeypatch.setattr(
         "conflua.application.messages.service.validate_publication_replay", validate_replay
     )
-    room_repository.publication.return_value = message
-    room_repository.message_exists.return_value = True
+    repositories.messages.publication.return_value = message
+    repositories.messages.message_exists.return_value = True
     request = CreateMessage(
         publication_id="publication-one",
         content=message.content,
         mentioned_member_ids=message.mentioned_member_ids,
     )
 
-    service = MessageService(room_store)
+    service = MessageService(room_scope)
     assert service.post_message("conflua", request, member_id="frontend-worker") == message
     assert service.publication("conflua", request.publication_id) == message
     validate_replay.assert_called_once_with(
@@ -108,17 +108,17 @@ def test_publication_replay_returns_saved_facts_without_routing_or_writing_again
         reply_to_message_id=request.reply_to_message_id,
         capabilities=request.capabilities,
     )
-    room_repository.resources.assert_not_called()
-    room_repository.next_message_seq.assert_not_called()
-    room_repository.insert_message.assert_not_called()
+    repositories.members.list_sessions.assert_not_called()
+    repositories.messages.next_seq.assert_not_called()
+    repositories.messages.insert.assert_not_called()
 
 
 def test_cleared_publication_cannot_be_replayed_or_found_by_publication_id(
-    room_store: MagicMock, room_repository: Mock, message: Message
+    room_scope: MagicMock, repositories: Mock, message: Message
 ) -> None:
-    room_repository.publication.return_value = message
-    room_repository.message_exists.return_value = False
-    service = MessageService(room_store)
+    repositories.messages.publication.return_value = message
+    repositories.messages.message_exists.return_value = False
+    service = MessageService(room_scope)
     request = CreateMessage(
         publication_id="cleared", content="Message", mentioned_member_ids=["frontend-worker"]
     )
@@ -128,45 +128,48 @@ def test_cleared_publication_cannot_be_replayed_or_found_by_publication_id(
     with pytest.raises(RoomNotFoundError, match="发布记录不存在"):
         service.publication("conflua", request.publication_id)
 
-    room_repository.insert_message.assert_not_called()
+    repositories.messages.insert.assert_not_called()
 
 
-@pytest.mark.parametrize("removed", [0, 1])
+@pytest.mark.parametrize("changed", [[], [("delivery-one", "message-one")]])
 def test_queue_message_deletion_targets_only_the_requested_message(
-    room_store: MagicMock, room_repository: Mock, removed: int
+    room_scope: MagicMock, repositories: Mock, changed: list[tuple[str, str]]
 ) -> None:
-    room_repository.message_exists.return_value = True
-    room_repository.clear_queue.return_value = removed
+    repositories.messages.message_exists.return_value = True
+    repositories.messages.visible_message_ids.return_value = ["message-one"]
+    repositories.deliveries.soft_delete_active.return_value = changed
 
-    result = MessageService(room_store).delete_queue_message("conflua", "message-one")
+    result = MessageService(room_scope).delete_queue_message("conflua", "message-one")
 
-    room_repository.message_exists.assert_called_once_with("conflua", "message-one")
-    room_repository.clear_queue.assert_called_once_with(
-        "conflua", member_id=None, message_id="message-one", deleted_at=ANY
+    repositories.messages.message_exists.assert_called_once_with(
+        "conflua", "channel-default", "message-one"
     )
-    assert result.removed_messages == removed
+    repositories.deliveries.soft_delete_active.assert_called_once_with(
+        "conflua", "channel-default", message_ids=["message-one"], deleted_at=ANY
+    )
+    assert result.removed_messages == len(changed)
     assert result.codex_queue is None
 
 
 def test_queue_message_deletion_rejects_a_missing_message_without_clearing_the_queue(
-    room_store: MagicMock, room_repository: Mock
+    room_scope: MagicMock, repositories: Mock
 ) -> None:
-    room_repository.message_exists.return_value = False
+    repositories.messages.message_exists.return_value = False
 
     with pytest.raises(RoomNotFoundError, match="消息不存在"):
-        MessageService(room_store).delete_queue_message("conflua", "missing")
+        MessageService(room_scope).delete_queue_message("conflua", "missing")
 
-    room_repository.clear_queue.assert_not_called()
+    repositories.deliveries.soft_delete_active.assert_not_called()
 
 
 def test_queue_clear_releases_the_store_before_deleting_remote_items(
-    room_store: MagicMock,
-    room_repository: Mock,
+    room_scope: MagicMock,
+    repositories: Mock,
 ) -> None:
     driver = Mock(spec=QueueDriver)
 
     def delete(thread_id: str, queued_submission_id: str) -> bool:
-        room_store.write.return_value.__exit__.assert_called_once_with(None, None, None)
+        room_scope.write.return_value.__exit__.assert_called_once_with(None, None, None)
         return thread_id == "session-alpha"
 
     driver.delete.side_effect = delete
@@ -175,15 +178,24 @@ def test_queue_clear_releases_the_store_before_deleting_remote_items(
         CodexQueueTarget("session-beta", "queue-beta"),
         CodexQueueTarget("session-gamma", None),
     ]
-    room_repository.clear_queue.return_value = 2
-    room_repository.codex_queue_targets.return_value = targets
-    result = MessageService(room_store).clear_queue_with_codex(
+    repositories.messages.visible_message_ids.return_value = ["message-1", "message-2"]
+    repositories.deliveries.soft_delete_active.return_value = [
+        ("delivery-1", "message-1"),
+        ("delivery-2", "message-2"),
+    ]
+    repositories.deliveries.codex_queue_targets.return_value = targets
+    result = MessageService(room_scope).clear_queue_with_codex(
         "conflua", driver, member_id="test-worker"
     )
-    room_repository.clear_queue.assert_called_once_with(
-        "conflua", member_id="test-worker", deleted_at=ANY
+    repositories.deliveries.soft_delete_active.assert_called_once_with(
+        "conflua",
+        "channel-default",
+        message_ids=["message-1", "message-2"],
+        deleted_at=ANY,
     )
-    room_repository.codex_queue_targets.assert_called_once_with("conflua", member_id="test-worker")
+    repositories.deliveries.codex_queue_targets.assert_called_once_with(
+        "conflua", "channel-default", message_ids=["message-1", "message-2"]
+    )
     assert driver.delete.call_args_list == [
         call("session-alpha", "queue-alpha"),
         call("session-beta", "queue-beta"),

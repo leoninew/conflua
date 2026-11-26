@@ -6,39 +6,78 @@ from conflua.application.dto.rooms import (
     RoomMetadata,
     RoomSnapshot,
 )
-from conflua.application.rooms.ports import RoomData
+from conflua.application.persistence import (
+    Repositories,
+    build_activity,
+    build_metadata,
+    enrich_messages,
+    resolve_channel,
+)
+from conflua.application.rooms.ports import RoomQueries
 from conflua.application.transactions import RepositoryScope
+from conflua.domain.rooms.errors import RoomNotFoundError
+from conflua.domain.rooms.members import active_member, session_member
 from conflua.domain.rooms.models import Member, Message, Room
 
 
-class RoomReader:
-    def __init__(self, repositories: RepositoryScope[RoomData]) -> None:
-        self.repositories = repositories
+class RoomReader(RoomQueries):
+    def __init__(
+        self, scope: RepositoryScope[Repositories], *, channel_id: str | None = None
+    ) -> None:
+        self.scope = scope
+        self.channel_id = channel_id
+
+    def for_channel(self, channel_id: str) -> "RoomReader":
+        return RoomReader(self.scope, channel_id=channel_id)
 
     def rooms(self) -> list[Room]:
-        with self.repositories.read() as repository:
-            return repository.rooms()
+        with self.scope.read() as repos:
+            return repos.rooms.rooms()
 
     def channel_message_heads(self) -> list[ChannelMessageHead]:
-        with self.repositories.read() as repository:
-            return repository.channel_message_heads()
+        with self.scope.read() as repos:
+            rooms = {room.id: room.workspace_path for room in repos.rooms.rooms()}
+            channels = repos.channels.list_active_for_rooms(rooms)
+            if not channels:
+                return []
+            pairs = [(channel.room_id, channel.id) for channel in channels]
+            humans = repos.members.human_member_ids(pairs)
+            seqs = repos.messages.latest_seqs_excluding_publishers(
+                [
+                    (room_id, channel_id, humans.get((room_id, channel_id), ""))
+                    for room_id, channel_id in pairs
+                ]
+            )
+            return [
+                ChannelMessageHead(
+                    room_id=channel.room_id,
+                    channel_id=channel.id,
+                    latest_seq=seqs.get((channel.room_id, channel.id), 0),
+                )
+                for channel in channels
+            ]
 
     def member_for_session(self, room_id: str, session_id: str) -> Member:
-        with self.repositories.read() as repository:
-            return repository.member_for_session(room_id, session_id)
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            return session_member(repos.members.list_members(room.id, channel.id), session_id)
 
     def metadata(self, room_id: str) -> RoomMetadata:
-        with self.repositories.read() as repository:
-            return repository.metadata(room_id)
+        with self.scope.read() as repos:
+            return build_metadata(repos, room_id, self.channel_id)
 
     def activity(self, room_id: str) -> RoomActivity:
-        with self.repositories.read() as repository:
-            return repository.activity(room_id)
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            return build_activity(repos, room.id, channel.id)
 
     def message_updates(self, room_id: str, request: MessageUpdatesQuery) -> list[Message]:
-        with self.repositories.read() as repository:
-            repository.room(room_id)
-            return repository.message_updates(room_id, request)
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            if request.member_id is not None:
+                active_member(repos.members.list_members(room.id, channel.id), request.member_id)
+            raw = repos.messages.list_updates(room.id, channel.id, request)
+            return enrich_messages(repos, room.id, channel.id, raw)
 
     def snapshot(
         self,
@@ -49,9 +88,10 @@ class RoomReader:
         before_seq: int | None = None,
         limit: int = 50,
     ) -> RoomSnapshot:
-        with self.repositories.read() as repository:
-            metadata = repository.metadata(room_id)
-            page = repository.page(
+        with self.scope.read() as repos:
+            metadata = build_metadata(repos, room_id, self.channel_id)
+            page = self._page_in_scope(
+                repos,
                 room_id,
                 member_id=member_id,
                 keyword=keyword,
@@ -59,6 +99,36 @@ class RoomReader:
                 limit=limit,
             )
             return RoomSnapshot(**metadata.model_dump(), **page.model_dump())
+
+    def _page_in_scope(
+        self,
+        repos: Repositories,
+        room_id: str,
+        *,
+        member_id: str | None,
+        keyword: str | None,
+        before_seq: int | None,
+        limit: int,
+    ) -> MessagePage:
+        room, channel = resolve_channel(repos, room_id, self.channel_id)
+        if member_id is not None:
+            active_member(repos.members.list_members(room.id, channel.id), member_id)
+        raw, has_more, has_newer = repos.messages.select_window(
+            room.id,
+            channel.id,
+            visible_to_member_id=member_id,
+            keyword=keyword,
+            before_seq=before_seq,
+            forward=False,
+            limit=limit,
+        )
+        messages = enrich_messages(repos, room.id, channel.id, raw)
+        return MessagePage(
+            messages=messages,
+            has_more=has_more,
+            next_before_seq=messages[0].seq if has_more else None,
+            has_newer=has_newer,
+        )
 
     def page(
         self,
@@ -69,9 +139,9 @@ class RoomReader:
         before_seq: int | None = None,
         limit: int = 50,
     ) -> MessagePage:
-        with self.repositories.read() as repository:
-            repository.room(room_id)
-            return repository.page(
+        with self.scope.read() as repos:
+            return self._page_in_scope(
+                repos,
                 room_id,
                 member_id=member_id,
                 keyword=keyword,
@@ -80,9 +150,12 @@ class RoomReader:
             )
 
     def message(self, room_id: str, message_id: str) -> Message:
-        with self.repositories.read() as repository:
-            repository.room(room_id)
-            return repository.message(room_id, message_id)
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            found = repos.messages.message(room.id, channel.id, message_id)
+            if found is None:
+                raise RoomNotFoundError("消息不存在", code="message_not_found")
+            return enrich_messages(repos, room.id, channel.id, [found])[0]
 
     def queue(
         self,
@@ -92,15 +165,41 @@ class RoomReader:
         before_seq: int | None = None,
         limit: int = 50,
     ) -> MessageQueuePage:
-        with self.repositories.read() as repository:
-            repository.room(room_id)
-            return repository.queue(
-                room_id,
-                member_id=member_id,
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            if member_id is not None:
+                active_member(repos.members.list_members(room.id, channel.id), member_id)
+            active_ids = repos.deliveries.active_message_ids(room.id, channel.id)
+            if not active_ids:
+                return MessageQueuePage(
+                    messages=[], total_messages=0, has_more=False, next_before_seq=None
+                )
+            visible_ids = repos.messages.visible_message_ids(
+                room.id, channel.id, member_id=member_id
+            )
+            queued_visible_ids = [
+                message_id for message_id in active_ids if message_id in set(visible_ids)
+            ]
+            total = len(queued_visible_ids)
+            raw, has_more, _ = repos.messages.select_window(
+                room.id,
+                channel.id,
+                message_ids=queued_visible_ids,
                 before_seq=before_seq,
+                forward=False,
                 limit=limit,
+            )
+            descending = list(reversed(raw))
+            messages = enrich_messages(repos, room.id, channel.id, descending)
+            return MessageQueuePage(
+                messages=messages,
+                total_messages=total,
+                has_more=has_more,
+                next_before_seq=messages[-1].seq if has_more else None,
             )
 
     def events(self, room_id: str, after_event_id: int, limit: int = 200) -> RoomEventPage:
-        with self.repositories.read() as repository:
-            return repository.events(room_id, after_event_id, limit)
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            repos.channels.working_path(room.id, channel.id, workspace_path=room.workspace_path)
+            return repos.events.events(room.id, channel.id, after_event_id, limit)

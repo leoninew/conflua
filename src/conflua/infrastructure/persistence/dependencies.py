@@ -1,24 +1,25 @@
 from pathlib import Path
 
-from conflua.application.delivery.ports import DeliveryRepository
-from conflua.application.rooms.ports import RoomStore
-from conflua.infrastructure.persistence.database import Database
-from conflua.infrastructure.persistence.delivery_store import SQLAlchemyDeliveryStore
-from conflua.infrastructure.persistence.migrations import run_migrations
-from conflua.infrastructure.persistence.room_store import SQLAlchemyRoomStore
-from conflua.infrastructure.persistence.transaction import SQLAlchemyTransaction
+from conflua.application.persistence import Repositories
+from conflua.application.transactions import OperationGuard, RepositoryScope
+from conflua.infrastructure.persistence.guards import FileOperationGuard
+from conflua.infrastructure.persistence.migrations import check_database_revision, run_migrations
+from conflua.infrastructure.persistence.orm.database import Database
+from conflua.infrastructure.persistence.orm.scope import SQLAlchemyScope
+from conflua.infrastructure.persistence.orm.transaction import SQLAlchemyTransaction
+from conflua.infrastructure.persistence.repositories import SQLAlchemyRepositories
 
 
 def create_database(path: Path) -> Database:
     run_migrations(path)
-    return Database(path)
+    return Database(path, schema_check=check_database_revision)
 
 
-def create_room_store(
+def create_repository_scope(
     database: Database, transaction: SQLAlchemyTransaction | None = None
-) -> RoomStore:
-    return SQLAlchemyRoomStore(database, transaction)
+) -> RepositoryScope[Repositories]:
+    return SQLAlchemyScope(database, SQLAlchemyRepositories, transaction)
 
 
-def create_delivery_store(database: Database) -> DeliveryRepository:
-    return SQLAlchemyDeliveryStore(database)
+def create_operation_guard(database: Database) -> OperationGuard:
+    return FileOperationGuard(database.path)

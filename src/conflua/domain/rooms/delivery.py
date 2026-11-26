@@ -1,6 +1,13 @@
 from datetime import datetime
 
-from conflua.domain.rooms.models import Delivery, SubmissionFailure, SubmissionMethod
+from conflua.domain.rooms.models import (
+    Channel,
+    Delivery,
+    Member,
+    Room,
+    SubmissionFailure,
+    SubmissionMethod,
+)
 
 ACTIVE_DELIVERY_STATUSES = ("pending", "submitting", "queued")
 UNCONFIRMED_DELIVERY_STATUSES = ("queued", "unknown")
@@ -59,3 +66,22 @@ def submission_failed(
         result.submission_method = method
     result.updated_at = at
     return result
+
+
+def can_dispatch_delivery(
+    delivery: Delivery,
+    *,
+    room: Room | None,
+    channel: Channel | None,
+    member: Member | None,
+) -> bool:
+    return (
+        room is not None
+        and room.archived_at is None
+        and channel is not None
+        and channel.status == "active"
+        and member is not None
+        and member.deleted_at is None
+        and member.kind == "agent"
+        and member.session_id == delivery.target_session_id
+    )

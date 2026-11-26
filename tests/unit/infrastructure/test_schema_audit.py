@@ -2,9 +2,10 @@ from datetime import UTC, datetime, timedelta, timezone
 
 from sqlalchemy.dialects.sqlite import dialect
 
-from conflua.infrastructure.persistence.models import Base, ChannelRecord
-from conflua.infrastructure.persistence.repositories.channels import channel_from_record
-from conflua.infrastructure.persistence.types import ISODateTime
+from conflua.infrastructure.persistence.orm.base import Base
+from conflua.infrastructure.persistence.orm.types import ISODateTime
+from conflua.infrastructure.persistence.schema.mappers import channel_from_model
+from conflua.infrastructure.persistence.schema.models import ChannelRecord
 
 
 def test_orm_audit_contract_covers_every_business_table() -> None:
@@ -48,7 +49,7 @@ def test_channel_mapping_retains_archive_and_worktree_metadata() -> None:
         is_deleted=False,
     )
 
-    channel = channel_from_record(record, "/workspace")
+    channel = channel_from_model(record, "/workspace")
 
     assert channel.status == "archived"
     assert channel.archived_at == timestamp

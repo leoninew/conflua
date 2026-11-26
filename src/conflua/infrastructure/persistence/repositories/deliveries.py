@@ -1,10 +1,8 @@
-from datetime import UTC, datetime, timedelta
+from collections.abc import Sequence
+from datetime import UTC, datetime
 
-from sqlalchemy import and_, false, literal_column, or_, select, update
-from sqlalchemy.orm import Session, aliased
-from sqlalchemy.orm.util import AliasedClass
-from sqlalchemy.sql.dml import Update
-from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy import and_, false, func, or_, select, true, update
+from sqlalchemy.orm import aliased
 
 from conflua.application.dto.delivery import (
     ActivationWork,
@@ -13,94 +11,189 @@ from conflua.application.dto.delivery import (
     QueueReceipt,
     ReceivedInput,
 )
+from conflua.application.dto.messages import CodexQueueTarget
 from conflua.domain.rooms.delivery import (
+    ACTIVE_DELIVERY_STATUSES,
     INTERRUPTED_SUBMISSION,
     QUEUED_NOTE,
     UNCONFIRMED_DELIVERY_STATUSES,
 )
 from conflua.domain.rooms.models import Delivery
-from conflua.infrastructure.persistence.mappers import delivery_from_model, delivery_values
-from conflua.infrastructure.persistence.models import (
-    ChannelRecord,
-    DeliveryRecord,
-    MemberRecord,
-    RoomEventRecord,
-    RoomRecord,
+from conflua.infrastructure.persistence.orm.dialect import time_at_or_before
+from conflua.infrastructure.persistence.orm.repository import SQLAlchemyRepository
+from conflua.infrastructure.persistence.schema.mappers import (
+    delivery_from_model,
+    delivery_to_model,
+    delivery_values,
 )
-from conflua.infrastructure.persistence.repositories.messages import SQLAlchemyMessageRepository
-from conflua.infrastructure.persistence.repositories.rooms import SQLAlchemyRoomRepository
-from conflua.infrastructure.persistence.sqlite import insertion_order, time_at_or_before
+from conflua.infrastructure.persistence.schema.models import DeliveryRecord, insertion_order
 
 
-class SQLAlchemyDeliveryRepository:
-    def __init__(self, session: Session) -> None:
-        self.session = session
+class SQLAlchemyDeliveryRepository(SQLAlchemyRepository):
+    """Single-responsibility persistence for deliveries."""
 
-    def _update(self, statement: Update) -> int:
-        changed = (
-            self.session.execute(
-                statement.returning(
-                    DeliveryRecord.room_id,
-                    DeliveryRecord.channel_id,
-                    DeliveryRecord.id,
-                    DeliveryRecord.message_id,
-                ).execution_options(synchronize_session="fetch")
+    def insert_many(
+        self,
+        room_id: str,
+        channel_id: str,
+        message_id: str,
+        deliveries: Sequence[Delivery],
+    ) -> None:
+        for delivery in deliveries:
+            record = delivery_to_model(room_id, message_id, delivery)
+            record.channel_id = channel_id
+            self.add(record)
+        self.flush()
+
+    def by_messages(
+        self, room_id: str, channel_id: str, message_ids: Sequence[str]
+    ) -> dict[str, list[Delivery]]:
+        if not message_ids:
+            return {}
+        grouped: dict[str, list[Delivery]] = {}
+        for record in self.scalars(
+            select(DeliveryRecord)
+            .where(
+                DeliveryRecord.room_id == room_id,
+                DeliveryRecord.channel_id == channel_id,
+                DeliveryRecord.message_id.in_(list(message_ids)),
             )
-            .tuples()
-            .all()
-        )
-        self.session.add_all(
-            RoomEventRecord(
-                room_id=room_id,
-                channel_id=channel_id,
-                kind="delivery",
-                entity_id=delivery_id,
-                message_id=message_id,
-            )
-            for room_id, channel_id, delivery_id, message_id in changed
-        )
-        self.session.flush()
-        return len(changed)
+            .order_by(insertion_order("deliveries"))
+        ):
+            grouped.setdefault(record.message_id, []).append(delivery_from_model(record))
+        return grouped
 
-    def interrupt_submissions(self) -> None:
-        self._update(
+    def status_counts(self, room_id: str, channel_id: str) -> dict[str, int]:
+        return {
+            status: count
+            for status, count in self.tuples(
+                select(DeliveryRecord.status, func.count())
+                .where(
+                    DeliveryRecord.room_id == room_id,
+                    DeliveryRecord.channel_id == channel_id,
+                    (DeliveryRecord.is_deleted == false()),
+                )
+                .group_by(DeliveryRecord.status)
+            )
+        }
+
+    def has_submitting(self, room_id: str, *, channel_id: str | None = None) -> bool:
+        statement = select(DeliveryRecord.id).where(
+            DeliveryRecord.room_id == room_id,
+            DeliveryRecord.status == "submitting",
+            (DeliveryRecord.is_deleted == false()),
+        )
+        if channel_id is not None:
+            statement = statement.where(DeliveryRecord.channel_id == channel_id)
+        return self.exists(statement)
+
+    def active_message_ids(self, room_id: str, channel_id: str) -> list[str]:
+        return self.scalars(
+            select(DeliveryRecord.message_id)
+            .where(
+                DeliveryRecord.room_id == room_id,
+                DeliveryRecord.channel_id == channel_id,
+                (DeliveryRecord.is_deleted == false()),
+                DeliveryRecord.status.in_(ACTIVE_DELIVERY_STATUSES),
+            )
+            .distinct()
+        )
+
+    def soft_delete_active(
+        self,
+        room_id: str,
+        channel_id: str,
+        *,
+        message_ids: Sequence[str] | None,
+        deleted_at: datetime,
+    ) -> list[tuple[str, str]]:
+        if message_ids is not None and not message_ids:
+            return []
+        criteria = and_(
+            DeliveryRecord.room_id == room_id,
+            DeliveryRecord.channel_id == channel_id,
+            (DeliveryRecord.is_deleted == false()),
+            DeliveryRecord.status.in_(ACTIVE_DELIVERY_STATUSES),
+        )
+        if message_ids is not None:
+            criteria = and_(criteria, DeliveryRecord.message_id.in_(list(message_ids)))
+        return self.returning_tuples(
+            update(DeliveryRecord)
+            .where(criteria)
+            .values(is_deleted=True, deleted_at=deleted_at, updated_at=deleted_at)
+            .returning(DeliveryRecord.id, DeliveryRecord.message_id)
+        )
+
+    def soft_delete_pending(
+        self, room_id: str, *, channel_id: str | None, deleted_at: datetime
+    ) -> None:
+        statement = update(DeliveryRecord).where(
+            DeliveryRecord.room_id == room_id,
+            DeliveryRecord.status == "pending",
+            (DeliveryRecord.is_deleted == false()),
+        )
+        if channel_id is not None:
+            statement = statement.where(DeliveryRecord.channel_id == channel_id)
+        self.execute(
+            statement.values(is_deleted=True, deleted_at=deleted_at, updated_at=deleted_at)
+        )
+
+    def soft_delete_by_channel(self, room_id: str, channel_id: str, deleted_at: datetime) -> None:
+        self.execute_synchronized(
+            update(DeliveryRecord)
+            .where(
+                DeliveryRecord.room_id == room_id,
+                DeliveryRecord.channel_id == channel_id,
+                (DeliveryRecord.is_deleted == false()),
+            )
+            .values(is_deleted=True, deleted_at=deleted_at, updated_at=deleted_at)
+        )
+
+    def codex_queue_targets(
+        self,
+        room_id: str,
+        channel_id: str,
+        *,
+        message_ids: Sequence[str] | None = None,
+    ) -> list[CodexQueueTarget]:
+        if message_ids is not None and not message_ids:
+            return []
+        statement = select(
+            DeliveryRecord.target_session_id, DeliveryRecord.queued_submission_id
+        ).where(
+            DeliveryRecord.room_id == room_id,
+            DeliveryRecord.channel_id == channel_id,
+            (DeliveryRecord.is_deleted == true()),
+            DeliveryRecord.status.in_(("submitting", "queued")),
+            DeliveryRecord.submission_method.is_distinct_from("steer"),
+        )
+        if message_ids is not None:
+            statement = statement.where(DeliveryRecord.message_id.in_(list(message_ids)))
+        return [
+            CodexQueueTarget(session_id, submission_id)
+            for session_id, submission_id in self.tuples(statement)
+        ]
+
+    def interrupt_submitting(self, now: datetime) -> list[tuple[str, str, str, str]]:
+        return self.returning_tuples(
             update(DeliveryRecord)
             .where(DeliveryRecord.status == "submitting", (DeliveryRecord.is_deleted == false()))
             .values(
                 status=INTERRUPTED_SUBMISSION.status,
-                updated_at=datetime.now(UTC),
+                updated_at=now,
                 error=INTERRUPTED_SUBMISSION.error,
             )
+            .returning(
+                DeliveryRecord.room_id,
+                DeliveryRecord.channel_id,
+                DeliveryRecord.id,
+                DeliveryRecord.message_id,
+            )
         )
 
-    def _dispatchable(
-        self, delivery: type[DeliveryRecord] | AliasedClass[DeliveryRecord]
-    ) -> ColumnElement[bool]:
-        return (
-            select(MemberRecord.id)
-            .join(
-                ChannelRecord,
-                (ChannelRecord.room_id == MemberRecord.room_id)
-                & (ChannelRecord.id == MemberRecord.channel_id),
-            )
-            .join(RoomRecord, RoomRecord.id == MemberRecord.room_id)
-            .where(
-                MemberRecord.room_id == delivery.room_id,
-                MemberRecord.channel_id == delivery.channel_id,
-                MemberRecord.id == delivery.target_member_id,
-                MemberRecord.session_id == delivery.target_session_id,
-                MemberRecord.kind == "agent",
-                (MemberRecord.is_deleted == false()),
-                ChannelRecord.is_deleted == false(),
-                (RoomRecord.is_deleted == false()),
-            )
-            .correlate(delivery)
-            .exists()
-        )
-
-    def claim_delivery(
+    def pending_candidates(
         self, excluded_sessions: frozenset[str], now: datetime
-    ) -> ClaimedDelivery | None:
+    ) -> list[tuple[str, str, Delivery, bool]]:
         active = aliased(DeliveryRecord)
         busy = (
             select(active.id)
@@ -111,46 +204,39 @@ class SQLAlchemyDeliveryRepository:
             )
             .exists()
         )
-        earlier = aliased(DeliveryRecord, name="earlier")
-        waiting = (
-            select(earlier.id)
-            .where(
-                earlier.target_session_id == DeliveryRecord.target_session_id,
-                or_(
-                    earlier.status == "pending",
-                    and_(earlier.status == "unknown", earlier.attempt_count > 0),
-                ),
-                (earlier.is_deleted == false()),
-                self._dispatchable(earlier),
-                literal_column("earlier.rowid") < insertion_order("deliveries"),
-            )
-            .exists()
-        )
-        candidate = self.session.scalar(
+        rows = self.scalars(
             select(DeliveryRecord)
             .where(
-                DeliveryRecord.status == "pending",
-                (DeliveryRecord.is_deleted == false()),
-                self._dispatchable(DeliveryRecord),
-                DeliveryRecord.target_session_id.not_in(excluded_sessions),
                 or_(
-                    DeliveryRecord.next_attempt_at.is_(None),
-                    time_at_or_before(DeliveryRecord.next_attempt_at, now),
+                    DeliveryRecord.status == "pending",
+                    and_(DeliveryRecord.status == "unknown", DeliveryRecord.attempt_count > 0),
                 ),
+                (DeliveryRecord.is_deleted == false()),
+                DeliveryRecord.target_session_id.not_in(excluded_sessions),
                 ~busy,
-                ~waiting,
             )
             .order_by(insertion_order("deliveries"))
-            .limit(1)
         )
-        if candidate is None:
-            return None
-        changed = self._update(
+        return [
+            (
+                record.room_id,
+                record.channel_id,
+                delivery_from_model(record),
+                record.status == "pending"
+                and (record.next_attempt_at is None or record.next_attempt_at <= now),
+            )
+            for record in rows
+        ]
+
+    def claim_pending(
+        self, room_id: str, channel_id: str, delivery_id: str, now: datetime
+    ) -> tuple[Delivery, int, str] | None:
+        records = self.scalars_synchronized(
             update(DeliveryRecord)
             .where(
-                DeliveryRecord.room_id == candidate.room_id,
-                DeliveryRecord.channel_id == candidate.channel_id,
-                DeliveryRecord.id == candidate.id,
+                DeliveryRecord.room_id == room_id,
+                DeliveryRecord.channel_id == channel_id,
+                DeliveryRecord.id == delivery_id,
                 DeliveryRecord.status == "pending",
                 (DeliveryRecord.is_deleted == false()),
             )
@@ -160,84 +246,47 @@ class SQLAlchemyDeliveryRepository:
                 attempt_count=DeliveryRecord.attempt_count + 1,
                 next_attempt_at=None,
             )
+            .returning(DeliveryRecord)
         )
-        if changed != 1:
+        if len(records) != 1:
             return None
-        return ClaimedDelivery(
-            candidate.room_id,
-            SQLAlchemyRoomRepository(self.session, candidate.channel_id).room(candidate.room_id),
-            SQLAlchemyMessageRepository(self.session, candidate.channel_id).message(
-                candidate.room_id, candidate.message_id
-            ),
-            delivery_from_model(candidate),
-            candidate.channel_id,
-            SQLAlchemyRoomRepository(self.session, candidate.channel_id).working_path(
-                candidate.room_id
-            ),
-            self.session.execute(
-                select(MemberRecord.name).where(
-                    MemberRecord.room_id == candidate.room_id,
-                    MemberRecord.channel_id == candidate.channel_id,
-                    MemberRecord.id == candidate.target_member_id,
-                )
-            ).scalar_one(),
-            attempt_count=candidate.attempt_count,
-        )
+        record = records[0]
+        return delivery_from_model(record), record.attempt_count, record.message_id
 
-    def defer_delivery(self, work: ClaimedDelivery, reason: str, next_attempt_at: datetime) -> bool:
-        return (
-            self._update(
-                update(DeliveryRecord)
-                .where(
-                    DeliveryRecord.room_id == work.room_id,
-                    DeliveryRecord.channel_id == work.channel_id,
-                    DeliveryRecord.id == work.delivery.id,
-                    DeliveryRecord.status == "submitting",
-                    (DeliveryRecord.is_deleted == false()),
-                    DeliveryRecord.client_message_id == work.delivery.client_message_id,
-                    DeliveryRecord.attempt_count == work.attempt_count,
-                )
-                .values(
-                    status="pending",
-                    updated_at=datetime.now(UTC),
-                    next_attempt_at=next_attempt_at,
-                    note=reason,
-                    error=None,
-                )
+    def defer_delivery(
+        self, work: ClaimedDelivery, reason: str, next_attempt_at: datetime
+    ) -> list[tuple[str, str, str, str]]:
+        return self.returning_tuples(
+            update(DeliveryRecord)
+            .where(
+                DeliveryRecord.room_id == work.room_id,
+                DeliveryRecord.channel_id == work.channel_id,
+                DeliveryRecord.id == work.delivery.id,
+                DeliveryRecord.status == "submitting",
+                (DeliveryRecord.is_deleted == false()),
+                DeliveryRecord.client_message_id == work.delivery.client_message_id,
+                DeliveryRecord.attempt_count == work.attempt_count,
             )
-            == 1
-        )
-
-    def finish_delivery(self, room_id: str, delivery: Delivery, *, channel_id: str) -> bool:
-        values = delivery_values(delivery)
-        for field in ("id", "target_member_id", "target_session_id", "client_message_id"):
-            del values[field]
-        values["next_attempt_at"] = (
-            datetime.now(UTC)
-            if delivery.status == "queued" and delivery.submission_method == "queue"
-            else None
-        )
-        return (
-            self._update(
-                update(DeliveryRecord)
-                .where(
-                    DeliveryRecord.room_id == room_id,
-                    DeliveryRecord.channel_id == channel_id,
-                    DeliveryRecord.id == delivery.id,
-                    DeliveryRecord.status == "submitting",
-                    (DeliveryRecord.is_deleted == false()),
-                    DeliveryRecord.client_message_id == delivery.client_message_id,
-                )
-                .values(**values)
+            .values(
+                status="pending",
+                updated_at=datetime.now(UTC),
+                next_attempt_at=next_attempt_at,
+                note=reason,
+                error=None,
             )
-            == 1
+            .returning(
+                DeliveryRecord.room_id,
+                DeliveryRecord.channel_id,
+                DeliveryRecord.id,
+                DeliveryRecord.message_id,
+            )
         )
 
-    def claim_activation_work(
+    def queued_activation_candidates(
         self, excluded_sessions: frozenset[str], now: datetime
-    ) -> ActivationWork | None:
+    ) -> list[tuple[str, str, Delivery]]:
         busy = aliased(DeliveryRecord)
-        candidate = self.session.scalar(
+        rows = self.scalars(
             select(DeliveryRecord)
             .where(
                 DeliveryRecord.status == "queued",
@@ -250,7 +299,6 @@ class SQLAlchemyDeliveryRepository:
                 DeliveryRecord.next_attempt_at.is_not(None),
                 time_at_or_before(DeliveryRecord.next_attempt_at, now),
                 DeliveryRecord.target_session_id.not_in(excluded_sessions),
-                self._dispatchable(DeliveryRecord),
                 ~select(busy.id)
                 .where(
                     busy.target_session_id == DeliveryRecord.target_session_id,
@@ -260,53 +308,82 @@ class SQLAlchemyDeliveryRepository:
                 .exists(),
             )
             .order_by(DeliveryRecord.next_attempt_at, insertion_order("deliveries"))
-            .limit(1)
         )
-        if candidate is None or candidate.queued_submission_id is None:
+        return [(record.room_id, record.channel_id, delivery_from_model(record)) for record in rows]
+
+    def bump_activation_attempt(
+        self, room_id: str, channel_id: str, delivery_id: str, next_attempt_at: datetime
+    ) -> ActivationWork | None:
+        record = self.get(DeliveryRecord, (room_id, delivery_id, channel_id))
+        if record is None or record.queued_submission_id is None:
             return None
-        candidate.next_attempt_at = now + timedelta(seconds=2)
+        record.next_attempt_at = next_attempt_at
+        self.flush()
         return ActivationWork(
-            candidate.target_session_id, candidate.client_message_id, candidate.queued_submission_id
+            record.target_session_id, record.client_message_id, record.queued_submission_id
         )
 
-    def claim_activation(self, session_id: str, head: QueueHead) -> bool:
-        if head.client_message_id is None:
-            return False
-        return (
-            self._update(
-                update(DeliveryRecord)
-                .where(
-                    DeliveryRecord.target_session_id == session_id,
-                    DeliveryRecord.status == "queued",
-                    DeliveryRecord.submission_method.is_distinct_from("steer"),
-                    (DeliveryRecord.is_deleted == false()),
-                    DeliveryRecord.queued_submission_id == head.id,
-                    DeliveryRecord.client_message_id == head.client_message_id,
-                    DeliveryRecord.activation_attempted_at.is_(None),
-                    select(MemberRecord.id)
-                    .where(
-                        MemberRecord.room_id == DeliveryRecord.room_id,
-                        MemberRecord.channel_id == DeliveryRecord.channel_id,
-                        MemberRecord.id == DeliveryRecord.target_member_id,
-                        MemberRecord.session_id == session_id,
-                        (MemberRecord.is_deleted == false()),
-                    )
-                    .exists(),
-                    select(ChannelRecord.id)
-                    .where(
-                        ChannelRecord.room_id == DeliveryRecord.room_id,
-                        ChannelRecord.id == DeliveryRecord.channel_id,
-                        ChannelRecord.is_deleted == false(),
-                    )
-                    .exists(),
-                )
-                .values(activation_attempted_at=datetime.now(UTC), next_attempt_at=None)
+    def finish_delivery(
+        self, room_id: str, channel_id: str, delivery: Delivery
+    ) -> list[tuple[str, str, str, str]]:
+        values = delivery_values(delivery)
+        for field in ("id", "target_member_id", "target_session_id", "client_message_id"):
+            del values[field]
+        values["next_attempt_at"] = (
+            datetime.now(UTC)
+            if delivery.status == "queued" and delivery.submission_method == "queue"
+            else None
+        )
+        return self.returning_tuples(
+            update(DeliveryRecord)
+            .where(
+                DeliveryRecord.room_id == room_id,
+                DeliveryRecord.channel_id == channel_id,
+                DeliveryRecord.id == delivery.id,
+                DeliveryRecord.status == "submitting",
+                (DeliveryRecord.is_deleted == false()),
+                DeliveryRecord.client_message_id == delivery.client_message_id,
             )
-            == 1
+            .values(**values)
+            .returning(
+                DeliveryRecord.room_id,
+                DeliveryRecord.channel_id,
+                DeliveryRecord.id,
+                DeliveryRecord.message_id,
+            )
         )
 
-    def delivery_note(self, session_id: str, client_message_id: str, note: str) -> None:
-        self._update(
+    def claim_activation(
+        self, room_id: str, channel_id: str, session_id: str, head: QueueHead
+    ) -> list[tuple[str, str, str, str]]:
+        if head.client_message_id is None:
+            return []
+        return self.returning_tuples(
+            update(DeliveryRecord)
+            .where(
+                DeliveryRecord.room_id == room_id,
+                DeliveryRecord.channel_id == channel_id,
+                DeliveryRecord.target_session_id == session_id,
+                DeliveryRecord.status == "queued",
+                DeliveryRecord.submission_method.is_distinct_from("steer"),
+                (DeliveryRecord.is_deleted == false()),
+                DeliveryRecord.queued_submission_id == head.id,
+                DeliveryRecord.client_message_id == head.client_message_id,
+                DeliveryRecord.activation_attempted_at.is_(None),
+            )
+            .values(activation_attempted_at=datetime.now(UTC), next_attempt_at=None)
+            .returning(
+                DeliveryRecord.room_id,
+                DeliveryRecord.channel_id,
+                DeliveryRecord.id,
+                DeliveryRecord.message_id,
+            )
+        )
+
+    def delivery_note(
+        self, session_id: str, client_message_id: str, note: str
+    ) -> list[tuple[str, str, str, str]]:
+        return self.returning_tuples(
             update(DeliveryRecord)
             .where(
                 DeliveryRecord.target_session_id == session_id,
@@ -315,11 +392,17 @@ class SQLAlchemyDeliveryRepository:
                 DeliveryRecord.client_message_id == client_message_id,
             )
             .values(note=note)
+            .returning(
+                DeliveryRecord.room_id,
+                DeliveryRecord.channel_id,
+                DeliveryRecord.id,
+                DeliveryRecord.message_id,
+            )
         )
 
     def unconfirmed_inputs(self) -> dict[str, set[str]]:
         result: dict[str, set[str]] = {}
-        rows = self.session.execute(
+        rows = self.tuples(
             select(DeliveryRecord.target_session_id, DeliveryRecord.client_message_id)
             .where(
                 DeliveryRecord.status.in_(UNCONFIRMED_DELIVERY_STATUSES),
@@ -331,9 +414,11 @@ class SQLAlchemyDeliveryRepository:
             result.setdefault(session_id, set()).add(client_message_id)
         return result
 
-    def confirm_input(self, session_id: str, received: ReceivedInput) -> bool:
+    def confirm_input(
+        self, session_id: str, received: ReceivedInput
+    ) -> list[tuple[str, str, str, str]]:
         now = datetime.now(UTC)
-        changed = self._update(
+        return self.returning_tuples(
             update(DeliveryRecord)
             .where(
                 DeliveryRecord.target_session_id == session_id,
@@ -350,18 +435,24 @@ class SQLAlchemyDeliveryRepository:
                 note=None,
                 error=None,
             )
+            .returning(
+                DeliveryRecord.room_id,
+                DeliveryRecord.channel_id,
+                DeliveryRecord.id,
+                DeliveryRecord.message_id,
+            )
         )
 
-        return changed > 0
-
-    def confirm_queue(self, session_id: str, client_message_id: str, receipt: QueueReceipt) -> None:
+    def confirm_queue(
+        self, session_id: str, client_message_id: str, receipt: QueueReceipt
+    ) -> list[tuple[str, str, str, str]]:
         if (
             receipt.metadata.get("id") != receipt.id
             or receipt.metadata.get("clientUserMessageId") != client_message_id
         ):
             raise ValueError("Queue evidence does not match the original request")
         now = datetime.now(UTC)
-        self._update(
+        return self.returning_tuples(
             update(DeliveryRecord)
             .where(
                 DeliveryRecord.target_session_id == session_id,
@@ -385,5 +476,11 @@ class SQLAlchemyDeliveryRepository:
                 note=QUEUED_NOTE,
                 error=None,
                 next_attempt_at=now,
+            )
+            .returning(
+                DeliveryRecord.room_id,
+                DeliveryRecord.channel_id,
+                DeliveryRecord.id,
+                DeliveryRecord.message_id,
             )
         )

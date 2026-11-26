@@ -1,9 +1,11 @@
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol
 
 from conflua.application.dto.delivery import (
     ActivationWork,
     ClaimedDelivery,
+    DeliveryOutcome,
     InputPage,
     QueueHead,
     QueuePage,
@@ -12,35 +14,8 @@ from conflua.application.dto.delivery import (
     ReceivedInput,
     SteerReceipt,
 )
-from conflua.domain.rooms.models import Delivery, SubmissionMethod
-
-
-class QueueRejected(RuntimeError):
-    pass
-
-
-class ActivationRejected(RuntimeError):
-    pass
-
-
-class InputHistoryUnavailable(RuntimeError):
-    pass
-
-
-class SubmissionRejected(RuntimeError):
-    def __init__(self, message: str, method: SubmissionMethod | None = None) -> None:
-        super().__init__(message)
-        self.method = method
-
-
-class SubmissionUnknown(RuntimeError):
-    def __init__(self, message: str, method: SubmissionMethod | None = None) -> None:
-        super().__init__(message)
-        self.method = method
-
-
-class SubmissionDeferred(RuntimeError):
-    pass
+from conflua.application.dto.messages import CodexQueueTarget
+from conflua.domain.rooms.models import Delivery
 
 
 class QueueDriver(Protocol):
@@ -61,20 +36,82 @@ class DeliveryDriver(QueueDriver, Protocol):
 
 
 class DeliveryRepository(Protocol):
-    def delivery_available(self, work: ClaimedDelivery) -> bool: ...
-    def interrupt_submissions(self) -> None: ...
+    def insert_many(
+        self,
+        room_id: str,
+        channel_id: str,
+        message_id: str,
+        deliveries: Sequence[Delivery],
+    ) -> None: ...
+    def by_messages(
+        self, room_id: str, channel_id: str, message_ids: Sequence[str]
+    ) -> dict[str, list[Delivery]]: ...
+    def status_counts(self, room_id: str, channel_id: str) -> dict[str, int]: ...
+    def has_submitting(self, room_id: str, *, channel_id: str | None = None) -> bool: ...
+    def active_message_ids(self, room_id: str, channel_id: str) -> list[str]: ...
+    def soft_delete_active(
+        self,
+        room_id: str,
+        channel_id: str,
+        *,
+        message_ids: Sequence[str] | None,
+        deleted_at: datetime,
+    ) -> list[tuple[str, str]]: ...
+    def soft_delete_pending(
+        self, room_id: str, *, channel_id: str | None, deleted_at: datetime
+    ) -> None: ...
+    def soft_delete_by_channel(
+        self, room_id: str, channel_id: str, deleted_at: datetime
+    ) -> None: ...
+    def codex_queue_targets(
+        self,
+        room_id: str,
+        channel_id: str,
+        *,
+        message_ids: Sequence[str] | None = None,
+    ) -> list[CodexQueueTarget]: ...
+    def interrupt_submitting(self, now: datetime) -> list[tuple[str, str, str, str]]: ...
+    def pending_candidates(
+        self, excluded_sessions: frozenset[str], now: datetime
+    ) -> list[tuple[str, str, Delivery, bool]]: ...
+    def claim_pending(
+        self, room_id: str, channel_id: str, delivery_id: str, now: datetime
+    ) -> tuple[Delivery, int, str] | None: ...
+    def defer_delivery(
+        self, work: ClaimedDelivery, reason: str, next_attempt_at: datetime
+    ) -> list[tuple[str, str, str, str]]: ...
+    def queued_activation_candidates(
+        self, excluded_sessions: frozenset[str], now: datetime
+    ) -> list[tuple[str, str, Delivery]]: ...
+    def bump_activation_attempt(
+        self, room_id: str, channel_id: str, delivery_id: str, next_attempt_at: datetime
+    ) -> ActivationWork | None: ...
+    def finish_delivery(
+        self, room_id: str, channel_id: str, delivery: Delivery
+    ) -> list[tuple[str, str, str, str]]: ...
+    def claim_activation(
+        self, room_id: str, channel_id: str, session_id: str, head: QueueHead
+    ) -> list[tuple[str, str, str, str]]: ...
+    def delivery_note(
+        self, session_id: str, client_message_id: str, note: str
+    ) -> list[tuple[str, str, str, str]]: ...
+    def unconfirmed_inputs(self) -> dict[str, set[str]]: ...
+    def confirm_input(
+        self, session_id: str, received: ReceivedInput
+    ) -> list[tuple[str, str, str, str]]: ...
+    def confirm_queue(
+        self, session_id: str, client_message_id: str, receipt: QueueReceipt
+    ) -> list[tuple[str, str, str, str]]: ...
+
+
+class DeliveryCoordinator(Protocol):
+    def recover(self) -> None: ...
     def claim_delivery(
         self, excluded_sessions: frozenset[str] = frozenset()
     ) -> ClaimedDelivery | None: ...
-    def defer_delivery(
-        self, work: ClaimedDelivery, reason: str, next_attempt_at: datetime
-    ) -> bool: ...
     def claim_activation_work(self, excluded_sessions: frozenset[str]) -> ActivationWork | None: ...
-    def finish_delivery(self, room_id: str, delivery: Delivery, *, channel_id: str) -> bool: ...
-    def claim_activation(self, session_id: str, head: QueueHead) -> bool: ...
-    def delivery_note(self, session_id: str, client_message_id: str, note: str) -> None: ...
     def unconfirmed_inputs(self) -> dict[str, set[str]]: ...
-    def confirm_input(self, session_id: str, received: ReceivedInput) -> bool: ...
-    def confirm_queue(
-        self, session_id: str, client_message_id: str, receipt: QueueReceipt
-    ) -> None: ...
+    def submit(self, work: ClaimedDelivery) -> DeliveryOutcome | None: ...
+    def complete(self, outcome: DeliveryOutcome) -> DeliveryOutcome | None: ...
+    def check_activation(self, work: ActivationWork) -> None: ...
+    def observe(self, session_id: str, client_message_ids: set[str]) -> None: ...

@@ -1,19 +1,36 @@
 from copy import deepcopy
 
 from conflua.domain.rooms.models import (
+    Channel,
     Delivery,
     Member,
     Message,
     Room,
     Session,
 )
-from conflua.infrastructure.persistence.models import (
+from conflua.infrastructure.persistence.schema.models import (
+    ChannelRecord,
     DeliveryRecord,
     MemberRecord,
     MessageRecord,
     RoomRecord,
     SessionRecord,
 )
+
+
+def channel_from_model(record: ChannelRecord, workspace_path: str) -> Channel:
+    return Channel.model_validate(
+        {
+            **{
+                name: getattr(record, name)
+                for name in Channel.model_fields
+                if name != "working_path"
+            },
+            "working_path": (
+                record.worktree_path if record.workspace_kind == "worktree" else workspace_path
+            ),
+        }
+    )
 
 
 def room_from_model(record: RoomRecord) -> Room:

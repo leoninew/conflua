@@ -3,12 +3,18 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from conflua.application.capabilities.ports import CapabilityUnavailableError
-from conflua.application.members.sessions import (
-    SessionCreationPartialError,
+from conflua.application.errors.capabilities import CapabilityUnavailableError
+from conflua.application.errors.members import (
+    MemberAdditionFailedError,
+    MemberRemovalPartialError,
+    SessionBindingUnavailableError,
+    SessionBoundElsewhereError,
+    SessionCloseRejectedError,
+    SessionCloseUnknownError,
+    SessionCreationUnknownError,
     SessionUnavailableError,
 )
-from conflua.application.preferences.ports import PreferenceReadError, PreferenceWriteError
+from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
 from conflua.domain.rooms.errors import (
     RoomConflictError,
     RoomInputError,
@@ -22,7 +28,13 @@ from conflua.interfaces.http.middleware import log_request_failure
 def register_exception_handlers(app: FastAPI) -> None:
     app.exception_handler(PreferenceReadError)(preferences_exception_handler)
     app.exception_handler(PreferenceWriteError)(preferences_exception_handler)
-    app.exception_handler(SessionCreationPartialError)(session_creation_partial_handler)
+    app.exception_handler(SessionCreationUnknownError)(session_creation_unknown_handler)
+    app.exception_handler(MemberAdditionFailedError)(member_addition_failed_handler)
+    app.exception_handler(MemberRemovalPartialError)(member_removal_partial_handler)
+    app.exception_handler(SessionCloseRejectedError)(session_close_rejected_handler)
+    app.exception_handler(SessionCloseUnknownError)(session_close_unknown_handler)
+    app.exception_handler(SessionBoundElsewhereError)(session_bound_elsewhere_handler)
+    app.exception_handler(SessionBindingUnavailableError)(session_binding_unavailable_handler)
     app.exception_handler(SessionUnavailableError)(session_unavailable_handler)
     app.exception_handler(CapabilityUnavailableError)(session_unavailable_handler)
     app.exception_handler(StarletteHTTPException)(http_exception_handler)
@@ -96,8 +108,73 @@ async def session_unavailable_handler(
     return response
 
 
-async def session_creation_partial_handler(
-    request: Request, exc: SessionCreationPartialError
+async def session_creation_unknown_handler(
+    request: Request, exc: SessionCreationUnknownError
+) -> JSONResponse:
+    return error_json_response(
+        request,
+        503,
+        code=exc.code,
+        extra={
+            "outcome": "unknown",
+            "sessionId": exc.session_id,
+            "recovery": "query_session" if exc.session_id else "list_sessions",
+        },
+    )
+
+
+async def member_addition_failed_handler(
+    request: Request, exc: MemberAdditionFailedError
+) -> JSONResponse:
+    response = error_json_response(
+        request,
+        503,
+        str(exc),
+        code=exc.code,
+        extra={"outcome": "partial", "sessionId": exc.session_id},
+    )
+    get_logger(request).error(
+        "Member addition failed after session creation request_id=%s session=%s",
+        response.headers["X-Request-Id"],
+        exc.session_id,
+        exc_info=exc,
+    )
+    return response
+
+
+async def member_removal_partial_handler(
+    request: Request, exc: MemberRemovalPartialError
+) -> JSONResponse:
+    cause = exc.cause
+    status_code = (
+        409 if isinstance(cause, (SessionCloseRejectedError, SessionBoundElsewhereError)) else 503
+    )
+    extra: dict[str, object] = {
+        "outcome": "partial",
+        "sessionId": exc.session_id,
+        "member": exc.member.model_dump(mode="json", by_alias=True),
+        "sessionClose": {
+            "sessionId": exc.session_id,
+            "status": "unknown" if isinstance(cause, SessionCloseUnknownError) else "rejected",
+        },
+        "recovery": "query_session",
+    }
+    if isinstance(cause, SessionBoundElsewhereError):
+        extra["bindings"] = [binding.model_dump(by_alias=True) for binding in cause.bindings]
+    response = error_json_response(request, status_code, str(cause), code=cause.code, extra=extra)
+    if isinstance(cause, SessionCloseUnknownError):
+        get_logger(request).error(
+            "Session close unconfirmed after member removal request_id=%s member=%s session=%s",
+            response.headers["X-Request-Id"],
+            exc.member.id,
+            exc.session_id,
+            exc_info=exc,
+        )
+    return response
+
+
+async def session_close_rejected_handler(
+    request: Request, exc: SessionCloseRejectedError
 ) -> JSONResponse:
     return error_json_response(
         request,
@@ -105,8 +182,52 @@ async def session_creation_partial_handler(
         str(exc),
         code=exc.code,
         extra={
-            "outcome": "partial",
+            "outcome": "rejected",
             "sessionId": exc.session_id,
-            "recovery": "member_add",
+            "recovery": "query_session",
         },
+    )
+
+
+async def session_close_unknown_handler(
+    request: Request, exc: SessionCloseUnknownError
+) -> JSONResponse:
+    return error_json_response(
+        request,
+        503,
+        str(exc),
+        code=exc.code,
+        extra={
+            "outcome": "unknown",
+            "sessionId": exc.session_id,
+            "recovery": "query_session",
+        },
+    )
+
+
+async def session_bound_elsewhere_handler(
+    request: Request, exc: SessionBoundElsewhereError
+) -> JSONResponse:
+    return error_json_response(
+        request,
+        409,
+        str(exc),
+        code=exc.code,
+        extra={
+            "outcome": "rejected",
+            "sessionId": exc.session_id,
+            "bindings": [binding.model_dump(by_alias=True) for binding in exc.bindings],
+        },
+    )
+
+
+async def session_binding_unavailable_handler(
+    request: Request, exc: SessionBindingUnavailableError
+) -> JSONResponse:
+    return error_json_response(
+        request,
+        409,
+        str(exc),
+        code=exc.code,
+        extra={"sessionId": exc.session_id},
     )

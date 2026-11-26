@@ -3,18 +3,10 @@ from typing import Self
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from conflua.domain.rooms.inline_skills import inline_skills, without_inline_skills
 from conflua.domain.rooms.models import CapabilityReference, Message, RoomModel
+from conflua.domain.rooms.rules import validate_message_content
 
 MAX_MESSAGE_CONTENT_LENGTH = 6000
-
-
-def validate_message_content(content: str, skill_ids: set[str]) -> None:
-    inline = inline_skills(content)
-    if any(reference.id not in skill_ids for reference in inline):
-        raise ValueError("Inline skill requires a matching capability reference")
-    if not without_inline_skills(content).strip() and not inline:
-        raise ValueError("Message content cannot be blank")
 
 
 @dataclass(frozen=True)
@@ -37,6 +29,13 @@ class MessageUpdatesQuery(RoomModel):
     retained_ids: list[str] = Field(default_factory=list, max_length=200)
     member_id: str | None = None
     keyword: str | None = Field(default=None, max_length=200)
+
+
+class QueueClearQuery(RoomModel):
+    model_config = ConfigDict(extra="forbid")
+
+    member_id: str | None = None
+    clear_codex: bool = False
 
 
 class MessageQueuePage(RoomModel):

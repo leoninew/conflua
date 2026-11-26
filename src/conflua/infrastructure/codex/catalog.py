@@ -13,10 +13,10 @@ from conflua.application.dto.capabilities import (
 )
 from conflua.domain.rooms.rules import normalize_workspace_identity
 from conflua.infrastructure.codex.models import (
+    McpServer,
     SkillBinding,
     SkillDiscovery,
-    _Server,
-    _SkillsResponse,
+    SkillsResponse,
 )
 
 
@@ -24,7 +24,7 @@ def decode_skills(payload: dict[str, Any], workspace_path: str) -> SkillDiscover
     cwd = normalize_workspace_identity(workspace_path)
     entries = [
         entry
-        for entry in _SkillsResponse.model_validate(payload).data
+        for entry in SkillsResponse.model_validate(payload).data
         if normalize_workspace_identity(entry.cwd) == cwd
     ]
     if len(entries) != 1:
@@ -71,7 +71,7 @@ def decode_skills(payload: dict[str, Any], workspace_path: str) -> SkillDiscover
     )
 
 
-def server_option(server: _Server) -> McpServerOption:
+def server_option(server: McpServer) -> McpServerOption:
     errors: list[CatalogIssue] = []
     if server.auth_status == "notLoggedIn" or server.runtime_status == "authenticationRequired":
         status: Literal[

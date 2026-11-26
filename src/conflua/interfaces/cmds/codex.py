@@ -8,8 +8,9 @@ from uuid import UUID
 
 import click
 
-from conflua.interfaces.client import ConfluaClientError
+from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.dto import ApiResult
+from conflua.interfaces.errors import ConfluaClientError
 
 if TYPE_CHECKING:
     from conflua.application.dto.members import SessionInfo
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
 
 @click.group("codex")
 def codex_commands() -> None:
-    """查询本机共享 Codex daemon。"""
+    """管理共享 Codex daemon 会话。"""
 
 
 @codex_commands.group("session")
@@ -65,64 +66,32 @@ def _codex_display(value: str | None) -> str:
     return "".join(character if character.isprintable() else " " for character in value)
 
 
-def _session_data(session: SessionInfo, *, requested_model: str | None = None) -> dict[str, object]:
-    data: dict[str, object] = {
-        "id": session.id,
-        "name": session.name,
-        "cwd": session.cwd,
-        "status": session.status,
-        "modelProvider": session.provider,
-        "model": session.model,
-    }
-    if requested_model is not None:
-        data["requestedModel"] = requested_model
-    return data
-
-
 @codex_session_commands.command("create", help="在共享 daemon 中创建指定模型的 Codex 会话")
-@click.option(
-    "--cwd",
-    type=click.Path(exists=True, file_okay=False, resolve_path=True, path_type=Path),
-    default=".",
-    show_default=True,
-    help="会话工作目录，必须是绝对目录",
-)
+@click.option("--cwd", required=True, help="Conflua 服务端上的绝对工作目录")
 @click.option("-m", "--model", required=True, help="完整模型值，例如 sub2api/gpt-6.1-terra")
-def codex_session_create(cwd: Path, model: str) -> ApiResult | None:
-    from websockets.exceptions import WebSocketException
+@click.pass_obj
+def codex_session_create(client: ConfluaClient, cwd: str, model: str) -> ApiResult:
+    return client.session_create(cwd, model)
 
-    from conflua.application.members.sessions import SessionCreationRejected, SessionCreationUnknown
-    from conflua.domain.rooms.rules import normalize_workspace_path
-    from conflua.infrastructure.codex.driver import RpcDisconnected, RpcRejected
 
-    try:
-        working_path = normalize_workspace_path(str(cwd))
-        session = _codex_driver().create_session(working_path, model)
-    except SessionCreationRejected as exc:
-        raise ConfluaClientError(3, exc.code, str(exc), outcome="rejected") from exc
-    except SessionCreationUnknown as exc:
-        raise ConfluaClientError(5, exc.code, str(exc), outcome="unknown") from exc
-    except (OSError, ValueError, RpcDisconnected, RpcRejected, WebSocketException) as exc:
-        raise ConfluaClientError(
-            5, "codex_session_create_failed", "无法创建本机共享 Codex daemon 会话"
-        ) from exc
+@codex_session_commands.command("close", help="关闭共享 daemon 中的 Codex 会话并保留历史")
+@click.argument("session_id", type=click.UUID)
+@click.pass_obj
+def codex_session_close(client: ConfluaClient, session_id: UUID) -> ApiResult:
+    return client.session_close(str(session_id))
 
-    data = _session_data(session, requested_model=model)
-    output = click.get_current_context().find_root().meta["output"]
-    if output == "json":
-        return ApiResult(data, request_id=None)
-    for label, key in (
-        ("ID", "id"),
-        ("NAME", "name"),
-        ("CWD", "cwd"),
-        ("STATUS", "status"),
-        ("PROVIDER", "modelProvider"),
-        ("MODEL", "model"),
-        ("REQUESTED", "requestedModel"),
-    ):
-        value = _codex_display(str(data[key]) if data[key] is not None else None)
-        click.echo(f"{label:10}  {value}")
-    return None
+
+@codex_session_commands.command("bindings", help="查询指定会话在所有频道中的活动绑定")
+@click.argument("session_id", type=click.UUID)
+@click.pass_obj
+def codex_session_bindings(client: ConfluaClient, session_id: UUID) -> ApiResult:
+    return client.session_bindings(str(session_id))
+
+
+@codex_session_commands.command("models", help="列出可用于新建共享 daemon 会话的模型")
+@click.pass_obj
+def codex_session_models(client: ConfluaClient) -> ApiResult:
+    return client.session_models()
 
 
 @codex_session_commands.command("list", help="列出指定目录未归档的 Codex 会话及其状态")
@@ -137,13 +106,13 @@ def codex_session_list(cwd: Path) -> ApiResult | None:
     from websockets.exceptions import WebSocketException
 
     from conflua.domain.rooms.rules import normalize_workspace_path
-    from conflua.infrastructure.codex.driver import RpcDisconnected, RpcRejected
+    from conflua.infrastructure.codex.errors import RpcDisconnectedError, RpcRejectedError
     from conflua.infrastructure.codex.processes import running_session_ids
 
     try:
         working_path = normalize_workspace_path(str(cwd))
         sessions = _codex_driver().list_sessions(working_path)
-    except (OSError, ValueError, RpcDisconnected, RpcRejected, WebSocketException) as exc:
+    except (OSError, ValueError, RpcDisconnectedError, RpcRejectedError, WebSocketException) as exc:
         raise ConfluaClientError(
             5, "codex_session_list_failed", "无法查询本机共享 Codex daemon 的会话"
         ) from exc
@@ -182,11 +151,11 @@ def _read_codex_session(
 ) -> SessionInfo:
     from websockets.exceptions import WebSocketException
 
-    from conflua.infrastructure.codex.driver import RpcDisconnected, RpcRejected
+    from conflua.infrastructure.codex.errors import RpcDisconnectedError, RpcRejectedError
 
     try:
         session = driver.inspect(str(session_id), check_archived=check_archived)
-    except (OSError, ValueError, RpcDisconnected, RpcRejected, WebSocketException) as exc:
+    except (OSError, ValueError, RpcDisconnectedError, RpcRejectedError, WebSocketException) as exc:
         raise ConfluaClientError(
             5, "codex_session_get_failed", "无法查询指定的 Codex 会话"
         ) from exc
@@ -204,9 +173,18 @@ def _read_codex_session(
     type=click.Path(exists=True, file_okay=False, resolve_path=True, path_type=Path),
     help="核对会话的完整目录",
 )
-def codex_session_get(session_id: UUID, cwd: Path | None) -> ApiResult | None:
+@click.option("--server", is_flag=True, help="向 Conflua 服务查询，适用于核对关闭结果")
+@click.pass_obj
+def codex_session_get(
+    client: ConfluaClient, session_id: UUID, cwd: Path | None, server: bool
+) -> ApiResult | None:
     from conflua.domain.rooms.rules import normalize_workspace_path
     from conflua.infrastructure.codex.processes import running_session_ids
+
+    if server:
+        if cwd is not None:
+            raise click.UsageError("--server 与 --cwd 不能同时使用")
+        return client.session_get(str(session_id))
 
     session = _read_codex_session(_codex_driver(), session_id, cwd, check_archived=True)
     working_path = normalize_workspace_path(session.cwd) if session.cwd is not None else None
@@ -253,14 +231,14 @@ def codex_queue_commands() -> None:
 def codex_queue_list(session_id: UUID, cwd: Path | None) -> ApiResult | None:
     from websockets.exceptions import WebSocketException
 
-    from conflua.infrastructure.codex.driver import RpcDisconnected, RpcRejected
+    from conflua.infrastructure.codex.errors import RpcDisconnectedError, RpcRejectedError
 
     driver = _codex_driver()
     session = _read_codex_session(driver, session_id, cwd)
     try:
         entries = driver.list_queue_entries(session.id)
-    except (OSError, ValueError, RpcDisconnected, RpcRejected, WebSocketException) as exc:
-        if isinstance(exc, RpcRejected) and exc.code == -32601:
+    except (OSError, ValueError, RpcDisconnectedError, RpcRejectedError, WebSocketException) as exc:
+        if isinstance(exc, RpcRejectedError) and exc.code == -32601:
             raise ConfluaClientError(
                 5, "codex_queue_unsupported", "当前 Codex daemon 不支持查询等待队列"
             ) from exc

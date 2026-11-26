@@ -7,22 +7,24 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 
+from conflua.application.channels.ports import ChannelRepository
 from conflua.application.dto.session_models import (
     SessionModelCatalog,
     SessionModelOption,
     UpdateSessionModel,
 )
-from conflua.application.members.sessions import SessionModelRejected, SessionUnavailableError
-from conflua.domain.rooms.errors import RoomNotFoundError
-from conflua.domain.rooms.models import Member, Room, RoomState
+from conflua.application.errors.members import SessionModelRejectedError, SessionUnavailableError
+from conflua.application.members.ports import MemberRepository
+from conflua.application.persistence import Repositories
+from conflua.application.rooms.ports import RoomRepository
+from conflua.application.transactions import OperationGuard, RepositoryScope
+from conflua.domain.rooms.models import Channel, Member, Room, RoomState
 from conflua.interfaces.http.exception_handlers import register_exception_handlers
 from conflua.interfaces.http.rooms.routes import channel_router
 
 
 @pytest.fixture
-def model_api() -> tuple[FastAPI, MagicMock, Mock]:
-    store = MagicMock()
-    repository = store.for_channel.return_value.read.return_value.__enter__.return_value
+def model_api() -> tuple[FastAPI, Mock, Mock]:
     state = RoomState(
         room=Room(
             id="room",
@@ -45,14 +47,26 @@ def model_api() -> tuple[FastAPI, MagicMock, Mock]:
             )
         ],
     )
+    repos = Mock(spec=Repositories)
+    repos.rooms = Mock(spec=RoomRepository)
+    repos.rooms.room.return_value = state.room
+    repos.channels = Mock(spec=ChannelRepository)
+    repos.channels.channel.return_value = Channel(
+        id="channel",
+        room_id="room",
+        name="Channel",
+        description="",
+        working_path="D:/worktree",
+        is_default=False,
+        workspace_kind="worktree",
+    )
+    repos.members = Mock(spec=MemberRepository)
+    repos.members.list_members.return_value = state.members
+    repos.members.list_sessions.side_effect = AssertionError("Single-member reads must be scoped")
 
-    def member(room_id: str, member_id: str) -> Member:
-        if member_id != "member":
-            raise RoomNotFoundError("成员不存在", code="member_not_found")
-        return state.members[0]
-
-    repository.member.side_effect = member
-    repository.resources.side_effect = AssertionError("Single-member reads must be scoped")
+    scope = MagicMock(spec=RepositoryScope)
+    scope.read.return_value.__enter__.return_value = repos
+    guard = MagicMock(spec=OperationGuard)
     driver = Mock()
     result = SessionModelCatalog(
         session_id="thread",
@@ -71,10 +85,10 @@ def model_api() -> tuple[FastAPI, MagicMock, Mock]:
     driver.update_model.return_value = result
     app = FastAPI()
     app.include_router(channel_router, prefix="/api")
-    app.state.http_dependencies = SimpleNamespace(room_store=store, session_driver=driver)
+    app.state.http_dependencies = SimpleNamespace(scope=scope, guard=guard, session_driver=driver)
     app.state.logger = logging.getLogger(__name__)
     register_exception_handlers(app)
-    return app, store, driver
+    return app, repos, driver
 
 
 def request(
@@ -95,9 +109,9 @@ def request(
 
 
 def test_model_api_uses_channel_scope_and_camel_case(
-    model_api: tuple[FastAPI, MagicMock, Mock],
+    model_api: tuple[FastAPI, Mock, Mock],
 ) -> None:
-    app, store, driver = model_api
+    app, repos, driver = model_api
     response = request(app)
     assert response.status_code == 200
     assert response.json() == {
@@ -113,7 +127,7 @@ def test_model_api_uses_channel_scope_and_camel_case(
             }
         ],
     }
-    store.for_channel.assert_called_once_with("channel")
+    repos.members.list_members.assert_called_once_with("room", "channel")
     driver.model_catalog.assert_called_once_with("thread")
     assert request(app, "PATCH", body={"sessionId": "thread", "model": "model"}).status_code == 200
     driver.update_model.assert_called_once_with(
@@ -123,11 +137,11 @@ def test_model_api_uses_channel_scope_and_camel_case(
 
 @pytest.mark.parametrize("failure", ["missing", "rejected", "unknown", "validation", "rebound"])
 def test_model_api_errors_follow_safe_contract(
-    model_api: tuple[FastAPI, MagicMock, Mock], failure: str
+    model_api: tuple[FastAPI, Mock, Mock], failure: str
 ) -> None:
     app, _, driver = model_api
     if failure == "rejected":
-        driver.update_model.side_effect = SessionModelRejected(
+        driver.update_model.side_effect = SessionModelRejectedError(
             "模型切换请求未被接受", code="session_model_update_rejected"
         )
     elif failure == "unknown":

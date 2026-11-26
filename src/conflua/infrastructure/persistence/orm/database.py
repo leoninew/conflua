@@ -1,32 +1,38 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from conflua.infrastructure.persistence.migrations import check_database_revision
-from conflua.infrastructure.persistence.sqlite import create_sqlite_engine
-from conflua.infrastructure.persistence.transaction import SQLAlchemyTransaction
+from conflua.infrastructure.persistence.orm.dialect import create_sqlite_engine
+from conflua.infrastructure.persistence.orm.transaction import SQLAlchemyTransaction
 
 
 class Database:
     """Own the process engine and lend serial, explicitly bounded sessions."""
 
-    def __init__(self, path: Path, *, engine: Engine | None = None) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        engine: Engine | None = None,
+        schema_check: Callable[[Connection], None] | None = None,
+    ) -> None:
         self.path = path.expanduser().resolve()
         if engine is None and not self.path.is_file():
-            raise RuntimeError("Room database is missing; run `python -m conflua.migrate`")
+            raise RuntimeError(f"Database file is missing: {self.path}")
         self.engine = engine if engine is not None else create_sqlite_engine(self.path)
         self._sessions = sessionmaker(
             self.engine, autoflush=False, expire_on_commit=False, autobegin=False
         )
-        try:
-            with self.read() as session:
-                check_database_revision(session.connection())
-        except BaseException:
-            self.close()
-            raise
+        if schema_check is not None:
+            try:
+                with self.read() as session:
+                    schema_check(session.connection())
+            except BaseException:
+                self.close()
+                raise
 
     def _open_session(self, *, write: bool) -> Session:
         session = self._sessions()
@@ -44,7 +50,9 @@ class Database:
         return SQLAlchemyTransaction(lambda: self._open_session(write=True))
 
     @contextmanager
-    def read(self, transaction: SQLAlchemyTransaction | None = None) -> Iterator[Session]:
+    def read(
+        self, transaction: SQLAlchemyTransaction | None = None
+    ) -> Generator[Session, None, None]:
         if transaction is not None:
             transaction.ensure_open()
             if transaction.session is not None:
@@ -57,7 +65,9 @@ class Database:
             session.close()
 
     @contextmanager
-    def write(self, transaction: SQLAlchemyTransaction | None = None) -> Iterator[Session]:
+    def write(
+        self, transaction: SQLAlchemyTransaction | None = None
+    ) -> Generator[Session, None, None]:
         if transaction is not None:
             yield transaction.begin()
             return

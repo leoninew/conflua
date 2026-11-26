@@ -7,21 +7,23 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 
+from conflua.application.channels.ports import ChannelRepository
 from conflua.application.dto.members import MemberInterruptResult
-from conflua.application.members.sessions import (
-    SessionInterruptRejected,
+from conflua.application.errors.members import (
+    SessionInterruptRejectedError,
     SessionUnavailableError,
 )
-from conflua.domain.rooms.errors import RoomNotFoundError
-from conflua.domain.rooms.models import Member, Room, RoomState
+from conflua.application.members.ports import MemberRepository
+from conflua.application.persistence import Repositories
+from conflua.application.rooms.ports import RoomRepository
+from conflua.application.transactions import OperationGuard, RepositoryScope
+from conflua.domain.rooms.models import Channel, Member, Room, RoomState
 from conflua.interfaces.http.exception_handlers import register_exception_handlers
 from conflua.interfaces.http.rooms.routes import channel_router
 
 
 @pytest.fixture
-def interrupt_api() -> tuple[FastAPI, MagicMock, Mock]:
-    store = MagicMock()
-    scoped = store.for_channel.return_value
+def interrupt_api() -> tuple[FastAPI, Mock, Mock]:
     state = RoomState(
         room=Room(
             id="room",
@@ -44,23 +46,34 @@ def interrupt_api() -> tuple[FastAPI, MagicMock, Mock]:
             )
         ],
     )
-    repository = scoped.read.return_value.__enter__.return_value
+    repos = Mock(spec=Repositories)
+    repos.rooms = Mock(spec=RoomRepository)
+    repos.rooms.room.return_value = state.room
+    repos.channels = Mock(spec=ChannelRepository)
+    repos.channels.channel.return_value = Channel(
+        id="channel",
+        room_id="room",
+        name="Channel",
+        description="",
+        working_path="D:/worktree",
+        is_default=False,
+        workspace_kind="worktree",
+    )
+    repos.members = Mock(spec=MemberRepository)
+    repos.members.list_members.return_value = state.members
+    repos.members.list_sessions.side_effect = AssertionError("Single-member reads must be scoped")
 
-    def member(room_id: str, member_id: str) -> Member:
-        if member_id != "member":
-            raise RoomNotFoundError("成员不存在", code="member_not_found")
-        return state.members[0]
-
-    repository.member.side_effect = member
-    repository.resources.side_effect = AssertionError("Single-member reads must be scoped")
+    scope = MagicMock(spec=RepositoryScope)
+    scope.read.return_value.__enter__.return_value = repos
+    guard = MagicMock(spec=OperationGuard)
     driver = Mock()
     driver.interrupt.return_value = MemberInterruptResult(status="interrupted", turn_id="turn")
     app = FastAPI()
     app.include_router(channel_router, prefix="/api")
-    app.state.http_dependencies = SimpleNamespace(room_store=store, session_driver=driver)
+    app.state.http_dependencies = SimpleNamespace(scope=scope, guard=guard, session_driver=driver)
     app.state.logger = logging.getLogger(__name__)
     register_exception_handlers(app)
-    return app, store, driver
+    return app, repos, driver
 
 
 def request(
@@ -79,23 +92,23 @@ def request(
 
 
 def test_http_interrupt_uses_channel_scoped_binding_and_returns_final_result(
-    interrupt_api: tuple[FastAPI, MagicMock, Mock],
+    interrupt_api: tuple[FastAPI, Mock, Mock],
 ) -> None:
-    app, store, driver = interrupt_api
+    app, repos, driver = interrupt_api
     response = request(app)
     assert response.status_code == 200
     assert response.json() == {"status": "interrupted", "turnId": "turn"}
-    store.for_channel.assert_called_once_with("channel")
+    repos.members.list_members.assert_called_once_with("room", "channel")
     driver.interrupt.assert_called_once_with("thread")
 
 
 @pytest.mark.parametrize("failure", ["missing", "unsupported", "unknown"])
 def test_http_interrupt_errors_keep_safe_contract_and_request_id(
-    interrupt_api: tuple[FastAPI, MagicMock, Mock], failure: str
+    interrupt_api: tuple[FastAPI, Mock, Mock], failure: str
 ) -> None:
     app, _, driver = interrupt_api
     if failure == "unsupported":
-        driver.interrupt.side_effect = SessionInterruptRejected(
+        driver.interrupt.side_effect = SessionInterruptRejectedError(
             "当前会话不支持打断", code="session_interrupt_unsupported"
         )
     elif failure == "unknown":

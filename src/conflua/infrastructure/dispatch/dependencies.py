@@ -9,11 +9,11 @@ from conflua.infrastructure.dispatch.delivery import DeliveryRunner
 from conflua.infrastructure.dispatch.lock import SubmitterLock
 from conflua.infrastructure.dispatch.presence import MemberPresenceRunner
 from conflua.infrastructure.images.files import FileImageStore
-from conflua.infrastructure.persistence.database import Database
 from conflua.infrastructure.persistence.dependencies import (
-    create_delivery_store,
-    create_room_store,
+    create_operation_guard,
+    create_repository_scope,
 )
+from conflua.infrastructure.persistence.orm.database import Database
 
 
 def create_delivery_runner(
@@ -23,16 +23,15 @@ def create_delivery_runner(
     concurrency: int,
     request_presence: Callable[[str], None],
 ) -> DeliveryRunner:
-    store = create_delivery_store(database)
+    service = DeliveryService(
+        create_repository_scope(database),
+        driver,
+        logger,
+        FileImageStore(database.path.parent / "rooms"),
+        request_presence=request_presence,
+    )
     return DeliveryRunner(
-        store,
-        DeliveryService(
-            store,
-            driver,
-            logger,
-            FileImageStore(database.path.parent / "rooms"),
-            request_presence=request_presence,
-        ),
+        service,
         SubmitterLock(database.path),
         logger,
         concurrency,
@@ -42,4 +41,7 @@ def create_delivery_runner(
 def create_presence_runner(
     database: Database, driver: SessionDriver, logger: logging.Logger
 ) -> MemberPresenceRunner:
-    return MemberPresenceRunner(MemberService(create_room_store(database), driver), logger)
+    return MemberPresenceRunner(
+        MemberService(create_repository_scope(database), create_operation_guard(database), driver),
+        logger,
+    )

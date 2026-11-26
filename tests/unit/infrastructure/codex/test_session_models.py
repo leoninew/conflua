@@ -5,8 +5,10 @@ import pytest
 from pytest import MonkeyPatch
 
 from conflua.application.dto.session_models import SessionModelCatalog, UpdateSessionModel
-from conflua.application.members.sessions import SessionModelRejected, SessionUnavailableError
-from conflua.infrastructure.codex.driver import CodexDriver, ProxyRpc, RpcRejected
+from conflua.application.errors.members import SessionModelRejectedError, SessionUnavailableError
+from conflua.infrastructure.codex.driver import CodexDriver
+from conflua.infrastructure.codex.errors import RpcRejectedError
+from conflua.infrastructure.codex.rpc import ProxyRpc
 
 
 def metadata(**changes: Any) -> dict[str, Any]:
@@ -104,7 +106,7 @@ def test_invalid_session_never_reads_catalog_or_writes(
     model_rpc: Mock, changes: dict[str, Any]
 ) -> None:
     model_rpc.call.return_value = metadata(**changes)
-    with pytest.raises(SessionModelRejected):
+    with pytest.raises(SessionModelRejectedError):
         update(CodexDriver(["unused"], 1))
     assert model_rpc.call.call_count == 1
 
@@ -139,14 +141,14 @@ def test_switch_preserves_supported_effort_or_uses_default_and_confirms(
 
 def test_unavailable_model_never_submits(model_rpc: Mock) -> None:
     model_rpc.call.side_effect = [metadata(), {"data": []}]
-    with pytest.raises(SessionModelRejected) as caught:
+    with pytest.raises(SessionModelRejectedError) as caught:
         update(CodexDriver(["unused"], 1))
     assert caught.value.code == "session_model_not_available"
     assert model_rpc.call.call_count == 2
 
 
 def test_rebound_request_never_reaches_rpc(model_rpc: Mock) -> None:
-    with pytest.raises(SessionModelRejected):
+    with pytest.raises(SessionModelRejectedError):
         CodexDriver(["unused"], 1).update_model(
             "other", UpdateSessionModel(session_id="thread", model="new")
         )
@@ -160,8 +162,12 @@ def test_same_current_model_does_not_write(model_rpc: Mock) -> None:
 
 
 def test_explicit_rejection_is_safe_and_not_retried(model_rpc: Mock) -> None:
-    model_rpc.call.side_effect = [metadata(), {"data": [model()]}, RpcRejected("private", -32600)]
-    with pytest.raises(SessionModelRejected) as caught:
+    model_rpc.call.side_effect = [
+        metadata(),
+        {"data": [model()]},
+        RpcRejectedError("private", -32600),
+    ]
+    with pytest.raises(SessionModelRejectedError) as caught:
         update(CodexDriver(["unused"], 1))
     assert caught.value.code == "session_model_update_rejected"
     assert "private" not in str(caught.value)

@@ -1,5 +1,5 @@
-from conflua.application.dto.images import UploadedImage
-from conflua.application.images.ports import ImageStore, StoredImage
+from conflua.application.dto.images import StoredImage, UploadedImage
+from conflua.application.images.ports import ImageStore
 from conflua.application.rooms.ports import RoomQueries
 
 

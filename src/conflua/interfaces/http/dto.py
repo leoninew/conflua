@@ -1,0 +1,40 @@
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from pydantic import BaseModel
+
+from conflua.application.capabilities.ports import CapabilityDriver
+from conflua.application.channels.service import ChannelService
+from conflua.application.delivery.ports import QueueDriver
+from conflua.application.images.ports import ImageStore
+from conflua.application.members.sessions import SessionDriver
+from conflua.application.persistence import Repositories
+from conflua.application.transactions import OperationGuard, RepositoryScope
+from conflua.interfaces.http.transactions import RequestTransaction
+
+
+@dataclass(frozen=True)
+class HttpLogging:
+    body_limit: int
+    request_begin: str
+    request_body: str
+    request_end: str
+    request_failed: str
+    response_body: str
+
+
+@dataclass(frozen=True)
+class HttpDependencies:
+    request_scope: Callable[[RequestTransaction], RepositoryScope[Repositories]]
+    request_channel_service: Callable[[RequestTransaction], ChannelService]
+    scope: RepositoryScope[Repositories]
+    guard: OperationGuard
+    session_driver: SessionDriver
+    queue_driver: QueueDriver
+    capability_driver: CapabilityDriver
+    logging: HttpLogging
+    image_store: ImageStore | None = None
+
+
+class AppInfo(BaseModel):
+    version: str

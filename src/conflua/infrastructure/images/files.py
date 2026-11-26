@@ -6,7 +6,8 @@ from uuid import uuid4
 
 from PIL import Image, UnidentifiedImageError
 
-from conflua.application.images.ports import MAX_IMAGE_BYTES, StoredImage
+from conflua.application.dto.images import StoredImage
+from conflua.application.images.ports import MAX_IMAGE_BYTES
 from conflua.domain.identifiers import is_tsid
 from conflua.domain.rooms.errors import RoomInputError, RoomNotFoundError
 

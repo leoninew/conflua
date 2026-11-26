@@ -1,16 +1,8 @@
-from dataclasses import dataclass
-from pathlib import Path
 from typing import Protocol
 
+from conflua.application.dto.images import StoredImage
+
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
-
-
-@dataclass(frozen=True)
-class StoredImage:
-    id: str
-    path: Path
-    media_type: str
-    size: int
 
 
 class ImageStore(Protocol):

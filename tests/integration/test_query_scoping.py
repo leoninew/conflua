@@ -1,17 +1,38 @@
+import logging
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
+from conflua.application.channels.ports import WorktreeDriver
+from conflua.application.channels.service import ChannelService
+from conflua.application.desktop.queries import DesktopExitNotificationReader
 from conflua.application.dto.delivery import ReceivedInput
 from conflua.application.dto.desktop import ShutdownNotificationTarget
-from conflua.application.dto.members import SessionChannel
+from conflua.application.dto.members import SessionInfo
 from conflua.application.dto.messages import MessageUpdatesQuery
+from conflua.application.members.service import MemberService
+from conflua.application.members.sessions import SessionDriver
+from conflua.application.persistence import (
+    Repositories,
+    build_activity,
+    load_room_state,
+    record_delivery_events,
+)
+from conflua.application.rooms.queries import RoomReader
+from conflua.application.transactions import OperationGuard, RepositoryScope
+from conflua.domain.rooms.members import active_member, active_session_bindings
 from conflua.domain.rooms.models import Member
-from conflua.infrastructure.persistence.models import (
-    Base,
+from conflua.infrastructure.persistence.orm.base import Base
+from conflua.infrastructure.persistence.repositories import SQLAlchemyRepositories
+from conflua.infrastructure.persistence.repositories.deliveries import SQLAlchemyDeliveryRepository
+from conflua.infrastructure.persistence.repositories.messages import SQLAlchemyMessageRepository
+from conflua.infrastructure.persistence.schema.models import (
     ChannelRecord,
     DeliveryRecord,
     MemberRecord,
@@ -21,10 +42,6 @@ from conflua.infrastructure.persistence.models import (
     RoomRecord,
     SessionRecord,
 )
-from conflua.infrastructure.persistence.repositories.channels import SQLAlchemyChannelRepository
-from conflua.infrastructure.persistence.repositories.deliveries import SQLAlchemyDeliveryRepository
-from conflua.infrastructure.persistence.repositories.messages import SQLAlchemyMessageRepository
-from conflua.infrastructure.persistence.repositories.rooms import SQLAlchemyRoomRepository
 
 pytestmark = pytest.mark.integration
 
@@ -44,6 +61,28 @@ OTHER_CHANNEL_MESSAGE = "0000000000215"
 UNREQUESTED = "0000000000216"
 DELETED_MESSAGE = "0000000000217"
 HUMAN = "0000000000218"
+
+
+class _SessionScope(RepositoryScope[Repositories]):
+    def __init__(self, session: Session) -> None:
+        self._repos = SQLAlchemyRepositories(session)
+
+    @contextmanager
+    def read(self) -> Iterator[Repositories]:
+        yield self._repos
+
+    @contextmanager
+    def write(self) -> Iterator[Repositories]:
+        yield self._repos
+
+
+def _noop_guard() -> MagicMock:
+    guard = MagicMock(spec=OperationGuard)
+    guard.room.return_value.__enter__.return_value = None
+    guard.room.return_value.__exit__.return_value = None
+    guard.session.return_value.__enter__.return_value = None
+    guard.session.return_value.__exit__.return_value = None
+    return guard
 
 
 @pytest.fixture
@@ -110,10 +149,11 @@ def scoped_session() -> Iterator[Session]:
 def test_channel_sessions_include_history_but_exclude_other_channel(
     scoped_session: Session,
 ) -> None:
-    repository = SQLAlchemyRoomRepository(scoped_session, DEFAULT_CHANNEL)
-    assert {info.id for info in repository.resources(ROOM_ID).sessions} == {CURRENT, HISTORICAL}
-    assert repository.active_bindings(ROOM_ID) == {CURRENT: CURRENT}
-    assert repository.member(ROOM_ID, CURRENT).session_id == CURRENT
+    repos = SQLAlchemyRepositories(scoped_session)
+    state = load_room_state(repos, ROOM_ID, DEFAULT_CHANNEL)
+    assert {info.id for info in state.sessions} == {CURRENT, HISTORICAL}
+    assert active_session_bindings(state.members) == {CURRENT: CURRENT}
+    assert active_member(state.members, CURRENT).session_id == CURRENT
 
 
 def test_navigation_heads_only_include_live_incoming_messages_in_active_channels(
@@ -171,11 +211,14 @@ def test_navigation_heads_only_include_live_incoming_messages_in_active_channels
                 deleted_at=now if deleted else None,
             )
         )
-    repo = SQLAlchemyRoomRepository(scoped_session, DEFAULT_CHANNEL)
+    scoped_session.flush()
+    scope = _SessionScope(scoped_session)
+    reader = RoomReader(scope)
+    desktop = DesktopExitNotificationReader(scope)
 
     def heads() -> dict[tuple[str, str], int]:
         return {
-            (row.room_id, row.channel_id): row.latest_seq for row in repo.channel_message_heads()
+            (row.room_id, row.channel_id): row.latest_seq for row in reader.channel_message_heads()
         }
 
     assert heads() == {
@@ -183,7 +226,7 @@ def test_navigation_heads_only_include_live_incoming_messages_in_active_channels
         (ROOM_ID, DEFAULT_CHANNEL): 0,
         (SECOND_ROOM_ID, DEFAULT_CHANNEL): 8,
     }
-    assert repo.notification_targets(now) == [
+    assert desktop.notification_targets(now) == [
         ShutdownNotificationTarget(ROOM_ID, (ELSEWHERE,), OTHER_CHANNEL)
     ]
     channel_record = scoped_session.get(ChannelRecord, (ROOM_ID, OTHER_CHANNEL))
@@ -191,6 +234,7 @@ def test_navigation_heads_only_include_live_incoming_messages_in_active_channels
     assert channel_record and room_record
     channel_record.is_deleted = room_record.is_deleted = True
     channel_record.deleted_at = room_record.deleted_at = now
+    scoped_session.flush()
     assert heads() == {(ROOM_ID, DEFAULT_CHANNEL): 0}
 
 
@@ -210,7 +254,9 @@ def test_receipt_updates_unconfirmed_delivery_and_records_event(scoped_session: 
     scoped_session.flush()
     repository = SQLAlchemyDeliveryRepository(scoped_session)
     receipt = ReceivedInput("client-message", "item", "turn")
-    assert repository.confirm_input(ELSEWHERE, receipt)
+    changed = repository.confirm_input(ELSEWHERE, receipt)
+    assert changed
+    record_delivery_events(SQLAlchemyRepositories(scoped_session), changed)
     scoped_session.refresh(delivery)
     assert (delivery.status, delivery.received_item_id, delivery.received_turn_id) == (
         "received",
@@ -225,10 +271,16 @@ def test_targeted_observation_updates_current_bindings(scoped_session: Session) 
     assert shared is not None
     shared.session_id = CURRENT
     scoped_session.flush()
-    repository = SQLAlchemyRoomRepository(scoped_session, DEFAULT_CHANNEL)
-    now = datetime.now(UTC)
-    repository.save_bound_session_observation(CURRENT, "busy", "active", now, "Worker")
-    assert repository.member(ROOM_ID, CURRENT).presence == "busy"
+
+    driver = Mock(spec=SessionDriver)
+    driver.inspect.return_value = SessionInfo(CURRENT, "codex", "Worker", "active")
+    MemberService(_SessionScope(scoped_session), _noop_guard(), driver).refresh_session_presence(
+        CURRENT, logging.getLogger("tests.query-scoping")
+    )
+
+    members = SQLAlchemyRepositories(scoped_session).members
+    current_member = members.get_member(ROOM_ID, DEFAULT_CHANNEL, CURRENT)
+    assert current_member is not None and current_member.presence == "busy"
     session_record = scoped_session.get(SessionRecord, (ROOM_ID, CURRENT))
     assert session_record is not None
     assert (session_record.presence, session_record.name) == ("busy", "Worker")
@@ -236,23 +288,29 @@ def test_targeted_observation_updates_current_bindings(scoped_session: Session) 
         DEFAULT_CHANNEL,
         OTHER_CHANNEL,
     }
+    scoped_session.refresh(shared)
     assert shared.presence == "busy"
 
 
 @pytest.mark.parametrize("name", [None, OTHER_CHANNEL, "Finished API"])
 def test_archive_persists_name_and_status_without_removing_channel_history(
-    scoped_session: Session, name: str | None
+    scoped_session: Session, name: str | None, tmp_path: Path
 ) -> None:
-    repository = SQLAlchemyChannelRepository(scoped_session, OTHER_CHANNEL)
-    archived = repository.archive(ROOM_ID, OTHER_CHANNEL, name=name)
+    service = ChannelService(
+        _SessionScope(scoped_session),
+        _noop_guard(),
+        Mock(spec=WorktreeDriver),
+        tmp_path / "worktrees",
+    )
+    archived = service.archive(ROOM_ID, OTHER_CHANNEL, name=name)
     assert archived.name == (name or OTHER_CHANNEL)
     assert archived.status == "archived"
     assert archived.archived_at is not None
 
     scoped_session.expire_all()
-    assert [channel.id for channel in repository.channels(ROOM_ID)] == [DEFAULT_CHANNEL]
-    assert repository.channel(ROOM_ID, OTHER_CHANNEL) == archived
-    assert repository.archive(ROOM_ID, OTHER_CHANNEL, name=name) == archived
+    assert [channel.id for channel in service.channels(ROOM_ID)] == [DEFAULT_CHANNEL]
+    assert service.channel(ROOM_ID, OTHER_CHANNEL) == archived
+    assert service.archive(ROOM_ID, OTHER_CHANNEL, name=name) == archived
     assert scoped_session.get(MemberRecord, (ROOM_ID, ELSEWHERE, OTHER_CHANNEL)) is not None
     assert [event.entity_id for event in scoped_session.scalars(select(RoomEventRecord))] == [
         OTHER_CHANNEL
@@ -328,13 +386,22 @@ def test_joined_channels_are_room_scoped_and_exclude_inactive_memberships(
     )
     scoped_session.flush()
 
-    result = SQLAlchemyRoomRepository(scoped_session, channel_id).joined_channels(ROOM_ID)
+    repos = SQLAlchemyRepositories(scoped_session)
+    active_channel_ids = {
+        ch.id for ch in repos.channels.list_active(ROOM_ID, workspace_path="/project")
+    }
+    joined_by_session: dict[str, list[str]] = {}
+    for session_id, ch_id, _member_id in repos.members.active_bindings_in_room(ROOM_ID):
+        if ch_id in active_channel_ids:
+            joined_by_session.setdefault(session_id, []).append(ch_id)
 
-    expected = {CURRENT: [SessionChannel(id=DEFAULT_CHANNEL, name=DEFAULT_CHANNEL)]}
+    expected = {CURRENT: [DEFAULT_CHANNEL]}
     if other_state == "active":
-        expected[CURRENT].append(SessionChannel(id=OTHER_CHANNEL, name=OTHER_CHANNEL))
-        expected[ELSEWHERE] = [SessionChannel(id=OTHER_CHANNEL, name=OTHER_CHANNEL)]
-    assert result == expected
+        expected[CURRENT].append(OTHER_CHANNEL)
+        expected[ELSEWHERE] = [OTHER_CHANNEL]
+    assert {k: sorted(v) for k, v in joined_by_session.items()} == {
+        k: sorted(v) for k, v in expected.items()
+    }
 
 
 @pytest.mark.parametrize("retain", [False, True])
@@ -376,8 +443,9 @@ def test_event_message_query_applies_all_filters_and_bounds_retained_ids(
         )
     )
     scoped_session.flush()
-    result = SQLAlchemyMessageRepository(scoped_session, DEFAULT_CHANNEL).message_updates(
+    result = SQLAlchemyMessageRepository(scoped_session).list_updates(
         ROOM_ID,
+        DEFAULT_CHANNEL,
         MessageUpdatesQuery(
             message_ids=[row[0] for row in fixtures if row[0] != UNREQUESTED],
             retained_ids=[WRONG_KEYWORD, OTHER_CHANNEL_MESSAGE, UNREQUESTED, DELETED_MESSAGE]
@@ -393,6 +461,5 @@ def test_event_message_query_applies_all_filters_and_bounds_retained_ids(
 
 
 def test_activity_summarizes_new_channel(scoped_session: Session) -> None:
-    repository = SQLAlchemyRoomRepository(scoped_session, DEFAULT_CHANNEL)
-    activity = repository.activity(ROOM_ID)
+    activity = build_activity(SQLAlchemyRepositories(scoped_session), ROOM_ID, DEFAULT_CHANNEL)
     assert activity.summary.total_messages == 0

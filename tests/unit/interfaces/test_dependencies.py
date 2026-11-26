@@ -1,26 +1,40 @@
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 from starlette.requests import Request
 
-from conflua.application.rooms.ports import RoomStore
-from conflua.interfaces.dto import HttpDependencies, HttpLogging
+from conflua.application.context.queries import ContextReader
+from conflua.application.context.service import ContextService
+from conflua.application.persistence import Repositories
+from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.interfaces.http.channels.dependencies import get_channel_service
-from conflua.interfaces.http.persistence import get_independent_room_store, get_room_store
+from conflua.interfaces.http.dto import HttpDependencies, HttpLogging
+from conflua.interfaces.http.persistence import (
+    get_context_queries,
+    get_context_service,
+    get_global_scope,
+    get_independent_scope,
+    get_operation_guard,
+    get_request_scope,
+)
 from conflua.interfaces.http.transactions import RequestTransaction
 
 
 def test_providers_separate_request_transactions_from_rpc_scopes() -> None:
     transaction = Mock(spec=RequestTransaction)
-    request_store = Mock(spec=RoomStore)
-    independent_store = Mock(spec=RoomStore)
-    factory = Mock(return_value=request_store)
+    repos = Mock(spec=Repositories)
+    request_scope = MagicMock(spec=RepositoryScope)
+    request_scope.read.return_value.__enter__.return_value = repos
+    independent_scope = MagicMock(spec=RepositoryScope)
+    independent_scope.read.return_value.__enter__.return_value = repos
+    guard = Mock(spec=OperationGuard)
+    factory = Mock(return_value=request_scope)
     channel_factory = Mock()
     dependencies = HttpDependencies(
-        request_room_store=factory,
+        request_scope=factory,
         request_channel_service=channel_factory,
-        room_store=independent_store,
-        context_for_channel=Mock(),
+        scope=independent_scope,
+        guard=guard,
         session_driver=Mock(),
         queue_driver=Mock(),
         capability_driver=Mock(),
@@ -35,11 +49,20 @@ def test_providers_separate_request_transactions_from_rpc_scopes() -> None:
         }
     )
 
-    assert get_room_store(request) is request_store
+    assert get_request_scope(request) is request_scope
     factory.assert_called_once_with(transaction)
     assert get_channel_service(request) is channel_factory.return_value
     channel_factory.assert_called_once_with(transaction)
+    assert get_operation_guard(request) is guard
+    assert get_global_scope(request) is independent_scope
     request.scope["path_params"] = {"channel_id": "channel-api"}
-    assert get_independent_room_store(request) is independent_store.for_channel.return_value
-    independent_store.for_channel.assert_called_once_with("channel-api")
+    assert get_independent_scope(request) is independent_scope
+    context_service = get_context_service(request, request_scope)
+    context_queries = get_context_queries(request, request_scope)
+    assert (
+        isinstance(context_service, ContextService) and context_service.channel_id == "channel-api"
+    )
+    assert (
+        isinstance(context_queries, ContextReader) and context_queries.channel_id == "channel-api"
+    )
     transaction.finish.assert_not_called()

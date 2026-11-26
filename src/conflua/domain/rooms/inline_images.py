@@ -1,20 +1,13 @@
 import re
-from dataclasses import dataclass
 
 from conflua.domain.identifiers import TSID_BODY
 from conflua.domain.rooms.markdown import inline_matches
+from conflua.domain.rooms.models import InlineImage
 
 _IMAGE_LINK = re.compile(
     r"!\[(?:\\[^\r\n]|[^\]\\\r\n])*\]"
     rf"\((/api/room/({TSID_BODY})/channel/({TSID_BODY})/image/(img-[a-f0-9]{{32}}))\)"
 )
-
-
-@dataclass(frozen=True)
-class InlineImage:
-    start: int
-    end: int
-    id: str
 
 
 def inline_images(content: str, room_id: str, channel_id: str) -> list[InlineImage]:

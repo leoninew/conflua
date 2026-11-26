@@ -5,7 +5,6 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from conflua.application.delivery.ports import DeliveryRepository
 from conflua.application.delivery.service import DeliveryService
 from conflua.application.dto.delivery import ActivationWork, ClaimedDelivery, DeliveryOutcome
 from conflua.infrastructure.dispatch.delivery import DeliveryRunner
@@ -17,22 +16,21 @@ from conflua.infrastructure.dispatch.lock import SubmitterLock
 def test_dispatch_fairness_remains_bounded_without_real_waits(
     monkeypatch: pytest.MonkeyPatch, concurrency: int, mode: str
 ) -> None:
-    store = Mock(spec=DeliveryRepository)
-    store.claim_activation_work.return_value = None
-    service = Mock(spec=DeliveryService)
+    coordinator = Mock(spec=DeliveryService)
+    coordinator.claim_activation_work.return_value = None
     lock = Mock(spec=SubmitterLock)
     lock.acquire.return_value = True
-    store.claim_delivery.return_value = (
+    coordinator.claim_delivery.return_value = (
         None if mode == "only-observe" else Mock(spec=ClaimedDelivery)
     )
     if mode != "only-observe":
-        store.claim_delivery.return_value.delivery = Mock(target_session_id="target")
-    store.unconfirmed_inputs.return_value = (
+        coordinator.claim_delivery.return_value.delivery = Mock(target_session_id="target")
+    coordinator.unconfirmed_inputs.return_value = (
         {} if mode == "only-submit" else {"first": {"one"}, "second": {"two"}, "third": {"three"}}
     )
     pool = MagicMock()
     pool.__enter__.return_value = pool
-    runner = DeliveryRunner(store, service, lock, logging.getLogger("tests.runner"), concurrency)
+    runner = DeliveryRunner(coordinator, lock, logging.getLogger("tests.runner"), concurrency)
     stop = Mock()
     runner.stop = stop
     ticks = 0
@@ -43,7 +41,7 @@ def test_dispatch_fairness_remains_bounded_without_real_waits(
         assert len(in_flight) < concurrency
         session_id = None
         kind = "submit"
-        if operation is service.observe:
+        if operation is coordinator.observe:
             kind = "observe"
             assert isinstance(args[0], str)
             session_id = args[0]
@@ -87,7 +85,7 @@ def test_dispatch_fairness_remains_bounded_without_real_waits(
         assert set(kinds) == {"observe"}
     else:
         assert set(kinds) == {"submit"}
-    service.recover.assert_called_once_with()
+    coordinator.recover.assert_called_once_with()
     lock.release.assert_called_once_with()
     assert all(future.done() for _, _, future in tasks)
 
@@ -97,8 +95,7 @@ def test_dispatch_fairness_remains_bounded_without_real_waits(
 def test_due_first_activation_checks_cannot_starve_submissions_or_observations(
     monkeypatch: pytest.MonkeyPatch, concurrency: int, include_save: bool
 ) -> None:
-    store = Mock(spec=DeliveryRepository)
-    service = Mock(spec=DeliveryService)
+    coordinator = Mock(spec=DeliveryService)
     lock = Mock(spec=SubmitterLock)
     lock.acquire.return_value = True
     work = Mock(spec=ClaimedDelivery)
@@ -116,14 +113,14 @@ def test_due_first_activation_checks_cannot_starve_submissions_or_observations(
             return unsaved
         return None if "pending" in excluded else work
 
-    store.claim_delivery.side_effect = claim
-    store.claim_activation_work.side_effect = lambda excluded: (
+    coordinator.claim_delivery.side_effect = claim
+    coordinator.claim_activation_work.side_effect = lambda excluded: (
         None if "activation" in excluded else activation
     )
-    store.unconfirmed_inputs.return_value = {"observer": {"client"}}
+    coordinator.unconfirmed_inputs.return_value = {"observer": {"client"}}
     pool = MagicMock()
     pool.__enter__.return_value = pool
-    runner = DeliveryRunner(store, service, lock, logging.getLogger("tests.runner"), concurrency)
+    runner = DeliveryRunner(coordinator, lock, logging.getLogger("tests.runner"), concurrency)
     stop = Mock()
     runner.stop = stop
     ticks = 0
@@ -133,15 +130,15 @@ def test_due_first_activation_checks_cannot_starve_submissions_or_observations(
     def submit(operation: object, *args: object) -> Future[DeliveryOutcome | None]:
         kind = (
             "activation"
-            if operation is service.check_activation
+            if operation is coordinator.check_activation
             else "submit"
-            if operation is service.submit
+            if operation is coordinator.submit
             else "save"
-            if operation is service.complete
+            if operation is coordinator.complete
             else "observe"
         )
         future: Future[DeliveryOutcome | None] = Future()
-        result = pending_result if operation is service.complete or args[0] is unsaved else None
+        result = pending_result if operation is coordinator.complete or args[0] is unsaved else None
         tasks.append((kind, future, result))
         scheduled_at.append((ticks, "initial-save" if args[0] is unsaved else kind))
         return future
@@ -180,17 +177,20 @@ def test_due_first_activation_checks_cannot_starve_submissions_or_observations(
 def test_due_observations_survive_full_capacity_until_a_slot_is_released(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store = Mock(spec=DeliveryRepository)
-    store.claim_activation_work.return_value = None
-    store.claim_delivery.return_value = Mock(spec=ClaimedDelivery)
-    store.claim_delivery.return_value.delivery = Mock(target_session_id="target")
-    store.unconfirmed_inputs.side_effect = [{}, {"session": {"client"}}, {"session": {"client"}}]
-    service = Mock(spec=DeliveryService)
+    coordinator = Mock(spec=DeliveryService)
+    coordinator.claim_activation_work.return_value = None
+    coordinator.claim_delivery.return_value = Mock(spec=ClaimedDelivery)
+    coordinator.claim_delivery.return_value.delivery = Mock(target_session_id="target")
+    coordinator.unconfirmed_inputs.side_effect = [
+        {},
+        {"session": {"client"}},
+        {"session": {"client"}},
+    ]
     lock = Mock(spec=SubmitterLock)
     lock.acquire.return_value = True
     pool = MagicMock()
     pool.__enter__.return_value = pool
-    runner = DeliveryRunner(store, service, lock, logging.getLogger("tests.runner"), 1)
+    runner = DeliveryRunner(coordinator, lock, logging.getLogger("tests.runner"), 1)
     stop = Mock()
     runner.stop = stop
     ticks = 0
@@ -221,7 +221,7 @@ def test_due_observations_survive_full_capacity_until_a_slot_is_released(
 
     runner._run()
 
-    assert operations == [service.submit, service.observe]
+    assert operations == [coordinator.submit, coordinator.observe]
     lock.release.assert_called_once_with()
 
 
@@ -229,12 +229,11 @@ def test_due_observations_survive_full_capacity_until_a_slot_is_released(
 def test_session_stays_owned_until_activation_or_original_result_save_finishes(
     monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
-    store = Mock(spec=DeliveryRepository)
-    store.claim_activation_work.return_value = None
-    service = Mock(spec=DeliveryService)
+    coordinator = Mock(spec=DeliveryService)
+    coordinator.claim_activation_work.return_value = None
     lock = Mock(spec=SubmitterLock)
     lock.acquire.return_value = True
-    store.unconfirmed_inputs.return_value = {}
+    coordinator.unconfirmed_inputs.return_value = {}
     first = Mock(spec=ClaimedDelivery)
     first.delivery = Mock(target_session_id="target")
     following = Mock(spec=ClaimedDelivery)
@@ -244,7 +243,7 @@ def test_session_stays_owned_until_activation_or_original_result_save_finishes(
     outcome = DeliveryOutcome(first)
     pool = MagicMock()
     pool.__enter__.return_value = pool
-    runner = DeliveryRunner(store, service, lock, logging.getLogger("tests.runner"), 2)
+    runner = DeliveryRunner(coordinator, lock, logging.getLogger("tests.runner"), 2)
     stop = Mock()
     runner.stop = stop
     ticks = 0
@@ -283,13 +282,13 @@ def test_session_stays_owned_until_activation_or_original_result_save_finishes(
                     future.set_result(outcome)
                 elif ticks >= 4:
                     future.set_result(None)
-            elif operation is service.complete:
+            elif operation is coordinator.complete:
                 if ticks >= 4:
                     future.set_result(None)
             else:
                 future.set_result(None)
 
-    store.claim_delivery.side_effect = claim
+    coordinator.claim_delivery.side_effect = claim
     stop.is_set.side_effect = lambda: ticks >= 6
     stop.wait.side_effect = advance
     pool.submit.side_effect = submit
@@ -303,10 +302,13 @@ def test_session_stays_owned_until_activation_or_original_result_save_finishes(
     assert claimed == [first, other, following]
     assert any(0 < tick < 4 and "target" in excluded for tick, excluded in exclusions)
     assert (
-        sum(operation is service.submit and argument is first for operation, argument, _ in tasks)
+        sum(
+            operation is coordinator.submit and argument is first
+            for operation, argument, _ in tasks
+        )
         == 1
     )
-    assert sum(operation is service.complete for operation, _, _ in tasks) == (
+    assert sum(operation is coordinator.complete for operation, _, _ in tasks) == (
         stage == "save-retry"
     )
     assert all(future.done() for _, _, future in tasks)

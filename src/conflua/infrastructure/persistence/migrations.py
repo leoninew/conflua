@@ -9,12 +9,13 @@ from sqlalchemy.engine import Connection
 
 from conflua.resources import resource_root
 
-MIGRATION_HEAD = "remove_topics_roles_20261125"
+MIGRATION_HEAD = "member_tree_20261125"
 UPGRADEABLE_REVISIONS = {
     "schema_governance_20261119",
     "topic_templates_20261122",
     "topic_activation_20261123",
     "role_activation_20261123",
+    "remove_topics_roles_20261125",
 }
 
 

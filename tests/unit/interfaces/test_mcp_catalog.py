@@ -4,8 +4,9 @@ from urllib.request import Request
 import pytest
 from mcp.shared.exceptions import MCPError
 
-from conflua.interfaces.client import ConfluaClient, HttpResponse
+from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.mcp import create_mcp_server
+from conflua.interfaces.transport import HttpResponse
 
 
 def test_queue_clear_rejects_removed_filter_without_sending_a_request() -> None:
@@ -45,13 +46,21 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "room_events",
         "member_list",
         "member_sessions",
-        "member_add",
         "member_create",
+        "member_add",
+        "member_bind",
+        "member_unbind",
+        "session_create",
+        "session_get",
+        "session_models",
+        "session_close",
+        "session_bindings",
         "member_update",
         "member_interrupt",
         "member_model",
         "member_model_update",
         "member_delete",
+        "member_remove",
         "member_catalog",
         "member_context",
         "message_list",
@@ -89,6 +98,11 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "channel_archive",
         "channel_update",
         "channel_delete",
+        "session_create",
+        "session_get",
+        "session_models",
+        "session_close",
+        "session_bindings",
     }:
         assert "channel_id" in tools[name].input_schema["required"]
     assert "to_console" not in publish.input_schema["properties"]
@@ -98,10 +112,15 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "room_id",
         "channel_id",
         "name",
-        "model",
     }
-    assert "cwd" in create.input_schema["properties"]
-    assert create.annotations and create.annotations.open_world_hint
+    assert set(tools["session_create"].input_schema["required"]) == {"cwd", "model"}
+    add = tools["member_add"]
+    assert set(add.input_schema["required"]) == {
+        "room_id",
+        "channel_id",
+        "name",
+        "session",
+    }
     assert "member_id" not in tools["member_catalog"].input_schema["properties"]
     assert publish.annotations and publish.annotations.idempotent_hint
     for name in ("member_context", "member_sessions"):

@@ -5,16 +5,15 @@ from unittest.mock import MagicMock, Mock, call
 import pytest
 from pytest import MonkeyPatch
 
-from conflua.application.delivery.ports import InputHistoryUnavailable
 from conflua.application.dto.delivery import InputPage, ReceivedInput
-from conflua.application.members.sessions import SessionCreationRejected, SessionCreationUnknown
-from conflua.infrastructure.codex.driver import (
-    CodexDriver,
-    ProxyRpc,
-    RpcDisconnected,
-    RpcRejected,
-    _launch_command,
+from conflua.application.errors.delivery import InputHistoryUnavailableError
+from conflua.application.errors.members import (
+    SessionCreationRejectedError,
+    SessionCreationUnknownError,
 )
+from conflua.infrastructure.codex.driver import CodexDriver
+from conflua.infrastructure.codex.errors import RpcDisconnectedError, RpcRejectedError
+from conflua.infrastructure.codex.rpc import ProxyRpc, _launch_command
 
 
 @pytest.mark.parametrize("suffix", [".cmd", ".ps1"])
@@ -32,7 +31,7 @@ def test_npm_codex_uses_node_without_shell_and_preserves_arguments(
     node.parent.mkdir(parents=True, exist_ok=True)
     node.touch()
     paths = {"codex": str(shim), "node": str(node)}
-    monkeypatch.setattr("conflua.infrastructure.codex.driver.shutil.which", paths.get)
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc.shutil.which", paths.get)
     command = ["codex", "app-server", "proxy", "argument with spaces", "&literal"]
     assert _launch_command(command) == [str(node), str(entry), *command[1:]]
     assert command[0] == "codex"
@@ -46,14 +45,12 @@ def test_native_and_explicit_node_commands_keep_their_arguments(
     tmp_path: Path, monkeypatch: MonkeyPatch, command: list[str]
 ) -> None:
     executable = tmp_path / command[0]
-    monkeypatch.setattr(
-        "conflua.infrastructure.codex.driver.shutil.which", lambda _: str(executable)
-    )
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc.shutil.which", lambda _: str(executable))
     assert _launch_command(command) == [str(executable), *command[1:]]
 
 
 def test_relative_native_path_keeps_its_directory_prefix(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setattr("conflua.infrastructure.codex.driver.shutil.which", lambda _: None)
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc.shutil.which", lambda _: None)
     command = ["./codex", "app-server", "proxy"]
     assert _launch_command(command) == command
 
@@ -68,13 +65,13 @@ def test_incomplete_npm_install_fails_without_another_codex_fallback(
         entry.parent.mkdir(parents=True)
         entry.touch()
     paths = {"codex": str(shim)}
-    monkeypatch.setattr("conflua.infrastructure.codex.driver.shutil.which", paths.get)
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc.shutil.which", paths.get)
     with pytest.raises(FileNotFoundError, match="entry point"):
         _launch_command(["codex", "app-server", "proxy"])
 
 
 def test_arbitrary_shell_wrapper_is_not_executed(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setattr("conflua.infrastructure.codex.driver.shutil.which", lambda _: "custom.cmd")
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc.shutil.which", lambda _: "custom.cmd")
     with pytest.raises(OSError, match="official npm Codex shim"):
         _launch_command(["codex", "app-server", "proxy"])
 
@@ -112,7 +109,7 @@ def test_rpc_rejection_retains_code_and_data_for_safe_fallback_classification() 
     )
     rpc = ProxyRpc(["unused"], 1)
     rpc.ws = socket
-    with pytest.raises(RpcRejected) as raised:
+    with pytest.raises(RpcRejectedError) as raised:
         rpc.call("turn/steer", {})
     assert raised.value.code == -32600
     assert raised.value.data == {"reason": "ended"}
@@ -126,7 +123,7 @@ def test_malformed_rpc_error_is_uncertain_instead_of_an_explicit_rejection(error
     socket.recv.return_value = json.dumps({"id": 1, "error": error})
     rpc = ProxyRpc(["unused"], 1)
     rpc.ws = socket
-    with pytest.raises(RpcDisconnected):
+    with pytest.raises(RpcDisconnectedError):
         rpc.call("turn/steer", {})
 
 
@@ -231,9 +228,10 @@ def test_directory_query_includes_loaded_session_without_history(
 def test_create_session_passes_the_complete_model_and_confirms_thread_metadata(
     history_rpc: Mock,
 ) -> None:
+    thread_id = "01a1ec8f-5e4b-7db1-a81b-ad4de5dad3bb"
     history_rpc.call.return_value = {
         "thread": {
-            "id": "created",
+            "id": thread_id,
             "modelProvider": "sub2api",
             "model": "gpt-6.1-terra",
             "cwd": "D:/Work/project",
@@ -243,7 +241,7 @@ def test_create_session_passes_the_complete_model_and_confirms_thread_metadata(
 
     session = CodexDriver(["unused"], 1).create_session("D:/Work/project", "sub2api/gpt-6.1-terra")
 
-    assert session.id == "created"
+    assert session.id == thread_id
     assert session.provider == "sub2api"
     assert session.model == "gpt-6.1-terra"
     history_rpc.call.assert_called_once_with(
@@ -252,9 +250,9 @@ def test_create_session_passes_the_complete_model_and_confirms_thread_metadata(
 
 
 def test_create_session_does_not_retry_explicit_rejection(history_rpc: Mock) -> None:
-    history_rpc.call.side_effect = RpcRejected("model unavailable", -32602)
+    history_rpc.call.side_effect = RpcRejectedError("model unavailable", -32602)
 
-    with pytest.raises(SessionCreationRejected) as caught:
+    with pytest.raises(SessionCreationRejectedError) as caught:
         CodexDriver(["unused"], 1).create_session("D:/Work/project", "missing/model")
 
     assert caught.value.code == "session_create_rejected"
@@ -264,7 +262,7 @@ def test_create_session_does_not_retry_explicit_rejection(history_rpc: Mock) -> 
 def test_create_session_marks_connection_loss_as_unknown(history_rpc: Mock) -> None:
     history_rpc.call.side_effect = TimeoutError("private")
 
-    with pytest.raises(SessionCreationUnknown) as caught:
+    with pytest.raises(SessionCreationUnknownError) as caught:
         CodexDriver(["unused"], 1).create_session("D:/Work/project", "provider/model")
 
     assert caught.value.code == "session_create_unknown"
@@ -368,13 +366,13 @@ def test_malformed_queue_evidence_cannot_confirm_original_input(
     history_rpc: Mock, row: object
 ) -> None:
     history_rpc.call.return_value = {"data": [row]}
-    with pytest.raises(RpcDisconnected):
+    with pytest.raises(RpcDisconnectedError):
         CodexDriver(["unused"], 1).read_queue_page("original")
 
 
 def test_unsupported_items_history_falls_back_to_full_turn_pages(history_rpc: Mock) -> None:
     history_rpc.call.side_effect = [
-        RpcRejected("thread/items/list is not supported yet", -32601),
+        RpcRejectedError("thread/items/list is not supported yet", -32601),
         {
             "data": [
                 {
@@ -434,11 +432,11 @@ def test_input_history_cursor_continues_with_its_original_method(
     "error",
     [
         TimeoutError("Lost response"),
-        RpcDisconnected("Disconnected"),
-        RpcRejected("Invalid request", -32600),
-        RpcRejected("Invalid parameters", -32602),
-        RpcRejected("Internal error", -32603),
-        RpcRejected("thread not loaded: another", -32600),
+        RpcDisconnectedError("Disconnected"),
+        RpcRejectedError("Invalid request", -32600),
+        RpcRejectedError("Invalid parameters", -32602),
+        RpcRejectedError("Internal error", -32603),
+        RpcRejectedError("thread not loaded: another", -32600),
     ],
 )
 def test_other_history_failures_are_not_hidden_or_read_using_another_method(
@@ -454,15 +452,15 @@ def test_other_history_failures_are_not_hidden_or_read_using_another_method(
 @pytest.mark.parametrize(
     "error",
     [
-        RpcRejected("thread/turns/list is not supported yet", -32601),
-        RpcRejected("thread not loaded: original", -32600),
+        RpcRejectedError("thread/turns/list is not supported yet", -32601),
+        RpcRejectedError("thread not loaded: original", -32600),
     ],
 )
 def test_unavailable_input_history_has_a_typed_outcome(
-    history_rpc: Mock, error: RpcRejected
+    history_rpc: Mock, error: RpcRejectedError
 ) -> None:
-    history_rpc.call.side_effect = [RpcRejected("Not supported yet", -32601), error]
-    with pytest.raises(InputHistoryUnavailable):
+    history_rpc.call.side_effect = [RpcRejectedError("Not supported yet", -32601), error]
+    with pytest.raises(InputHistoryUnavailableError):
         CodexDriver(["unused"], 1).read_input_page("original")
     assert [entry.args[0] for entry in history_rpc.call.call_args_list] == [
         "thread/items/list",
@@ -487,12 +485,12 @@ def test_invalid_history_is_not_accepted_as_receipt_evidence(
         "data": None if failure == "page" else [row],
         "nextCursor": "" if failure == "cursor" else None,
     }
-    with pytest.raises(RpcDisconnected):
+    with pytest.raises(RpcDisconnectedError):
         CodexDriver(["unused"], 1).read_input_page("original", f"{source}:older")
 
 
 @pytest.mark.parametrize("cursor", ["untagged", "unknown:older", "turns:"])
 def test_invalid_history_cursor_is_never_forwarded(history_rpc: Mock, cursor: str) -> None:
-    with pytest.raises(RpcDisconnected, match="cursor"):
+    with pytest.raises(RpcDisconnectedError, match="cursor"):
         CodexDriver(["unused"], 1).read_input_page("original", cursor)
     history_rpc.call.assert_not_called()

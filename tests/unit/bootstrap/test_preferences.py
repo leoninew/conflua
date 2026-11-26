@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from conflua.application.dto.preferences import StoredPreferences
-from conflua.application.preferences.ports import PreferenceReadError, PreferenceWriteError
+from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
 from conflua.application.preferences.service import PreferencesService
 from conflua.infrastructure.preferences.store import FilePreferencesStore
 from conflua.infrastructure.preferences.system_language import detect_system_language

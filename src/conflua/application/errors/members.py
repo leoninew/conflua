@@ -1,0 +1,112 @@
+from conflua.application.dto.members import ChangedMember, SessionBinding
+
+
+class SessionUnavailableError(RuntimeError):
+    def __init__(self, message: str, *, code: str = "service_unavailable") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class SessionCreationRejectedError(RuntimeError):
+    def __init__(self, message: str, *, code: str = "session_create_rejected") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class MemberAdditionFailedError(RuntimeError):
+    def __init__(self, session_id: str) -> None:
+        super().__init__("会话已创建，添加成员失败")
+        self.session_id = session_id
+        self.code = "member_add_failed"
+
+
+class SessionCreationUnknownError(RuntimeError):
+    def __init__(
+        self, message: str, *, session_id: str | None = None, code: str = "session_create_unknown"
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.session_id = session_id
+
+
+class SessionCloseRejectedError(RuntimeError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        session_id: str | None = None,
+        code: str = "session_close_rejected",
+    ) -> None:
+        super().__init__(message)
+        self.session_id = session_id
+        self.code = code
+
+
+class SessionCloseUnknownError(RuntimeError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        session_id: str | None = None,
+        code: str = "session_close_unknown",
+    ) -> None:
+        super().__init__(message)
+        self.session_id = session_id
+        self.code = code
+
+
+class SessionBoundElsewhereError(RuntimeError):
+    """The session is still actively bound to members in other channels."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        session_id: str,
+        bindings: list[SessionBinding],
+        code: str = "session_bound_elsewhere",
+    ) -> None:
+        super().__init__(message)
+        self.session_id = session_id
+        self.bindings = bindings
+        self.code = code
+
+
+class MemberRemovalPartialError(RuntimeError):
+    def __init__(
+        self,
+        member: ChangedMember,
+        cause: SessionCloseRejectedError | SessionCloseUnknownError | SessionBoundElsewhereError,
+    ) -> None:
+        super().__init__(str(cause))
+        self.member = member
+        self.cause = cause
+        self.session_id = member.session_id
+        self.code = cause.code
+
+
+class SessionBindingUnavailableError(RuntimeError):
+    """The target session is not usable for a new binding."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        session_id: str,
+        code: str = "member_session_unavailable",
+    ) -> None:
+        super().__init__(message)
+        self.session_id = session_id
+        self.code = code
+
+
+class SessionInterruptRejectedError(RuntimeError):
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class SessionModelRejectedError(RuntimeError):
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code

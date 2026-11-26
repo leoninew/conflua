@@ -6,7 +6,12 @@ from starlette.requests import HTTPConnection
 from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.interfaces.http.dependencies import get_http_dependencies
-from conflua.interfaces.http.persistence import IndependentRoomStoreDependency, RoomStoreDependency
+from conflua.interfaces.http.persistence import (
+    ChannelIdDependency,
+    GlobalScopeDependency,
+    IndependentScopeDependency,
+    OperationGuardDependency,
+)
 
 
 def get_session_driver(connection: HTTPConnection) -> SessionDriver:
@@ -17,18 +22,23 @@ SessionDriverDependency = Annotated[SessionDriver, Depends(get_session_driver)]
 
 
 def get_member_service(
-    store: IndependentRoomStoreDependency, driver: SessionDriverDependency
+    scope: IndependentScopeDependency,
+    guard: OperationGuardDependency,
+    driver: SessionDriverDependency,
+    channel_id: ChannelIdDependency,
 ) -> MemberService:
-    return MemberService(store, driver)
+    return MemberService(scope, guard, driver, channel_id=channel_id)
 
 
 MemberServiceDependency = Annotated[MemberService, Depends(get_member_service)]
 
 
-def get_member_creation_service(
-    store: RoomStoreDependency, driver: SessionDriverDependency
+def get_session_service(
+    scope: GlobalScopeDependency,
+    guard: OperationGuardDependency,
+    driver: SessionDriverDependency,
 ) -> MemberService:
-    return MemberService(store, driver)
+    return MemberService(scope, guard, driver)
 
 
-MemberCreationServiceDependency = Annotated[MemberService, Depends(get_member_creation_service)]
+SessionServiceDependency = Annotated[MemberService, Depends(get_session_service)]

@@ -5,22 +5,26 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from conflua.application.dto.members import (
+    BindMember,
     CreateMember,
-    CreateSessionMember,
+    CreateSessionRequest,
     SessionChannel,
     SessionInfo,
     SessionStatus,
 )
-from conflua.application.members.service import MemberService
-from conflua.application.members.sessions import (
-    SessionCreationPartialError,
-    SessionCreationRejected,
-    SessionCreationUnknown,
-    SessionDriver,
+from conflua.application.errors.members import (
+    SessionBindingUnavailableError,
+    SessionCreationRejectedError,
+    SessionCreationUnknownError,
     SessionUnavailableError,
 )
+from conflua.application.members.service import MemberService
+from conflua.application.members.sessions import SessionDriver
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
-from conflua.domain.rooms.models import RoomState
+from conflua.domain.rooms.models import Channel, Member, RoomState
+
+SESSION_ID = "00000000-0000-4000-8000-000000000001"
+OTHER_SESSION_ID = "00000000-0000-4000-8000-000000000002"
 
 
 @pytest.fixture
@@ -31,94 +35,115 @@ def session_driver() -> Mock:
 
 
 @pytest.mark.parametrize("changed_facts", [False, True])
-def test_join_releases_read_scope_and_validates_current_resources_before_saving(
+def test_bind_releases_read_scope_and_validates_current_resources_before_saving(
     room_state: RoomState,
-    room_store: MagicMock,
-    room_repository: Mock,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
     session_driver: Mock,
     changed_facts: bool,
 ) -> None:
+    member = Member(
+        id="unbound",
+        name="New member",
+        initials="NE",
+        session_id=None,
+        presence="unknown",
+        activity="",
+    )
+    room_state.members.append(member)
+
     def inspect(thread_id: str) -> SessionInfo:
-        room_store.read.return_value.__exit__.assert_called_once()
+        room_scope.read.return_value.__exit__.assert_called_once()
         if changed_facts:
-            room_state.members[0].name = "New member"
-        return SessionInfo(thread_id, "codex", "Original", "idle")
+            member.session_id = OTHER_SESSION_ID
+        return SessionInfo(thread_id, "codex", "Original", "idle", cwd="d:/project")
 
     session_driver.inspect.side_effect = inspect
-    service = MemberService(room_store, session_driver)
-    request = CreateMember(name="New member", session_id="fresh")
+    service = MemberService(room_scope, operation_guard, session_driver)
+    request = BindMember(session_id=SESSION_ID)
     if changed_facts:
-        with pytest.raises(RoomConflictError, match="同名"):
-            service.add(room_state.room.id, request)
-        room_repository.save_resources.assert_not_called()
+        with pytest.raises(RoomConflictError, match="先解绑"):
+            service.bind(room_state.room.id, member.id, request)
+        repositories.members.save_members.assert_not_called()
     else:
-        member = service.add(room_state.room.id, request)
-        assert member.session_id == "fresh"
-        assert member.metadata.members[-1].id == member.id
-        room_repository.save_resources.assert_called_once()
-    session_driver.inspect.assert_called_once_with("fresh")
+        bound = service.bind(room_state.room.id, member.id, request)
+        assert bound.session_id == SESSION_ID
+        assert bound.metadata.members[-1].id == member.id
+        repositories.members.save_members.assert_called_once()
+    session_driver.inspect.assert_called_once_with(SESSION_ID)
 
 
-def test_empty_sessions_and_driver_failure_do_not_create_members(
-    room_store: MagicMock,
-    room_repository: Mock,
+def test_empty_sessions_and_driver_failure_do_not_bind_members(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
     session_driver: Mock,
 ) -> None:
-    service = MemberService(room_store, session_driver)
+    room_state.members.append(
+        Member(
+            id="unbound",
+            name="Worker",
+            initials="WO",
+            session_id=None,
+            presence="unknown",
+            activity="",
+        )
+    )
+    service = MemberService(room_scope, operation_guard, session_driver)
     assert service.candidates("conflua") == []
     session_driver.list_sessions.side_effect = TimeoutError("secret upstream detail")
     session_driver.inspect.side_effect = TimeoutError("secret upstream detail")
     with pytest.raises(SessionUnavailableError):
         service.candidates("conflua")
     with pytest.raises(SessionUnavailableError):
-        service.add("conflua", CreateMember(name="Worker", session_id="one"))
-    room_repository.save_resources.assert_not_called()
+        service.bind("conflua", "unbound", BindMember(session_id=SESSION_ID))
+    repositories.members.save_members.assert_not_called()
 
 
-def test_join_stores_session_metadata_without_a_directory(
-    room_store: MagicMock,
+def test_bind_stores_session_metadata_without_a_directory_field(
+    room_scope: MagicMock,
+    operation_guard: MagicMock,
     session_driver: Mock,
 ) -> None:
-    session_driver.inspect.return_value = SessionInfo("fresh", "codex", "Original", "idle")
-    member = MemberService(room_store, session_driver).add(
-        "conflua", CreateMember(name="New member", session_id="fresh")
+    session_driver.inspect.return_value = SessionInfo(
+        SESSION_ID, "codex", "Original", "idle", cwd="d:/project"
     )
-    assert member.session.id == "fresh" and member.session.name == "Original"
-    assert "projectPath" not in member.session.model_dump(by_alias=True)
+    service = MemberService(room_scope, operation_guard, session_driver)
+    member = service.create_member("conflua", CreateMember(name="New member"))
+    bound = service.bind("conflua", member.id, BindMember(session_id=SESSION_ID))
+    session = next(item for item in bound.metadata.sessions if item.id == SESSION_ID)
+    assert session.name == "Original"
+    assert "projectPath" not in session.model_dump(by_alias=True)
 
 
-def test_create_session_uses_channel_directory_and_joins_the_confirmed_session(
-    room_store: MagicMock, room_repository: Mock, session_driver: Mock
+def test_create_session_uses_explicit_directory_without_creating_a_member(
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    session_driver: Mock,
 ) -> None:
     session_driver.create_session.return_value = SessionInfo(
-        "fresh", "sub2api", "New session", "idle", model="gpt-6.1-terra", cwd="D:/project"
+        SESSION_ID, "sub2api", "New session", "idle", model="gpt-6.1-terra", cwd="D:/project"
+    )
+    created = MemberService(room_scope, operation_guard, session_driver).create_session(
+        CreateSessionRequest(cwd="D:/project", model="sub2api/gpt-6.1-terra"),
     )
 
-    created = MemberService(room_store, session_driver).create(
-        "conflua",
-        CreateSessionMember(name="New member", model="sub2api/gpt-6.1-terra"),
-    )
-
-    session_driver.create_session.assert_called_once_with("d:/project", "sub2api/gpt-6.1-terra")
-    assert created.session_id == "fresh"
-    assert created.channel_id == "channel-default"
-    assert created.session.model_dump() == {
-        "id": "fresh",
-        "name": "New session",
-        "provider": "sub2api",
-        "presence": "available",
-        "observed_at": created.session.observed_at,
-    }
-    assert room_repository.save_resources.call_count == 1
+    session_driver.create_session.assert_called_once_with("D:/project", "sub2api/gpt-6.1-terra")
+    assert created.id == SESSION_ID and created.requested_model == "sub2api/gpt-6.1-terra"
+    repositories.members.save_members.assert_not_called()
 
 
-def test_create_session_rejects_a_different_directory_before_start(
-    room_store: MagicMock, session_driver: Mock
+def test_create_session_rejects_a_relative_directory_before_start(
+    room_scope: MagicMock,
+    operation_guard: MagicMock,
+    session_driver: Mock,
 ) -> None:
     with pytest.raises(RoomInputError, match="工作目录"):
-        MemberService(room_store, session_driver).create(
-            "conflua",
-            CreateSessionMember(name="New member", model="sub2api/gpt-6.1-terra", cwd="D:/other"),
+        MemberService(room_scope, operation_guard, session_driver).create_session(
+            CreateSessionRequest(model="sub2api/gpt-6.1-terra", cwd="relative"),
         )
 
     session_driver.create_session.assert_not_called()
@@ -127,13 +152,14 @@ def test_create_session_rejects_a_different_directory_before_start(
 @pytest.mark.parametrize(
     ("failure", "error"),
     [
-        (SessionCreationRejected("rejected"), RoomConflictError),
-        (SessionCreationUnknown("unknown"), SessionUnavailableError),
+        (SessionCreationRejectedError("rejected"), RoomConflictError),
+        (SessionCreationUnknownError("unknown"), SessionCreationUnknownError),
     ],
 )
 def test_create_session_maps_driver_outcomes_without_joining(
-    room_store: MagicMock,
-    room_repository: Mock,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
     session_driver: Mock,
     failure: Exception,
     error: type[Exception],
@@ -141,35 +167,18 @@ def test_create_session_maps_driver_outcomes_without_joining(
     session_driver.create_session.side_effect = failure
 
     with pytest.raises(error):
-        MemberService(room_store, session_driver).create(
-            "conflua", CreateSessionMember(name="New member", model="provider/model")
+        MemberService(room_scope, operation_guard, session_driver).create_session(
+            CreateSessionRequest(cwd="D:/project", model="provider/model"),
         )
 
-    room_repository.save_resources.assert_not_called()
-
-
-def test_create_session_preserves_session_id_when_join_write_fails(
-    room_store: MagicMock, room_repository: Mock, session_driver: Mock
-) -> None:
-    session_driver.create_session.return_value = SessionInfo(
-        "fresh", "provider", "New session", "idle", model="model", cwd="D:/project"
-    )
-    room_repository.save_resources.side_effect = RoomConflictError(
-        "database conflict", code="session_already_joined"
-    )
-
-    with pytest.raises(SessionCreationPartialError) as caught:
-        MemberService(room_store, session_driver).create(
-            "conflua", CreateSessionMember(name="New member", model="provider/model")
-        )
-
-    assert caught.value.session_id == "fresh"
+    repositories.members.save_members.assert_not_called()
 
 
 @pytest.mark.parametrize("working_path", ["d:/project", "d:/worktrees/feature"])
 def test_discovery_queries_sessions_in_the_channel_working_directory(
     room_state: RoomState,
-    room_store: MagicMock,
+    room_scope: MagicMock,
+    operation_guard: MagicMock,
     session_driver: Mock,
     working_path: str,
 ) -> None:
@@ -177,13 +186,14 @@ def test_discovery_queries_sessions_in_the_channel_working_directory(
     session_driver.list_sessions.return_value = [
         SessionInfo("matching", "codex", "Matching", "idle"),
     ]
-    candidates = MemberService(room_store, session_driver).candidates("conflua")
+    candidates = MemberService(room_scope, operation_guard, session_driver).candidates("conflua")
     session_driver.list_sessions.assert_called_once_with(working_path)
     assert [candidate.id for candidate in candidates] == ["matching"]
 
 
 def test_candidates_exclude_archived_sessions(
-    room_store: MagicMock,
+    room_scope: MagicMock,
+    operation_guard: MagicMock,
     session_driver: Mock,
 ) -> None:
     session_driver.list_sessions.return_value = [
@@ -193,15 +203,17 @@ def test_candidates_exclude_archived_sessions(
         SessionInfo("available", "codex", "Available", "idle"),
     ]
 
-    candidates = MemberService(room_store, session_driver).candidates("conflua")
+    candidates = MemberService(room_scope, operation_guard, session_driver).candidates("conflua")
 
     assert [candidate.id for candidate in candidates] == ["unavailable", "available"]
 
 
 @pytest.mark.parametrize("status", ["idle", "unavailable"])
 def test_candidates_include_joined_channels_without_changing_current_membership(
-    room_store: MagicMock,
-    room_repository: Mock,
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
     session_driver: Mock,
     status: SessionStatus,
 ) -> None:
@@ -214,13 +226,57 @@ def test_candidates_include_joined_channels_without_changing_current_membership(
         SessionChannel(id="channel-api", name="API"),
         SessionChannel(id="channel-web", name="Web"),
     ]
-    room_repository.joined_members.return_value = {"current": "current-member"}
-    room_repository.joined_channels.return_value = {
-        "shared": channels,
-        "current": [SessionChannel(id="channel-default", name="默认")],
-    }
+    repositories.channels.list_active.side_effect = None
+    repositories.channels.list_active.return_value = [
+        Channel(
+            id="channel-default",
+            room_id="conflua",
+            name="默认",
+            description="",
+            working_path="d:/project",
+            is_default=True,
+            workspace_kind="existing",
+        ),
+        Channel(
+            id="channel-api",
+            room_id="conflua",
+            name="API",
+            description="",
+            working_path="d:/project",
+            is_default=False,
+            workspace_kind="existing",
+        ),
+        Channel(
+            id="channel-web",
+            room_id="conflua",
+            name="Web",
+            description="",
+            working_path="d:/project",
+            is_default=False,
+            workspace_kind="existing",
+        ),
+    ]
+    repositories.members.list_members.side_effect = None
+    repositories.members.list_members.return_value = [
+        Member(
+            id="current-member",
+            session_id="current",
+            name="Current",
+            initials="CU",
+            presence="available",
+            activity="",
+        )
+    ]
+    repositories.members.active_bindings_in_room.side_effect = None
+    repositories.members.active_bindings_in_room.return_value = [
+        ("shared", "channel-api", "member-api"),
+        ("shared", "channel-web", "member-web"),
+        ("current", "channel-default", "current-member"),
+    ]
 
-    shared, current, fresh = MemberService(room_store, session_driver).candidates("conflua")
+    shared, current, fresh = MemberService(room_scope, operation_guard, session_driver).candidates(
+        "conflua"
+    )
 
     assert shared.joined_channels == channels
     assert shared.member_id is None
@@ -233,33 +289,59 @@ def test_candidates_include_joined_channels_without_changing_current_membership(
     assert current.joined_channels == [SessionChannel(id="channel-default", name="默认")]
     assert fresh.joined_channels == []
     assert fresh.member_id is None
-    room_repository.joined_channels.assert_called_once_with("conflua")
+    repositories.members.active_bindings_in_room.assert_called_once_with("conflua")
 
 
-def test_invalid_join_does_not_save_resources(
-    room_store: MagicMock,
-    room_repository: Mock,
+def test_invalid_binding_does_not_save_resources(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
     session_driver: Mock,
 ) -> None:
-    session_driver.inspect.return_value = SessionInfo("other", "codex", "Other", "idle")
-    with pytest.raises(SessionUnavailableError, match="身份不匹配"):
-        MemberService(room_store, session_driver).add(
-            "conflua", CreateMember(name="Worker", session_id="one")
+    room_state.members.append(
+        Member(
+            id="unbound",
+            name="Worker",
+            initials="WO",
+            session_id=None,
+            presence="unknown",
+            activity="",
         )
-    room_repository.save_resources.assert_not_called()
+    )
+    session_driver.inspect.return_value = SessionInfo(OTHER_SESSION_ID, "codex", "Other", "idle")
+    with pytest.raises(SessionBindingUnavailableError, match="身份不匹配"):
+        MemberService(room_scope, operation_guard, session_driver).bind(
+            "conflua", "unbound", BindMember(session_id=SESSION_ID)
+        )
+    repositories.members.save_members.assert_not_called()
 
 
 @pytest.mark.parametrize("failure", ["unavailable", "identity"])
 def test_presence_failure_records_unknown_and_continues_other_members(
     failure: str,
     room_state: RoomState,
-    room_store: MagicMock,
-    room_repository: Mock,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
     session_driver: Mock,
 ) -> None:
-    room_repository.bindings.return_value = [
-        ("conflua", "channel-default", "frontend-worker-session"),
-        ("conflua", "channel-default", "backend-worker-session"),
+    repositories.members.all_active_bindings.side_effect = None
+    repositories.members.all_active_bindings.return_value = [
+        (
+            "conflua",
+            "channel-default",
+            "frontend-worker",
+            "frontend-worker",
+            "frontend-worker-session",
+        ),
+        (
+            "conflua",
+            "channel-default",
+            "backend-worker",
+            "backend-worker",
+            "backend-worker-session",
+        ),
     ]
     room_state.members = [
         member
@@ -268,7 +350,7 @@ def test_presence_failure_records_unknown_and_continues_other_members(
     ]
 
     def inspect(session_id: str) -> SessionInfo:
-        room_store.read.return_value.__exit__.assert_called_once()
+        room_scope.read.return_value.__exit__.assert_called_once()
         info = SessionInfo(session_id, "codex", "Original", "idle")
         if session_id == "backend-worker-session":
             return info
@@ -277,30 +359,38 @@ def test_presence_failure_records_unknown_and_continues_other_members(
         return replace(info, id="different")
 
     session_driver.inspect.side_effect = inspect
-    MemberService(room_store, session_driver).refresh_presence(
+    MemberService(room_scope, operation_guard, session_driver).refresh_presence(
         logging.getLogger("tests.member-presence"), lambda: False
     )
     observations = {
-        observation.args[1]: observation
-        for observation in room_repository.save_observation.call_args_list
+        observation.args[2]: observation
+        for observation in repositories.members.save_observation.call_args_list
     }
     assert set(observations) == {"frontend-worker", "backend-worker"}
     failed = observations["frontend-worker"]
-    assert failed.args[3] == "unknown" and failed.args[6] is None
-    assert "未能核验" in failed.args[4]
-    assert failed.kwargs["refresh_cutoff"] < failed.args[5]
-    assert observations["backend-worker"].args[3] == "available"
+    assert failed.args[4] == "unknown" and failed.args[7] is None
+    assert "未能核验" in failed.args[5]
+    assert failed.kwargs["refresh_cutoff"] < failed.args[6]
+    assert observations["backend-worker"].args[4] == "available"
     session_driver.list_sessions.assert_not_called()
-    room_repository.resources.assert_not_called()
+    repositories.members.list_sessions.assert_not_called()
 
 
 def test_presence_failure_logs_once_until_the_session_recovers(
-    room_store: MagicMock,
-    room_repository: Mock,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
     session_driver: Mock,
 ) -> None:
-    room_repository.bindings.return_value = [
-        ("conflua", "channel-default", "frontend-worker-session")
+    repositories.members.all_active_bindings.side_effect = None
+    repositories.members.all_active_bindings.return_value = [
+        (
+            "conflua",
+            "channel-default",
+            "frontend-worker",
+            "frontend-worker",
+            "frontend-worker-session",
+        )
     ]
     first_error = TimeoutError("upstream unavailable")
     session_driver.inspect.side_effect = [
@@ -309,7 +399,7 @@ def test_presence_failure_logs_once_until_the_session_recovers(
         SessionInfo("frontend-worker-session", "codex", "Original", "idle"),
     ]
     logger = Mock(spec=logging.Logger)
-    service = MemberService(room_store, session_driver)
+    service = MemberService(room_scope, operation_guard, session_driver)
 
     for _ in range(3):
         service.refresh_presence(logger, lambda: False)
@@ -324,41 +414,56 @@ def test_presence_failure_logs_once_until_the_session_recovers(
 
 
 def test_targeted_presence_only_saves_verified_session(
-    room_store: MagicMock, room_repository: Mock, session_driver: Mock
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    session_driver: Mock,
 ) -> None:
     idle = SessionInfo("target", "codex", "Worker", "idle")
+    repositories.channels.active_channel_ids.return_value = {("conflua", "channel-default")}
+    repositories.members.all_active_bindings.side_effect = None
+    repositories.members.all_active_bindings.return_value = [
+        ("conflua", "channel-default", "target-member", "Worker", "target")
+    ]
     session_driver.inspect.side_effect = [TimeoutError(), replace(idle, id="other"), idle]
-    service = MemberService(room_store, session_driver)
+    service = MemberService(room_scope, operation_guard, session_driver)
     for _ in range(3):
         service.refresh_session_presence("target", logging.getLogger("tests.member-presence"))
 
-    room_repository.save_bound_session_observation.assert_called_once()
-    saved = room_repository.save_bound_session_observation.call_args.args
-    assert saved[:3] == ("target", "available", MemberService.activity(idle))
-    room_repository.active_bindings.assert_not_called()
+    repositories.members.save_observation.assert_called_once()
+    saved = repositories.members.save_observation.call_args.args
+    assert saved[:6] == (
+        "conflua",
+        "channel-default",
+        "target-member",
+        "target",
+        "available",
+        MemberService.activity(idle),
+    )
 
 
 @pytest.mark.parametrize("status", ["unavailable", "idle"])
 def test_candidates_explain_unavailable_sessions_and_record_presence(
     status: str,
-    room_store: MagicMock,
-    room_repository: Mock,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
     session_driver: Mock,
 ) -> None:
     info = SessionInfo("frontend-worker-session", "codex", "Existing", "idle")
     if status == "unavailable":
         info = replace(info, status="unavailable")
     session_driver.list_sessions.return_value = [info]
-    candidate = MemberService(room_store, session_driver).candidates("conflua")[0]
+    candidate = MemberService(room_scope, operation_guard, session_driver).candidates("conflua")[0]
     assert candidate.member_id == "frontend-worker"
     assert candidate.usable is (status == "idle")
     if status == "unavailable":
         assert candidate.unavailable_reason and "独立实例" in candidate.unavailable_reason
     recorded = next(
         observation
-        for observation in room_repository.save_observation.call_args_list
-        if observation.args[2] == info.id
+        for observation in repositories.members.save_observation.call_args_list
+        if observation.args[3] == info.id
     )
-    assert recorded.args[3] == candidate.presence
+    assert recorded.args[4] == candidate.presence
     if not candidate.usable:
-        assert recorded.args[4] == candidate.unavailable_reason
+        assert recorded.args[5] == candidate.unavailable_reason

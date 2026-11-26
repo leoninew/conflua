@@ -1,11 +1,18 @@
+from collections.abc import Sequence
 from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from conflua.application.dto.rooms import RoomMetadata, RoomSummary
-from conflua.application.rooms.ports import RoomData, RoomStore
-from conflua.domain.rooms.errors import RoomNotFoundError
-from conflua.domain.rooms.models import Member, Room, RoomState, Session
+from conflua.application.channels.ports import ChannelRepository
+from conflua.application.context.ports import ContextRepository
+from conflua.application.delivery.ports import DeliveryRepository
+from conflua.application.dto.rooms import RoomEventPage
+from conflua.application.members.ports import MemberRepository
+from conflua.application.messages.ports import MessageRepository
+from conflua.application.persistence import Repositories
+from conflua.application.rooms.ports import EventRepository, RoomRepository
+from conflua.application.transactions import OperationGuard, RepositoryScope
+from conflua.domain.rooms.models import Channel, Member, Room, RoomState, Session
 
 
 @pytest.fixture
@@ -62,60 +69,133 @@ def room_state() -> RoomState:
 
 
 @pytest.fixture
-def room_repository(room_state: RoomState) -> Mock:
-    repository = Mock(spec=RoomData)
-    repository.room.return_value = room_state.room
-    repository.working_path.side_effect = lambda room_id: room_state.working_path
-    repository.resources.return_value = room_state
+def repositories(room_state: RoomState) -> Mock:
+    rooms = Mock(spec=RoomRepository)
+    rooms.room.return_value = room_state.room
+    rooms.find_room.return_value = room_state.room
+    rooms.rooms.return_value = [room_state.room]
+    rooms.workspace_paths.return_value = []
 
-    def member(room_id: str, member_id: str) -> Member:
-        found = next(
-            (item for item in room_state.members if item.id == member_id and not item.deleted_at),
-            None,
+    def default_channel(room_id: str, channel_id: str, *, workspace_path: str = "") -> Channel:
+        return Channel(
+            id=channel_id,
+            room_id=room_id,
+            name="默认",
+            description="",
+            working_path=room_state.working_path,
+            is_default=channel_id == room_state.channel_id,
+            workspace_kind="existing",
         )
-        if found is None:
-            raise RoomNotFoundError("聊天室成员不存在", code="member_not_found")
-        return found
 
-    repository.member.side_effect = member
-    repository.active_bindings.side_effect = lambda room_id: {
-        item.id: item.session_id
-        for item in room_state.members
-        if item.kind == "agent" and item.session_id and not item.deleted_at
-    }
-    repository.workspace_exists.return_value = False
-    repository.publication.return_value = None
-    repository.next_message_seq.return_value = 1
-    repository.publisher.side_effect = lambda room_id, member_id: next(
-        member for member in room_state.members if member.id == (member_id or "user")
+    channels = Mock(spec=ChannelRepository)
+    channels.default_channel_id.return_value = room_state.channel_id
+    channels.channel_exists.return_value = False
+    channels.channel.side_effect = default_channel
+    channels.find_channel.side_effect = default_channel
+    channels.working_path.side_effect = lambda room_id, channel_id, *, workspace_path="": (
+        room_state.working_path
     )
-    repository.joined_members.return_value = {
-        member.session_id: member.id for member in room_state.members if member.session_id
+    channels.list_active.side_effect = lambda room_id, *, workspace_path="": [
+        default_channel(room_id, room_state.channel_id, workspace_path=workspace_path)
+    ]
+    channels.active_names.return_value = {"默认"}
+    channels.worktree_paths.return_value = []
+
+    members = Mock(spec=MemberRepository)
+    members.list_members.side_effect = lambda room_id, channel_id, *, include_deleted=False: (
+        list(room_state.members)
+        if include_deleted
+        else [item for item in room_state.members if item.deleted_at is None]
+    )
+    members.list_sessions.side_effect = lambda room_id, channel_id: list(room_state.sessions)
+    members.get_member.side_effect = lambda room_id, channel_id, member_id: next(
+        (item for item in room_state.members if item.id == member_id),
+        None,
+    )
+    members.member_names.side_effect = lambda room_id, channel_id, member_ids: {
+        item.id: item.name for item in room_state.members if item.id in member_ids
     }
-    repository.joined_channels.return_value = {}
-    repository.bindings.return_value = [
-        (room_state.room.id, room_state.channel_id, member.session_id)
-        for member in room_state.members
-        if member.session_id
+    members.active_bindings_in_room.side_effect = lambda room_id: [
+        (item.session_id, room_state.channel_id, item.id)
+        for item in room_state.members
+        if item.session_id and not item.deleted_at
     ]
 
-    def metadata(room_id: str) -> RoomMetadata:
-        return RoomMetadata(
-            room=room_state.room,
-            members=room_state.members,
-            sessions=room_state.sessions,
-            summary=RoomSummary(total_messages=0, queued_count=0),
-            event_id=0,
-        )
+    def save_members(
+        room_id: str,
+        channel_id: str,
+        updated: Sequence[Member],
+        original: Sequence[Member],
+    ) -> list[str]:
+        room_state.members[:] = [item.model_copy(deep=True) for item in updated]
+        return []
 
-    repository.metadata.side_effect = metadata
-    return repository
+    def save_sessions(
+        room_id: str,
+        updated: Sequence[Session],
+        original: Sequence[Session],
+    ) -> list[str]:
+        room_state.sessions[:] = [item.model_copy(deep=True) for item in updated]
+        return []
+
+    members.all_active_bindings.side_effect = lambda: [
+        (room_state.room.id, room_state.channel_id, item.id, item.name, item.session_id)
+        for item in room_state.members
+        if item.session_id and not item.deleted_at
+    ]
+    members.save_members.side_effect = save_members
+    members.save_sessions.side_effect = save_sessions
+    members.save_observation.return_value = (False, False)
+
+    messages = Mock(spec=MessageRepository)
+    messages.next_seq.return_value = 1
+    messages.publication.return_value = None
+    messages.message_exists.return_value = False
+    messages.count.return_value = 0
+    messages.select_window.return_value = ([], False, False)
+    messages.visible_message_ids.return_value = []
+    messages.mark_deleted_by_channel.return_value = 0
+
+    deliveries = Mock(spec=DeliveryRepository)
+    deliveries.status_counts.return_value = {}
+    deliveries.by_messages.return_value = {}
+    deliveries.has_submitting.return_value = False
+    deliveries.soft_delete_active.return_value = []
+    deliveries.codex_queue_targets.return_value = []
+
+    events = Mock(spec=EventRepository)
+    events.latest_event_id.return_value = 0
+    events.append.return_value = 1
+    events.events.return_value = RoomEventPage(
+        events=[], next_event_id=0, has_more=False, resync_required=False
+    )
+
+    context = Mock(spec=ContextRepository)
+
+    bundle = Mock(spec=Repositories)
+    bundle.rooms = rooms
+    bundle.channels = channels
+    bundle.members = members
+    bundle.messages = messages
+    bundle.deliveries = deliveries
+    bundle.events = events
+    bundle.context = context
+    return bundle
 
 
 @pytest.fixture
-def room_store(room_repository: Mock) -> MagicMock:
-    store = MagicMock(spec=RoomStore)
-    store.read.return_value.__enter__.return_value = room_repository
-    store.write.return_value.__enter__.return_value = room_repository
-    store.for_channel.return_value = store
-    return store
+def room_scope(repositories: Mock) -> MagicMock:
+    scope = MagicMock(spec=RepositoryScope)
+    scope.read.return_value.__enter__.return_value = repositories
+    scope.write.return_value.__enter__.return_value = repositories
+    return scope
+
+
+@pytest.fixture
+def operation_guard() -> MagicMock:
+    guard = MagicMock(spec=OperationGuard)
+    guard.room.return_value.__enter__.return_value = None
+    guard.room.return_value.__exit__.return_value = None
+    guard.session.return_value.__enter__.return_value = None
+    guard.session.return_value.__exit__.return_value = None
+    return guard

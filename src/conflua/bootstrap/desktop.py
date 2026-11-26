@@ -20,14 +20,15 @@ from conflua.application.desktop.service import DesktopExitNotificationService
 from conflua.application.dto.preferences import ResolvedLanguage
 from conflua.application.messages.service import MessageService
 from conflua.application.preferences.service import PreferencesService
+from conflua.application.rooms.queries import RoomReader
 from conflua.bootstrap.desktop_messages import native_message
 from conflua.bootstrap.http import build_app
 from conflua.bootstrap.logging import configure_logging
 from conflua.bootstrap.paths import load_app_settings, resource_root, user_data_root
 from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.settings import Settings
-from conflua.infrastructure.persistence.database import Database
-from conflua.infrastructure.persistence.dependencies import create_room_store
+from conflua.infrastructure.persistence.dependencies import create_repository_scope
+from conflua.infrastructure.persistence.orm.database import Database
 from conflua.infrastructure.preferences.system_language import detect_system_language
 
 logger = logging.getLogger("conflua.desktop")
@@ -270,14 +271,14 @@ def _publish_exit_notifications(
     run_id: str,
     content: str,
 ) -> None:
-    store = create_room_store(database)
+    scope = create_repository_scope(database)
     notifications = DesktopExitNotificationService(
-        DesktopExitNotificationReader(store),
-        MessageService(store),
+        DesktopExitNotificationReader(scope),
+        MessageService(scope),
         logger,
     ).publish(started_at=started_at, run_id=run_id, content=content)
     remaining = list(notifications)
-    queries = store.queries
+    queries = RoomReader(scope)
     deadline = time.monotonic() + EXIT_NOTIFICATION_SUBMISSION_TIMEOUT_SECONDS
     while remaining:
         for room_id, notification in remaining[:]:

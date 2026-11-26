@@ -1,29 +1,13 @@
 from __future__ import annotations
 
-import json
-import os
-import shutil
-import socket
-import subprocess
 from collections.abc import Iterator
-from contextlib import ExitStack, suppress
 from dataclasses import replace
-from pathlib import Path
-from threading import Thread
 from time import monotonic, sleep
 from typing import Any, cast
+from uuid import UUID
 
 from websockets.exceptions import ConnectionClosed
-from websockets.sync.client import ClientConnection, connect
 
-from conflua.application.delivery.ports import (
-    ActivationRejected,
-    InputHistoryUnavailable,
-    QueueRejected,
-    SubmissionDeferred,
-    SubmissionRejected,
-    SubmissionUnknown,
-)
 from conflua.application.dto.capabilities import McpCatalog, SkillCatalog
 from conflua.application.dto.delivery import (
     InputPage,
@@ -36,20 +20,54 @@ from conflua.application.dto.delivery import (
     ReceivedInput,
     SteerReceipt,
 )
-from conflua.application.dto.members import MemberInterruptResult, SessionInfo, SessionStatus
-from conflua.application.dto.session_models import SessionModelCatalog, UpdateSessionModel
-from conflua.application.members.sessions import (
-    SessionCreationRejected,
-    SessionCreationUnknown,
-    SessionInterruptRejected,
-    SessionModelRejected,
+from conflua.application.dto.members import (
+    ClosedSession,
+    MemberInterruptResult,
+    SessionInfo,
+    SessionStatus,
+)
+from conflua.application.dto.session_models import (
+    SessionModelCatalog,
+    SessionModelOption,
+    UpdateSessionModel,
+)
+from conflua.application.errors.delivery import (
+    ActivationRejectedError,
+    InputHistoryUnavailableError,
+    QueueRejectedError,
+    SubmissionDeferredError,
+    SubmissionRejectedError,
+    SubmissionUnknownError,
+    TargetSessionUnavailableError,
+)
+from conflua.application.errors.members import (
+    SessionCloseRejectedError,
+    SessionCloseUnknownError,
+    SessionCreationRejectedError,
+    SessionCreationUnknownError,
+    SessionInterruptRejectedError,
+    SessionModelRejectedError,
     SessionUnavailableError,
 )
 from conflua.domain.rooms.models import SubmissionMethod
-from conflua.domain.rooms.rules import normalize_workspace_identity, normalize_workspace_path
+from conflua.domain.rooms.rules import (
+    normalize_workspace_identity,
+    normalize_workspace_path,
+    same_session_id,
+)
 from conflua.infrastructure.codex.catalog import decode_skills, server_option
+from conflua.infrastructure.codex.errors import (
+    ProxyConfigurationError,
+    RpcDisconnectedError,
+    RpcRejectedError,
+)
 from conflua.infrastructure.codex.models import McpPage, SkillBinding, SkillDiscovery
-from conflua.infrastructure.codex.session_models import public_catalog, read_models
+from conflua.infrastructure.codex.rpc import ProxyRpc
+from conflua.infrastructure.codex.session_models import (
+    public_catalog,
+    public_options,
+    read_models,
+)
 
 SOURCE_KINDS = [
     "cli",
@@ -65,200 +83,6 @@ SOURCE_KINDS = [
 ]
 
 
-class RpcRejected(RuntimeError):
-    """The server returned an explicit JSON-RPC error response."""
-
-    def __init__(self, message: str, code: int | None = None, data: object = None) -> None:
-        super().__init__(message)
-        self.code = code
-        self.data = data
-
-
-class RpcDisconnected(RuntimeError):
-    pass
-
-
-class TargetSessionUnavailable(QueueRejected):
-    pass
-
-
-class ProxyConfigurationError(OSError):
-    pass
-
-
-def _launch_command(command: list[str]) -> list[str]:
-    executable = shutil.which(command[0]) or command[0]
-    path = Path(executable)
-    if path.suffix.lower() not in {".cmd", ".bat", ".ps1"}:
-        return [executable, *command[1:]]
-
-    # npm's Windows shims aren't executable by CreateProcess. Start the official
-    # package entry with Node, preserving argv without interpreting a shell script.
-    if path.stem.lower() != "codex" or path.suffix.lower() == ".bat":
-        raise ProxyConfigurationError(
-            "Expected a native Codex executable, Node entry or official npm Codex shim"
-        )
-    entry = path.parent / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
-    if not entry.is_file():
-        raise FileNotFoundError(f"Codex npm entry point not found: {entry}")
-    node = path.parent / "node.exe"
-    if not node.is_file():
-        found = shutil.which("node")
-        if found is None or Path(found).suffix.lower() in {".cmd", ".bat", ".ps1"}:
-            raise FileNotFoundError("Node executable not found for the Codex npm entry point")
-        node = Path(found)
-    return [str(node), str(entry), *command[1:]]
-
-
-class ProxyRpc:
-    """A short-lived connection to the shared daemon, never its execution host."""
-
-    def __init__(self, command: list[str], timeout: float) -> None:
-        self.command = command
-        self.timeout = timeout
-        self.process: subprocess.Popen[bytes] | None = None
-        self.ws: ClientConnection | None = None
-        self.sockets: list[socket.socket] = []
-        self.bridges: list[Thread] = []
-        self._counter = 0
-        self._connections = ExitStack()
-
-    def __enter__(self) -> ProxyRpc:
-        try:
-            process = subprocess.Popen(
-                _launch_command(self.command),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            self.process = process
-            local, bridge = socket.socketpair()
-            self.sockets = [local, bridge]
-
-            def to_proxy() -> None:
-                assert process.stdin is not None
-                try:
-                    while data := bridge.recv(65536):
-                        process.stdin.write(data)
-                        process.stdin.flush()
-                except OSError:
-                    pass
-                finally:
-                    with suppress(OSError):
-                        process.stdin.close()
-
-            def from_proxy() -> None:
-                assert process.stdout is not None
-                try:
-                    while data := os.read(process.stdout.fileno(), 65536):
-                        bridge.sendall(data)
-                except OSError:
-                    pass
-                finally:
-                    with suppress(OSError):
-                        bridge.shutdown(socket.SHUT_WR)
-
-            self.bridges = [
-                Thread(target=to_proxy, name="conflua-proxy-write", daemon=True),
-                Thread(target=from_proxy, name="conflua-proxy-read", daemon=True),
-            ]
-            for thread in self.bridges:
-                thread.start()
-            # The public proxy carries WebSocket frames over stdin/stdout, not JSONL.
-            self.ws = self._connections.enter_context(
-                connect(
-                    "ws://localhost/",
-                    sock=local,
-                    proxy=None,
-                    open_timeout=self.timeout,
-                    close_timeout=1,
-                    max_size=None,
-                )
-            )
-            self.call(
-                "initialize",
-                {
-                    "clientInfo": {"name": "conflua", "version": "0.1.0"},
-                    "capabilities": {"experimentalApi": True},
-                },
-            )
-            self.ws.send(json.dumps({"method": "initialized", "params": {}}))
-            return self
-        except BaseException:
-            self.close()
-            raise
-
-    def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        if self.ws is None:
-            raise RpcDisconnected("Codex proxy is not connected")
-        self._counter += 1
-        request_id = self._counter
-        self.ws.send(json.dumps({"id": request_id, "method": method, "params": params}))
-        deadline = monotonic() + self.timeout
-        while (remaining := deadline - monotonic()) > 0:
-            message = json.loads(self.ws.recv(timeout=remaining))
-            if not isinstance(message, dict):
-                raise RpcDisconnected("Invalid Codex RPC response")
-            if "method" in message:
-                if "id" in message:
-                    self.ws.send(
-                        json.dumps(
-                            {
-                                "id": message["id"],
-                                "error": {
-                                    "code": -32601,
-                                    "message": "This metadata client has no request handler.",
-                                },
-                            }
-                        )
-                    )
-                continue
-            if message.get("id") != request_id:
-                raise RpcDisconnected("Unexpected Codex RPC response ID")
-            if "error" in message:
-                error = message["error"]
-                if (
-                    not isinstance(error, dict)
-                    or type(error.get("code")) is not int
-                    or not isinstance(error.get("message"), str)
-                ):
-                    raise RpcDisconnected("Invalid Codex RPC error")
-                raise RpcRejected(error["message"], error["code"], error.get("data"))
-            if not isinstance(message.get("result"), dict):
-                raise RpcDisconnected("Invalid Codex RPC result")
-            return cast(dict[str, Any], message["result"])
-        raise TimeoutError(method)
-
-    def close(self) -> None:
-        with suppress(Exception):
-            self._connections.close()
-        for stream in self.sockets:
-            with suppress(OSError):
-                stream.shutdown(socket.SHUT_RDWR)
-            stream.close()
-        if self.process is not None:
-            # Let the proxy and its Node launcher exit after WebSocket close.
-            # Never terminate the shared daemon or user execution hosts.
-            try:
-                self.process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                self.process.terminate()
-                try:
-                    self.process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    self.process.kill()
-                    self.process.wait(timeout=3)
-            for thread in self.bridges:
-                thread.join(timeout=3)
-            for pipe in (self.process.stdin, self.process.stdout):
-                if pipe is not None:
-                    pipe.close()
-
-    def __exit__(self, *args: object) -> None:
-        self.close()
-
-
 class CodexDriver:
     def __init__(self, command: list[str], timeout: float) -> None:
         self.command = command
@@ -267,28 +91,28 @@ class CodexDriver:
     @staticmethod
     def _session(thread: Any, *, archived: bool = False) -> SessionInfo:
         if not isinstance(thread, dict):
-            raise RpcDisconnected("Missing Codex thread metadata")
+            raise RpcDisconnectedError("Missing Codex thread metadata")
         values = [thread.get(key) for key in ("id", "modelProvider")]
         if any(not isinstance(value, str) or not value for value in values):
-            raise RpcDisconnected("Incomplete Codex session identity")
+            raise RpcDisconnectedError("Incomplete Codex session identity")
         raw_status = thread.get("status")
         status = raw_status.get("type") if isinstance(raw_status, dict) else None
         if status not in {"notLoaded", "idle", "active", "systemError"}:
-            raise RpcDisconnected("Invalid Codex thread status")
+            raise RpcDisconnectedError("Invalid Codex thread status")
         name = thread.get("name")
         if name is not None and not isinstance(name, str):
-            raise RpcDisconnected("Invalid Codex thread name")
+            raise RpcDisconnectedError("Invalid Codex thread name")
         name = (name or "").strip()
         preview = thread.get("preview")
         if not name and isinstance(preview, str):
             name = " ".join(preview.split())
         cwd = thread.get("cwd")
         if cwd is not None and (not isinstance(cwd, str) or not cwd.strip()):
-            raise RpcDisconnected("Invalid Codex session directory")
+            raise RpcDisconnectedError("Invalid Codex session directory")
         for key in ("model", "reasoningEffort"):
             value = thread.get(key)
             if value is not None and (not isinstance(value, str) or not value.strip()):
-                raise RpcDisconnected("Invalid Codex model settings")
+                raise RpcDisconnectedError("Invalid Codex model settings")
         return SessionInfo(
             id=cast(str, values[0]),
             provider=cast(str, values[1]),
@@ -321,13 +145,13 @@ class CodexDriver:
                 page = rpc.call("thread/loaded/list", {"cursor": cursor, "limit": 100})
                 ids = page.get("data")
                 if not isinstance(ids, list) or any(not isinstance(sid, str) for sid in ids):
-                    raise RpcDisconnected("Invalid loaded Codex session list")
+                    raise RpcDisconnectedError("Invalid loaded Codex session list")
                 loaded.update(ids)
                 cursor = page.get("nextCursor")
                 if cursor is None:
                     break
                 if not isinstance(cursor, str) or not cursor or cursor in seen:
-                    raise RpcDisconnected("Invalid loaded Codex pagination cursor")
+                    raise RpcDisconnectedError("Invalid loaded Codex pagination cursor")
                 seen.add(cursor)
             for sid, info in tuple(result.items()):
                 if sid not in loaded:
@@ -336,7 +160,7 @@ class CodexDriver:
                 row = rpc.call("thread/read", {"threadId": sid, "includeTurns": False})
                 info = self._session(row.get("thread"))
                 if info.id != sid:
-                    raise RpcDisconnected("Loaded Codex session identity mismatch")
+                    raise RpcDisconnectedError("Loaded Codex session identity mismatch")
                 if working_path is not None:
                     if info.cwd is None:
                         if sid not in result:
@@ -347,7 +171,7 @@ class CodexDriver:
                                 info.cwd
                             ) == normalize_workspace_identity(working_path)
                         except ValueError as exc:
-                            raise RpcDisconnected("Invalid Codex session directory") from exc
+                            raise RpcDisconnectedError("Invalid Codex session directory") from exc
                         if not in_working_path:
                             result.pop(sid, None)
                             continue
@@ -363,9 +187,12 @@ class CodexDriver:
         return requested in {session.model, f"{session.provider}/{session.model}"}
 
     def create_session(self, working_path: str, model: str) -> SessionInfo:
+        session_id: str | None = None
+        attempted = False
         try:
             with ProxyRpc(self.command, self.timeout) as rpc:
                 try:
+                    attempted = True
                     result = rpc.call(
                         "thread/start",
                         {
@@ -373,29 +200,133 @@ class CodexDriver:
                             "model": model,
                         },
                     )
-                except RpcRejected as exc:
-                    raise SessionCreationRejected(
+                except RpcRejectedError as exc:
+                    raise SessionCreationRejectedError(
                         "Codex 拒绝创建会话", code="session_create_rejected"
                     ) from exc
-                info = self._session(result.get("thread"))
+                thread = result.get("thread")
+                if isinstance(thread, dict) and isinstance(thread.get("id"), str):
+                    session_id = thread["id"] or None
+                info = self._session(thread)
+                info = replace(info, id=str(UUID(info.id)))
                 if info.cwd is None:
-                    raise RpcDisconnected("Created Codex session has no working directory")
+                    raise RpcDisconnectedError("Created Codex session has no working directory")
                 if normalize_workspace_identity(info.cwd) != normalize_workspace_identity(
                     working_path
                 ):
-                    raise RpcDisconnected("Created Codex session directory does not match")
+                    raise RpcDisconnectedError("Created Codex session directory does not match")
                 if not self._model_matches(model, info):
-                    raise RpcDisconnected("Created Codex session model does not match")
+                    raise RpcDisconnectedError("Created Codex session model does not match")
                 return info
-        except SessionCreationRejected:
+        except (SessionCreationRejectedError, SessionCreationUnknownError):
             raise
         except (ProxyConfigurationError, FileNotFoundError, PermissionError) as exc:
-            raise SessionCreationRejected(
+            raise SessionCreationRejectedError(
                 "Codex 共享 daemon 启动配置不可用", code="codex_daemon_unavailable"
             ) from exc
-        except (ConnectionError, TimeoutError, RpcDisconnected, ConnectionClosed, OSError) as exc:
-            raise SessionCreationUnknown(
-                "Codex 会话创建结果待确认，请先查询会话，不要重复创建"
+        except (
+            ConnectionError,
+            TimeoutError,
+            RpcDisconnectedError,
+            ConnectionClosed,
+            OSError,
+        ) as exc:
+            if not attempted:
+                raise SessionCreationRejectedError(
+                    "Codex 共享 daemon 不可用", code="codex_daemon_unavailable"
+                ) from exc
+            raise SessionCreationUnknownError(
+                "Codex 会话创建结果待确认，请先查询会话，不要重复创建", session_id=session_id
+            ) from exc
+        except Exception as exc:
+            if not attempted:
+                raise SessionCreationRejectedError(
+                    "Codex 共享 daemon 不可用", code="codex_daemon_unavailable"
+                ) from exc
+            raise SessionCreationUnknownError(
+                "Codex 会话创建结果待确认，请先查询会话，不要重复创建", session_id=session_id
+            ) from exc
+
+    def close_session(self, thread_id: str) -> ClosedSession:
+        try:
+            with ProxyRpc(self.command, self.timeout) as rpc:
+                try:
+                    rpc.call("thread/archive", {"threadId": thread_id})
+                except RpcRejectedError as exc:
+                    if exc.code not in {-32600, -32601, -32602}:
+                        raise SessionCloseUnknownError(
+                            "Codex 关闭结果待确认，请查询原会话，不要重复关闭",
+                            session_id=thread_id,
+                        ) from exc
+                    if exc.code == -32601:
+                        raise SessionCloseRejectedError(
+                            "当前 Codex 版本不支持关闭会话",
+                            session_id=thread_id,
+                            code="session_close_unsupported",
+                        ) from exc
+                    raise SessionCloseRejectedError(
+                        "Codex 拒绝关闭会话",
+                        session_id=thread_id,
+                        code="session_close_rejected",
+                    ) from exc
+                try:
+                    archived = any(
+                        same_session_id(info.id, thread_id)
+                        for info in self._session_history(rpc, None, archived=True)
+                    )
+                    cursor: str | None = None
+                    seen: set[str] = set()
+                    loaded = False
+                    while True:
+                        page = rpc.call("thread/loaded/list", {"cursor": cursor, "limit": 100})
+                        ids = page.get("data")
+                        if not isinstance(ids, list) or any(
+                            not isinstance(value, str) for value in ids
+                        ):
+                            raise RpcDisconnectedError("Invalid loaded Codex session list")
+                        loaded = loaded or any(same_session_id(value, thread_id) for value in ids)
+                        cursor = page.get("nextCursor")
+                        if cursor is None:
+                            break
+                        if not isinstance(cursor, str) or not cursor or cursor in seen:
+                            raise RpcDisconnectedError("Invalid loaded Codex pagination cursor")
+                        seen.add(cursor)
+                except Exception as exc:
+                    raise SessionCloseUnknownError(
+                        "已发出关闭请求，但无法确认会话已卸载；请先查询原会话，不要重复关闭",
+                        session_id=thread_id,
+                        code="session_close_unconfirmed",
+                    ) from exc
+                if not archived or loaded:
+                    raise SessionCloseUnknownError(
+                        "无法确认会话已卸载且保留归档历史；请查询原会话，不要重复关闭",
+                        session_id=thread_id,
+                        code="session_close_unconfirmed",
+                    )
+                return ClosedSession(session_id=thread_id, status="closed")
+        except (SessionCloseRejectedError, SessionCloseUnknownError):
+            raise
+        except (ProxyConfigurationError, FileNotFoundError, PermissionError) as exc:
+            raise SessionCloseRejectedError(
+                "Codex 共享 daemon 启动配置不可用",
+                session_id=thread_id,
+                code="codex_daemon_unavailable",
+            ) from exc
+        except (
+            ConnectionError,
+            TimeoutError,
+            RpcDisconnectedError,
+            ConnectionClosed,
+            OSError,
+        ) as exc:
+            raise SessionCloseUnknownError(
+                "Codex 会话关闭结果待确认，请先查询原会话，不要重复关闭",
+                session_id=thread_id,
+            ) from exc
+        except Exception as exc:
+            raise SessionCloseUnknownError(
+                "Codex 会话关闭结果待确认，请先查询原会话，不要重复关闭",
+                session_id=thread_id,
             ) from exc
 
     def _session_history(
@@ -418,15 +349,50 @@ class CodexDriver:
             )
             data = page.get("data")
             if not isinstance(data, list):
-                raise RpcDisconnected("Missing Codex session list")
+                raise RpcDisconnectedError("Missing Codex session list")
             for row in data:
                 yield self._session(row, archived=archived)
             cursor = page.get("nextCursor")
             if cursor is None:
                 return
             if not isinstance(cursor, str) or not cursor or cursor in seen:
-                raise RpcDisconnected("Invalid Codex pagination cursor")
+                raise RpcDisconnectedError("Invalid Codex pagination cursor")
             seen.add(cursor)
+
+    def find_session(self, thread_id: str) -> SessionInfo | None:
+        with ProxyRpc(self.command, self.timeout) as rpc:
+            cursor: str | None = None
+            seen: set[str] = set()
+            loaded = False
+            while True:
+                page = rpc.call("thread/loaded/list", {"cursor": cursor, "limit": 100})
+                ids = page.get("data")
+                if not isinstance(ids, list) or any(not isinstance(value, str) for value in ids):
+                    raise RpcDisconnectedError("Invalid loaded Codex session list")
+                loaded = loaded or any(same_session_id(value, thread_id) for value in ids)
+                cursor = page.get("nextCursor")
+                if cursor is None:
+                    break
+                if not isinstance(cursor, str) or not cursor or cursor in seen:
+                    raise RpcDisconnectedError("Invalid loaded Codex pagination cursor")
+                seen.add(cursor)
+            matches = [
+                info
+                for archived in (False, True)
+                for info in self._session_history(rpc, None, archived=archived)
+                if same_session_id(info.id, thread_id)
+            ]
+            if len(matches) > 1 or (loaded and matches and matches[0].archived):
+                raise RpcDisconnectedError("Ambiguous Codex session state")
+            if loaded:
+                row = rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False})
+                info = self._session(row.get("thread"))
+                if not same_session_id(info.id, thread_id):
+                    raise RpcDisconnectedError("Codex session identity mismatch")
+                return replace(info, id=thread_id)
+            if matches:
+                return replace(matches[0], id=thread_id, status="unavailable")
+            return None
 
     def connected_sessions(self, session_ids: frozenset[str]) -> list[SessionInfo]:
         if not session_ids:
@@ -440,19 +406,19 @@ class CodexDriver:
                 page = rpc.call("thread/loaded/list", {"cursor": cursor, "limit": 100})
                 ids = page.get("data")
                 if not isinstance(ids, list) or any(not isinstance(sid, str) for sid in ids):
-                    raise RpcDisconnected("Invalid loaded Codex session list")
+                    raise RpcDisconnectedError("Invalid loaded Codex session list")
                 loaded.update(session_ids.intersection(ids))
                 cursor = page.get("nextCursor")
                 if cursor is None or loaded == session_ids:
                     break
                 if not isinstance(cursor, str) or not cursor or cursor in seen:
-                    raise RpcDisconnected("Invalid loaded Codex pagination cursor")
+                    raise RpcDisconnectedError("Invalid loaded Codex pagination cursor")
                 seen.add(cursor)
             for session_id in sorted(loaded):
                 row = rpc.call("thread/read", {"threadId": session_id, "includeTurns": False})
                 info = self._session(row.get("thread"))
                 if info.id != session_id:
-                    raise RpcDisconnected("Loaded Codex session identity mismatch")
+                    raise RpcDisconnectedError("Loaded Codex session identity mismatch")
                 result.append(info)
         return result
 
@@ -474,18 +440,27 @@ class CodexDriver:
             with ProxyRpc(self.command, self.timeout) as rpc:
                 session = self._model_session(rpc, thread_id)
                 return public_catalog(session, read_models(rpc, session.provider))
-        except (SessionModelRejected, SessionUnavailableError):
+        except (SessionModelRejectedError, SessionUnavailableError):
             raise
         except Exception as exc:
             raise SessionUnavailableError(
                 "无法读取会话模型", code="session_model_unavailable"
             ) from exc
 
+    def list_models(self) -> list[SessionModelOption]:
+        try:
+            with ProxyRpc(self.command, self.timeout) as rpc:
+                return public_options(read_models(rpc))
+        except Exception as exc:
+            raise SessionUnavailableError(
+                "无法读取新会话模型", code="session_model_unavailable"
+            ) from exc
+
     def _model_session(self, rpc: ProxyRpc, thread_id: str) -> SessionInfo:
         try:
             return self._target_session(rpc, thread_id)
-        except QueueRejected as exc:
-            raise SessionModelRejected(
+        except QueueRejectedError as exc:
+            raise SessionModelRejectedError(
                 "会话当前不可用", code="session_model_target_unavailable"
             ) from exc
 
@@ -494,12 +469,14 @@ class CodexDriver:
         try:
             with ProxyRpc(self.command, self.timeout) as rpc:
                 if request.session_id != thread_id:
-                    raise SessionModelRejected("成员会话已变化", code="session_binding_changed")
+                    raise SessionModelRejectedError(
+                        "成员会话已变化", code="session_binding_changed"
+                    )
                 session = self._model_session(rpc, thread_id)
                 models = read_models(rpc, session.provider)
                 selected = next((model for model in models if model.model == request.model), None)
                 if selected is None:
-                    raise SessionModelRejected(
+                    raise SessionModelRejectedError(
                         "模型已不可用，请刷新列表", code="session_model_not_available"
                     )
                 if session.model == request.model:
@@ -518,8 +495,8 @@ class CodexDriver:
                         "thread/settings/update",
                         {"threadId": thread_id, "model": request.model, "effort": effort},
                     )
-                except RpcRejected as exc:
-                    raise SessionModelRejected(
+                except RpcRejectedError as exc:
+                    raise SessionModelRejectedError(
                         "模型切换请求未被接受", code="session_model_update_rejected"
                     ) from exc
                 confirmed = self._target_session(rpc, thread_id)
@@ -528,9 +505,9 @@ class CodexDriver:
                     or confirmed.model != request.model
                     or confirmed.reasoning_effort != effort
                 ):
-                    raise RpcDisconnected("Codex model settings are not confirmed")
+                    raise RpcDisconnectedError("Codex model settings are not confirmed")
                 return public_catalog(confirmed, models)
-        except (SessionModelRejected, SessionUnavailableError):
+        except (SessionModelRejectedError, SessionUnavailableError):
             raise
         except Exception as exc:
             raise SessionUnavailableError(
@@ -543,22 +520,22 @@ class CodexDriver:
             with ProxyRpc(self.command, self.timeout) as rpc:
                 try:
                     session = self._target_session(rpc, thread_id)
-                except QueueRejected as exc:
-                    raise SessionInterruptRejected(
+                except QueueRejectedError as exc:
+                    raise SessionInterruptRejectedError(
                         "目标会话当前不可用", code="session_unavailable"
                     ) from exc
                 if session.status == "idle":
                     return MemberInterruptResult(status="not_running")
                 turn_id = self._active_turn(rpc, thread_id)
                 if turn_id is None:
-                    raise SessionInterruptRejected(
+                    raise SessionInterruptRejectedError(
                         "无法定位正在运行的轮次，请刷新会话状态",
                         code="session_interrupt_turn_unavailable",
                     )
                 try:
                     rpc.call("turn/interrupt", {"threadId": thread_id, "turnId": turn_id})
-                except RpcRejected as exc:
-                    raise SessionInterruptRejected(
+                except RpcRejectedError as exc:
+                    raise SessionInterruptRejectedError(
                         "当前会话不支持打断" if exc.code == -32601 else "打断请求未被接受",
                         code="session_interrupt_unsupported"
                         if exc.code == -32601
@@ -569,7 +546,7 @@ class CodexDriver:
                         "打断结果待确认，请先检查会话状态", code="session_interrupt_unknown"
                     ) from exc
                 return self._confirm_interrupt(rpc, thread_id, turn_id)
-        except (SessionInterruptRejected, SessionUnavailableError):
+        except (SessionInterruptRejectedError, SessionUnavailableError):
             raise
         except Exception as exc:
             raise SessionUnavailableError(
@@ -632,7 +609,7 @@ class CodexDriver:
         for binding in discovery.bindings:
             if binding.option.id == skill_id and binding.option.enabled:
                 return binding
-        raise RpcDisconnected("Selected skill is unavailable")
+        raise RpcDisconnectedError("Selected skill is unavailable")
 
     def list_mcp_servers(self, thread_id: str) -> McpCatalog:
         with ProxyRpc(self.command, self.timeout) as rpc:
@@ -664,9 +641,9 @@ class CodexDriver:
             )
             for server in page.data:
                 if server_name is not None and server.name != server_name:
-                    raise RpcDisconnected("MCP server does not match the requested name")
+                    raise RpcDisconnectedError("MCP server does not match the requested name")
                 if server.name in seen_servers:
-                    raise RpcDisconnected("Duplicate MCP server identity")
+                    raise RpcDisconnectedError("Duplicate MCP server identity")
                 seen_servers.add(server.name)
                 option = server_option(server)
                 if option.id in required_ids and not option.available:
@@ -674,23 +651,23 @@ class CodexDriver:
                         server.runtime_status in {"disabled", "authenticationRequired"}
                         or server.auth_status == "notLoggedIn"
                     ):
-                        raise QueueRejected("选中的 MCP 服务器已禁用或需要认证")
-                    raise SubmissionDeferred("选中的 MCP 服务器暂时未就绪，稍后重试")
+                        raise QueueRejectedError("选中的 MCP 服务器已禁用或需要认证")
+                    raise SubmissionDeferredError("选中的 MCP 服务器暂时未就绪，稍后重试")
                 servers.append(option)
             cursor = page.next_cursor
             if cursor is None:
                 return McpCatalog(servers=servers)
             if not cursor or cursor in seen_cursors:
-                raise RpcDisconnected("Invalid MCP pagination cursor")
+                raise RpcDisconnectedError("Invalid MCP pagination cursor")
             seen_cursors.add(cursor)
 
     def _target_session(self, rpc: ProxyRpc, thread_id: str) -> SessionInfo:
         metadata = rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False})
         session = self._session(metadata.get("thread"))
         if session.id != thread_id:
-            raise QueueRejected("目标 Codex 会话标识与绑定不符")
+            raise QueueRejectedError("目标 Codex 会话标识与绑定不符")
         if not session.usable:
-            raise TargetSessionUnavailable("目标 Codex 会话暂时未接入或状态异常，稍后重试")
+            raise TargetSessionUnavailableError("目标 Codex 会话暂时未接入或状态异常，稍后重试")
         return session
 
     def _queue_inputs(
@@ -709,7 +686,7 @@ class CodexDriver:
             and binding.option.enabled
         ]
         if len(required) != 1:
-            raise QueueRejected("Conflua skill unavailable; run make install for Codex")
+            raise QueueRejectedError("Conflua skill unavailable; run make install for Codex")
         required_skill = required[0]
         inputs: list[dict[str, Any]] = [
             {"type": "text", "text": request.text},
@@ -737,14 +714,14 @@ class CodexDriver:
             if reference.type == "skill":
                 binding = skills.get(reference.id)
                 if binding is None or not binding.option.enabled:
-                    raise QueueRejected("Selected skill is unavailable")
+                    raise QueueRejectedError("Selected skill is unavailable")
                 inputs.append(
                     {"type": "skill", "name": binding.native_name, "path": binding.native_path}
                 )
             else:
                 server = servers.get(reference.id)
                 if server is None or not server.available:
-                    raise QueueRejected("Selected MCP server is unavailable in this session")
+                    raise QueueRejectedError("Selected MCP server is unavailable in this session")
                 inputs.append(
                     {"type": "mention", "name": server.name, "path": f"mcp://{server.name}"}
                 )
@@ -757,7 +734,9 @@ class CodexDriver:
             try:
                 inputs = self._queue_inputs(rpc, thread_id, request)
             except Exception as exc:
-                raise QueueRejected("Capability validation failed before queue submission") from exc
+                raise QueueRejectedError(
+                    "Capability validation failed before queue submission"
+                ) from exc
             return self._enqueue(rpc, thread_id, client_message_id, inputs)
 
     @staticmethod
@@ -773,10 +752,10 @@ class CodexDriver:
                     "input": inputs,
                 },
             )
-        except RpcRejected as exc:
+        except RpcRejectedError as exc:
             if exc.code not in {-32600, -32601, -32602}:
-                raise SubmissionUnknown("Queue acceptance is uncertain", "queue") from exc
-            raise QueueRejected(str(exc)) from exc
+                raise SubmissionUnknownError("Queue acceptance is uncertain", "queue") from exc
+            raise QueueRejectedError(str(exc)) from exc
         receipt = result.get("queuedSubmission")
         if (
             not isinstance(receipt, dict)
@@ -784,7 +763,7 @@ class CodexDriver:
             or not receipt["id"]
             or receipt.get("clientUserMessageId") != client_message_id
         ):
-            raise RpcDisconnected("Queue receipt does not match this submission")
+            raise RpcDisconnectedError("Queue receipt does not match this submission")
         return QueueReceipt(
             receipt["id"], {key: value for key, value in receipt.items() if key != "input"}
         )
@@ -801,23 +780,23 @@ class CodexDriver:
                     "itemsView": "notLoaded",
                 },
             )
-        except RpcRejected as exc:
+        except RpcRejectedError as exc:
             if exc.code == -32601:
                 return None
             raise
         data = result.get("data")
         if not isinstance(data, list):
-            raise RpcDisconnected("Missing Codex turn page")
+            raise RpcDisconnectedError("Missing Codex turn page")
         if not data:
             return None
         turn = data[0]
         if not isinstance(turn, dict):
-            raise RpcDisconnected("Invalid Codex turn")
+            raise RpcDisconnectedError("Invalid Codex turn")
         if turn.get("status") != "inProgress":
             return None
         turn_id = turn.get("id")
         if not isinstance(turn_id, str) or not turn_id.strip():
-            raise RpcDisconnected("Missing Codex active turn identity")
+            raise RpcDisconnectedError("Missing Codex active turn identity")
         return turn_id
 
     def _steer_fallback(self, rpc: ProxyRpc, thread_id: str, expected_turn_id: str) -> bool:
@@ -852,58 +831,62 @@ class CodexDriver:
                                 "input": inputs,
                             },
                         )
-                    except RpcRejected as exc:
+                    except RpcRejectedError as exc:
                         if exc.code == -32601:
                             note = "当前输入通道不支持即时送达，已入队等待接收"
                         elif exc.code in {-32600, -32602}:
                             if not self._steer_fallback(rpc, thread_id, turn_id):
-                                raise SubmissionRejected(
+                                raise SubmissionRejectedError(
                                     "Steer request was not accepted", method
                                 ) from exc
                             note = "当前轮次已变化，已入队等待接收"
                         else:
-                            raise SubmissionUnknown("Steer result is uncertain", method) from exc
+                            raise SubmissionUnknownError(
+                                "Steer result is uncertain", method
+                            ) from exc
                     else:
                         if result.get("turnId") != turn_id:
-                            raise RpcDisconnected("Steer response does not match the active turn")
+                            raise RpcDisconnectedError(
+                                "Steer response does not match the active turn"
+                            )
                         return SteerReceipt(turn_id)
                 elif session.status == "active":
                     note = "暂时无法定位当前轮次，已入队等待接收"
                 method = "queue"
                 return replace(self._enqueue(rpc, thread_id, client_message_id, inputs), note=note)
-        except (SubmissionDeferred, SubmissionRejected, SubmissionUnknown):
+        except (SubmissionDeferredError, SubmissionRejectedError, SubmissionUnknownError):
             raise
-        except TargetSessionUnavailable as exc:
+        except TargetSessionUnavailableError as exc:
             if method is None:
-                raise SubmissionDeferred(str(exc)) from exc
-            raise SubmissionUnknown("Codex submission result is uncertain", method) from exc
-        except QueueRejected as exc:
-            raise SubmissionRejected(str(exc), method) from exc
+                raise SubmissionDeferredError(str(exc)) from exc
+            raise SubmissionUnknownError("Codex submission result is uncertain", method) from exc
+        except QueueRejectedError as exc:
+            raise SubmissionRejectedError(str(exc), method) from exc
         except (ProxyConfigurationError, FileNotFoundError, PermissionError) as exc:
             if method is None:
-                raise SubmissionRejected("Codex 启动配置无效、文件缺失或没有执行权限") from exc
-            raise SubmissionUnknown("Codex submission result is uncertain", method) from exc
-        except (ConnectionError, TimeoutError, RpcDisconnected, ConnectionClosed) as exc:
+                raise SubmissionRejectedError("Codex 启动配置无效、文件缺失或没有执行权限") from exc
+            raise SubmissionUnknownError("Codex submission result is uncertain", method) from exc
+        except (ConnectionError, TimeoutError, RpcDisconnectedError, ConnectionClosed) as exc:
             if method is None:
-                raise SubmissionDeferred("提交前 Codex 通道暂时不可用，稍后重试") from exc
-            raise SubmissionUnknown("Codex submission result is uncertain", method) from exc
+                raise SubmissionDeferredError("提交前 Codex 通道暂时不可用，稍后重试") from exc
+            raise SubmissionUnknownError("Codex submission result is uncertain", method) from exc
         except OSError as exc:
             if method is None:
-                raise SubmissionRejected("Codex 启动或连接配置不可用，未提交输入") from exc
-            raise SubmissionUnknown("Codex submission result is uncertain", method) from exc
-        except RpcRejected as exc:
+                raise SubmissionRejectedError("Codex 启动或连接配置不可用，未提交输入") from exc
+            raise SubmissionUnknownError("Codex submission result is uncertain", method) from exc
+        except RpcRejectedError as exc:
             if method is None and (
                 exc.code == -32603
                 or (exc.code == -32600 and str(exc) == f"thread not loaded: {thread_id}")
             ):
-                raise SubmissionDeferred("提交前 Codex 服务暂时不可用，稍后重试") from exc
+                raise SubmissionDeferredError("提交前 Codex 服务暂时不可用，稍后重试") from exc
             if method is None:
-                raise SubmissionRejected(str(exc)) from exc
-            raise SubmissionUnknown("Codex submission result is uncertain", method) from exc
+                raise SubmissionRejectedError(str(exc)) from exc
+            raise SubmissionUnknownError("Codex submission result is uncertain", method) from exc
         except Exception as exc:
             if method is None:
-                raise SubmissionRejected("Validation failed before submission") from exc
-            raise SubmissionUnknown("Codex submission result is uncertain", method) from exc
+                raise SubmissionRejectedError("Validation failed before submission") from exc
+            raise SubmissionUnknownError("Codex submission result is uncertain", method) from exc
 
     def read_queue_page(self, thread_id: str, cursor: str | None = None) -> QueuePage:
         with ProxyRpc(self.command, self.timeout) as rpc:
@@ -928,7 +911,7 @@ class CodexDriver:
                 if cursor is None:
                     return entries
                 if cursor in seen:
-                    raise RpcDisconnected("Repeated Codex queue pagination cursor")
+                    raise RpcDisconnectedError("Repeated Codex queue pagination cursor")
                 seen.add(cursor)
 
     @staticmethod
@@ -940,20 +923,20 @@ class CodexDriver:
         )
         data = page.get("data")
         if not isinstance(data, list):
-            raise RpcDisconnected("Missing Codex queue page")
+            raise RpcDisconnectedError("Missing Codex queue page")
         rows = []
         for row in data:
             if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
-                raise RpcDisconnected("Invalid Codex queued input")
+                raise RpcDisconnectedError("Invalid Codex queued input")
             client_id = row.get("clientUserMessageId")
             if client_id is not None and (not isinstance(client_id, str) or not client_id):
-                raise RpcDisconnected("Invalid Codex queued client identity")
+                raise RpcDisconnectedError("Invalid Codex queued client identity")
             rows.append((QueueEntry(row["id"], client_id), row))
         next_cursor = page.get("nextCursor")
         if next_cursor is not None and (
             not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor
         ):
-            raise RpcDisconnected("Invalid Codex queue pagination cursor")
+            raise RpcDisconnectedError("Invalid Codex queue pagination cursor")
         return rows, next_cursor
 
     def delete(self, thread_id: str, queued_submission_id: str) -> bool:
@@ -963,11 +946,11 @@ class CodexDriver:
                     "thread/queue/delete",
                     {"threadId": thread_id, "queuedSubmissionId": queued_submission_id},
                 )
-            except RpcRejected as exc:
-                raise QueueRejected(str(exc)) from exc
+            except RpcRejectedError as exc:
+                raise QueueRejectedError(str(exc)) from exc
             deleted = result.get("deleted")
             if not isinstance(deleted, bool):
-                raise RpcDisconnected("Missing Codex queue deletion result")
+                raise RpcDisconnectedError("Missing Codex queue deletion result")
             return deleted
 
     def activation_candidate(self, thread_id: str) -> QueueHead | None:
@@ -975,18 +958,18 @@ class CodexDriver:
             metadata = rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False})
             info = self._session(metadata.get("thread"))
             if info.id != thread_id:
-                raise RpcDisconnected("Codex session identity mismatch")
+                raise RpcDisconnectedError("Codex session identity mismatch")
             if info.status != "idle":
                 return None
             page = rpc.call("thread/queue/list", {"threadId": thread_id, "limit": 1})
             data = page.get("data")
             if not isinstance(data, list):
-                raise RpcDisconnected("Missing Codex queue list")
+                raise RpcDisconnectedError("Missing Codex queue list")
             if not data:
                 return None
             head = data[0]
             if not isinstance(head, dict) or not isinstance(head.get("id"), str) or not head["id"]:
-                raise RpcDisconnected("Invalid Codex queue head")
+                raise RpcDisconnectedError("Invalid Codex queue head")
             client_id = head.get("clientUserMessageId")
             return QueueHead(head["id"], client_id if isinstance(client_id, str) else None)
 
@@ -997,24 +980,24 @@ class CodexDriver:
                     "thread/queue/start",
                     {"threadId": thread_id, "queuedSubmissionId": queued_submission_id},
                 )
-            except RpcRejected as exc:
-                raise ActivationRejected(str(exc)) from exc
+            except RpcRejectedError as exc:
+                raise ActivationRejectedError(str(exc)) from exc
             turn = result.get("turn")
             if not isinstance(turn, dict) or not isinstance(turn.get("id"), str) or not turn["id"]:
-                raise RpcDisconnected("Missing started Codex turn identity")
+                raise RpcDisconnectedError("Missing started Codex turn identity")
             return cast(str, turn["id"])
 
     def read_input_page(self, thread_id: str, cursor: str | None = None) -> InputPage:
         with ProxyRpc(self.command, self.timeout) as rpc:
             try:
                 return self._read_input_page(rpc, thread_id, cursor)
-            except RpcRejected as exc:
+            except RpcRejectedError as exc:
                 if exc.code == -32601:
-                    raise InputHistoryUnavailable(
+                    raise InputHistoryUnavailableError(
                         "Codex input history methods are unsupported"
                     ) from exc
                 if exc.code == -32600 and str(exc) == f"thread not loaded: {thread_id}":
-                    raise InputHistoryUnavailable("Codex session is not loaded") from exc
+                    raise InputHistoryUnavailableError("Codex session is not loaded") from exc
                 raise
 
     @staticmethod
@@ -1023,12 +1006,12 @@ class CodexDriver:
         if cursor is not None:
             source, separator, cursor = cursor.partition(":")
             if not separator or source not in {"items", "turns"} or not cursor:
-                raise RpcDisconnected("Invalid Codex input history cursor")
+                raise RpcDisconnectedError("Invalid Codex input history cursor")
         params = {"threadId": thread_id, "cursor": cursor, "limit": 100, "sortDirection": "desc"}
         if source == "items":
             try:
                 page = rpc.call("thread/items/list", params)
-            except RpcRejected as exc:
+            except RpcRejectedError as exc:
                 if exc.code != -32601:
                     raise
                 source = "turns"
@@ -1037,28 +1020,28 @@ class CodexDriver:
             page = rpc.call("thread/turns/list", {**params, "itemsView": "full"})
         data = page.get("data")
         if not isinstance(data, list):
-            raise RpcDisconnected("Missing Codex input history page")
+            raise RpcDisconnectedError("Missing Codex input history page")
         if source == "turns":
             rows: list[dict[str, Any]] = []
             for turn in data:
                 if not isinstance(turn, dict) or not isinstance(turn.get("items"), list):
-                    raise RpcDisconnected("Invalid Codex history turn")
+                    raise RpcDisconnectedError("Invalid Codex history turn")
                 rows.extend({"turnId": turn.get("id"), "item": item} for item in turn["items"])
             data = rows
         inputs = []
         for row in data:
             if not isinstance(row, dict) or not isinstance(row.get("item"), dict):
-                raise RpcDisconnected("Invalid Codex history item")
+                raise RpcDisconnectedError("Invalid Codex history item")
             item = row["item"]
             if item.get("type") != "userMessage" or not item.get("clientId"):
                 continue
             values = (item["clientId"], item.get("id"), row.get("turnId"))
             if any(not isinstance(value, str) or not value for value in values):
-                raise RpcDisconnected("Incomplete Codex input identity")
+                raise RpcDisconnectedError("Incomplete Codex input identity")
             inputs.append(ReceivedInput(*(cast(str, value) for value in values)))
         next_cursor = page.get("nextCursor")
         if next_cursor is not None:
             if not isinstance(next_cursor, str) or not next_cursor:
-                raise RpcDisconnected("Invalid Codex input history cursor")
+                raise RpcDisconnectedError("Invalid Codex input history cursor")
             next_cursor = f"{source}:{next_cursor}"
         return InputPage(tuple(inputs), next_cursor)

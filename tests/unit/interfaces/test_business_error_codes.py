@@ -8,7 +8,7 @@ import pytest
 from starlette.requests import Request
 
 from conflua.application.dto.members import SessionCandidate, SessionInfo
-from conflua.application.members.sessions import SessionUnavailableError
+from conflua.application.errors.members import SessionUnavailableError
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError, RoomNotFoundError
 from conflua.domain.rooms.rules import normalize_workspace_identity
 from conflua.interfaces.http.exception_handlers import (

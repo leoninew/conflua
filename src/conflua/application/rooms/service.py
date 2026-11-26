@@ -6,27 +6,44 @@ from conflua.application.dto.rooms import (
     CreateRoom,
     UpdateRoom,
 )
-from conflua.application.members.sessions import SessionDriver, SessionUnavailableError
-from conflua.application.rooms.ports import RoomStore
+from conflua.application.errors.members import SessionUnavailableError
+from conflua.application.members.sessions import SessionDriver
+from conflua.application.persistence import (
+    Repositories,
+    build_metadata,
+    load_room_state,
+    resolve_channel,
+    save_room_state,
+)
+from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.identifiers import new_tsid
 from conflua.domain.rooms.errors import RoomConflictError
-from conflua.domain.rooms.members import retire_member
-from conflua.domain.rooms.models import Room
+from conflua.domain.rooms.members import active_session_bindings, retire_member
+from conflua.domain.rooms.models import Channel, Room, RoomState
 from conflua.domain.rooms.resources import new_room_state
-from conflua.domain.rooms.rules import normalize_workspace_path
+from conflua.domain.rooms.rules import ensure_workspace_available, normalize_workspace_path
 
 
 class RoomService:
-    def __init__(self, store: RoomStore) -> None:
-        self.store = store
+    def __init__(
+        self,
+        scope: RepositoryScope[Repositories],
+        guard: OperationGuard,
+        *,
+        channel_id: str | None = None,
+    ) -> None:
+        self.scope = scope
+        self.guard = guard
+        self.channel_id = channel_id
 
     def create_room(self, request: CreateRoom) -> Room:
         workspace_path = normalize_workspace_path(request.workspace_path)
-        with self.store.write() as rooms:
-            if rooms.workspace_exists(workspace_path):
-                raise RoomConflictError(
-                    "该路径已有聊天室，请直接打开", code="workspace_room_exists"
-                )
+        with self.scope.write() as repos:
+            existing_paths = [
+                *repos.rooms.workspace_paths(),
+                *repos.channels.worktree_paths(),
+            ]
+            ensure_workspace_available(workspace_path, existing_paths)
             room = Room(
                 id=new_tsid(),
                 name=request.name,
@@ -39,17 +56,43 @@ class RoomService:
                 channel_id=new_tsid(),
                 working_path=room.workspace_path,
             )
-            rooms.insert_room(state)
+            default_channel = Channel(
+                id=state.channel_id,
+                room_id=room.id,
+                name="默认",
+                description="",
+                working_path=room.workspace_path,
+                is_default=True,
+                workspace_kind="existing",
+            )
+            repos.rooms.insert(room)
+            repos.channels.insert(default_channel)
+            repos.events.append(room.id, state.channel_id, "room", room.id)
+            empty = RoomState(
+                room=room,
+                channel_id=state.channel_id,
+                working_path=state.working_path,
+                members=[],
+            )
+            save_room_state(repos, state, empty)
             return room.model_copy(deep=True)
 
     def delete_room(self, room_id: str) -> None:
-        with self.store.guard(room_id), self.store.write() as rooms:
-            rooms.room(room_id)
-            rooms.delete_room(room_id)
+        with self.guard.room(room_id), self.scope.write() as repos:
+            repos.rooms.room(room_id)
+            if repos.deliveries.has_submitting(room_id):
+                raise RoomConflictError("聊天室操作正在进行", code="channel_operation_busy")
+            now = datetime.now(UTC)
+            repos.rooms.mark_deleted(room_id, now)
+            repos.channels.mark_room_deleted(room_id, now)
+            repos.members.mark_agents_deleted(room_id, deleted_at=now)
+            repos.deliveries.soft_delete_pending(room_id, channel_id=None, deleted_at=now)
 
     def clear_room(self, room_id: str, driver: SessionDriver) -> ClearedRoom:
-        with self.store.read() as rooms:
-            bindings = rooms.active_bindings(room_id)
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            members = repos.members.list_members(room.id, channel.id)
+            bindings = active_session_bindings(members)
         unavailable: set[str] = set()
         if bindings:
             try:
@@ -66,8 +109,8 @@ class RoomService:
                 for member_id, session_id in bindings.items()
                 if session_id not in reachable
             }
-        with self.store.write() as rooms:
-            state = rooms.resources(room_id)
+        with self.scope.write() as repos:
+            state = load_room_state(repos, room_id, self.channel_id)
             original = deepcopy(state)
             now = datetime.now(UTC)
             removed_members = 0
@@ -75,26 +118,31 @@ class RoomService:
                 if member.id in unavailable and member.deleted_at is None:
                     retire_member(state, member.id, now)
                     removed_members += 1
-            rooms.save_resources(state, original)
-            removed_messages = rooms.clear_messages(room_id, now)
+            save_room_state(repos, state, original)
+            removed_messages = repos.messages.mark_deleted_by_channel(
+                room_id, state.channel_id, now
+            )
+            repos.deliveries.soft_delete_by_channel(room_id, state.channel_id, now)
+            repos.events.append(room_id, state.channel_id, "clear", room_id)
             return ClearedRoom(
                 removed_messages=removed_messages,
                 removed_members=removed_members,
-                metadata=rooms.metadata(room_id),
+                metadata=build_metadata(repos, room_id, state.channel_id),
             )
 
     def update_room(self, room_id: str, request: UpdateRoom) -> Room:
-        with self.store.guard(room_id), self.store.write() as rooms:
-            state = rooms.resources(room_id)
+        with self.guard.room(room_id), self.scope.write() as repos:
+            state = load_room_state(repos, room_id, self.channel_id)
             original = deepcopy(state)
             if request.workspace_path is not None:
                 workspace_path = normalize_workspace_path(request.workspace_path)
-                if rooms.workspace_exists(workspace_path, exclude_room_id=room_id):
-                    raise RoomConflictError(
-                        "该路径已有聊天室，请直接打开", code="workspace_room_exists"
-                    )
+                existing_paths = [
+                    *repos.rooms.workspace_paths(exclude_room_id=room_id),
+                    *repos.channels.worktree_paths(),
+                ]
+                ensure_workspace_available(workspace_path, existing_paths)
                 state.room.raw_workspace_path = request.workspace_path
                 state.room.workspace_path = workspace_path
             state.room.name = request.name
-            rooms.save_resources(state, original)
+            save_room_state(repos, state, original)
             return state.room.model_copy(deep=True)

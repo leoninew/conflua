@@ -3,8 +3,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from threading import Event, Thread
 from time import monotonic
 
-from conflua.application.delivery.ports import DeliveryRepository
-from conflua.application.delivery.service import DeliveryService
+from conflua.application.delivery.ports import DeliveryCoordinator
 from conflua.application.dto.delivery import DeliveryOutcome
 from conflua.infrastructure.dispatch.lock import SubmitterLock
 
@@ -12,14 +11,12 @@ from conflua.infrastructure.dispatch.lock import SubmitterLock
 class DeliveryRunner:
     def __init__(
         self,
-        store: DeliveryRepository,
-        service: DeliveryService,
+        coordinator: DeliveryCoordinator,
         lock: SubmitterLock,
         logger: logging.Logger,
         concurrency: int,
     ) -> None:
-        self.store = store
-        self.service = service
+        self.coordinator = coordinator
         self.lock = lock
         self.logger = logger
         self.concurrency = concurrency
@@ -46,7 +43,7 @@ class DeliveryRunner:
                 self.stop.wait(0.5)
             if self.stop.is_set():
                 return
-            self.service.recover()
+            self.coordinator.recover()
             with ThreadPoolExecutor(max_workers=self.concurrency) as pool:
                 active: set[Future[DeliveryOutcome | None]] = set()
                 observations: dict[Future[DeliveryOutcome | None], str] = {}
@@ -71,7 +68,7 @@ class DeliveryRunner:
                     active -= done
                     if monotonic() >= next_observation:
                         try:
-                            pending = self.store.unconfirmed_inputs()
+                            pending = self.coordinator.unconfirmed_inputs()
                         except Exception:
                             self.logger.exception("Unable to read unconfirmed inputs")
                         else:
@@ -99,7 +96,7 @@ class DeliveryRunner:
                             and (not due_observations or not prefer_observation)
                         ):
                             outcome, _ = pending_results.pop(ready_result)
-                            future = pool.submit(self.service.complete, outcome)
+                            future = pool.submit(self.coordinator.complete, outcome)
                             active.add(future)
                             submissions[future] = ready_result
                             prefer_result = False
@@ -113,15 +110,19 @@ class DeliveryRunner:
                                 )
                                 activation = None
                                 if prefer_activation:
-                                    activation = self.store.claim_activation_work(excluded)
+                                    activation = self.coordinator.claim_activation_work(excluded)
                                     if activation is None:
-                                        work = self.store.claim_delivery(excluded)
+                                        work = self.coordinator.claim_delivery(excluded)
                                 else:
-                                    work = self.store.claim_delivery(excluded)
+                                    work = self.coordinator.claim_delivery(excluded)
                                     if work is None:
-                                        activation = self.store.claim_activation_work(excluded)
+                                        activation = self.coordinator.claim_activation_work(
+                                            excluded
+                                        )
                                 if activation is not None:
-                                    future = pool.submit(self.service.check_activation, activation)
+                                    future = pool.submit(
+                                        self.coordinator.check_activation, activation
+                                    )
                                     active.add(future)
                                     submissions[future] = activation.session_id
                                     prefer_observation = True
@@ -131,7 +132,7 @@ class DeliveryRunner:
                             except Exception:
                                 self.logger.exception("Unable to claim a delivery")
                         if work is not None:
-                            future = pool.submit(self.service.submit, work)
+                            future = pool.submit(self.coordinator.submit, work)
                             active.add(future)
                             submissions[future] = work.delivery.target_session_id
                             prefer_observation = True
@@ -141,7 +142,7 @@ class DeliveryRunner:
                             not due_observations or not prefer_observation
                         ):
                             outcome, _ = pending_results.pop(ready_result)
-                            future = pool.submit(self.service.complete, outcome)
+                            future = pool.submit(self.coordinator.complete, outcome)
                             active.add(future)
                             submissions[future] = ready_result
                             prefer_result = False
@@ -149,7 +150,9 @@ class DeliveryRunner:
                         elif due_observations:
                             session_id = next(iter(due_observations))
                             future = pool.submit(
-                                self.service.observe, session_id, due_observations.pop(session_id)
+                                self.coordinator.observe,
+                                session_id,
+                                due_observations.pop(session_id),
                             )
                             active.add(future)
                             observations[future] = session_id

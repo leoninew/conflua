@@ -11,6 +11,7 @@ from conflua.interfaces.http.members.routes import router as member_router
 from conflua.interfaces.http.preferences.routes import router as preferences_router
 from conflua.interfaces.http.rooms.routes import channel_router as channel_resource_router
 from conflua.interfaces.http.rooms.routes import router as room_router
+from conflua.interfaces.http.sessions.routes import router as session_router
 
 api_router = APIRouter(prefix="/api")
 api_router.include_router(app_info_router)
@@ -21,4 +22,5 @@ api_router.include_router(channel_router)
 api_router.include_router(channel_resource_router)
 api_router.include_router(capability_router)
 api_router.include_router(member_router)
+api_router.include_router(session_router)
 api_router.include_router(room_events_router)

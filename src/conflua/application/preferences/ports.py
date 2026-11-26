@@ -7,14 +7,6 @@ from conflua.application.dto.preferences import (
 )
 
 
-class PreferenceReadError(OSError):
-    pass
-
-
-class PreferenceWriteError(OSError):
-    pass
-
-
 class PreferencesStore(Protocol):
     def load(self) -> StoredPreferences: ...
     def update(

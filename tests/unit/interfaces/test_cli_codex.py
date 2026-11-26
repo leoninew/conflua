@@ -7,7 +7,8 @@ from conflua.application.dto.delivery import QueueEntry
 from conflua.application.dto.members import SessionInfo
 from conflua.domain.rooms.rules import normalize_workspace_path
 from conflua.infrastructure.codex import processes
-from conflua.infrastructure.codex.driver import CodexDriver, RpcDisconnected, RpcRejected
+from conflua.infrastructure.codex.driver import CodexDriver
+from conflua.infrastructure.codex.errors import RpcDisconnectedError, RpcRejectedError
 from conflua.interfaces.cli import main
 
 
@@ -152,7 +153,7 @@ def test_codex_session_list_reports_daemon_failure(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def list_sessions(_driver: CodexDriver, _working_path: str) -> list[SessionInfo]:
-        raise RpcDisconnected("internal connection detail")
+        raise RpcDisconnectedError("internal connection detail")
 
     monkeypatch.setattr(CodexDriver, "list_sessions", list_sessions)
 
@@ -163,25 +164,30 @@ def test_codex_session_list_reports_daemon_failure(
     assert "internal connection detail" not in output.err
 
 
-def test_codex_session_create_uses_shared_driver_and_returns_model_identity(
+def test_codex_session_create_uses_server_and_returns_model_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     session_id = "01234567-89ab-cdef-0123-456789abcdef"
 
-    def create_session(_driver: CodexDriver, working_path: str, model: str) -> SessionInfo:
-        assert working_path == normalize_workspace_path(str(tmp_path))
-        assert model == "sub2api/gpt-6.1-terra"
-        return SessionInfo(
-            session_id,
-            "sub2api",
-            "未命名会话",
-            "idle",
-            model="gpt-6.1-terra",
-            cwd=working_path,
-        )
+    from conflua.interfaces.client import ConfluaClient
+    from conflua.interfaces.dto import ApiResult
 
-    monkeypatch.setattr(CodexDriver, "create_session", create_session)
-    monkeypatch.setenv("CONFLUA_URL", "invalid-http-address")
+    data = {
+        "id": session_id,
+        "name": "未命名会话",
+        "cwd": normalize_workspace_path(str(tmp_path)),
+        "status": "idle",
+        "provider": "sub2api",
+        "model": "gpt-6.1-terra",
+        "requestedModel": "sub2api/gpt-6.1-terra",
+    }
+
+    def create_session(_client: ConfluaClient, working_path: str, model: str) -> ApiResult:
+        assert working_path == str(tmp_path)
+        assert model == "sub2api/gpt-6.1-terra"
+        return ApiResult(data, "session-create")
+
+    monkeypatch.setattr(ConfluaClient, "session_create", create_session)
 
     assert (
         main(
@@ -199,15 +205,7 @@ def test_codex_session_create_uses_shared_driver_and_returns_model_identity(
         )
         == 0
     )
-    assert json.loads(capsys.readouterr().out)["data"] == {
-        "id": session_id,
-        "name": "未命名会话",
-        "cwd": normalize_workspace_path(str(tmp_path)),
-        "status": "idle",
-        "modelProvider": "sub2api",
-        "model": "gpt-6.1-terra",
-        "requestedModel": "sub2api/gpt-6.1-terra",
-    }
+    assert json.loads(capsys.readouterr().out)["data"] == data
 
 
 def test_codex_session_get_reports_directory_model_and_runtime_evidence(
@@ -352,7 +350,7 @@ def test_codex_queue_list_distinguishes_empty_queue_and_unsupported_protocol(
     assert capsys.readouterr().out.strip() == "暂无等待项"
 
     def unsupported_query(_driver: CodexDriver, _thread_id: str) -> list[QueueEntry]:
-        raise RpcRejected("Method not found", -32601)
+        raise RpcRejectedError("Method not found", -32601)
 
     monkeypatch.setattr(CodexDriver, "list_queue_entries", unsupported_query)
     assert main(["codex", "queue", "list", session_id, "-o", "json"]) == 5

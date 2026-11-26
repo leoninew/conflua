@@ -9,8 +9,8 @@ from sqlalchemy import select
 
 from conflua.application.dto.members import SessionInfo
 from conflua.bootstrap.http import create_app
-from conflua.infrastructure.persistence.database import Database
-from conflua.infrastructure.persistence.models import MemberRecord
+from conflua.infrastructure.persistence.orm.database import Database
+from conflua.infrastructure.persistence.schema.models import MemberRecord
 
 pytestmark = pytest.mark.integration
 
@@ -39,7 +39,7 @@ def default_channel(app: FastAPI, room: str) -> tuple[str, str]:
 def binding_api(tmp_path: Path, database: Database) -> tuple[FastAPI, Database, str]:
     driver = Mock()
     driver.inspect.side_effect = lambda session_id: SessionInfo(
-        id=session_id, provider="codex", name=session_id, status="active"
+        id=session_id, provider="codex", name=session_id, status="active", cwd=str(tmp_path)
     )
     app = create_app(
         Mock(),
@@ -74,9 +74,16 @@ def test_issued_channel_and_direct_message_use_discovered_ids(
         app,
         "POST",
         f"{default_path}/member",
-        {"name": "Worker", "sessionId": "worker"},
+        {"name": "Worker"},
     )
     assert member.status_code == 201
+    binding = request(
+        app,
+        "POST",
+        f"{default_path}/member/{member.json()['id']}/bind",
+        {"sessionId": "00000000-0000-4000-8000-000000000001"},
+    )
+    assert binding.status_code == 201
 
     assert request(app, "GET", f"{default_path}/message").json()["messages"] == []
     sent = request(

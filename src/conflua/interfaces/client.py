@@ -6,60 +6,38 @@ import mimetypes
 from collections.abc import Mapping
 from http.client import HTTPException
 from pathlib import Path
-from typing import Annotated, Any, NoReturn, Protocol, cast
+from typing import Annotated, Any, NoReturn, cast
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
 
 from pydantic import Field
 
+from conflua.application.dto.members import ExistingMemberSession, NewMemberSession
 from conflua.interfaces.dto import ApiResult
+from conflua.interfaces.errors import ConfluaClientError
+from conflua.interfaces.transport import HttpResponse, NoRedirectHandler, RequestOpener
 
 
-class HttpResponse(Protocol):
-    status: int
-    headers: Mapping[str, str]
-
-    def read(self) -> bytes: ...
-    def close(self) -> None: ...
-
-
-class RequestOpener(Protocol):
-    def __call__(self, request: Request, *, timeout: float) -> HttpResponse: ...
-
-
-class ConfluaClientError(Exception):
-    def __init__(
-        self,
-        exit_code: int,
-        code: str,
-        message: str,
-        *,
-        request_id: str | None = None,
-        http_status: int | None = None,
-        outcome: str | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.exit_code = exit_code
-        self.request_id = request_id
-        self.error: dict[str, object] = {"code": code, "message": message}
-        if http_status is not None:
-            self.error["httpStatus"] = http_status
-        if outcome is not None:
-            self.error["outcome"] = outcome
-
-
-class NoRedirectHandler(HTTPRedirectHandler):
-    def redirect_request(
-        self,
-        req: Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> None:
-        return None
+def _validate_base_url(base_url: str) -> str:
+    try:
+        parsed = urlsplit(base_url)
+        host = parsed.hostname
+        _ = parsed.port
+        has_credentials = parsed.username is not None or parsed.password is not None
+    except ValueError as exc:
+        raise ConfluaClientError(2, "invalid_base_url", "服务地址格式无效") from exc
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not host
+        or has_credentials
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ConfluaClientError(
+            2, "invalid_base_url", "服务地址只能包含 HTTP(S) scheme、主机和路径"
+        )
+    return base_url.rstrip("/")
 
 
 class ConfluaClient:
@@ -71,27 +49,11 @@ class ConfluaClient:
         opener: RequestOpener | None = None,
         session_id: str | None = None,
         channel_id: str | None = None,
+        validate_url: bool = True,
     ) -> None:
-        try:
-            parsed = urlsplit(base_url)
-            host = parsed.hostname
-            _ = parsed.port
-            has_credentials = parsed.username is not None or parsed.password is not None
-        except ValueError as exc:
-            raise ConfluaClientError(2, "invalid_base_url", "服务地址格式无效") from exc
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not host
-            or has_credentials
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ConfluaClientError(
-                2, "invalid_base_url", "服务地址只能包含 HTTP(S) scheme、主机和路径"
-            )
         if not math.isfinite(timeout) or timeout <= 0:
             raise ConfluaClientError(2, "invalid_timeout", "HTTP 超时必须为大于 0 的有限数值")
-        self.base_url = base_url.rstrip("/")
+        self.base_url = _validate_base_url(base_url) if validate_url else base_url.rstrip("/")
         self.timeout = timeout
         self.session_id = session_id
         self.channel_id = channel_id
@@ -104,6 +66,7 @@ class ConfluaClient:
             opener=self.opener,
             session_id=session_id,
             channel_id=self.channel_id,
+            validate_url=False,
         )
 
     def for_channel(self, channel_id: str) -> ConfluaClient:
@@ -113,6 +76,7 @@ class ConfluaClient:
             opener=self.opener,
             session_id=self.session_id,
             channel_id=channel_id,
+            validate_url=False,
         )
 
     def _member_id(self, room_id: str, member_id: str | None = None) -> str:
@@ -153,7 +117,8 @@ class ConfluaClient:
         query = urlencode(
             [(key, value) for key, value in (params or {}).items() if value is not None]
         )
-        url = f"{self.base_url}/{path.lstrip('/')}"
+        base_url = _validate_base_url(self.base_url)
+        url = f"{base_url}/{path.lstrip('/')}"
         if query:
             url = f"{url}?{query}"
         headers = {"Accept": "application/json", "X-Conflua-Image-Paths": "local"}
@@ -279,6 +244,13 @@ class ConfluaClient:
         for key in ("sessionId", "recovery"):
             value = _string(error.get(key))
             if value is not None:
+                failure.error[key] = value
+        bindings = error.get("bindings")
+        if isinstance(bindings, list):
+            failure.error["bindings"] = bindings
+        for key in ("member", "sessionClose"):
+            value = error.get(key)
+            if isinstance(value, dict):
                 failure.error[key] = value
         raise failure
 
@@ -411,29 +383,82 @@ class ConfluaClient:
         """Refresh Codex session candidates for the room's directory and their usability."""
         return self.request("GET", f"{self._channel_path(room_id)}/session")
 
-    def member_add(self, room_id: str, session_id: str, name: str) -> ApiResult:
-        """Join a usable existing Codex session."""
-        return self.request(
-            "POST",
-            f"{self._channel_path(room_id)}/member",
-            body={"sessionId": session_id, "name": name},
-        )
+    def session_create(self, cwd: str, model: str) -> ApiResult:
+        """Create a Codex session through the server's shared daemon."""
+        try:
+            return self.request("POST", "/api/session", body={"cwd": cwd, "model": model})
+        except ConfluaClientError as exc:
+            if exc.error.get("outcome") == "unknown":
+                exc.error.setdefault("recovery", "list_sessions")
+            raise
 
-    def member_create(
+    def session_get(self, session_id: str) -> ApiResult:
+        """Query one Codex session by its original ID without creating or changing it."""
+        return self.request("GET", f"/api/session/{_segment(session_id)}")
+
+    def session_models(self) -> ApiResult:
+        """List models available for new shared-daemon sessions without creating a session."""
+        return self.request("GET", "/api/session/models")
+
+    def session_close(self, session_id: str) -> ApiResult:
+        """Close one unbound Codex session while preserving its history. Do not retry unknown."""
+        try:
+            result = self.request("POST", f"/api/session/{_segment(session_id)}/close")
+            if (
+                not isinstance(result.data, dict)
+                or result.data.get("sessionId") != session_id
+                or result.data.get("status") != "closed"
+            ):
+                raise ConfluaClientError(
+                    4,
+                    "invalid_response",
+                    "未收到有效的关闭回执；请先查询原会话",
+                    request_id=result.request_id,
+                    outcome="unknown",
+                )
+            return result
+        except ConfluaClientError as exc:
+            exc.error.setdefault("sessionId", session_id)
+            if exc.error.get("outcome") == "unknown":
+                exc.error.setdefault("recovery", "query_session")
+            raise
+
+    def session_bindings(self, session_id: str) -> ApiResult:
+        """List all live member bindings, including those in archived channels."""
+        return self.request("GET", f"/api/session/{_segment(session_id)}/bindings")
+
+    def member_create(self, room_id: str, name: str) -> ApiResult:
+        """Create an unbound agent member without creating or changing a Codex session."""
+        return self.request("POST", f"{self._channel_path(room_id)}/member", body={"name": name})
+
+    def member_add(
         self,
         room_id: str,
         name: str,
-        model: str,
-        cwd: str | None = None,
+        session: Annotated[ExistingMemberSession | NewMemberSession, Field(discriminator="kind")],
     ) -> ApiResult:
-        """Create a Codex session in the channel directory and join it as a member."""
-        body: dict[str, object] = {
-            "name": name,
-            "model": model,
-        }
-        if cwd is not None:
-            body["cwd"] = cwd
-        return self.request("POST", f"{self._channel_path(room_id)}/session", body=body)
+        """Add a bound member. Choose session={kind: new, model} or {kind: existing, id}.
+
+        New sessions use the target channel directory and shared daemon. Existing sessions
+        do not accept a model. Returns the member, its sessionId and channel metadata.
+        """
+        return self.request(
+            "POST",
+            f"{self._channel_path(room_id)}/member/add",
+            body={"name": name, "session": session.model_dump(by_alias=True)},
+        )
+
+    def member_bind(self, room_id: str, member_id: str, session_id: str) -> ApiResult:
+        """Bind an unbound member to an existing usable Codex session."""
+        return self.request(
+            "POST",
+            f"{self._member_path(room_id, member_id)}/bind",
+            body={"sessionId": session_id},
+        )
+
+    def member_unbind(self, room_id: str, member_id: str) -> ApiResult:
+        """Remove a member's session binding without deleting the member or session."""
+        return self.request("POST", f"{self._member_path(room_id, member_id)}/unbind")
 
     def member_update(self, room_id: str, member_id: str, name: str) -> ApiResult:
         """Update a member's name."""
@@ -446,6 +471,28 @@ class ConfluaClient:
     def member_delete(self, room_id: str, member_id: str) -> ApiResult:
         """Remove a member from new routing without modifying its original Codex session."""
         return self.request("DELETE", self._member_path(room_id, member_id))
+
+    def member_remove(
+        self,
+        room_id: str,
+        member_id: str,
+        close_session: bool = True,
+        expected_session_id: str | None = None,
+    ) -> ApiResult:
+        """Remove a member and close its bound session by default; false preserves the session.
+
+        expected_session_id checks the binding without choosing a different close target.
+        A partial error includes the removed member, metadata and sessionClose outcome;
+        recover session closure separately instead of repeating member removal.
+        """
+        body: dict[str, object] = {"closeSession": close_session}
+        if expected_session_id is not None:
+            body["expectedSessionId"] = expected_session_id
+        return self.request(
+            "POST",
+            f"{self._member_path(room_id, member_id)}/remove",
+            body=body,
+        )
 
     def member_interrupt(self, room_id: str, member_id: str) -> ApiResult:
         """Interrupt a running member turn; the server reports when it was not running."""

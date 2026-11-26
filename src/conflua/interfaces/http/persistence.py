@@ -6,56 +6,75 @@ from starlette.requests import HTTPConnection
 from conflua.application.context.ports import ContextQueries
 from conflua.application.context.queries import ContextReader
 from conflua.application.context.service import ContextService
-from conflua.application.rooms.ports import RoomStore
+from conflua.application.persistence import Repositories
+from conflua.application.rooms.queries import RoomReader
+from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.interfaces.http.dependencies import get_http_dependencies
 from conflua.interfaces.http.transactions import RequestTransaction
 
 
-def validate_caller(connection: HTTPConnection, store: RoomStore) -> None:
+def get_channel_id(connection: HTTPConnection) -> str | None:
+    return connection.path_params.get("channel_id")
+
+
+ChannelIdDependency = Annotated[str | None, Depends(get_channel_id)]
+
+
+def validate_caller(
+    connection: HTTPConnection, scope: RepositoryScope[Repositories], channel_id: str | None
+) -> None:
     session_id = connection.headers.get("X-Conflua-Session-Id")
     room_id = connection.path_params.get("room_id")
-    if session_id and room_id:
-        store.queries.member_for_session(room_id, session_id)
+    if session_id and room_id and channel_id:
+        RoomReader(scope, channel_id=channel_id).member_for_session(room_id, session_id)
 
 
-def get_independent_room_store(connection: HTTPConnection) -> RoomStore:
-    store = get_http_dependencies(connection).room_store
-    scoped = store.for_channel(connection.path_params["channel_id"])
-    validate_caller(connection, scoped)
-    return scoped
+def get_operation_guard(connection: HTTPConnection) -> OperationGuard:
+    return get_http_dependencies(connection).guard
 
 
-IndependentRoomStoreDependency = Annotated[RoomStore, Depends(get_independent_room_store)]
+OperationGuardDependency = Annotated[OperationGuard, Depends(get_operation_guard)]
 
 
-def get_room_store(request: Request) -> RoomStore:
+def get_independent_scope(connection: HTTPConnection) -> RepositoryScope[Repositories]:
+    """Short-lived repository scope for RPC-orchestrated endpoints and long-lived streams."""
+    scope = get_http_dependencies(connection).scope
+    validate_caller(connection, scope, get_channel_id(connection))
+    return scope
+
+
+IndependentScopeDependency = Annotated[
+    RepositoryScope[Repositories], Depends(get_independent_scope)
+]
+
+
+def get_global_scope(connection: HTTPConnection) -> RepositoryScope[Repositories]:
+    """Global repository scope for session-level operations that span channels."""
+    return get_http_dependencies(connection).scope
+
+
+GlobalScopeDependency = Annotated[RepositoryScope[Repositories], Depends(get_global_scope)]
+
+
+def get_request_scope(request: Request) -> RepositoryScope[Repositories]:
     transaction = cast(RequestTransaction, request.state.database_transaction)
-    store = get_http_dependencies(request).request_room_store(transaction)
-    channel_id = request.path_params.get("channel_id")
-    scoped = store.for_channel(channel_id) if channel_id else store
-    if channel_id:
-        validate_caller(request, scoped)
-    return scoped
+    scope = get_http_dependencies(request).request_scope(transaction)
+    validate_caller(request, scope, get_channel_id(request))
+    return scope
 
 
-RoomStoreDependency = Annotated[RoomStore, Depends(get_room_store)]
+RequestScopeDependency = Annotated[RepositoryScope[Repositories], Depends(get_request_scope)]
 
 
-def get_context_service(connection: HTTPConnection) -> ContextService:
-    get_independent_room_store(connection)
-    dependencies = get_http_dependencies(connection)
-    scope = dependencies.context_for_channel(connection.path_params["channel_id"])
-    return ContextService(scope)
+def get_context_service(request: Request, scope: RequestScopeDependency) -> ContextService:
+    return ContextService(scope, request.path_params["channel_id"])
 
 
 ContextServiceDependency = Annotated[ContextService, Depends(get_context_service)]
 
 
-def get_context_queries(connection: HTTPConnection) -> ContextQueries:
-    get_independent_room_store(connection)
-    dependencies = get_http_dependencies(connection)
-    scope = dependencies.context_for_channel(connection.path_params["channel_id"])
-    return ContextReader(scope)
+def get_context_queries(request: Request, scope: RequestScopeDependency) -> ContextQueries:
+    return ContextReader(scope, request.path_params["channel_id"])
 
 
 ContextQueriesDependency = Annotated[ContextQueries, Depends(get_context_queries)]

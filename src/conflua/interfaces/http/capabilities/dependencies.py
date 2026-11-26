@@ -6,7 +6,10 @@ from starlette.requests import HTTPConnection
 from conflua.application.capabilities.ports import CapabilityDriver
 from conflua.application.capabilities.service import CapabilityService
 from conflua.interfaces.http.dependencies import get_http_dependencies
-from conflua.interfaces.http.persistence import IndependentRoomStoreDependency
+from conflua.interfaces.http.persistence import (
+    ChannelIdDependency,
+    IndependentScopeDependency,
+)
 
 
 def get_capability_driver(connection: HTTPConnection) -> CapabilityDriver:
@@ -17,9 +20,11 @@ CapabilityDriverDependency = Annotated[CapabilityDriver, Depends(get_capability_
 
 
 def get_capability_service(
-    store: IndependentRoomStoreDependency, driver: CapabilityDriverDependency
+    scope: IndependentScopeDependency,
+    driver: CapabilityDriverDependency,
+    channel_id: ChannelIdDependency,
 ) -> CapabilityService:
-    return CapabilityService(store, driver)
+    return CapabilityService(scope, driver, channel_id=channel_id)
 
 
 CapabilityServiceDependency = Annotated[CapabilityService, Depends(get_capability_service)]

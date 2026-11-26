@@ -4,7 +4,7 @@ from typing import cast
 from fastapi import Request
 from starlette.requests import HTTPConnection
 
-from conflua.interfaces.dto import HttpDependencies
+from conflua.interfaces.http.dto import HttpDependencies
 
 
 def get_http_dependencies(connection: HTTPConnection) -> HttpDependencies:

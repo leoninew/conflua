@@ -1,19 +1,12 @@
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime
-from unittest.mock import Mock, call
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
 
-from conflua.application.delivery.ports import (
-    ActivationRejected,
-    DeliveryDriver,
-    DeliveryRepository,
-    InputHistoryUnavailable,
-    SubmissionDeferred,
-    SubmissionRejected,
-    SubmissionUnknown,
-)
+from conflua.application.channels.ports import ChannelRepository
+from conflua.application.delivery.ports import DeliveryDriver, DeliveryRepository
 from conflua.application.delivery.service import DeliveryService
 from conflua.application.dto.delivery import (
     ActivationWork,
@@ -26,7 +19,17 @@ from conflua.application.dto.delivery import (
     ReceivedInput,
     SteerReceipt,
 )
-from conflua.domain.rooms.models import Delivery, Message, Room, SkillReference
+from conflua.application.errors.delivery import (
+    ActivationRejectedError,
+    InputHistoryUnavailableError,
+    SubmissionDeferredError,
+    SubmissionRejectedError,
+    SubmissionUnknownError,
+)
+from conflua.application.persistence import Repositories
+from conflua.application.rooms.ports import EventRepository, RoomRepository
+from conflua.application.transactions import RepositoryScope
+from conflua.domain.rooms.models import Channel, Delivery, Message, Room, SkillReference
 
 
 @pytest.fixture
@@ -64,12 +67,50 @@ def work() -> ClaimedDelivery:
 
 
 @pytest.fixture
-def delivery_store() -> Mock:
-    store = Mock(spec=DeliveryRepository)
-    store.finish_delivery.return_value = True
-    store.claim_activation.return_value = True
-    store.delivery_available.return_value = True
-    return store
+def delivery_repo() -> Mock:
+    repo = Mock(spec=DeliveryRepository)
+    changed = [("room", "channel-default", "delivery", "message")]
+    repo.finish_delivery.return_value = changed
+    repo.claim_activation.return_value = changed
+    repo.defer_delivery.return_value = changed
+    repo.delivery_note.return_value = changed
+    repo.interrupt_submitting.return_value = []
+    repo.confirm_input.return_value = []
+    repo.confirm_queue.return_value = []
+    return repo
+
+
+@pytest.fixture
+def delivery_channels(work: ClaimedDelivery) -> Mock:
+    channels = Mock(spec=ChannelRepository)
+    channels.find_channel.return_value = Channel(
+        id="channel-default",
+        room_id=work.room.id,
+        name="默认",
+        description="",
+        working_path=work.room.workspace_path,
+        is_default=True,
+        workspace_kind="existing",
+    )
+    return channels
+
+
+@pytest.fixture
+def delivery_scope(
+    work: ClaimedDelivery, delivery_repo: Mock, delivery_channels: Mock
+) -> MagicMock:
+    rooms = Mock(spec=RoomRepository)
+    rooms.find_room.return_value = work.room
+    events = Mock(spec=EventRepository)
+    bundle = Mock(spec=Repositories)
+    bundle.rooms = rooms
+    bundle.channels = delivery_channels
+    bundle.deliveries = delivery_repo
+    bundle.events = events
+    scope = MagicMock(spec=RepositoryScope)
+    scope.read.return_value.__enter__.return_value = bundle
+    scope.write.return_value.__enter__.return_value = bundle
+    return scope
 
 
 @pytest.fixture
@@ -82,61 +123,75 @@ def queue_driver() -> Mock:
 
 
 def test_temporary_unsent_failure_is_deferred_with_original_identity(
-    work: ClaimedDelivery, delivery_store: Mock, queue_driver: Mock
+    work: ClaimedDelivery,
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
+    queue_driver: Mock,
 ) -> None:
-    queue_driver.submit.side_effect = SubmissionDeferred("temporarily disconnected")
-    DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery")).submit(work)
-    deferred_work, reason, next_attempt_at = delivery_store.defer_delivery.call_args.args
+    queue_driver.submit.side_effect = SubmissionDeferredError("temporarily disconnected")
+    DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
+    deferred_work, reason, next_attempt_at = delivery_repo.defer_delivery.call_args.args
     assert deferred_work is work and reason == "temporarily disconnected"
     assert next_attempt_at > datetime.now(UTC)
-    delivery_store.finish_delivery.assert_not_called()
+    delivery_repo.finish_delivery.assert_not_called()
     queue_driver.submit.assert_called_once()
 
 
 def test_receipt_save_failure_retries_original_result_without_resubmitting(
-    work: ClaimedDelivery, delivery_store: Mock, queue_driver: Mock
+    work: ClaimedDelivery,
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
+    queue_driver: Mock,
 ) -> None:
-    delivery_store.finish_delivery.side_effect = [RuntimeError("database busy"), True]
-    service = DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery"))
+    delivery_repo.finish_delivery.side_effect = [
+        RuntimeError("database busy"),
+        [("room", "channel-default", "delivery", "message")],
+    ]
+    service = DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery"))
     outcome = service.submit(work)
     assert outcome is not None and outcome.delivery is not None
     assert outcome.delivery.status == "queued"
     queue_driver.activation_candidate.assert_not_called()
     assert service.complete(outcome) is None
     assert (
-        delivery_store.finish_delivery.call_args_list[0]
-        == delivery_store.finish_delivery.call_args_list[1]
+        delivery_repo.finish_delivery.call_args_list[0]
+        == delivery_repo.finish_delivery.call_args_list[1]
     )
     queue_driver.submit.assert_called_once()
     queue_driver.activation_candidate.assert_called_once()
 
 
 def test_unavailable_channel_is_rejected_before_external_submission(
-    work: ClaimedDelivery, delivery_store: Mock, queue_driver: Mock
+    work: ClaimedDelivery,
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
+    delivery_channels: Mock,
+    queue_driver: Mock,
 ) -> None:
-    delivery_store.delivery_available.return_value = False
-    service = DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery"))
+    delivery_channels.find_channel.return_value = None
+    service = DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery"))
     assert service.submit(work) is None
-    assert delivery_store.finish_delivery.call_args.args[1].status == "rejected"
+    assert delivery_repo.finish_delivery.call_args.args[2].status == "rejected"
     queue_driver.submit.assert_not_called()
 
 
 @pytest.mark.parametrize("rejected", [False, True])
 def test_submission_records_rejection_or_uncertainty_without_repeating_the_write(
     work: ClaimedDelivery,
-    delivery_store: Mock,
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
     queue_driver: Mock,
     rejected: bool,
 ) -> None:
     queue_driver.submit.side_effect = (
-        SubmissionRejected("rejected", "steer")
+        SubmissionRejectedError("rejected", "steer")
         if rejected
-        else SubmissionUnknown("unknown", "steer")
+        else SubmissionUnknownError("unknown", "steer")
     )
-    DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery")).submit(work)
-    delivery_store.finish_delivery.assert_called_once()
-    room_id, saved = delivery_store.finish_delivery.call_args.args
-    assert room_id == work.room_id
+    DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
+    delivery_repo.finish_delivery.assert_called_once()
+    room_id, channel_id, saved = delivery_repo.finish_delivery.call_args.args
+    assert room_id == work.room_id and channel_id == work.channel_id
     assert saved.status == ("rejected" if rejected else "unknown")
     assert saved.submission_method == "steer"
     queue_driver.submit.assert_called_once()
@@ -146,31 +201,32 @@ def test_submission_records_rejection_or_uncertainty_without_repeating_the_write
 
 def test_activation_rejection_preserves_the_saved_queue_receipt(
     work: ClaimedDelivery,
-    delivery_store: Mock,
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
     queue_driver: Mock,
 ) -> None:
     queue_driver.activation_candidate.return_value = QueueHead(
         "queued", work.delivery.client_message_id
     )
-    queue_driver.activate.side_effect = ActivationRejected("already consumed")
-    DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery")).submit(work)
-    saved = delivery_store.finish_delivery.call_args.args[1]
+    queue_driver.activate.side_effect = ActivationRejectedError("already consumed")
+    DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
+    saved = delivery_repo.finish_delivery.call_args.args[2]
     assert saved.status == "queued" and saved.queued_submission_id == "queued"
     assert saved.receipt == {"id": "queued"}
     queue_driver.submit.assert_called_once()
     queue_driver.activate.assert_called_once_with(work.delivery.target_session_id, "queued")
     assert saved.error is None
-    assert "启动请求未被接受" in delivery_store.delivery_note.call_args.args[2]
+    assert "启动请求未被接受" in delivery_repo.delivery_note.call_args.args[2]
 
 
 def test_submission_includes_stable_message_lookup_facts_and_capabilities(
     work: ClaimedDelivery,
-    delivery_store: Mock,
+    delivery_scope: MagicMock,
     queue_driver: Mock,
 ) -> None:
     references = (SkillReference(id="skill-example", name="Example"),)
     work = replace(work, message=work.message.model_copy(update={"capabilities": references}))
-    DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery")).submit(work)
+    DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
     queue_driver.submit.assert_called_once()
     thread_id, client_id, request = queue_driver.submit.call_args.args
     assert thread_id == work.delivery.target_session_id
@@ -191,7 +247,7 @@ def test_submission_includes_stable_message_lookup_facts_and_capabilities(
 
 def test_submission_converts_inline_references_without_changing_saved_content(
     work: ClaimedDelivery,
-    delivery_store: Mock,
+    delivery_scope: MagicMock,
     queue_driver: Mock,
 ) -> None:
     content = "请用 [Example](skill:skill-example) 检查"
@@ -200,7 +256,7 @@ def test_submission_converts_inline_references_without_changing_saved_content(
         work,
         message=work.message.model_copy(update={"content": content, "capabilities": references}),
     )
-    DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery")).submit(work)
+    DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
     request = queue_driver.submit.call_args.args[2]
     assert request.text.endswith("请用 $dev-check 检查")
     assert request.capabilities == references
@@ -209,14 +265,14 @@ def test_submission_converts_inline_references_without_changing_saved_content(
 
 def test_submission_adds_reference_line_when_message_replies_to_another(
     work: ClaimedDelivery,
-    delivery_store: Mock,
+    delivery_scope: MagicMock,
     queue_driver: Mock,
 ) -> None:
     work = replace(
         work,
         message=work.message.model_copy(update={"reply_to_message_id": "message-0278"}),
     )
-    DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery")).submit(work)
+    DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
     request = queue_driver.submit.call_args.args[2]
     created_at = work.message.model_dump(mode="json", by_alias=True)["createdAt"]
     assert request.text == (
@@ -234,32 +290,35 @@ def test_submission_adds_reference_line_when_message_replies_to_another(
 
 def test_unsaved_receipt_does_not_trigger_activation(
     work: ClaimedDelivery,
-    delivery_store: Mock,
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
     queue_driver: Mock,
 ) -> None:
-    delivery_store.finish_delivery.return_value = False
+    delivery_repo.finish_delivery.return_value = []
     queue_driver.activation_candidate.return_value = QueueHead(
         "queued", work.delivery.client_message_id
     )
-    DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery")).submit(work)
+    DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
     queue_driver.submit.assert_called_once()
-    delivery_store.finish_delivery.assert_called_once()
+    delivery_repo.finish_delivery.assert_called_once()
     queue_driver.activation_candidate.assert_not_called()
     queue_driver.activate.assert_not_called()
 
 
 def test_recovery_does_not_attempt_external_resubmission(
-    delivery_store: Mock,
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
     queue_driver: Mock,
 ) -> None:
-    DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery")).recover()
-    delivery_store.interrupt_submissions.assert_called_once_with()
+    DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).recover()
+    delivery_repo.interrupt_submitting.assert_called_once()
     assert queue_driver.mock_calls == []
 
 
 def test_receipt_observation_continues_to_an_older_page_without_resubmitting(
     work: ClaimedDelivery,
-    delivery_store: Mock,
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
     queue_driver: Mock,
 ) -> None:
     received = ReceivedInput(work.delivery.client_message_id, "original-item", "original-turn")
@@ -268,7 +327,7 @@ def test_receipt_observation_continues_to_an_older_page_without_resubmitting(
         InputPage((), "older"),
         InputPage((received,), None),
     ]
-    service = DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery"))
+    service = DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery"))
     for _ in range(2):
         service.observe(work.delivery.target_session_id, {work.delivery.client_message_id})
     assert queue_driver.read_input_page.call_args_list == [
@@ -276,56 +335,84 @@ def test_receipt_observation_continues_to_an_older_page_without_resubmitting(
         call(work.delivery.target_session_id),
         call(work.delivery.target_session_id, "older"),
     ]
-    delivery_store.confirm_input.assert_called_once_with(work.delivery.target_session_id, received)
+    delivery_repo.confirm_input.assert_called_once_with(work.delivery.target_session_id, received)
     queue_driver.submit.assert_not_called()
     queue_driver.activate.assert_not_called()
 
 
 def test_steer_receipt_is_saved_without_queue_activation_or_false_history_confirmation(
-    work: ClaimedDelivery, delivery_store: Mock, queue_driver: Mock
+    work: ClaimedDelivery,
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
+    queue_driver: Mock,
 ) -> None:
     queue_driver.submit.return_value = SteerReceipt("active-turn")
-    DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery")).submit(work)
-    saved = delivery_store.finish_delivery.call_args.args[1]
-    assert delivery_store.finish_delivery.call_args.kwargs["channel_id"] == work.channel_id
+    DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
+    room_id, channel_id, saved = delivery_repo.finish_delivery.call_args.args
+    assert (room_id, channel_id) == (work.room_id, work.channel_id)
     assert saved.status == "queued" and saved.submission_method == "steer"
     assert saved.steered_turn_id == "active-turn"
     assert saved.received_at is None and saved.received_turn_id is None
     assert saved.queued_submission_id is None and saved.receipt is None
     queue_driver.activation_candidate.assert_not_called()
     queue_driver.activate.assert_not_called()
-    delivery_store.confirm_input.assert_not_called()
+    delivery_repo.confirm_input.assert_not_called()
 
 
 @pytest.mark.parametrize(
     ("confirmations", "expected"),
-    [([True, True], 1), ([False, False], 0), ([True, RuntimeError("commit failed")], 1)],
+    [
+        (
+            [
+                [("r", "c", "d1", "m1")],
+                [("r", "c", "d2", "m2")],
+            ],
+            1,
+        ),
+        ([[], []], 0),
+        (
+            [
+                [("r", "c", "d1", "m1")],
+                RuntimeError("commit failed"),
+            ],
+            1,
+        ),
+    ],
 )
 def test_only_committed_receipts_request_presence_once_per_session(
-    delivery_store: Mock, queue_driver: Mock, confirmations: list[object], expected: int
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
+    queue_driver: Mock,
+    confirmations: list[object],
+    expected: int,
 ) -> None:
     receipts = tuple(ReceivedInput(client, "item", "turn") for client in ("one", "two"))
     queue_driver.read_input_page.return_value = InputPage(receipts, None)
-    delivery_store.confirm_input.side_effect = confirmations
+    delivery_repo.confirm_input.side_effect = confirmations
     notify = Mock()
     service = DeliveryService(
-        delivery_store, queue_driver, logging.getLogger("tests.delivery"), request_presence=notify
+        delivery_scope, queue_driver, logging.getLogger("tests.delivery"), request_presence=notify
     )
     service.observe("target", {"one", "two"})
     assert notify.call_args_list == [call("target")] * expected
 
 
 def test_queue_fallback_reason_survives_activation_note(
-    work: ClaimedDelivery, delivery_store: Mock, queue_driver: Mock
+    work: ClaimedDelivery,
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
+    queue_driver: Mock,
 ) -> None:
     queue_driver.submit.return_value = QueueReceipt("queued", {"id": "queued"}, "Fallback reason")
-    DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery")).submit(work)
-    assert delivery_store.finish_delivery.call_args.args[1].note == "Fallback reason"
-    assert delivery_store.delivery_note.call_args.args[2] == "Fallback reason"
+    DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
+    assert delivery_repo.finish_delivery.call_args.args[2].note == "Fallback reason"
+    assert delivery_repo.delivery_note.call_args.args[2] == "Fallback reason"
 
 
 def test_observation_failure_or_unrelated_input_never_confirms_or_resends(
-    delivery_store: Mock, queue_driver: Mock
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
+    queue_driver: Mock,
 ) -> None:
     first_error = TimeoutError("Unavailable")
     queue_driver.read_input_page.side_effect = [
@@ -334,10 +421,10 @@ def test_observation_failure_or_unrelated_input_never_confirms_or_resends(
         InputPage((ReceivedInput("other-client", "item", "turn"),), None),
     ]
     logger = Mock(spec=logging.Logger)
-    service = DeliveryService(delivery_store, queue_driver, logger)
+    service = DeliveryService(delivery_scope, queue_driver, logger)
     for _ in range(3):
         service.observe("original-session", {"client"})
-    delivery_store.confirm_input.assert_not_called()
+    delivery_repo.confirm_input.assert_not_called()
     logger.warning.assert_called_once_with(
         "Input receipt observation unavailable session=%s reason=%s",
         "original-session",
@@ -349,23 +436,25 @@ def test_observation_failure_or_unrelated_input_never_confirms_or_resends(
 
 
 def test_unavailable_history_logs_once_and_observation_recovers_without_resubmission(
-    delivery_store: Mock, queue_driver: Mock
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
+    queue_driver: Mock,
 ) -> None:
     received = ReceivedInput("client", "item", "turn")
     queue_driver.read_input_page.side_effect = [
-        InputHistoryUnavailable("Session is not loaded"),
-        InputHistoryUnavailable("Session is not loaded"),
+        InputHistoryUnavailableError("Session is not loaded"),
+        InputHistoryUnavailableError("Session is not loaded"),
         InputPage((received,), None),
-        InputHistoryUnavailable("Session is not loaded"),
+        InputHistoryUnavailableError("Session is not loaded"),
     ]
     logger = Mock(spec=logging.Logger)
-    service = DeliveryService(delivery_store, queue_driver, logger)
+    service = DeliveryService(delivery_scope, queue_driver, logger)
     for _ in range(2):
         service.observe("original-session", {"client"})
     logger.info.assert_called_once()
-    delivery_store.confirm_input.assert_not_called()
+    delivery_repo.confirm_input.assert_not_called()
     service.observe("original-session", {"client"})
-    delivery_store.confirm_input.assert_called_once_with("original-session", received)
+    delivery_repo.confirm_input.assert_called_once_with("original-session", received)
     service.observe("original-session", {"client"})
     assert logger.info.call_count == 2
     logger.exception.assert_not_called()
@@ -374,7 +463,9 @@ def test_unavailable_history_logs_once_and_observation_recovers_without_resubmis
 
 
 def test_queue_observation_reconciles_original_item_on_older_page_without_starting(
-    delivery_store: Mock, queue_driver: Mock
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
+    queue_driver: Mock,
 ) -> None:
     receipt = QueueReceipt("queued", {"id": "queued", "clientUserMessageId": "client"})
     queue_driver.read_queue_page.side_effect = [
@@ -383,31 +474,37 @@ def test_queue_observation_reconciles_original_item_on_older_page_without_starti
         QueuePage((QueuedInput("client", receipt),), None),
     ]
     queue_driver.read_input_page.return_value = InputPage((), None)
-    service = DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery"))
+    service = DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery"))
     service.observe("original-session", {"client"})
     service.observe("original-session", {"client"})
-    delivery_store.confirm_queue.assert_called_once_with("original-session", "client", receipt)
-    delivery_store.confirm_input.assert_not_called()
+    delivery_repo.confirm_queue.assert_called_once_with("original-session", "client", receipt)
+    delivery_repo.confirm_input.assert_not_called()
     queue_driver.submit.assert_not_called()
     queue_driver.activate.assert_not_called()
 
 
 @pytest.mark.parametrize("head", [None, QueueHead("other", "other-client")])
 def test_first_activation_check_requires_original_idle_queue_head(
-    delivery_store: Mock, queue_driver: Mock, head: QueueHead | None
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
+    queue_driver: Mock,
+    head: QueueHead | None,
 ) -> None:
     queue_driver.activation_candidate.return_value = head
-    service = DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery"))
+    service = DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery"))
     service.check_activation(ActivationWork("session", "client", "queued"))
-    delivery_store.claim_activation.assert_not_called()
+    delivery_repo.claim_activation.assert_not_called()
     queue_driver.activate.assert_not_called()
 
 
 def test_conditional_save_false_does_not_retry_or_start(
-    work: ClaimedDelivery, delivery_store: Mock, queue_driver: Mock
+    work: ClaimedDelivery,
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
+    queue_driver: Mock,
 ) -> None:
-    delivery_store.finish_delivery.return_value = False
-    service = DeliveryService(delivery_store, queue_driver, logging.getLogger("tests.delivery"))
+    delivery_repo.finish_delivery.return_value = []
+    service = DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery"))
     assert service.submit(work) is None
     queue_driver.submit.assert_called_once()
     queue_driver.activate.assert_not_called()

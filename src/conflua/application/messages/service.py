@@ -1,14 +1,23 @@
 import logging
 from datetime import UTC, datetime
 
-from conflua.application.delivery.ports import QueueDriver, QueueRejected
+from conflua.application.delivery.ports import QueueDriver
 from conflua.application.dto.messages import (
     ClearedMessageQueue,
     CodexQueueClearResult,
     CreateMessage,
 )
-from conflua.application.rooms.ports import RoomData, RoomStore
+from conflua.application.errors.delivery import QueueRejectedError
+from conflua.application.persistence import (
+    Repositories,
+    enrich_messages,
+    load_room_state,
+    record_delivery_events,
+    resolve_channel,
+)
+from conflua.application.transactions import RepositoryScope
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError, RoomNotFoundError
+from conflua.domain.rooms.members import active_member, publisher_member
 from conflua.domain.rooms.models import Message
 from conflua.domain.rooms.rules import (
     build_message,
@@ -18,29 +27,42 @@ from conflua.domain.rooms.rules import (
 
 
 class MessageService:
-    def __init__(self, store: RoomStore) -> None:
-        self.store = store
+    def __init__(
+        self, scope: RepositoryScope[Repositories], *, channel_id: str | None = None
+    ) -> None:
+        self.scope = scope
+        self.channel_id = channel_id
 
     def for_channel(self, channel_id: str) -> "MessageService":
-        return MessageService(self.store.for_channel(channel_id))
+        return MessageService(self.scope, channel_id=channel_id)
 
     def post_message(
         self, room_id: str, request: CreateMessage, *, member_id: str | None = None
     ) -> Message:
-        with self.store.write() as rooms:
-            return self.post_in_scope(rooms, room_id, request, member_id=member_id)
+        with self.scope.write() as repos:
+            return self.post_in_scope(
+                repos, room_id, request, member_id=member_id, channel_id=self.channel_id
+            )
 
     @staticmethod
     def post_in_scope(
-        rooms: RoomData, room_id: str, request: CreateMessage, *, member_id: str | None = None
+        repos: Repositories,
+        room_id: str,
+        request: CreateMessage,
+        *,
+        member_id: str | None = None,
+        channel_id: str | None = None,
     ) -> Message:
-        rooms.room(room_id)
-        sender = rooms.publisher(room_id, member_id)
+        room, channel = resolve_channel(repos, room_id, channel_id)
+        members = repos.members.list_members(room.id, channel.id)
+        sender = publisher_member(members, member_id)
         validate_sender_targets(sender, request.mentioned_member_ids)
         mentions = list(dict.fromkeys(request.mentioned_member_ids))
-        existing = rooms.publication(room_id, sender.id, request.publication_id)
+        existing = repos.messages.publication(
+            room.id, channel.id, sender.id, request.publication_id
+        )
         if existing is not None:
-            if not rooms.message_exists(room_id, existing.id):
+            if not repos.messages.message_exists(room.id, channel.id, existing.id):
                 raise RoomConflictError(
                     "该发布记录已清空，请使用新的发布标识", code="publication_cleared"
                 )
@@ -51,13 +73,14 @@ class MessageService:
                 reply_to_message_id=request.reply_to_message_id,
                 capabilities=request.capabilities,
             )
-            return existing.model_copy(deep=True)
-        if request.reply_to_message_id is not None and not rooms.message_exists(
-            room_id, request.reply_to_message_id
+            return enrich_messages(repos, room.id, channel.id, [existing])[0].model_copy(deep=True)
+        if request.reply_to_message_id is not None and not repos.messages.message_exists(
+            room.id, channel.id, request.reply_to_message_id
         ):
             raise RoomInputError("引用的消息不存在", code="reply_message_not_found")
+        state = load_room_state(repos, room.id, channel.id)
         message = build_message(
-            rooms.resources(room_id),
+            state,
             content=request.content,
             mentioned_member_ids=mentions,
             sender_id=sender.id,
@@ -65,39 +88,76 @@ class MessageService:
             created_at=datetime.now(UTC),
             reply_to_message_id=request.reply_to_message_id,
             publication_id=request.publication_id,
-            seq=rooms.next_message_seq(room_id),
+            seq=repos.messages.next_seq(room.id),
             capabilities=request.capabilities,
         )
-        rooms.insert_message(room_id, message)
+        repos.messages.insert(room.id, channel.id, message)
+        repos.events.append(room.id, channel.id, "message", message.id, message_id=message.id)
+        if message.deliveries:
+            repos.deliveries.insert_many(room.id, channel.id, message.id, message.deliveries)
+            record_delivery_events(
+                repos,
+                [(room.id, channel.id, delivery.id, message.id) for delivery in message.deliveries],
+            )
         return message.model_copy(deep=True)
 
     def publication(
         self, room_id: str, publication_id: str, *, member_id: str | None = None
     ) -> Message:
-        with self.store.read() as rooms:
-            rooms.room(room_id)
-            sender = rooms.publisher(room_id, member_id)
-            message = rooms.publication(room_id, sender.id, publication_id)
-            if message is None or not rooms.message_exists(room_id, message.id):
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            sender = publisher_member(repos.members.list_members(room.id, channel.id), member_id)
+            message = repos.messages.publication(room.id, channel.id, sender.id, publication_id)
+            if message is None or not repos.messages.message_exists(
+                room.id, channel.id, message.id
+            ):
                 raise RoomNotFoundError("发布记录不存在", code="publication_not_found")
-            return message.model_copy(deep=True)
+            return enrich_messages(repos, room.id, channel.id, [message])[0].model_copy(deep=True)
+
+    def _clear_scoped_queue(
+        self,
+        repos: Repositories,
+        room_id: str,
+        *,
+        member_id: str | None,
+        message_id: str | None = None,
+    ) -> tuple[str, int, list[str] | None]:
+        room, channel = resolve_channel(repos, room_id, self.channel_id)
+        if member_id is not None:
+            active_member(repos.members.list_members(room.id, channel.id), member_id)
+        if message_id is not None and not repos.messages.message_exists(
+            room.id, channel.id, message_id
+        ):
+            raise RoomNotFoundError("消息不存在", code="message_not_found")
+        scoped_ids: list[str] | None = None
+        if member_id is not None or message_id is not None:
+            scoped_ids = repos.messages.visible_message_ids(
+                room.id, channel.id, member_id=member_id, message_id=message_id
+            )
+        changed = repos.deliveries.soft_delete_active(
+            room.id, channel.id, message_ids=scoped_ids, deleted_at=datetime.now(UTC)
+        )
+        record_delivery_events(
+            repos,
+            [
+                (room.id, channel.id, delivery_id, item_message_id)
+                for delivery_id, item_message_id in changed
+            ],
+        )
+        removed = len({item_message_id for _delivery_id, item_message_id in changed})
+        return channel.id, removed, scoped_ids
 
     def clear_queue(self, room_id: str, *, member_id: str | None = None) -> ClearedMessageQueue:
-        with self.store.write() as rooms:
-            rooms.room(room_id)
-            removed = rooms.clear_queue(room_id, member_id=member_id, deleted_at=datetime.now(UTC))
+        with self.scope.write() as repos:
+            _channel_id, removed, _scoped_ids = self._clear_scoped_queue(
+                repos, room_id, member_id=member_id
+            )
             return ClearedMessageQueue(removed_messages=removed)
 
     def delete_queue_message(self, room_id: str, message_id: str) -> ClearedMessageQueue:
-        with self.store.write() as rooms:
-            rooms.room(room_id)
-            if not rooms.message_exists(room_id, message_id):
-                raise RoomNotFoundError("消息不存在", code="message_not_found")
-            removed = rooms.clear_queue(
-                room_id,
-                member_id=None,
-                message_id=message_id,
-                deleted_at=datetime.now(UTC),
+        with self.scope.write() as repos:
+            _channel_id, removed, _scoped_ids = self._clear_scoped_queue(
+                repos, room_id, member_id=None, message_id=message_id
             )
             return ClearedMessageQueue(removed_messages=removed)
 
@@ -108,10 +168,13 @@ class MessageService:
         *,
         member_id: str | None = None,
     ) -> ClearedMessageQueue:
-        with self.store.write() as rooms:
-            rooms.room(room_id)
-            removed = rooms.clear_queue(room_id, member_id=member_id, deleted_at=datetime.now(UTC))
-            targets = rooms.codex_queue_targets(room_id, member_id=member_id)
+        with self.scope.write() as repos:
+            channel_id, removed, scoped_ids = self._clear_scoped_queue(
+                repos, room_id, member_id=member_id
+            )
+            targets = repos.deliveries.codex_queue_targets(
+                room_id, channel_id, message_ids=scoped_ids
+            )
         summary = CodexQueueClearResult()
         logger = logging.getLogger(__name__)
         for target in targets:
@@ -123,7 +186,7 @@ class MessageService:
                     summary.deleted += 1
                 else:
                     summary.not_found += 1
-            except QueueRejected:
+            except QueueRejectedError:
                 summary.rejected += 1
                 logger.warning("Codex rejected queue deletion for room=%s", room_id, exc_info=True)
             except Exception:

@@ -1,20 +1,13 @@
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
 
 from conflua.domain.rooms.markdown import inline_matches
+from conflua.domain.rooms.models import InlineSkill
 from conflua.domain.rooms.models.capabilities import CapabilityReference
 
 _SKILL_LINK = re.compile(
     r"\[((?:\\[^\r\n]|[^\]\\\r\n])*)\]\(skill:([A-Za-z0-9_][A-Za-z0-9_.@-]{0,255})\)"
 )
-
-
-@dataclass(frozen=True)
-class InlineSkill:
-    start: int
-    end: int
-    id: str
 
 
 def inline_skills(content: str) -> list[InlineSkill]:

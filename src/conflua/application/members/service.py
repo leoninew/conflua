@@ -1,43 +1,69 @@
 import logging
+from collections import defaultdict
 from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import TypeVar
 
 from conflua.application.dto.members import (
+    AddMember,
+    BindMember,
     ChangedMember,
-    CreatedMember,
-    CreatedSessionMember,
+    ClosedSession,
+    CreatedSession,
     CreateMember,
-    CreateSessionMember,
+    CreateSessionRequest,
     MemberInterruptResult,
+    MemberRemovalResult,
+    RemoveMemberRequest,
+    SessionBinding,
     SessionCandidate,
+    SessionChannel,
     SessionInfo,
+    SessionSnapshot,
     UpdateMember,
 )
 from conflua.application.dto.session_models import SessionModelCatalog, UpdateSessionModel
-from conflua.application.members.sessions import (
-    SessionCreationPartialError,
-    SessionCreationRejected,
-    SessionCreationUnknown,
-    SessionDriver,
-    SessionInterruptRejected,
-    SessionModelRejected,
+from conflua.application.errors.members import (
+    MemberAdditionFailedError,
+    MemberRemovalPartialError,
+    SessionBindingUnavailableError,
+    SessionBoundElsewhereError,
+    SessionCloseRejectedError,
+    SessionCloseUnknownError,
+    SessionCreationRejectedError,
+    SessionInterruptRejectedError,
+    SessionModelRejectedError,
     SessionUnavailableError,
 )
-from conflua.application.rooms.ports import RoomStore
+from conflua.application.members.sessions import SessionDriver
+from conflua.application.persistence import (
+    Repositories,
+    build_metadata,
+    load_room_state,
+    resolve_channel,
+    save_room_state,
+)
+from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.identifiers import new_tsid
-from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
+from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
 from conflua.domain.rooms.members import (
+    active_member,
+    active_session_bindings,
+    bind_member_session,
+    joined_session_members,
     observation_cutoff,
     rename_member,
     retire_member,
-    validate_join,
+    unbind_member_session,
+    validate_member_bindable,
 )
-from conflua.domain.rooms.models import Member, RoomState, Session
+from conflua.domain.rooms.models import Member, Session
 from conflua.domain.rooms.rules import (
+    canonical_session_id,
     normalize_workspace_identity,
     normalize_workspace_path,
+    same_session_id,
     validate_member,
 )
 
@@ -45,9 +71,18 @@ T = TypeVar("T")
 
 
 class MemberService:
-    def __init__(self, store: RoomStore, driver: SessionDriver) -> None:
-        self.store = store
+    def __init__(
+        self,
+        scope: RepositoryScope[Repositories],
+        guard: OperationGuard,
+        driver: SessionDriver,
+        *,
+        channel_id: str | None = None,
+    ) -> None:
+        self.scope = scope
+        self.guard = guard
         self.driver = driver
+        self.channel_id = channel_id
         self.unavailable_presence_sessions: set[str] = set()
 
     @staticmethod
@@ -60,15 +95,40 @@ class MemberService:
             ) from exc
 
     def candidates(self, room_id: str) -> list[SessionCandidate]:
-        with self.store.read() as rooms:
-            working_path = rooms.working_path(room_id)
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            working_path = repos.channels.working_path(
+                room.id, channel.id, workspace_path=room.workspace_path
+            )
         observed_at = datetime.now(UTC)
         sessions = self._metadata(lambda: self.driver.list_sessions(working_path))
         self.record_observations(room_id, sessions, observed_at)
         sessions = [info for info in sessions if not info.archived]
-        with self.store.read() as rooms:
-            joined = rooms.joined_members(room_id)
-            joined_channels = rooms.joined_channels(room_id)
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            members = repos.members.list_members(room.id, channel.id)
+            joined = joined_session_members(members)
+            channels_by_id = {
+                ch.id: ch
+                for ch in repos.channels.list_active(room.id, workspace_path=room.workspace_path)
+            }
+            joined_channels: dict[str, list[SessionChannel]] = defaultdict(list)
+            bindings = [
+                (session_id, ch_id, member_id)
+                for session_id, ch_id, member_id in repos.members.active_bindings_in_room(room.id)
+                if ch_id in channels_by_id
+            ]
+            bindings.sort(
+                key=lambda item: (
+                    0 if channels_by_id[item[1]].is_default else 1,
+                    channels_by_id[item[1]].created_at or datetime.min.replace(tzinfo=UTC),
+                    item[1],
+                )
+            )
+            for session_id, ch_id, _member_id in bindings:
+                joined_channels[session_id].append(
+                    SessionChannel(id=ch_id, name=channels_by_id[ch_id].name)
+                )
         result: list[SessionCandidate] = []
         for info in sessions:
             result.append(
@@ -93,8 +153,11 @@ class MemberService:
     ) -> None:
         """Refresh session metadata without changing member names or bindings."""
         by_id = {info.id: info for info in sessions}
-        with self.store.write() as rooms:
-            for member_id, session_id in rooms.active_bindings(room_id).items():
+        cutoff = observation_cutoff(observed_at)
+        with self.scope.write() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            members = repos.members.list_members(room.id, channel.id)
+            for member_id, session_id in active_session_bindings(members).items():
                 info = by_id.get(session_id)
                 presence = info.presence if info is not None else "unknown"
                 activity = (
@@ -102,16 +165,21 @@ class MemberService:
                     if info is not None
                     else "未能核验原会话的当前接入状态；请使用共享 daemon 打开后刷新"
                 )
-                rooms.save_observation(
-                    room_id,
+                member_changed, session_changed = repos.members.save_observation(
+                    room.id,
+                    channel.id,
                     member_id,
                     session_id,
                     presence,
                     activity,
                     observed_at,
                     info.name if info is not None else None,
-                    refresh_cutoff=observation_cutoff(observed_at),
+                    refresh_cutoff=cutoff,
                 )
+                if member_changed:
+                    repos.events.append(room.id, channel.id, "member", member_id)
+                if session_changed:
+                    repos.events.append(room.id, channel.id, "session", session_id)
 
     @staticmethod
     def activity(info: SessionInfo) -> str:
@@ -124,51 +192,91 @@ class MemberService:
         )
 
     @staticmethod
-    def _validate_add(state: RoomState, request: CreateMember) -> None:
-        validate_join(state, request.name, request.session_id)
-
-    @staticmethod
-    def _validate_create(state: RoomState, request: CreateSessionMember, working_path: str) -> None:
-        validate_member(state, request.name)
-        requested_path = normalize_workspace_path(request.cwd or working_path)
-        if normalize_workspace_identity(requested_path) != normalize_workspace_identity(
-            working_path
-        ):
-            raise RoomInputError(
-                "创建会话的工作目录必须与目标频道一致",
+    def _validate_session_directory(info: SessionInfo, working_path: str) -> None:
+        if info.cwd is None or normalize_workspace_identity(
+            info.cwd
+        ) != normalize_workspace_identity(working_path):
+            raise SessionBindingUnavailableError(
+                "会话工作目录与频道工作目录不一致或无法核验",
+                session_id=info.id,
                 code="session_directory_mismatch",
             )
 
     def update_member(self, room_id: str, member_id: str, request: UpdateMember) -> ChangedMember:
-        with self.store.write() as rooms:
-            state = rooms.resources(room_id)
+        with self.scope.write() as repos:
+            state = load_room_state(repos, room_id, self.channel_id)
             original = deepcopy(state)
             member = rename_member(state, member_id, request.name)
-            rooms.save_resources(state, original)
-            return ChangedMember(**member.model_dump(), metadata=rooms.metadata(room_id))
+            save_room_state(repos, state, original)
+            return ChangedMember(
+                **member.model_dump(), metadata=build_metadata(repos, room_id, state.channel_id)
+            )
 
-    def delete_member(self, room_id: str, member_id: str) -> ChangedMember:
-        with self.store.write() as rooms:
-            state = rooms.resources(room_id)
+    def delete_member(
+        self, room_id: str, member_id: str, *, expected_session_id: str | None = None
+    ) -> ChangedMember:
+        if expected_session_id is not None:
+            expected_session_id = canonical_session_id(expected_session_id)
+        with self.scope.write() as repos:
+            state = load_room_state(repos, room_id, self.channel_id)
             original = deepcopy(state)
             member = retire_member(state, member_id, datetime.now(UTC))
-            rooms.save_resources(state, original)
-            return ChangedMember(**member.model_dump(), metadata=rooms.metadata(room_id))
+            if expected_session_id is not None and not same_session_id(
+                member.session_id, expected_session_id
+            ):
+                raise RoomConflictError(
+                    "成员绑定的会话已变化，请刷新后重试", code="session_binding_changed"
+                )
+            save_room_state(repos, state, original)
+            return ChangedMember(
+                **member.model_dump(), metadata=build_metadata(repos, room_id, state.channel_id)
+            )
+
+    def remove_member(
+        self, room_id: str, member_id: str, request: RemoveMemberRequest
+    ) -> MemberRemovalResult:
+        changed = self.delete_member(
+            room_id, member_id, expected_session_id=request.expected_session_id
+        )
+        session_id = changed.session_id
+        if not request.close_session or session_id is None:
+            return MemberRemovalResult(**changed.model_dump())
+        try:
+            closed = self.close_session(session_id)
+        except (
+            SessionCloseRejectedError,
+            SessionCloseUnknownError,
+            SessionBoundElsewhereError,
+        ) as exc:
+            raise MemberRemovalPartialError(changed, exc) from exc
+        except RoomConflictError as exc:
+            raise MemberRemovalPartialError(
+                changed,
+                SessionCloseRejectedError(str(exc), session_id=session_id, code=exc.code),
+            ) from exc
+        except Exception as exc:
+            raise MemberRemovalPartialError(
+                changed,
+                SessionCloseUnknownError("无法确认会话关闭结果", session_id=session_id),
+            ) from exc
+        return MemberRemovalResult(**changed.model_dump(), session_close=closed)
 
     def interrupt(self, room_id: str, member_id: str) -> MemberInterruptResult:
-        with self.store.read() as rooms:
-            member = rooms.member(room_id, member_id)
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            member = active_member(repos.members.list_members(room.id, channel.id), member_id)
             if member.kind != "agent" or not member.session_id:
                 raise RoomConflictError("该成员不支持打断", code="member_interrupt_unsupported")
             session_id = member.session_id
         try:
             return self.driver.interrupt(session_id)
-        except SessionInterruptRejected as exc:
+        except SessionInterruptRejectedError as exc:
             raise RoomConflictError(str(exc), code=exc.code) from exc
 
     def _model_target(self, room_id: str, member_id: str) -> str:
-        with self.store.read() as rooms:
-            member = rooms.member(room_id, member_id)
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            member = active_member(repos.members.list_members(room.id, channel.id), member_id)
             if member.kind != "agent" or not member.session_id:
                 raise RoomConflictError("该成员不支持模型切换", code="member_model_unsupported")
             return member.session_id
@@ -177,7 +285,7 @@ class MemberService:
         session_id = self._model_target(room_id, member_id)
         try:
             return self.driver.model_catalog(session_id)
-        except SessionModelRejected as exc:
+        except SessionModelRejectedError as exc:
             raise RoomConflictError(str(exc), code=exc.code) from exc
 
     def update_model(
@@ -188,109 +296,201 @@ class MemberService:
             raise RoomConflictError("成员会话已变化，请重新选择", code="session_binding_changed")
         try:
             return self.driver.update_model(session_id, request)
-        except SessionModelRejected as exc:
+        except SessionModelRejectedError as exc:
             raise RoomConflictError(str(exc), code=exc.code) from exc
 
-    def add(self, room_id: str, request: CreateMember) -> CreatedMember:
-        with self.store.read() as rooms:
-            state = rooms.resources(room_id)
-            self._validate_add(state, request)
-        # External metadata reads never hold a SQLite transaction or resume a thread.
-        info = self._metadata(lambda: self.driver.inspect(request.session_id))
-        if info.id != request.session_id:
-            raise SessionUnavailableError(
-                "Codex 返回的会话身份不匹配", code="session_identity_mismatch"
-            )
-        return self._join_info(room_id, request, info)
+    def create_member(self, room_id: str, request: CreateMember) -> ChangedMember:
+        return self._create_member(room_id, request)
 
-    def _join_info(
-        self,
-        room_id: str,
-        request: CreateMember,
-        info: SessionInfo,
-    ) -> CreatedMember:
-        if not info.usable:
-            raise RoomConflictError(
-                info.unavailable_reason or "所选 Codex 会话当前不可用",
-                code=info.unavailable_reason_code or "session_unavailable",
-            )
-        with self.store.write() as rooms:
-            state = rooms.resources(room_id)
-            self._validate_add(state, request)
+    def add_member(self, room_id: str, request: AddMember) -> ChangedMember:
+        if request.session.kind == "existing":
+            session_id = canonical_session_id(request.session.id)
+            with self.guard.session(session_id):
+                info = self._binding_info(session_id)
+                return self._create_member(room_id, request, info)
+
+        with self.scope.read() as repos:
+            state = load_room_state(repos, room_id, self.channel_id)
+            validate_member(state, request.name)
+            working_path = state.working_path
+        info = self._create_session_info(working_path, request.session.model)
+        try:
+            with self.guard.session(info.id):
+                return self._create_member(room_id, request, info)
+        except Exception as exc:
+            raise MemberAdditionFailedError(info.id) from exc
+
+    def _create_member(
+        self, room_id: str, request: CreateMember | AddMember, info: SessionInfo | None = None
+    ) -> ChangedMember:
+        with self.scope.write() as repos:
+            state = load_room_state(repos, room_id, self.channel_id)
             original = deepcopy(state)
+            validate_member(state, request.name)
             now = datetime.now(UTC)
-            session = Session(
-                id=info.id,
-                name=info.name,
-                provider=info.provider,
-                presence=info.presence,
-                observed_at=now,
-            )
-            # A stored session is metadata; only a Member makes it a routing target.
-            state.sessions = [saved for saved in state.sessions if saved.id != info.id]
-            state.sessions.append(session)
             member = Member(
                 id=new_tsid(),
-                session_id=info.id,
+                session_id=None,
                 name=request.name,
                 initials=request.name[:2].upper(),
-                presence=info.presence,
-                activity=self.activity(info),
-                activity_source="codex",
+                presence="unknown",
+                activity="未绑定 Codex 会话",
                 observed_at=now,
             )
             state.members.append(member)
-            rooms.save_resources(state, original)
-            return CreatedMember(
-                **member.model_dump(),
-                session=session.model_copy(deep=True),
-                metadata=rooms.metadata(room_id),
+            if info is not None:
+                self._validate_session_directory(info, state.working_path)
+                bind_member_session(
+                    state,
+                    member.id,
+                    Session(
+                        id=info.id,
+                        name=info.name,
+                        provider=info.provider,
+                        presence=info.presence,
+                        observed_at=now,
+                    ),
+                    activity=self.activity(info),
+                    observed_at=now,
+                )
+            save_room_state(repos, state, original)
+            return ChangedMember(
+                **member.model_dump(), metadata=build_metadata(repos, room_id, state.channel_id)
             )
 
-    def create(
-        self,
-        room_id: str,
-        request: CreateSessionMember,
-    ) -> CreatedSessionMember:
-        with self.store.read() as rooms:
-            state = rooms.resources(room_id)
-            working_path = rooms.working_path(room_id)
-            self._validate_create(state, request, working_path)
-        requested_path = normalize_workspace_path(request.cwd or working_path)
+    def bind(self, room_id: str, member_id: str, request: BindMember) -> ChangedMember:
+        session_id = canonical_session_id(request.session_id)
+        with self.guard.session(session_id):
+            return self._bind(room_id, member_id, request)
 
-        try:
-            info = self.driver.create_session(requested_path, request.model)
-        except SessionCreationRejected as exc:
-            raise RoomConflictError(str(exc), code=exc.code) from exc
-        except SessionCreationUnknown as exc:
-            raise SessionUnavailableError(str(exc), code=exc.code) from exc
-
-        try:
-            joined = self._join_info(
-                room_id,
-                CreateMember(
-                    name=request.name,
-                    session_id=info.id,
+    def _bind(self, room_id: str, member_id: str, request: BindMember) -> ChangedMember:
+        with self.scope.read() as repos:
+            state = load_room_state(repos, room_id, self.channel_id)
+            validate_member_bindable(state, member_id)
+            working_path = repos.channels.working_path(
+                state.room.id, state.channel_id, workspace_path=state.room.workspace_path
+            )
+        info = self._binding_info(request.session_id)
+        with self.scope.write() as repos:
+            state = load_room_state(repos, room_id, self.channel_id)
+            if normalize_workspace_identity(state.working_path) != normalize_workspace_identity(
+                working_path
+            ):
+                raise RoomConflictError("频道工作目录已变化", code="session_directory_mismatch")
+            original = deepcopy(state)
+            self._validate_session_directory(info, state.working_path)
+            now = datetime.now(UTC)
+            target = bind_member_session(
+                state,
+                member_id,
+                Session(
+                    id=info.id,
+                    name=info.name,
+                    provider=info.provider,
+                    presence=info.presence,
+                    observed_at=now,
                 ),
-                info,
+                activity=self.activity(info),
+                observed_at=now,
             )
-        except Exception as exc:
-            raise SessionCreationPartialError(
-                "Codex 会话已创建，但加入聊天室失败；请使用返回的 sessionId 执行 member add",
-                session_id=info.id,
-            ) from exc
-        return CreatedSessionMember(
-            **joined.model_dump(),
-            channel_id=self._channel_id(room_id),
-            requested_model=request.model,
+            save_room_state(repos, state, original)
+            return ChangedMember(
+                **target.model_dump(), metadata=build_metadata(repos, room_id, state.channel_id)
+            )
+
+    def _binding_info(self, session_id: str) -> SessionInfo:
+        info = self._metadata(lambda: self.driver.inspect(session_id))
+        if info.id != session_id:
+            raise SessionBindingUnavailableError(
+                "Codex 返回的会话身份不匹配",
+                session_id=session_id,
+                code="session_identity_mismatch",
+            )
+        if not info.usable:
+            raise SessionBindingUnavailableError(
+                info.unavailable_reason or "所选 Codex 会话当前不可用",
+                session_id=session_id,
+                code=info.unavailable_reason_code or "member_session_unavailable",
+            )
+        return info
+
+    def unbind(self, room_id: str, member_id: str) -> ChangedMember:
+        with self.scope.write() as repos:
+            state = load_room_state(repos, room_id, self.channel_id)
+            original = deepcopy(state)
+            target = unbind_member_session(state, member_id, at=datetime.now(UTC))
+            save_room_state(repos, state, original)
+            return ChangedMember(
+                **target.model_dump(), metadata=build_metadata(repos, room_id, state.channel_id)
+            )
+
+    def close_session(self, session_id: str) -> ClosedSession:
+        session_id = canonical_session_id(session_id)
+        with self.guard.session(session_id):
+            bindings = self.session_bindings(session_id)
+            if bindings:
+                raise SessionBoundElsewhereError(
+                    "该会话仍有绑定，请先解绑或删除相关成员再关闭",
+                    session_id=session_id,
+                    bindings=bindings,
+                )
+            return self.driver.close_session(session_id)
+
+    def session_bindings(self, session_id: str) -> list[SessionBinding]:
+        session_id = canonical_session_id(session_id)
+        with self.scope.read() as repos:
+            active_rooms = {room.id for room in repos.rooms.rooms()}
+            active_channels = repos.channels.active_channel_ids(list(active_rooms))
+            rows = repos.members.all_active_bindings()
+            return [
+                SessionBinding(
+                    room_id=room_id,
+                    channel_id=channel_id,
+                    member_id=member_id,
+                    member_name=member_name,
+                )
+                for room_id, channel_id, member_id, member_name, stored_session_id in rows
+                if room_id in active_rooms
+                and (room_id, channel_id) in active_channels
+                and same_session_id(stored_session_id, session_id)
+            ]
+
+    def create_session(self, request: CreateSessionRequest) -> CreatedSession:
+        requested_path = normalize_workspace_path(request.cwd)
+        info = self._create_session_info(requested_path, request.model)
+        return CreatedSession(
+            id=info.id,
             provider=info.provider,
+            name=info.name,
+            status=info.status,
+            archived=info.archived,
             model=info.model,
+            reasoning_effort=info.reasoning_effort,
             cwd=info.cwd,
+            requested_model=request.model,
+            usable=None,
         )
 
-    def _channel_id(self, room_id: str) -> str:
-        with self.store.read() as rooms:
-            return rooms.resources(room_id).channel_id
+    def _create_session_info(self, working_path: str, model: str) -> SessionInfo:
+        try:
+            return self.driver.create_session(working_path, model)
+        except SessionCreationRejectedError as exc:
+            raise RoomConflictError(str(exc), code=exc.code) from exc
+
+    def session_status(self, session_id: str) -> SessionSnapshot:
+        session_id = canonical_session_id(session_id)
+        info = self._metadata(lambda: self.driver.find_session(session_id))
+        if info is None:
+            raise RoomNotFoundError("会话不存在或无法查询", code="session_not_found")
+        return SessionSnapshot(
+            id=info.id,
+            provider=info.provider,
+            name=info.name,
+            status=info.status,
+            archived=info.archived,
+            cwd=info.cwd,
+            usable=info.usable,
+        )
 
     def _inspect_presence(self, session_id: str, logger: logging.Logger) -> SessionInfo | None:
         try:
@@ -310,16 +510,44 @@ class MemberService:
     def refresh_session_presence(self, session_id: str, logger: logging.Logger) -> None:
         observed_at = datetime.now(UTC)
         info = self._inspect_presence(session_id, logger)
-        if info is not None:
-            with self.store.write() as rooms:
-                rooms.save_bound_session_observation(
-                    session_id, info.presence, self.activity(info), observed_at, info.name
-                )
+        if info is None:
+            return
+        cutoff = observation_cutoff(observed_at)
+        activity = self.activity(info)
+        with self.scope.write() as repos:
+            active_rooms = {room.id for room in repos.rooms.rooms()}
+            active_channels = repos.channels.active_channel_ids(list(active_rooms))
+            rows = repos.members.all_active_bindings()
+            for room_id, channel_id, member_id, _name, bound_session_id in rows:
+                if (
+                    bound_session_id == session_id
+                    and room_id in active_rooms
+                    and (room_id, channel_id) in active_channels
+                ):
+                    member_changed, session_changed = repos.members.save_observation(
+                        room_id,
+                        channel_id,
+                        member_id,
+                        session_id,
+                        info.presence,
+                        activity,
+                        observed_at,
+                        info.name,
+                        refresh_cutoff=cutoff,
+                    )
+                    if member_changed:
+                        repos.events.append(room_id, channel_id, "member", member_id)
+                    if session_changed:
+                        repos.events.append(room_id, channel_id, "session", session_id)
 
     def refresh_presence(self, logger: logging.Logger, cancelled: Callable[[], bool]) -> None:
         observed_at = datetime.now(UTC)
-        with self.store.read() as rooms:
-            bindings = rooms.bindings()
+        with self.scope.read() as repos:
+            rows = repos.members.all_active_bindings()
+            bindings = [
+                (room_id, channel_id, session_id)
+                for room_id, channel_id, _member_id, _name, session_id in rows
+            ]
         sessions: list[SessionInfo] = []
         for session_id in dict.fromkeys(session_id for _, _, session_id in bindings):
             if cancelled():
@@ -330,6 +558,5 @@ class MemberService:
         for room_id, channel_id in dict.fromkeys(
             (room_id, channel_id) for room_id, channel_id, _ in bindings
         ):
-            MemberService(self.store.for_channel(channel_id), self.driver).record_observations(
-                room_id, sessions, observed_at
-            )
+            service = MemberService(self.scope, self.guard, self.driver, channel_id=channel_id)
+            service.record_observations(room_id, sessions, observed_at)

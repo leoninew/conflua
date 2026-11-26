@@ -11,7 +11,7 @@ from starlette.requests import Request
 from starlette.types import Message, Receive, Scope, Send
 
 from conflua.application.dto.preferences import Preferences, UpdatePreferences
-from conflua.application.preferences.ports import PreferenceReadError, PreferenceWriteError
+from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.http import create_app
 from conflua.interfaces.http.exception_handlers import preferences_exception_handler

@@ -8,7 +8,7 @@ from typing import cast
 
 import click
 
-from conflua.interfaces.client import ConfluaClient, ConfluaClientError, RequestOpener
+from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.cmds.channel import channel_commands
 from conflua.interfaces.cmds.codex import codex_commands
 from conflua.interfaces.cmds.delivery import delivery_commands
@@ -19,6 +19,8 @@ from conflua.interfaces.cmds.message import message_commands
 from conflua.interfaces.cmds.queue import queue_commands
 from conflua.interfaces.cmds.room import room_commands
 from conflua.interfaces.dto import ApiResult
+from conflua.interfaces.errors import ConfluaClientError
+from conflua.interfaces.transport import RequestOpener
 
 
 class OutputGroup(click.Group):
@@ -109,10 +111,8 @@ def cli(
     channel_id: str | None,
     output: str,
 ) -> None:
-    """管理 Conflua 聊天室和查询本机 Codex 会话。"""
+    """管理 Conflua 聊天室和 Codex 会话。"""
     context.meta["output"] = output
-    if context.invoked_subcommand == "codex":
-        return
     if session_id is None and context.invoked_subcommand != "mcp":
         session_id = os.environ.get("CODEX_THREAD_ID")
     context.obj = ConfluaClient(
@@ -121,6 +121,7 @@ def cli(
         opener=cast(RequestOpener | None, context.obj),
         session_id=session_id,
         channel_id=channel_id,
+        validate_url=context.invoked_subcommand != "codex",
     )
 
 
@@ -156,6 +157,13 @@ def _emit_failure(failure: ConfluaClientError, output: str = "text") -> None:
         )
         return
     click.echo(failure.error.get("message", "请求失败"), err=True)
+    details = {
+        key: failure.error[key]
+        for key in ("outcome", "sessionId", "memberId", "bindings", "recovery")
+        if key in failure.error
+    }
+    if details:
+        click.echo("\n".join(_text_lines(details)), err=True)
 
 
 def _emit_text(value: object) -> None:

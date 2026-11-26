@@ -9,7 +9,8 @@ from urllib.request import Request
 import pytest
 
 from conflua.interfaces.cli import main
-from conflua.interfaces.client import ConfluaClient, HttpResponse
+from conflua.interfaces.client import ConfluaClient
+from conflua.interfaces.transport import HttpResponse
 
 ROOM = "conflua"
 ISSUED_CHANNEL_ID = "0000000000124"
@@ -386,8 +387,8 @@ def test_queue_clear_codex_flag_is_opt_in(capsys: pytest.CaptureFixture[str]) ->
     }
 
 
-@pytest.mark.parametrize("action", ["add", "update"])
-def test_member_commands_send_name_and_existing_session_for_add(
+@pytest.mark.parametrize("action", ["bind", "update"])
+def test_member_commands_send_only_fields_for_the_action(
     action: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     calls: list[Request] = []
@@ -396,27 +397,25 @@ def test_member_commands_send_name_and_existing_session_for_add(
         calls.append(request)
         return BufferedResponse(200, {}, b'{"id":"member"}')
 
-    identity = ["--session-id", "candidate"] if action == "add" else ["member"]
-    assert main(["member", action, ROOM, *identity, "--name", "协作成员"], opener=open_request) == 0
+    options = ["--session-id", "candidate"] if action == "bind" else ["--name", "协作成员"]
+    assert main(["member", action, ROOM, "member", *options], opener=open_request) == 0
     capsys.readouterr()
     assert len(calls) == 1
-    assert calls[0].get_method() == ("POST" if action == "add" else "PATCH")
+    assert calls[0].get_method() == ("POST" if action == "bind" else "PATCH")
     assert isinstance(calls[0].data, bytes)
     payload = json.loads(calls[0].data)
-    if action == "add":
-        assert payload == {"name": "协作成员", "sessionId": "candidate"}
+    if action == "bind":
+        assert payload == {"sessionId": "candidate"}
     else:
         assert payload == {"name": "协作成员"}
 
 
-def test_member_create_sends_model_and_directory(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_member_create_sends_name_without_session(capsys: pytest.CaptureFixture[str]) -> None:
     calls: list[Request] = []
 
     def open_request(request: Request, *, timeout: float) -> HttpResponse:
         calls.append(request)
-        return BufferedResponse(201, {}, b'{"sessionId":"session","memberId":"member"}')
+        return BufferedResponse(201, {}, b'{"sessionId":null,"id":"member"}')
 
     assert (
         main(
@@ -426,10 +425,6 @@ def test_member_create_sends_model_and_directory(
                 ROOM,
                 "--name",
                 "副手",
-                "-m",
-                "sub2api/gpt-6.1-terra",
-                "--cwd",
-                str(tmp_path),
                 "-o",
                 "json",
             ],
@@ -439,14 +434,10 @@ def test_member_create_sends_model_and_directory(
     )
 
     assert len(calls) == 1 and calls[0].get_method() == "POST"
-    assert urlsplit(calls[0].full_url).path == f"/api/room/{ROOM}/channel/channel-default/session"
+    assert urlsplit(calls[0].full_url).path == f"/api/room/{ROOM}/channel/channel-default/member"
     assert isinstance(calls[0].data, bytes)
-    assert json.loads(calls[0].data) == {
-        "name": "副手",
-        "model": "sub2api/gpt-6.1-terra",
-        "cwd": str(tmp_path),
-    }
-    assert json.loads(capsys.readouterr().out)["data"]["sessionId"] == "session"
+    assert json.loads(calls[0].data) == {"name": "副手"}
+    assert json.loads(capsys.readouterr().out)["data"]["sessionId"] is None
 
 
 def test_publish_requires_a_member_target_before_http(

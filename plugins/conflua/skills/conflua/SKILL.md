@@ -17,16 +17,45 @@ Conflua 将聊天室消息路由到当前 Codex 会话。你在当前会话完�
 
 `channel_list(room_id)` 用于发现频道；catalog 的 `workspacePath` 是房间规范工作目录，`workingPath` 才是本频道执行目录。房间的 `rawWorkspacePath` 保留用户输入，仅用于查看和编辑，不作为业务工作目录。普通频道沿用房间规范工作目录，只有独立 worktree 频道保存自己的目录。同一会话可加入多个频道，但在同一频道只能绑定一个活动成员。添加成员时按当前频道工作目录查询候选会话，不保存会话目录，也不会自动移动会话。消息 `seq` 在房间全局递增，频道内出现间隔正常；成员、消息、队列和图片均以频道为范围。
 
-## 创建指定模型的副手
+## 管理成员与 Codex 会话
 
-需要创建新的共享 daemon Codex 会话并加入频道时，优先使用 `member_create`（MCP）或 CLI 的 `member create`。先用 `channel_list`/`member_catalog` 取得真实的 `room_id`、`channel_id` 和 `workingPath`，然后显式传入频道、成员名和完整模型值，例如 `sub2api/gpt-6.1-terra`；省略 `cwd` 时服务端使用目标频道工作目录，显式传入时必须与其一致。
+CLI 提供原子操作；Web、MCP 和 skill 组合产品流程。添加成员默认新建共享 daemon 会话，也可以绑定已有会话，两种选择共用一个 `member_add` 工具与 HTTP 入口：
 
-```text
-member_create(room_id=ROOM_ID, channel_id=CHANNEL_ID, name=NAME,
-              model="sub2api/gpt-6.1-terra")
+- 新建会话：通过 `session_models()` 取得模型，再调用 `member_add(room_id=ROOM, channel_id=CHANNEL, name=NAME, session={"kind": "new", "model": "sub2api/gpt-6.1-terra"})`。服务端使用目标频道的工作目录创建共享 daemon 会话并保存成员绑定。
+- 已有会话：通过 `member_sessions` 选择可用会话，再调用 `member_add(room_id=ROOM, channel_id=CHANNEL, name=NAME, session={"kind": "existing", "id": SESSION_ID})`。不传模型，也不重新创建会话。
+
+成功返回成员 `data.id`、绑定的 `data.sessionId` 和频道 `data.metadata`。显式管理底层资源时仍可调用 `session_create`、`member_create`、`member_bind`。`member_create` 只创建未绑定成员；Web 不提供未绑定选项。
+
+移除成员使用同一个组合工具 `member_remove(room_id=ROOM, channel_id=CHANNEL, member_id=MEMBER_ID)`，默认关闭其绑定会话；用户明确保留会话时传 `close_session=False`。可传 `expected_session_id=SESSION_ID` 核对已知绑定，关闭目标始终来自实际移除的成员，不能指定另一会话。成功返回已删除成员和频道 metadata，`data.sessionClose` 为关闭回执；保留会话或成员未绑定时该字段为 null。
+
+使用 CLI 时，通过 `channel_list` 取得频道真实 `workingPath` 作为服务端绝对 `CWD`，按原子步骤组合。先记录返回的会话和成员 `data.id`，再绑定；已有会话跳过会话创建：
+
+```bash
+conflua codex session create --cwd "$CWD" -m sub2api/gpt-6.1-terra -o json
+conflua --channel-id "$CHANNEL" member create "$ROOM" --name "$NAME" -o json
+conflua --channel-id "$CHANNEL" member bind "$ROOM" "$MEMBER_ID" --session-id "$SESSION_ID"
 ```
 
-成功结果同时包含 `sessionId`、`memberId` 和 `channelId`。只想创建会话时使用 `conflua codex session create --cwd CWD -m MODEL`，它不会加入聊天室；随后用返回的 `sessionId` 执行已有的 `member add`。创建结果为 `session_created_not_joined` 时保留响应中的原 `sessionId`，只用 `member add` 恢复绑定；结果为 `session_create_unknown` 时先用 `codex session list/get` 或 `member sessions` 查询，不要再次调用 create。创建成功、加入成功和后续消息 `received` 是三个独立事实，不能用模型回复替代加入确认。
+| 动作 | MCP | CLI |
+| --- | --- | --- |
+| 查新建会话模型 | `session_models()` | `conflua codex session models` |
+| 查会话状态 | `session_get(session_id)` | `conflua codex session get SESSION_ID --server` |
+| 查跨频道绑定 | `session_bindings(session_id)` | `conflua codex session bindings SESSION_ID` |
+| 改成员名称 | `member_update(room_id, channel_id, member_id, name)` | `conflua --channel-id CHANNEL member update ROOM MEMBER_ID --name NAME` |
+| 解绑 | `member_unbind(room_id, channel_id, member_id)` | `conflua --channel-id CHANNEL member unbind ROOM MEMBER_ID` |
+| 移除并关闭会话 | `member_remove(room_id, channel_id, member_id)` | `member delete` 后独立 `codex session close` |
+| 移除并保留会话 | `member_remove(room_id, channel_id, member_id, close_session=False)` | `conflua --channel-id CHANNEL member delete ROOM MEMBER_ID` |
+| 原子删除成员 | `member_delete(room_id, channel_id, member_id)` | `conflua --channel-id CHANNEL member delete ROOM MEMBER_ID` |
+| 关闭会话 | `session_close(session_id)` | `conflua codex session close SESSION_ID` |
+
+- 改绑先 `member_unbind`，确认成功后再 `member_bind`。解绑保留成员和旧会话；新绑定失败不恢复旧绑定。同一频道不能重复绑定同一会话。
+- 用户授权移除成员时，产品默认同时关闭会话，优先调用一次 `member_remove`。使用 CLI 时，先记下成员原 `sessionId`，调用 `member delete` 后核对返回的 ID，再独立调用 `codex session close`；保留会话则省略关闭。可用 `session_bindings` 预览其他绑定，关闭仍由服务端复核。
+- `member_remove` 返回 `outcome: partial` 时，`error.member` 与其 metadata 表示成员已经删除，`error.sessionClose.status` 为 rejected 或 unknown。不要再次移除成员；仅处理返回的原 `sessionId`。其他成员仍绑定时不会强制关闭，unknown 先查询会话，不能直接重试 close。
+- 关闭通过共享 daemon 归档并确认卸载，保留会话历史；不是删除会话、解绑、删除成员或归档频道。服务端在关闭前再次检查绑定，包含归档频道，不提供强制关闭、永久删除或 attach/reconnect。
+- 部分成功时保留已知 ID，只继续未完成的步骤。结果未知时不要重试写操作：会话用 `session_get` 查询原 ID，没有 ID 时查 `member_sessions` 或 daemon 的会话列表；成员用 `member_list` 核对当前状态。查不到不等于写入失败。创建、绑定和消息 `received` 是三个独立结果。
+- `member_add` 返回 `member_add_failed` 且 `outcome: partial` 时，会话已经创建、成员保存已回滚；用错误中的 `sessionId` 改为 `session={"kind": "existing", "id": SESSION_ID}` 继续添加，避免再建会话。请求响应丢失时仍按未知结果处理，不自动重试或自动关闭新会话。
+
+旧 `member add` 和 `member create --model` 已移除，脚本改用上述步骤。CLI 的创建/关闭需要连接 Conflua 服务；`codex session get` 不带 `--server` 及 `codex session list` 查询本机 daemon。
 
 通过 `channel_list(room_id)`（CLI `conflua channel list ROOM`）按 `isDefault: true` 找默认频道，用该项的 `id` 访问频道资源。用该频道的 `member_catalog(room_id, channel_id=CHANNEL)`（CLI `conflua --channel-id CHANNEL member catalog ROOM`）查找 `kind: "human"` 的成员，使用返回的真实 `id` 发送定向消息。
 

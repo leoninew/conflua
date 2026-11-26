@@ -4,15 +4,7 @@ import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
-from conflua.application.delivery.ports import (
-    ActivationRejected,
-    DeliveryDriver,
-    DeliveryRepository,
-    InputHistoryUnavailable,
-    SubmissionDeferred,
-    SubmissionRejected,
-    SubmissionUnknown,
-)
+from conflua.application.delivery.ports import DeliveryCoordinator, DeliveryDriver
 from conflua.application.dto.delivery import (
     ActivationWork,
     ClaimedDelivery,
@@ -21,34 +13,44 @@ from conflua.application.dto.delivery import (
     QueueRequest,
     SteerReceipt,
 )
+from conflua.application.errors.delivery import (
+    ActivationRejectedError,
+    InputHistoryUnavailableError,
+    SubmissionDeferredError,
+    SubmissionRejectedError,
+    SubmissionUnknownError,
+)
 from conflua.application.images.message_text import ImageMessageText
 from conflua.application.images.ports import ImageStore
+from conflua.application.persistence import Repositories, enrich_messages, record_delivery_events
+from conflua.application.transactions import RepositoryScope
 from conflua.domain.rooms.delivery import (
     QUEUED_NOTE,
     REJECTED_SUBMISSION,
     UNCERTAIN_SUBMISSION,
+    can_dispatch_delivery,
     queue_accepted,
     steer_accepted,
     submission_failed,
 )
 from conflua.domain.rooms.inline_skills import message_text
-from conflua.domain.rooms.models import SubmissionFailure
+from conflua.domain.rooms.models import Channel, Member, Room, SubmissionFailure
 
 RETRY_BASE_SECONDS = 1
 RETRY_MAX_SECONDS = 30
 
 
-class DeliveryService:
+class DeliveryService(DeliveryCoordinator):
     def __init__(
         self,
-        store: DeliveryRepository,
+        scope: RepositoryScope[Repositories],
         driver: DeliveryDriver,
         logger: logging.Logger,
         images: ImageStore | None = None,
         *,
         request_presence: Callable[[str], None] | None = None,
     ) -> None:
-        self.store = store
+        self.scope = scope
         self.driver = driver
         self.logger = logger
         self.images = images
@@ -59,11 +61,134 @@ class DeliveryService:
         self.unavailable_queue_sessions: set[str] = set()
 
     def recover(self) -> None:
-        self.store.interrupt_submissions()
+        with self.scope.write() as repos:
+            changed = repos.deliveries.interrupt_submitting(datetime.now(UTC))
+            record_delivery_events(repos, changed)
+
+    def unconfirmed_inputs(self) -> dict[str, set[str]]:
+        with self.scope.read() as repos:
+            return repos.deliveries.unconfirmed_inputs()
+
+    @staticmethod
+    def _lookup_target(
+        repos: Repositories,
+        room_cache: dict[str, Room | None],
+        channel_cache: dict[tuple[str, str], Channel | None],
+        member_cache: dict[tuple[str, str, str], Member | None],
+        room_id: str,
+        channel_id: str,
+        member_id: str,
+    ) -> tuple[Room | None, Channel | None, Member | None]:
+        if room_id not in room_cache:
+            room_cache[room_id] = repos.rooms.find_room(room_id)
+        room = room_cache[room_id]
+        key = (room_id, channel_id)
+        if key not in channel_cache:
+            channel_cache[key] = (
+                repos.channels.find_channel(room_id, channel_id, workspace_path=room.workspace_path)
+                if room is not None
+                else None
+            )
+        channel = channel_cache[key]
+        mkey = (room_id, channel_id, member_id)
+        if mkey not in member_cache:
+            member_cache[mkey] = repos.members.get_member(room_id, channel_id, member_id)
+        return room, channel, member_cache[mkey]
+
+    def claim_delivery(
+        self, excluded_sessions: frozenset[str] = frozenset()
+    ) -> ClaimedDelivery | None:
+        now = datetime.now(UTC)
+        with self.scope.write() as repos:
+            candidates = repos.deliveries.pending_candidates(excluded_sessions, now)
+            room_cache: dict[str, Room | None] = {}
+            channel_cache: dict[tuple[str, str], Channel | None] = {}
+            member_cache: dict[tuple[str, str, str], Member | None] = {}
+            blocked_sessions: set[str] = set()
+            for room_id, channel_id, delivery, is_due in candidates:
+                if delivery.target_session_id in blocked_sessions:
+                    continue
+                room, channel, member = self._lookup_target(
+                    repos,
+                    room_cache,
+                    channel_cache,
+                    member_cache,
+                    room_id,
+                    channel_id,
+                    delivery.target_member_id,
+                )
+                if not can_dispatch_delivery(delivery, room=room, channel=channel, member=member):
+                    continue
+                assert room is not None and channel is not None and member is not None
+                if not is_due:
+                    blocked_sessions.add(delivery.target_session_id)
+                    continue
+                claimed = repos.deliveries.claim_pending(room_id, channel_id, delivery.id, now)
+                if claimed is None:
+                    continue
+                claimed_delivery, attempt_count, message_id = claimed
+                repos.events.append(
+                    room_id, channel_id, "delivery", claimed_delivery.id, message_id=message_id
+                )
+                raw_message = repos.messages.message(room_id, channel_id, message_id)
+                if raw_message is None:
+                    continue
+                enriched_message = enrich_messages(
+                    repos, room_id, channel_id, [raw_message], include_deliveries=True
+                )[0]
+                working_path = repos.channels.working_path(
+                    room_id, channel_id, workspace_path=room.workspace_path
+                )
+                return ClaimedDelivery(
+                    room_id,
+                    room,
+                    enriched_message,
+                    claimed_delivery,
+                    channel_id,
+                    working_path,
+                    member.name,
+                    attempt_count=attempt_count,
+                )
+        return None
+
+    def claim_activation_work(self, excluded_sessions: frozenset[str]) -> ActivationWork | None:
+        now = datetime.now(UTC)
+        with self.scope.write() as repos:
+            candidates = repos.deliveries.queued_activation_candidates(excluded_sessions, now)
+            room_cache: dict[str, Room | None] = {}
+            channel_cache: dict[tuple[str, str], Channel | None] = {}
+            member_cache: dict[tuple[str, str, str], Member | None] = {}
+            for room_id, channel_id, delivery in candidates:
+                room, channel, member = self._lookup_target(
+                    repos,
+                    room_cache,
+                    channel_cache,
+                    member_cache,
+                    room_id,
+                    channel_id,
+                    delivery.target_member_id,
+                )
+                if not can_dispatch_delivery(delivery, room=room, channel=channel, member=member):
+                    continue
+                work = repos.deliveries.bump_activation_attempt(
+                    room_id, channel_id, delivery.id, now + timedelta(seconds=2)
+                )
+                if work is not None:
+                    return work
+        return None
 
     def submit(self, work: ClaimedDelivery) -> DeliveryOutcome | None:
         try:
-            available = self.store.delivery_available(work)
+            with self.scope.read() as repos:
+                room = repos.rooms.find_room(work.room_id)
+                channel = (
+                    repos.channels.find_channel(
+                        work.room_id, work.channel_id, workspace_path=room.workspace_path
+                    )
+                    if room is not None
+                    else None
+                )
+                available = room is not None and channel is not None
         except Exception:
             self.logger.exception("Unable to check delivery target delivery=%s", work.delivery.id)
             return self.complete(
@@ -130,10 +255,10 @@ class DeliveryService:
                 delivery = queue_accepted(delivery, receipt.id, receipt.metadata, datetime.now(UTC))
                 if receipt.note:
                     delivery.note = receipt.note
-        except SubmissionDeferred as exc:
+        except SubmissionDeferredError as exc:
             self.logger.info("Submission deferred delivery=%s reason=%s", delivery.id, exc)
             return DeliveryOutcome(work, retry_reason=str(exc))
-        except SubmissionRejected as exc:
+        except SubmissionRejectedError as exc:
             delivery = submission_failed(
                 delivery,
                 SubmissionFailure("rejected", str(exc) or REJECTED_SUBMISSION.error),
@@ -141,7 +266,7 @@ class DeliveryService:
                 exc.method,
             )
             self.logger.exception("Submission rejected delivery=%s", delivery.id)
-        except SubmissionUnknown as exc:
+        except SubmissionUnknownError as exc:
             delivery = submission_failed(
                 delivery, UNCERTAIN_SUBMISSION, datetime.now(UTC), exc.method
             )
@@ -155,26 +280,93 @@ class DeliveryService:
         work = outcome.work
         delivery = outcome.delivery
         try:
-            if delivery is None:
-                delay = min(
-                    RETRY_MAX_SECONDS,
-                    RETRY_BASE_SECONDS * 2 ** min(max(0, work.attempt_count - 1), 6),
-                )
-                self.store.defer_delivery(
-                    work,
-                    outcome.retry_reason or "投递暂时不可用，稍后重试",
-                    datetime.now(UTC) + timedelta(seconds=delay),
-                )
-                return None
-            saved = self.store.finish_delivery(work.room_id, delivery, channel_id=work.channel_id)
+            with self.scope.write() as repos:
+                if delivery is None:
+                    delay = min(
+                        RETRY_MAX_SECONDS,
+                        RETRY_BASE_SECONDS * 2 ** min(max(0, work.attempt_count - 1), 6),
+                    )
+                    changed = repos.deliveries.defer_delivery(
+                        work,
+                        outcome.retry_reason or "投递暂时不可用，稍后重试",
+                        datetime.now(UTC) + timedelta(seconds=delay),
+                    )
+                    record_delivery_events(repos, changed)
+                    return None
+                changed = repos.deliveries.finish_delivery(work.room_id, work.channel_id, delivery)
+                record_delivery_events(repos, changed)
+                saved = len(changed) == 1
         except Exception:
             self.logger.exception("Unable to save delivery outcome delivery=%s", work.delivery.id)
             return outcome
         if saved and delivery.status == "queued" and delivery.submission_method == "queue":
             self.activate_after_submission(
-                delivery.target_session_id, delivery.client_message_id, delivery.note
+                delivery.target_session_id,
+                delivery.client_message_id,
+                delivery.note,
+                room_id=work.room_id,
+                channel_id=work.channel_id,
             )
         return None
+
+    def _claim_activation_if_dispatchable(
+        self,
+        session_id: str,
+        head: QueueHead,
+        *,
+        room_id: str | None = None,
+        channel_id: str | None = None,
+    ) -> bool:
+        with self.scope.write() as repos:
+            if room_id is not None and channel_id is not None:
+                room = repos.rooms.find_room(room_id)
+                channel = (
+                    repos.channels.find_channel(
+                        room_id, channel_id, workspace_path=room.workspace_path
+                    )
+                    if room is not None
+                    else None
+                )
+                if room is None or channel is None or channel.status != "active":
+                    return False
+                changed = repos.deliveries.claim_activation(room_id, channel_id, session_id, head)
+                record_delivery_events(repos, changed)
+                return len(changed) == 1
+            candidates = repos.deliveries.queued_activation_candidates(
+                frozenset(), datetime.max.replace(tzinfo=UTC)
+            )
+            for cand_room_id, cand_channel_id, cand_delivery in candidates:
+                if (
+                    cand_delivery.target_session_id == session_id
+                    and cand_delivery.queued_submission_id == head.id
+                    and cand_delivery.client_message_id == head.client_message_id
+                ):
+                    room = repos.rooms.find_room(cand_room_id)
+                    channel = (
+                        repos.channels.find_channel(
+                            cand_room_id, cand_channel_id, workspace_path=room.workspace_path
+                        )
+                        if room is not None
+                        else None
+                    )
+                    member = repos.members.get_member(
+                        cand_room_id, cand_channel_id, cand_delivery.target_member_id
+                    )
+                    if not can_dispatch_delivery(
+                        cand_delivery, room=room, channel=channel, member=member
+                    ):
+                        return False
+                    changed = repos.deliveries.claim_activation(
+                        cand_room_id, cand_channel_id, session_id, head
+                    )
+                    record_delivery_events(repos, changed)
+                    return len(changed) == 1
+        return False
+
+    def _write_note(self, session_id: str, client_message_id: str, note: str) -> None:
+        with self.scope.write() as repos:
+            changed = repos.deliveries.delivery_note(session_id, client_message_id, note)
+            record_delivery_events(repos, changed)
 
     def activate_after_submission(
         self,
@@ -182,40 +374,37 @@ class DeliveryService:
         client_message_id: str,
         submission_note: str | None = None,
         expected_head: QueueHead | None = None,
+        *,
+        room_id: str | None = None,
+        channel_id: str | None = None,
     ) -> None:
         """Start a saved FIFO head only after its one-time activation claim."""
         prefix = f"{submission_note}；" if submission_note else ""
         try:
             head = self.driver.activation_candidate(session_id)
             if head is None or (expected_head is not None and head != expected_head):
-                self.store.delivery_note(
-                    session_id,
-                    client_message_id,
-                    submission_note or QUEUED_NOTE,
-                )
+                self._write_note(session_id, client_message_id, submission_note or QUEUED_NOTE)
                 return
-            if not self.store.claim_activation(session_id, head):
-                self.store.delivery_note(
-                    session_id, client_message_id, submission_note or QUEUED_NOTE
-                )
+            if not self._claim_activation_if_dispatchable(
+                session_id, head, room_id=room_id, channel_id=channel_id
+            ):
+                self._write_note(session_id, client_message_id, submission_note or QUEUED_NOTE)
                 return
             self.driver.activate(session_id, head.id)
-            self.store.delivery_note(
+            self._write_note(
                 session_id,
                 head.client_message_id or client_message_id,
                 prefix + "已请求启动原队列首项，等待接收确认",
             )
-        except ActivationRejected:
-            # A competing consumer may already have taken this exact item. Never
-            # start another item or repeat add in response to the rejection.
-            self.store.delivery_note(
+        except ActivationRejectedError:
+            self._write_note(
                 session_id,
                 client_message_id,
                 prefix + "已入队；启动请求未被接受，继续核验原会话输入",
             )
             self.logger.info("Queue activation rejected session=%s", session_id)
         except Exception:
-            self.store.delivery_note(
+            self._write_note(
                 session_id,
                 client_message_id,
                 prefix + "已入队；无法确认队列启动结果，不重复启动或提交",
@@ -243,18 +432,19 @@ class DeliveryService:
             else:
                 self.history_cursors[session_id] = latest.next_cursor
             self.unavailable_history_sessions.discard(session_id)
-            for received in inputs:
-                if received.client_message_id in client_message_ids and self.store.confirm_input(
-                    session_id, received
-                ):
-                    confirmed = True
-        except InputHistoryUnavailable as exc:
+            with self.scope.write() as repos:
+                for received in inputs:
+                    if received.client_message_id in client_message_ids:
+                        changed = repos.deliveries.confirm_input(session_id, received)
+                        record_delivery_events(repos, changed)
+                        if changed:
+                            confirmed = True
+        except InputHistoryUnavailableError as exc:
             if session_id not in self.unavailable_history_sessions:
                 self.logger.info(
                     "Input receipt observation unavailable session=%s reason=%s", session_id, exc
                 )
                 self.unavailable_history_sessions.add(session_id)
-
         except Exception as exc:
             if session_id not in self.unavailable_history_sessions:
                 self.logger.warning(
@@ -282,9 +472,16 @@ class DeliveryService:
             else:
                 self.queue_cursors[session_id] = latest.next_cursor
             self.unavailable_queue_sessions.discard(session_id)
-            for queued in inputs:
-                if queued.client_message_id in client_message_ids:
-                    self.store.confirm_queue(session_id, queued.client_message_id, queued.receipt)
+            matching = [
+                queued for queued in inputs if queued.client_message_id in client_message_ids
+            ]
+            if matching:
+                with self.scope.write() as repos:
+                    for queued in matching:
+                        changed = repos.deliveries.confirm_queue(
+                            session_id, queued.client_message_id, queued.receipt
+                        )
+                        record_delivery_events(repos, changed)
         except Exception as exc:
             if session_id not in self.unavailable_queue_sessions:
                 self.logger.warning(
