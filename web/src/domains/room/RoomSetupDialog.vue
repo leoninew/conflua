@@ -90,35 +90,50 @@
               {{ translateMessage(modelsError) }}
             </p>
             <p v-else-if="!models.length" class="session-state">{{ t("setup.noModels") }}</p>
-            <RadioGroupRoot
-              v-else
-              v-model="model"
-              class="session-candidate-list"
-              :disabled="saving || newSessionCreated"
-              aria-labelledby="setup-model-label"
-              aria-required="true"
-              :aria-invalid="!!errors.model"
-              :aria-describedby="errors.model ? 'setup-model-error' : undefined"
-            >
-              <RadioGroupItem
-                v-for="option in models"
-                :key="option.id"
-                :value="option.model"
-                class="session-candidate session-candidate-choice"
+            <template v-else>
+              <AppInput
+                id="setup-model-filter"
+                v-model="modelQuery"
+                :maxlength="120"
+                :disabled="saving || newSessionCreated"
+                :placeholder="t('setup.filterModelsPlaceholder')"
+                :aria-label="t('setup.filterModels')"
+                :clear-label="t('setup.clearModelFilter')"
+                autocomplete="off"
+                @keydown.enter.prevent
+              />
+              <RadioGroupRoot
+                v-model="model"
+                class="session-candidate-list"
+                :disabled="saving || newSessionCreated"
+                aria-labelledby="setup-model-label"
+                aria-required="true"
+                :aria-invalid="!!errors.model"
+                :aria-describedby="errors.model ? 'setup-model-error' : undefined"
               >
-                <span class="session-candidate-heading">
-                  <span class="session-candidate-name" :title="option.displayName">
-                    {{ option.displayName }}
+                <RadioGroupItem
+                  v-for="option in filteredModels"
+                  :key="option.id"
+                  :value="option.model"
+                  class="session-candidate session-candidate-choice"
+                >
+                  <span class="session-candidate-heading">
+                    <span class="session-candidate-name" :title="option.displayName">
+                      {{ option.displayName }}
+                    </span>
+                    <span
+                      class="session-candidate-meta session-candidate-text model-candidate-code"
+                      :title="option.model"
+                    >
+                      {{ option.model }}
+                    </span>
                   </span>
-                  <span
-                    class="session-candidate-meta session-candidate-text model-candidate-code"
-                    :title="option.model"
-                  >
-                    {{ option.model }}
-                  </span>
-                </span>
-              </RadioGroupItem>
-            </RadioGroupRoot>
+                </RadioGroupItem>
+                <p v-if="!filteredModels.length" class="session-candidate session-candidate-meta">
+                  {{ t("setup.noMatchingModels") }}
+                </p>
+              </RadioGroupRoot>
+            </template>
             <p v-if="errors.model" id="setup-model-error" class="field-error">
               {{ translateMessage(errors.model) }}
             </p>
@@ -262,6 +277,7 @@
   import AppLoading from "@/components/AppLoading.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import MemberGroupSelect from "@/domains/room/MemberGroupSelect.vue";
+  import { createModelFilterStorage, filterSessionModels } from "@/domains/room/useSessionModels";
   import { describeApiError } from "@/services/api";
   import { fetchSessionModels } from "@/services/roomApi";
   import type {
@@ -298,10 +314,13 @@
     reloadSessions: [];
   }>();
 
+  const modelFilterStorage = createModelFilterStorage();
   const name = ref("");
   const model = ref("");
+  const modelQuery = ref(modelFilterStorage.load());
   const modelCatalog = ref<SessionModelOption[]>();
   const models = computed(() => modelCatalog.value ?? []);
+  const filteredModels = computed(() => filterSessionModels(models.value, modelQuery.value));
   const modelsLoading = ref(false);
   const modelsError = ref<MessageDescriptor | null>(null);
   const modelsController = new AbortController();
@@ -404,7 +423,7 @@
     ],
     () => {
       name.value = props.room?.name ?? "";
-      model.value = modelCatalog.value?.[0]?.model ?? "";
+      model.value = filteredModels.value[0]?.model ?? modelCatalog.value?.[0]?.model ?? "";
       sessionSource.value = "new";
       sessionId.value = "";
       groupId.value = props.groupId ?? null;
@@ -425,11 +444,15 @@
         return;
       }
       if (!model.value && modelCatalog.value?.[0]) {
-        model.value = modelCatalog.value[0].model;
+        model.value = filteredModels.value[0]?.model ?? modelCatalog.value[0].model;
       }
     },
     { immediate: true },
   );
+
+  watch(modelQuery, (value) => {
+    modelFilterStorage.save(value);
+  });
 
   watch(model, (value) => {
     if (value) {
@@ -470,7 +493,7 @@
     try {
       modelCatalog.value = await fetchSessionModels(modelsController.signal);
       if (!model.value && modelCatalog.value[0]) {
-        model.value = modelCatalog.value[0].model;
+        model.value = filteredModels.value[0]?.model ?? modelCatalog.value[0].model;
       }
     } catch (caught) {
       if (!modelsController.signal.aborted) {

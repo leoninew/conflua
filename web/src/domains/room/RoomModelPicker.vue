@@ -29,7 +29,7 @@
         {{ option.model }}
       </button>
       <PopoverRoot
-        v-if="catalog && catalog.models.length > 4"
+        v-if="catalog && catalog.models.length > MODEL_PREVIEW_LIMIT"
         v-model:open="moreOpen"
         :modal="false"
       >
@@ -93,6 +93,7 @@
 
   import AppSpinner from "@/components/AppSpinner.vue";
   import {
+    MODEL_PREVIEW_LIMIT,
     modelPreview,
     selectionIsInMore,
     useSessionModels,

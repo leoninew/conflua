@@ -27,7 +27,7 @@
         <div class="routing-row">
           <span class="routing-label">{{ t("composer.mentions") }}</span>
           <AppCheckboxGroup
-            v-model="routingTargets"
+            v-model="routingMemberIds"
             class="routing-options"
             :aria-label="t('composer.mentions')"
             :disabled="sending"
@@ -36,9 +36,9 @@
           >
             <AppCheckbox
               v-for="member in agentMembers"
-              :key="`member:${member.id}`"
+              :key="member.id"
               class="recipient-choice"
-              :value="`member:${member.id}`"
+              :value="member.id"
               :aria-label="`@ ${member.name}`"
               :aria-invalid="showRecipientError"
             >
@@ -303,20 +303,13 @@
   });
   const mentionedMemberIds = computed(() => draft.value.mentionedMemberIds);
   const mentionedGroupIds = computed(() => draft.value.mentionedGroupIds ?? []);
-  const routingTargets = computed({
-    get: () => [
-      ...mentionedMemberIds.value.map((id) => `member:${id}`),
-      ...mentionedGroupIds.value.map((id) => `group:${id}`),
-    ],
-    set: (targets) => {
+  const routingMemberIds = computed({
+    get: () => mentionedMemberIds.value,
+    set: (memberIds) => {
       draft.value = {
         ...draft.value,
-        mentionedMemberIds: targets
-          .filter((target) => target.startsWith("member:"))
-          .map((target) => target.slice(7)),
-        mentionedGroupIds: targets
-          .filter((target) => target.startsWith("group:"))
-          .map((target) => target.slice(6)),
+        mentionedMemberIds: memberIds,
+        mentionedGroupIds: [],
       };
     },
   });
@@ -466,7 +459,7 @@
   const hasRecipients = computed(
     () =>
       agentMembers.value.some((member) => mentionedMemberIds.value.includes(member.id)) ||
-      mentionedGroupIds.value.length > 0,
+      props.groups.some((group) => mentionedGroupIds.value.includes(group.id)),
   );
   const showRecipientError = computed(() => attempted.value && !hasRecipients.value);
   const routingError = computed(() => t("validation.recipients"));
@@ -492,13 +485,19 @@
       const validMemberIds = mentionedMemberIds.value.filter((id) =>
         agentMembers.value.some((member) => member.id === id),
       );
-      if (validMemberIds.length === mentionedMemberIds.value.length) {
+      const validGroupIds = mentionedGroupIds.value.filter((id) =>
+        props.groups.some((group) => group.id === id),
+      );
+      if (
+        validMemberIds.length === mentionedMemberIds.value.length &&
+        validGroupIds.length === mentionedGroupIds.value.length
+      ) {
         return;
       }
       draft.value = {
         ...draft.value,
         mentionedMemberIds: validMemberIds,
-        mentionedGroupIds: mentionedGroupIds.value,
+        mentionedGroupIds: validGroupIds,
       };
     },
     { immediate: true },
@@ -511,17 +510,35 @@
     if (!agentMembers.value.some((member) => member.id === memberId)) {
       return;
     }
-    routingTargets.value = [`member:${memberId}`];
+    draft.value = {
+      ...draft.value,
+      mentionedMemberIds: [memberId],
+      mentionedGroupIds: [],
+    };
   }
 
   function selectMember(memberId?: string): void {
     if (props.sending) {
       return;
     }
-    routingTargets.value =
-      memberId && agentMembers.value.some((member) => member.id === memberId)
-        ? [`member:${memberId}`]
-        : [];
+    draft.value = {
+      ...draft.value,
+      mentionedMemberIds:
+        memberId && agentMembers.value.some((member) => member.id === memberId) ? [memberId] : [],
+      mentionedGroupIds: [],
+    };
+  }
+
+  function selectGroup(groupId?: string): void {
+    if (props.sending) {
+      return;
+    }
+    draft.value = {
+      ...draft.value,
+      mentionedMemberIds: [],
+      mentionedGroupIds:
+        groupId && props.groups.some((group) => group.id === groupId) ? [groupId] : [],
+    };
   }
 
   async function quote(message: RoomMessage): Promise<void> {
@@ -598,7 +615,7 @@
     editor.value?.focus();
   }
 
-  defineExpose({ reset, quote, selectOnlyMember, selectMember });
+  defineExpose({ reset, quote, selectOnlyMember, selectMember, selectGroup });
 </script>
 
 <style scoped>

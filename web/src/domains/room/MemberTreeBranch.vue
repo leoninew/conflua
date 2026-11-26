@@ -36,7 +36,7 @@
         @click="$emit('selectGroup', node.group)"
       >
         <span class="member-identity">
-          <AppIcon name="relay" class="member-marker" />
+          <AppIcon name="folder" class="member-marker" />
           <span class="member-name">{{ node.group.name }}</span>
         </span>
       </button>

@@ -15,7 +15,7 @@
         :title="t('groups.create')"
         @click="$emit('createGroup')"
       >
-        <AppIcon name="relay" />
+        <AppIcon name="folder-plus" />
       </button>
     </template>
     <div class="sidebar-list">
@@ -23,8 +23,8 @@
         <button
           type="button"
           class="sidebar-list-item"
-          :class="{ 'is-active': selectedMemberId === undefined }"
-          :aria-pressed="selectedMemberId === undefined"
+          :class="{ 'is-active': selectedMemberId === undefined && selectedGroupId === undefined }"
+          :aria-pressed="selectedMemberId === undefined && selectedGroupId === undefined"
           :aria-label="t('sidebar.filterMember', { name: t('sidebar.allMembers') })"
           @click="$emit('select', undefined)"
         >

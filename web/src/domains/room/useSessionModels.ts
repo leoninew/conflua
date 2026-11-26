@@ -1,8 +1,11 @@
 import { computed, onScopeDispose, ref, watch } from "vue";
 
 import { ApiClientError, describeApiError } from "@/services/api";
+import { appCacheKey } from "@/services/cacheKeys";
 import { fetchMemberModels, updateMemberModel } from "@/services/roomApi";
-import type { Member, SessionModelCatalog } from "@/services/roomApi";
+import type { Member, SessionModelCatalog, SessionModelOption } from "@/services/roomApi";
+import { browserStorage, readJSON, writeJSON } from "@/services/storage";
+import type { JSONStorage } from "@/services/storage";
 import { useToastsStore } from "@/stores/toasts";
 
 export function modelTarget(members: Member[], selectedIds: string[]): Member | undefined {
@@ -19,12 +22,64 @@ export function modelTarget(members: Member[], selectedIds: string[]): Member | 
   );
 }
 
+export const MODEL_PREVIEW_LIMIT = 2;
+
 export function modelPreview(models: SessionModelCatalog["models"] | undefined) {
-  return models?.slice(0, 4) ?? [];
+  return models?.slice(0, MODEL_PREVIEW_LIMIT) ?? [];
 }
 
 export function selectionIsInMore(catalog: SessionModelCatalog | undefined): boolean {
-  return Boolean(catalog?.models.slice(4).some((option) => option.model === catalog.currentModel));
+  return Boolean(
+    catalog?.models
+      .slice(MODEL_PREVIEW_LIMIT)
+      .some((option) => option.model === catalog.currentModel),
+  );
+}
+
+export function filterSessionModels(
+  models: SessionModelOption[],
+  query: string,
+): SessionModelOption[] {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) {
+    return models;
+  }
+  return models.filter(
+    (option) =>
+      option.displayName.toLowerCase().includes(normalized) ||
+      option.model.toLowerCase().includes(normalized),
+  );
+}
+
+export function createModelFilterStorage(storage: JSONStorage | null = browserStorage()) {
+  const key = appCacheKey("member-model-filter");
+  return {
+    load(): string {
+      if (!storage) {
+        return "";
+      }
+      try {
+        const saved = readJSON<unknown>(storage, key, "");
+        return typeof saved === "string" ? saved : "";
+      } catch {
+        return "";
+      }
+    },
+    save(query: string): void {
+      if (!storage) {
+        return;
+      }
+      try {
+        if (query) {
+          writeJSON(storage, key, query);
+        } else {
+          storage.removeItem(key);
+        }
+      } catch {
+        // Keep the current session usable when browser storage is unavailable.
+      }
+    },
+  };
 }
 
 export function useSessionModels(

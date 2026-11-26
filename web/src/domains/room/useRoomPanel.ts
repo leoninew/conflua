@@ -36,10 +36,12 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
     return changed;
   }
 
-  function selectGroup(group: MemberGroup): void {
+  function selectGroup(group: MemberGroup): boolean {
+    const memberCleared = selectedMemberId.value !== undefined;
     selectedMemberId.value = undefined;
     selectedGroupId.value = group.id;
     target.value = { kind: "group", id: group.id };
+    return memberCleared;
   }
 
   function selectMessage(selected: RoomMessage): void {
@@ -63,6 +65,7 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
   }
 
   function closeDetails(): void {
+    selectedGroupId.value = undefined;
     target.value = undefined;
   }
 

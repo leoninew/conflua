@@ -89,6 +89,10 @@ export default {
     createSessionAndAdd: "新建会话并添加成员",
     retryAddMember: "重试添加成员",
     refreshModels: "刷新模型",
+    filterModels: "筛选模型",
+    filterModelsPlaceholder: "输入关键词筛选模型…",
+    clearModelFilter: "清空模型筛选",
+    noMatchingModels: "没有匹配的模型",
     noModels: "暂无可选模型",
     refreshSessions: "刷新会话",
     loadingSessions: "正在加载会话…",
@@ -405,8 +409,8 @@ export default {
     diagnostic: "诊断：{error}",
   },
   member: {
-    you: "你",
-    session: "Codex 会话：{name}",
+    you: "用户",
+    session: "{name}",
     sessionUnavailable: "Codex 会话名称暂不可用",
   },
   session: {

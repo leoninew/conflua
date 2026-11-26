@@ -89,6 +89,10 @@ export default {
     createSessionAndAdd: "Create session and add member",
     retryAddMember: "Retry adding member",
     refreshModels: "Refresh models",
+    filterModels: "Filter models",
+    filterModelsPlaceholder: "Filter models...",
+    clearModelFilter: "Clear model filter",
+    noMatchingModels: "No matching models",
     noModels: "No models available",
     refreshSessions: "Refresh sessions",
     loadingSessions: "Loading sessions...",
@@ -420,8 +424,8 @@ export default {
     diagnostic: "Diagnostic: {error}",
   },
   member: {
-    you: "You",
-    session: "Codex session: {name}",
+    you: "User",
+    session: "{name}",
     sessionUnavailable: "Codex session name unavailable",
   },
   session: {

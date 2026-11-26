@@ -195,7 +195,7 @@ describe("room panel", () => {
 
   it("selects a group as a detail target and clears it when another member is chosen", () => {
     const panel = useRoomPanel(() => roomFixture().messages);
-    panel.selectGroup({ id: "group-core", name: "Core", parentGroupId: null });
+    expect(panel.selectGroup({ id: "group-core", name: "Core", parentGroupId: null })).toBe(false);
 
     expect(panel.target.value).toEqual({ kind: "group", id: "group-core" });
     expect(panel.selectedGroupId.value).toBe("group-core");
@@ -204,8 +204,14 @@ describe("room panel", () => {
     panel.selectMember("test-worker");
     expect(panel.selectedGroupId.value).toBeUndefined();
 
-    panel.selectGroup({ id: "group-core", name: "Core", parentGroupId: null });
+    expect(panel.selectGroup({ id: "group-core", name: "Core", parentGroupId: null })).toBe(true);
+    expect(panel.selectedMemberId.value).toBeUndefined();
     panel.selectMessage(roomFixture().messages[0]);
     expect(panel.selectedGroupId.value).toBeUndefined();
+
+    panel.selectGroup({ id: "group-core", name: "Core", parentGroupId: null });
+    panel.closeDetails();
+    expect(panel.selectedGroupId.value).toBeUndefined();
+    expect(panel.target.value).toBeUndefined();
   });
 });

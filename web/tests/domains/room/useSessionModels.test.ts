@@ -4,14 +4,18 @@ import { effectScope, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 
 import {
+  createModelFilterStorage,
+  filterSessionModels,
   modelPreview,
   modelTarget,
   selectionIsInMore,
   useSessionModels,
 } from "@/domains/room/useSessionModels";
 import { ApiClientError } from "@/services/api";
+import { appCacheKey } from "@/services/cacheKeys";
 import { fetchMemberModels, updateMemberModel } from "@/services/roomApi";
 import type { SessionModelCatalog } from "@/services/roomApi";
+import type { JSONStorage } from "@/services/storage";
 import { useToastsStore } from "@/stores/toasts";
 
 import { roomFixture } from "../../fixtures/room";
@@ -75,6 +79,61 @@ describe("session model selection", () => {
     return { room, channel, members, selected, models, scope, toasts: useToastsStore() };
   }
 
+  it("filters session models by displayName and model case-insensitively", () => {
+    const models = [
+      { id: "1", model: "gpt-5.4", displayName: "GPT-5.4", description: "" },
+      { id: "2", model: "gpt-5.3-codex", displayName: "Codex Fast", description: "" },
+      { id: "3", model: "o3-mini", displayName: "Reasoning Mini", description: "" },
+    ];
+
+    expect(filterSessionModels(models, "")).toEqual(models);
+    expect(filterSessionModels(models, "   ")).toEqual(models);
+    expect(filterSessionModels(models, "codex")).toEqual([models[1]]);
+    expect(filterSessionModels(models, "GPT-5")).toEqual([models[0], models[1]]);
+    expect(filterSessionModels(models, "reasoning")).toEqual([models[2]]);
+    expect(filterSessionModels(models, "nonexistent")).toEqual([]);
+  });
+
+  it("persists and clears the model filter via storage safely", () => {
+    const values = new Map<string, string>();
+    const storage: JSONStorage = {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+      removeItem: (key) => void values.delete(key),
+    };
+    const key = appCacheKey("member-model-filter");
+
+    const filterStorage = createModelFilterStorage(storage);
+    expect(filterStorage.load()).toBe("");
+
+    filterStorage.save("codex");
+    expect(values.get(key)).toBe(JSON.stringify("codex"));
+    expect(createModelFilterStorage(storage).load()).toBe("codex");
+
+    filterStorage.save("");
+    expect(values.has(key)).toBe(false);
+    expect(createModelFilterStorage(storage).load()).toBe("");
+
+    values.set(key, "123");
+    expect(createModelFilterStorage(storage).load()).toBe("");
+    expect(createModelFilterStorage(null).load()).toBe("");
+
+    const broken: JSONStorage = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("quota");
+      },
+      removeItem: () => {
+        throw new Error("denied");
+      },
+    };
+    expect(createModelFilterStorage(broken).load()).toBe("");
+    expect(() => createModelFilterStorage(broken).save("gpt")).not.toThrow();
+    expect(() => createModelFilterStorage(broken).save("")).not.toThrow();
+  });
+
   it("only targets exactly one directly selected active agent binding", () => {
     const members = roomFixture().members;
     expect(modelTarget(members, ["frontend-worker"])?.sessionId).toBe("session-frontend");
@@ -92,7 +151,7 @@ describe("session model selection", () => {
     expect(modelTarget([member], [member.id])).toBeUndefined();
   });
 
-  it("previews four model values and identifies a selected overflow item", () => {
+  it("previews two model values and identifies a selected overflow item", () => {
     const options = Array.from({ length: 7 }, (_, index) => ({
       id: `option-${index}`,
       model: `model-${index}`,
@@ -102,9 +161,9 @@ describe("session model selection", () => {
     const full = catalog();
     full.models = options;
     full.currentModel = "model-6";
-    expect(modelPreview(options)).toEqual(options.slice(0, 4));
+    expect(modelPreview(options)).toEqual(options.slice(0, 2));
     expect(selectionIsInMore(full)).toBe(true);
-    full.currentModel = "model-2";
+    full.currentModel = "model-1";
     expect(selectionIsInMore(full)).toBe(false);
   });
 

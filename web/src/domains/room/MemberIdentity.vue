@@ -40,7 +40,7 @@
     props.member.kind === "human"
       ? undefined
       : props.sessionName?.trim()
-        ? t("member.session", { name: props.sessionName })
+        ? t("member.session", { name: props.sessionName.trim() })
         : t("member.sessionUnavailable"),
   );
 </script>

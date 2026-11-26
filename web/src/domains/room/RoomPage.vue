@@ -59,7 +59,7 @@
             openMemberGroup();
           "
           @select-group="
-            roomPanel.selectGroup($event);
+            selectGroup($event);
             closeNavigation();
           "
           @add-member-to-group="
@@ -1072,10 +1072,23 @@
   }
 
   async function selectMember(memberId: string | undefined): Promise<void> {
-    if (!roomPanel.selectMember(memberId)) {
+    const hadGroup = selectedGroupId.value !== undefined;
+    const changed = roomPanel.selectMember(memberId);
+    if (changed || hadGroup) {
+      composer.value?.selectMember(memberId);
+    }
+    if (!changed) {
       return;
     }
-    composer.value?.selectMember(memberId);
+    await loadLatest();
+  }
+
+  async function selectGroup(group: MemberGroup): Promise<void> {
+    const memberChanged = roomPanel.selectGroup(group);
+    composer.value?.selectGroup(group.id);
+    if (!memberChanged) {
+      return;
+    }
     await loadLatest();
   }
 

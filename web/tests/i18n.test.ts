@@ -44,6 +44,12 @@ describe("translations", () => {
     expect(formatDate("2026-01-02T12:00:00")).not.toBe(englishDate);
     expect(sameLocalDay("2026-01-02T12:00:00", "2026-01-02T23:00:00")).toBe(true);
     i18n.global.locale.value = "en";
+    expect(i18n.global.t("member.you")).toBe("User");
+    expect(i18n.global.t("member.session", { name: "Frontend session" })).toBe("Frontend session");
+    i18n.global.locale.value = "zh-CN";
+    expect(i18n.global.t("member.you")).toBe("用户");
+    expect(i18n.global.t("member.session", { name: "前端会话" })).toBe("前端会话");
+    i18n.global.locale.value = "en";
   });
 
   it("compiles every translation with its interpolation parameters", () => {
