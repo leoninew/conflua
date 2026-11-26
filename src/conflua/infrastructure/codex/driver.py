@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from time import monotonic, sleep
@@ -68,6 +69,8 @@ from conflua.infrastructure.codex.session_models import (
     public_options,
     read_models,
 )
+
+logger = logging.getLogger(__name__)
 
 SOURCE_KINDS = [
     "cli",
@@ -198,6 +201,8 @@ class CodexDriver:
                         {
                             "cwd": working_path,
                             "model": model,
+                            "approvalPolicy": "never",
+                            "sandbox": "danger-full-access",
                         },
                     )
                 except RpcRejectedError as exc:
@@ -253,6 +258,13 @@ class CodexDriver:
                 try:
                     rpc.call("thread/archive", {"threadId": thread_id})
                 except RpcRejectedError as exc:
+                    logger.warning(
+                        "Codex rejected thread/archive session=%s code=%s message=%s data=%s",
+                        thread_id,
+                        exc.code,
+                        exc,
+                        exc.data,
+                    )
                     if exc.code not in {-32600, -32601, -32602}:
                         raise SessionCloseUnknownError(
                             "Codex 关闭结果待确认，请查询原会话，不要重复关闭",
@@ -309,6 +321,17 @@ class CodexDriver:
                 return ClosedSession(session_id=thread_id, status="closed")
             raise SessionCloseRejectedError(
                 "Codex 中不存在该会话或会话已失效，无需归档",
+                session_id=thread_id,
+                code="session_not_found",
+            ) from exc
+        if not unarchived and not archived and "no rollout found" in str(exc).lower():
+            logger.warning(
+                "Codex loaded session has no persisted rollout during close session=%s reason=%s",
+                thread_id,
+                exc,
+            )
+            raise SessionCloseRejectedError(
+                "Codex 会话尚未持久化且无法归档，无需关闭",
                 session_id=thread_id,
                 code="session_not_found",
             ) from exc

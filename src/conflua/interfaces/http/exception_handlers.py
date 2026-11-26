@@ -170,13 +170,23 @@ async def member_removal_partial_handler(
             exc.session_id,
             exc_info=exc,
         )
+    else:
+        get_logger(request).warning(
+            "Session close rejected after member removal "
+            "request_id=%s member=%s session=%s code=%s reason=%s",
+            response.headers["X-Request-Id"],
+            exc.member.id,
+            exc.session_id,
+            cause.code,
+            cause,
+        )
     return response
 
 
 async def session_close_rejected_handler(
     request: Request, exc: SessionCloseRejectedError
 ) -> JSONResponse:
-    return error_json_response(
+    response = error_json_response(
         request,
         409,
         str(exc),
@@ -187,6 +197,14 @@ async def session_close_rejected_handler(
             "recovery": "query_session",
         },
     )
+    get_logger(request).warning(
+        "Session close rejected request_id=%s session=%s code=%s reason=%s",
+        response.headers["X-Request-Id"],
+        exc.session_id,
+        exc.code,
+        exc,
+    )
+    return response
 
 
 async def session_close_unknown_handler(

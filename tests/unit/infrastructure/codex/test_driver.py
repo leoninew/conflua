@@ -247,7 +247,13 @@ def test_create_session_passes_the_complete_model_and_confirms_thread_metadata(
     assert session.provider == "sub2api"
     assert session.model == "gpt-6.1-terra"
     history_rpc.call.assert_called_once_with(
-        "thread/start", {"cwd": "D:/Work/project", "model": "sub2api/gpt-6.1-terra"}
+        "thread/start",
+        {
+            "cwd": "D:/Work/project",
+            "model": "sub2api/gpt-6.1-terra",
+            "approvalPolicy": "never",
+            "sandbox": "danger-full-access",
+        },
     )
 
 
@@ -538,7 +544,9 @@ def test_close_session_treats_already_archived_unloaded_session_as_closed(
     )
 
 
-def test_close_session_rejects_when_session_is_still_loaded(history_rpc: Mock) -> None:
+def test_close_session_rejects_when_session_is_still_loaded(
+    history_rpc: Mock, caplog: pytest.LogCaptureFixture
+) -> None:
     history_rpc.call.side_effect = [
         RpcRejectedError("cannot archive", -32600),
         {"data": ["live-id"], "nextCursor": None},
@@ -546,10 +554,32 @@ def test_close_session_rejects_when_session_is_still_loaded(history_rpc: Mock) -
         {"data": [], "nextCursor": None},
     ]
 
-    with pytest.raises(SessionCloseRejectedError) as caught:
+    with caplog.at_level("WARNING"), pytest.raises(SessionCloseRejectedError) as caught:
         CodexDriver(["unused"], 1).close_session("live-id")
 
     assert caught.value.code == "session_close_rejected"
+    assert any(
+        "Codex rejected thread/archive" in record.getMessage()
+        and "cannot archive" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_close_session_classifies_loaded_unpersisted_session_without_rollout_as_not_found(
+    history_rpc: Mock, caplog: pytest.LogCaptureFixture
+) -> None:
+    history_rpc.call.side_effect = [
+        RpcRejectedError("no rollout found for thread id empty-live-id", -32600),
+        {"data": ["empty-live-id"], "nextCursor": None},
+        {"data": [], "nextCursor": None},
+        {"data": [], "nextCursor": None},
+    ]
+
+    with caplog.at_level("WARNING"), pytest.raises(SessionCloseRejectedError) as caught:
+        CodexDriver(["unused"], 1).close_session("empty-live-id")
+
+    assert caught.value.code == "session_not_found"
+    assert any("no rollout found" in record.getMessage() for record in caplog.records)
 
 
 def test_inspect_sessions_batches_over_one_proxy_and_handles_per_session_or_transport_errors(
