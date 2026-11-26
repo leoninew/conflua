@@ -1,8 +1,10 @@
+import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from conflua.infrastructure.persistence.migrations import MIGRATION_HEAD, run_migrations
 from conflua.infrastructure.persistence.orm.database import Database
 from conflua.infrastructure.persistence.orm.dialect import _begin, _configure_connection
 from conflua.infrastructure.persistence.orm.repository import SQLAlchemyRepository
@@ -154,3 +156,66 @@ def test_orm_repository_governs_synchronized_dml_and_channel_events() -> None:
         "room-1",
     )
     session.flush.assert_called_once()
+
+
+def test_migration_0007_rebuilds_messages_per_channel_seq_and_renames_human_member(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "upgrade.sqlite3"
+    run_migrations(db_path, revision="member_groups_20261125")
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute(
+            "INSERT INTO rooms "
+            "(id, name, workspace_path, raw_workspace_path, description, created_at, updated_at) "
+            "VALUES ('room-1', 'Room', '/tmp/ws', '/tmp/ws', '', "
+            "'2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO channels (id, room_id, name, is_default, workspace_kind) "
+            "VALUES ('ch-1', 'room-1', 'Default', 1, 'existing')"
+        )
+        conn.execute(
+            "INSERT INTO channels (id, room_id, name, is_default, workspace_kind) "
+            "VALUES ('ch-2', 'room-1', 'Second', 0, 'existing')"
+        )
+        conn.execute(
+            "INSERT INTO sessions (id, room_id, name, provider, presence) "
+            "VALUES ('sess-1', 'room-1', 'sess', 'codex', 'available')"
+        )
+        conn.execute(
+            "INSERT INTO members "
+            "(id, room_id, channel_id, kind, name, initials, presence, activity, activity_source) "
+            "VALUES "
+            "('m-human', 'room-1', 'ch-1', 'human', '你', '你', 'available', '', 'unknown'), "
+            "('m-human-2', 'room-1', 'ch-2', 'human', '你', '你', 'available', '', 'unknown')"
+        )
+        conn.execute(
+            "INSERT INTO messages "
+            "(id, room_id, channel_id, publisher_id, seq, publication_id, content) "
+            "VALUES ('msg-1', 'room-1', 'ch-1', 'm-human', 1, 'pub-1', 'hi')"
+        )
+        conn.execute(
+            "INSERT INTO deliveries "
+            "(id, room_id, channel_id, message_id, target_member_id, "
+            "target_session_id, client_message_id, status) "
+            "VALUES ('del-1', 'room-1', 'ch-1', 'msg-1', 'm-human', 'sess-1', 'cm-1', 'queued')"
+        )
+        conn.commit()
+
+    run_migrations(db_path, revision="head")
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        rev = conn.execute("SELECT version_num FROM alembic_version").fetchone()
+        assert rev == (MIGRATION_HEAD,)
+        human = conn.execute("SELECT name, initials FROM members WHERE id = 'm-human'").fetchone()
+        assert human == ("用户", "用户")
+        conn.execute(
+            "INSERT INTO messages "
+            "(id, room_id, channel_id, publisher_id, seq, publication_id, content) "
+            "VALUES ('msg-2', 'room-1', 'ch-2', 'm-human-2', 1, 'pub-2', 'second channel seq 1')"
+        )
+        del_row = conn.execute("SELECT message_id FROM deliveries WHERE id = 'del-1'").fetchone()
+        assert del_row == ("msg-1",)

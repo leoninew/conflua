@@ -96,13 +96,34 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
             for record in records
         ]
 
-    def next_seq(self, room_id: str) -> int:
+    def next_seq(self, room_id: str, channel_id: str) -> int:
         next_seq = self.scalar(
             select(func.coalesce(func.max(MessageRecord.seq), 0) + 1).where(
-                MessageRecord.room_id == room_id
+                MessageRecord.room_id == room_id,
+                MessageRecord.channel_id == channel_id,
             )
         )
         return next_seq if next_seq is not None else 1
+
+    def message_id_by_seq(self, room_id: str, channel_id: str, seq: int) -> str | None:
+        return self.scalar(
+            select(MessageRecord.id).where(
+                MessageRecord.room_id == room_id,
+                MessageRecord.channel_id == channel_id,
+                MessageRecord.seq == seq,
+                (MessageRecord.is_deleted == false()),
+            )
+        )
+
+    def message_seq(self, room_id: str, channel_id: str, message_id: str) -> int | None:
+        return self.scalar(
+            select(MessageRecord.seq).where(
+                MessageRecord.room_id == room_id,
+                MessageRecord.channel_id == channel_id,
+                MessageRecord.id == message_id,
+                (MessageRecord.is_deleted == false()),
+            )
+        )
 
     def message_exists(self, room_id: str, channel_id: str, message_id: str) -> bool:
         return self.exists(

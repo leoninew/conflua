@@ -26,6 +26,19 @@ class SQLAlchemyChannelRepository(SQLAlchemyRepository):
             raise RoomNotFoundError("频道不存在", code="channel_not_found")
         return channel_id
 
+    def room_id_for_channel(self, channel_id: str) -> str:
+        room_ids = self.scalars(
+            select(ChannelRecord.room_id).where(
+                ChannelRecord.id == channel_id,
+                ChannelRecord.is_deleted == false(),
+            )
+        )
+        if not room_ids:
+            raise RoomNotFoundError("频道不存在", code="channel_not_found")
+        if len(room_ids) > 1:
+            raise RoomConflictError("频道归属不唯一", code="channel_ambiguous")
+        return room_ids[0]
+
     def channel_exists(self, room_id: str, channel_id: str) -> bool:
         return self.get(ChannelRecord, (room_id, channel_id)) is not None
 

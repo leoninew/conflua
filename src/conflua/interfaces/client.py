@@ -50,6 +50,7 @@ class ConfluaClient:
         session_id: str | None = None,
         channel_id: str | None = None,
         validate_url: bool = True,
+        resolved_rooms: dict[str, str] | None = None,
     ) -> None:
         if not math.isfinite(timeout) or timeout <= 0:
             raise ConfluaClientError(2, "invalid_timeout", "HTTP 超时必须为大于 0 的有限数值")
@@ -58,6 +59,7 @@ class ConfluaClient:
         self.session_id = session_id
         self.channel_id = channel_id
         self.opener = opener or cast(RequestOpener, build_opener(NoRedirectHandler()).open)
+        self._resolved_rooms = resolved_rooms if resolved_rooms is not None else {}
 
     def for_session(self, session_id: str) -> ConfluaClient:
         return ConfluaClient(
@@ -67,6 +69,7 @@ class ConfluaClient:
             session_id=session_id,
             channel_id=self.channel_id,
             validate_url=False,
+            resolved_rooms=self._resolved_rooms,
         )
 
     def for_channel(self, channel_id: str) -> ConfluaClient:
@@ -77,9 +80,45 @@ class ConfluaClient:
             session_id=self.session_id,
             channel_id=channel_id,
             validate_url=False,
+            resolved_rooms=self._resolved_rooms,
         )
 
-    def _member_id(self, room_id: str, member_id: str | None = None) -> str:
+    def _room_id(self, room_id: str | None) -> str:
+        if room_id is not None and room_id.strip():
+            return room_id
+        if not self.channel_id:
+            raise ConfluaClientError(2, "channel_required", "请显式指定频道 ID")
+        cached = self._resolved_rooms.get(self.channel_id)
+        if cached is not None:
+            return cached
+        result = self.request("GET", f"/api/channel/{_segment(self.channel_id)}")
+        resolved = _string(result.data.get("roomId")) if isinstance(result.data, dict) else None
+        if resolved is None:
+            raise ConfluaClientError(
+                4, "invalid_response", "Conflua 未返回频道所属聊天室", request_id=result.request_id
+            )
+        self._resolved_rooms[self.channel_id] = resolved
+        return resolved
+
+    def _message_id(
+        self, room_id: str | None, message_id: str | None, message_seq: int | None
+    ) -> str:
+        if (message_id is None) == (message_seq is None):
+            raise ConfluaClientError(
+                2, "message_selector_invalid", "请提供 message_id 或 message_seq 中的一个"
+            )
+        if message_id is not None:
+            return message_id
+        assert message_seq is not None
+        result = self.request("GET", f"{self._channel_path(room_id)}/message/by-seq/{message_seq}")
+        resolved = _string(result.data.get("id")) if isinstance(result.data, dict) else None
+        if resolved is None:
+            raise ConfluaClientError(
+                4, "invalid_response", "Conflua 未返回消息编号", request_id=result.request_id
+            )
+        return resolved
+
+    def _member_id(self, room_id: str | None, member_id: str | None = None) -> str:
         if member_id is not None:
             return member_id
         if not self.session_id:
@@ -561,7 +600,7 @@ class ConfluaClient:
             body={"sessionId": session_id, "model": model},
         )
 
-    def member_catalog(self, room_id: str, member_id: str | None = None) -> ApiResult:
+    def member_catalog(self, room_id: str | None = None, member_id: str | None = None) -> ApiResult:
         """Read room/project context, and active member IDs."""
         return self.request(
             "GET", f"{self._member_path(room_id, self._member_id(room_id, member_id))}/catalog"
@@ -569,20 +608,23 @@ class ConfluaClient:
 
     def member_context(
         self,
-        room_id: str,
+        room_id: str | None = None,
         member_id: str | None = None,
         message_id: str | None = None,
         keyword: str | None = None,
         before_seq: int | None = None,
         after_seq: int | None = None,
         limit: int = 50,
+        *,
+        message_seq: int | None = None,
     ) -> ApiResult:
-        """Read sent and received messages, optionally filtering by keyword or message ID.
-        A message ID excludes other filters. Choose one cursor direction; limit is 1..200.
+        """Read sent and received messages, optionally filtering by keyword, message ID or seq.
+        A message ID or seq excludes other filters. Choose one cursor direction; limit is 1..200.
         Records returned are persisted as provided, not read receipts.
         """
         values = {
             "messageId": message_id,
+            "messageSeq": message_seq,
             "keyword": keyword,
             "beforeSeq": before_seq,
             "afterSeq": after_seq,
@@ -673,9 +715,16 @@ class ConfluaClient:
             )
         return result
 
-    def queue_delete_message(self, room_id: str, message_id: str) -> ApiResult:
+    def queue_delete_message(
+        self,
+        room_id: str | None = None,
+        message_id: str | None = None,
+        *,
+        message_seq: int | None = None,
+    ) -> ApiResult:
         """Remove unfinished deliveries for one message while preserving its history."""
-        return self.request("DELETE", f"{self._channel_path(room_id)}/queue/{_segment(message_id)}")
+        target_id = self._message_id(room_id, message_id, message_seq)
+        return self.request("DELETE", f"{self._channel_path(room_id)}/queue/{_segment(target_id)}")
 
     def activity(self, room_id: str) -> ApiResult:
         """Read lightweight activity, summary and event cursor for a channel."""
@@ -705,13 +754,28 @@ class ConfluaClient:
             },
         )
 
-    def message_get(self, room_id: str, message_id: str) -> ApiResult:
+    def message_get(
+        self,
+        room_id: str | None = None,
+        message_id: str | None = None,
+        *,
+        message_seq: int | None = None,
+    ) -> ApiResult:
         """Read one saved message and its persisted per-member delivery history."""
+        if (message_id is None) == (message_seq is None):
+            raise ConfluaClientError(
+                2, "message_selector_invalid", "请提供 message_id 或 message_seq 中的一个"
+            )
+        if message_seq is not None:
+            return self.request(
+                "GET", f"{self._channel_path(room_id)}/message/by-seq/{message_seq}"
+            )
+        assert message_id is not None
         return self.request("GET", f"{self._channel_path(room_id)}/message/{_segment(message_id)}")
 
     def message_publish(
         self,
-        room_id: str,
+        room_id: str | None,
         publication_id: str,
         content: str,
         mentioned_member_ids: list[str] | None = None,
@@ -719,6 +783,7 @@ class ConfluaClient:
         as_member: str | None = None,
         *,
         mentioned_group_ids: list[str] | None = None,
+        reply_to_message_seq: int | None = None,
     ) -> ApiResult:
         """Publish to explicit members or groups, including each group's descendants.
         as_member selects an active member publisher (excluded from recipients); otherwise
@@ -730,6 +795,12 @@ class ConfluaClient:
                 2,
                 "message_targets_required",
                 "消息至少需要直接提及一个成员或分组",
+            )
+        if reply_to_message_id is not None and reply_to_message_seq is not None:
+            raise ConfluaClientError(
+                2,
+                "message_reply_selector_invalid",
+                "reply_to_message_id 与 reply_to_message_seq 不能同时指定",
             )
         publisher = self._member_id(room_id, as_member) if self.session_id else as_member
         path = (
@@ -743,12 +814,15 @@ class ConfluaClient:
             "mentionedMemberIds": mentioned_member_ids or [],
             "replyToMessageId": reply_to_message_id,
         }
+        if reply_to_message_seq is not None:
+            body.pop("replyToMessageId")
+            body["replyToMessageSeq"] = reply_to_message_seq
         if mentioned_group_ids:
             body["mentionedGroupIds"] = mentioned_group_ids
         return self.request("POST", f"{path}/message", body=body)
 
     def publication_get(
-        self, room_id: str, publication_id: str, as_member: str | None = None
+        self, room_id: str | None, publication_id: str, as_member: str | None = None
     ) -> ApiResult:
         """Find the original saved publication without sending again; use the same as_member."""
         publisher = self._member_id(room_id, as_member) if self.session_id else as_member
@@ -761,27 +835,43 @@ class ConfluaClient:
 
     def delivery_list(
         self,
-        room_id: str,
-        message_id: str,
+        room_id: str | None = None,
+        message_id: str | None = None,
         status: str | None = None,
         member_id: str | None = None,
+        *,
+        message_seq: int | None = None,
     ) -> ApiResult:
         """Read persisted delivery history, optionally filtering status and recipient.
 
         Original status and deleted_at are preserved; use queue_list for the active queue.
         """
-        result = self.message_get(room_id, message_id)
+        result = self.message_get(room_id, message_id, message_seq=message_seq)
+        resolved_id = (
+            result.data.get("id")
+            if isinstance(result.data, dict) and isinstance(result.data.get("id"), str)
+            else message_id
+        )
         deliveries = [
             row
             for row in self._rows(result, "deliveries")
             if (status is None or row.get("status") == status)
             and (member_id is None or row.get("targetMemberId") == member_id)
         ]
-        return ApiResult({"messageId": message_id, "deliveries": deliveries}, result.request_id)
+        return ApiResult({"messageId": resolved_id, "deliveries": deliveries}, result.request_id)
 
-    def delivery_get(self, room_id: str, message_id: str, delivery_id: str) -> ApiResult:
+    def delivery_get(
+        self,
+        room_id: str | None = None,
+        message_id: str | None = None,
+        delivery_id: str | None = None,
+        *,
+        message_seq: int | None = None,
+    ) -> ApiResult:
         """Read one delivery's persisted queue/reception evidence."""
-        result = self.message_get(room_id, message_id)
+        if not delivery_id:
+            raise ConfluaClientError(2, "delivery_required", "请提供投递 ID")
+        result = self.message_get(room_id, message_id, message_seq=message_seq)
         for delivery in self._rows(result, "deliveries"):
             if delivery.get("id") == delivery_id:
                 return ApiResult(delivery, result.request_id)
@@ -789,7 +879,7 @@ class ConfluaClient:
             3, "delivery_not_found", "消息中不存在该投递记录", request_id=result.request_id
         )
 
-    def image_upload(self, room_id: str, file_path: str) -> ApiResult:
+    def image_upload(self, room_id: str | None, file_path: str) -> ApiResult:
         """Upload one local image and return its service URL and Markdown snippet."""
         path = Path(file_path)
         try:
@@ -804,17 +894,17 @@ class ConfluaClient:
             content=content,
         )
 
-    def image_read(self, room_id: str, image_id: str) -> ApiResult:
+    def image_read(self, room_id: str | None, image_id: str) -> ApiResult:
         """Return the binary image endpoint; callers fetch it with the returned URL."""
         path = f"{self._channel_path(room_id)}/image/{_segment(image_id)}"
         return ApiResult({"imageId": image_id, "url": f"{self.base_url}{path}"}, None)
 
-    def _channel_path(self, room_id: str) -> str:
+    def _channel_path(self, room_id: str | None) -> str:
         if not self.channel_id:
             raise ConfluaClientError(2, "channel_required", "请显式指定频道 ID")
-        return f"{_room_path(room_id)}/channel/{_segment(self.channel_id)}"
+        return f"{_room_path(self._room_id(room_id))}/channel/{_segment(self.channel_id)}"
 
-    def _member_path(self, room_id: str, member_id: str) -> str:
+    def _member_path(self, room_id: str | None, member_id: str) -> str:
         return f"{self._channel_path(room_id)}/member/{_segment(member_id)}"
 
     @staticmethod

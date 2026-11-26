@@ -67,6 +67,7 @@ def message_updates(
 @click.option("--mention", multiple=True)
 @click.option("--group", "groups", multiple=True, help="选择分组及其全部下级成员")
 @click.option("--reply-to")
+@click.option("--reply-to-seq", type=click.IntRange(min=1), help="按频道内消息序号引用回复")
 @click.option("--as-member", help="以此成员发布；省略时使用固定用户身份")
 @click.pass_obj
 def message_publish(
@@ -77,6 +78,7 @@ def message_publish(
     mention: tuple[str, ...],
     groups: tuple[str, ...],
     reply_to: str | None,
+    reply_to_seq: int | None,
     as_member: str | None,
 ) -> ApiResult:
     return client.message_publish(
@@ -87,6 +89,7 @@ def message_publish(
         reply_to,
         as_member,
         mentioned_group_ids=list(groups),
+        reply_to_message_seq=reply_to_seq,
     )
 
 

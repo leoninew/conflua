@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Query, UploadFile
+from fastapi import APIRouter, Path, Query, UploadFile
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -171,6 +171,16 @@ def get_message_queue(
 ) -> MessageQueuePage:
     page = queries.queue(room_id, member_id=member_id, before_seq=before_seq, limit=limit)
     return output.page(room_id, page)
+
+
+@channel_router.get("/message/by-seq/{seq}")
+def get_message_by_seq(
+    room_id: str,
+    seq: Annotated[int, Path(ge=1)],
+    queries: RoomQueriesDependency,
+    output: MessageOutputDependency,
+) -> Message:
+    return output.message(room_id, queries.message_by_seq(room_id, seq))
 
 
 @channel_router.get("/message/{message_id}")

@@ -539,3 +539,58 @@ def test_image_upload_encodes_one_local_file_as_multipart(
     assert b"Content-Type: image/png" in body
     boundary = request.headers["Content-type"].split("boundary=", 1)[1]
     assert body.endswith(f"--{boundary}--\r\n".encode())
+
+
+def test_client_and_cli_resolve_room_id_and_message_seq(capsys: pytest.CaptureFixture[str]) -> None:
+    calls: list[Request] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        calls.append(request)
+        path = urlsplit(request.full_url).path
+        if path == "/api/channel/channel-other":
+            return BufferedResponse(
+                200, {}, b'{"roomId":"resolved-room","channelId":"channel-other"}'
+            )
+        if path == "/api/room/resolved-room/channel/channel-other/message/by-seq/3":
+            return BufferedResponse(200, {}, b'{"id":"msg-3","seq":3}')
+        if path == "/api/room/resolved-room/channel/channel-other/queue/msg-3":
+            return BufferedResponse(200, {}, b'{"removedMessages":1}')
+        return BufferedResponse(201, {}, b'{"id":"msg-4","seq":4}')
+
+    assert (
+        main(
+            [
+                "message",
+                "publish",
+                ROOM,
+                "--content",
+                "跟进",
+                "--publication-id",
+                "pub-seq",
+                "--mention",
+                "worker",
+                "--reply-to-seq",
+                "3",
+                "-o",
+                "json",
+            ],
+            opener=open_request,
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert json.loads(request_body(calls[0])) == {
+        "publicationId": "pub-seq",
+        "content": "跟进",
+        "mentionedMemberIds": ["worker"],
+        "replyToMessageSeq": 3,
+    }
+
+    client = ConfluaClient("http://unused", 10, opener=open_request, channel_id="channel-other")
+    deleted = client.queue_delete_message(message_seq=3)
+    assert deleted.data == {"removedMessages": 1}
+    assert [(req.get_method(), urlsplit(req.full_url).path) for req in calls[1:]] == [
+        ("GET", "/api/channel/channel-other"),
+        ("GET", "/api/room/resolved-room/channel/channel-other/message/by-seq/3"),
+        ("DELETE", "/api/room/resolved-room/channel/channel-other/queue/msg-3"),
+    ]

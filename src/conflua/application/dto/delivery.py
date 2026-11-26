@@ -74,6 +74,7 @@ class ClaimedDelivery:
     working_path: str
     target_member_name: str
     attempt_count: int = 1
+    reply_to_message_seq: int | None = None
 
 
 @dataclass(frozen=True)

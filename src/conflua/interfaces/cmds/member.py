@@ -169,6 +169,9 @@ def member_catalog(client: ConfluaClient, room_id: str, member_id: str | None) -
 @click.argument("room_id")
 @click.argument("member_id", required=False)
 @click.option("--message-id", help="查单条消息，与其他筛选和游标互斥")
+@click.option(
+    "--message-seq", type=click.IntRange(min=1), help="按序号查单条消息，与其他筛选和游标互斥"
+)
 @click.option("--keyword", help="正文中的字面子串")
 @click.option("--before-seq", type=click.IntRange(min=1))
 @click.option("--after-seq", type=click.IntRange(min=0))
@@ -179,11 +182,19 @@ def member_context(
     room_id: str,
     member_id: str | None,
     message_id: str | None,
+    message_seq: int | None,
     keyword: str | None,
     before_seq: int | None,
     after_seq: int | None,
     limit: int,
 ) -> ApiResult:
     return client.member_context(
-        room_id, member_id, message_id, keyword, before_seq, after_seq, limit
+        room_id,
+        member_id,
+        message_id,
+        keyword,
+        before_seq,
+        after_seq,
+        limit,
+        message_seq=message_seq,
     )

@@ -1,12 +1,29 @@
 import asyncio
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
 from urllib.request import Request
 
 import pytest
 from mcp.shared.exceptions import MCPError
+from mcp.types import CallToolResult
 
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.mcp import create_mcp_server
 from conflua.interfaces.transport import HttpResponse
+
+
+@dataclass
+class _FakeResponse:
+    status: int
+    headers: Mapping[str, str]
+    content: bytes
+
+    def read(self) -> bytes:
+        return self.content
+
+    def close(self) -> None:
+        pass
 
 
 def test_queue_clear_rejects_removed_filter_without_sending_a_request() -> None:
@@ -89,11 +106,12 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
     }
     publish = tools["message_publish"]
     assert set(publish.input_schema["required"]) == {
-        "room_id",
         "channel_id",
         "publication_id",
         "content",
     }
+    assert "room_id" in publish.input_schema["properties"]
+    assert "reply_to_message_seq" in publish.input_schema["properties"]
     for name in set(tools) - {
         "room_list",
         "room_create",
@@ -119,18 +137,18 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
     assert "as_member" not in publish.input_schema["properties"]
     create = tools["member_create"]
     assert set(create.input_schema["required"]) == {
-        "room_id",
         "channel_id",
         "name",
     }
+    assert "room_id" in create.input_schema["properties"]
     assert set(tools["session_create"].input_schema["required"]) == {"cwd", "model"}
     add = tools["member_add"]
     assert set(add.input_schema["required"]) == {
-        "room_id",
         "channel_id",
         "name",
         "session",
     }
+    assert "room_id" in add.input_schema["properties"]
     assert "member_id" not in tools["member_catalog"].input_schema["properties"]
     assert publish.annotations and publish.annotations.idempotent_hint
     for name in ("member_context", "member_sessions"):
@@ -168,3 +186,63 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
     for tool_name in ("room_get", "message_list"):
         schema = tools[tool_name].input_schema["properties"]
         assert any(schema.get("maxLength") == 200 for schema in schema_objects(schema["keyword"]))
+
+
+def test_scoped_mcp_tools_resolve_room_id_from_channel_id_and_support_seq() -> None:
+    calls: list[tuple[str, str, Any]] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        calls.append((request.get_method(), request.full_url, request.data))
+        if request.full_url.endswith("/api/channel/channel-default"):
+            return _FakeResponse(
+                200, {}, b'{"roomId":"room-resolved","channelId":"channel-default"}'
+            )
+        if "/session/session/member" in request.full_url:
+            return _FakeResponse(200, {}, b'{"id":"member-self"}')
+        if "/message/by-seq/2" in request.full_url:
+            return _FakeResponse(200, {}, b'{"id":"message-two","seq":2}')
+        return _FakeResponse(201, {}, b'{"id":"message-three","seq":3}')
+
+    server = create_mcp_server(
+        ConfluaClient("http://unused", 10, opener=open_request, session_id="session")
+    )
+    publish_result = asyncio.run(
+        server.call_tool(
+            "message_publish",
+            {
+                "channel_id": "channel-default",
+                "publication_id": "pub-1",
+                "content": "回复",
+                "mentioned_member_ids": ["member-1"],
+                "reply_to_message_seq": 2,
+            },
+        )
+    )
+    get_result = asyncio.run(
+        server.call_tool(
+            "message_get",
+            {
+                "channel_id": "channel-default",
+                "message_seq": 2,
+            },
+        )
+    )
+
+    assert isinstance(publish_result, CallToolResult)
+    assert isinstance(get_result, CallToolResult)
+    assert publish_result.structured_content == {
+        "requestId": None,
+        "data": {"id": "message-three", "seq": 3},
+    }
+    assert get_result.structured_content == {
+        "requestId": None,
+        "data": {"id": "message-two", "seq": 2},
+    }
+    assert [(method, url.split("http://unused", 1)[1]) for method, url, _ in calls] == [
+        ("GET", "/api/channel/channel-default"),
+        ("GET", "/api/room/room-resolved/channel/channel-default/session/session/member"),
+        ("POST", "/api/room/room-resolved/channel/channel-default/member/member-self/message"),
+        ("GET", "/api/room/room-resolved/channel/channel-default/message/by-seq/2"),
+    ]
+    assert isinstance(calls[2][2], bytes)
+    assert b'"replyToMessageSeq": 2' in calls[2][2]

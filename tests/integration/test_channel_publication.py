@@ -125,3 +125,60 @@ def test_issued_channel_and_direct_message_use_discovered_ids(
     queue = request(app, "GET", f"{default_path}/queue")
     assert queue.status_code == 200
     assert [item["id"] for item in queue.json()["messages"]] == [message["id"]]
+
+    lookup = request(app, "GET", f"/api/channel/{channel_id}")
+    assert lookup.status_code == 200
+    assert lookup.json() == {
+        "roomId": room.rsplit("/", maxsplit=1)[-1],
+        "channelId": channel_id,
+    }
+
+    by_seq = request(app, "GET", f"{default_path}/message/by-seq/1")
+    assert by_seq.status_code == 200
+    assert by_seq.json()["id"] == message["id"]
+
+    reply = request(
+        app,
+        "POST",
+        f"{default_path}/message",
+        {
+            "publicationId": "review-reply",
+            "content": "Follow up",
+            "mentionedMemberIds": [member.json()["id"]],
+            "replyToMessageSeq": 1,
+        },
+    )
+    assert reply.status_code == 201
+    assert reply.json()["seq"] == 2
+    assert reply.json()["replyToMessageId"] == message["id"]
+
+    other_member = request(app, "POST", f"{other_path}/member", {"name": "OtherWorker"})
+    assert other_member.status_code == 201
+    other_binding = request(
+        app,
+        "POST",
+        f"{other_path}/member/{other_member.json()['id']}/bind",
+        {"sessionId": "00000000-0000-4000-8000-000000000001"},
+    )
+    assert other_binding.status_code == 201
+    other_msg = request(
+        app,
+        "POST",
+        f"{other_path}/message",
+        {
+            "publicationId": "other-first",
+            "content": "Independent sequence",
+            "mentionedMemberIds": [other_member.json()["id"]],
+        },
+    )
+    assert other_msg.status_code == 201
+    assert other_msg.json()["seq"] == 1
+
+    context = request(
+        app,
+        "POST",
+        f"{default_path}/member/{member.json()['id']}/context",
+        {"messageSeq": 1},
+    )
+    assert context.status_code == 200
+    assert [item["id"] for item in context.json()["messages"]] == [message["id"]]

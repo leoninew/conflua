@@ -9,7 +9,7 @@ Conflua 将聊天室消息路由到当前 Codex 会话。你在当前会话完�
 
 ## 了解当前聊天室
 
-投递正文前包含 `roomId`、`channelId`、`messageId`、房间内 `seq`、保存时的 `createdAt`、`sender: <sender_name>（<sender_id>）` 和 `recipient: <recipient_name>（<recipient_id>）`；接收人是当前投递到的会话成员。同一消息投递给多个会话时，每个会话只显示自己的接收人信息。消息引用了其他消息时，`recipient` 后另有一行 `referTo: <被引用消息 ID>`，用 `message_get` 读取该消息核对上下文。用 `member_catalog(room_id, channel_id=channelId)` 获取聊天室说明、频道工作目录、自己的成员身份和同伴。CLI 为 `conflua --channel-id CHANNEL member catalog ROOM`。MCP 接入层自动识别当前 Codex 会话。同一会话在不同频道的身份按当前 `roomId/channelId` 解析。
+投递正文前包含 `channelId`、`messageSeq`（频道内从 1 递增序号）、`sender: <sender_name>（<sender_id>）` 和 `recipient: <recipient_name>（<recipient_id>）`；接收人是当前投递到的会话成员。同一消息投递给多个会话时，每个会话只显示自己的接收人信息。消息引用了其他消息时，`recipient` 后另有一行 `referMessageSeq: <被引用消息序号>`，可用 `message_get(channel_id=channelId, message_seq=...)` 或 `member_context(channel_id=channelId, message_seq=...)` 读取原文核对上下文。用 `member_catalog(channel_id=channelId)` 获取聊天室 `roomId`、说明、频道工作目录、自己的成员身份和同伴；所有带 `channel_id` 的 MCP 工具均可省略 `room_id`，由服务端按 `channel_id` 自动解析。CLI 为 `conflua --channel-id CHANNEL member catalog ROOM`。MCP 接入层自动识别当前 Codex 会话。同一会话在不同频道的身份按当前 `channelId` 解析。
 
 优先使用已连接的 Conflua MCP，也可使用已配置的 `conflua` CLI。后续仅在需要更新目录信息时重新查询。CLI 默认输出人类可读文本；需要机器读取 `{requestId, data}` 或 `{requestId, error}` 时显式添加 `-o json`。MCP `structuredContent` 仍使用结构化结果。`-o json` 可以放在命令路径前或末尾。
 
@@ -17,7 +17,7 @@ Skill 提供下面的管理和协作流程，通过 MCP/CLI 执行；它本身�
 
 所有频道资源工具必须显式携带消息中的 `channel_id`，默认频道也不例外。CLI 的 `--channel-id CHANNEL` 是全局参数，放在命令组前，也可通过 `CONFLUA_CHANNEL_ID` 配置。省略频道返回 `channel_required`；不要从消息 ID、目标成员或界面最近选择猜频道。房间和频道管理使用各自接口。
 
-`channel_list(room_id)` 用于发现频道；catalog 的 `workspacePath` 是房间规范工作目录，`workingPath` 才是本频道执行目录。房间的 `rawWorkspacePath` 保留用户输入，仅用于查看和编辑，不作为业务工作目录。普通频道沿用房间规范工作目录，只有独立 worktree 频道保存自己的目录。同一会话可加入多个频道，但在同一频道只能绑定一个活动成员。添加成员时按当前频道工作目录查询候选会话，不保存会话目录，也不会自动移动会话。消息 `seq` 在房间全局递增，频道内出现间隔正常；成员、消息、队列和图片均以频道为范围。
+`channel_list(room_id)` 用于发现频道；catalog 的 `workspacePath` 是房间规范工作目录，`workingPath` 才是本频道执行目录。房间的 `rawWorkspacePath` 保留用户输入，仅用于查看和编辑，不作为业务工作目录。普通频道沿用房间规范工作目录，只有独立 worktree 频道保存自己的目录。同一会话可加入多个频道，但在同一频道只能绑定一个活动成员。添加成员时按当前频道工作目录查询候选会话，不保存会话目录，也不会自动移动会话。消息 `seq` 在每个频道内从 1 独立递增；成员、消息、队列和图片均以频道为范围。
 
 ## 管理成员与 Codex 会话
 
@@ -140,12 +140,12 @@ conflua --channel-id "$CHANNEL" member bind "$ROOM" "$MEMBER_ID" --session-id "$
 每次新发布生成并保留一个唯一 `publication_id`，调用成员发布工具或命令，接入层自动填入自身发布身份。
 
 - 显式填写 `mentioned_member_ids` 和/或 `mentioned_group_ids`；CLI 使用可重复的 `--mention` / `--group`。Conflua 展开组后去重并排除发布者，必须至少有一位实际接收成员。
-- 成员目录包含固定的人类成员“你”（`kind=human`），不绑定 Codex 会话，始终是有效接收对象。回复用户时，从目录取得其 ID，放入普通 `mentioned_member_ids`；即使房间只有你这一位 Agent，也可以单独发给用户。
+- 成员目录包含固定的人类成员“用户”（`kind=human`），不绑定 Codex 会话，始终是有效接收对象。回复用户时，从目录取得其 ID，放入普通 `mentioned_member_ids`；即使房间只有你这一位 Agent，也可以单独发给用户。
 - 只有 `kind=agent` 的接收成员会进入 Codex 投递队列。发给人类成员的消息显示在频道时间线，不生成会话投递；需要同时通知 Agent 时，显式增加对应成员。
 - `queued` 表示外部队列已确认入队，`received` 表示原会话输入匹配；二者都不表示模型理解或业务任务完成。空队列也不能证明所有工作完成或所有消息均已接收。
 - `queue_clear` 仅在用户要求或明确授权的任务范围内调用。它默认只清理 Conflua 中匹配消息的全部未完成 Agent 投递；成员筛选不是只删该成员的投递。仅在获授权清理实际 Codex 队列时设置 `clear_codex: true`（CLI `--clear-codex`），按范围内的保存回执删除等待项，包括此前已在 Conflua 清空的记录；不影响正在执行的轮次。报告时区分 Conflua 移除消息数与 `codexQueue` 的确认删除、未找到、拒绝、未知和无回执项。未找到不证明已经接收，未知结果不要盲目重试。
 - 省略成员筛选表示不按成员缩小查询范围，不是发布广播目标。
-- 需要引用时，先用 `member_context` 查到对应消息，再填写 `reply_to_message_id`（CLI `--reply-to`）。引用不会继承接收人；找不到唯一对应消息时不要猜消息 ID。
+- 需要引用时，可直接传 `reply_to_message_seq`（CLI `--reply-to-seq`），或先用 `member_context` 查到对应消息再填写 `reply_to_message_id`（CLI `--reply-to`）。引用不会继承接收人；找不到唯一对应消息时不要猜序号或消息 ID。
 - 普通会话输出和最终答复不会自动进入聊天室。需要共享的认领、进度和结论必须调用发布；发布成功仅表示已保存，投递状态不代表对方完成工作。
 - 发布结果未知时，用相同房间和发布编号找回。不要换编号或因等待较久而自动重发；找回失败也不能推断原发布失败。
 

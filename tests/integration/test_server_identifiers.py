@@ -87,7 +87,7 @@ def test_room_and_independent_channel_have_distinct_scoped_humans(
         with scope.read() as repos:
             state = load_room_state(repos, room.id, channel.id)
             human = publisher_member(state.members, None)
-            assert human.kind == "human" and human.name == "你" and human.session_id is None
+            assert human.kind == "human" and human.name == "用户" and human.session_id is None
             assert state.channel_id == channel.id and state.members == [human]
             events = repos.events.events(room.id, channel.id, 0).events
             event_entities = {event.entity_id for event in events}

@@ -20,19 +20,30 @@ class ContextService:
             if repos.members.get_member(room.id, channel.id, member_id) is None:
                 raise RoomNotFoundError("聊天室成员不存在", code="member_not_found")
             active_member(repos.members.list_members(room.id, channel.id), member_id)
+            target_message_id = request.message_id
+            if request.message_seq is not None:
+                target_message_id = repos.messages.message_id_by_seq(
+                    room.id, channel.id, request.message_seq
+                )
+                if target_message_id is None:
+                    raise RoomNotFoundError(
+                        "消息不存在或不在查阅范围内", code="message_not_visible"
+                    )
             forward = request.after_seq is not None
             raw_messages, more, _newer = repos.messages.select_window(
                 room.id,
                 channel.id,
                 visible_to_member_id=member_id,
-                message_id=request.message_id,
+                message_id=target_message_id,
                 keyword=request.keyword,
                 before_seq=request.before_seq,
                 after_seq=request.after_seq,
                 forward=forward,
                 limit=request.limit,
             )
-            if request.message_id is not None and not raw_messages:
+            if (
+                request.message_id is not None or request.message_seq is not None
+            ) and not raw_messages:
                 raise RoomNotFoundError("消息不存在或不在查阅范围内", code="message_not_visible")
             enriched = enrich_messages(
                 repos, room.id, channel.id, raw_messages, include_deliveries=False
@@ -41,8 +52,19 @@ class ContextService:
             query_id = None
             if messages:
                 query_id = new_tsid()
+                audit_request = (
+                    request.model_copy(update={"message_id": target_message_id})
+                    if request.message_seq is not None
+                    else request
+                )
                 repos.context.record_provision(
-                    room.id, channel.id, member_id, request, messages, query_id, datetime.now(UTC)
+                    room.id,
+                    channel.id,
+                    member_id,
+                    audit_request,
+                    messages,
+                    query_id,
+                    datetime.now(UTC),
                 )
             return ContextResult(
                 query_id=query_id,

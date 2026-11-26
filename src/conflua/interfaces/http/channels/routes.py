@@ -9,6 +9,7 @@ from conflua.application.dto.channels import (
     ChannelSnapshot,
     CreateChannel,
     IssuedChannelId,
+    ResolvedChannelRoom,
     UpdateChannel,
 )
 from conflua.interfaces.http.channels.dependencies import (
@@ -19,6 +20,14 @@ from conflua.interfaces.http.message_output import MessageOutputDependency
 from conflua.interfaces.http.rooms.dependencies import RoomQueriesDependency
 
 router = APIRouter(prefix="/room/{room_id}/channel", tags=["channel"])
+lookup_router = APIRouter(prefix="/channel", tags=["channel"])
+
+
+@lookup_router.get("/{channel_id}")
+def resolve_channel_room(
+    channel_id: ChannelId, service: ChannelServiceDependency
+) -> ResolvedChannelRoom:
+    return ResolvedChannelRoom(room_id=service.resolve_room_id(channel_id), channel_id=channel_id)
 
 
 @router.get("")

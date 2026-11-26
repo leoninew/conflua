@@ -139,6 +139,13 @@ class DeliveryService(DeliveryCoordinator):
                 working_path = repos.channels.working_path(
                     room_id, channel_id, workspace_path=room.workspace_path
                 )
+                reply_to_message_seq = (
+                    repos.messages.message_seq(
+                        room_id, channel_id, enriched_message.reply_to_message_id
+                    )
+                    if enriched_message.reply_to_message_id is not None
+                    else None
+                )
                 return ClaimedDelivery(
                     room_id,
                     room,
@@ -148,6 +155,7 @@ class DeliveryService(DeliveryCoordinator):
                     working_path,
                     member.name,
                     attempt_count=attempt_count,
+                    reply_to_message_seq=reply_to_message_seq,
                 )
         return None
 
@@ -216,10 +224,9 @@ class DeliveryService(DeliveryCoordinator):
     def _request(self, work: ClaimedDelivery) -> QueueRequest:
         sender = f"{work.message.sender_name}（{work.message.sender_id}）"
         recipient = f"{work.target_member_name}（{work.delivery.target_member_id}）"
-        created_at = work.message.model_dump(mode="json", by_alias=True)["createdAt"]
         refer_to = (
-            f"referTo: {work.message.reply_to_message_id}\n"
-            if work.message.reply_to_message_id
+            f"referMessageSeq: {work.reply_to_message_seq}\n"
+            if work.reply_to_message_seq is not None
             else ""
         )
         text_output = ImageMessageText(
@@ -229,11 +236,8 @@ class DeliveryService(DeliveryCoordinator):
             work.room_id, message_text(work.message.content, work.message.capabilities)
         )
         text = (
-            f"roomId: {work.room_id}\n"
             f"channelId: {work.channel_id}\n"
-            f"messageId: {work.message.id}\n"
-            f"seq: {work.message.seq}\n"
-            f"createdAt: {created_at}\n"
+            f"messageSeq: {work.message.seq}\n"
             f"sender: {sender}\n"
             f"recipient: {recipient}\n"
             f"{refer_to}\n"

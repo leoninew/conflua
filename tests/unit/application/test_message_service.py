@@ -204,3 +204,41 @@ def test_queue_clear_releases_the_store_before_deleting_remote_items(
     assert result.codex_queue is not None
     assert result.codex_queue.deleted == result.codex_queue.not_found == 1
     assert result.codex_queue.without_receipt == 1
+
+
+def test_publication_resolves_reply_to_message_seq_and_rejects_missing_seq(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    message: Message,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    build = Mock(return_value=message)
+    monkeypatch.setattr("conflua.application.messages.service.build_message", build)
+    repositories.messages.next_seq.return_value = message.seq
+    repositories.messages.message_exists.return_value = True
+    repositories.messages.message_id_by_seq.return_value = "message-seq-5"
+
+    request = CreateMessage(
+        publication_id="publication-reply-seq",
+        content="Reply by seq",
+        mentioned_member_ids=["test-worker"],
+        reply_to_message_seq=5,
+    )
+    MessageService(room_scope).post_message("conflua", request, member_id="frontend-worker")
+
+    repositories.messages.message_id_by_seq.assert_called_once_with("conflua", "channel-default", 5)
+    assert build.call_args.kwargs["reply_to_message_id"] == "message-seq-5"
+
+    repositories.messages.message_id_by_seq.return_value = None
+    with pytest.raises(RoomInputError, match="引用的消息不存在"):
+        MessageService(room_scope).post_message(
+            "conflua",
+            CreateMessage(
+                publication_id="publication-missing-seq",
+                content="Reply missing",
+                mentioned_member_ids=["test-worker"],
+                reply_to_message_seq=999,
+            ),
+            member_id="frontend-worker",
+        )

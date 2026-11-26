@@ -5,10 +5,10 @@ from conflua.domain.rooms.models import Member, Room, RoomState
 def fixed_user() -> Member:
     return Member(
         id=new_tsid(),
-        name="你",
+        name="用户",
         session_id=None,
         kind="human",
-        initials="你",
+        initials="用户",
         presence="available",
         activity="",
         activity_source="user",

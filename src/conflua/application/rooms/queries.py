@@ -176,6 +176,17 @@ class RoomReader(RoomQueries):
                 raise RoomNotFoundError("消息不存在", code="message_not_found")
             return enrich_messages(repos, room.id, channel.id, [found])[0]
 
+    def message_by_seq(self, room_id: str, seq: int) -> Message:
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            message_id = repos.messages.message_id_by_seq(room.id, channel.id, seq)
+            if message_id is None:
+                raise RoomNotFoundError("消息不存在", code="message_not_found")
+            found = repos.messages.message(room.id, channel.id, message_id)
+            if found is None:
+                raise RoomNotFoundError("消息不存在", code="message_not_found")
+            return enrich_messages(repos, room.id, channel.id, [found])[0]
+
     def queue(
         self,
         room_id: str,

@@ -54,8 +54,8 @@ def room_state() -> RoomState:
                 id="user",
                 kind="human",
                 session_id=None,
-                name="你",
-                initials="你",
+                name="用户",
+                initials="用户",
                 presence="available",
                 activity="",
             ),
@@ -173,7 +173,7 @@ def test_body_mentions_do_not_route() -> None:
             content="同步进展 @target",
             mentioned_member_ids=[],
             sender_id="user",
-            sender_name="你",
+            sender_name="用户",
             created_at=datetime.now(UTC),
             seq=1,
         )
@@ -182,7 +182,7 @@ def test_body_mentions_do_not_route() -> None:
         content="同步进展",
         mentioned_member_ids=["target"],
         sender_id="user",
-        sender_name="你",
+        sender_name="用户",
         created_at=datetime.now(UTC),
         seq=1,
     )

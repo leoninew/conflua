@@ -47,7 +47,7 @@ def work() -> ClaimedDelivery:
         id="message",
         seq=1,
         sender_id="user",
-        sender_name="你",
+        sender_name="用户",
         content="Work",
         mentioned_member_ids=["target"],
         recipient_ids=["target"],
@@ -232,13 +232,9 @@ def test_submission_includes_stable_message_lookup_facts_and_capabilities(
     assert thread_id == work.delivery.target_session_id
     assert client_id == work.delivery.client_message_id
     assert request.capabilities == references and request.workspace_path == work.room.workspace_path
-    created_at = work.message.model_dump(mode="json", by_alias=True)["createdAt"]
     assert request.text == (
-        f"roomId: {work.room_id}\n"
         f"channelId: {work.channel_id}\n"
-        f"messageId: {work.message.id}\n"
-        f"seq: {work.message.seq}\n"
-        f"createdAt: {created_at}\n"
+        f"messageSeq: {work.message.seq}\n"
         f"sender: {work.message.sender_name}（{work.message.sender_id}）\n"
         f"recipient: 接收成员（{work.delivery.target_member_id}）\n\n"
         f"{work.message.content}"
@@ -271,19 +267,16 @@ def test_submission_adds_reference_line_when_message_replies_to_another(
     work = replace(
         work,
         message=work.message.model_copy(update={"reply_to_message_id": "message-0278"}),
+        reply_to_message_seq=278,
     )
     DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
     request = queue_driver.submit.call_args.args[2]
-    created_at = work.message.model_dump(mode="json", by_alias=True)["createdAt"]
     assert request.text == (
-        f"roomId: {work.room_id}\n"
         f"channelId: {work.channel_id}\n"
-        f"messageId: {work.message.id}\n"
-        f"seq: {work.message.seq}\n"
-        f"createdAt: {created_at}\n"
+        f"messageSeq: {work.message.seq}\n"
         f"sender: {work.message.sender_name}（{work.message.sender_id}）\n"
         f"recipient: 接收成员（{work.delivery.target_member_id}）\n"
-        f"referTo: message-0278\n\n"
+        "referMessageSeq: 278\n\n"
         f"{work.message.content}"
     )
 

@@ -60,6 +60,13 @@ class MessageService:
         validate_sender_targets(sender, request.mentioned_member_ids)
         mentions = list(dict.fromkeys(request.mentioned_member_ids))
         group_ids = list(dict.fromkeys(request.mentioned_group_ids))
+        reply_to_message_id = request.reply_to_message_id
+        if request.reply_to_message_seq is not None:
+            reply_to_message_id = repos.messages.message_id_by_seq(
+                room.id, channel.id, request.reply_to_message_seq
+            )
+            if reply_to_message_id is None:
+                raise RoomInputError("引用的消息不存在", code="reply_message_not_found")
         existing = repos.messages.publication(
             room.id, channel.id, sender.id, request.publication_id
         )
@@ -73,12 +80,12 @@ class MessageService:
                 content=request.content,
                 mentions=mentions,
                 group_ids=group_ids,
-                reply_to_message_id=request.reply_to_message_id,
+                reply_to_message_id=reply_to_message_id,
                 capabilities=request.capabilities,
             )
             return enrich_messages(repos, room.id, channel.id, [existing])[0].model_copy(deep=True)
-        if request.reply_to_message_id is not None and not repos.messages.message_exists(
-            room.id, channel.id, request.reply_to_message_id
+        if reply_to_message_id is not None and not repos.messages.message_exists(
+            room.id, channel.id, reply_to_message_id
         ):
             raise RoomInputError("引用的消息不存在", code="reply_message_not_found")
         state = load_room_state(repos, room.id, channel.id)
@@ -91,9 +98,9 @@ class MessageService:
             sender_id=sender.id,
             sender_name=sender.name,
             created_at=datetime.now(UTC),
-            reply_to_message_id=request.reply_to_message_id,
+            reply_to_message_id=reply_to_message_id,
             publication_id=request.publication_id,
-            seq=repos.messages.next_seq(room.id),
+            seq=repos.messages.next_seq(room.id, channel.id),
             capabilities=request.capabilities,
         )
         repos.messages.insert(room.id, channel.id, message)

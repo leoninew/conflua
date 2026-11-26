@@ -28,6 +28,7 @@ class ContextQuery(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
     message_id: str | None = Field(default=None, min_length=1, max_length=128)
+    message_seq: int | None = Field(default=None, ge=1)
     keyword: str | None = Field(default=None, min_length=1, max_length=200)
     before_seq: int | None = Field(default=None, ge=1)
     after_seq: int | None = Field(default=None, ge=0)
@@ -45,7 +46,9 @@ class ContextQuery(RoomModel):
 
     @model_validator(mode="after")
     def validate_selection(self) -> Self:
-        if self.message_id is not None and any(
+        if self.message_id is not None and self.message_seq is not None:
+            raise ValueError("Choose either message_id or message_seq")
+        if (self.message_id is not None or self.message_seq is not None) and any(
             value is not None
             for value in (
                 self.keyword,

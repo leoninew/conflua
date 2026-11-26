@@ -98,8 +98,8 @@ def test_member_lookup_and_session_binding_invariants() -> None:
         id="user",
         kind="human",
         session_id=None,
-        name="你",
-        initials="你",
+        name="用户",
+        initials="用户",
         presence="available",
         activity="",
     )

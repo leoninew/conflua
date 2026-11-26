@@ -67,6 +67,7 @@ class CreateMessage(RoomModel):
     mentioned_member_ids: list[str] = Field(default_factory=list)
     mentioned_group_ids: list[str] = Field(default_factory=list)
     reply_to_message_id: str | None = None
+    reply_to_message_seq: int | None = Field(default=None, ge=1)
 
     @field_validator("content")
     @classmethod
@@ -82,4 +83,6 @@ class CreateMessage(RoomModel):
         validate_message_content(self.content, skills)
         if not self.mentioned_member_ids and not self.mentioned_group_ids:
             raise ValueError("Message requires a directly mentioned member or group")
+        if self.reply_to_message_id is not None and self.reply_to_message_seq is not None:
+            raise ValueError("Choose either reply_to_message_id or reply_to_message_seq")
         return self

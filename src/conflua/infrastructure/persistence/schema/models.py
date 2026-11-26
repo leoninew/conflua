@@ -219,7 +219,7 @@ class MessageRecord(ScopedEntity, SoftDelete, Base):
     __table_args__ = (
         PrimaryKeyConstraint("room_id", "id", "channel_id"),
         CheckConstraint("seq > 0"),
-        UniqueConstraint("room_id", "seq"),
+        UniqueConstraint("room_id", "channel_id", "seq"),
         ForeignKeyConstraint(
             ["room_id", "channel_id", "publisher_id"],
             ["members.room_id", "members.channel_id", "members.id"],

@@ -42,6 +42,12 @@ class ChannelService(ChannelQueries):
             room = repos.rooms.room(room_id)
             return repos.channels.channel(room.id, channel_id, workspace_path=room.workspace_path)
 
+    def resolve_room_id(self, channel_id: str) -> str:
+        with self.scope.read() as repos:
+            room_id = repos.channels.room_id_for_channel(channel_id)
+            repos.rooms.room(room_id)
+            return room_id
+
     def issue_id(self, room_id: str) -> IssuedChannelId:
         with self.scope.read() as repos:
             repos.rooms.room(room_id)

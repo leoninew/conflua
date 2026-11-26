@@ -45,6 +45,11 @@ class IssuedChannelId(RoomModel):
     channel_id: ChannelId
 
 
+class ResolvedChannelRoom(RoomModel):
+    room_id: str
+    channel_id: str
+
+
 class ChannelSnapshot(RoomMetadata, MessagePage):
     channel_id: str
     working_path: str

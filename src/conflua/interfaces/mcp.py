@@ -118,15 +118,22 @@ def _tool_handler(
             caller = _caller(client, ctx)
             if scoped:
                 caller = caller.for_channel(arguments.pop("channel_id"))
+                if "room_id" not in arguments and "room_id" in inspect.signature(action).parameters:
+                    arguments["room_id"] = None
             return cast(ApiResult, getattr(caller, action.__name__)(**arguments))
 
         return await _invoke(invoke)
 
     annotations = get_type_hints(action, include_extras=True)
-    parameters = [
-        parameter.replace(annotation=annotations.get(parameter.name, parameter.annotation))
-        for parameter in inspect.signature(action).parameters.values()
-    ]
+    parameters: list[inspect.Parameter] = []
+    optional_room = False
+    for parameter in inspect.signature(action).parameters.values():
+        annotation = annotations.get(parameter.name, parameter.annotation)
+        if scoped and parameter.name == "room_id":
+            optional_room = True
+            annotations["room_id"] = str | None
+            continue
+        parameters.append(parameter.replace(annotation=annotation))
     parameters.append(
         inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context[None, Any])
     )
@@ -134,6 +141,15 @@ def _tool_handler(
         parameters.append(
             inspect.Parameter("channel_id", inspect.Parameter.KEYWORD_ONLY, annotation=str)
         )
+        if optional_room:
+            parameters.append(
+                inspect.Parameter(
+                    "room_id",
+                    inspect.Parameter.KEYWORD_ONLY,
+                    default=None,
+                    annotation=str | None,
+                )
+            )
     handle.__dict__["__signature__"] = inspect.signature(action).replace(parameters=parameters)
     handle.__annotations__ = {
         **annotations,
@@ -219,8 +235,9 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
         "conflua",
         instructions=(
             "Use the conflua skill to collaborate. Member tools resolve your identity from "
-            "the MCP request's Codex threadId, room_id and channel_id. Use member_catalog to "
-            "discover members, including the human member named 你. Use channel_list "
+            "the MCP request's Codex threadId and channel_id (room_id is optional and resolved "
+            "from channel_id when omitted). Use member_catalog to "
+            "discover members, including the human member named 用户. Use channel_list "
             "to discover channels; pass channel_id explicitly for channel operations. "
             "For a new channel, first use channel_issue_id, then call channel_create once with "
             "that ID. For an unknown outcome, use channel_get with the same ID. "
@@ -292,7 +309,7 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
         )
 
     async def member_catalog(
-        room_id: str, channel_id: str, ctx: Context[None, Any]
+        channel_id: str, ctx: Context[None, Any], room_id: str | None = None
     ) -> CallToolResult:
         """Discover your room/project context, member identity and peers."""
         return await _invoke(
@@ -300,16 +317,17 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
         )
 
     async def member_context(
-        room_id: str,
         channel_id: str,
         ctx: Context[None, Any],
+        room_id: str | None = None,
         message_id: str | None = None,
+        message_seq: int | None = None,
         keyword: str | None = None,
         before_seq: int | None = None,
         after_seq: int | None = None,
         limit: int = 50,
     ) -> CallToolResult:
-        """Read recent messages visible to you, optionally filtered by keyword or ID.
+        """Read recent messages visible to you, optionally filtered by keyword, ID or seq.
         Single-message lookup excludes other filters. Choose one cursor direction; limit 1..200.
         Records provided messages, not read receipts.
         """
@@ -320,6 +338,7 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                 .member_context(
                     room_id,
                     message_id=message_id,
+                    message_seq=message_seq,
                     keyword=keyword,
                     before_seq=before_seq,
                     after_seq=after_seq,
@@ -329,18 +348,19 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
         )
 
     async def message_publish(
-        room_id: str,
+        channel_id: str,
         publication_id: str,
         content: str,
-        channel_id: str,
         ctx: Context[None, Any],
+        room_id: str | None = None,
         mentioned_member_ids: list[str] | None = None,
         reply_to_message_id: str | None = None,
+        reply_to_message_seq: int | None = None,
         mentioned_group_ids: list[str] | None = None,
     ) -> CallToolResult:
         """Publish as yourself to explicit members or groups discovered through member_tree.
         Group targets include eligible members in every descendant group.
-        Mention the human member named 你 to reply to the user, even with no other Agent present.
+        Mention the human member named 用户 to reply to the user, even with no other Agent present.
         Human recipients are shown in the room and never enter the Codex queue.
         Retain publication_id for lookup. References do not inherit targets. Saved is not received.
         """
@@ -355,12 +375,13 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                     mentioned_member_ids,
                     reply_to_message_id,
                     mentioned_group_ids=mentioned_group_ids,
+                    reply_to_message_seq=reply_to_message_seq,
                 )
             )
         )
 
     async def publication_get(
-        room_id: str, publication_id: str, channel_id: str, ctx: Context[None, Any]
+        channel_id: str, publication_id: str, ctx: Context[None, Any], room_id: str | None = None
     ) -> CallToolResult:
         """Find your original saved publication without sending again."""
         return await _invoke(
