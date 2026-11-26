@@ -1,4 +1,4 @@
-"""MCP adapter over the same HTTP client used by the Click commands."""
+"""MCP adapter for the Conflua HTTP client and local shared Codex daemon queries."""
 
 import inspect
 import json
@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from functools import wraps
 from typing import Any, cast, get_type_hints
 from urllib.parse import quote
+from uuid import UUID
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.shared.exceptions import MCPError
@@ -19,6 +20,7 @@ from mcp.types import (
 from starlette.concurrency import run_in_threadpool
 
 from conflua.application.dto.channels import ChannelId
+from conflua.interfaces import codex_local
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.dto import ApiResult
 from conflua.interfaces.errors import ConfluaClientError
@@ -32,6 +34,7 @@ READ_TOOLS = frozenset(
         "room_metadata",
         "room_events",
         "member_list",
+        "member_tree",
         "member_catalog",
         "member_model",
         "message_list",
@@ -46,6 +49,9 @@ READ_TOOLS = frozenset(
         "session_get",
         "session_models",
         "session_bindings",
+        "codex_session_list",
+        "codex_session_get",
+        "codex_queue_list",
     }
 )
 
@@ -61,6 +67,9 @@ WRITE_TOOLS = frozenset(
         "member_create",
         "member_add",
         "member_update",
+        "member_group_create",
+        "member_group_update",
+        "member_group_delete",
         "member_interrupt",
         "member_model_update",
         "member_delete",
@@ -173,6 +182,9 @@ class ConfluaMCPServer(MCPServer[None]):
             "member_create",
             "member_add",
             "member_update",
+            "member_group_create",
+            "member_group_update",
+            "member_group_delete",
             "member_bind",
             "member_unbind",
             "member_delete",
@@ -183,8 +195,17 @@ class ConfluaMCPServer(MCPServer[None]):
             "session_close",
             "session_bindings",
         }
-        if name in strict_tools:
-            parameters = inspect.signature(getattr(ConfluaClient, name)).parameters
+        local_tools = {
+            "codex_session_list": codex_local.list_sessions,
+            "codex_session_get": codex_local.get_session,
+            "codex_queue_list": codex_local.list_queue,
+        }
+        if name in strict_tools or name in local_tools:
+            action = cast(
+                Callable[..., object],
+                local_tools[name] if name in local_tools else getattr(ConfluaClient, name),
+            )
+            parameters = inspect.signature(action).parameters
             allowed = parameters.keys() - {"self"}
             if "room_id" in allowed:
                 allowed.add("channel_id")
@@ -207,6 +228,11 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "{kind: new, model: MODEL} or {kind: existing, id: SESSION_ID}. New sessions use the "
             "channel directory and shared daemon; existing sessions do not accept a model. "
             "Use session_models to discover available models for new sessions. "
+            "codex_session_list, codex_session_get and codex_queue_list query the shared daemon "
+            "on the MCP host without room, channel or caller identity. cwd is local to that host; "
+            "list defaults to the MCP process directory and get/queue accept optional cwd checks. "
+            "session_get queries the Conflua server instead. Use member_sessions to choose "
+            "candidates for the target channel, especially when the server is remote. "
             "session_create, member_create and member_bind remain available for explicit "
             "composition. member_create alone creates an unbound member. "
             "To remove a member, call member_remove once with room_id, channel_id and member_id. "
@@ -216,13 +242,15 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "If a write reports unknown, query the original ID before taking any action and do "
             "not retry create, bind, unbind or close blindly. "
             "Publish explicit messages "
-            "using member mentions; ordinary model output is not published. "
+            "using member or group IDs; ordinary model output is not published. "
+            "Use member_tree to find groups; a group targets all eligible descendant members. "
             "message_publish rejects empty targets before HTTP. "
             "Use member_interrupt and member_model_update for member control. "
             "activity and message_updates are channel-scoped; image_upload reads a local path "
             "and returns URL metadata, while image_read returns the binary endpoint URL. "
             "Human recipients never enter the Codex queue. queue_list reads active unfinished "
-            "deliveries; delivery_list and delivery_get preserve history, including deletedAt. "
+            "Conflua deliveries; codex_queue_list reads local Codex waiting IDs without content. "
+            "delivery_list and delivery_get preserve history, including deletedAt. "
             "queue_clear defaults to Conflua only. Set clear_codex=true only when authorized to "
             "delete matching waiting Codex items. It does not interrupt running turns. "
             "Do not infer task completion from queued, received or an empty queue. "
@@ -230,6 +258,38 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "retry a queue_clear with an unknown outcome."
         ),
     )
+
+    async def codex_session_list(cwd: str = ".") -> CallToolResult:
+        """List unarchived sessions in an exact directory on the MCP host's shared daemon.
+
+        cwd defaults to the MCP process directory; subdirectories are excluded.
+        Returns id, name, status and daemonStatus. open is local runtime evidence,
+        not confirmation that the daemon can use the session. No Conflua context is required.
+        """
+        return await _invoke(lambda: ApiResult(codex_local.list_sessions(cwd), None))
+
+    async def codex_session_get(session_id: UUID, cwd: str | None = None) -> CallToolResult:
+        """Inspect a session on the MCP host's shared daemon, including archived history.
+
+        Requires a full UUID. Optional cwd checks the exact local directory.
+        Returns directory, model, daemonStatus, status and statusSource.
+        Use session_get for Conflua server state. No Conflua context is required.
+        """
+        return await _invoke(lambda: ApiResult(codex_local.get_session(session_id, cwd), None))
+
+    async def codex_queue_list(session_id: UUID, cwd: str | None = None) -> CallToolResult:
+        """List local Codex waiting IDs and clientUserMessageId, without message content.
+
+        Requires a full session UUID; cwd optionally checks the exact local directory.
+        This is not the Conflua delivery queue. No Conflua context is required.
+        An empty result does not prove reception or task completion.
+        """
+        return await _invoke(
+            lambda: ApiResult(
+                {"sessionId": str(session_id), "items": codex_local.list_queue(session_id, cwd)},
+                None,
+            )
+        )
 
     async def member_catalog(
         room_id: str, channel_id: str, ctx: Context[None, Any]
@@ -276,8 +336,10 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
         ctx: Context[None, Any],
         mentioned_member_ids: list[str] | None = None,
         reply_to_message_id: str | None = None,
+        mentioned_group_ids: list[str] | None = None,
     ) -> CallToolResult:
-        """Publish as yourself to members discovered through member_catalog.
+        """Publish as yourself to explicit members or groups discovered through member_tree.
+        Group targets include eligible members in every descendant group.
         Mention the human member named 你 to reply to the user, even with no other Agent present.
         Human recipients are shown in the room and never enter the Codex queue.
         Retain publication_id for lookup. References do not inherit targets. Saved is not received.
@@ -292,6 +354,7 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                     content,
                     mentioned_member_ids,
                     reply_to_message_id,
+                    mentioned_group_ids=mentioned_group_ids,
                 )
             )
         )
@@ -345,6 +408,9 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
         return await _invoke(create)
 
     custom_tools: dict[str, Callable[..., Awaitable[CallToolResult]]] = {
+        "codex_session_list": codex_session_list,
+        "codex_session_get": codex_session_get,
+        "codex_queue_list": codex_queue_list,
         "channel_issue_id": channel_issue_id,
         "channel_create": channel_create,
         "member_catalog": member_catalog,
@@ -388,6 +454,9 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                     "session_close",
                     "queue_clear",
                     "image_upload",
+                    "codex_session_list",
+                    "codex_session_get",
+                    "codex_queue_list",
                 },
             ),
         )

@@ -65,6 +65,7 @@ class CreateMessage(RoomModel):
     content: str = Field(min_length=1, max_length=MAX_MESSAGE_CONTENT_LENGTH)
     capabilities: list[CapabilityReference] = Field(default_factory=list, max_length=100)
     mentioned_member_ids: list[str] = Field(default_factory=list)
+    mentioned_group_ids: list[str] = Field(default_factory=list)
     reply_to_message_id: str | None = None
 
     @field_validator("content")
@@ -79,6 +80,6 @@ class CreateMessage(RoomModel):
     def require_targets(self) -> Self:
         skills = {reference.id for reference in self.capabilities if reference.type == "skill"}
         validate_message_content(self.content, skills)
-        if not self.mentioned_member_ids:
-            raise ValueError("Message requires a directly mentioned member")
+        if not self.mentioned_member_ids and not self.mentioned_group_ids:
+            raise ValueError("Message requires a directly mentioned member or group")
         return self

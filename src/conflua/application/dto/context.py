@@ -3,13 +3,14 @@ from typing import Literal, Self
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from conflua.domain.rooms.models import CapabilityReference, RoomModel
+from conflua.domain.rooms.models import CapabilityReference, MessageGroupMention, RoomModel
 
 
 class CatalogMember(RoomModel):
     id: str
     kind: Literal["human", "agent"]
     name: str
+    group_id: str | None = None
 
 
 class MemberCatalog(RoomModel):
@@ -66,6 +67,8 @@ class ContextMessage(RoomModel):
     content: str
     capabilities: tuple[CapabilityReference, ...] = ()
     mentioned_member_ids: list[str]
+    mentioned_group_ids: list[str] = []
+    group_mentions: list[MessageGroupMention] = []
     reply_to_message_id: str | None
     created_at: datetime
 

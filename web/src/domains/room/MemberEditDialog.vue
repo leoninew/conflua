@@ -27,6 +27,15 @@
             {{ translateMessage(errors.name) }}
           </p>
         </div>
+        <MemberGroupSelect
+          v-if="groups?.length || groupId !== null"
+          id="edit-member-group"
+          v-model="groupId"
+          :label="t('groups.label')"
+          :empty-label="t('groups.ungrouped')"
+          :groups="groups ?? []"
+          :disabled="saving"
+        />
         <div v-if="member?.sessionId" class="setup-field">
           <p id="edit-member-session-label">{{ t("forms.linkedSession") }}</p>
           <ul class="session-candidate-list" aria-labelledby="edit-member-session-label">
@@ -63,13 +72,15 @@
   import AppButton from "@/components/AppButton.vue";
   import AppDialog from "@/components/AppDialog.vue";
   import AppInput from "@/components/AppInput.vue";
-  import type { Member, Session, UpdateMember } from "@/services/roomApi";
+  import MemberGroupSelect from "@/domains/room/MemberGroupSelect.vue";
+  import type { Member, MemberGroup, Session, UpdateMember } from "@/services/roomApi";
 
   import "./member-session.css";
 
   const { t } = useI18n();
   const props = defineProps<{
     member?: Member;
+    groups?: MemberGroup[];
     linkedSession?: Pick<Session, "id" | "name">;
     saving: boolean;
     error: MessageDescriptor | null;
@@ -79,12 +90,16 @@
     save: [memberId: string, request: UpdateMember];
   }>();
   const name = ref("");
+  const groupId = ref<string | null>(null);
+  const originalGroupId = ref<string | null>(null);
   const errors = ref<Record<string, MessageDescriptor>>({});
 
   watch(
     () => props.member?.id,
     () => {
       name.value = props.member?.name ?? "";
+      originalGroupId.value = props.member?.groupId ?? null;
+      groupId.value = originalGroupId.value;
       errors.value = {};
     },
     { immediate: true },
@@ -103,9 +118,15 @@
     if (!name.value.trim()) {
       errors.value.name = { key: "validation.name" };
     }
-    if (Object.keys(errors.value).length) {
+    const groupChanged = groupId.value !== originalGroupId.value;
+    const invalidGroup =
+      groupId.value !== null && !props.groups?.some(({ id }) => id === groupId.value);
+    if (Object.keys(errors.value).length || (groupChanged && invalidGroup)) {
       return;
     }
-    emit("save", props.member.id, { name: name.value.trim() });
+    emit("save", props.member.id, {
+      name: name.value.trim(),
+      ...(groupChanged ? { groupId: groupId.value } : {}),
+    });
   }
 </script>

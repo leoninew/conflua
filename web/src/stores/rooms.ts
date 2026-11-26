@@ -128,6 +128,7 @@ export const useRoomsStore = defineStore("rooms", () => {
     }
     metadataVersions[scope] = metadata.eventId;
     snapshot.room = metadata.room;
+    snapshot.groups = metadata.groups;
     snapshot.members = metadata.members;
     snapshot.sessions = metadata.sessions;
     syncActivity(metadata.room.id, metadata, channelId);
@@ -175,12 +176,22 @@ export const useRoomsStore = defineStore("rooms", () => {
     snapshot.messages = orderedMessages([...snapshot.messages, ...updates]);
   }
 
+  function metadataVersion(roomId: string, channelId: string): number {
+    return metadataVersions[snapshotScope(roomId, channelId)] ?? 0;
+  }
+
+  function activityVersion(roomId: string, channelId: string): number {
+    return activityVersions[snapshotScope(roomId, channelId)] ?? 0;
+  }
+
   return {
     rooms,
     recentRoomId,
     createOpen,
     snapshots,
     snapshotKey,
+    metadataVersion,
+    activityVersion,
     load,
     create,
     update,

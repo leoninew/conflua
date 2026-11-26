@@ -4,8 +4,9 @@ from typing import Protocol
 from conflua.application.channels.ports import ChannelRepository
 from conflua.application.context.ports import ContextRepository
 from conflua.application.delivery.ports import DeliveryRepository
+from conflua.application.dto.groups import MemberGroupNode
 from conflua.application.dto.rooms import RoomActivity, RoomMetadata, RoomSummary
-from conflua.application.members.ports import MemberRepository
+from conflua.application.members.ports import GroupRepository, MemberRepository
 from conflua.application.messages.ports import MessageRepository
 from conflua.application.rooms.ports import EventRepository, RoomRepository
 from conflua.domain.rooms.models import Channel, Message, Room, RoomChangeKind, RoomState
@@ -16,6 +17,8 @@ class Repositories(Protocol):
     def rooms(self) -> RoomRepository: ...
     @property
     def channels(self) -> ChannelRepository: ...
+    @property
+    def groups(self) -> GroupRepository: ...
     @property
     def members(self) -> MemberRepository: ...
     @property
@@ -90,8 +93,16 @@ def build_metadata(
 ) -> RoomMetadata:
     state = load_room_state(repos, room_id, channel_id)
     activity = build_activity(repos, room_id, state.channel_id)
+    groups = [
+        MemberGroupNode.model_validate(group)
+        for group in sorted(
+            repos.groups.list_groups(room_id, state.channel_id, include_deleted=False),
+            key=lambda item: (item.name, item.id),
+        )
+    ]
     return RoomMetadata(
         room=state.room,
+        groups=groups,
         members=state.members,
         sessions=state.sessions,
         **activity.model_dump(),

@@ -58,6 +58,8 @@ describe("room state", () => {
     expect(snapshot.members).toEqual([]);
     expect(snapshot.summary.totalMessages).toBe(100);
     expect(snapshot.eventId).toBe(10);
+    expect(store.metadataVersion(initial.room.id, "channel-default")).toBe(20);
+    expect(store.activityVersion(initial.room.id, "channel-default")).toBe(30);
     store.syncActivity(initial.room.id, initial, "channel-default");
     expect(snapshot.summary.totalMessages).toBe(100);
     expect(store.snapshots[store.snapshotKey(initial.room.id, "other")].summary).toEqual(

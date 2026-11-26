@@ -383,6 +383,41 @@ class ConfluaClient:
         """Refresh Codex session candidates for the room's directory and their usability."""
         return self.request("GET", f"{self._channel_path(room_id)}/session")
 
+    def member_tree(self, room_id: str) -> ApiResult:
+        """Read the channel groups and their member assignments."""
+        return self.request("GET", f"{self._channel_path(room_id)}/member/tree")
+
+    def member_group_create(
+        self, room_id: str, name: str, parent_group_id: str | None = None
+    ) -> ApiResult:
+        """Create a group; omit parent_group_id for a top-level group."""
+        return self.request(
+            "POST",
+            f"{self._channel_path(room_id)}/member/group",
+            body={"name": name, "parentGroupId": parent_group_id},
+        )
+
+    def member_group_update(
+        self,
+        room_id: str,
+        group_id: str,
+        name: str | None = None,
+        parent_group_id: str | None = None,
+        move_to_root: bool = False,
+    ) -> ApiResult:
+        """Rename or move a group. Set move_to_root to clear its parent."""
+        return self.request(
+            "PATCH",
+            f"{self._channel_path(room_id)}/member/group/{_segment(group_id)}",
+            body=_group_patch(name, "parentGroupId", parent_group_id, move_to_root),
+        )
+
+    def member_group_delete(self, room_id: str, group_id: str) -> ApiResult:
+        """Delete an empty group without changing historical messages."""
+        return self.request(
+            "DELETE", f"{self._channel_path(room_id)}/member/group/{_segment(group_id)}"
+        )
+
     def session_create(self, cwd: str, model: str) -> ApiResult:
         """Create a Codex session through the server's shared daemon."""
         try:
@@ -427,25 +462,32 @@ class ConfluaClient:
         """List all live member bindings, including those in archived channels."""
         return self.request("GET", f"/api/session/{_segment(session_id)}/bindings")
 
-    def member_create(self, room_id: str, name: str) -> ApiResult:
+    def member_create(self, room_id: str, name: str, group_id: str | None = None) -> ApiResult:
         """Create an unbound agent member without creating or changing a Codex session."""
-        return self.request("POST", f"{self._channel_path(room_id)}/member", body={"name": name})
+        body: dict[str, object] = {"name": name}
+        if group_id is not None:
+            body["groupId"] = group_id
+        return self.request("POST", f"{self._channel_path(room_id)}/member", body=body)
 
     def member_add(
         self,
         room_id: str,
         name: str,
         session: Annotated[ExistingMemberSession | NewMemberSession, Field(discriminator="kind")],
+        group_id: str | None = None,
     ) -> ApiResult:
         """Add a bound member. Choose session={kind: new, model} or {kind: existing, id}.
 
         New sessions use the target channel directory and shared daemon. Existing sessions
         do not accept a model. Returns the member, its sessionId and channel metadata.
         """
+        body: dict[str, object] = {"name": name, "session": session.model_dump(by_alias=True)}
+        if group_id is not None:
+            body["groupId"] = group_id
         return self.request(
             "POST",
             f"{self._channel_path(room_id)}/member/add",
-            body={"name": name, "session": session.model_dump(by_alias=True)},
+            body=body,
         )
 
     def member_bind(self, room_id: str, member_id: str, session_id: str) -> ApiResult:
@@ -460,12 +502,19 @@ class ConfluaClient:
         """Remove a member's session binding without deleting the member or session."""
         return self.request("POST", f"{self._member_path(room_id, member_id)}/unbind")
 
-    def member_update(self, room_id: str, member_id: str, name: str) -> ApiResult:
-        """Update a member's name."""
+    def member_update(
+        self,
+        room_id: str,
+        member_id: str,
+        name: str | None = None,
+        group_id: str | None = None,
+        clear_group: bool = False,
+    ) -> ApiResult:
+        """Rename or move a member without changing its session. clear_group removes its group."""
         return self.request(
             "PATCH",
             self._member_path(room_id, member_id),
-            body={"name": name},
+            body=_group_patch(name, "groupId", group_id, clear_group),
         )
 
     def member_delete(self, room_id: str, member_id: str) -> ApiResult:
@@ -668,17 +717,19 @@ class ConfluaClient:
         mentioned_member_ids: list[str] | None = None,
         reply_to_message_id: str | None = None,
         as_member: str | None = None,
+        *,
+        mentioned_group_ids: list[str] | None = None,
     ) -> ApiResult:
-        """Publish with explicit member mentions, including the human user.
+        """Publish to explicit members or groups, including each group's descendants.
         as_member selects an active member publisher (excluded from recipients); otherwise
         publish as the room user. Retain publication_id for lookup if the outcome is unknown.
         References do not inherit targets. A saved message does not confirm queue reception.
         """
-        if not mentioned_member_ids:
+        if not mentioned_member_ids and not mentioned_group_ids:
             raise ConfluaClientError(
                 2,
                 "message_targets_required",
-                "消息至少需要直接提及一个成员",
+                "消息至少需要直接提及一个成员或分组",
             )
         publisher = self._member_id(room_id, as_member) if self.session_id else as_member
         path = (
@@ -686,16 +737,15 @@ class ConfluaClient:
             if publisher is not None
             else self._channel_path(room_id)
         )
-        return self.request(
-            "POST",
-            f"{path}/message",
-            body={
-                "publicationId": publication_id,
-                "content": content,
-                "mentionedMemberIds": mentioned_member_ids or [],
-                "replyToMessageId": reply_to_message_id,
-            },
-        )
+        body: dict[str, object] = {
+            "publicationId": publication_id,
+            "content": content,
+            "mentionedMemberIds": mentioned_member_ids or [],
+            "replyToMessageId": reply_to_message_id,
+        }
+        if mentioned_group_ids:
+            body["mentionedGroupIds"] = mentioned_group_ids
+        return self.request("POST", f"{path}/message", body=body)
 
     def publication_get(
         self, room_id: str, publication_id: str, as_member: str | None = None
@@ -779,6 +829,21 @@ class ConfluaClient:
                 4, "invalid_response", "Conflua 返回的 JSON 列表无效", request_id=result.request_id
             )
         return value
+
+
+def _group_patch(
+    name: str | None, field: str, group_id: str | None, clear: bool
+) -> dict[str, object]:
+    if group_id is not None and clear:
+        raise ConfluaClientError(2, "conflicting_group_options", "不能同时选择分组和清空分组")
+    body: dict[str, object] = {}
+    if name is not None:
+        body["name"] = name
+    if group_id is not None or clear:
+        body[field] = group_id
+    if not body:
+        raise ConfluaClientError(2, "update_fields_required", "请指定要更新的字段")
+    return body
 
 
 def _segment(value: str) -> str:

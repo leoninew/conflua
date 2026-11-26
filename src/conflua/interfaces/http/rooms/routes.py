@@ -4,6 +4,12 @@ from fastapi import APIRouter, Query, UploadFile
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
+from conflua.application.dto.groups import (
+    CreateMemberGroup,
+    MemberGroupNode,
+    MemberTree,
+    UpdateMemberGroup,
+)
 from conflua.application.dto.images import UploadedImage
 from conflua.application.dto.members import (
     AddMember,
@@ -37,6 +43,7 @@ from conflua.application.dto.session_models import SessionModelCatalog, UpdateSe
 from conflua.application.images.ports import MAX_IMAGE_BYTES
 from conflua.domain.rooms.models import Member, Message, Room
 from conflua.interfaces.http.members.dependencies import (
+    MemberGroupServiceDependency,
     MemberServiceDependency,
     SessionDriverDependency,
 )
@@ -236,6 +243,35 @@ def list_sessions(room_id: str, service: MemberServiceDependency) -> list[Sessio
 @channel_router.get("/session/{session_id}/member")
 def get_session_member(room_id: str, session_id: str, queries: RoomQueriesDependency) -> Member:
     return queries.member_for_session(room_id, session_id)
+
+
+@channel_router.get("/member/tree")
+def get_member_tree(room_id: str, queries: RoomQueriesDependency) -> MemberTree:
+    return queries.member_tree(room_id)
+
+
+@channel_router.post("/member/group", status_code=201)
+def create_member_group(
+    room_id: str,
+    request: CreateMemberGroup,
+    service: MemberGroupServiceDependency,
+) -> MemberGroupNode:
+    return MemberGroupNode.model_validate(service.create(room_id, request))
+
+
+@channel_router.patch("/member/group/{group_id}")
+def update_member_group(
+    room_id: str,
+    group_id: str,
+    request: UpdateMemberGroup,
+    service: MemberGroupServiceDependency,
+) -> MemberGroupNode:
+    return MemberGroupNode.model_validate(service.update(room_id, group_id, request))
+
+
+@channel_router.delete("/member/group/{group_id}", status_code=204)
+def delete_member_group(room_id: str, group_id: str, service: MemberGroupServiceDependency) -> None:
+    service.delete(room_id, group_id)
 
 
 @channel_router.post("/member/add", status_code=201)

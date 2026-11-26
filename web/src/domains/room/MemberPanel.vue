@@ -6,6 +6,18 @@
     :busy="busy"
     @create="$emit('addMember')"
   >
+    <template #actions>
+      <button
+        type="button"
+        class="icon-button"
+        :disabled="busy"
+        :aria-label="t('groups.create')"
+        :title="t('groups.create')"
+        @click="$emit('createGroup')"
+      >
+        <AppIcon name="relay" />
+      </button>
+    </template>
     <div class="sidebar-list">
       <div class="sidebar-node sidebar-node-fixed">
         <button
@@ -39,74 +51,51 @@
         </button>
       </div>
       <VueDraggable
-        v-model="members"
+        v-model="treeNodes"
+        tag="ul"
         class="sidebar-sortable-list"
-        draggable=".sidebar-node"
-        handle=".sidebar-drag-handle"
+        :class="{ 'is-dragging': dragging }"
+        data-group-id=""
+        draggable=".sidebar-tree-branch"
+        filter=".sidebar-member-action-button"
+        :prevent-on-filter="false"
         ghost-class="sidebar-drag-ghost"
         chosen-class="sidebar-drag-chosen"
+        :group="groupConfig"
         :animation="150"
-        :disabled="busy"
+        :force-fallback="true"
+        :fallback-on-body="true"
+        :fallback-tolerance="4"
+        :swap-threshold="0.65"
+        :invert-swap="true"
+        :empty-insert-threshold="12"
+        :disabled="busy || !canDrag"
+        @start="handleDragStart"
+        @end="handleDragEnd"
       >
-        <div v-for="member in members" :key="member.id" class="sidebar-node sidebar-member-node">
-          <button
-            type="button"
-            class="sidebar-drag-handle"
-            :aria-label="t('sidebar.reorderMember', { name: member.name })"
-            :title="t('sidebar.reorder')"
-            :disabled="busy || members.length < 2"
-            @keydown.up.prevent="moveMember(member.id, -1)"
-            @keydown.down.prevent="moveMember(member.id, 1)"
-          >
-            <AppIcon name="grip" />
-          </button>
-          <button
-            type="button"
-            class="sidebar-list-item"
-            :class="{ 'is-active': selectedMemberId === member.id }"
-            :aria-label="t('sidebar.filterMember', { name: member.name })"
-            :aria-pressed="selectedMemberId === member.id"
-            @click="$emit('select', member.id)"
-          >
-            <MemberIdentity
-              :member="member"
-              :session-name="memberSessionName(member, snapshot.members, snapshot.sessions)"
-            />
-            <span
-              v-if="member.kind === 'agent'"
-              class="sidebar-item-meta sidebar-member-status"
-              :class="{
-                'is-interruptible': memberSidebarAction(member) === 'interrupt',
-                'is-actionable': Boolean(memberSidebarAction(member)),
-              }"
-              :data-presence="member.presence"
-            >
-              {{ t(`sidebar.${member.presence}`) }}
-            </span>
-          </button>
-          <button
-            v-if="memberSidebarAction(member) === 'interrupt'"
-            type="button"
-            class="sidebar-member-action-button"
-            :disabled="busy || interruptingMemberIds.includes(member.id)"
-            :aria-label="t('sidebar.interruptMember', { name: member.name })"
-            :title="t('sidebar.interruptMember', { name: member.name })"
-            @click.stop="$emit('interrupt', member)"
-          >
-            {{ t("sidebar.interrupt") }}
-          </button>
-          <button
-            v-else-if="memberSidebarAction(member) === 'delete'"
-            type="button"
-            class="sidebar-member-action-button"
-            :disabled="busy"
-            :aria-label="t('details.deleteMember', { name: member.name })"
-            :title="t('details.deleteMember', { name: member.name })"
-            @click.stop="$emit('deleteMember', member)"
-          >
-            {{ t("common.delete") }}
-          </button>
-        </div>
+        <MemberTreeBranch
+          v-for="node in treeNodes"
+          :key="node.key"
+          :node="node"
+          :snapshot="snapshot"
+          :has-groups="hasGroups"
+          :busy="busy"
+          :can-drag="canDrag"
+          :selected-member-id="selectedMemberId"
+          :selected-group-id="selectedGroupId"
+          :interrupting-member-ids="interruptingMemberIds"
+          :group-config="groupConfig"
+          @update-children="updateBranchChildren(node.key, $event)"
+          @drag-start="handleDragStart"
+          @drag-end="handleDragEnd"
+          @move-key="moveNodeByKey"
+          @select-group="$emit('selectGroup', $event)"
+          @add-member-to-group="$emit('addMemberToGroup', $event)"
+          @edit-member="$emit('editMember', $event)"
+          @select="$emit('select', $event)"
+          @interrupt="$emit('interrupt', $event)"
+          @delete-member="$emit('deleteMember', $event)"
+        />
       </VueDraggable>
       <p v-if="!humanMember && !members.length" class="sidebar-members-empty">
         {{ t("sidebar.noMembers") }}
@@ -117,27 +106,39 @@
 
 <script setup lang="ts">
   import { useI18n } from "vue-i18n";
-  import { computed } from "vue";
-  import { VueDraggable } from "vue-draggable-plus";
+  import { computed, ref, watch } from "vue";
+  import { VueDraggable, type Options, type SortableEvent } from "vue-draggable-plus";
 
   import AppIcon from "@/components/AppIcon.vue";
   import MemberIdentity from "@/domains/room/MemberIdentity.vue";
-  import { memberSidebarAction } from "@/domains/room/memberSidebarAction";
+  import MemberTreeBranch from "@/domains/room/MemberTreeBranch.vue";
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
-  import { memberSessionName } from "@/domains/room/memberSessionName";
-  import type { Member, RoomSnapshot } from "@/services/roomApi";
+  import {
+    blockedGroupIds,
+    buildMemberTree,
+    flattenMemberTree,
+    moveNodeInTree,
+    type MemberTreeNode,
+  } from "@/domains/room/memberTree";
+  import type { Member, MemberGroup, RoomSnapshot } from "@/services/roomApi";
 
   const { t } = useI18n();
   const props = defineProps<{
     snapshot: RoomSnapshot;
     busy: boolean;
     selectedMemberId?: string;
+    selectedGroupId?: string;
     interruptingMemberIds: string[];
   }>();
   const emit = defineEmits<{
     addMember: [];
+    createGroup: [];
+    selectGroup: [group: MemberGroup];
+    addMemberToGroup: [group: MemberGroup];
+    editMember: [member: Member];
     select: [memberId: string | undefined];
-    move: [memberId: string, offset: number];
+    moveMemberGroup: [memberId: string, groupId: string | null];
+    moveGroup: [groupId: string, parentGroupId: string | null];
     interrupt: [member: Member];
     deleteMember: [member: Member];
   }>();
@@ -146,5 +147,117 @@
     props.snapshot.members.find((member) => member.kind === "human" && !member.deletedAt),
   );
   const members = defineModel<Member[]>("members", { required: true });
-  const moveMember = (memberId: string, offset: number) => emit("move", memberId, offset);
+  const groupsModel = defineModel<MemberGroup[]>("groups");
+  const treeOrderModel = defineModel<string[]>("treeOrder");
+  const activeGroups = computed(() => groupsModel.value ?? props.snapshot.groups ?? []);
+  const hasGroups = computed(() => Boolean(activeGroups.value.length));
+  const canDrag = computed(() =>
+    hasGroups.value
+      ? activeGroups.value.length + members.value.length > 1
+      : members.value.length > 1,
+  );
+  const dragging = ref(false);
+  const treeNodes = ref<MemberTreeNode[]>([]);
+  let syncingTree = false;
+
+  const groupConfig: Options["group"] = {
+    name: "member-tree",
+    pull: true,
+    put: (to, _from, dragEl) => {
+      const nodeKey = dragEl.dataset.nodeKey;
+      if (!nodeKey) {
+        return false;
+      }
+      if (!nodeKey.startsWith("group:")) {
+        return true;
+      }
+      const targetGroupId = to.el.dataset.groupId || null;
+      if (targetGroupId === null) {
+        return true;
+      }
+      const dragGroupId = nodeKey.slice("group:".length);
+      return !blockedGroupIds(activeGroups.value, dragGroupId).has(targetGroupId);
+    },
+  };
+
+  function syncTreeFromProps(): void {
+    if (syncingTree || dragging.value) {
+      return;
+    }
+    treeNodes.value = buildMemberTree(
+      activeGroups.value,
+      members.value,
+      treeOrderModel.value ?? [],
+    );
+  }
+
+  watch([activeGroups, members, treeOrderModel], syncTreeFromProps, {
+    immediate: true,
+    flush: "sync",
+  });
+
+  function persistTreeOrder(): void {
+    const flattened = flattenMemberTree(treeNodes.value);
+    const groupById = new Map(activeGroups.value.map((group) => [group.id, group]));
+    const memberById = new Map(members.value.map((member) => [member.id, member]));
+    syncingTree = true;
+    try {
+      if (treeOrderModel.value !== undefined) {
+        treeOrderModel.value = flattened.treeOrder;
+      }
+      if (groupsModel.value !== undefined) {
+        groupsModel.value = flattened.groupIds.flatMap((id) => {
+          const group = groupById.get(id);
+          return group ? [group] : [];
+        });
+      }
+      members.value = flattened.memberIds.flatMap((id) => {
+        const member = memberById.get(id);
+        return member ? [member] : [];
+      });
+    } finally {
+      syncingTree = false;
+    }
+  }
+
+  function updateBranchChildren(targetKey: string, nextChildren: MemberTreeNode[]): void {
+    treeNodes.value = treeNodes.value.map((node) =>
+      node.key === targetKey && node.kind === "group" ? { ...node, children: nextChildren } : node,
+    );
+  }
+
+  function moveNodeByKey(key: string, offset: number): void {
+    if (props.busy || !canDrag.value) {
+      return;
+    }
+    treeNodes.value = moveNodeInTree(treeNodes.value, key, offset);
+    persistTreeOrder();
+  }
+
+  function handleDragStart(): void {
+    dragging.value = true;
+  }
+
+  function handleDragEnd(event: SortableEvent): void {
+    dragging.value = false;
+    if (event.from === event.to && event.oldIndex === event.newIndex) {
+      return;
+    }
+    const nodeKey = event.item.dataset.nodeKey;
+    if (!nodeKey) {
+      syncTreeFromProps();
+      return;
+    }
+    const fromGroupId = event.from.dataset.groupId || null;
+    const toGroupId = event.to.dataset.groupId || null;
+    persistTreeOrder();
+    if (fromGroupId === toGroupId) {
+      return;
+    }
+    if (nodeKey.startsWith("group:")) {
+      emit("moveGroup", nodeKey.slice("group:".length), toGroupId);
+    } else if (nodeKey.startsWith("member:")) {
+      emit("moveMemberGroup", nodeKey.slice("member:".length), toGroupId);
+    }
+  }
 </script>

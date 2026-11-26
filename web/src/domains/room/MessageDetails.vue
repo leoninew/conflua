@@ -49,6 +49,26 @@
             {{ t("common.delete") }}
           </button>
         </div>
+        <div v-else-if="group" class="detail-heading-actions">
+          <button
+            type="button"
+            class="detail-action-link"
+            :disabled="busy"
+            :aria-label="t('details.editGroup', { name: group.name })"
+            @click="$emit('editGroup', group)"
+          >
+            {{ t("common.edit") }}
+          </button>
+          <button
+            type="button"
+            class="detail-action-link detail-delete-link"
+            :disabled="busy"
+            :aria-label="t('details.deleteGroup', { name: group.name })"
+            @click="$emit('deleteGroup', group)"
+          >
+            {{ t("common.delete") }}
+          </button>
+        </div>
       </div>
       <div class="detail-panel-actions">
         <button
@@ -134,6 +154,15 @@
           </dl>
         </section>
       </template>
+      <template v-else-if="group">
+        <section class="message-detail-section detail-object-summary">
+          <h3>{{ t("groups.label") }}</h3>
+          <dl class="detail-message-meta">
+            <dt>{{ t("details.name") }}</dt>
+            <dd>{{ group.name }}</dd>
+          </dl>
+        </section>
+      </template>
       <template v-else-if="message">
         <section v-if="sender" class="message-detail-section">
           <h3>{{ t("queue.message") }}</h3>
@@ -206,7 +235,7 @@
   import { memberSessionName } from "@/domains/room/memberSessionName";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
   import type { Channel } from "@/services/channelApi";
-  import type { Member, RoomMessage, Session } from "@/services/roomApi";
+  import type { Member, MemberGroup, RoomMessage, Session } from "@/services/roomApi";
   import { useToastsStore } from "@/stores/toasts";
   import { formatDateTime } from "@/utils/time";
 
@@ -215,11 +244,18 @@
       message?: RoomMessage;
       channel?: Channel;
       member?: Member;
+      group?: MemberGroup;
       members: Member[];
       sessions: Session[];
       busy?: boolean;
     }>(),
-    { message: undefined, channel: undefined, member: undefined, busy: false },
+    {
+      message: undefined,
+      channel: undefined,
+      member: undefined,
+      group: undefined,
+      busy: false,
+    },
   );
   const { t } = useI18n();
   const toasts = useToastsStore();
@@ -229,6 +265,8 @@
     deleteChannel: [channel: Channel];
     editChannel: [channel: Channel];
     editMember: [member: Member];
+    editGroup: [group: MemberGroup];
+    deleteGroup: [group: MemberGroup];
     selectMember: [memberId: string];
     deleteMember: [member: Member];
   }>();
@@ -247,7 +285,15 @@
   }
 
   const detailLabel = computed(() =>
-    t(props.channel ? "details.channel" : props.member ? "details.member" : "details.message"),
+    t(
+      props.channel
+        ? "details.channel"
+        : props.member
+          ? "details.member"
+          : props.group
+            ? "details.group"
+            : "details.message",
+    ),
   );
 
   const sender = computed(() => {

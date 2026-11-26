@@ -26,9 +26,16 @@ from conflua.infrastructure.persistence.schema.types import (
 
 
 def insertion_order(
-    table: Literal["rooms", "sessions", "members", "messages", "deliveries"],
+    table: Literal[
+        "rooms",
+        "sessions",
+        "members",
+        "member_groups",
+        "messages",
+        "deliveries",
+    ],
 ) -> ColumnElement[int]:
-    if table not in {"rooms", "sessions", "members", "messages", "deliveries"}:
+    if table not in {"rooms", "sessions", "members", "member_groups", "messages", "deliveries"}:
         raise ValueError(f"Unsupported insertion-order table: {table!r}")
     return rowid_column(table)
 
@@ -108,6 +115,43 @@ class SessionRecord(Base):
     )
 
 
+class MemberGroupRecord(ScopedEntity, SoftDelete, Base):
+    __tablename__ = "member_groups"
+
+    room_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("rooms.id"), primary_key=True, sort_order=-2
+    )
+    name: Mapped[str] = mapped_column(Text)
+    parent_group_id: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        PrimaryKeyConstraint("room_id", "id", "channel_id"),
+        ForeignKeyConstraint(["room_id", "channel_id"], ["channels.room_id", "channels.id"]),
+        ForeignKeyConstraint(
+            ["room_id", "channel_id", "parent_group_id"],
+            ["member_groups.room_id", "member_groups.channel_id", "member_groups.id"],
+        ),
+        Index("member_groups_parent", "room_id", "channel_id", "parent_group_id"),
+        Index(
+            "member_groups_active_root_name",
+            "room_id",
+            "channel_id",
+            "name",
+            unique=True,
+            sqlite_where=text("is_deleted = 0 AND parent_group_id IS NULL"),
+        ),
+        Index(
+            "member_groups_active_child_name",
+            "room_id",
+            "channel_id",
+            "parent_group_id",
+            "name",
+            unique=True,
+            sqlite_where=text("is_deleted = 0 AND parent_group_id IS NOT NULL"),
+        ),
+    )
+
+
 class MemberRecord(ScopedEntity, SoftDelete, Base):
     __tablename__ = "members"
 
@@ -115,6 +159,7 @@ class MemberRecord(ScopedEntity, SoftDelete, Base):
         Text, ForeignKey("rooms.id"), primary_key=True, sort_order=-2
     )
     session_id: Mapped[str | None] = mapped_column(Text)
+    group_id: Mapped[str | None] = mapped_column(Text)
     name: Mapped[str] = mapped_column(Text)
     kind: Mapped[str] = mapped_column(Text)
     initials: Mapped[str] = mapped_column(Text)
@@ -152,6 +197,7 @@ class MemberRecord(ScopedEntity, SoftDelete, Base):
             unique=True,
             sqlite_where=text("kind = 'human'"),
         ),
+        Index("members_group", "room_id", "channel_id", "group_id"),
     )
 
 
@@ -213,6 +259,29 @@ class MessageMentionRecord(ChannelScoped, Base):
             ["members.room_id", "members.channel_id", "members.id"],
         ),
         Index("message_mentions_member", "room_id", "member_id", "message_id"),
+    )
+
+
+class MessageGroupMentionRecord(ChannelScoped, Base):
+    __tablename__ = "message_group_mentions"
+
+    room_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    message_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    group_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    position: Mapped[int]
+    group_name: Mapped[str] = mapped_column(Text)
+
+    __table_args__ = (
+        CheckConstraint("position >= 0"),
+        ForeignKeyConstraint(
+            ["room_id", "channel_id", "message_id"],
+            ["messages.room_id", "messages.channel_id", "messages.id"],
+        ),
+        ForeignKeyConstraint(
+            ["room_id", "channel_id", "group_id"],
+            ["member_groups.room_id", "member_groups.channel_id", "member_groups.id"],
+        ),
+        Index("message_group_mentions_group", "room_id", "group_id", "message_id"),
     )
 
 

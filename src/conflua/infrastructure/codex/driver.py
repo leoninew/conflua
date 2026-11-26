@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from time import monotonic, sleep
 from typing import Any, cast
@@ -264,46 +264,8 @@ class CodexDriver:
                             session_id=thread_id,
                             code="session_close_unsupported",
                         ) from exc
-                    raise SessionCloseRejectedError(
-                        "Codex 拒绝关闭会话",
-                        session_id=thread_id,
-                        code="session_close_rejected",
-                    ) from exc
-                try:
-                    archived = any(
-                        same_session_id(info.id, thread_id)
-                        for info in self._session_history(rpc, None, archived=True)
-                    )
-                    cursor: str | None = None
-                    seen: set[str] = set()
-                    loaded = False
-                    while True:
-                        page = rpc.call("thread/loaded/list", {"cursor": cursor, "limit": 100})
-                        ids = page.get("data")
-                        if not isinstance(ids, list) or any(
-                            not isinstance(value, str) for value in ids
-                        ):
-                            raise RpcDisconnectedError("Invalid loaded Codex session list")
-                        loaded = loaded or any(same_session_id(value, thread_id) for value in ids)
-                        cursor = page.get("nextCursor")
-                        if cursor is None:
-                            break
-                        if not isinstance(cursor, str) or not cursor or cursor in seen:
-                            raise RpcDisconnectedError("Invalid loaded Codex pagination cursor")
-                        seen.add(cursor)
-                except Exception as exc:
-                    raise SessionCloseUnknownError(
-                        "已发出关闭请求，但无法确认会话已卸载；请先查询原会话，不要重复关闭",
-                        session_id=thread_id,
-                        code="session_close_unconfirmed",
-                    ) from exc
-                if not archived or loaded:
-                    raise SessionCloseUnknownError(
-                        "无法确认会话已卸载且保留归档历史；请查询原会话，不要重复关闭",
-                        session_id=thread_id,
-                        code="session_close_unconfirmed",
-                    )
-                return ClosedSession(session_id=thread_id, status="closed")
+                    return self._handle_close_rejection(rpc, thread_id, exc)
+                return self._confirm_closed(rpc, thread_id)
         except (SessionCloseRejectedError, SessionCloseUnknownError):
             raise
         except (ProxyConfigurationError, FileNotFoundError, PermissionError) as exc:
@@ -328,6 +290,86 @@ class CodexDriver:
                 "Codex 会话关闭结果待确认，请先查询原会话，不要重复关闭",
                 session_id=thread_id,
             ) from exc
+
+    def _handle_close_rejection(
+        self, rpc: ProxyRpc, thread_id: str, exc: RpcRejectedError
+    ) -> ClosedSession:
+        try:
+            loaded = self._has_loaded_thread(rpc, thread_id)
+            unarchived = self._has_thread_history(rpc, thread_id, archived=False)
+            archived = self._has_thread_history(rpc, thread_id, archived=True)
+        except Exception as check_exc:
+            raise SessionCloseRejectedError(
+                "Codex 拒绝关闭会话",
+                session_id=thread_id,
+                code="session_close_rejected",
+            ) from check_exc
+        if not loaded and not unarchived:
+            if archived:
+                return ClosedSession(session_id=thread_id, status="closed")
+            raise SessionCloseRejectedError(
+                "Codex 中不存在该会话或会话已失效，无需归档",
+                session_id=thread_id,
+                code="session_not_found",
+            ) from exc
+        raise SessionCloseRejectedError(
+            "Codex 拒绝关闭会话",
+            session_id=thread_id,
+            code="session_close_rejected",
+        ) from exc
+
+    def _confirm_closed(self, rpc: ProxyRpc, thread_id: str) -> ClosedSession:
+        try:
+            archived = self._has_thread_history(rpc, thread_id, archived=True)
+            loaded = self._has_loaded_thread(rpc, thread_id)
+        except Exception as exc:
+            raise SessionCloseUnknownError(
+                "已发出关闭请求，但无法确认会话已卸载；请先查询原会话，不要重复关闭",
+                session_id=thread_id,
+                code="session_close_unconfirmed",
+            ) from exc
+        if not archived or loaded:
+            raise SessionCloseUnknownError(
+                "无法确认会话已卸载且保留归档历史；请查询原会话，不要重复关闭",
+                session_id=thread_id,
+                code="session_close_unconfirmed",
+            )
+        return ClosedSession(session_id=thread_id, status="closed")
+
+    def _iter_loaded_pages(self, rpc: ProxyRpc) -> Iterator[list[str]]:
+        cursor: str | None = None
+        seen: set[str] = set()
+        while True:
+            page = rpc.call("thread/loaded/list", {"cursor": cursor, "limit": 100})
+            ids = page.get("data")
+            if not isinstance(ids, list) or any(not isinstance(value, str) for value in ids):
+                raise RpcDisconnectedError("Invalid loaded Codex session list")
+            yield ids
+            cursor = page.get("nextCursor")
+            if cursor is None:
+                return
+            if not isinstance(cursor, str) or not cursor or cursor in seen:
+                raise RpcDisconnectedError("Invalid loaded Codex pagination cursor")
+            seen.add(cursor)
+
+    def _has_loaded_thread(self, rpc: ProxyRpc, thread_id: str) -> bool:
+        return any(
+            any(same_session_id(value, thread_id) for value in ids)
+            for ids in self._iter_loaded_pages(rpc)
+        )
+
+    def _has_thread_history(
+        self,
+        rpc: ProxyRpc,
+        thread_id: str,
+        *,
+        archived: bool,
+        working_path: str | None = None,
+    ) -> bool:
+        return any(
+            same_session_id(info.id, thread_id)
+            for info in self._session_history(rpc, working_path, archived=archived)
+        )
 
     def _session_history(
         self, rpc: ProxyRpc, working_path: str | None, *, archived: bool
@@ -361,21 +403,7 @@ class CodexDriver:
 
     def find_session(self, thread_id: str) -> SessionInfo | None:
         with ProxyRpc(self.command, self.timeout) as rpc:
-            cursor: str | None = None
-            seen: set[str] = set()
-            loaded = False
-            while True:
-                page = rpc.call("thread/loaded/list", {"cursor": cursor, "limit": 100})
-                ids = page.get("data")
-                if not isinstance(ids, list) or any(not isinstance(value, str) for value in ids):
-                    raise RpcDisconnectedError("Invalid loaded Codex session list")
-                loaded = loaded or any(same_session_id(value, thread_id) for value in ids)
-                cursor = page.get("nextCursor")
-                if cursor is None:
-                    break
-                if not isinstance(cursor, str) or not cursor or cursor in seen:
-                    raise RpcDisconnectedError("Invalid loaded Codex pagination cursor")
-                seen.add(cursor)
+            loaded = self._has_loaded_thread(rpc, thread_id)
             matches = [
                 info
                 for archived in (False, True)
@@ -385,8 +413,7 @@ class CodexDriver:
             if len(matches) > 1 or (loaded and matches and matches[0].archived):
                 raise RpcDisconnectedError("Ambiguous Codex session state")
             if loaded:
-                row = rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False})
-                info = self._session(row.get("thread"))
+                info = self._read_thread_summary(rpc, thread_id)
                 if not same_session_id(info.id, thread_id):
                     raise RpcDisconnectedError("Codex session identity mismatch")
                 return replace(info, id=thread_id)
@@ -399,41 +426,62 @@ class CodexDriver:
             return []
         result = []
         with ProxyRpc(self.command, self.timeout) as rpc:
-            cursor: str | None = None
-            seen: set[str] = set()
             loaded: set[str] = set()
-            while True:
-                page = rpc.call("thread/loaded/list", {"cursor": cursor, "limit": 100})
-                ids = page.get("data")
-                if not isinstance(ids, list) or any(not isinstance(sid, str) for sid in ids):
-                    raise RpcDisconnectedError("Invalid loaded Codex session list")
+            for ids in self._iter_loaded_pages(rpc):
                 loaded.update(session_ids.intersection(ids))
-                cursor = page.get("nextCursor")
-                if cursor is None or loaded == session_ids:
+                if loaded == session_ids:
                     break
-                if not isinstance(cursor, str) or not cursor or cursor in seen:
-                    raise RpcDisconnectedError("Invalid loaded Codex pagination cursor")
-                seen.add(cursor)
             for session_id in sorted(loaded):
-                row = rpc.call("thread/read", {"threadId": session_id, "includeTurns": False})
-                info = self._session(row.get("thread"))
+                info = self._read_thread_summary(rpc, session_id)
                 if info.id != session_id:
                     raise RpcDisconnectedError("Loaded Codex session identity mismatch")
                 result.append(info)
         return result
 
+    def _read_thread_summary(self, rpc: ProxyRpc, thread_id: str) -> SessionInfo:
+        result = rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False})
+        return self._session(result.get("thread"))
+
     def inspect(self, thread_id: str, *, check_archived: bool = False) -> SessionInfo:
         with ProxyRpc(self.command, self.timeout) as rpc:
-            result = rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False})
-            info = self._session(result.get("thread"))
+            info = self._read_thread_summary(rpc, thread_id)
             if not check_archived or info.id != thread_id:
                 return info
             working_path = normalize_workspace_path(info.cwd) if info.cwd is not None else None
-            archived = any(
-                entry.id == thread_id
-                for entry in self._session_history(rpc, working_path, archived=True)
+            archived = self._has_thread_history(
+                rpc, thread_id, archived=True, working_path=working_path
             )
             return replace(info, archived=archived)
+
+    def inspect_sessions(
+        self,
+        thread_ids: Sequence[str],
+        *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict[str, SessionInfo | Exception]:
+        unique_ids = list(dict.fromkeys(thread_ids))
+        if not unique_ids or (cancelled is not None and cancelled()):
+            return {}
+        results: dict[str, SessionInfo | Exception] = {}
+        with ProxyRpc(self.command, self.timeout) as rpc:
+            for index, thread_id in enumerate(unique_ids):
+                if cancelled is not None and cancelled():
+                    return results
+                try:
+                    results[thread_id] = self._read_thread_summary(rpc, thread_id)
+                except (
+                    ConnectionError,
+                    TimeoutError,
+                    RpcDisconnectedError,
+                    ConnectionClosed,
+                    OSError,
+                ) as exc:
+                    for remaining_id in unique_ids[index:]:
+                        results[remaining_id] = exc
+                    break
+                except Exception as exc:
+                    results[thread_id] = exc
+        return results
 
     def model_catalog(self, thread_id: str) -> SessionModelCatalog:
         try:

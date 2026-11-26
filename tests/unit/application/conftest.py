@@ -98,6 +98,7 @@ def repositories(room_state: RoomState) -> Mock:
     channels.list_active.side_effect = lambda room_id, *, workspace_path="": [
         default_channel(room_id, room_state.channel_id, workspace_path=workspace_path)
     ]
+    channels.active_channel_ids.return_value = {(room_state.room.id, room_state.channel_id)}
     channels.active_names.return_value = {"默认"}
     channels.worktree_paths.return_value = []
 

@@ -13,6 +13,12 @@ export function queueChangedSince(events: RoomEvent[], after: number): boolean {
   );
 }
 
+export type RoomEventUpdateOptions = {
+  metadataEventId?: number;
+  activityEventId?: number;
+  fetchMetadata?: typeof fetchRoomMetadata;
+};
+
 export async function loadRoomEventUpdates(
   roomId: string,
   channelId: string,
@@ -20,17 +26,25 @@ export async function loadRoomEventUpdates(
   query: MessageQuery,
   retainedIds: Set<string>,
   signal?: AbortSignal,
-): Promise<{ state: RoomActivity | RoomMetadata; messages: RoomMessage[] }> {
+  options?: RoomEventUpdateOptions,
+): Promise<{ state: RoomActivity | RoomMetadata | undefined; messages: RoomMessage[] }> {
   const messageIds = [
     ...new Set(events.flatMap((event) => (event.messageId ? [event.messageId] : []))),
   ];
-  const resourcesChanged = events.some((event) =>
-    ["room", "member", "session"].includes(event.kind),
+  const metadataEventId = options?.metadataEventId ?? 0;
+  const activityEventId = options?.activityEventId ?? 0;
+  const fetchMetadata = options?.fetchMetadata ?? fetchRoomMetadata;
+  const resourcesChanged = events.some(
+    (event) =>
+      ["room", "member", "session"].includes(event.kind) && event.eventId > metadataEventId,
   );
+  const activityChanged = events.some((event) => event.eventId > activityEventId);
   const [state, messages] = await Promise.all([
     resourcesChanged
-      ? fetchRoomMetadata(roomId, signal, channelId)
-      : fetchRoomActivity(roomId, signal, channelId),
+      ? fetchMetadata(roomId, signal, channelId)
+      : activityChanged
+        ? fetchRoomActivity(roomId, signal, channelId)
+        : Promise.resolve(undefined),
     messageIds.length
       ? fetchRoomMessageUpdates(
           roomId,

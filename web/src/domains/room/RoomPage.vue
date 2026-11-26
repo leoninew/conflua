@@ -33,12 +33,17 @@
           "
         />
         <MemberPanel
+          :key="composerScope"
           v-model:members="activeAgents"
+          v-model:groups="orderedGroups"
+          v-model:tree-order="treeOrder"
           :snapshot="snapshot"
           :busy="sending || saving || clearing"
           :selected-member-id="selectedMemberId"
+          :selected-group-id="selectedGroupId"
           :interrupting-member-ids="interruptingMemberIds"
-          @move="moveMember"
+          @move-member-group="moveMemberToGroup"
+          @move-group="moveGroupToParent"
           @interrupt="interruptMember"
           @delete-member="openDelete({ kind: 'member', node: $event })"
           @select="
@@ -47,7 +52,23 @@
           "
           @add-member="
             closeNavigation();
-            openMemberSetup();
+            openMemberSetup(undefined);
+          "
+          @create-group="
+            closeNavigation();
+            openMemberGroup();
+          "
+          @select-group="
+            roomPanel.selectGroup($event);
+            closeNavigation();
+          "
+          @add-member-to-group="
+            closeNavigation();
+            openMemberSetup($event.id);
+          "
+          @edit-member="
+            closeNavigation();
+            editMember($event);
           "
         />
       </aside>
@@ -149,6 +170,7 @@
         :channel-id="currentChannelId!"
         :room-id="snapshot.room.id"
         :members="orderedMembers"
+        :groups="orderedGroups"
         :sessions="snapshot.sessions"
         :reply-to="replyTo"
         :sending="sending || clearing"
@@ -166,6 +188,7 @@
         :message="detailMessage"
         :channel="detailChannel"
         :member="detailMember"
+        :group="detailGroup"
         :members="orderedMembers"
         :sessions="snapshot.sessions"
         :busy="sending || saving || clearing"
@@ -174,6 +197,8 @@
         @edit-channel="editChannel"
         @delete-channel="openDelete({ kind: 'channel', node: $event })"
         @edit-member="editMember"
+        @edit-group="openMemberGroup($event)"
+        @delete-group="openDelete({ kind: 'group', node: $event })"
         @select-member="composer?.selectOnlyMember($event)"
         @delete-member="openDelete({ kind: 'member', node: $event })"
       >
@@ -225,6 +250,8 @@
     :sessions-error="sessionsError"
     :room-id="currentRoomId"
     :channel-id="currentChannelId"
+    :groups="orderedGroups"
+    :group-id="newMemberGroupId"
     :new-session-created="!!newMemberSessionId"
     @close="setupMode = undefined"
     @create-member="saveNewMember"
@@ -233,10 +260,20 @@
   <MemberEditDialog
     :member="editingMember"
     :linked-session="snapshot?.sessions.find((session) => session.id === editingMember?.sessionId)"
+    :groups="orderedGroups"
     :saving="saving"
     :error="setupError"
     @close="editingMember = undefined"
     @save="saveMember"
+  />
+  <MemberGroupDialog
+    :open="groupDialogOpen"
+    :group="editingGroup"
+    :groups="orderedGroups"
+    :saving="saving"
+    :error="setupError"
+    @close="groupDialogOpen = false"
+    @save="saveMemberGroup"
   />
   <RoomDeleteDialog
     :target="deleteTarget"
@@ -289,6 +326,7 @@
   import { useChannelOrder } from "@/domains/channel/useChannelOrder";
   import { useChannelArchive } from "@/domains/channel/useChannelArchive";
   import MemberEditDialog from "@/domains/room/MemberEditDialog.vue";
+  import MemberGroupDialog from "@/domains/room/MemberGroupDialog.vue";
   import MemberPanel from "@/domains/room/MemberPanel.vue";
   import MessageDetails from "@/domains/room/MessageDetails.vue";
   import MessageQueue from "@/domains/room/MessageQueue.vue";
@@ -321,6 +359,9 @@
     fetchRoomSessions,
     removeRoomMember,
     updateRoomMember,
+    saveRoomMemberGroup,
+    updateRoomMemberGroup,
+    deleteRoomMemberGroup,
   } from "@/services/roomApi";
   import type {
     NewMember,
@@ -332,6 +373,8 @@
     RoomMetadata,
     SessionCandidate,
     UpdateMember,
+    MemberGroup,
+    SaveMemberGroup,
   } from "@/services/roomApi";
   import { subscribeRoomEvents } from "@/services/roomEvents";
   import type { Channel, UpdateChannel } from "@/services/channelApi";
@@ -374,7 +417,8 @@
   const {
     members: orderedMembers,
     activeAgents,
-    moveMember,
+    groups: orderedGroups,
+    treeOrder,
   } = useRoomResourceOrder(
     () => snapshot.value,
     () => currentChannelId.value,
@@ -386,6 +430,7 @@
   const roomPanel = useRoomPanel(() => visibleMessages.value);
   const {
     selectedMemberId,
+    selectedGroupId,
     target: detailTarget,
     message: detailMessage,
     drawerOpen,
@@ -408,7 +453,7 @@
     () => currentChannelId.value,
     async (roomId, channelId) => {
       await fetchRoomSessions(roomId, undefined, channelId);
-      const metadata = await fetchRoomMetadata(roomId, undefined, channelId);
+      const metadata = await loadChannelMetadata(roomId, channelId, undefined, true);
       roomsStore.syncMetadata(metadata, channelId);
     },
   );
@@ -437,6 +482,12 @@
     const target = detailTarget.value;
     return target?.kind === "channel"
       ? availableChannels.value.find((channel) => channel.id === target.id)
+      : undefined;
+  });
+  const detailGroup = computed(() => {
+    const target = detailTarget.value;
+    return target?.kind === "group"
+      ? (snapshot.value?.groups ?? []).find((group) => group.id === target.id)
       : undefined;
   });
   const loading = ref(true);
@@ -492,6 +543,11 @@
   );
   const setupMode = ref<"member">();
   const editingMember = ref<Member>();
+  const editingGroup = ref<MemberGroup>();
+  const groupDialogOpen = ref(false);
+  watch(requestScope, () => {
+    groupDialogOpen.value = false;
+  });
   const editingChannel = ref<Channel>();
   const deleteTarget = ref<ResourceDeleteTarget>();
   const saving = ref(false);
@@ -512,6 +568,7 @@
   const clearError = ref<MessageDescriptor | null>(null);
   const setupError = ref<MessageDescriptor | null>(null);
   const newMemberSessionId = ref<string>();
+  const newMemberGroupId = ref<string>();
   const memberDeleteLocked = ref(false);
   const memberDeleted = ref(false);
   const deleteSessionBindings = ref<SessionBinding[]>([]);
@@ -528,6 +585,7 @@
   let sessionsController: AbortController | undefined;
   let refreshController: AbortController | undefined;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingMetadataFetch: { scope: string; promise: Promise<RoomMetadata> } | undefined;
 
   function filters(): MessageQuery {
     return {
@@ -624,14 +682,22 @@
           filters(),
           retainedIds,
           signal,
+          {
+            metadataEventId: roomsStore.metadataVersion(roomId, channelId),
+            activityEventId: roomsStore.activityVersion(roomId, channelId),
+            fetchMetadata: (targetRoomId, eventSignal, targetChannelId) =>
+              loadChannelMetadata(targetRoomId, targetChannelId, eventSignal),
+          },
         );
         if (version !== loadVersion) {
           return;
         }
-        if ("room" in state) {
-          roomsStore.syncMetadata(state, channelId);
-        } else {
-          roomsStore.syncActivity(roomId, state, channelId);
+        if (state) {
+          if ("room" in state) {
+            roomsStore.syncMetadata(state, channelId);
+          } else {
+            roomsStore.syncActivity(roomId, state, channelId);
+          }
         }
         queueCursor.advance(page);
         if (clearUnavailableFilters()) {
@@ -666,6 +732,12 @@
     if (
       target?.kind === "member" &&
       !activeMembers.value.some((member) => member.id === target.id)
+    ) {
+      roomPanel.closeDetails();
+    }
+    if (
+      target?.kind === "group" &&
+      !(snapshot.value?.groups ?? []).some((group) => group.id === target.id)
     ) {
       roomPanel.closeDetails();
     }
@@ -1074,10 +1146,11 @@
     }
   }
 
-  function openMemberSetup(): void {
+  function openMemberSetup(groupId?: string): void {
     setupError.value = null;
     editingMember.value = undefined;
     deleteTarget.value = undefined;
+    newMemberGroupId.value = groupId;
     setupMode.value = "member";
     newMemberSessionId.value = undefined;
     void loadSessions();
@@ -1179,6 +1252,113 @@
     setupMode.value = undefined;
   }
 
+  function openMemberGroup(group?: MemberGroup): void {
+    if (saving.value) {
+      return;
+    }
+    setupError.value = null;
+    editingGroup.value = group;
+    groupDialogOpen.value = true;
+  }
+
+  async function saveMemberGroup(
+    groupId: string | undefined,
+    request: SaveMemberGroup,
+  ): Promise<void> {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    const scope = requestScope.value;
+    if (!groupDialogOpen.value || saving.value || !roomId || !channelId || !scope) {
+      return;
+    }
+    await saveSetup(async () => {
+      await saveRoomMemberGroup(roomId, channelId, request, groupId);
+      if (scope === requestScope.value) {
+        groupDialogOpen.value = false;
+      }
+      try {
+        applyResourceChange(
+          await loadChannelMetadata(roomId, channelId, undefined, true),
+          channelId,
+        );
+      } catch (caught) {
+        toasts.error(describeApiError(caught, "errors.roomLoad"));
+      }
+    }, "groups.saved");
+  }
+
+  async function moveMemberToGroup(memberId: string, groupId: string | null): Promise<void> {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    const member = snapshot.value?.members.find((candidate) => candidate.id === memberId);
+    if (
+      !roomId ||
+      !channelId ||
+      !requestScope.value ||
+      sending.value ||
+      clearing.value ||
+      !member ||
+      member.kind !== "agent" ||
+      member.deletedAt ||
+      (member.groupId ?? null) === groupId
+    ) {
+      return;
+    }
+    await saveSetup(async () => {
+      try {
+        const result = await updateRoomMember(roomId, memberId, { groupId }, channelId);
+        applyResourceChange(result.metadata, channelId);
+      } catch (caught) {
+        await refreshMemberTreeMetadata(roomId, channelId);
+        throw caught;
+      }
+    }, "notice.memberSaved");
+  }
+
+  async function moveGroupToParent(groupId: string, parentGroupId: string | null): Promise<void> {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    const group = snapshot.value?.groups?.find((candidate) => candidate.id === groupId);
+    if (
+      !roomId ||
+      !channelId ||
+      !requestScope.value ||
+      sending.value ||
+      clearing.value ||
+      !group ||
+      group.parentGroupId === parentGroupId
+    ) {
+      return;
+    }
+    await saveSetup(async () => {
+      try {
+        await updateRoomMemberGroup(roomId, channelId, groupId, { parentGroupId });
+      } catch (caught) {
+        await refreshMemberTreeMetadata(roomId, channelId);
+        throw caught;
+      }
+      if (!(await refreshMemberTreeMetadata(roomId, channelId, true))) {
+        toasts.error({ key: "groups.moveRefreshFailed" });
+      }
+    }, "groups.saved");
+  }
+
+  async function refreshMemberTreeMetadata(
+    roomId: string,
+    channelId: string,
+    forceNew = false,
+  ): Promise<boolean> {
+    try {
+      applyResourceChange(
+        await loadChannelMetadata(roomId, channelId, undefined, forceNew),
+        channelId,
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function openDelete(target: ResourceDeleteTarget): void {
     if (target.kind === "channel" && target.node.isDefault) {
       return;
@@ -1264,6 +1444,34 @@
     } finally {
       saving.value = false;
     }
+  }
+
+  function loadChannelMetadata(
+    roomId: string,
+    channelId: string,
+    signal?: AbortSignal,
+    forceNew = false,
+  ): Promise<RoomMetadata> {
+    const scope = roomsStore.snapshotKey(roomId, channelId);
+    if (forceNew && pendingMetadataFetch?.scope === scope) {
+      pendingMetadataFetch = undefined;
+    }
+    if (pendingMetadataFetch?.scope === scope && !signal?.aborted) {
+      return pendingMetadataFetch.promise;
+    }
+    if (signal) {
+      return fetchRoomMetadata(roomId, signal, channelId);
+    }
+    const entry = {
+      scope,
+      promise: fetchRoomMetadata(roomId, undefined, channelId).finally(() => {
+        if (pendingMetadataFetch === entry) {
+          pendingMetadataFetch = undefined;
+        }
+      }),
+    };
+    pendingMetadataFetch = entry;
+    return entry.promise;
   }
 
   function applyResourceChange(metadata: RoomMetadata, channelId: string): void {
@@ -1381,6 +1589,22 @@
         toasts.success({ key: "notice.channelDeleted" });
         return;
       }
+      if (target.kind === "group") {
+        await deleteRoomMemberGroup(roomId, channelId, target.node.id);
+        applyResourceChange(
+          await loadChannelMetadata(roomId, channelId, undefined, true),
+          channelId,
+        );
+        toasts.success({ key: "groups.deleted" });
+        if (current()) {
+          deleteTarget.value = undefined;
+          groupDialogOpen.value = false;
+          if (detailTarget.value?.kind === "group" && detailTarget.value.id === target.node.id) {
+            roomPanel.closeDetails();
+          }
+        }
+        return;
+      }
       const sessionId = target.kind === "member" ? target.node.sessionId : null;
       const result = await removeRoomMember(
         roomId,
@@ -1390,7 +1614,12 @@
       );
       applyResourceChange(result.metadata, channelId);
       toasts.success({
-        key: result.sessionClose ? "notice.memberDeletedAndClosed" : "notice.memberDeleted",
+        key:
+          result.sessionClose?.status === "not_found"
+            ? "notice.memberDeletedSessionNotFound"
+            : result.sessionClose
+              ? "notice.memberDeletedAndClosed"
+              : "notice.memberDeleted",
       });
       if (current()) {
         deleteTarget.value = undefined;

@@ -8,6 +8,7 @@ from conflua.application.dto.messages import (
     CreateMessage,
 )
 from conflua.application.errors.delivery import QueueRejectedError
+from conflua.application.members.groups import active_member_groups
 from conflua.application.persistence import (
     Repositories,
     enrich_messages,
@@ -58,6 +59,7 @@ class MessageService:
         sender = publisher_member(members, member_id)
         validate_sender_targets(sender, request.mentioned_member_ids)
         mentions = list(dict.fromkeys(request.mentioned_member_ids))
+        group_ids = list(dict.fromkeys(request.mentioned_group_ids))
         existing = repos.messages.publication(
             room.id, channel.id, sender.id, request.publication_id
         )
@@ -70,6 +72,7 @@ class MessageService:
                 existing,
                 content=request.content,
                 mentions=mentions,
+                group_ids=group_ids,
                 reply_to_message_id=request.reply_to_message_id,
                 capabilities=request.capabilities,
             )
@@ -83,6 +86,8 @@ class MessageService:
             state,
             content=request.content,
             mentioned_member_ids=mentions,
+            mentioned_group_ids=group_ids,
+            groups=active_member_groups(repos, room.id, channel.id) if group_ids else None,
             sender_id=sender.id,
             sender_name=sender.name,
             created_at=datetime.now(UTC),

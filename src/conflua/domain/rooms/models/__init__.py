@@ -7,11 +7,12 @@ from conflua.domain.rooms.models.capabilities import (
 )
 from conflua.domain.rooms.models.delivery import Delivery, SubmissionFailure, SubmissionMethod
 from conflua.domain.rooms.models.inline import InlineImage, InlineSkill
-from conflua.domain.rooms.models.messages import Message
+from conflua.domain.rooms.models.messages import Message, MessageGroupMention
 from conflua.domain.rooms.models.rooms import (
     Channel,
     ChannelStatus,
     Member,
+    MemberGroup,
     Room,
     RoomChangeKind,
     RoomState,
@@ -28,7 +29,9 @@ __all__ = [
     "InlineSkill",
     "McpServerReference",
     "Member",
+    "MemberGroup",
     "Message",
+    "MessageGroupMention",
     "Room",
     "RoomChangeKind",
     "RoomModel",

@@ -6,14 +6,18 @@ import pytest
 
 from conflua.application.dto.members import (
     BindMember,
+    ClosedSession,
     CreateMember,
     CreateSessionRequest,
+    RemoveMemberRequest,
     SessionChannel,
     SessionInfo,
     SessionStatus,
 )
 from conflua.application.errors.members import (
+    MemberRemovalPartialError,
     SessionBindingUnavailableError,
+    SessionCloseRejectedError,
     SessionCreationRejectedError,
     SessionCreationUnknownError,
     SessionUnavailableError,
@@ -349,16 +353,25 @@ def test_presence_failure_records_unknown_and_continues_other_members(
         if member.id in {"frontend-worker", "backend-worker"}
     ]
 
-    def inspect(session_id: str) -> SessionInfo:
+    def inspect_sessions(
+        session_ids: list[str], *, cancelled: object = None
+    ) -> dict[str, SessionInfo | Exception]:
+        del cancelled
         room_scope.read.return_value.__exit__.assert_called_once()
-        info = SessionInfo(session_id, "codex", "Original", "idle")
-        if session_id == "backend-worker-session":
-            return info
-        if failure == "unavailable":
-            raise TimeoutError("upstream unavailable")
-        return replace(info, id="different")
+        assert list(session_ids) == ["frontend-worker-session", "backend-worker-session"]
+        backend = SessionInfo("backend-worker-session", "codex", "Original", "idle")
+        frontend = SessionInfo("frontend-worker-session", "codex", "Original", "idle")
+        failed_entry: SessionInfo | Exception = (
+            TimeoutError("upstream unavailable")
+            if failure == "unavailable"
+            else replace(frontend, id="different")
+        )
+        return {
+            "frontend-worker-session": failed_entry,
+            "backend-worker-session": backend,
+        }
 
-    session_driver.inspect.side_effect = inspect
+    session_driver.inspect_sessions.side_effect = inspect_sessions
     MemberService(room_scope, operation_guard, session_driver).refresh_presence(
         logging.getLogger("tests.member-presence"), lambda: False
     )
@@ -372,6 +385,7 @@ def test_presence_failure_records_unknown_and_continues_other_members(
     assert "未能核验" in failed.args[5]
     assert failed.kwargs["refresh_cutoff"] < failed.args[6]
     assert observations["backend-worker"].args[4] == "available"
+    session_driver.inspect.assert_not_called()
     session_driver.list_sessions.assert_not_called()
     repositories.members.list_sessions.assert_not_called()
 
@@ -393,10 +407,14 @@ def test_presence_failure_logs_once_until_the_session_recovers(
         )
     ]
     first_error = TimeoutError("upstream unavailable")
-    session_driver.inspect.side_effect = [
-        first_error,
-        TimeoutError("still unavailable"),
-        SessionInfo("frontend-worker-session", "codex", "Original", "idle"),
+    session_driver.inspect_sessions.side_effect = [
+        {"frontend-worker-session": first_error},
+        {"frontend-worker-session": TimeoutError("still unavailable")},
+        {
+            "frontend-worker-session": SessionInfo(
+                "frontend-worker-session", "codex", "Original", "idle"
+            )
+        },
     ]
     logger = Mock(spec=logging.Logger)
     service = MemberService(room_scope, operation_guard, session_driver)
@@ -411,6 +429,114 @@ def test_presence_failure_logs_once_until_the_session_recovers(
     )
     logger.exception.assert_not_called()
     assert "frontend-worker-session" not in service.unavailable_presence_sessions
+
+
+def test_refresh_presence_skips_archived_channels_and_deleted_rooms(
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    session_driver: Mock,
+) -> None:
+    repositories.channels.active_channel_ids.return_value = {("conflua", "channel-default")}
+    repositories.members.all_active_bindings.side_effect = None
+    repositories.members.all_active_bindings.return_value = [
+        ("conflua", "channel-archived", "m1", "Archived", "archived-session"),
+        ("deleted-room", "channel-default", "m2", "Deleted", "deleted-session"),
+    ]
+    service = MemberService(room_scope, operation_guard, session_driver)
+    service.refresh_presence(logging.getLogger("tests.member-presence"), lambda: False)
+
+    session_driver.inspect_sessions.assert_not_called()
+    repositories.members.save_observation.assert_not_called()
+
+
+def test_refresh_presence_marks_all_unknown_when_batch_rpc_fails(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    session_driver: Mock,
+) -> None:
+    repositories.members.all_active_bindings.side_effect = None
+    repositories.members.all_active_bindings.return_value = [
+        (
+            "conflua",
+            "channel-default",
+            "frontend-worker",
+            "frontend-worker",
+            "frontend-worker-session",
+        )
+    ]
+    room_state.members = [m for m in room_state.members if m.id == "frontend-worker"]
+    error = TimeoutError("daemon unreachable")
+    session_driver.inspect_sessions.side_effect = error
+    logger = Mock(spec=logging.Logger)
+    service = MemberService(room_scope, operation_guard, session_driver)
+
+    service.refresh_presence(logger, lambda: False)
+
+    logger.warning.assert_called_once_with(
+        "Member presence unavailable session=%s reason=%s",
+        "frontend-worker-session",
+        error,
+    )
+    saved = repositories.members.save_observation.call_args.args
+    assert saved[2] == "frontend-worker" and saved[4] == "unknown"
+
+
+def test_remove_member_logs_warning_and_succeeds_when_codex_session_not_found(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    session_driver: Mock,
+) -> None:
+    repositories.groups.list_groups.return_value = []
+    target = next(m for m in room_state.members if m.id == "frontend-worker")
+    target.session_id = SESSION_ID
+    session_driver.close_session.side_effect = SessionCloseRejectedError(
+        "Codex 中不存在该会话或会话已失效，无需归档",
+        session_id=SESSION_ID,
+        code="session_not_found",
+    )
+    logger = Mock(spec=logging.Logger)
+    service = MemberService(room_scope, operation_guard, session_driver, logger=logger)
+
+    result = service.remove_member(
+        room_state.room.id,
+        target.id,
+        RemoveMemberRequest(close_session=True, expected_session_id=SESSION_ID),
+    )
+
+    assert result.deleted_at is not None
+    assert result.session_close == ClosedSession(session_id=SESSION_ID, status="not_found")
+    logger.warning.assert_called_once()
+
+
+def test_remove_member_raises_partial_when_codex_rejects_live_session_close(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    session_driver: Mock,
+) -> None:
+    repositories.groups.list_groups.return_value = []
+    target = next(m for m in room_state.members if m.id == "frontend-worker")
+    target.session_id = SESSION_ID
+    session_driver.close_session.side_effect = SessionCloseRejectedError(
+        "Codex 拒绝关闭会话",
+        session_id=SESSION_ID,
+        code="session_close_rejected",
+    )
+    service = MemberService(room_scope, operation_guard, session_driver)
+
+    with pytest.raises(MemberRemovalPartialError) as caught:
+        service.remove_member(
+            room_state.room.id,
+            target.id,
+            RemoveMemberRequest(close_session=True, expected_session_id=SESSION_ID),
+        )
+    assert caught.value.code == "session_close_rejected"
 
 
 def test_targeted_presence_only_saves_verified_session(

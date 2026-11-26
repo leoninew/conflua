@@ -463,3 +463,81 @@ def test_event_message_query_applies_all_filters_and_bounds_retained_ids(
 def test_activity_summarizes_new_channel(scoped_session: Session) -> None:
     activity = build_activity(SQLAlchemyRepositories(scoped_session), ROOM_ID, DEFAULT_CHANNEL)
     assert activity.summary.total_messages == 0
+
+
+def test_refresh_presence_skips_archived_channels_and_deleted_rooms(
+    scoped_session: Session,
+) -> None:
+    now = datetime.now(UTC)
+    deleted_room = "0000000000290"
+    deleted_channel = "0000000000291"
+    deleted_session = "0000000000292"
+    scoped_session.add(
+        RoomRecord(
+            id=deleted_room,
+            workspace_path="/deleted-project",
+            raw_workspace_path="/deleted-project",
+            name="Deleted Room",
+            description="",
+            is_deleted=True,
+            deleted_at=now,
+        )
+    )
+    scoped_session.add(
+        ChannelRecord(
+            room_id=deleted_room,
+            id=deleted_channel,
+            name=deleted_channel,
+            description="",
+            is_default=True,
+            workspace_kind="existing",
+        )
+    )
+    scoped_session.add(
+        SessionRecord(
+            room_id=deleted_room,
+            id=deleted_session,
+            name=deleted_session,
+            provider="codex",
+            presence="available",
+        )
+    )
+    deleted_member = Member(
+        id=deleted_session,
+        session_id=deleted_session,
+        name="DeletedMember",
+        initials="DM",
+        presence="available",
+        activity="",
+    )
+    scoped_session.add(
+        MemberRecord(
+            room_id=deleted_room,
+            channel_id=deleted_channel,
+            **deleted_member.model_dump(),
+            is_deleted=False,
+        )
+    )
+    other = scoped_session.get(ChannelRecord, (ROOM_ID, OTHER_CHANNEL))
+    assert other is not None
+    other.status = "archived"
+    other.archived_at = now
+    scoped_session.flush()
+
+    driver = Mock(spec=SessionDriver)
+    driver.inspect_sessions.return_value = {
+        CURRENT: SessionInfo(CURRENT, "codex", "Worker", "active")
+    }
+    MemberService(_SessionScope(scoped_session), _noop_guard(), driver).refresh_presence(
+        logging.getLogger("tests.query-scoping"), lambda: False
+    )
+
+    assert list(driver.inspect_sessions.call_args.args[0]) == [CURRENT]
+    current_member = SQLAlchemyRepositories(scoped_session).members.get_member(
+        ROOM_ID, DEFAULT_CHANNEL, CURRENT
+    )
+    assert current_member is not None and current_member.presence == "busy"
+    archived_member = SQLAlchemyRepositories(scoped_session).members.get_member(
+        ROOM_ID, OTHER_CHANNEL, ELSEWHERE
+    )
+    assert archived_member is not None and archived_member.presence == "available"

@@ -5,11 +5,16 @@ from sqlalchemy import Select, and_, false, func, or_, select, tuple_, update
 from sqlalchemy.sql.elements import ColumnElement
 
 from conflua.application.dto.messages import MessageUpdatesQuery
-from conflua.domain.rooms.models import Message
+from conflua.domain.rooms.errors import RoomInputError
+from conflua.domain.rooms.models import Message, MessageGroupMention
 from conflua.infrastructure.persistence.orm.dialect import literal_contains
 from conflua.infrastructure.persistence.orm.repository import SQLAlchemyRepository
-from conflua.infrastructure.persistence.schema.mappers import message_from_model
+from conflua.infrastructure.persistence.schema.mappers import (
+    message_from_model,
+    message_group_mention_from_model,
+)
 from conflua.infrastructure.persistence.schema.models import (
+    MessageGroupMentionRecord,
     MessageMentionRecord,
     MessageRecipientRecord,
     MessageRecord,
@@ -57,6 +62,19 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
             )
             .order_by(MessageMentionRecord.position)
         )
+        group_mentions: dict[str, list[MessageGroupMention]] = {}
+        for group_mention in self.scalars(
+            select(MessageGroupMentionRecord)
+            .where(
+                MessageGroupMentionRecord.room_id == room_id,
+                MessageGroupMentionRecord.channel_id == channel_id,
+                MessageGroupMentionRecord.message_id.in_(message_ids),
+            )
+            .order_by(MessageGroupMentionRecord.position)
+        ):
+            group_mentions.setdefault(group_mention.message_id, []).append(
+                message_group_mention_from_model(group_mention)
+            )
         recipients = self._relations(
             select(MessageRecipientRecord.message_id, MessageRecipientRecord.member_id)
             .where(
@@ -71,6 +89,7 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
                 record,
                 sender_name="",
                 mentioned_member_ids=mentions.get(record.id, []),
+                group_mentions=group_mentions.get(record.id, []),
                 recipient_ids=recipients.get(record.id, []),
                 deliveries=[],
             )
@@ -138,6 +157,12 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
         return self._hydrate(room_id, channel_id, [record])[0]
 
     def insert(self, room_id: str, channel_id: str, message: Message) -> None:
+        group_mention_ids = [mention.group_id for mention in message.group_mentions]
+        if message.mentioned_group_ids != group_mention_ids:
+            raise RoomInputError(
+                "消息组选择与组快照不一致",
+                code="message_group_mentions_mismatch",
+            )
         self.add(
             MessageRecord(
                 room_id=room_id,
@@ -162,6 +187,17 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
                 position=position,
             )
             for position, member_id in enumerate(message.mentioned_member_ids)
+        )
+        self.add_all(
+            MessageGroupMentionRecord(
+                room_id=room_id,
+                channel_id=channel_id,
+                message_id=message.id,
+                group_id=mention.group_id,
+                group_name=mention.name,
+                position=position,
+            )
+            for position, mention in enumerate(message.group_mentions)
         )
         self.add_all(
             MessageRecipientRecord(

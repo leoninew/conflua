@@ -69,7 +69,8 @@ make test
 ## 文档
 
 - [Conflua 使用帮助](https://leoninew.github.io/conflua/)：从聊天室派工、查看回报，到交接与审查。
-
+- [CLI 命令总览与用法](help/content/guide/agents.md#cli-commands)：完整命令树、全局参数，以及创建会话、绑定和移除成员的操作示例。
+- [MCP 工具总览](help/content/guide/agents.md#mcp-tools)：54 个 MCP 工具的作用域、组合方式，以及服务端和本机 Codex daemon 查询的区别。
 - [Windows 桌面使用指南](docs/guide/windows-desktop.md)
 - [macOS 桌面使用指南](docs/guide/macos-desktop.md)
 - [TSID 主键评估](docs/guide/tsid-primary-keys.md)

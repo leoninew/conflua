@@ -1,17 +1,22 @@
+from collections.abc import Sequence
 from copy import deepcopy
 
 from conflua.domain.rooms.models import (
     Channel,
     Delivery,
     Member,
+    MemberGroup,
     Message,
+    MessageGroupMention,
     Room,
     Session,
 )
 from conflua.infrastructure.persistence.schema.models import (
     ChannelRecord,
     DeliveryRecord,
+    MemberGroupRecord,
     MemberRecord,
+    MessageGroupMentionRecord,
     MessageRecord,
     RoomRecord,
     SessionRecord,
@@ -62,6 +67,7 @@ def member_from_model(record: MemberRecord) -> Member:
             "id": record.id,
             "name": record.name,
             "session_id": record.session_id,
+            "group_id": record.group_id,
             "kind": record.kind,
             "initials": record.initials,
             "presence": record.presence,
@@ -70,6 +76,25 @@ def member_from_model(record: MemberRecord) -> Member:
             "observed_at": record.observed_at,
             "deleted_at": record.deleted_at,
         }
+    )
+
+
+def member_group_from_model(record: MemberGroupRecord) -> MemberGroup:
+    return MemberGroup.model_validate(
+        {
+            "id": record.id,
+            "room_id": record.room_id,
+            "channel_id": record.channel_id,
+            "name": record.name,
+            "parent_group_id": record.parent_group_id,
+            "deleted_at": record.deleted_at,
+        }
+    )
+
+
+def message_group_mention_from_model(record: MessageGroupMentionRecord) -> MessageGroupMention:
+    return MessageGroupMention.model_validate(
+        {"group_id": record.group_id, "name": record.group_name}
     )
 
 
@@ -135,6 +160,7 @@ def message_from_model(
     *,
     sender_name: str,
     mentioned_member_ids: list[str],
+    group_mentions: Sequence[MessageGroupMention] = (),
     recipient_ids: list[str],
     deliveries: list[Delivery],
 ) -> Message:
@@ -147,6 +173,8 @@ def message_from_model(
         content=record.content,
         capabilities=record.capabilities,
         mentioned_member_ids=list(mentioned_member_ids),
+        mentioned_group_ids=[mention.group_id for mention in group_mentions],
+        group_mentions=list(group_mentions),
         recipient_ids=list(recipient_ids),
         reply_to_message_id=record.reply_to_message_id,
         created_at=record.created_at,

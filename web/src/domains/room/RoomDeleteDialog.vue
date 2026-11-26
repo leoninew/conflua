@@ -74,12 +74,13 @@
   import type { SessionBinding } from "@/services/api";
   import type { Channel } from "@/services/channelApi";
   import { fetchSessionBindings } from "@/services/roomApi";
-  import type { Member, Room } from "@/services/roomApi";
+  import type { Member, MemberGroup, Room } from "@/services/roomApi";
 
   export type DeleteTarget =
     | { kind: "room"; node: Room }
     | { kind: "channel"; node: Channel }
-    | { kind: "member"; node: Member };
+    | { kind: "member"; node: Member }
+    | { kind: "group"; node: MemberGroup };
 
   const props = defineProps<{
     target?: DeleteTarget;

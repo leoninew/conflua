@@ -6,6 +6,7 @@ export type Member = {
   id: string;
   kind: "human" | "agent";
   sessionId: string | null;
+  groupId?: string | null;
   name: string;
   initials: string;
   presence: "available" | "busy" | "offline" | "unknown";
@@ -155,6 +156,8 @@ export type RoomMessage = {
   content: string;
   capabilities?: CapabilityReference[];
   mentionedMemberIds: string[];
+  mentionedGroupIds?: string[];
+  groupMentions?: { groupId: string; name: string }[];
   recipientIds: string[];
   replyToMessageId: string | null;
   createdAt: string;
@@ -163,6 +166,7 @@ export type RoomMessage = {
 
 export type RoomMetadata = {
   room: Room;
+  groups?: MemberGroup[];
   members: Member[];
   sessions: Session[];
   eventId: number;
@@ -241,6 +245,7 @@ export type CreateMessage = {
   content: string;
   capabilities?: CapabilityReference[];
   mentionedMemberIds: string[];
+  mentionedGroupIds?: string[];
   replyToMessageId?: string;
 };
 
@@ -256,8 +261,11 @@ export type Room = {
 
 export type CreateRoom = { name: string; workspacePath: string };
 export type UpdateRoom = { name: string; workspacePath?: string };
-export type UpdateMember = { name: string };
+export type MemberGroup = { id: string; name: string; parentGroupId: string | null };
+export type SaveMemberGroup = { name: string; parentGroupId?: string | null };
+export type UpdateMember = { name?: string; groupId?: string | null };
 export type NewMember = UpdateMember & {
+  name: string;
   session: { kind: "new"; model: string } | { kind: "existing"; id: string };
 };
 export type Session = {
@@ -277,7 +285,7 @@ export type SessionCandidate = Session & {
 };
 export type ChangedMember = Member & { metadata: RoomMetadata };
 export type MemberRemovalResult = ChangedMember & {
-  sessionClose: { sessionId: string; status: "closed" } | null;
+  sessionClose: { sessionId: string; status: "closed" | "not_found" } | null;
 };
 export type CodexSession = {
   id: string;
@@ -530,6 +538,42 @@ export async function unbindRoomMember(
   return data;
 }
 
+export async function saveRoomMemberGroup(
+  roomId: string,
+  channelId: string,
+  request: SaveMemberGroup,
+  groupId?: string,
+): Promise<void> {
+  const path = roomResourcePath(roomId, channelId, "/member/group");
+  if (groupId === undefined) {
+    await apiClient.post(path, request);
+  } else {
+    await updateRoomMemberGroup(roomId, channelId, groupId, request);
+  }
+}
+
+export async function updateRoomMemberGroup(
+  roomId: string,
+  channelId: string,
+  groupId: string,
+  request: Partial<SaveMemberGroup>,
+): Promise<void> {
+  await apiClient.patch(
+    roomResourcePath(roomId, channelId, `/member/group/${encodeURIComponent(groupId)}`),
+    request,
+  );
+}
+
+export async function deleteRoomMemberGroup(
+  roomId: string,
+  channelId: string,
+  groupId: string,
+): Promise<void> {
+  await apiClient.delete(
+    roomResourcePath(roomId, channelId, `/member/group/${encodeURIComponent(groupId)}`),
+  );
+}
+
 export async function fetchRoomSessions(
   roomId: string,
   signal: AbortSignal | undefined,
@@ -581,7 +625,8 @@ export async function removeRoomMember(
     !data.deletedAt ||
     !data.metadata ||
     (request.closeSession && data.sessionId
-      ? data.sessionClose?.sessionId !== data.sessionId || data.sessionClose.status !== "closed"
+      ? data.sessionClose?.sessionId !== data.sessionId ||
+        (data.sessionClose.status !== "closed" && data.sessionClose.status !== "not_found")
       : data.sessionClose !== null)
   ) {
     throw new ApiClientError("Invalid member removal receipt.", "contract_mismatch");

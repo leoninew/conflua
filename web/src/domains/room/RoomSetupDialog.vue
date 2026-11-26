@@ -28,6 +28,15 @@
             {{ translateMessage(errors.name) }}
           </p>
         </div>
+        <MemberGroupSelect
+          v-if="mode === 'member' && (groups?.length || groupId !== null)"
+          id="setup-member-group"
+          v-model="groupId"
+          :label="t('groups.label')"
+          :empty-label="t('groups.ungrouped')"
+          :groups="groups ?? []"
+          :disabled="saving"
+        />
         <div v-if="mode === 'room'" class="setup-field">
           <label for="setup-path"
             >{{ t("setup.workspacePath") }} <span class="required-mark">*</span></label
@@ -54,11 +63,66 @@
           class="setup-field"
         >
           <TabsList class="member-session-tabs" :aria-label="t('setup.sessionSource')">
+            <TabsTrigger value="new" :disabled="saving">{{ t("setup.newSession") }}</TabsTrigger>
             <TabsTrigger value="existing" :disabled="saving">{{
               t("setup.existingSession")
             }}</TabsTrigger>
-            <TabsTrigger value="new" :disabled="saving">{{ t("setup.newSession") }}</TabsTrigger>
           </TabsList>
+          <TabsContent value="new" class="setup-field">
+            <div class="setup-field-heading">
+              <span id="setup-model-label">
+                {{ t("models.label") }} <span class="required-mark" aria-hidden="true">*</span>
+              </span>
+              <AppButton
+                v-if="modelsError || (!modelsLoading && !models.length)"
+                variant="plain"
+                class="session-reload"
+                :disabled="saving"
+                @click="loadModels"
+              >
+                {{ t("setup.refreshModels") }}
+              </AppButton>
+            </div>
+            <AppLoading v-if="modelsLoading" class="session-state">{{
+              t("models.loading")
+            }}</AppLoading>
+            <p v-else-if="modelsError" class="field-error" role="alert">
+              {{ translateMessage(modelsError) }}
+            </p>
+            <p v-else-if="!models.length" class="session-state">{{ t("setup.noModels") }}</p>
+            <RadioGroupRoot
+              v-else
+              v-model="model"
+              class="session-candidate-list"
+              :disabled="saving || newSessionCreated"
+              aria-labelledby="setup-model-label"
+              aria-required="true"
+              :aria-invalid="!!errors.model"
+              :aria-describedby="errors.model ? 'setup-model-error' : undefined"
+            >
+              <RadioGroupItem
+                v-for="option in models"
+                :key="option.id"
+                :value="option.model"
+                class="session-candidate session-candidate-choice"
+              >
+                <span class="session-candidate-heading">
+                  <span class="session-candidate-name" :title="option.displayName">
+                    {{ option.displayName }}
+                  </span>
+                  <span
+                    class="session-candidate-meta session-candidate-text model-candidate-code"
+                    :title="option.model"
+                  >
+                    {{ option.model }}
+                  </span>
+                </span>
+              </RadioGroupItem>
+            </RadioGroupRoot>
+            <p v-if="errors.model" id="setup-model-error" class="field-error">
+              {{ translateMessage(errors.model) }}
+            </p>
+          </TabsContent>
           <TabsContent value="existing" class="setup-field">
             <AppButton
               v-if="!sessionsLoading"
@@ -152,61 +216,6 @@
               </CollapsibleContent>
             </CollapsibleRoot>
           </TabsContent>
-          <TabsContent value="new" class="setup-field">
-            <div class="setup-field-heading">
-              <span id="setup-model-label">
-                {{ t("models.label") }} <span class="required-mark" aria-hidden="true">*</span>
-              </span>
-              <AppButton
-                v-if="modelsError || (!modelsLoading && !models.length)"
-                variant="plain"
-                class="session-reload"
-                :disabled="saving"
-                @click="loadModels"
-              >
-                {{ t("setup.refreshModels") }}
-              </AppButton>
-            </div>
-            <AppLoading v-if="modelsLoading" class="session-state">{{
-              t("models.loading")
-            }}</AppLoading>
-            <p v-else-if="modelsError" class="field-error" role="alert">
-              {{ translateMessage(modelsError) }}
-            </p>
-            <p v-else-if="!models.length" class="session-state">{{ t("setup.noModels") }}</p>
-            <RadioGroupRoot
-              v-else
-              v-model="model"
-              class="session-candidate-list"
-              :disabled="saving || newSessionCreated"
-              aria-labelledby="setup-model-label"
-              aria-required="true"
-              :aria-invalid="!!errors.model"
-              :aria-describedby="errors.model ? 'setup-model-error' : undefined"
-            >
-              <RadioGroupItem
-                v-for="option in models"
-                :key="option.id"
-                :value="option.model"
-                class="session-candidate session-candidate-choice"
-              >
-                <span class="session-candidate-heading">
-                  <span class="session-candidate-name" :title="option.displayName">
-                    {{ option.displayName }}
-                  </span>
-                  <span
-                    class="session-candidate-meta session-candidate-text model-candidate-code"
-                    :title="option.model"
-                  >
-                    {{ option.model }}
-                  </span>
-                </span>
-              </RadioGroupItem>
-            </RadioGroupRoot>
-            <p v-if="errors.model" id="setup-model-error" class="field-error">
-              {{ translateMessage(errors.model) }}
-            </p>
-          </TabsContent>
         </TabsRoot>
         <p v-if="error" class="field-error" role="alert">
           {{ translateMessage(error) }}
@@ -252,10 +261,12 @@
   import AppInput from "@/components/AppInput.vue";
   import AppLoading from "@/components/AppLoading.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
+  import MemberGroupSelect from "@/domains/room/MemberGroupSelect.vue";
   import { describeApiError } from "@/services/api";
   import { fetchSessionModels } from "@/services/roomApi";
   import type {
     CreateRoom,
+    MemberGroup,
     NewMember,
     Room,
     SessionCandidate,
@@ -271,10 +282,12 @@
     saving: boolean;
     error: MessageDescriptor | null;
     sessions?: SessionCandidate[];
+    groups?: MemberGroup[];
     sessionsLoading?: boolean;
     sessionsError?: MessageDescriptor | null;
     roomId?: string;
     channelId?: string;
+    groupId?: string;
     newSessionCreated?: boolean;
   }>();
   const emit = defineEmits<{
@@ -293,8 +306,9 @@
   const modelsError = ref<MessageDescriptor | null>(null);
   const modelsController = new AbortController();
   onScopeDispose(() => modelsController.abort());
-  const sessionSource = ref("existing");
+  const sessionSource = ref("new");
   const sessionId = ref("");
+  const groupId = ref<string | null>(props.groupId ?? null);
   const unavailableOpen = ref(false);
   const workspacePath = ref(props.room?.rawWorkspacePath ?? "");
   const errors = ref<Record<string, MessageDescriptor>>({});
@@ -380,15 +394,25 @@
     );
   }
 
-  watch([() => props.mode, () => props.channelId, () => props.roomId, () => props.room?.id], () => {
-    name.value = props.room?.name ?? "";
-    model.value = "";
-    sessionSource.value = "existing";
-    sessionId.value = "";
-    unavailableOpen.value = false;
-    workspacePath.value = props.room?.rawWorkspacePath ?? "";
-    errors.value = {};
-  });
+  watch(
+    [
+      () => props.mode,
+      () => props.channelId,
+      () => props.roomId,
+      () => props.room?.id,
+      () => props.groupId,
+    ],
+    () => {
+      name.value = props.room?.name ?? "";
+      model.value = modelCatalog.value?.[0]?.model ?? "";
+      sessionSource.value = "new";
+      sessionId.value = "";
+      groupId.value = props.groupId ?? null;
+      unavailableOpen.value = false;
+      workspacePath.value = props.room?.rawWorkspacePath ?? "";
+      errors.value = {};
+    },
+  );
 
   watch(
     choosingModel,
@@ -478,7 +502,9 @@
     if (props.mode === "member" && !choosingModel.value && !sessionId.value) {
       errors.value.session = { key: "validation.session" };
     }
-    if (Object.keys(errors.value).length) {
+    const invalidGroup =
+      groupId.value !== null && !props.groups?.some(({ id }) => id === groupId.value);
+    if (Object.keys(errors.value).length || (props.mode === "member" && invalidGroup)) {
       return;
     }
     if (props.mode === "room" && props.room) {
@@ -490,7 +516,7 @@
       const session = choosingModel.value
         ? { kind: "new" as const, model: model.value }
         : { kind: "existing" as const, id: sessionId.value };
-      emit("createMember", { name: name.value.trim(), session });
+      emit("createMember", { name: name.value.trim(), session, groupId: groupId.value });
     }
   }
 </script>

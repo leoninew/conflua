@@ -92,7 +92,7 @@
   [role="tab"]:not([aria-disabled="true"]),
   summary,
   label[for],
-  select:not(:disabled),
+  .app-select-trigger:not(:disabled),
   input[type="checkbox"]:not(:disabled),
   input[type="radio"]:not(:disabled) {
     @apply cursor-pointer;
@@ -101,7 +101,7 @@
   button:disabled,
   [aria-disabled="true"],
   [data-disabled],
-  select:disabled,
+  .app-select-trigger:disabled,
   input:disabled,
   textarea:disabled {
     @apply cursor-not-allowed;
@@ -578,6 +578,73 @@
 .setup-field-heading > label,
 .setup-field legend {
   font-weight: 500;
+}
+.app-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid hsl(var(--input));
+  border-radius: 6px;
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  font: inherit;
+  text-align: left;
+}
+.app-select-trigger:focus-visible {
+  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+  outline-offset: 2px;
+}
+.app-select-trigger[aria-invalid="true"] {
+  border-color: hsl(var(--destructive));
+}
+.app-select-trigger:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.app-select-trigger svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  color: hsl(var(--muted-foreground));
+}
+.app-select-content {
+  z-index: 60;
+  min-width: var(--reka-popper-anchor-width, 12rem);
+  max-width: calc(100vw - 24px);
+  overflow: hidden;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  box-shadow: 0 8px 24px hsl(222 30% 10% / 0.14);
+}
+.app-select-viewport {
+  max-height: min(280px, calc(100dvh - 24px));
+  padding: 4px;
+  overflow-y: auto;
+}
+.app-select-item {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  outline: none;
+  cursor: pointer;
+}
+.app-select-item[data-highlighted] {
+  background: hsl(var(--foreground) / 0.06);
+}
+.app-select-item[data-state="checked"] {
+  color: hsl(var(--primary));
+}
+.app-select-item[data-disabled] {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 .setup-field-heading {
   display: flex;

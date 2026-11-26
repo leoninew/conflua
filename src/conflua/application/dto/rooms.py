@@ -1,5 +1,6 @@
 from pydantic import ConfigDict, Field, field_validator
 
+from conflua.application.dto.groups import MemberGroupNode
 from conflua.application.dto.messages import MessagePage
 from conflua.domain.rooms.models import Member, Room, RoomChangeKind, RoomModel, Session
 
@@ -27,6 +28,7 @@ class RoomActivity(RoomModel):
 
 class RoomMetadata(RoomActivity):
     room: Room
+    groups: list[MemberGroupNode] = Field(default_factory=list)
     members: list[Member]
     sessions: list[Session]
 

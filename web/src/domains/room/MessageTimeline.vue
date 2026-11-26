@@ -60,7 +60,7 @@
                     @select="$emit('selectMember', $event)"
                   />
                   <div
-                    v-if="message.mentionedMemberIds.length"
+                    v-if="message.mentionedMemberIds.length || message.groupMentions?.length"
                     class="message-mentions"
                     :aria-label="t('timeline.mentions')"
                   >
@@ -73,6 +73,14 @@
                       appearance="text"
                       @select="$emit('selectMember', $event)"
                     />
+                    <span
+                      v-for="group in message.groupMentions"
+                      :key="`group:${group.groupId}`"
+                      class="mention-chip inline-flex items-center gap-1"
+                    >
+                      <AppIcon name="relay" class="size-3.5" />
+                      {{ group.name }}
+                    </span>
                   </div>
                 </div>
                 <div

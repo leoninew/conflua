@@ -34,10 +34,20 @@ class Channel(RoomModel):
     archived_at: datetime | None = None
 
 
+class MemberGroup(RoomModel):
+    id: str
+    room_id: str
+    channel_id: str
+    name: str
+    parent_group_id: str | None = None
+    deleted_at: datetime | None = None
+
+
 class Member(RoomModel):
     id: str
     kind: Literal["human", "agent"] = "agent"
     session_id: str | None
+    group_id: str | None = None
     name: str
     initials: str
     presence: Literal["available", "busy", "offline", "unknown"]

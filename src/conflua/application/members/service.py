@@ -1,6 +1,6 @@
 import logging
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import TypeVar
@@ -36,6 +36,7 @@ from conflua.application.errors.members import (
     SessionModelRejectedError,
     SessionUnavailableError,
 )
+from conflua.application.members.groups import validate_member_group
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import (
     Repositories,
@@ -51,6 +52,7 @@ from conflua.domain.rooms.members import (
     active_member,
     active_session_bindings,
     bind_member_session,
+    editable_member,
     joined_session_members,
     observation_cutoff,
     rename_member,
@@ -78,11 +80,13 @@ class MemberService:
         driver: SessionDriver,
         *,
         channel_id: str | None = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         self.scope = scope
         self.guard = guard
         self.driver = driver
         self.channel_id = channel_id
+        self.logger = logger or logging.getLogger(__name__)
         self.unavailable_presence_sessions: set[str] = set()
 
     @staticmethod
@@ -206,7 +210,14 @@ class MemberService:
         with self.scope.write() as repos:
             state = load_room_state(repos, room_id, self.channel_id)
             original = deepcopy(state)
-            member = rename_member(state, member_id, request.name)
+            member = (
+                editable_member(state, member_id)
+                if request.name is None
+                else rename_member(state, member_id, request.name)
+            )
+            if "group_id" in request.model_fields_set:
+                validate_member_group(repos, state.room.id, state.channel_id, request.group_id)
+                member.group_id = request.group_id
             save_room_state(repos, state, original)
             return ChangedMember(
                 **member.model_dump(), metadata=build_metadata(repos, room_id, state.channel_id)
@@ -243,8 +254,22 @@ class MemberService:
             return MemberRemovalResult(**changed.model_dump())
         try:
             closed = self.close_session(session_id)
+        except SessionCloseRejectedError as exc:
+            if exc.code == "session_not_found":
+                self.logger.warning(
+                    "Codex session missing or expired during member removal; "
+                    "member removed without closing session room=%s member=%s session=%s reason=%s",
+                    room_id,
+                    member_id,
+                    session_id,
+                    exc,
+                )
+                return MemberRemovalResult(
+                    **changed.model_dump(),
+                    session_close=ClosedSession(session_id=session_id, status="not_found"),
+                )
+            raise MemberRemovalPartialError(changed, exc) from exc
         except (
-            SessionCloseRejectedError,
             SessionCloseUnknownError,
             SessionBoundElsewhereError,
         ) as exc:
@@ -327,10 +352,12 @@ class MemberService:
             state = load_room_state(repos, room_id, self.channel_id)
             original = deepcopy(state)
             validate_member(state, request.name)
+            validate_member_group(repos, state.room.id, state.channel_id, request.group_id)
             now = datetime.now(UTC)
             member = Member(
                 id=new_tsid(),
                 session_id=None,
+                group_id=request.group_id,
                 name=request.name,
                 initials=request.name[:2].upper(),
                 presence="unknown",
@@ -436,12 +463,20 @@ class MemberService:
                 )
             return self.driver.close_session(session_id)
 
+    @staticmethod
+    def _active_bindings(repos: Repositories) -> list[tuple[str, str, str, str, str]]:
+        active_rooms = {room.id for room in repos.rooms.rooms()}
+        active_channels = repos.channels.active_channel_ids(list(active_rooms))
+        return [
+            row
+            for row in repos.members.all_active_bindings()
+            if row[0] in active_rooms and (row[0], row[1]) in active_channels
+        ]
+
     def session_bindings(self, session_id: str) -> list[SessionBinding]:
         session_id = canonical_session_id(session_id)
         with self.scope.read() as repos:
-            active_rooms = {room.id for room in repos.rooms.rooms()}
-            active_channels = repos.channels.active_channel_ids(list(active_rooms))
-            rows = repos.members.all_active_bindings()
+            bindings = self._active_bindings(repos)
             return [
                 SessionBinding(
                     room_id=room_id,
@@ -449,10 +484,8 @@ class MemberService:
                     member_id=member_id,
                     member_name=member_name,
                 )
-                for room_id, channel_id, member_id, member_name, stored_session_id in rows
-                if room_id in active_rooms
-                and (room_id, channel_id) in active_channels
-                and same_session_id(stored_session_id, session_id)
+                for room_id, channel_id, member_id, member_name, stored_session_id in bindings
+                if same_session_id(stored_session_id, session_id)
             ]
 
     def create_session(self, request: CreateSessionRequest) -> CreatedSession:
@@ -492,20 +525,59 @@ class MemberService:
             usable=info.usable,
         )
 
-    def _inspect_presence(self, session_id: str, logger: logging.Logger) -> SessionInfo | None:
-        try:
-            info = self.driver.inspect(session_id)
-            if info.id != session_id:
-                raise SessionUnavailableError(
-                    "Codex 返回的会话身份不匹配", code="session_identity_mismatch"
-                )
-            self.unavailable_presence_sessions.discard(session_id)
-            return info
-        except Exception as exc:
+    def _record_presence_result(
+        self,
+        session_id: str,
+        outcome: SessionInfo | Exception,
+        logger: logging.Logger,
+    ) -> SessionInfo | None:
+        if isinstance(outcome, SessionInfo) and outcome.id != session_id:
+            outcome = SessionUnavailableError(
+                "Codex 返回的会话身份不匹配", code="session_identity_mismatch"
+            )
+        if isinstance(outcome, Exception):
             if session_id not in self.unavailable_presence_sessions:
-                logger.warning("Member presence unavailable session=%s reason=%s", session_id, exc)
+                logger.warning(
+                    "Member presence unavailable session=%s reason=%s",
+                    session_id,
+                    outcome,
+                )
                 self.unavailable_presence_sessions.add(session_id)
             return None
+        self.unavailable_presence_sessions.discard(session_id)
+        return outcome
+
+    def _inspect_presence(self, session_id: str, logger: logging.Logger) -> SessionInfo | None:
+        try:
+            outcome: SessionInfo | Exception = self.driver.inspect(session_id)
+        except Exception as exc:
+            outcome = exc
+        return self._record_presence_result(session_id, outcome, logger)
+
+    def _inspect_sessions_presence(
+        self,
+        session_ids: Sequence[str],
+        logger: logging.Logger,
+        cancelled: Callable[[], bool],
+    ) -> list[SessionInfo]:
+        try:
+            outcomes = self.driver.inspect_sessions(session_ids, cancelled=cancelled)
+        except Exception as exc:
+            outcomes = {session_id: exc for session_id in session_ids}
+        if cancelled():
+            return []
+        sessions: list[SessionInfo] = []
+        for session_id in session_ids:
+            outcome = outcomes.get(
+                session_id,
+                SessionUnavailableError(
+                    "Codex 未返回会话状态", code="session_metadata_unavailable"
+                ),
+            )
+            info = self._record_presence_result(session_id, outcome, logger)
+            if info is not None:
+                sessions.append(info)
+        return sessions
 
     def refresh_session_presence(self, session_id: str, logger: logging.Logger) -> None:
         observed_at = datetime.now(UTC)
@@ -515,15 +587,10 @@ class MemberService:
         cutoff = observation_cutoff(observed_at)
         activity = self.activity(info)
         with self.scope.write() as repos:
-            active_rooms = {room.id for room in repos.rooms.rooms()}
-            active_channels = repos.channels.active_channel_ids(list(active_rooms))
-            rows = repos.members.all_active_bindings()
-            for room_id, channel_id, member_id, _name, bound_session_id in rows:
-                if (
-                    bound_session_id == session_id
-                    and room_id in active_rooms
-                    and (room_id, channel_id) in active_channels
-                ):
+            for room_id, channel_id, member_id, _name, bound_session_id in self._active_bindings(
+                repos
+            ):
+                if bound_session_id == session_id:
                     member_changed, session_changed = repos.members.save_observation(
                         room_id,
                         channel_id,
@@ -541,22 +608,24 @@ class MemberService:
                         repos.events.append(room_id, channel_id, "session", session_id)
 
     def refresh_presence(self, logger: logging.Logger, cancelled: Callable[[], bool]) -> None:
-        observed_at = datetime.now(UTC)
         with self.scope.read() as repos:
-            rows = repos.members.all_active_bindings()
             bindings = [
                 (room_id, channel_id, session_id)
-                for room_id, channel_id, _member_id, _name, session_id in rows
+                for room_id, channel_id, _member_id, _name, session_id in self._active_bindings(
+                    repos
+                )
             ]
-        sessions: list[SessionInfo] = []
-        for session_id in dict.fromkeys(session_id for _, _, session_id in bindings):
-            if cancelled():
-                return
-            info = self._inspect_presence(session_id, logger)
-            if info is not None:
-                sessions.append(info)
+        if not bindings or cancelled():
+            return
+        session_ids = list(dict.fromkeys(session_id for _, _, session_id in bindings))
+        sessions = self._inspect_sessions_presence(session_ids, logger, cancelled)
+        if cancelled():
+            return
+        observed_at = datetime.now(UTC)
         for room_id, channel_id in dict.fromkeys(
             (room_id, channel_id) for room_id, channel_id, _ in bindings
         ):
+            if cancelled():
+                return
             service = MemberService(self.scope, self.guard, self.driver, channel_id=channel_id)
             service.record_observations(room_id, sessions, observed_at)

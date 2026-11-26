@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from ntpath import normcase as windows_normcase
 from ntpath import normpath as windows_normpath
@@ -8,12 +8,19 @@ from uuid import UUID, uuid4
 
 from conflua.domain.identifiers import new_tsid
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
+from conflua.domain.rooms.groups import (
+    expand_group_subtrees,
+    require_member_group,
+    validate_member_tree,
+)
 from conflua.domain.rooms.inline_skills import inline_skills, without_inline_skills
 from conflua.domain.rooms.models import (
     CapabilityReference,
     Delivery,
     Member,
+    MemberGroup,
     Message,
+    MessageGroupMention,
     RoomState,
 )
 
@@ -71,6 +78,7 @@ def resolve_recipient_ids(
     mentioned_member_ids: list[str],
     *,
     sender_id: str,
+    expanded_group_ids: Collection[str] = (),
 ) -> list[str]:
     mentions = set(mentioned_member_ids)
     if not mentions <= {member.id for member in state.members if not member.deleted_at}:
@@ -80,7 +88,10 @@ def resolve_recipient_ids(
         for member in state.members
         if not member.deleted_at
         and member.id != sender_id
-        and member.id in mentions
+        and (
+            member.id in mentions
+            or (member.group_id is not None and member.group_id in expanded_group_ids)
+        )
         and (member.kind == "human" or member.session_id is not None)
     ]
     if not recipients:
@@ -132,10 +143,12 @@ def validate_publication_replay(
     mentions: list[str],
     reply_to_message_id: str | None,
     capabilities: Sequence[CapabilityReference] = (),
+    group_ids: Sequence[str] = (),
 ) -> None:
     if (
         existing.content != content
         or set(existing.mentioned_member_ids) != set(mentions)
+        or set(existing.mentioned_group_ids) != set(group_ids)
         or existing.reply_to_message_id != reply_to_message_id
         or {(item.type, item.id) for item in existing.capabilities}
         != {(item.type, item.id) for item in capabilities}
@@ -155,8 +168,24 @@ def build_message(
     reply_to_message_id: str | None = None,
     publication_id: str | None = None,
     capabilities: Sequence[CapabilityReference] = (),
+    mentioned_group_ids: Sequence[str] = (),
+    groups: Mapping[str, MemberGroup] | None = None,
 ) -> Message:
-    recipient_ids = resolve_recipient_ids(state, mentioned_member_ids, sender_id=sender_id)
+    group_mentions: list[MessageGroupMention] = []
+    expanded: set[str] = set()
+    if mentioned_group_ids:
+        active_groups = groups or {}
+        for group_id in dict.fromkeys(mentioned_group_ids):
+            group = require_member_group(active_groups, group_id)
+            group_mentions.append(MessageGroupMention(group_id=group.id, name=group.name))
+        validate_member_tree(
+            active_groups, (member for member in state.members if member.deleted_at is None)
+        )
+        expanded = expand_group_subtrees(active_groups, mentioned_group_ids)
+    recipient_ids = resolve_recipient_ids(
+        state, mentioned_member_ids, sender_id=sender_id, expanded_group_ids=expanded
+    )
+    recipient_set = set(recipient_ids)
     references: dict[tuple[str, str], CapabilityReference] = {}
     for capability in capabilities:
         references.setdefault((capability.type, capability.id), capability)
@@ -169,6 +198,8 @@ def build_message(
         content=content,
         capabilities=tuple(references.values()),
         mentioned_member_ids=mentioned_member_ids,
+        mentioned_group_ids=[mention.group_id for mention in group_mentions],
+        group_mentions=group_mentions,
         recipient_ids=recipient_ids,
         reply_to_message_id=reply_to_message_id,
         created_at=created_at,
@@ -181,9 +212,8 @@ def build_message(
                 status="pending",
                 updated_at=created_at,
             )
-            for recipient_id in recipient_ids
             for member in state.members
-            if member.id == recipient_id
+            if member.id in recipient_set
             and member.kind == "agent"
             and member.session_id is not None
         ],

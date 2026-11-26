@@ -23,6 +23,7 @@ import {
   updateMemberModel,
   interruptRoomMember,
   postRoomMessage,
+  removeRoomMember,
   updateRoom,
   uploadRoomImage,
 } from "@/services/roomApi";
@@ -406,5 +407,60 @@ describe("room API", () => {
         data: JSON.stringify({ name: "Renamed" }),
       }),
     );
+  });
+
+  it.each(["closed", "not_found"] as const)(
+    "accepts removeRoomMember receipt with sessionClose status %s",
+    async (status) => {
+      const metadata = roomFixture();
+      const base = metadata.members[1];
+      adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
+        config,
+        data: {
+          ...base,
+          deletedAt: "2026-11-26T08:32:54Z",
+          metadata,
+          sessionClose: { sessionId: base.sessionId, status },
+        },
+        headers: { "content-type": "application/json" },
+        status: 200,
+        statusText: "OK",
+      }));
+
+      const result = await removeRoomMember(
+        "room/one",
+        base.id,
+        { closeSession: true, expectedSessionId: base.sessionId },
+        "channel-default",
+      );
+
+      expect(result.sessionClose).toEqual({ sessionId: base.sessionId, status });
+    },
+  );
+
+  it("rejects removeRoomMember when closeSession is requested without a sessionClose receipt", async () => {
+    const metadata = roomFixture();
+    const base = metadata.members[1];
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: {
+        ...base,
+        deletedAt: "2026-11-26T08:32:54Z",
+        metadata,
+        sessionClose: null,
+      },
+      headers: { "content-type": "application/json" },
+      status: 200,
+      statusText: "OK",
+    }));
+
+    await expect(
+      removeRoomMember(
+        "room/one",
+        base.id,
+        { closeSession: true, expectedSessionId: base.sessionId },
+        "channel-default",
+      ),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
   });
 });

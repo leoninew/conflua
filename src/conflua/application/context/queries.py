@@ -28,7 +28,12 @@ class ContextReader(ContextQueries):
                 working_path=working_path,
                 member_id=member_id,
                 members=[
-                    CatalogMember(id=member.id, kind=member.kind, name=member.name)
+                    CatalogMember(
+                        id=member.id,
+                        kind=member.kind,
+                        name=member.name,
+                        group_id=member.group_id,
+                    )
                     for member in members
                 ],
             )

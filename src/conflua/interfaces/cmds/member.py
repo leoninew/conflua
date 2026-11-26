@@ -23,16 +23,67 @@ def member_sessions(client: ConfluaClient, room_id: str) -> ApiResult:
     return client.member_sessions(room_id)
 
 
+@member_commands.command("tree", help="读取频道成员树")
+@click.argument("room_id")
+@click.pass_obj
+def member_tree(client: ConfluaClient, room_id: str) -> ApiResult:
+    return client.member_tree(room_id)
+
+
+@member_commands.group("group", no_args_is_help=True)
+def member_group_commands() -> None:
+    """管理成员分组。"""
+
+
+@member_group_commands.command("create", help="创建分组")
+@click.argument("room_id")
+@click.option("--name", required=True)
+@click.option("--parent-group-id")
+@click.pass_obj
+def member_group_create(
+    client: ConfluaClient, room_id: str, name: str, parent_group_id: str | None
+) -> ApiResult:
+    return client.member_group_create(room_id, name, parent_group_id)
+
+
+@member_group_commands.command("update", help="重命名或移动分组")
+@click.argument("room_id")
+@click.argument("group_id")
+@click.option("--name")
+@click.option("--parent-group-id")
+@click.option("--root", is_flag=True, help="移动到顶层")
+@click.pass_obj
+def member_group_update(
+    client: ConfluaClient,
+    room_id: str,
+    group_id: str,
+    name: str | None,
+    parent_group_id: str | None,
+    root: bool,
+) -> ApiResult:
+    return client.member_group_update(room_id, group_id, name, parent_group_id, root)
+
+
+@member_group_commands.command("delete", help="删除空分组")
+@click.argument("room_id")
+@click.argument("group_id")
+@click.pass_obj
+def member_group_delete(client: ConfluaClient, room_id: str, group_id: str) -> ApiResult:
+    return client.member_group_delete(room_id, group_id)
+
+
 @member_commands.command("create", help="创建未绑定 Codex 会话的成员")
 @click.argument("room_id")
 @click.option("--name", required=True, help="聊天室中的成员名称")
+@click.option("--group-id", help="成员归属的分组")
 @click.pass_obj
 def member_create(
     client: ConfluaClient,
     room_id: str,
     name: str,
+    group_id: str | None,
 ) -> ApiResult:
-    return client.member_create(room_id, name)
+    return client.member_create(room_id, name, group_id)
 
 
 @member_commands.command("bind", help="将已有 Codex 会话绑定到未绑定成员")
@@ -52,13 +103,22 @@ def member_unbind(client: ConfluaClient, room_id: str, member_id: str) -> ApiRes
     return client.member_unbind(room_id, member_id)
 
 
-@member_commands.command("update", help="仅修改成员名称，不改变会话绑定")
+@member_commands.command("update", help="修改成员名称或分组，不改变会话绑定")
 @click.argument("room_id")
 @click.argument("member_id")
-@click.option("--name", required=True)
+@click.option("--name")
+@click.option("--group-id")
+@click.option("--ungroup", is_flag=True, help="取消成员分组")
 @click.pass_obj
-def member_update(client: ConfluaClient, room_id: str, member_id: str, name: str) -> ApiResult:
-    return client.member_update(room_id, member_id, name)
+def member_update(
+    client: ConfluaClient,
+    room_id: str,
+    member_id: str,
+    name: str | None,
+    group_id: str | None,
+    ungroup: bool,
+) -> ApiResult:
+    return client.member_update(room_id, member_id, name, group_id, ungroup)
 
 
 @member_commands.command("delete", help="删除成员，保留历史且不关闭会话")

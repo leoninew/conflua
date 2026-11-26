@@ -1,6 +1,13 @@
 type RoomResource = "channels" | "channels-order" | "selected-channel";
 type ChannelResource =
-  "draft" | "publication" | "skills" | "members-order" | "channel-creation" | "seen-seq";
+  | "draft"
+  | "publication"
+  | "skills"
+  | "members-order"
+  | "groups-order"
+  | "tree-order"
+  | "channel-creation"
+  | "seen-seq";
 
 export function appCacheKey(
   resource: "rooms-order" | "panels" | "message-dots-initialized",

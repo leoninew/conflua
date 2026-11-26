@@ -2,7 +2,14 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol
 
-from conflua.domain.rooms.models import Member, Session
+from conflua.domain.rooms.models import Member, MemberGroup, Session
+
+
+class GroupRepository(Protocol):
+    def list_groups(
+        self, room_id: str, channel_id: str, *, include_deleted: bool = False
+    ) -> list[MemberGroup]: ...
+    def save_group(self, group: MemberGroup) -> None: ...
 
 
 class MemberRepository(Protocol):

@@ -25,9 +25,9 @@
       <fieldset class="composer-routing" :disabled="sending">
         <legend class="sr-only">{{ t("composer.routing") }}</legend>
         <div class="routing-row">
-          <span class="routing-label">{{ t("sidebar.members") }}</span>
+          <span class="routing-label">{{ t("composer.mentions") }}</span>
           <AppCheckboxGroup
-            v-model="mentionedMemberIds"
+            v-model="routingTargets"
             class="routing-options"
             :aria-label="t('composer.mentions')"
             :disabled="sending"
@@ -36,12 +36,11 @@
           >
             <AppCheckbox
               v-for="member in agentMembers"
-              :key="member.id"
+              :key="`member:${member.id}`"
               class="recipient-choice"
-              :value="member.id"
+              :value="`member:${member.id}`"
               :aria-label="`@ ${member.name}`"
               :aria-invalid="showRecipientError"
-              :aria-describedby="showRecipientError ? 'routing-error' : undefined"
             >
               <MemberIdentity
                 :member="member"
@@ -54,7 +53,11 @@
         <RoomModelPicker
           :room-id="roomId"
           :channel-id="channelId"
-          :member="ready ? modelTarget(members, mentionedMemberIds) : undefined"
+          :member="
+            ready && !mentionedGroupIds.length
+              ? modelTarget(members, mentionedMemberIds)
+              : undefined
+          "
           :disabled="sending"
         />
         <p
@@ -239,6 +242,7 @@
     CapabilityReference,
     MessageDraft,
     Member,
+    MemberGroup,
     RoomMessage,
     Session,
     SkillReference,
@@ -249,6 +253,7 @@
       roomId: string;
       channelId: string;
       members: Member[];
+      groups?: MemberGroup[];
       sessions: Session[];
       replyTo?: RoomMessage;
       sending: boolean;
@@ -258,6 +263,7 @@
     }>(),
     {
       replyTo: undefined,
+      groups: () => [],
       catalog: undefined,
       ready: true,
       skillDescriptions: () => new Map(),
@@ -295,10 +301,23 @@
       (reference) => reference.type !== "skill" || !inline.has(reference.id),
     );
   });
-  const mentionedMemberIds = computed({
-    get: () => draft.value.mentionedMemberIds,
-    set: (mentionedMemberIds) => {
-      draft.value = { ...draft.value, mentionedMemberIds };
+  const mentionedMemberIds = computed(() => draft.value.mentionedMemberIds);
+  const mentionedGroupIds = computed(() => draft.value.mentionedGroupIds ?? []);
+  const routingTargets = computed({
+    get: () => [
+      ...mentionedMemberIds.value.map((id) => `member:${id}`),
+      ...mentionedGroupIds.value.map((id) => `group:${id}`),
+    ],
+    set: (targets) => {
+      draft.value = {
+        ...draft.value,
+        mentionedMemberIds: targets
+          .filter((target) => target.startsWith("member:"))
+          .map((target) => target.slice(7)),
+        mentionedGroupIds: targets
+          .filter((target) => target.startsWith("group:"))
+          .map((target) => target.slice(6)),
+      };
     },
   });
   const attempted = ref(false);
@@ -444,8 +463,10 @@
       (member) => member.kind === "agent" && !member.deletedAt && member.sessionId,
     ),
   );
-  const hasRecipients = computed(() =>
-    agentMembers.value.some((member) => mentionedMemberIds.value.includes(member.id)),
+  const hasRecipients = computed(
+    () =>
+      agentMembers.value.some((member) => mentionedMemberIds.value.includes(member.id)) ||
+      mentionedGroupIds.value.length > 0,
   );
   const showRecipientError = computed(() => attempted.value && !hasRecipients.value);
   const routingError = computed(() => t("validation.recipients"));
@@ -463,7 +484,7 @@
   });
 
   watch(
-    [() => props.members, () => props.ready, () => props.sending],
+    [() => props.members, () => props.groups, () => props.ready, () => props.sending],
     () => {
       if (!props.ready || props.sending) {
         return;
@@ -477,6 +498,7 @@
       draft.value = {
         ...draft.value,
         mentionedMemberIds: validMemberIds,
+        mentionedGroupIds: mentionedGroupIds.value,
       };
     },
     { immediate: true },
@@ -489,15 +511,17 @@
     if (!agentMembers.value.some((member) => member.id === memberId)) {
       return;
     }
-    draft.value = { ...draft.value, mentionedMemberIds: [memberId] };
+    routingTargets.value = [`member:${memberId}`];
   }
 
   function selectMember(memberId?: string): void {
     if (props.sending) {
       return;
     }
-    mentionedMemberIds.value =
-      memberId && agentMembers.value.some((member) => member.id === memberId) ? [memberId] : [];
+    routingTargets.value =
+      memberId && agentMembers.value.some((member) => member.id === memberId)
+        ? [`member:${memberId}`]
+        : [];
   }
 
   async function quote(message: RoomMessage): Promise<void> {
@@ -521,6 +545,9 @@
     emit("send", {
       content: content.value.trim(),
       mentionedMemberIds: [...mentionedMemberIds.value],
+      ...(mentionedGroupIds.value.length
+        ? { mentionedGroupIds: [...mentionedGroupIds.value] }
+        : {}),
       ...(capabilities.length ? { capabilities } : {}),
       ...(draft.value.replyToMessageId ? { replyToMessageId: draft.value.replyToMessageId } : {}),
     });

@@ -45,6 +45,10 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "room_metadata",
         "room_events",
         "member_list",
+        "member_tree",
+        "member_group_create",
+        "member_group_update",
+        "member_group_delete",
         "member_sessions",
         "member_create",
         "member_add",
@@ -55,6 +59,9 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "session_models",
         "session_close",
         "session_bindings",
+        "codex_session_list",
+        "codex_session_get",
+        "codex_queue_list",
         "member_update",
         "member_interrupt",
         "member_model",
@@ -103,6 +110,9 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "session_models",
         "session_close",
         "session_bindings",
+        "codex_session_list",
+        "codex_session_get",
+        "codex_queue_list",
     }:
         assert "channel_id" in tools[name].input_schema["required"]
     assert "to_console" not in publish.input_schema["properties"]

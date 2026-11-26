@@ -1,3 +1,4 @@
+from conflua.application.dto.groups import MemberGroupNode, MemberTree
 from conflua.application.dto.messages import MessagePage, MessageQueuePage, MessageUpdatesQuery
 from conflua.application.dto.rooms import (
     ChannelMessageHead,
@@ -16,6 +17,7 @@ from conflua.application.persistence import (
 from conflua.application.rooms.ports import RoomQueries
 from conflua.application.transactions import RepositoryScope
 from conflua.domain.rooms.errors import RoomNotFoundError
+from conflua.domain.rooms.groups import validate_member_tree
 from conflua.domain.rooms.members import active_member, session_member
 from conflua.domain.rooms.models import Member, Message, Room
 
@@ -61,6 +63,23 @@ class RoomReader(RoomQueries):
         with self.scope.read() as repos:
             room, channel = resolve_channel(repos, room_id, self.channel_id)
             return session_member(repos.members.list_members(room.id, channel.id), session_id)
+
+    def member_tree(self, room_id: str) -> MemberTree:
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            groups = {
+                group.id: group
+                for group in repos.groups.list_groups(room.id, channel.id, include_deleted=False)
+            }
+            members = repos.members.list_members(room.id, channel.id, include_deleted=False)
+            validate_member_tree(groups, members)
+            return MemberTree(
+                groups=[
+                    MemberGroupNode.model_validate(group)
+                    for group in sorted(groups.values(), key=lambda group: (group.name, group.id))
+                ],
+                members=sorted(members, key=lambda member: (member.name, member.id)),
+            )
 
     def metadata(self, room_id: str) -> RoomMetadata:
         with self.scope.read() as repos:

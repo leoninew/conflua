@@ -6,8 +6,10 @@ import pytest
 from pytest import MonkeyPatch
 
 from conflua.application.dto.delivery import InputPage, ReceivedInput
+from conflua.application.dto.members import ClosedSession, SessionInfo
 from conflua.application.errors.delivery import InputHistoryUnavailableError
 from conflua.application.errors.members import (
+    SessionCloseRejectedError,
     SessionCreationRejectedError,
     SessionCreationUnknownError,
 )
@@ -494,3 +496,94 @@ def test_invalid_history_cursor_is_never_forwarded(history_rpc: Mock, cursor: st
     with pytest.raises(RpcDisconnectedError, match="cursor"):
         CodexDriver(["unused"], 1).read_input_page("original", cursor)
     history_rpc.call.assert_not_called()
+
+
+def test_close_session_classifies_missing_session_after_archive_rejection(
+    history_rpc: Mock,
+) -> None:
+    history_rpc.call.side_effect = [
+        RpcRejectedError("no rollout found for thread id missing-id", -32600),
+        {"data": [], "nextCursor": None},
+        {"data": [], "nextCursor": None},
+        {"data": [], "nextCursor": None},
+    ]
+
+    with pytest.raises(SessionCloseRejectedError) as caught:
+        CodexDriver(["unused"], 1).close_session("missing-id")
+
+    assert caught.value.code == "session_not_found"
+
+
+def test_close_session_treats_already_archived_unloaded_session_as_closed(
+    history_rpc: Mock,
+) -> None:
+    history_rpc.call.side_effect = [
+        RpcRejectedError("already archived", -32600),
+        {"data": [], "nextCursor": None},
+        {"data": [], "nextCursor": None},
+        {
+            "data": [
+                {
+                    "id": "archived-id",
+                    "modelProvider": "codex",
+                    "status": {"type": "notLoaded"},
+                }
+            ],
+            "nextCursor": None,
+        },
+    ]
+
+    assert CodexDriver(["unused"], 1).close_session("archived-id") == ClosedSession(
+        session_id="archived-id", status="closed"
+    )
+
+
+def test_close_session_rejects_when_session_is_still_loaded(history_rpc: Mock) -> None:
+    history_rpc.call.side_effect = [
+        RpcRejectedError("cannot archive", -32600),
+        {"data": ["live-id"], "nextCursor": None},
+        {"data": [], "nextCursor": None},
+        {"data": [], "nextCursor": None},
+    ]
+
+    with pytest.raises(SessionCloseRejectedError) as caught:
+        CodexDriver(["unused"], 1).close_session("live-id")
+
+    assert caught.value.code == "session_close_rejected"
+
+
+def test_inspect_sessions_batches_over_one_proxy_and_handles_per_session_or_transport_errors(
+    history_rpc: Mock, monkeypatch: MonkeyPatch
+) -> None:
+    created = 0
+
+    def open_proxy(*_args: object) -> Mock:
+        nonlocal created
+        created += 1
+        return history_rpc
+
+    monkeypatch.setattr("conflua.infrastructure.codex.driver.ProxyRpc", open_proxy)
+    history_rpc.call.side_effect = [
+        {"thread": {"id": "s1", "modelProvider": "codex", "status": {"type": "idle"}}},
+        RpcRejectedError("thread not loaded: s2", -32600),
+        TimeoutError("socket stalled"),
+    ]
+
+    outcomes = CodexDriver(["unused"], 1).inspect_sessions(["s1", "s2", "s3", "s4", "s1"])
+
+    assert created == 1
+    assert isinstance(outcomes["s1"], SessionInfo) and outcomes["s1"].status == "idle"
+    assert isinstance(outcomes["s2"], RpcRejectedError)
+    assert isinstance(outcomes["s3"], TimeoutError)
+    assert outcomes["s4"] is outcomes["s3"]
+    assert history_rpc.call.call_count == 3
+
+
+def test_inspect_sessions_skips_rpc_when_empty_or_cancelled(monkeypatch: MonkeyPatch) -> None:
+    proxy_factory = Mock()
+    monkeypatch.setattr("conflua.infrastructure.codex.driver.ProxyRpc", proxy_factory)
+    driver = CodexDriver(["unused"], 1)
+
+    assert driver.inspect_sessions([]) == {}
+    assert driver.inspect_sessions(["s1"], cancelled=lambda: True) == {}
+    proxy_factory.assert_not_called()

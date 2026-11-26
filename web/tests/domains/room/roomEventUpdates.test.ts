@@ -79,6 +79,42 @@ describe("event update queries", () => {
     expect(fetchRoomMessageUpdates).not.toHaveBeenCalled();
   });
 
+  it("skips metadata and activity fetches when known versions already cover the events", async () => {
+    const result = await loadRoomEventUpdates(
+      "room",
+      "channel",
+      [{ eventId: 12, kind: "room", entityId: "room", messageId: null }],
+      {},
+      new Set(),
+      undefined,
+      { metadataEventId: 12, activityEventId: 12 },
+    );
+    expect(result).toEqual({ state: undefined, messages: [] });
+    expect(fetchRoomMetadata).not.toHaveBeenCalled();
+    expect(fetchRoomActivity).not.toHaveBeenCalled();
+    expect(fetchRoomMessageUpdates).not.toHaveBeenCalled();
+  });
+
+  it("fetches only activity when resource events are already synced but a newer message arrives", async () => {
+    const fetchMetadata = vi.fn();
+    await loadRoomEventUpdates(
+      "room",
+      "channel",
+      [
+        { eventId: 12, kind: "room", entityId: "room", messageId: null },
+        { eventId: 13, kind: "message", entityId: "msg1", messageId: "msg1" },
+      ],
+      {},
+      new Set(),
+      undefined,
+      { metadataEventId: 12, activityEventId: 12, fetchMetadata },
+    );
+    expect(fetchMetadata).not.toHaveBeenCalled();
+    expect(fetchRoomMetadata).not.toHaveBeenCalled();
+    expect(fetchRoomActivity).toHaveBeenCalledOnce();
+    expect(fetchRoomMessageUpdates).toHaveBeenCalledOnce();
+  });
+
   it("propagates a failed batch so the caller does not advance its event cursor", async () => {
     vi.mocked(fetchRoomMessageUpdates).mockRejectedValue(new Error("unavailable"));
     await expect(

@@ -80,4 +80,36 @@ describe("room resource order", () => {
     ]);
     expect(ids).toEqual(["missing-a", "first", "second", "missing-b"]);
   });
+
+  it("persists and restores channel group order independently", () => {
+    saved.set(channelCacheKey("conflua", "channel-a", "groups-order"), '["g2","g1"]');
+    const channel = ref("channel-a");
+    const snapshot = {
+      ...roomFixture(),
+      groups: [
+        { id: "g1", name: "Alpha", parentGroupId: null },
+        { id: "g2", name: "Beta", parentGroupId: null },
+      ],
+    };
+    const order = scope.run(() =>
+      useRoomResourceOrder(
+        () => snapshot,
+        () => channel.value,
+      ),
+    )!;
+
+    expect(order.groups.value.map((group) => group.id)).toEqual(["g2", "g1"]);
+    order.moveGroup("g1", -1);
+    expect(order.groups.value.map((group) => group.id)).toEqual(["g1", "g2"]);
+    expect(saved.get(channelCacheKey("conflua", "channel-a", "groups-order"))).toBe('["g1","g2"]');
+
+    order.treeOrder.value = ["member:test-worker", "group:g2", "group:g1"];
+    expect(saved.get(channelCacheKey("conflua", "channel-a", "tree-order"))).toBe(
+      '["member:test-worker","group:g2","group:g1"]',
+    );
+
+    channel.value = "channel-b";
+    expect(order.groups.value.map((group) => group.id)).toEqual(["g1", "g2"]);
+    expect(order.treeOrder.value).toEqual([]);
+  });
 });

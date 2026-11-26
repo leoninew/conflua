@@ -28,6 +28,8 @@ export default defineConfig({
       {
         text: '参考',
         items: [
+          { text: 'CLI 命令总览', link: '/guide/agents.html#cli-commands' },
+          { text: 'MCP 工具总览', link: '/guide/agents.html#mcp-tools' },
           { text: '运行与排障', link: '/reference/troubleshooting.html' },
           { text: 'Windows 桌面使用指南', link: '/reference/windows.html' },
           { text: 'macOS 桌面使用指南', link: '/reference/macos.html' },

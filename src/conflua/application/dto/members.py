@@ -68,7 +68,7 @@ class SessionBinding(RoomModel):
 
 class ClosedSession(RoomModel):
     session_id: str
-    status: Literal["closed"]
+    status: Literal["closed", "not_found"]
 
 
 class CreatedSession(RoomModel):
@@ -133,9 +133,13 @@ class RemoveMemberRequest(RoomModel):
         return value
 
 
-class UpdateMember(RoomModel):
+class MemberGroupInput(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
+    group_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class CreateMember(MemberGroupInput):
     name: str = Field(min_length=1, max_length=80)
 
     @field_validator("name")
@@ -147,8 +151,15 @@ class UpdateMember(RoomModel):
         return value
 
 
-class CreateMember(UpdateMember):
-    pass
+class UpdateMember(MemberGroupInput):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("Member name cannot be null")
+        return CreateMember.strip_required(value)
 
 
 class ExistingMemberSession(RoomModel):
@@ -181,7 +192,7 @@ class NewMemberSession(RoomModel):
         return value
 
 
-class AddMember(UpdateMember):
+class AddMember(CreateMember):
     model_config = ConfigDict(extra="forbid")
 
     session: Annotated[

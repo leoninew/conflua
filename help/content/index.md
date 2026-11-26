@@ -34,5 +34,5 @@
 | [3. 配置协作成员](./guide/members.md) | 让正确的 Codex 会话加入，核对模型和工作目录。 |
 | [4. 把消息交给正确的人](./guide/routing.md) | 明确选择一个或多个成员作为接收目标。 |
 | [5. 跟踪执行与介入](./guide/tracking.md) | 查明消息是否已到达、任务有无回报，以及是否需要介入。 |
-| [6. 让 Agent 参与协作](./guide/agents.md) | 让 Agent 查阅上下文、回复用户或把结果定向交接给同伴。 |
+| [6. 让 Agent 参与协作](./guide/agents.md) | 查看 [CLI 命令树](./guide/agents.md#cli-commands) 和 [MCP 工具总览](./guide/agents.md#mcp-tools)，让 Agent 查阅上下文、回复用户或把结果定向交接给同伴。 |
 | [附录：运行与排障](./reference/troubleshooting.md) | 找安装入口、检查 Codex 连接或定位一条迟迟没有回复的消息。 |

@@ -9,7 +9,7 @@ from sqlalchemy.engine import Connection
 
 from conflua.resources import resource_root
 
-MIGRATION_HEAD = "member_tree_20261125"
+MIGRATION_HEAD = "member_groups_20261125"
 UPGRADEABLE_REVISIONS = {
     "schema_governance_20261119",
     "topic_templates_20261122",
