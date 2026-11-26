@@ -1,6 +1,6 @@
 # Task / 子任务 T01：删除与清理话题、角色旧抽象
 
-最后修改时间: 2026-11-25 13:54:36
+最后修改时间: 2026-11-25 14:58:45
 
 ## 审查状态
 
@@ -11,7 +11,7 @@ Accepted
 - 意图：`docs/intent/20261125-member-groups-without-topics-roles.md`
 - 计划：`docs/plan/20261125-member-groups-without-topics-roles.md`
 - 分配编号：`T01-20261125-112100-cleanup`
-- 执行者：当前主责会话；基线 `72404c6`，交付为当前未提交工作区。
+- 执行者：原分配的主责会话；基线 `72404c6`，实现交付 `6b96615`。文档续办不改变分配编号或验收状态。
 - 返工接收：当前主责会话按用户要求执行修订 4，仅改自动迁移、删除专用脚本及迁移测试、升级开发库。
 
 ## 范围
@@ -21,6 +21,7 @@ Accepted
 ## 交付
 
 - 后端、HTTP、CLI、MCP 和 Web 已移除旧入口；消息发布和查询改用显式成员目标与历史接收人快照。
+- Web 引用回复仅更新草稿的 `replyToMessageId`。历史消息的点名不带入新消息；新消息的实际接收人仍由本次点名计算。
 - HTTP 和 MCP 的队列清空拒绝未知参数，避免旧话题筛选被忽略后扩大清空范围。
 - `migrations/sqlite/sql/0005_remove_topics_roles/01_cleanup.up.sql` 重建上下文查询，归一旧事件类型，删除六张旧表。
 - 服务启动调用 Alembic，将当前链上的旧库升级至 `remove_topics_roles_20261125`；新库同样由迁移链初始化。
@@ -31,7 +32,8 @@ Accepted
 
 - `uv run --locked python -m conflua.migrate`：开发库从 `role_activation_20261123` 升至 `remove_topics_roles_20261125`。
 - `dbtalk` 确认六张旧表均不存在，成员、会话、消息、接收人、投递及上下文相关表的行数与迁移前一致；SQLite 完整性和外键检查通过。
-- 按用户要求，本轮未运行单元或集成测试。
+- 主责在原协作频道 `0SAZC4N40002R` 的 #687 回报：已核对草稿、发送请求和后端投递路径，Web 类型、lint、格式检查通过。重启 MCP 后 #686、#687 两个方向均取得 `received`；这是会话投递证据，不是 Web 交互测试。
+- 按用户要求，修订 4 和引用修复未运行单元或集成测试。各验收项的证据与限制见[验证记录](../../verification/20261125-member-groups-without-topics-roles.md)。
 
 ## 未完成项与风险
 
