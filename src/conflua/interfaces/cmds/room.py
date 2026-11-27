@@ -1,7 +1,7 @@
 import click
 
 from conflua.interfaces.client import ConfluaClient
-from conflua.interfaces.cmds._options import validate_keyword
+from conflua.interfaces.cmds._options import channel_scoped_options, validate_keyword
 from conflua.interfaces.dto import ApiResult
 
 
@@ -43,7 +43,7 @@ def room_delete(client: ConfluaClient, room_id: str) -> ApiResult:
 
 
 @room_commands.command("get", help="读取当前频道资源快照和消息页（兼容别名）")
-@click.argument("room_id")
+@channel_scoped_options
 @click.option("--member-id", help="筛选发送者或实际接收成员")
 @click.option("--keyword", callback=validate_keyword, help="正文中的字面子串，最多 200 字符")
 @click.option("--before-seq", type=click.IntRange(min=1))
@@ -51,7 +51,7 @@ def room_delete(client: ConfluaClient, room_id: str) -> ApiResult:
 @click.pass_obj
 def room_get(
     client: ConfluaClient,
-    room_id: str,
+    room_id: str | None,
     member_id: str | None,
     keyword: str | None,
     before_seq: int | None,
@@ -61,7 +61,7 @@ def room_get(
 
 
 @room_commands.command("snapshot", help="读取指定频道的资源快照和消息页")
-@click.argument("room_id")
+@channel_scoped_options
 @click.option("--member-id", help="筛选发送者或实际接收成员")
 @click.option("--keyword", callback=validate_keyword, help="正文中的字面子串，最多 200 字符")
 @click.option("--before-seq", type=click.IntRange(min=1))
@@ -69,7 +69,7 @@ def room_get(
 @click.pass_obj
 def room_snapshot(
     client: ConfluaClient,
-    room_id: str,
+    room_id: str | None,
     member_id: str | None,
     keyword: str | None,
     before_seq: int | None,
@@ -79,30 +79,32 @@ def room_snapshot(
 
 
 @room_commands.command("metadata", help="读取当前频道资源和统计")
-@click.argument("room_id")
+@channel_scoped_options
 @click.pass_obj
-def room_metadata(client: ConfluaClient, room_id: str) -> ApiResult:
+def room_metadata(client: ConfluaClient, room_id: str | None) -> ApiResult:
     return client.room_metadata(room_id)
 
 
 @room_commands.command("clear", help="清空当前频道消息和成员")
-@click.argument("room_id")
+@channel_scoped_options
 @click.pass_obj
-def room_clear(client: ConfluaClient, room_id: str) -> ApiResult:
+def room_clear(client: ConfluaClient, room_id: str | None) -> ApiResult:
     return client.room_clear(room_id)
 
 
 @room_commands.command("activity", help="读取当前频道活动摘要和事件游标")
-@click.argument("room_id")
+@channel_scoped_options
 @click.pass_obj
-def room_activity(client: ConfluaClient, room_id: str) -> ApiResult:
+def room_activity(client: ConfluaClient, room_id: str | None) -> ApiResult:
     return client.activity(room_id)
 
 
 @room_commands.command("events", help="补取当前频道事件")
-@click.argument("room_id")
+@channel_scoped_options
 @click.option("--after-event-id", type=int, default=0, show_default=True)
 @click.option("--limit", type=click.IntRange(1, 200), default=200, show_default=True)
 @click.pass_obj
-def room_events(client: ConfluaClient, room_id: str, after_event_id: int, limit: int) -> ApiResult:
+def room_events(
+    client: ConfluaClient, room_id: str | None, after_event_id: int, limit: int
+) -> ApiResult:
     return client.room_events(room_id, after_event_id, limit)

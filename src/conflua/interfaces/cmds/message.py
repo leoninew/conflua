@@ -1,7 +1,7 @@
 import click
 
 from conflua.interfaces.client import ConfluaClient
-from conflua.interfaces.cmds._options import validate_keyword
+from conflua.interfaces.cmds._options import channel_scoped_options, validate_keyword
 from conflua.interfaces.dto import ApiResult
 
 
@@ -11,7 +11,7 @@ def message_commands() -> None:
 
 
 @message_commands.command("list", help="查询消息页")
-@click.argument("room_id")
+@channel_scoped_options
 @click.option("--member-id", help="筛选发送者或实际接收成员")
 @click.option("--keyword", callback=validate_keyword, help="正文中的字面子串，最多 200 字符")
 @click.option("--before-seq", type=click.IntRange(min=1))
@@ -19,7 +19,7 @@ def message_commands() -> None:
 @click.pass_obj
 def message_list(
     client: ConfluaClient,
-    room_id: str,
+    room_id: str | None,
     member_id: str | None,
     keyword: str | None,
     before_seq: int | None,
@@ -29,15 +29,15 @@ def message_list(
 
 
 @message_commands.command("get", help="查询单条消息")
-@click.argument("room_id")
 @click.argument("message_id")
+@channel_scoped_options
 @click.pass_obj
-def message_get(client: ConfluaClient, room_id: str, message_id: str) -> ApiResult:
+def message_get(client: ConfluaClient, message_id: str, room_id: str | None) -> ApiResult:
     return client.message_get(room_id, message_id)
 
 
 @message_commands.command("updates", help="按 ID 批量获取消息更新")
-@click.argument("room_id")
+@channel_scoped_options
 @click.option("--message-id", "message_ids", multiple=True, required=True)
 @click.option("--retained-id", "retained_ids", multiple=True)
 @click.option("--member-id")
@@ -45,7 +45,7 @@ def message_get(client: ConfluaClient, room_id: str, message_id: str) -> ApiResu
 @click.pass_obj
 def message_updates(
     client: ConfluaClient,
-    room_id: str,
+    room_id: str | None,
     message_ids: tuple[str, ...],
     retained_ids: tuple[str, ...],
     member_id: str | None,
@@ -61,7 +61,7 @@ def message_updates(
 
 
 @message_commands.command("publish", help="显式发布消息")
-@click.argument("room_id")
+@channel_scoped_options
 @click.option("--publication-id", required=True)
 @click.option("--content", required=True)
 @click.option("--mention", multiple=True)
@@ -72,7 +72,7 @@ def message_updates(
 @click.pass_obj
 def message_publish(
     client: ConfluaClient,
-    room_id: str,
+    room_id: str | None,
     publication_id: str,
     content: str,
     mention: tuple[str, ...],
@@ -94,11 +94,11 @@ def message_publish(
 
 
 @message_commands.command("publication", help="按稳定编号找回发布")
-@click.argument("room_id")
 @click.argument("publication_id")
+@channel_scoped_options
 @click.option("--as-member", help="使用发布时的成员身份找回；省略时查询固定用户发布")
 @click.pass_obj
 def publication_get(
-    client: ConfluaClient, room_id: str, publication_id: str, as_member: str | None
+    client: ConfluaClient, publication_id: str, room_id: str | None, as_member: str | None
 ) -> ApiResult:
     return client.publication_get(room_id, publication_id, as_member)

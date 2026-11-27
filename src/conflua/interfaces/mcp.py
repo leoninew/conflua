@@ -94,23 +94,27 @@ def _tool_handler(
     action: Callable[..., ApiResult],
     client: ConfluaClient,
 ) -> Callable[..., Awaitable[CallToolResult]]:
+    optional_room_tools = {
+        "channel_get",
+        "channel_archive",
+        "channel_update",
+        "channel_delete",
+    }
     scoped = action.__name__ not in {
         "room_list",
         "room_create",
         "room_update",
         "room_delete",
         "channel_list",
-        "channel_get",
         "channel_create",
-        "channel_archive",
-        "channel_update",
-        "channel_delete",
         "session_create",
         "session_get",
         "session_models",
         "session_close",
         "session_bindings",
+        *optional_room_tools,
     }
+    optional_room_only = action.__name__ in optional_room_tools
 
     @wraps(action)
     async def handle(ctx: Context[None, Any], **arguments: Any) -> CallToolResult:
@@ -118,8 +122,10 @@ def _tool_handler(
             caller = _caller(client, ctx)
             if scoped:
                 caller = caller.for_channel(arguments.pop("channel_id"))
-                if "room_id" not in arguments and "room_id" in inspect.signature(action).parameters:
-                    arguments["room_id"] = None
+            if (scoped or optional_room_only) and (
+                "room_id" not in arguments and "room_id" in inspect.signature(action).parameters
+            ):
+                arguments["room_id"] = None
             return cast(ApiResult, getattr(caller, action.__name__)(**arguments))
 
         return await _invoke(invoke)
@@ -129,7 +135,7 @@ def _tool_handler(
     optional_room = False
     for parameter in inspect.signature(action).parameters.values():
         annotation = annotations.get(parameter.name, parameter.annotation)
-        if scoped and parameter.name == "room_id":
+        if (scoped or optional_room_only) and parameter.name == "room_id":
             optional_room = True
             annotations["room_id"] = str | None
             continue
@@ -141,15 +147,15 @@ def _tool_handler(
         parameters.append(
             inspect.Parameter("channel_id", inspect.Parameter.KEYWORD_ONLY, annotation=str)
         )
-        if optional_room:
-            parameters.append(
-                inspect.Parameter(
-                    "room_id",
-                    inspect.Parameter.KEYWORD_ONLY,
-                    default=None,
-                    annotation=str | None,
-                )
+    if optional_room:
+        parameters.append(
+            inspect.Parameter(
+                "room_id",
+                inspect.Parameter.KEYWORD_ONLY,
+                default=None,
+                annotation=str | None,
             )
+        )
     handle.__dict__["__signature__"] = inspect.signature(action).replace(parameters=parameters)
     handle.__annotations__ = {
         **annotations,
@@ -241,7 +247,8 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "to discover channels; pass channel_id explicitly for channel operations. "
             "For a new channel, first use channel_issue_id, then call channel_create once with "
             "that ID. For an unknown outcome, use channel_get with the same ID. "
-            "To add a member, call member_add once with room_id, channel_id, name and session: "
+            "To add a member, call member_add once with channel_id, name and session "
+            "(room_id is optional and resolved from channel_id when omitted): "
             "{kind: new, model: MODEL} or {kind: existing, id: SESSION_ID}. New sessions use the "
             "channel directory and shared daemon; existing sessions do not accept a model. "
             "Use session_models to discover available models for new sessions. "
@@ -252,7 +259,8 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "candidates for the target channel, especially when the server is remote. "
             "session_create, member_create and member_bind remain available for explicit "
             "composition. member_create alone creates an unbound member. "
-            "To remove a member, call member_remove once with room_id, channel_id and member_id. "
+            "To remove a member, call member_remove once with channel_id and member_id "
+            "(room_id is optional). "
             "It closes the bound session by default; use close_session=false to preserve it. "
             "A partial error includes the removed member and the sessionClose outcome. "
             "Continue with the session only; do not repeat member_remove. "

@@ -72,7 +72,7 @@ def test_failure_is_text_by_default(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.delenv("CONFLUA_CHANNEL_ID")
-    assert main(["room", "metadata", ROOM]) == 2
+    assert main(["room", "metadata"]) == 2
     output = capsys.readouterr()
     assert output.out == ""
     assert output.err == "请显式指定频道 ID\n"
@@ -91,7 +91,16 @@ def test_queue_clear_unknown_transport_result_is_not_retried(
 
     assert (
         main(
-            ["queue", "clear", ROOM, "--member-id", "frontend-worker", "-o", "json"],
+            [
+                "queue",
+                "clear",
+                "--room-id",
+                ROOM,
+                "--member-id",
+                "frontend-worker",
+                "-o",
+                "json",
+            ],
             opener=fail_request,
         )
         == 5
@@ -108,28 +117,43 @@ def test_channel_scope_applies_to_resource_requests_and_preserves_discovery(
 
     def open_request(request: Request, *, timeout: float) -> HttpResponse:
         calls.append(request)
-        payload = b'{"members":[]}' if request.full_url.endswith("/metadata") else b"[]"
+        path = urlsplit(request.full_url).path
+        if path == "/api/channel/channel-api":
+            return BufferedResponse(
+                200, {}, json.dumps({"roomId": ROOM, "channelId": "channel-api"}).encode()
+            )
+        payload = b'{"members":[]}' if path.endswith("/metadata") else b"[]"
         return BufferedResponse(200, {}, payload)
 
-    assert main(["--channel-id", "channel-api", "room", "metadata", ROOM], opener=open_request) == 0
-    assert urlsplit(calls[-1].full_url).path == f"/api/room/{ROOM}/channel/channel-api/metadata"
+    assert main(["--channel-id", "channel-api", "room", "metadata"], opener=open_request) == 0
+    assert [urlsplit(req.full_url).path for req in calls] == [
+        "/api/channel/channel-api",
+        f"/api/room/{ROOM}/channel/channel-api/metadata",
+    ]
     capsys.readouterr()
     assert main(["--channel-id", "channel-api", "channel", "list", ROOM], opener=open_request) == 0
     assert urlsplit(calls[-1].full_url).path == f"/api/room/{ROOM}/channel"
 
 
-def test_channel_archive_posts_status_instead_of_deleting(
+def test_channel_archive_posts_status_without_requiring_room_id(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     calls: list[Request] = []
 
     def open_request(request: Request, *, timeout: float) -> HttpResponse:
         calls.append(request)
+        path = urlsplit(request.full_url).path
+        if path == "/api/channel/channel-api":
+            return BufferedResponse(
+                200, {}, json.dumps({"roomId": ROOM, "channelId": "channel-api"}).encode()
+            )
         return BufferedResponse(200, {}, b'{"id":"channel-api","status":"archived"}')
 
-    assert main(["channel", "archive", ROOM, "channel-api", "-o", "json"], opener=open_request) == 0
-    assert calls[0].get_method() == "POST"
-    assert urlsplit(calls[0].full_url).path == f"/api/room/{ROOM}/channel/channel-api/archive"
+    assert main(["channel", "archive", "channel-api", "-o", "json"], opener=open_request) == 0
+    assert [(req.get_method(), urlsplit(req.full_url).path) for req in calls] == [
+        ("GET", "/api/channel/channel-api"),
+        ("POST", f"/api/room/{ROOM}/channel/channel-api/archive"),
+    ]
     assert json.loads(capsys.readouterr().out)["data"]["status"] == "archived"
 
 
@@ -146,12 +170,50 @@ def test_channel_resources_require_an_explicit_scope(
 
     assert (
         main(
-            ["--session-id", "test-session", *arguments, ROOM, "-o", "json"],
+            ["--session-id", "test-session", *arguments, "-o", "json"],
             opener=reject_request,
         )
         == 2
     )
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "channel_required"
+
+
+def test_subcommand_help_exposes_channel_id_and_omits_required_room_id(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["member", "list", "-h"]) == 0
+    help_text = capsys.readouterr().out
+    assert "Usage: conflua member list [OPTIONS]" in help_text
+    assert "ROOM_ID" not in help_text
+    assert "--channel-id" in help_text
+    assert "--room-id" in help_text
+
+
+def test_subcommand_channel_id_resolves_room_id_automatically(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("CONFLUA_CHANNEL_ID")
+    calls: list[Request] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        calls.append(request)
+        path = urlsplit(request.full_url).path
+        if path == "/api/channel/channel-sub":
+            return BufferedResponse(200, {}, b'{"roomId":"room-auto","channelId":"channel-sub"}')
+        return BufferedResponse(200, {}, b'{"members":[{"id":"m1","name":"Alice"}]}')
+
+    assert (
+        main(
+            ["member", "list", "--channel-id", "channel-sub", "-o", "json"],
+            opener=open_request,
+        )
+        == 0
+    )
+    assert [(req.get_method(), urlsplit(req.full_url).path) for req in calls] == [
+        ("GET", "/api/channel/channel-sub"),
+        ("GET", "/api/room/room-auto/channel/channel-sub/metadata"),
+    ]
+    assert json.loads(capsys.readouterr().out)["data"] == [{"id": "m1", "name": "Alice"}]
 
 
 def test_channel_creation_issues_id_then_creates_with_same_id(
@@ -243,7 +305,13 @@ def test_clear_codex_rejects_old_conflua_response(capsys: pytest.CaptureFixture[
         assert request.get_method() == "DELETE"
         return BufferedResponse(200, {"X-Request-Id": "old-conflua"}, b'{"removedMessages": 1}')
 
-    assert main(["queue", "clear", ROOM, "--clear-codex", "-o", "json"], opener=old_service) == 4
+    assert (
+        main(
+            ["queue", "clear", "--clear-codex", "--room-id", ROOM, "-o", "json"],
+            opener=old_service,
+        )
+        == 4
+    )
     payload = json.loads(capsys.readouterr().err)
     assert payload["requestId"] == "old-conflua" and payload["error"]["outcome"] == "unknown"
 
@@ -257,9 +325,9 @@ def test_message_query_validates_http_bounds_before_sending(
         calls.append(request)
         return BufferedResponse(200, {}, b"[]")
 
-    assert main(["message", "list", ROOM, "--before-seq", "0"], opener=open_request) == 2
+    assert main(["message", "list", "--before-seq", "0"], opener=open_request) == 2
     capsys.readouterr()
-    assert main(["message", "list", ROOM, "--keyword", "x" * 201], opener=open_request) == 2
+    assert main(["message", "list", "--keyword", "x" * 201], opener=open_request) == 2
     assert not calls
 
 
@@ -332,6 +400,7 @@ def test_publish_encodes_explicit_targets_and_publisher(
             [
                 "message",
                 "publish",
+                "--room-id",
                 ROOM,
                 "--publication-id",
                 "publication",
@@ -375,7 +444,10 @@ def test_queue_clear_codex_flag_is_opt_in(capsys: pytest.CaptureFixture[str]) ->
 
     for options in ([], ["--clear-codex"]):
         assert (
-            main(["queue", "clear", ROOM, "--member-id", "frontend", *options], opener=open_request)
+            main(
+                ["queue", "clear", "--room-id", ROOM, "--member-id", "frontend", *options],
+                opener=open_request,
+            )
             == 0
         )
         capsys.readouterr()
@@ -398,7 +470,7 @@ def test_member_commands_send_only_fields_for_the_action(
         return BufferedResponse(200, {}, b'{"id":"member"}')
 
     options = ["--session-id", "candidate"] if action == "bind" else ["--name", "协作成员"]
-    assert main(["member", action, ROOM, "member", *options], opener=open_request) == 0
+    assert main(["member", action, "member", "--room-id", ROOM, *options], opener=open_request) == 0
     capsys.readouterr()
     assert len(calls) == 1
     assert calls[0].get_method() == ("POST" if action == "bind" else "PATCH")
@@ -422,6 +494,7 @@ def test_member_create_sends_name_without_session(capsys: pytest.CaptureFixture[
             [
                 "member",
                 "create",
+                "--room-id",
                 ROOM,
                 "--name",
                 "副手",
@@ -451,7 +524,6 @@ def test_publish_requires_a_member_target_before_http(
             [
                 "message",
                 "publish",
-                ROOM,
                 "--publication-id",
                 "publication",
                 "--content",
@@ -562,6 +634,7 @@ def test_client_and_cli_resolve_room_id_and_message_seq(capsys: pytest.CaptureFi
             [
                 "message",
                 "publish",
+                "--room-id",
                 ROOM,
                 "--content",
                 "跟进",
@@ -593,4 +666,37 @@ def test_client_and_cli_resolve_room_id_and_message_seq(capsys: pytest.CaptureFi
         ("GET", "/api/channel/channel-other"),
         ("GET", "/api/room/resolved-room/channel/channel-other/message/by-seq/3"),
         ("DELETE", "/api/room/resolved-room/channel/channel-other/queue/msg-3"),
+    ]
+
+
+def test_client_methods_resolve_room_id_when_omitted() -> None:
+    calls: list[tuple[str, str]] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        path = urlsplit(request.full_url).path
+        calls.append((request.get_method(), path))
+        if path == "/api/channel/channel-other":
+            return BufferedResponse(
+                200, {}, b'{"roomId":"resolved-room","channelId":"channel-other"}'
+            )
+        if path.endswith("/metadata"):
+            return BufferedResponse(200, {}, b'{"members":[]}')
+        return BufferedResponse(200, {}, b"{}")
+
+    client = ConfluaClient("http://unused", 10, opener=open_request, channel_id="channel-other")
+    client.member_list()
+    client.activity()
+    client.member_interrupt(None, "member")
+    client.channel_get(None, "channel-other")
+    client.channel_update(None, "channel-other", "API", "Desc")
+    client.channel_delete(None, "channel-other")
+
+    assert calls == [
+        ("GET", "/api/channel/channel-other"),
+        ("GET", "/api/room/resolved-room/channel/channel-other/metadata"),
+        ("GET", "/api/room/resolved-room/channel/channel-other/activity"),
+        ("POST", "/api/room/resolved-room/channel/channel-other/member/member/interrupt"),
+        ("GET", "/api/room/resolved-room/channel/channel-other"),
+        ("PATCH", "/api/room/resolved-room/channel/channel-other"),
+        ("DELETE", "/api/room/resolved-room/channel/channel-other"),
     ]

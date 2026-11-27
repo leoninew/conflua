@@ -1,6 +1,7 @@
 import click
 
 from conflua.interfaces.client import ConfluaClient
+from conflua.interfaces.cmds._options import channel_scoped_options
 from conflua.interfaces.dto import ApiResult
 
 
@@ -9,24 +10,24 @@ def member_commands() -> None:
     """成员和会话。"""
 
 
-@member_commands.command("list", help="列出聊天室成员")
-@click.argument("room_id")
+@member_commands.command("list", help="列出当前频道成员")
+@channel_scoped_options
 @click.pass_obj
-def member_list(client: ConfluaClient, room_id: str) -> ApiResult:
+def member_list(client: ConfluaClient, room_id: str | None) -> ApiResult:
     return client.member_list(room_id)
 
 
 @member_commands.command("sessions", help="列出项目目录内的 Codex 会话")
-@click.argument("room_id")
+@channel_scoped_options
 @click.pass_obj
-def member_sessions(client: ConfluaClient, room_id: str) -> ApiResult:
+def member_sessions(client: ConfluaClient, room_id: str | None) -> ApiResult:
     return client.member_sessions(room_id)
 
 
 @member_commands.command("tree", help="读取频道成员树")
-@click.argument("room_id")
+@channel_scoped_options
 @click.pass_obj
-def member_tree(client: ConfluaClient, room_id: str) -> ApiResult:
+def member_tree(client: ConfluaClient, room_id: str | None) -> ApiResult:
     return client.member_tree(room_id)
 
 
@@ -36,27 +37,27 @@ def member_group_commands() -> None:
 
 
 @member_group_commands.command("create", help="创建分组")
-@click.argument("room_id")
+@channel_scoped_options
 @click.option("--name", required=True)
 @click.option("--parent-group-id")
 @click.pass_obj
 def member_group_create(
-    client: ConfluaClient, room_id: str, name: str, parent_group_id: str | None
+    client: ConfluaClient, room_id: str | None, name: str, parent_group_id: str | None
 ) -> ApiResult:
     return client.member_group_create(room_id, name, parent_group_id)
 
 
 @member_group_commands.command("update", help="重命名或移动分组")
-@click.argument("room_id")
 @click.argument("group_id")
+@channel_scoped_options
 @click.option("--name")
 @click.option("--parent-group-id")
 @click.option("--root", is_flag=True, help="移动到顶层")
 @click.pass_obj
 def member_group_update(
     client: ConfluaClient,
-    room_id: str,
     group_id: str,
+    room_id: str | None,
     name: str | None,
     parent_group_id: str | None,
     root: bool,
@@ -65,21 +66,21 @@ def member_group_update(
 
 
 @member_group_commands.command("delete", help="删除空分组")
-@click.argument("room_id")
 @click.argument("group_id")
+@channel_scoped_options
 @click.pass_obj
-def member_group_delete(client: ConfluaClient, room_id: str, group_id: str) -> ApiResult:
+def member_group_delete(client: ConfluaClient, group_id: str, room_id: str | None) -> ApiResult:
     return client.member_group_delete(room_id, group_id)
 
 
 @member_commands.command("create", help="创建未绑定 Codex 会话的成员")
-@click.argument("room_id")
+@channel_scoped_options
 @click.option("--name", required=True, help="聊天室中的成员名称")
 @click.option("--group-id", help="成员归属的分组")
 @click.pass_obj
 def member_create(
     client: ConfluaClient,
-    room_id: str,
+    room_id: str | None,
     name: str,
     group_id: str | None,
 ) -> ApiResult:
@@ -87,33 +88,35 @@ def member_create(
 
 
 @member_commands.command("bind", help="将已有 Codex 会话绑定到未绑定成员")
-@click.argument("room_id")
 @click.argument("member_id")
+@channel_scoped_options
 @click.option("--session-id", required=True, help="完整 Codex 会话 UUID")
 @click.pass_obj
-def member_bind(client: ConfluaClient, room_id: str, member_id: str, session_id: str) -> ApiResult:
+def member_bind(
+    client: ConfluaClient, member_id: str, room_id: str | None, session_id: str
+) -> ApiResult:
     return client.member_bind(room_id, member_id, session_id)
 
 
 @member_commands.command("unbind", help="解绑成员与 Codex 会话，保留成员和会话")
-@click.argument("room_id")
 @click.argument("member_id")
+@channel_scoped_options
 @click.pass_obj
-def member_unbind(client: ConfluaClient, room_id: str, member_id: str) -> ApiResult:
+def member_unbind(client: ConfluaClient, member_id: str, room_id: str | None) -> ApiResult:
     return client.member_unbind(room_id, member_id)
 
 
 @member_commands.command("update", help="修改成员名称或分组，不改变会话绑定")
-@click.argument("room_id")
 @click.argument("member_id")
+@channel_scoped_options
 @click.option("--name")
 @click.option("--group-id")
 @click.option("--ungroup", is_flag=True, help="取消成员分组")
 @click.pass_obj
 def member_update(
     client: ConfluaClient,
-    room_id: str,
     member_id: str,
+    room_id: str | None,
     name: str | None,
     group_id: str | None,
     ungroup: bool,
@@ -122,52 +125,56 @@ def member_update(
 
 
 @member_commands.command("delete", help="删除成员，保留历史且不关闭会话")
-@click.argument("room_id")
 @click.argument("member_id")
+@channel_scoped_options
 @click.pass_obj
-def member_delete(client: ConfluaClient, room_id: str, member_id: str) -> ApiResult:
+def member_delete(client: ConfluaClient, member_id: str, room_id: str | None) -> ApiResult:
     return client.member_delete(room_id, member_id)
 
 
 @member_commands.command("interrupt", help="中断成员当前运行轮次")
-@click.argument("room_id")
 @click.argument("member_id")
+@channel_scoped_options
 @click.pass_obj
-def member_interrupt(client: ConfluaClient, room_id: str, member_id: str) -> ApiResult:
+def member_interrupt(client: ConfluaClient, member_id: str, room_id: str | None) -> ApiResult:
     return client.member_interrupt(room_id, member_id)
 
 
 @member_commands.command("model", help="读取成员会话模型目录")
-@click.argument("room_id")
 @click.argument("member_id")
+@channel_scoped_options
 @click.pass_obj
-def member_model(client: ConfluaClient, room_id: str, member_id: str) -> ApiResult:
+def member_model(client: ConfluaClient, member_id: str, room_id: str | None) -> ApiResult:
     return client.member_model(room_id, member_id)
 
 
 @member_commands.command("model-update", help="设置成员后续轮次使用的模型")
-@click.argument("room_id")
 @click.argument("member_id")
+@channel_scoped_options
 @click.option("--session-id", required=True)
 @click.option("-m", "--model", required=True)
 @click.pass_obj
 def member_model_update(
-    client: ConfluaClient, room_id: str, member_id: str, session_id: str, model: str
+    client: ConfluaClient,
+    member_id: str,
+    room_id: str | None,
+    session_id: str,
+    model: str,
 ) -> ApiResult:
     return client.member_model_update(room_id, member_id, session_id, model)
 
 
 @member_commands.command("catalog", help="查看聊天室和同伴")
-@click.argument("room_id")
 @click.argument("member_id", required=False)
+@channel_scoped_options
 @click.pass_obj
-def member_catalog(client: ConfluaClient, room_id: str, member_id: str | None) -> ApiResult:
+def member_catalog(client: ConfluaClient, member_id: str | None, room_id: str | None) -> ApiResult:
     return client.member_catalog(room_id, member_id)
 
 
 @member_commands.command("context", help="查阅成员最近可见消息，可筛选；记录提供内容，不代表已读")
-@click.argument("room_id")
 @click.argument("member_id", required=False)
+@channel_scoped_options
 @click.option("--message-id", help="查单条消息，与其他筛选和游标互斥")
 @click.option(
     "--message-seq", type=click.IntRange(min=1), help="按序号查单条消息，与其他筛选和游标互斥"
@@ -179,8 +186,8 @@ def member_catalog(client: ConfluaClient, room_id: str, member_id: str | None) -
 @click.pass_obj
 def member_context(
     client: ConfluaClient,
-    room_id: str,
     member_id: str | None,
+    room_id: str | None,
     message_id: str | None,
     message_seq: int | None,
     keyword: str | None,

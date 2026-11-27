@@ -9,13 +9,13 @@ Conflua 将聊天室消息路由到当前 Codex 会话。你在当前会话完�
 
 ## 了解当前聊天室
 
-投递正文前包含 `channelId`、`messageSeq`（频道内从 1 递增序号）、`sender: <sender_name>（<sender_id>）` 和 `recipient: <recipient_name>（<recipient_id>）`；接收人是当前投递到的会话成员。同一消息投递给多个会话时，每个会话只显示自己的接收人信息。消息引用了其他消息时，`recipient` 后另有一行 `referMessageSeq: <被引用消息序号>`，可用 `message_get(channel_id=channelId, message_seq=...)` 或 `member_context(channel_id=channelId, message_seq=...)` 读取原文核对上下文。用 `member_catalog(channel_id=channelId)` 获取聊天室 `roomId`、说明、频道工作目录、自己的成员身份和同伴；所有带 `channel_id` 的 MCP 工具均可省略 `room_id`，由服务端按 `channel_id` 自动解析。CLI 为 `conflua --channel-id CHANNEL member catalog ROOM`。MCP 接入层自动识别当前 Codex 会话。同一会话在不同频道的身份按当前 `channelId` 解析。
+投递正文前包含 `channelId`、`messageSeq`（频道内从 1 递增序号）、`sender: <sender_name>（<sender_id>）` 和 `recipient: <recipient_name>（<recipient_id>）`；接收人是当前投递到的会话成员。同一消息投递给多个会话时，每个会话只显示自己的接收人信息。消息引用了其他消息时，`recipient` 后另有一行 `referMessageSeq: <被引用消息序号>`，可用 `message_get(channel_id=channelId, message_seq=...)` 或 `member_context(channel_id=channelId, message_seq=...)` 读取原文核对上下文。用 `member_catalog(channel_id=channelId)` 获取聊天室 `roomId`、说明、频道工作目录、自己的成员身份和同伴；所有带 `channel_id` 的 MCP 工具和频道作用域 CLI 命令均可省略 `room_id`/`--room-id`，由客户端按 `channel_id` 自动解析。CLI 为 `conflua member catalog --channel-id CHANNEL`（`--channel-id` 也可放在命令组前或通过 `CONFLUA_CHANNEL_ID` 配置）。MCP 接入层自动识别当前 Codex 会话。同一会话在不同频道的身份按当前 `channelId` 解析。
 
 优先使用已连接的 Conflua MCP，也可使用已配置的 `conflua` CLI。后续仅在需要更新目录信息时重新查询。CLI 默认输出人类可读文本；需要机器读取 `{requestId, data}` 或 `{requestId, error}` 时显式添加 `-o json`。MCP `structuredContent` 仍使用结构化结果。`-o json` 可以放在命令路径前或末尾。
 
 Skill 提供下面的管理和协作流程，通过 MCP/CLI 执行；它本身不注册额外工具。工具目录以当前 MCP 的 `tools/list` 为准。更新插件后重新开启 Codex 会话，才能加载新的 skill 和 MCP 工具；旧会话可能仍持有旧目录。
 
-所有频道资源工具必须显式携带消息中的 `channel_id`，默认频道也不例外。CLI 的 `--channel-id CHANNEL` 是全局参数，放在命令组前，也可通过 `CONFLUA_CHANNEL_ID` 配置。省略频道返回 `channel_required`；不要从消息 ID、目标成员或界面最近选择猜频道。房间和频道管理使用各自接口。
+所有频道资源工具必须显式携带消息中的 `channel_id`，默认频道也不例外。CLI 支持在全局或子命令上使用 `--channel-id CHANNEL`（也可通过 `CONFLUA_CHANNEL_ID` 配置）；`--room-id` 为可选项，省略时自动从 `channel_id` 解析。省略频道返回 `channel_required`；不要从消息 ID、目标成员或界面最近选择猜频道。房间和频道管理使用各自接口。
 
 `channel_list(room_id)` 用于发现频道；catalog 的 `workspacePath` 是房间规范工作目录，`workingPath` 才是本频道执行目录。房间的 `rawWorkspacePath` 保留用户输入，仅用于查看和编辑，不作为业务工作目录。普通频道沿用房间规范工作目录，只有独立 worktree 频道保存自己的目录。同一会话可加入多个频道，但在同一频道只能绑定一个活动成员。添加成员时按当前频道工作目录查询候选会话，不保存会话目录，也不会自动移动会话。消息 `seq` 在每个频道内从 1 独立递增；成员、消息、队列和图片均以频道为范围。
 
@@ -23,42 +23,42 @@ Skill 提供下面的管理和协作流程，通过 MCP/CLI 执行；它本身�
 
 CLI 提供原子操作；Web、MCP 和 skill 组合产品流程。添加成员默认新建共享 daemon 会话，也可以绑定已有会话，两种选择共用一个 `member_add` 工具与 HTTP 入口：
 
-- 新建会话：通过 `session_models()` 取得模型，再调用 `member_add(room_id=ROOM, channel_id=CHANNEL, name=NAME, session={"kind": "new", "model": "sub2api/gpt-6.1-terra"})`。服务端使用目标频道的工作目录创建共享 daemon 会话并保存成员绑定。
-- 已有会话：通过 `member_sessions` 选择可用会话，再调用 `member_add(room_id=ROOM, channel_id=CHANNEL, name=NAME, session={"kind": "existing", "id": SESSION_ID})`。不传模型，也不重新创建会话。
+- 新建会话：通过 `session_models()` 取得模型，再调用 `member_add(channel_id=CHANNEL, name=NAME, session={"kind": "new", "model": "sub2api/gpt-6.1-terra"})`。服务端使用目标频道的工作目录创建共享 daemon 会话并保存成员绑定。
+- 已有会话：通过 `member_sessions` 选择可用会话，再调用 `member_add(channel_id=CHANNEL, name=NAME, session={"kind": "existing", "id": SESSION_ID})`。不传模型，也不重新创建会话。
 
 成功返回成员 `data.id`、绑定的 `data.sessionId` 和频道 `data.metadata`。显式管理底层资源时仍可调用 `session_create`、`member_create`、`member_bind`。`member_create` 只创建未绑定成员；Web 不提供未绑定选项。
 
-移除成员使用同一个组合工具 `member_remove(room_id=ROOM, channel_id=CHANNEL, member_id=MEMBER_ID)`，默认关闭其绑定会话；用户明确保留会话时传 `close_session=False`。可传 `expected_session_id=SESSION_ID` 核对已知绑定，关闭目标始终来自实际移除的成员，不能指定另一会话。成功返回已删除成员和频道 metadata，`data.sessionClose` 为关闭回执（`status` 为 `"closed"`，或原会话已失效不存在时为 `"not_found"`）；保留会话或成员未绑定时该字段为 null。
+移除成员使用同一个组合工具 `member_remove(channel_id=CHANNEL, member_id=MEMBER_ID)`，默认关闭其绑定会话；用户明确保留会话时传 `close_session=False`。可传 `expected_session_id=SESSION_ID` 核对已知绑定，关闭目标始终来自实际移除的成员，不能指定另一会话。成功返回已删除成员和频道 metadata，`data.sessionClose` 为关闭回执（`status` 为 `"closed"`，或原会话已失效不存在时为 `"not_found"`）；保留会话或成员未绑定时该字段为 null。
 
 使用 CLI 时，通过 `channel_list` 取得频道真实 `workingPath` 作为服务端绝对 `CWD`，按原子步骤组合。先记录返回的会话和成员 `data.id`，再绑定；已有会话跳过会话创建：
 
 ```bash
 conflua codex session create --cwd "$CWD" -m sub2api/gpt-6.1-terra -o json
-conflua --channel-id "$CHANNEL" member create "$ROOM" --name "$NAME" -o json
-conflua --channel-id "$CHANNEL" member bind "$ROOM" "$MEMBER_ID" --session-id "$SESSION_ID"
+conflua member create --channel-id "$CHANNEL" --name "$NAME" -o json
+conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_ID"
 ```
 
 | 动作 | MCP | CLI |
 | --- | --- | --- |
 | 查新建会话模型 | `session_models()` | `conflua codex session models` |
-| 查频道成员 | `member_list(room_id, channel_id=CHANNEL)` | `conflua --channel-id CHANNEL member list ROOM` |
-| 查频道候选会话 | `member_sessions(room_id, channel_id=CHANNEL)` | `conflua --channel-id CHANNEL member sessions ROOM` |
+| 查频道成员 | `member_list(channel_id=CHANNEL)` | `conflua member list --channel-id CHANNEL` |
+| 查频道候选会话 | `member_sessions(channel_id=CHANNEL)` | `conflua member sessions --channel-id CHANNEL` |
 | 独立新建会话 | `session_create(cwd=CWD, model=MODEL)` | `conflua codex session create --cwd CWD -m MODEL` |
-| 独立新建成员 | `member_create(room_id, name=NAME, channel_id=CHANNEL)` | `conflua --channel-id CHANNEL member create ROOM --name NAME` |
-| 绑定已有会话 | `member_bind(room_id, member_id=MEMBER_ID, session_id=SESSION_ID, channel_id=CHANNEL)` | `conflua --channel-id CHANNEL member bind ROOM MEMBER_ID --session-id SESSION_ID` |
+| 独立新建成员 | `member_create(name=NAME, channel_id=CHANNEL)` | `conflua member create --channel-id CHANNEL --name NAME` |
+| 绑定已有会话 | `member_bind(member_id=MEMBER_ID, session_id=SESSION_ID, channel_id=CHANNEL)` | `conflua member bind MEMBER_ID --channel-id CHANNEL --session-id SESSION_ID` |
 | 查服务端会话状态 | `session_get(session_id)` | `conflua codex session get SESSION_ID --server` |
 | 查跨频道绑定 | `session_bindings(session_id)` | `conflua codex session bindings SESSION_ID` |
 | 列本机 daemon 会话 | `codex_session_list(cwd=CWD)` | `conflua codex session list --cwd CWD` |
 | 查本机 daemon 会话 | `codex_session_get(session_id=SESSION_ID, cwd=CWD)` | `conflua codex session get SESSION_ID --cwd CWD` |
 | 查本机 Codex 等待项 | `codex_queue_list(session_id=SESSION_ID, cwd=CWD)` | `conflua codex queue list SESSION_ID --cwd CWD` |
-| 改成员名称或分组 | `member_update(room_id, channel_id=CHANNEL, member_id=MEMBER_ID, name=NAME)` | `conflua --channel-id CHANNEL member update ROOM MEMBER_ID --name NAME`，可选 `--group-id` / `--ungroup` |
-| 中断当前轮次 | `member_interrupt(room_id, channel_id=CHANNEL, member_id=MEMBER_ID)` | `conflua --channel-id CHANNEL member interrupt ROOM MEMBER_ID` |
-| 查成员当前模型与目录 | `member_model(room_id, channel_id=CHANNEL, member_id=MEMBER_ID)` | `conflua --channel-id CHANNEL member model ROOM MEMBER_ID` |
-| 改后续轮次模型 | `member_model_update(room_id, channel_id=CHANNEL, member_id=MEMBER_ID, session_id=SESSION_ID, model=MODEL)` | `conflua --channel-id CHANNEL member model-update ROOM MEMBER_ID --session-id SESSION_ID -m MODEL` |
-| 解绑 | `member_unbind(room_id, channel_id=CHANNEL, member_id=MEMBER_ID)` | `conflua --channel-id CHANNEL member unbind ROOM MEMBER_ID` |
-| 移除并关闭会话 | `member_remove(room_id, channel_id=CHANNEL, member_id=MEMBER_ID)` | `member delete` 后独立 `codex session close` |
-| 移除并保留会话 | `member_remove(room_id, channel_id=CHANNEL, member_id=MEMBER_ID, close_session=False)` | `conflua --channel-id CHANNEL member delete ROOM MEMBER_ID` |
-| 原子删除成员 | `member_delete(room_id, channel_id=CHANNEL, member_id=MEMBER_ID)` | `conflua --channel-id CHANNEL member delete ROOM MEMBER_ID` |
+| 改成员名称或分组 | `member_update(channel_id=CHANNEL, member_id=MEMBER_ID, name=NAME)` | `conflua member update MEMBER_ID --channel-id CHANNEL --name NAME`，可选 `--group-id` / `--ungroup` |
+| 中断当前轮次 | `member_interrupt(channel_id=CHANNEL, member_id=MEMBER_ID)` | `conflua member interrupt MEMBER_ID --channel-id CHANNEL` |
+| 查成员当前模型与目录 | `member_model(channel_id=CHANNEL, member_id=MEMBER_ID)` | `conflua member model MEMBER_ID --channel-id CHANNEL` |
+| 改后续轮次模型 | `member_model_update(channel_id=CHANNEL, member_id=MEMBER_ID, session_id=SESSION_ID, model=MODEL)` | `conflua member model-update MEMBER_ID --channel-id CHANNEL --session-id SESSION_ID -m MODEL` |
+| 解绑 | `member_unbind(channel_id=CHANNEL, member_id=MEMBER_ID)` | `conflua member unbind MEMBER_ID --channel-id CHANNEL` |
+| 移除并关闭会话 | `member_remove(channel_id=CHANNEL, member_id=MEMBER_ID)` | `member delete` 后独立 `codex session close` |
+| 移除并保留会话 | `member_remove(channel_id=CHANNEL, member_id=MEMBER_ID, close_session=False)` | `conflua member delete MEMBER_ID --channel-id CHANNEL` |
+| 原子删除成员 | `member_delete(channel_id=CHANNEL, member_id=MEMBER_ID)` | `conflua member delete MEMBER_ID --channel-id CHANNEL` |
 | 关闭会话 | `session_close(session_id)` | `conflua codex session close SESSION_ID` |
 
 - 改绑先 `member_unbind`，确认成功后再 `member_bind`。解绑保留成员和旧会话；新绑定失败不恢复旧绑定。同一频道不能重复绑定同一会话。
@@ -76,17 +76,17 @@ conflua --channel-id "$CHANNEL" member bind "$ROOM" "$MEMBER_ID" --session-id "$
 
 ## 管理分组与选择接收人
 
-分组和成员都是频道资源，以下操作须传 `room_id` 与 `channel_id`。用 `member_tree` 获取 `{groups, members}` 和真实 ID；成员的 `groupId` 表示归属，组的 `parentGroupId` 表示父组。成员是叶节点，不能作为父组。
+分组和成员都是频道资源，以下操作须传 `channel_id`（`room_id`/`--room-id` 可选）。用 `member_tree` 获取 `{groups, members}` 和真实 ID；成员的 `groupId` 表示归属，组的 `parentGroupId` 表示父组。成员是叶节点，不能作为父组。
 
-| 动作 | MCP | CLI（均保留全局 `--channel-id CHANNEL`） |
+| 动作 | MCP | CLI（均支持子命令或全局 `--channel-id CHANNEL`） |
 | --- | --- | --- |
-| 读取成员树 | `member_tree(room_id, channel_id=CHANNEL)` | `conflua --channel-id CHANNEL member tree ROOM` |
-| 创建分组 | `member_group_create(room_id, channel_id=CHANNEL, name=NAME, parent_group_id=PARENT_ID)`，省略父组建顶层组 | `member group create ROOM --name NAME [--parent-group-id PARENT_ID]` |
-| 改名或移动分组 | `member_group_update(room_id, channel_id=CHANNEL, group_id=GROUP_ID, name=NAME, parent_group_id=PARENT_ID)` | `member group update ROOM GROUP_ID [--name NAME] [--parent-group-id PARENT_ID]` |
-| 移至顶层 | `member_group_update(room_id, channel_id=CHANNEL, group_id=GROUP_ID, move_to_root=True)` | `member group update ROOM GROUP_ID --root` |
-| 删除空组 | `member_group_delete(room_id, channel_id=CHANNEL, group_id=GROUP_ID)` | `member group delete ROOM GROUP_ID` |
-| 成员归组或换组 | `member_update(room_id, channel_id=CHANNEL, member_id=MEMBER_ID, group_id=GROUP_ID)` | `member update ROOM MEMBER_ID --group-id GROUP_ID` |
-| 取消归组 | `member_update(room_id, channel_id=CHANNEL, member_id=MEMBER_ID, clear_group=True)` | `member update ROOM MEMBER_ID --ungroup` |
+| 读取成员树 | `member_tree(channel_id=CHANNEL)` | `conflua member tree --channel-id CHANNEL` |
+| 创建分组 | `member_group_create(channel_id=CHANNEL, name=NAME, parent_group_id=PARENT_ID)`，省略父组建顶层组 | `member group create --channel-id CHANNEL --name NAME [--parent-group-id PARENT_ID]` |
+| 改名或移动分组 | `member_group_update(channel_id=CHANNEL, group_id=GROUP_ID, name=NAME, parent_group_id=PARENT_ID)` | `member group update GROUP_ID --channel-id CHANNEL [--name NAME] [--parent-group-id PARENT_ID]` |
+| 移至顶层 | `member_group_update(channel_id=CHANNEL, group_id=GROUP_ID, move_to_root=True)` | `member group update GROUP_ID --channel-id CHANNEL --root` |
+| 删除空组 | `member_group_delete(channel_id=CHANNEL, group_id=GROUP_ID)` | `member group delete GROUP_ID --channel-id CHANNEL` |
+| 成员归组或换组 | `member_update(channel_id=CHANNEL, member_id=MEMBER_ID, group_id=GROUP_ID)` | `member update MEMBER_ID --channel-id CHANNEL --group-id GROUP_ID` |
+| 取消归组 | `member_update(channel_id=CHANNEL, member_id=MEMBER_ID, clear_group=True)` | `member update MEMBER_ID --channel-id CHANNEL --ungroup` |
 
 `member_create` 与 `member_add` 可传 `group_id`，省略则未分组。更新成员或组时省略分组参数表示保持；`clear_group=True` / `move_to_root=True` 才显式清空归属或父组，不能与目标组 ID 同传。更新须至少指定一个字段，不接受会话替换。服务端拒绝同级重名、循环移动、跨频道父组和删除非空组；先按用户意图移动子项，不自动递归删除。
 
@@ -94,33 +94,33 @@ conflua --channel-id "$CHANNEL" member bind "$ROOM" "$MEMBER_ID" --session-id "$
 
 ## 管理聊天室与频道
 
-通过 `channel_list(room_id)`（CLI `conflua channel list ROOM`）按 `isDefault: true` 找默认频道，用该项的 `id` 访问频道资源。用该频道的 `member_catalog(room_id, channel_id=CHANNEL)`（CLI `conflua --channel-id CHANNEL member catalog ROOM`）查找 `kind: "human"` 的成员，使用返回的真实 `id` 发送定向消息。
+通过 `channel_list(room_id)`（CLI `conflua channel list ROOM`）按 `isDefault: true` 找默认频道，用该项的 `id` 访问频道资源。用该频道的 `member_catalog(channel_id=CHANNEL)`（CLI `conflua member catalog --channel-id CHANNEL`）查找 `kind: "human"` 的成员，使用返回的真实 `id` 发送定向消息。
 
 用 MCP 创建频道时，先调用 `channel_issue_id(room_id)`，保存 `data.channelId`，再调用一次 `channel_create(room_id, channel_id=CHANNEL, name="API", use_worktree=False, description="")`。领号不会创建频道。CLI `conflua channel create ROOM --name API` 会先领号再创建，可传 `--description`。默认沿用房间原目录，只有显式选择 worktree 才从当前 commit 创建独立目录，不带入未提交文件，也不接受基准提交参数。
 
-创建结果未知时，用原 ID 调用 `channel_get(room_id, channel_id)` 或 `conflua channel get ROOM CHANNEL`；CLI 在创建错误的 `error.channelId` 中返回原 ID。不要重新领号、再次创建或自动接管、清理 Git 目录和分支。频道、固定人类成员与事件由请求事务一起提交。`channel_archive(room_id, target_channel_id)`（CLI `channel archive`）只归档非默认频道，保留成员、消息、投递、目录和分支，不取消待投递内容。
+创建结果未知时，用原 ID 调用 `channel_get(channel_id)` 或 `conflua channel get CHANNEL`；CLI 在创建错误的 `error.channelId` 中返回原 ID。不要重新领号、再次创建或自动接管、清理 Git 目录和分支。频道、固定人类成员与事件由请求事务一起提交。`channel_archive(target_channel_id)`（CLI `channel archive CHANNEL`）只归档非默认频道，保留成员、消息、投递、目录和分支，不取消待投递内容。
 
 | 协作动作 | MCP 工具 | CLI |
 | --- | --- | --- |
 | 聊天室生命周期 | `room_list` / `room_create` / `room_update` / `room_delete` | `conflua room list/create/update/delete` |
-| 频道生命周期 | `channel_list` / `channel_get` / `channel_issue_id` / `channel_create` / `channel_update` / `channel_archive` / `channel_delete` | `conflua channel list/get/create/update/archive/delete`，create 自动领号 |
-| 频道资源与活动 | `room_get` / `room_metadata` / `activity` / `room_events` | `conflua --channel-id CHANNEL room snapshot/metadata/activity/events ROOM` |
-| 清理当前频道 | `room_clear` | `conflua --channel-id CHANNEL room clear ROOM` |
-| 了解聊天室与同伴 | `member_catalog(room_id, channel_id=CHANNEL)` | `conflua --channel-id CHANNEL member catalog ROOM` |
-| 最近相关消息 | `member_context(room_id, channel_id=CHANNEL, limit=20)` | `conflua --channel-id CHANNEL member context ROOM --limit 20` |
+| 频道生命周期 | `channel_list` / `channel_get` / `channel_issue_id` / `channel_create` / `channel_update` / `channel_archive` / `channel_delete` | `conflua channel list/create`（传 `ROOM`），`get/update/archive/delete`（传 `CHANNEL`） |
+| 频道资源与活动 | `room_get` / `room_metadata` / `activity` / `room_events` | `conflua room snapshot/metadata/activity/events --channel-id CHANNEL` |
+| 清理当前频道 | `room_clear` | `conflua room clear --channel-id CHANNEL` |
+| 了解聊天室与同伴 | `member_catalog(channel_id=CHANNEL)` | `conflua member catalog --channel-id CHANNEL` |
+| 最近相关消息 | `member_context(channel_id=CHANNEL, limit=20)` | `conflua member context --channel-id CHANNEL --limit 20` |
 | 按消息或关键词查阅 | `member_context`，选 `message_id` 或 `keyword` | 在 `context` 后加 `--message-id MESSAGE` 或 `--keyword TEXT` |
-| 查频道消息 | `room_get` / `message_list`，传 `channel_id`，可选 `member_id` 和 `keyword` | `conflua --channel-id CHANNEL room snapshot ROOM` / `conflua --channel-id CHANNEL message list ROOM` |
-| 定位单条消息 | `message_get(room_id, message_id, channel_id=CHANNEL)` | `conflua --channel-id CHANNEL message get ROOM MESSAGE` |
-| 查当前有效积压 | `queue_list`，传 `channel_id`，可选 `member_id/before_seq/limit` | `conflua --channel-id CHANNEL queue list ROOM`，可加 `--member-id`、`--before-seq`、`--limit` |
-| 按范围清空有效积压 | `queue_clear`，传 `channel_id`，可选 `member_id/clear_codex` | `conflua --channel-id CHANNEL queue clear ROOM`，可加 `--member-id`、`--clear-codex` |
-| 清空单条消息积压 | `queue_delete_message(room_id, message_id, channel_id=CHANNEL)` | `conflua --channel-id CHANNEL queue delete ROOM MESSAGE` |
-| 成员发布 | `message_publish(room_id, publication_id, content, channel_id=CHANNEL, ...)` | `conflua --channel-id CHANNEL message publish ROOM --publication-id ID --content TEXT`，并显式选择目标 |
-| 找回原发布 | `publication_get(room_id, publication_id, channel_id=CHANNEL)` | `conflua --channel-id CHANNEL message publication ROOM ID` |
-| 批量消息更新 | `message_updates(room_id, message_ids=[MESSAGE_ID], channel_id=CHANNEL)` | `conflua --channel-id CHANNEL message updates ROOM --message-id MESSAGE_ID` |
-| 核对投递 | `delivery_list` / `delivery_get`，传 `channel_id` | `conflua --channel-id CHANNEL delivery list ROOM MESSAGE` / `conflua --channel-id CHANNEL delivery get ROOM MESSAGE DELIVERY` |
-| 上传或定位图片 | `image_upload(room_id, file_path=PATH, channel_id=CHANNEL)` / `image_read(room_id, image_id=IMAGE_ID, channel_id=CHANNEL)` | `conflua --channel-id CHANNEL image upload/read ROOM ...` |
+| 查频道消息 | `room_get` / `message_list`，传 `channel_id`，可选 `member_id` 和 `keyword` | `conflua room snapshot --channel-id CHANNEL` / `conflua message list --channel-id CHANNEL` |
+| 定位单条消息 | `message_get(message_id, channel_id=CHANNEL)` | `conflua message get MESSAGE --channel-id CHANNEL` |
+| 查当前有效积压 | `queue_list`，传 `channel_id`，可选 `member_id/before_seq/limit` | `conflua queue list --channel-id CHANNEL`，可加 `--member-id`、`--before-seq`、`--limit` |
+| 按范围清空有效积压 | `queue_clear`，传 `channel_id`，可选 `member_id/clear_codex` | `conflua queue clear --channel-id CHANNEL`，可加 `--member-id`、`--clear-codex` |
+| 清空单条消息积压 | `queue_delete_message(message_id, channel_id=CHANNEL)` | `conflua queue delete MESSAGE --channel-id CHANNEL` |
+| 成员发布 | `message_publish(publication_id, content, channel_id=CHANNEL, ...)` | `conflua message publish --channel-id CHANNEL --publication-id ID --content TEXT`，并显式选择目标 |
+| 找回原发布 | `publication_get(publication_id, channel_id=CHANNEL)` | `conflua message publication ID --channel-id CHANNEL` |
+| 批量消息更新 | `message_updates(message_ids=[MESSAGE_ID], channel_id=CHANNEL)` | `conflua message updates --channel-id CHANNEL --message-id MESSAGE_ID` |
+| 核对投递 | `delivery_list` / `delivery_get`，传 `channel_id` | `conflua delivery list MESSAGE --channel-id CHANNEL` / `conflua delivery get MESSAGE DELIVERY --channel-id CHANNEL` |
+| 上传或定位图片 | `image_upload(file_path=PATH, channel_id=CHANNEL)` / `image_read(image_id=IMAGE_ID, channel_id=CHANNEL)` | `conflua image upload --channel-id CHANNEL --file PATH` / `conflua image read IMAGE_ID --channel-id CHANNEL` |
 
-`room_create(name, workspace_path)` 创建聊天室，`room_update(room_id, name, workspace_path=None)` 改名或目录；`channel_update(room_id, target_channel_id, name, description="")` 只改频道名称和描述，不改工作目录。`room_clear` 只清理显式频道，`room_delete` 删除整个聊天室，`channel_delete` 删除指定非默认频道。`room_events` 用 `after_event_id` 游标补取事件；不要用消息 `seq` 代替事件 ID。`image_upload` 读取 MCP/CLI 所在机器的本地文件，返回 URL 与 Markdown；`image_read` 只返回读取 URL，不内嵌二进制。
+`room_create(name, workspace_path)` 创建聊天室，`room_update(room_id, name, workspace_path=None)` 改名或目录；`channel_update(target_channel_id, name, description="")` 只改频道名称和描述，不改工作目录。`room_clear` 只清理显式频道，`room_delete` 删除整个聊天室，`channel_delete` 删除指定非默认频道。`room_events` 用 `after_event_id` 游标补取事件；不要用消息 `seq` 代替事件 ID。`image_upload` 读取 MCP/CLI 所在机器的本地文件，返回 URL 与 Markdown；`image_read` 只返回读取 URL，不内嵌二进制。
 
 `room_get/message_list` 的 `member_id` 匹配发送者或发布时保存的实际接收人。`keyword` 是正文中的字面子串，最长 200 字符。`member_context` 只查询当前调用成员可见的消息，不等同于频道范围筛选。`queue_list` 只返回包含未删除 `pending`、`submitting` 或 `queued` 投递的消息，按 `seq` 从新到旧分页；历史投递请用 `delivery_list/get`，其中原状态和 `deletedAt` 会保留，历史 `queued` 不一定仍是有效积压。
 

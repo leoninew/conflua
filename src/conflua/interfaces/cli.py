@@ -69,6 +69,7 @@ class OutputGroup(click.Group):
 @click.option(
     "--channel-id",
     envvar="CONFLUA_CHANNEL_ID",
+    show_envvar=True,
     help="频道 ID；频道资源操作必须指定",
 )
 @click.option(

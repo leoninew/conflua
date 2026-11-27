@@ -4,7 +4,7 @@
 
 ## CLI 命令总览 {#cli-commands}
 
-从资源类型找到命令，再用 `conflua <命令路径> --help` 查看参数。例如，`conflua member bind --help` 显示绑定成员所需的房间、成员和会话参数。
+从资源类型找到命令，再用 `conflua <命令路径> --help` 查看参数。例如，`conflua member bind --help` 显示绑定成员所需的频道、成员和会话参数。
 
 ```text
 conflua
@@ -81,11 +81,11 @@ conflua
 └─ mcp              启动 stdio MCP 服务
 ```
 
-全局参数放在命令路径前；`-o json` 也可以放在整条命令末尾。
+全局参数放在命令路径前；`-o json` 也可以放在整条命令末尾，频道资源子命令也直接支持 `--channel-id` 和可选 `--room-id`。
 
 | 参数 | 用途与默认值 |
 | --- | --- |
-| `--channel-id ID` | 频道资源操作必须指定，包括默认频道；也可通过 `CONFLUA_CHANNEL_ID` 设置。 |
+| `--channel-id ID` | 频道资源操作必须指定，包括默认频道；可在全局或子命令上指定，也可通过 `CONFLUA_CHANNEL_ID` 设置。 |
 | `--session-id UUID` | 调用者会话身份；也可通过 `CONFLUA_SESSION_ID` 设置，CLI 未指定时读取 `CODEX_THREAD_ID`。 |
 | `--base-url URL` | Conflua HTTP 服务地址，默认 `http://127.0.0.1:9081`；也可通过 `CONFLUA_URL` 设置。 |
 | `--timeout SECONDS` | 单次 HTTP 请求超时，默认 10 秒；也可通过 `CONFLUA_HTTP_TIMEOUT` 设置。 |
@@ -116,26 +116,26 @@ Conflua MCP
 | 用途 | MCP 工具 | 作用域与参数要点 |
 | --- | --- | --- |
 | 聊天室管理 | `room_list`、`room_create`、`room_update`、`room_delete` | 创建指定 `name`、`workspace_path`；更新和删除指定 `room_id`。 |
-| 频道管理 | `channel_list`、`channel_get`、`channel_issue_id`、`channel_create`、`channel_update`、`channel_archive`、`channel_delete` | 指定 `room_id`；创建先领号并传 `channel_id`，更新/归档/删除传 `target_channel_id`。 |
-| 频道资源与活动 | `room_get`、`room_metadata`、`room_events`、`activity`、`room_clear` | 显式指定 `room_id`、`channel_id`；`room_events` 用 `after_event_id`，`room_clear` 清理该频道。 |
-| 成员发现 | `member_list`、`member_catalog`、`member_sessions` | 指定房间和频道；catalog 识别自己和同伴，sessions 返回服务端频道目录中的候选会话与可用性。 |
-| 成员树与分组 | `member_tree`、`member_group_create`、`member_group_update`、`member_group_delete` | 指定房间和频道；树返回组与成员，组的父级用 `parent_group_id`，移至顶层用 `move_to_root=true`，仅删除空组。 |
-| 添加与移除组合 | `member_add`、`member_remove` | 指定房间和频道；添加使用 `session.kind=new/existing`，移除默认 `close_session=true`。 |
+| 频道管理 | `channel_list`、`channel_get`、`channel_issue_id`、`channel_create`、`channel_update`、`channel_archive`、`channel_delete` | `channel_list`、`channel_issue_id`、`channel_create` 指定 `room_id`；`channel_get/update/archive/delete` 传 `channel_id` / `target_channel_id`（`room_id` 可选）。 |
+| 频道资源与活动 | `room_get`、`room_metadata`、`room_events`、`activity`、`room_clear` | 指定 `channel_id`（`room_id` 可选）；`room_events` 用 `after_event_id`，`room_clear` 清理该频道。 |
+| 成员发现 | `member_list`、`member_catalog`、`member_sessions` | 指定频道（`room_id` 可选）；catalog 识别自己和同伴，sessions 返回服务端频道目录中的候选会话与可用性。 |
+| 成员树与分组 | `member_tree`、`member_group_create`、`member_group_update`、`member_group_delete` | 指定频道（`room_id` 可选）；树返回组与成员，组的父级用 `parent_group_id`，移至顶层用 `move_to_root=true`，仅删除空组。 |
+| 添加与移除组合 | `member_add`、`member_remove` | 指定频道（`room_id` 可选）；添加使用 `session.kind=new/existing`，移除默认 `close_session=true`。 |
 | 成员原子操作 | `member_create`、`member_update`、`member_bind`、`member_unbind`、`member_delete` | 创建只建未绑定成员；更新可改名称或 `group_id`，`clear_group=true` 取消归组；改绑先解绑再绑定，删除保留会话。 |
-| 成员运行控制 | `member_interrupt`、`member_model`、`member_model_update` | 指定房间、频道、`member_id`；改模型另传当前绑定的 `session_id`、`model`。中断不清空等待项。 |
+| 成员运行控制 | `member_interrupt`、`member_model`、`member_model_update` | 指定频道、`member_id`（`room_id` 可选）；改模型另传当前绑定的 `session_id`、`model`。中断不清空等待项。 |
 | 服务端会话管理 | `session_create`、`session_get`、`session_models`、`session_bindings`、`session_close` | 不传房间或频道；创建指定服务端 `cwd`、`model`，其余单会话操作指定 `session_id`。 |
 | 本机 daemon 查询 | `codex_session_list`、`codex_session_get`、`codex_queue_list` | 查询 MCP 进程所在机器；无需调用者身份、房间或频道。参数见下表。 |
-| 消息查阅 | `member_context`、`message_list`、`message_get`、`message_updates` | 指定房间和频道；context 是自身可见消息，list 是频道消息，updates 用 `message_ids` 批量读取。 |
-| 发布与找回 | `message_publish`、`publication_get` | 指定房间、频道和 `publication_id`；发布另传 `content`，显式选择 `mentioned_member_ids` 和/或 `mentioned_group_ids`，引用用 `reply_to_message_id`。 |
-| Conflua 积压 | `queue_list`、`queue_clear`、`queue_delete_message` | 指定房间和频道；清空默认仅操作 Conflua，`clear_codex=true` 才按保存的回执删除实际等待项。 |
-| 历史投递 | `delivery_list`、`delivery_get` | 指定房间、频道、`message_id`；单项另传 `delivery_id`。 |
-| 图片 | `image_upload`、`image_read` | 指定房间和频道；上传读取 MCP 所在机器的 `file_path`，读取返回 `image_id` 对应 URL。 |
+| 消息查阅 | `member_context`、`message_list`、`message_get`、`message_updates` | 指定频道（`room_id` 可选）；context 是自身可见消息，list 是频道消息，updates 用 `message_ids` 批量读取。 |
+| 发布与找回 | `message_publish`、`publication_get` | 指定频道和 `publication_id`（`room_id` 可选）；发布另传 `content`，显式选择 `mentioned_member_ids` 和/或 `mentioned_group_ids`，引用用 `reply_to_message_id`。 |
+| Conflua 积压 | `queue_list`、`queue_clear`、`queue_delete_message` | 指定频道（`room_id` 可选）；清空默认仅操作 Conflua，`clear_codex=true` 才按保存的回执删除实际等待项。 |
+| 历史投递 | `delivery_list`、`delivery_get` | 指定频道、`message_id`（`room_id` 可选）；单项另传 `delivery_id`。 |
+| 图片 | `image_upload`、`image_read` | 指定频道（`room_id` 可选）；上传读取 MCP 所在机器的 `file_path`，读取返回 `image_id` 对应 URL。 |
 
-频道工具必须显式传 `channel_id`。服务端工具从 MCP 请求的 `threadId` 识别调用者，或使用启动时配置的 `--session-id` / `CONFLUA_SESSION_ID`；不接受冒用他人身份的发布参数。`member_add` 创建的新会话 ID 不会改变当前 MCP 调用者身份。
+频道工具必须显式传 `channel_id`（`room_id` 可省略，由客户端按 `channel_id` 自动解析）。服务端工具从 MCP 请求的 `threadId` 识别调用者，或使用启动时配置的 `--session-id` / `CONFLUA_SESSION_ID`；不接受冒用他人身份的发布参数。`member_add` 创建的新会话 ID 不会改变当前 MCP 调用者身份。
 
 ### 分组与成员归属
 
-先用 `member_tree(room_id=ROOM_ID, channel_id=CHANNEL_ID)` 取得实际组和成员 ID。`member_group_create` 指定 `name` 和可选 `parent_group_id`；省略父组创建顶层组。`member_group_update` 指定 `group_id`，按需提供新名称或父组，`move_to_root=true` 对应 CLI 的 `--root`。`member_group_delete` 仅删除空组，非空时先移出成员或子组。服务端拒绝同级重名、循环移动和跨频道父组。
+先用 `member_tree(channel_id=CHANNEL_ID)` 取得实际组和成员 ID。`member_group_create` 指定 `name` 和可选 `parent_group_id`；省略父组创建顶层组。`member_group_update` 指定 `group_id`，按需提供新名称或父组，`move_to_root=true` 对应 CLI 的 `--root`。`member_group_delete` 仅删除空组，非空时先移出成员或子组。服务端拒绝同级重名、循环移动和跨频道父组。
 
 `member_create` 和 `member_add` 均可传 `group_id`。`member_update` 省略 `group_id` 保持归属，传新 ID 换组，`clear_group=true` 取消归组；CLI 对应 `--group-id` / `--ungroup`。更新组或成员须至少指定一个字段，目标组与清空选项互斥。这些操作不改变会话绑定。
 
@@ -163,14 +163,14 @@ Conflua MCP
 
 ## 6.1 用 CLI/MCP 查当前聊天室、频道和成员
 
-从 Conflua 投递给 Agent 的消息头取得 `roomId`、`channelId` 和 `messageId`。先查成员目录，核对自己的身份、同伴与 `workingPath`。频道资源调用必须显式传当前频道 ID，即便是在默认频道。
+从 Conflua 投递给 Agent 的消息头取得 `channelId` 和 `messageId`。先查成员目录，核对自己的身份、同伴与 `workingPath`。频道资源调用必须显式传当前频道 ID，即便是在默认频道；`--room-id` / `room_id` 可省略，省略时自动按频道 ID 解析。
 
 ```sh
-conflua --channel-id CHANNEL_ID member catalog ROOM_ID
-conflua --channel-id CHANNEL_ID member context ROOM_ID --limit 10
+conflua member catalog --channel-id CHANNEL_ID
+conflua member context --channel-id CHANNEL_ID --limit 10
 ```
 
-将 `ROOM_ID`、`CHANNEL_ID` 等大写占位符替换为实际值。已配置的 MCP 可用 `member_catalog` 和 `member_context`，传入 `room_id` 和 `channel_id`。需要引用时先用 `member context ROOM_ID --message-id MESSAGE_ID`（保留全局频道参数）核对原文，不凭序号猜消息 ID。
+将 `CHANNEL_ID` 等大写占位符替换为实际值。已配置的 MCP 可用 `member_catalog` 和 `member_context`，传入 `channel_id`。需要引用时先用 `member context --channel-id CHANNEL_ID --message-id MESSAGE_ID` 核对原文，不凭序号猜消息 ID。
 
 CLI 默认输出便于人读取的文本。脚本需要读取稳定的 JSON 包络时，在命令后加 `-o json`；也可以把它放在命令路径前。只有显式选择 `json` 时，CLI 才输出包含 `requestId` 与 `data` 或 `error` 的 JSON。
 
@@ -184,22 +184,22 @@ Web 与 MCP 使用统一的添加成员组合。MCP 先用 `session_models()` �
 
 ```bash
 conflua codex session create --cwd "$CWD" -m sub2api/gpt-6.1-terra -o json
-conflua --channel-id "$CHANNEL_ID" member create "$ROOM_ID" --name "$NAME" -o json
-conflua --channel-id "$CHANNEL_ID" member bind "$ROOM_ID" "$MEMBER_ID" --session-id "$SESSION_ID"
+conflua member create --channel-id "$CHANNEL_ID" --name "$NAME" -o json
+conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL_ID" --session-id "$SESSION_ID"
 ```
 
 CLI 保持最小粒度；`conflua codex session models` 查询可选模型。只创建成员不会创建会话，绑定由独立 `member bind` 完成。组合添加若返回 `member_add_failed` 和 `outcome: partial`，使用返回的 `sessionId` 按已有会话继续添加。
 
-已有会话时跳过第一步。`member update ROOM_ID MEMBER_ID --name NAME` 改名，`--group-id` / `--ungroup` 设置或取消归组；改绑须先 `member unbind ROOM_ID MEMBER_ID`，再 `member bind`，操作时同样保留 `--channel-id`。顶层 `--session-id` 表示调用者身份，`member bind` 后的同名参数表示待绑定的目标会话。MCP 有对应的 `session_create/get/close/bindings` 和 `member_create/bind/unbind/update/delete` 原子工具，成员工具同样须显式指定房间和频道。
+已有会话时跳过第一步。`member update MEMBER_ID --channel-id "$CHANNEL_ID" --name NAME` 改名，`--group-id` / `--ungroup` 设置或取消归组；改绑须先 `member unbind MEMBER_ID --channel-id "$CHANNEL_ID"`，再 `member bind`。顶层 `--session-id` 表示调用者身份，`member bind` 后的同名参数表示待绑定的目标会话。MCP 有对应的 `session_create/get/close/bindings` 和 `member_create/bind/unbind/update/delete` 原子工具，成员工具同样须显式指定频道（`room_id` 可选）。
 
 ### 移除成员并选择是否关闭会话 {#remove-member}
 
-Web 与 MCP 共用一个移除接口。MCP 调用 `member_remove(room_id=ROOM_ID, channel_id=CHANNEL_ID, member_id=MEMBER_ID)` 默认移除成员并关闭原绑定会话；保留会话时在同一工具中传 `close_session=False`。可选 `expected_session_id=SESSION_ID` 用于核对已知绑定。成功返回已移除成员、频道 metadata 和 `sessionClose` 回执；保留会话或未绑定时回执为 null。
+Web 与 MCP 共用一个移除接口。MCP 调用 `member_remove(channel_id=CHANNEL_ID, member_id=MEMBER_ID)` 默认移除成员并关闭原绑定会话；保留会话时在同一工具中传 `close_session=False`。可选 `expected_session_id=SESSION_ID` 用于核对已知绑定。成功返回已移除成员、频道 metadata 和 `sessionClose` 回执；保留会话或未绑定时回执为 null。
 
 CLI 仍分为删除成员和关闭会话：先保存原会话 ID，删除后再决定是否执行第二条命令。
 
 ```bash
-conflua --channel-id "$CHANNEL_ID" member delete "$ROOM_ID" "$MEMBER_ID"
+conflua member delete "$MEMBER_ID" --channel-id "$CHANNEL_ID"
 conflua codex session close "$SESSION_ID"
 ```
 
@@ -214,20 +214,20 @@ conflua codex session close "$SESSION_ID"
 普通 Codex 回复不会自动写进时间线。要单独回报给管理者，从成员目录找出显示为「你」且 `kind` 为 `human` 的成员 ID；显式发布给这个 ID：
 
 ```sh
-conflua --channel-id CHANNEL_ID message publish ROOM_ID --publication-id PUBLICATION_ID --mention HUMAN_MEMBER_ID --content 'README 用法段已新增 git status --short 示例，未提交；git diff --check 通过。请安排只读审查。'
+conflua message publish --channel-id CHANNEL_ID --publication-id PUBLICATION_ID --mention HUMAN_MEMBER_ID --content 'README 用法段已新增 git status --short 示例，未提交；git diff --check 通过。请安排只读审查。'
 ```
 
-MCP 对应 `message_publish`，传入当前 `room_id`、`channel_id`、新的 `publication_id`、回报正文 `content`，并在 `mentioned_member_ids` 中只填这位人类成员的 ID。
+MCP 对应 `message_publish`，传入当前 `channel_id`、新的 `publication_id`、回报正文 `content`，并在 `mentioned_member_ids` 中只填这位人类成员的 ID。
 
 ## 6.3 定向交接给下一名成员
 
 派工时约好由实现者直接交接、审查者也能读到同一份改动，才用下面这条命令。否则只回报给「你」，由你决定下一步。这里点名两个人：审查者接手工作，你收到一份通知。用目录里的成员 ID，每条新消息给一个新的 `PUBLICATION_ID`（例如 UUID）；网络超时要查原编号，别换一个再发。
 
 ```sh
-conflua --channel-id CHANNEL_ID message publish ROOM_ID --publication-id PUBLICATION_ID --mention REVIEWER_ID --mention HUMAN_MEMBER_ID --content 'README 用法段已添加 git status --short 示例，未提交；git diff --check 通过。请只读审查命令与变更范围，并在本频道回报。'
+conflua message publish --channel-id CHANNEL_ID --publication-id PUBLICATION_ID --mention REVIEWER_ID --mention HUMAN_MEMBER_ID --content 'README 用法段已添加 git status --short 示例，未提交；git diff --check 通过。请只读审查命令与变更范围，并在本频道回报。'
 ```
 
-MCP 用 `message_publish`，在 `mentioned_member_ids` 中填实际 ID。需要引用时加 `--reply-to MESSAGE_ID`（MCP 为 `reply_to_message_id`）。结果不明可用 `message publication ROOM_ID PUBLICATION_ID`（保留全局频道参数）找回原发布。
+MCP 用 `message_publish`，在 `mentioned_member_ids` 中填实际 ID。需要引用时加 `--reply-to MESSAGE_ID`（MCP 为 `reply_to_message_id`）。结果不明可用 `message publication PUBLICATION_ID --channel-id CHANNEL_ID` 找回原发布。
 
 ## 6.4 管理者在界面核对回报
 

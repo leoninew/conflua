@@ -133,6 +133,9 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "codex_queue_list",
     }:
         assert "channel_id" in tools[name].input_schema["required"]
+    for name in ("channel_get", "channel_archive", "channel_update", "channel_delete"):
+        assert "room_id" not in tools[name].input_schema["required"]
+        assert "room_id" in tools[name].input_schema["properties"]
     assert "to_console" not in publish.input_schema["properties"]
     assert "as_member" not in publish.input_schema["properties"]
     create = tools["member_create"]
