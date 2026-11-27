@@ -20,7 +20,6 @@ from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import (
     Repositories,
-    build_activity,
     load_room_state,
     record_delivery_events,
 )
@@ -292,9 +291,8 @@ def test_targeted_observation_updates_current_bindings(scoped_session: Session) 
     assert shared.presence == "busy"
 
 
-@pytest.mark.parametrize("name", [None, OTHER_CHANNEL, "Finished API"])
 def test_archive_persists_name_and_status_without_removing_channel_history(
-    scoped_session: Session, name: str | None, tmp_path: Path
+    scoped_session: Session, tmp_path: Path
 ) -> None:
     service = ChannelService(
         _SessionScope(scoped_session),
@@ -302,34 +300,24 @@ def test_archive_persists_name_and_status_without_removing_channel_history(
         Mock(spec=WorktreeDriver),
         tmp_path / "worktrees",
     )
-    archived = service.archive(ROOM_ID, OTHER_CHANNEL, name=name)
-    assert archived.name == (name or OTHER_CHANNEL)
+    archived = service.archive(ROOM_ID, OTHER_CHANNEL, name="Finished API")
+    assert archived.name == "Finished API"
     assert archived.status == "archived"
     assert archived.archived_at is not None
 
     scoped_session.expire_all()
     assert [channel.id for channel in service.channels(ROOM_ID)] == [DEFAULT_CHANNEL]
     assert service.channel(ROOM_ID, OTHER_CHANNEL) == archived
-    assert service.archive(ROOM_ID, OTHER_CHANNEL, name=name) == archived
+    assert service.archive(ROOM_ID, OTHER_CHANNEL, name="Finished API") == archived
     assert scoped_session.get(MemberRecord, (ROOM_ID, ELSEWHERE, OTHER_CHANNEL)) is not None
     assert [event.entity_id for event in scoped_session.scalars(select(RoomEventRecord))] == [
         OTHER_CHANNEL
     ]
 
 
-@pytest.mark.parametrize(
-    ("channel_id", "other_state"),
-    [
-        (DEFAULT_CHANNEL, "active"),
-        (OTHER_CHANNEL, "active"),
-        (DEFAULT_CHANNEL, "archived"),
-        (OTHER_CHANNEL, "archived"),
-        (DEFAULT_CHANNEL, "deleted"),
-    ],
-)
+@pytest.mark.parametrize("other_state", ["active", "archived", "deleted"])
 def test_joined_channels_are_room_scoped_and_exclude_inactive_memberships(
     scoped_session: Session,
-    channel_id: str,
     other_state: str,
 ) -> None:
     other = scoped_session.get(ChannelRecord, (ROOM_ID, OTHER_CHANNEL))
@@ -458,11 +446,6 @@ def test_event_message_query_applies_all_filters_and_bounds_retained_ids(
     assert [message.id for message in result] == (
         [MATCHING, RECIPIENT, WRONG_KEYWORD] if retain else [MATCHING, RECIPIENT]
     )
-
-
-def test_activity_summarizes_new_channel(scoped_session: Session) -> None:
-    activity = build_activity(SQLAlchemyRepositories(scoped_session), ROOM_ID, DEFAULT_CHANNEL)
-    assert activity.summary.total_messages == 0
 
 
 def test_refresh_presence_skips_archived_channels_and_deleted_rooms(

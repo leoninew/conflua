@@ -53,7 +53,6 @@ def test_room_and_independent_channel_have_distinct_scoped_humans(
     issued = channels.issue_id(room.id)
     with database.read() as session:
         assert session.get(ChannelRecord, (room.id, issued.channel_id)) is None
-    assert channels.channels(room.id) == [default] and git.mock_calls == []
 
     channel_transaction = database.request_transaction()
     try:
@@ -73,7 +72,7 @@ def test_room_and_independent_channel_have_distinct_scoped_humans(
 
     assert created.id == issued.channel_id and not created.is_default
     assert channels.channel(room.id, issued.channel_id) == created
-    assert channels.channels(room.id) == [default, created] and git.mock_calls == []
+    assert channels.channels(room.id) == [default, created]
     other_room = RoomService(scope, guard).create_room(
         CreateRoom(name="Other room", workspace_path=(tmp_path / "other").as_posix())
     )

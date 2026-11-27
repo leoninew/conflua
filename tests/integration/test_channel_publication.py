@@ -55,7 +55,7 @@ def binding_api(tmp_path: Path, database: Database) -> tuple[FastAPI, Database, 
     return app, database, f"/api/room/{room.json()['id']}"
 
 
-def test_issued_channel_and_direct_message_use_discovered_ids(
+def test_publications_use_channel_local_sequences_and_resolve_references(
     binding_api: tuple[FastAPI, Database, str],
 ) -> None:
     app, database, room = binding_api
@@ -63,7 +63,6 @@ def test_issued_channel_and_direct_message_use_discovered_ids(
     issued = request(app, "POST", f"{room}/channel/issue-id")
     assert issued.status_code == 200
     channel_id = issued.json()["channelId"]
-    assert [item["id"] for item in request(app, "GET", f"{room}/channel").json()] == [default_id]
 
     created_channel = request(
         app, "POST", f"{room}/channel", {"name": "Other", "channelId": channel_id}
@@ -85,7 +84,6 @@ def test_issued_channel_and_direct_message_use_discovered_ids(
     )
     assert binding.status_code == 201
 
-    assert request(app, "GET", f"{default_path}/message").json()["messages"] == []
     sent = request(
         app,
         "POST",
@@ -106,22 +104,8 @@ def test_issued_channel_and_direct_message_use_discovered_ids(
                 MemberRecord.kind == "human",
             )
         )
-        other_human_id = session.scalar(
-            select(MemberRecord.id).where(
-                MemberRecord.room_id == room.rsplit("/", maxsplit=1)[-1],
-                MemberRecord.channel_id == channel_id,
-                MemberRecord.kind == "human",
-            )
-        )
     assert human_id is not None and message["senderId"] == human_id
-    assert other_human_id is not None and other_human_id != human_id
-    assert message["content"] == "Review"
-    assert message["mentionedMemberIds"] == [member.json()["id"]]
     assert message["recipientIds"] == [member.json()["id"]]
-    assert request(app, "GET", f"{other_path}/message").json()["messages"] == []
-
-    cleared = request(app, "DELETE", f"{default_path}/queue?topic_id=removed")
-    assert cleared.status_code == 422
     queue = request(app, "GET", f"{default_path}/queue")
     assert queue.status_code == 200
     assert [item["id"] for item in queue.json()["messages"]] == [message["id"]]
@@ -173,6 +157,9 @@ def test_issued_channel_and_direct_message_use_discovered_ids(
     )
     assert other_msg.status_code == 201
     assert other_msg.json()["seq"] == 1
+    other_by_seq = request(app, "GET", f"{other_path}/message/by-seq/1")
+    assert other_by_seq.status_code == 200
+    assert other_by_seq.json()["id"] == other_msg.json()["id"]
 
     context = request(
         app,

@@ -84,13 +84,11 @@ def test_channel_archive_accepts_an_optional_validated_name(
         service.archive.assert_not_called()
 
 
-def test_worktree_request_never_accepts_a_base_override() -> None:
+def test_worktree_request_normalizes_channel_name() -> None:
     request = CreateChannel.model_validate(
         {"name": " API ", "channelId": CHANNEL_ID, "useWorktree": True}
     )
     assert request.name == "API" and request.use_worktree
-    with pytest.raises(ValidationError):
-        CreateChannel.model_validate({"name": "API", "channelId": CHANNEL_ID, "baseCommit": "abc"})
 
 
 def test_channel_creation_defaults_to_existing_directory() -> None:

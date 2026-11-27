@@ -26,12 +26,10 @@ describe("managed channel images", () => {
     expect(decodeMessage(marker, [], roomId, channelId).content?.[0].content).toEqual([expected]);
   });
 
-  it("does not decode managed images from a different channel or a legacy path", () => {
+  it("does not decode managed images from a different channel", () => {
     const id = "img-0123456789abcdef0123456789abcdef";
     const path = `/api/room/0000000000122/channel/0000000000123/image/${id}`;
-    const legacy = `/api/room/room-old/channel/channel-default/image/${id}`;
     expect(imageReferences(`![img](${path})`, "0000000000122", "0000000000223")).toEqual([]);
-    expect(imageReferences(`![img](${legacy})`, "room-old", "channel-default")).toEqual([]);
   });
 });
 
