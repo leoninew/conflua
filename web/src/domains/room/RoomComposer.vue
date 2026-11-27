@@ -39,7 +39,7 @@
               :key="member.id"
               class="recipient-choice"
               :value="member.id"
-              :aria-label="`@ ${member.name}`"
+              :aria-label="member.name"
               :aria-invalid="showRecipientError"
             >
               <MemberIdentity
@@ -53,11 +53,7 @@
         <RoomModelPicker
           :room-id="roomId"
           :channel-id="channelId"
-          :member="
-            ready && !mentionedGroupIds.length
-              ? modelTarget(members, mentionedMemberIds)
-              : undefined
-          "
+          :member="ready ? modelTarget(members, resolvedRouting.recipientIds) : undefined"
           :disabled="sending"
         />
         <p
@@ -227,6 +223,7 @@
     type MemberMentionRange,
   } from "@/domains/room/composerMemberMention";
   import type { ComposerQuery } from "@/domains/room/composerQuery";
+  import { createComposerRouting } from "@/domains/room/composerRecipients";
   import RoomModelPicker from "@/domains/room/RoomModelPicker.vue";
   import { modelTarget } from "@/domains/room/useSessionModels";
   import type { ComposerCatalog } from "@/domains/room/useRoomCapabilities";
@@ -301,15 +298,15 @@
       (reference) => reference.type !== "skill" || !inline.has(reference.id),
     );
   });
-  const mentionedMemberIds = computed(() => draft.value.mentionedMemberIds);
-  const mentionedGroupIds = computed(() => draft.value.mentionedGroupIds ?? []);
+  const routing = computed(() => createComposerRouting(props.members, props.groups));
+  const agentMembers = computed(() => routing.value.eligibleMembers);
+  const resolvedRouting = computed(() => routing.value.resolve(draft.value));
   const routingMemberIds = computed({
-    get: () => mentionedMemberIds.value,
+    get: () => resolvedRouting.value.recipientIds,
     set: (memberIds) => {
       draft.value = {
         ...draft.value,
-        mentionedMemberIds: memberIds,
-        mentionedGroupIds: [],
+        ...routing.value.editMembers(draft.value, memberIds),
       };
     },
   });
@@ -451,18 +448,15 @@
   const replyToMember = computed(() =>
     props.members.find((member) => member.id === props.replyTo?.senderId),
   );
-  const agentMembers = computed(() =>
-    props.members.filter(
-      (member) => member.kind === "agent" && !member.deletedAt && member.sessionId,
+  const hasRecipients = computed(() => resolvedRouting.value.recipientIds.length > 0);
+  const showRecipientError = computed(() => attempted.value && !hasRecipients.value);
+  const routingError = computed(() =>
+    t(
+      resolvedRouting.value.mentionedGroupIds.length
+        ? "errors.no_recipients"
+        : "validation.recipients",
     ),
   );
-  const hasRecipients = computed(
-    () =>
-      agentMembers.value.some((member) => mentionedMemberIds.value.includes(member.id)) ||
-      props.groups.some((group) => mentionedGroupIds.value.includes(group.id)),
-  );
-  const showRecipientError = computed(() => attempted.value && !hasRecipients.value);
-  const routingError = computed(() => t("validation.recipients"));
   const sendDisabledReason = computed(() => {
     if (uploading.value) {
       return t("composer.imagesUploading");
@@ -482,62 +476,49 @@
       if (!props.ready || props.sending) {
         return;
       }
-      const validMemberIds = mentionedMemberIds.value.filter((id) =>
-        agentMembers.value.some((member) => member.id === id),
-      );
-      const validGroupIds = mentionedGroupIds.value.filter((id) =>
-        props.groups.some((group) => group.id === id),
-      );
+      const { mentionedMemberIds, mentionedGroupIds } = resolvedRouting.value;
       if (
-        validMemberIds.length === mentionedMemberIds.value.length &&
-        validGroupIds.length === mentionedGroupIds.value.length
+        mentionedMemberIds.length === draft.value.mentionedMemberIds.length &&
+        mentionedGroupIds.length === (draft.value.mentionedGroupIds?.length ?? 0)
       ) {
         return;
       }
       draft.value = {
         ...draft.value,
-        mentionedMemberIds: validMemberIds,
-        mentionedGroupIds: validGroupIds,
+        mentionedMemberIds,
+        mentionedGroupIds,
       };
     },
     { immediate: true },
   );
 
   function selectOnlyMember(memberId: string): void {
+    if (routing.value.eligibleIds.has(memberId)) {
+      selectMember(memberId);
+    }
+  }
+
+  function selectMember(memberId: string): void {
+    replaceTargets(routing.value.eligibleIds.has(memberId) ? [memberId] : []);
+  }
+
+  function selectGroup(groupId: string | null): void {
+    if (groupId === null) {
+      replaceTargets([...routing.value.eligibleIds]);
+      return;
+    }
+    replaceTargets([], [groupId]);
+  }
+
+  function replaceTargets(mentionedMemberIds: string[], mentionedGroupIds: string[] = []): void {
     if (!props.ready || props.sending) {
       return;
     }
-    if (!agentMembers.value.some((member) => member.id === memberId)) {
-      return;
-    }
+    const targets = routing.value.resolve({ mentionedMemberIds, mentionedGroupIds });
     draft.value = {
       ...draft.value,
-      mentionedMemberIds: [memberId],
-      mentionedGroupIds: [],
-    };
-  }
-
-  function selectMember(memberId?: string): void {
-    if (props.sending) {
-      return;
-    }
-    draft.value = {
-      ...draft.value,
-      mentionedMemberIds:
-        memberId && agentMembers.value.some((member) => member.id === memberId) ? [memberId] : [],
-      mentionedGroupIds: [],
-    };
-  }
-
-  function selectGroup(groupId?: string): void {
-    if (props.sending) {
-      return;
-    }
-    draft.value = {
-      ...draft.value,
-      mentionedMemberIds: [],
-      mentionedGroupIds:
-        groupId && props.groups.some((group) => group.id === groupId) ? [groupId] : [],
+      mentionedMemberIds: targets.mentionedMemberIds,
+      mentionedGroupIds: targets.mentionedGroupIds,
     };
   }
 
@@ -559,12 +540,11 @@
       return;
     }
     const capabilities = capabilitiesForContent(content.value);
+    const { mentionedMemberIds, mentionedGroupIds } = resolvedRouting.value;
     emit("send", {
       content: content.value.trim(),
-      mentionedMemberIds: [...mentionedMemberIds.value],
-      ...(mentionedGroupIds.value.length
-        ? { mentionedGroupIds: [...mentionedGroupIds.value] }
-        : {}),
+      mentionedMemberIds,
+      ...(mentionedGroupIds.length ? { mentionedGroupIds } : {}),
       ...(capabilities.length ? { capabilities } : {}),
       ...(draft.value.replyToMessageId ? { replyToMessageId: draft.value.replyToMessageId } : {}),
     });

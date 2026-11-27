@@ -68,6 +68,10 @@
   background: hsl(var(--card));
 }
 
+.model-candidate-list {
+  max-height: 152px;
+}
+
 .session-candidate-list[aria-invalid="true"] {
   border-color: hsl(var(--destructive));
 }
@@ -96,7 +100,7 @@
 }
 
 .session-candidate-choice:focus-visible {
-  outline: 1px dashed hsl(var(--muted-foreground));
+  outline: 1px solid hsl(var(--muted-foreground));
   outline-offset: -2px;
 }
 

@@ -29,11 +29,10 @@
           </p>
         </div>
         <MemberGroupSelect
-          v-if="mode === 'member' && (groups?.length || groupId !== null)"
+          v-if="mode === 'member'"
           id="setup-member-group"
           v-model="groupId"
           :label="t('groups.label')"
-          :empty-label="t('groups.ungrouped')"
           :groups="groups ?? []"
           :disabled="saving"
         />
@@ -104,7 +103,7 @@
               />
               <RadioGroupRoot
                 v-model="model"
-                class="session-candidate-list"
+                class="session-candidate-list model-candidate-list"
                 :disabled="saving || newSessionCreated"
                 aria-labelledby="setup-model-label"
                 aria-required="true"

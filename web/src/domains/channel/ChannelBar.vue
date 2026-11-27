@@ -128,7 +128,7 @@
   .channel-item {
     text-decoration: none;
   }
-  .channel-node:hover > .channel-item {
+  .channel-node:hover > .channel-item:not(.is-active) {
     background: hsl(var(--foreground) / 0.04);
   }
   .channel-archive-button {

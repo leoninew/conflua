@@ -3,7 +3,7 @@
     :id="id"
     v-model="selection"
     :label="label"
-    :placeholder="emptyLabel"
+    :placeholder="t('sidebar.allMembers')"
     :options="options"
     :disabled="disabled"
     :invalid="invalid"
@@ -24,28 +24,27 @@
   const props = defineProps<{
     id: string;
     label: string;
-    emptyLabel: string;
     groups: MemberGroup[];
     disabled?: boolean;
   }>();
   const { t } = useI18n();
   const selected = defineModel<string | null>({ required: true });
-  const ungroupedValue = "__ungrouped__";
+  const rootValue = "__all__";
   const selection = computed<string>({
-    get: () => selected.value ?? ungroupedValue,
+    get: () => selected.value ?? rootValue,
     set: (value) => {
-      selected.value = value === ungroupedValue ? null : value;
+      selected.value = value === rootValue ? null : value;
     },
   });
   const rows = computed(() =>
     memberTreeRows(props.groups, []).flatMap((row) => (row.kind === "group" ? [row] : [])),
   );
   const options = computed<AppSelectOption[]>(() => [
-    { value: ungroupedValue, label: props.emptyLabel },
+    { value: rootValue, label: t("sidebar.allMembers") },
     ...rows.value.map((row) => ({
       value: row.group.id,
       label: row.group.name,
-      depth: row.depth,
+      depth: row.depth + 1,
     })),
   ]);
   const invalid = computed(

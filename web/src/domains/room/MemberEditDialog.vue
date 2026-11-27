@@ -28,11 +28,9 @@
           </p>
         </div>
         <MemberGroupSelect
-          v-if="groups?.length || groupId !== null"
           id="edit-member-group"
           v-model="groupId"
           :label="t('groups.label')"
-          :empty-label="t('groups.ungrouped')"
           :groups="groups ?? []"
           :disabled="saving"
         />

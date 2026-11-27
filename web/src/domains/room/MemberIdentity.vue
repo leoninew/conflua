@@ -9,7 +9,7 @@
       :tabindex="tooltipText ? 0 : undefined"
       v-bind="$attrs"
     >
-      <AppIcon name="at" class="member-marker" />
+      <AppIcon :name="iconName" class="member-marker" />
       <span :class="appearance === 'author' ? 'message-author' : 'member-name'">
         {{ memberDisplayName(member, member.id, t("member.you")) }}
       </span>
@@ -33,9 +33,11 @@
       member: Pick<Member, "id" | "name"> & Partial<Pick<Member, "kind">>;
       sessionName?: string;
       appearance?: "default" | "author" | "text";
+      marker?: "at" | "bot";
     }>(),
-    { appearance: "default", sessionName: undefined },
+    { appearance: "default", sessionName: undefined, marker: undefined },
   );
+  const iconName = computed(() => props.marker ?? (props.member.kind === "human" ? "at" : "bot"));
   const tooltipText = computed(() =>
     props.member.kind === "human"
       ? undefined

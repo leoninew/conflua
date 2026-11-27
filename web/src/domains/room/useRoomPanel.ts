@@ -6,12 +6,14 @@ type PanelTarget =
   | { kind: "message"; message: RoomMessage }
   | { kind: "channel"; id: string }
   | { kind: "member"; id: string }
-  | { kind: "group"; id: string };
+  | { kind: "group"; id: string | null };
 
 export function useRoomPanel(messages: () => RoomMessage[]) {
   const selectedMemberId = ref<string>();
-  const selectedGroupId = ref<string>();
   const target = ref<PanelTarget>();
+  const selectedGroupId = computed(() =>
+    target.value?.kind === "group" ? target.value.id : undefined,
+  );
   const drawerOpen = ref(false);
   const queueScope = computed<MessageQueueScope>(() => {
     const selected = target.value;
@@ -31,32 +33,27 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
   function selectMember(memberId: string | undefined): boolean {
     const changed = selectedMemberId.value !== memberId;
     selectedMemberId.value = memberId;
-    selectedGroupId.value = undefined;
     target.value = memberId === undefined ? undefined : { kind: "member", id: memberId };
     return changed;
   }
 
-  function selectGroup(group: MemberGroup): boolean {
+  function selectGroup(group: MemberGroup | null): boolean {
     const memberCleared = selectedMemberId.value !== undefined;
     selectedMemberId.value = undefined;
-    selectedGroupId.value = group.id;
-    target.value = { kind: "group", id: group.id };
+    target.value = { kind: "group", id: group?.id ?? null };
     return memberCleared;
   }
 
   function selectMessage(selected: RoomMessage): void {
-    selectedGroupId.value = undefined;
     target.value = { kind: "message", message: selected };
   }
 
   function selectChannel(channelId: string): void {
-    selectedGroupId.value = undefined;
     target.value = { kind: "channel", id: channelId };
   }
 
   function changeChannel(): void {
     selectedMemberId.value = undefined;
-    selectedGroupId.value = undefined;
     closeDetails();
   }
 
@@ -65,7 +62,6 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
   }
 
   function closeDetails(): void {
-    selectedGroupId.value = undefined;
     target.value = undefined;
   }
 
@@ -82,7 +78,6 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
 
   function reset(): void {
     selectedMemberId.value = undefined;
-    selectedGroupId.value = undefined;
     target.value = undefined;
     drawerOpen.value = false;
   }

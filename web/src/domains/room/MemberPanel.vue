@@ -18,125 +18,188 @@
         <AppIcon name="folder-plus" />
       </button>
     </template>
-    <div class="sidebar-list">
-      <div class="sidebar-node sidebar-node-fixed">
-        <button
-          type="button"
-          class="sidebar-list-item"
-          :class="{ 'is-active': selectedMemberId === undefined && selectedGroupId === undefined }"
-          :aria-pressed="selectedMemberId === undefined && selectedGroupId === undefined"
-          :aria-label="t('sidebar.filterMember', { name: t('sidebar.allMembers') })"
-          @click="$emit('select', undefined)"
-        >
-          <span class="member-identity">
-            <AppIcon name="at" class="member-marker" />
-            <span class="member-name">{{ t("sidebar.allMembers") }}</span>
-          </span>
-        </button>
-      </div>
-      <div v-if="humanMember" class="sidebar-node sidebar-node-fixed">
-        <button
-          type="button"
-          class="sidebar-list-item"
-          :class="{ 'is-active': selectedMemberId === humanMember.id }"
-          :aria-label="
-            t('sidebar.filterMember', {
-              name: t('member.you'),
-            })
-          "
-          :aria-pressed="selectedMemberId === humanMember.id"
-          @click="$emit('select', humanMember.id)"
-        >
-          <MemberIdentity :member="humanMember" />
-        </button>
-      </div>
-      <VueDraggable
-        v-model="treeNodes"
-        tag="ul"
-        class="sidebar-sortable-list"
-        :class="{ 'is-dragging': dragging }"
-        data-group-id=""
-        draggable=".sidebar-tree-branch"
-        filter=".sidebar-member-action-button"
-        :prevent-on-filter="false"
-        ghost-class="sidebar-drag-ghost"
-        chosen-class="sidebar-drag-chosen"
-        :group="groupConfig"
-        :animation="150"
-        :force-fallback="true"
-        :fallback-on-body="true"
-        :fallback-tolerance="4"
-        :swap-threshold="0.65"
-        :invert-swap="true"
-        :empty-insert-threshold="12"
-        :disabled="busy || !canDrag"
-        @start="handleDragStart"
-        @end="handleDragEnd"
+    <div class="sidebar-list sidebar-member-list">
+      <button
+        v-if="humanMember"
+        type="button"
+        class="sidebar-tree-item sidebar-human-node"
+        :class="{ 'is-active': selectedMemberId === humanMember.id }"
+        :aria-label="
+          t('sidebar.filterMember', {
+            name: t('member.you'),
+          })
+        "
+        :aria-pressed="selectedMemberId === humanMember.id"
+        @click="$emit('select', humanMember.id)"
       >
-        <MemberTreeBranch
-          v-for="node in treeNodes"
-          :key="node.key"
-          :node="node"
-          :snapshot="snapshot"
-          :has-groups="hasGroups"
-          :busy="busy"
-          :can-drag="canDrag"
-          :selected-member-id="selectedMemberId"
-          :selected-group-id="selectedGroupId"
-          :interrupting-member-ids="interruptingMemberIds"
-          :group-config="groupConfig"
-          @update-children="updateBranchChildren(node.key, $event)"
-          @drag-start="handleDragStart"
-          @drag-end="handleDragEnd"
-          @move-key="moveNodeByKey"
-          @select-group="$emit('selectGroup', $event)"
-          @add-member-to-group="$emit('addMemberToGroup', $event)"
-          @edit-member="$emit('editMember', $event)"
-          @select="$emit('select', $event)"
-          @interrupt="$emit('interrupt', $event)"
-          @delete-member="$emit('deleteMember', $event)"
-        />
-      </VueDraggable>
-      <p v-if="!humanMember && !members.length" class="sidebar-members-empty">
-        {{ t("sidebar.noMembers") }}
-      </p>
+        <span class="sidebar-tree-row">
+          <MemberIdentity :member="humanMember" />
+        </span>
+      </button>
+      <TreeRoot
+        v-slot="{ flattenItems }"
+        v-model:expanded="expandedKeys"
+        :model-value="selectedTreeNode"
+        :items="panelTree"
+        :get-key="(node) => node.key"
+        :get-children="getNodeChildren"
+        selection-behavior="replace"
+        class="sidebar-tree-root"
+        :aria-label="t('sidebar.roomMembers')"
+        @dragleave="handleTreeDragLeave"
+      >
+        <TreeItem
+          v-for="item in flattenItems"
+          :key="item._id"
+          v-slot="{ isExpanded, handleToggle }"
+          v-bind="item.bind"
+          :draggable="!busy && canDragPanelNode(item.value)"
+          class="sidebar-tree-item"
+          :class="{
+            'is-active': item._id === selectedKey,
+            'is-folder': item.value.kind !== 'member',
+            'is-member': item.value.kind === 'member',
+            'is-dragging': item._id === draggingKey,
+            'is-drop-target': item._id === dropTargetKey,
+          }"
+          :aria-label="treeItemAriaLabel(item.value)"
+          @select.prevent="selectTreeNode(item.value)"
+          @toggle="handleTreeToggle"
+          @dragstart="handleDragStart($event, item.value)"
+          @dragover="handleDragOver($event, item.value)"
+          @dragleave="handleDragLeave($event, item.value)"
+          @drop="handleDrop($event, item.value)"
+          @dragend="clearDragState"
+        >
+          <span
+            v-for="(segment, colIndex) in treeGuidesByKey.get(item._id) ?? []"
+            :key="colIndex"
+            class="sidebar-tree-guide"
+            :class="`is-${segment}`"
+            aria-hidden="true"
+          />
+          <span class="sidebar-tree-row" :class="{ 'has-stem': isExpanded && item.hasChildren }">
+            <template v-if="item.value.kind !== 'member'">
+              <span class="member-identity">
+                <button
+                  v-if="item.hasChildren"
+                  type="button"
+                  class="sidebar-tree-toggle"
+                  tabindex="-1"
+                  :aria-label="
+                    t(isExpanded ? 'sidebar.collapseGroup' : 'sidebar.expandGroup', {
+                      name: folderLabel(item.value),
+                    })
+                  "
+                  :aria-expanded="isExpanded"
+                  @click.stop="handleToggle"
+                >
+                  <AppIcon :name="isExpanded ? 'folder-open' : 'folder'" class="member-marker" />
+                </button>
+                <AppIcon v-else name="folder" class="member-marker" />
+                <span class="member-name">{{ folderLabel(item.value) }}</span>
+              </span>
+              <button
+                type="button"
+                class="sidebar-member-action-button sidebar-group-add-button"
+                :disabled="busy"
+                :aria-label="t('sidebar.addMemberToGroup', { name: folderLabel(item.value) })"
+                :title="t('sidebar.addMemberToGroup', { name: folderLabel(item.value) })"
+                @click.stop="addToFolder(item.value)"
+              >
+                <AppIcon name="plus" />
+              </button>
+            </template>
+            <template v-else>
+              <MemberIdentity
+                :member="item.value.member"
+                :session-name="
+                  memberSessionName(item.value.member, snapshot.members, snapshot.sessions)
+                "
+                marker="bot"
+              />
+              <span
+                v-if="item.value.member.kind === 'agent'"
+                class="sidebar-item-meta sidebar-member-status"
+                :class="{
+                  'is-interruptible': memberSidebarAction(item.value.member) === 'interrupt',
+                  'is-actionable': Boolean(memberSidebarAction(item.value.member)),
+                }"
+                :data-presence="item.value.member.presence"
+              >
+                {{ t(`sidebar.${item.value.member.presence}`) }}
+              </span>
+              <button
+                v-if="memberSidebarAction(item.value.member) === 'interrupt'"
+                type="button"
+                class="sidebar-member-action-button"
+                :disabled="busy || interruptingMemberIds.includes(item.value.member.id)"
+                :aria-label="t('sidebar.interruptMember', { name: item.value.member.name })"
+                :title="t('sidebar.interruptMember', { name: item.value.member.name })"
+                @click.stop="$emit('interrupt', item.value.member)"
+              >
+                {{ t("sidebar.interrupt") }}
+              </button>
+              <button
+                v-else-if="memberSidebarAction(item.value.member) === 'delete'"
+                type="button"
+                class="sidebar-member-action-button"
+                :disabled="busy"
+                :aria-label="t('details.deleteMember', { name: item.value.member.name })"
+                :title="t('details.deleteMember', { name: item.value.member.name })"
+                @click.stop="$emit('deleteMember', item.value.member)"
+              >
+                {{ t("common.delete") }}
+              </button>
+            </template>
+          </span>
+        </TreeItem>
+      </TreeRoot>
     </div>
   </RoomSidebarSection>
 </template>
 
 <script setup lang="ts">
-  import { useI18n } from "vue-i18n";
   import { computed, ref, watch } from "vue";
-  import { VueDraggable, type Options, type SortableEvent } from "vue-draggable-plus";
+  import { useI18n } from "vue-i18n";
+  import { TreeItem, TreeRoot, type TreeItemToggleEvent } from "reka-ui";
 
   import AppIcon from "@/components/AppIcon.vue";
   import MemberIdentity from "@/domains/room/MemberIdentity.vue";
-  import MemberTreeBranch from "@/domains/room/MemberTreeBranch.vue";
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
+  import { memberSessionName } from "@/domains/room/memberSessionName";
+  import { memberSidebarAction } from "@/domains/room/memberSidebarAction";
   import {
-    blockedGroupIds,
-    buildMemberTree,
-    flattenMemberTree,
-    moveNodeInTree,
-    type MemberTreeNode,
+    buildPanelTree,
+    canDragPanelNode,
+    canDropPanelNode,
+    collectPanelFolderKeys,
+    computePanelTreeGuides,
+    findPanelTreeNode,
+    groupNodeKey,
+    memberNodeKey,
+    targetGroupIdForPanelNode,
+    type PanelTreeNode,
   } from "@/domains/room/memberTree";
   import type { Member, MemberGroup, RoomSnapshot } from "@/services/roomApi";
 
   const { t } = useI18n();
   const props = defineProps<{
     snapshot: RoomSnapshot;
+    members?: Member[];
+    groups?: MemberGroup[];
+    treeOrder?: string[];
     busy: boolean;
     selectedMemberId?: string;
-    selectedGroupId?: string;
+    selectedGroupId?: string | null;
     interruptingMemberIds: string[];
   }>();
   const emit = defineEmits<{
     addMember: [];
     createGroup: [];
-    selectGroup: [group: MemberGroup];
-    addMemberToGroup: [group: MemberGroup];
-    editMember: [member: Member];
-    select: [memberId: string | undefined];
+    selectGroup: [group: MemberGroup | null];
+    addMemberToGroup: [group: MemberGroup | null];
+    select: [memberId: string];
     moveMemberGroup: [memberId: string, groupId: string | null];
     moveGroup: [groupId: string, parentGroupId: string | null];
     interrupt: [member: Member];
@@ -146,118 +209,204 @@
   const humanMember = computed(() =>
     props.snapshot.members.find((member) => member.kind === "human" && !member.deletedAt),
   );
-  const members = defineModel<Member[]>("members", { required: true });
-  const groupsModel = defineModel<MemberGroup[]>("groups");
-  const treeOrderModel = defineModel<string[]>("treeOrder");
-  const activeGroups = computed(() => groupsModel.value ?? props.snapshot.groups ?? []);
-  const hasGroups = computed(() => Boolean(activeGroups.value.length));
-  const canDrag = computed(() =>
-    hasGroups.value
-      ? activeGroups.value.length + members.value.length > 1
-      : members.value.length > 1,
+  const activeMembers = computed(
+    () =>
+      props.members ??
+      props.snapshot.members.filter((member) => member.kind === "agent" && !member.deletedAt),
   );
-  const dragging = ref(false);
-  const treeNodes = ref<MemberTreeNode[]>([]);
-  let syncingTree = false;
+  const activeGroups = computed(() => props.groups ?? props.snapshot.groups ?? []);
+  const panelTree = computed(() =>
+    buildPanelTree(activeGroups.value, activeMembers.value, props.treeOrder ?? []),
+  );
 
-  const groupConfig: Options["group"] = {
-    name: "member-tree",
-    pull: true,
-    put: (to, _from, dragEl) => {
-      const nodeKey = dragEl.dataset.nodeKey;
-      if (!nodeKey) {
-        return false;
+  const knownFolderKeys = new Set<string>();
+  const expandedKeys = ref<string[]>([]);
+
+  watch(
+    () => collectPanelFolderKeys(panelTree.value),
+    (folderKeys) => {
+      const folderSet = new Set(folderKeys);
+      const next = expandedKeys.value.filter((key) => folderSet.has(key));
+      for (const key of folderKeys) {
+        if (!knownFolderKeys.has(key)) {
+          knownFolderKeys.add(key);
+          next.push(key);
+        }
       }
-      if (!nodeKey.startsWith("group:")) {
-        return true;
-      }
-      const targetGroupId = to.el.dataset.groupId || null;
-      if (targetGroupId === null) {
-        return true;
-      }
-      const dragGroupId = nodeKey.slice("group:".length);
-      return !blockedGroupIds(activeGroups.value, dragGroupId).has(targetGroupId);
+      expandedKeys.value = next;
     },
-  };
+    { immediate: true },
+  );
 
-  function syncTreeFromProps(): void {
-    if (syncingTree || dragging.value) {
-      return;
+  const treeGuidesByKey = computed(() =>
+    computePanelTreeGuides(panelTree.value, expandedKeys.value),
+  );
+
+  const selectedKey = computed(() => {
+    if (props.selectedMemberId !== undefined) {
+      return memberNodeKey(props.selectedMemberId);
     }
-    treeNodes.value = buildMemberTree(
-      activeGroups.value,
-      members.value,
-      treeOrderModel.value ?? [],
-    );
-  }
-
-  watch([activeGroups, members, treeOrderModel], syncTreeFromProps, {
-    immediate: true,
-    flush: "sync",
+    if (props.selectedGroupId === null) {
+      return "root";
+    }
+    if (props.selectedGroupId !== undefined) {
+      return groupNodeKey(props.selectedGroupId);
+    }
+    return undefined;
   });
 
-  function persistTreeOrder(): void {
-    const flattened = flattenMemberTree(treeNodes.value);
-    const groupById = new Map(activeGroups.value.map((group) => [group.id, group]));
-    const memberById = new Map(members.value.map((member) => [member.id, member]));
-    syncingTree = true;
-    try {
-      if (treeOrderModel.value !== undefined) {
-        treeOrderModel.value = flattened.treeOrder;
+  const selectedTreeNode = computed(() =>
+    selectedKey.value ? findPanelTreeNode(panelTree.value, selectedKey.value) : undefined,
+  );
+
+  function getNodeChildren(node: PanelTreeNode): PanelTreeNode[] | undefined {
+    if (node.kind === "member" || !node.children.length) {
+      return undefined;
+    }
+    return node.children;
+  }
+
+  function folderLabel(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): string {
+    return node.kind === "root" ? t("sidebar.allMembers") : node.group.name;
+  }
+
+  function treeItemAriaLabel(node: PanelTreeNode): string {
+    if (node.kind === "member") {
+      return t("sidebar.filterMember", { name: node.member.name });
+    }
+    return t("sidebar.filterGroup", { name: folderLabel(node) });
+  }
+
+  function selectTreeNode(node: PanelTreeNode): void {
+    if (node.kind === "root") {
+      emit("selectGroup", null);
+      return;
+    }
+    if (node.kind === "group") {
+      emit("selectGroup", node.group);
+      return;
+    }
+    emit("select", node.member.id);
+  }
+
+  function addToFolder(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): void {
+    emit("addMemberToGroup", node.kind === "root" ? null : node.group);
+  }
+
+  function handleTreeToggle(event: TreeItemToggleEvent<PanelTreeNode>): void {
+    if (
+      !(event.detail.originalEvent instanceof KeyboardEvent) &&
+      event.detail.isExpanded &&
+      !event.detail.isSelected
+    ) {
+      event.preventDefault();
+    }
+  }
+
+  const draggingKey = ref<string>();
+  const dropTargetKey = ref<string>();
+  const draggingNode = computed(() =>
+    draggingKey.value ? findPanelTreeNode(panelTree.value, draggingKey.value) : undefined,
+  );
+
+  watch(
+    () => props.busy,
+    (busy) => {
+      if (busy) {
+        clearDragState();
       }
-      if (groupsModel.value !== undefined) {
-        groupsModel.value = flattened.groupIds.flatMap((id) => {
-          const group = groupById.get(id);
-          return group ? [group] : [];
-        });
+    },
+  );
+
+  function clearDragState(): void {
+    draggingKey.value = undefined;
+    dropTargetKey.value = undefined;
+  }
+
+  function handleDragStart(event: DragEvent, node: PanelTreeNode): void {
+    if (props.busy || !canDragPanelNode(node)) {
+      event.preventDefault();
+      return;
+    }
+    draggingKey.value = node.key;
+    dropTargetKey.value = undefined;
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", node.key);
+    }
+  }
+
+  function resolveDraggingNode(event: DragEvent): PanelTreeNode | undefined {
+    if (draggingNode.value) {
+      return draggingNode.value;
+    }
+    const transferredKey = event.dataTransfer?.getData("text/plain");
+    return transferredKey ? findPanelTreeNode(panelTree.value, transferredKey) : undefined;
+  }
+
+  function handleDragOver(event: DragEvent, targetNode: PanelTreeNode): void {
+    if (props.busy) {
+      return;
+    }
+    const sourceNode = resolveDraggingNode(event);
+    if (!canDropPanelNode(activeGroups.value, sourceNode, targetNode)) {
+      if (dropTargetKey.value === targetNode.key) {
+        dropTargetKey.value = undefined;
       }
-      members.value = flattened.memberIds.flatMap((id) => {
-        const member = memberById.get(id);
-        return member ? [member] : [];
-      });
-    } finally {
-      syncingTree = false;
-    }
-  }
-
-  function updateBranchChildren(targetKey: string, nextChildren: MemberTreeNode[]): void {
-    treeNodes.value = treeNodes.value.map((node) =>
-      node.key === targetKey && node.kind === "group" ? { ...node, children: nextChildren } : node,
-    );
-  }
-
-  function moveNodeByKey(key: string, offset: number): void {
-    if (props.busy || !canDrag.value) {
       return;
     }
-    treeNodes.value = moveNodeInTree(treeNodes.value, key, offset);
-    persistTreeOrder();
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "move";
+    }
+    dropTargetKey.value = targetNode.key;
   }
 
-  function handleDragStart(): void {
-    dragging.value = true;
+  function handleDragLeave(event: DragEvent, targetNode: PanelTreeNode): void {
+    if (dropTargetKey.value !== targetNode.key) {
+      return;
+    }
+    const current = event.currentTarget as HTMLElement | null;
+    const related = event.relatedTarget as Node | null;
+    if (current && related && current.contains(related)) {
+      return;
+    }
+    dropTargetKey.value = undefined;
   }
 
-  function handleDragEnd(event: SortableEvent): void {
-    dragging.value = false;
-    if (event.from === event.to && event.oldIndex === event.newIndex) {
+  function handleTreeDragLeave(event: DragEvent): void {
+    const current = event.currentTarget as HTMLElement | null;
+    const related = event.relatedTarget as Node | null;
+    if (current && related && current.contains(related)) {
       return;
     }
-    const nodeKey = event.item.dataset.nodeKey;
-    if (!nodeKey) {
-      syncTreeFromProps();
+    dropTargetKey.value = undefined;
+  }
+
+  function handleDrop(event: DragEvent, targetNode: PanelTreeNode): void {
+    const sourceNode = resolveDraggingNode(event);
+    clearDragState();
+    if (
+      props.busy ||
+      !sourceNode ||
+      !canDropPanelNode(activeGroups.value, sourceNode, targetNode)
+    ) {
       return;
     }
-    const fromGroupId = event.from.dataset.groupId || null;
-    const toGroupId = event.to.dataset.groupId || null;
-    persistTreeOrder();
-    if (fromGroupId === toGroupId) {
+    if (targetNode.kind === "member") {
       return;
     }
-    if (nodeKey.startsWith("group:")) {
-      emit("moveGroup", nodeKey.slice("group:".length), toGroupId);
-    } else if (nodeKey.startsWith("member:")) {
-      emit("moveMemberGroup", nodeKey.slice("member:".length), toGroupId);
+    event.preventDefault();
+    const targetGroupId = targetGroupIdForPanelNode(targetNode);
+    if (!expandedKeys.value.includes(targetNode.key)) {
+      expandedKeys.value = [...expandedKeys.value, targetNode.key];
+    }
+    if (sourceNode.kind === "member") {
+      emit("moveMemberGroup", sourceNode.member.id, targetGroupId);
+      return;
+    }
+    if (sourceNode.kind === "group") {
+      emit("moveGroup", sourceNode.group.id, targetGroupId);
     }
   }
 </script>

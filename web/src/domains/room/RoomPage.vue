@@ -34,9 +34,9 @@
         />
         <MemberPanel
           :key="composerScope"
-          v-model:members="activeAgents"
-          v-model:groups="orderedGroups"
-          v-model:tree-order="treeOrder"
+          :members="activeAgents"
+          :groups="orderedGroups"
+          :tree-order="treeOrder"
           :snapshot="snapshot"
           :busy="sending || saving || clearing"
           :selected-member-id="selectedMemberId"
@@ -52,11 +52,11 @@
           "
           @add-member="
             closeNavigation();
-            openMemberSetup(undefined);
+            openMemberSetup(selectedDirectoryId);
           "
           @create-group="
             closeNavigation();
-            openMemberGroup();
+            openMemberGroup(undefined, selectedDirectoryId ?? null);
           "
           @select-group="
             selectGroup($event);
@@ -64,11 +64,7 @@
           "
           @add-member-to-group="
             closeNavigation();
-            openMemberSetup($event.id);
-          "
-          @edit-member="
-            closeNavigation();
-            editMember($event);
+            openMemberSetup($event?.id);
           "
         />
       </aside>
@@ -189,6 +185,7 @@
         :channel="detailChannel"
         :member="detailMember"
         :group="detailGroup"
+        :root-group="selectedGroupId === null"
         :members="orderedMembers"
         :sessions="snapshot.sessions"
         :busy="sending || saving || clearing"
@@ -269,6 +266,7 @@
   <MemberGroupDialog
     :open="groupDialogOpen"
     :group="editingGroup"
+    :default-parent-group-id="newGroupParentId"
     :groups="orderedGroups"
     :saving="saving"
     :error="setupError"
@@ -277,9 +275,11 @@
   />
   <RoomDeleteDialog
     :target="deleteTarget"
+    :group-has-contents="deleteGroupHasContents"
+    :group-removal-partial="groupRemovalPartial"
     :room-id="currentRoomId"
     :channel-id="currentChannelId"
-    :locked="memberDeleteLocked"
+    :locked="deleteLocked"
     :member-deleted="memberDeleted"
     :saving="saving"
     :error="setupError"
@@ -334,7 +334,7 @@
   import RoomComposer from "@/domains/room/RoomComposer.vue";
   import RoomClearDialog from "@/domains/room/RoomClearDialog.vue";
   import RoomDeleteDialog from "@/domains/room/RoomDeleteDialog.vue";
-  import type { DeleteTarget } from "@/domains/room/RoomDeleteDialog.vue";
+  import type { DeleteOptions, DeleteTarget } from "@/domains/room/RoomDeleteDialog.vue";
   import RoomLoadingSkeleton from "@/domains/room/RoomLoadingSkeleton.vue";
   import RoomSetupDialog from "@/domains/room/RoomSetupDialog.vue";
   import RoomWorkbench from "@/domains/room/RoomWorkbench.vue";
@@ -346,9 +346,13 @@
   import { useRoomResourceOrder } from "@/domains/room/useRoomResourceOrder";
   import { loadRoomEventUpdates } from "@/domains/room/roomEventUpdates";
   import { messageQueryKey, mergeRefreshedSnapshot } from "@/domains/room/roomMessageQuery";
+  import {
+    createRoomMetadataLoader,
+    type MetadataMutationToken,
+  } from "@/domains/room/roomMetadataLoader";
   import { useDelayedSkeleton } from "@/domains/room/useDelayedSkeleton";
   import { ApiClientError, describeApiError, isUnknownWrite } from "@/services/api";
-  import type { SessionBinding } from "@/services/api";
+  import type { GroupRemovalPartial, SessionBinding } from "@/services/api";
   import { roomCacheKey } from "@/services/cacheKeys";
   import {
     addRoomMember,
@@ -550,6 +554,7 @@
   });
   const editingChannel = ref<Channel>();
   const deleteTarget = ref<ResourceDeleteTarget>();
+  const groupRemovalPartial = ref<GroupRemovalPartial>();
   const saving = ref(false);
   const clearOpen = ref(false);
   const clearing = ref(false);
@@ -569,7 +574,21 @@
   const setupError = ref<MessageDescriptor | null>(null);
   const newMemberSessionId = ref<string>();
   const newMemberGroupId = ref<string>();
-  const memberDeleteLocked = ref(false);
+  const newGroupParentId = ref<string | null>(null);
+  const selectedDirectoryId = computed(() =>
+    typeof selectedGroupId.value === "string" ? selectedGroupId.value : undefined,
+  );
+  const deleteGroupHasContents = computed(() => {
+    if (deleteTarget.value?.kind !== "group") {
+      return false;
+    }
+    const groupId = deleteTarget.value.node.id;
+    return (
+      orderedGroups.value.some((group) => group.parentGroupId === groupId) ||
+      activeAgents.value.some((member) => member.groupId === groupId)
+    );
+  });
+  const deleteLocked = ref(false);
   const memberDeleted = ref(false);
   const deleteSessionBindings = ref<SessionBinding[]>([]);
   const deleteRecoverySessionId = ref<string>();
@@ -585,7 +604,7 @@
   let sessionsController: AbortController | undefined;
   let refreshController: AbortController | undefined;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
-  let pendingMetadataFetch: { scope: string; promise: Promise<RoomMetadata> } | undefined;
+  const metadataLoader = createRoomMetadataLoader(fetchRoomMetadata);
 
   function filters(): MessageQuery {
     return {
@@ -661,7 +680,10 @@
           queueCursor.advance(page);
           return;
         }
-        if (events.some((event) => event.kind === "room" && event.entityId === channelId)) {
+        const hasRoomEvent = events.some(
+          (event) => event.kind === "room" && event.entityId === channelId,
+        );
+        if (hasRoomEvent) {
           await channelsStore.load(roomId, true);
           if (version !== loadVersion) {
             return;
@@ -686,7 +708,7 @@
             metadataEventId: roomsStore.metadataVersion(roomId, channelId),
             activityEventId: roomsStore.activityVersion(roomId, channelId),
             fetchMetadata: (targetRoomId, eventSignal, targetChannelId) =>
-              loadChannelMetadata(targetRoomId, targetChannelId, eventSignal),
+              loadChannelMetadata(targetRoomId, targetChannelId, eventSignal, false, hasRoomEvent),
           },
         );
         if (version !== loadVersion) {
@@ -737,6 +759,7 @@
     }
     if (
       target?.kind === "group" &&
+      target.id !== null &&
       !(snapshot.value?.groups ?? []).some((group) => group.id === target.id)
     ) {
       roomPanel.closeDetails();
@@ -1071,21 +1094,18 @@
     await selectChannel(channelId);
   }
 
-  async function selectMember(memberId: string | undefined): Promise<void> {
-    const hadGroup = selectedGroupId.value !== undefined;
+  async function selectMember(memberId: string): Promise<void> {
     const changed = roomPanel.selectMember(memberId);
-    if (changed || hadGroup) {
-      composer.value?.selectMember(memberId);
-    }
+    composer.value?.selectMember(memberId);
     if (!changed) {
       return;
     }
     await loadLatest();
   }
 
-  async function selectGroup(group: MemberGroup): Promise<void> {
+  async function selectGroup(group: MemberGroup | null): Promise<void> {
     const memberChanged = roomPanel.selectGroup(group);
-    composer.value?.selectGroup(group.id);
+    composer.value?.selectGroup(group?.id ?? null);
     if (!memberChanged) {
       return;
     }
@@ -1265,12 +1285,13 @@
     setupMode.value = undefined;
   }
 
-  function openMemberGroup(group?: MemberGroup): void {
+  function openMemberGroup(group?: MemberGroup, parentGroupId: string | null = null): void {
     if (saving.value) {
       return;
     }
     setupError.value = null;
     editingGroup.value = group;
+    newGroupParentId.value = group ? null : parentGroupId;
     groupDialogOpen.value = true;
   }
 
@@ -1285,17 +1306,28 @@
       return;
     }
     await saveSetup(async () => {
-      await saveRoomMemberGroup(roomId, channelId, request, groupId);
+      const mutation = metadataLoader.beginMutation(roomId, channelId);
+      const savedGroup = await saveRoomMemberGroup(roomId, channelId, request, groupId);
       if (scope === requestScope.value) {
         groupDialogOpen.value = false;
       }
       try {
         applyResourceChange(
-          await loadChannelMetadata(roomId, channelId, undefined, true),
+          await metadataLoader.loadPostMutation(roomId, channelId, mutation),
           channelId,
         );
       } catch (caught) {
         toasts.error(describeApiError(caught, "errors.roomLoad"));
+        return;
+      }
+      if (groupId === undefined) {
+        await nextTick();
+        if (scope === requestScope.value) {
+          const group = snapshot.value?.groups?.find((candidate) => candidate.id === savedGroup.id);
+          if (group) {
+            await selectGroup(group);
+          }
+        }
       }
     }, "groups.saved");
   }
@@ -1344,13 +1376,14 @@
       return;
     }
     await saveSetup(async () => {
+      const mutation = metadataLoader.beginMutation(roomId, channelId);
       try {
         await updateRoomMemberGroup(roomId, channelId, groupId, { parentGroupId });
       } catch (caught) {
         await refreshMemberTreeMetadata(roomId, channelId);
         throw caught;
       }
-      if (!(await refreshMemberTreeMetadata(roomId, channelId, true))) {
+      if (!(await refreshMemberTreeMetadata(roomId, channelId, mutation))) {
         toasts.error({ key: "groups.moveRefreshFailed" });
       }
     }, "groups.saved");
@@ -1359,13 +1392,13 @@
   async function refreshMemberTreeMetadata(
     roomId: string,
     channelId: string,
-    forceNew = false,
+    mutation?: MetadataMutationToken,
   ): Promise<boolean> {
     try {
-      applyResourceChange(
-        await loadChannelMetadata(roomId, channelId, undefined, forceNew),
-        channelId,
-      );
+      const metadata = mutation
+        ? await metadataLoader.loadPostMutation(roomId, channelId, mutation)
+        : await loadChannelMetadata(roomId, channelId, undefined, true);
+      applyResourceChange(metadata, channelId);
       return true;
     } catch {
       return false;
@@ -1379,7 +1412,8 @@
     setupMode.value = undefined;
     editingMember.value = undefined;
     setupError.value = null;
-    memberDeleteLocked.value = false;
+    deleteLocked.value = false;
+    groupRemovalPartial.value = undefined;
     memberDeleted.value = false;
     deleteSessionBindings.value = [];
     deleteRecoverySessionId.value = undefined;
@@ -1464,27 +1498,9 @@
     channelId: string,
     signal?: AbortSignal,
     forceNew = false,
+    fromRoomEvent = false,
   ): Promise<RoomMetadata> {
-    const scope = roomsStore.snapshotKey(roomId, channelId);
-    if (forceNew && pendingMetadataFetch?.scope === scope) {
-      pendingMetadataFetch = undefined;
-    }
-    if (pendingMetadataFetch?.scope === scope && !signal?.aborted) {
-      return pendingMetadataFetch.promise;
-    }
-    if (signal) {
-      return fetchRoomMetadata(roomId, signal, channelId);
-    }
-    const entry = {
-      scope,
-      promise: fetchRoomMetadata(roomId, undefined, channelId).finally(() => {
-        if (pendingMetadataFetch === entry) {
-          pendingMetadataFetch = undefined;
-        }
-      }),
-    };
-    pendingMetadataFetch = entry;
-    return entry.promise;
+    return metadataLoader.load(roomId, channelId, { signal, forceNew, fromRoomEvent });
   }
 
   function applyResourceChange(metadata: RoomMetadata, channelId: string): void {
@@ -1522,8 +1538,10 @@
       const added = await addRoomMember(roomId, submitted, channelId);
       applyResourceChange(added.metadata, channelId);
       toasts.success({ key: "notice.memberAdded" });
+      await nextTick();
       if (current()) {
         setupMode.value = undefined;
+        await selectMember(added.id);
       }
     } catch (caught) {
       if (
@@ -1558,10 +1576,10 @@
     }, "notice.memberSaved");
   }
 
-  async function deleteNode(closeSession = false): Promise<void> {
+  async function deleteNode({ closeSession }: DeleteOptions): Promise<void> {
     if (
       saving.value ||
-      memberDeleteLocked.value ||
+      deleteLocked.value ||
       sending.value ||
       clearing.value ||
       !currentRoomId.value ||
@@ -1603,12 +1621,8 @@
         return;
       }
       if (target.kind === "group") {
+        const mutation = metadataLoader.beginMutation(roomId, channelId);
         await deleteRoomMemberGroup(roomId, channelId, target.node.id);
-        applyResourceChange(
-          await loadChannelMetadata(roomId, channelId, undefined, true),
-          channelId,
-        );
-        toasts.success({ key: "groups.deleted" });
         if (current()) {
           deleteTarget.value = undefined;
           groupDialogOpen.value = false;
@@ -1616,6 +1630,9 @@
             roomPanel.closeDetails();
           }
         }
+        toasts.success({ key: "groups.deleted" });
+        const metadata = await metadataLoader.loadPostMutation(roomId, channelId, mutation);
+        applyResourceChange(metadata, channelId);
         return;
       }
       const sessionId = target.kind === "member" ? target.node.sessionId : null;
@@ -1639,6 +1656,23 @@
       }
     } catch (caught) {
       if (
+        target.kind === "group" &&
+        caught instanceof ApiClientError &&
+        caught.groupRemovalPartial?.groupId === target.node.id
+      ) {
+        const message = describeApiError(caught, "errors.member_group_removal_partial");
+        if (current()) {
+          groupRemovalPartial.value = caught.groupRemovalPartial;
+          deleteLocked.value = true;
+          groupDialogOpen.value = false;
+          setupError.value = message;
+          void loadRoom();
+        } else {
+          toasts.error(message);
+        }
+        return;
+      }
+      if (
         target.kind === "member" &&
         caught instanceof ApiClientError &&
         caught.outcome === "partial" &&
@@ -1651,7 +1685,7 @@
         );
         if (current()) {
           memberDeleted.value = true;
-          memberDeleteLocked.value = true;
+          deleteLocked.value = true;
           deleteSessionBindings.value = caught.bindings ?? [];
           deleteRecoverySessionId.value = caught.sessionId;
           setupError.value = message;
@@ -1661,14 +1695,19 @@
         }
         return;
       }
-      const unknown = target.kind === "member" && isUnknownWrite(caught);
+      const unknown =
+        (target.kind === "member" || target.kind === "group") && isUnknownWrite(caught);
       const message = describeApiError(
         caught,
-        unknown ? "errors.memberDeleteUnknown" : "errors.remove",
+        unknown
+          ? target.kind === "group"
+            ? "errors.groupDeleteUnknown"
+            : "errors.memberDeleteUnknown"
+          : "errors.remove",
       );
       if (current()) {
         setupError.value = message;
-        memberDeleteLocked.value = unknown;
+        deleteLocked.value = unknown;
         deleteSessionBindings.value =
           caught instanceof ApiClientError ? (caught.bindings ?? []) : [];
         if (unknown) {

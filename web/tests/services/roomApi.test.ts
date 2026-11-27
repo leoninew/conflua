@@ -1,3 +1,4 @@
+import { AxiosError } from "axios";
 import type { AxiosAdapter, InternalAxiosRequestConfig } from "axios";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -8,6 +9,7 @@ import {
   clearRoom,
   deleteQueueMessage,
   deleteRoom,
+  deleteRoomMemberGroup,
   fetchRoom,
   fetchRoomEvents,
   fetchRoomMessage,
@@ -24,6 +26,7 @@ import {
   interruptRoomMember,
   postRoomMessage,
   removeRoomMember,
+  saveRoomMemberGroup,
   updateRoom,
   uploadRoomImage,
 } from "@/services/roomApi";
@@ -54,6 +57,71 @@ describe("room API", () => {
   afterEach(() => {
     apiClient.defaults.adapter = originalAdapter;
     vi.clearAllMocks();
+  });
+
+  it("returns the new group's server-assigned id after creation", async () => {
+    const request = { name: "Reviewers", parentGroupId: "parent" };
+    const group = { id: "new-group", ...request };
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: group,
+      headers: { "content-type": "application/json" },
+      status: 201,
+    }));
+
+    await expect(saveRoomMemberGroup("room", "channel", request)).resolves.toEqual(group);
+    expect(adapterMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "post",
+        url: "/api/room/room/channel/channel/member/group",
+        data: JSON.stringify(request),
+      }),
+    );
+  });
+
+  it("confirms recursive group deletion and uses the default session closure behavior", async () => {
+    await deleteRoomMemberGroup("room", "channel", "group");
+
+    expect(adapterMock).toHaveBeenCalledTimes(1);
+    expect(adapterMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "delete",
+        url: "/api/room/room/channel/channel/member/group/group",
+        params: { confirm_contents: true },
+      }),
+    );
+  });
+
+  it("preserves recovery details when group deletion completes but a session cannot close", async () => {
+    const sessionCloseFailures = [
+      {
+        sessionId: "removed-member-session",
+        code: "session_close_unknown",
+        status: "unknown",
+        bindings: [],
+      },
+    ];
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => {
+      throw new AxiosError("Unavailable", AxiosError.ERR_BAD_RESPONSE, config, undefined, {
+        config,
+        data: {
+          code: "member_group_removal_partial",
+          error: "Group removed, session closure unconfirmed.",
+          requestId: "req-group",
+          outcome: "partial",
+          groupId: "group",
+          sessionCloseFailures,
+        },
+        status: 503,
+        statusText: "Service Unavailable",
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    await expect(deleteRoomMemberGroup("room", "channel", "group")).rejects.toMatchObject({
+      outcome: "partial",
+      groupRemovalPartial: { groupId: "group", sessionCloseFailures },
+    });
   });
 
   it("uploads pasted image bytes to the actual room and channel URL", async () => {

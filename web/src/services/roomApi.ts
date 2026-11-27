@@ -543,13 +543,15 @@ export async function saveRoomMemberGroup(
   channelId: string,
   request: SaveMemberGroup,
   groupId?: string,
-): Promise<void> {
-  const path = roomResourcePath(roomId, channelId, "/member/group");
-  if (groupId === undefined) {
-    await apiClient.post(path, request);
-  } else {
-    await updateRoomMemberGroup(roomId, channelId, groupId, request);
+): Promise<MemberGroup> {
+  if (groupId !== undefined) {
+    return updateRoomMemberGroup(roomId, channelId, groupId, request);
   }
+  const { data } = await apiClient.post<MemberGroup>(
+    roomResourcePath(roomId, channelId, "/member/group"),
+    request,
+  );
+  return data;
 }
 
 export async function updateRoomMemberGroup(
@@ -557,11 +559,12 @@ export async function updateRoomMemberGroup(
   channelId: string,
   groupId: string,
   request: Partial<SaveMemberGroup>,
-): Promise<void> {
-  await apiClient.patch(
+): Promise<MemberGroup> {
+  const { data } = await apiClient.patch<MemberGroup>(
     roomResourcePath(roomId, channelId, `/member/group/${encodeURIComponent(groupId)}`),
     request,
   );
+  return data;
 }
 
 export async function deleteRoomMemberGroup(
@@ -571,6 +574,7 @@ export async function deleteRoomMemberGroup(
 ): Promise<void> {
   await apiClient.delete(
     roomResourcePath(roomId, channelId, `/member/group/${encodeURIComponent(groupId)}`),
+    { params: { confirm_contents: true } },
   );
 }
 

@@ -29,7 +29,6 @@
           id="member-group-parent"
           v-model="parentGroupId"
           :label="t('groups.parent')"
-          :empty-label="t('groups.topLevel')"
           :groups="parentGroups"
           :disabled="saving"
         />
@@ -63,6 +62,7 @@
   const props = defineProps<{
     open: boolean;
     group?: MemberGroup;
+    defaultParentGroupId?: string | null;
     groups: MemberGroup[];
     saving: boolean;
     error: MessageDescriptor | null;
@@ -78,10 +78,16 @@
   const parentGroups = computed(() => availableParentGroups(props.groups, props.group?.id));
 
   watch(
-    () => [props.open, props.group?.id] as const,
+    () => [props.open, props.group?.id, props.defaultParentGroupId] as const,
     () => {
+      const initialParentId = props.group
+        ? (props.group.parentGroupId ?? null)
+        : (props.defaultParentGroupId ?? null);
       name.value = props.group?.name ?? "";
-      parentGroupId.value = props.group?.parentGroupId ?? null;
+      parentGroupId.value =
+        initialParentId !== null && parentGroups.value.some(({ id }) => id === initialParentId)
+          ? initialParentId
+          : null;
       errors.value = {};
     },
     { immediate: true },

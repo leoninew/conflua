@@ -594,9 +594,10 @@
   font: inherit;
   text-align: left;
 }
-.app-select-trigger:focus-visible {
-  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
-  outline-offset: 2px;
+.app-select-trigger:focus-visible,
+.app-select-trigger[data-state="open"] {
+  border-color: hsl(var(--muted-foreground) / 0.65);
+  outline: none;
 }
 .app-select-trigger[aria-invalid="true"] {
   border-color: hsl(var(--destructive));
@@ -621,6 +622,7 @@
   background: hsl(var(--card));
   color: hsl(var(--foreground));
   box-shadow: 0 8px 24px hsl(222 30% 10% / 0.14);
+  outline: none;
 }
 .app-select-viewport {
   max-height: min(280px, calc(100dvh - 24px));
@@ -784,7 +786,16 @@
   height: 10px;
   stroke-width: 2;
 }
-.app-dialog button:not([role="radio"], [role="checkbox"], .app-clear-button):focus-visible {
+.app-checkbox[aria-invalid="true"] .app-checkbox-mark {
+  border-color: hsl(var(--destructive));
+}
+.app-dialog
+  button:not(
+    [role="radio"],
+    [role="checkbox"],
+    .app-clear-button,
+    .app-select-trigger
+  ):focus-visible {
   outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
   outline-offset: 2px;
 }

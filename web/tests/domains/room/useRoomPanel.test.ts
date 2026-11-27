@@ -214,4 +214,17 @@ describe("room panel", () => {
     expect(panel.selectedGroupId.value).toBeUndefined();
     expect(panel.target.value).toBeUndefined();
   });
+
+  it("selects the root folder as a group and clears the member filter", () => {
+    const panel = useRoomPanel(() => roomFixture().messages);
+    panel.selectMember("test-worker");
+
+    expect(panel.selectGroup(null)).toBe(true);
+    expect(panel.target.value).toEqual({ kind: "group", id: null });
+    expect(panel.selectedGroupId.value).toBeNull();
+    expect(panel.selectedMemberId.value).toBeUndefined();
+
+    panel.closeDetails();
+    expect(panel.selectedGroupId.value).toBeUndefined();
+  });
 });

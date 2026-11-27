@@ -8,6 +8,11 @@ export type MemberTreeNode =
   | { key: string; kind: "group"; group: MemberGroup; children: MemberTreeNode[] }
   | { key: string; kind: "member"; member: Member };
 
+export type PanelTreeNode =
+  { key: "root"; kind: "root"; children: MemberTreeNode[] } | MemberTreeNode;
+
+export type TreeGuideSegment = "line" | "tee" | "elbow" | "blank";
+
 export function groupNodeKey(groupId: string): string {
   return `group:${groupId}`;
 }
@@ -109,49 +114,104 @@ export function flattenMemberTree(nodes: readonly MemberTreeNode[]): {
   return { treeOrder, groupIds, memberIds };
 }
 
-export function moveNodeInTree(
-  nodes: readonly MemberTreeNode[],
-  key: string,
-  offset: number,
-): MemberTreeNode[] {
-  if (!offset) {
-    return [...nodes];
-  }
-  const index = nodes.findIndex((node) => node.key === key);
-  if (index !== -1) {
-    const target = index + offset;
-    if (target < 0 || target >= nodes.length) {
-      return [...nodes];
-    }
-    const reordered = [...nodes];
-    const [item] = reordered.splice(index, 1);
-    reordered.splice(target, 0, item);
-    return reordered;
-  }
-  return nodes.map((node) =>
-    node.kind === "group"
-      ? { ...node, children: moveNodeInTree(node.children, key, offset) }
-      : node,
-  );
+export function buildPanelTree(
+  groups: readonly MemberGroup[],
+  members: readonly Member[],
+  treeOrder: readonly string[] = [],
+): PanelTreeNode[] {
+  return [
+    {
+      key: "root",
+      kind: "root",
+      children: buildMemberTree(groups, members, treeOrder),
+    },
+  ];
 }
 
-export function blockedGroupIds(groups: readonly MemberGroup[], editingId?: string): Set<string> {
-  if (editingId === undefined) {
-    return new Set();
-  }
-  const children = indexByGroup(groups, (group) => group.parentGroupId);
-  const blocked = new Set([editingId]);
-  const pending = [editingId];
-  for (const id of pending) {
-    for (const child of children.get(id) ?? []) {
-      if (blocked.has(child.id)) {
+export function collectPanelFolderKeys(nodes: readonly PanelTreeNode[]): string[] {
+  const keys: string[] = [];
+  const visit = (list: readonly PanelTreeNode[]) => {
+    for (const node of list) {
+      if (node.kind === "member") {
         continue;
       }
-      blocked.add(child.id);
+      keys.push(node.key);
+      visit(node.children);
+    }
+  };
+  visit(nodes);
+  return keys;
+}
+
+export function findPanelTreeNode(
+  nodes: readonly PanelTreeNode[],
+  key: string,
+): PanelTreeNode | undefined {
+  for (const node of nodes) {
+    if (node.key === key) {
+      return node;
+    }
+    if (node.kind !== "member") {
+      const match = findPanelTreeNode(node.children, key);
+      if (match) {
+        return match;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function computePanelTreeGuides(
+  nodes: readonly PanelTreeNode[],
+  expandedKeys: readonly string[],
+): Map<string, TreeGuideSegment[]> {
+  const expanded = new Set(expandedKeys);
+  const result = new Map<string, TreeGuideSegment[]>();
+
+  const visit = (
+    branch: readonly PanelTreeNode[],
+    prefix: readonly TreeGuideSegment[],
+    isRootLevel: boolean,
+  ): void => {
+    branch.forEach((node, index) => {
+      const isLast = index === branch.length - 1;
+      const branchGuide: TreeGuideSegment = isLast ? "elbow" : "tee";
+      const guides: TreeGuideSegment[] = isRootLevel ? [] : [...prefix, branchGuide];
+      result.set(node.key, guides);
+
+      if (node.kind !== "member" && node.children.length > 0 && expanded.has(node.key)) {
+        const stemGuide: TreeGuideSegment = isLast ? "blank" : "line";
+        const nextPrefix: TreeGuideSegment[] = isRootLevel ? [] : [...prefix, stemGuide];
+        visit(node.children, nextPrefix, false);
+      }
+    });
+  };
+
+  visit(nodes, [], true);
+  return result;
+}
+
+export function groupSubtreeIds(
+  groups: readonly MemberGroup[],
+  roots: readonly string[],
+): Set<string> {
+  const children = indexByGroup(groups, (group) => group.parentGroupId);
+  const subtree = new Set(roots);
+  const pending = [...subtree];
+  for (const id of pending) {
+    for (const child of children.get(id) ?? []) {
+      if (subtree.has(child.id)) {
+        continue;
+      }
+      subtree.add(child.id);
       pending.push(child.id);
     }
   }
-  return blocked;
+  return subtree;
+}
+
+export function blockedGroupIds(groups: readonly MemberGroup[], editingId?: string): Set<string> {
+  return editingId === undefined ? new Set() : groupSubtreeIds(groups, [editingId]);
 }
 
 export function memberTreeRows(
@@ -200,4 +260,37 @@ export function availableParentGroups(
   }
   const blocked = blockedGroupIds(groups, editingId);
   return groups.filter((group) => !blocked.has(group.id));
+}
+
+export function canDragPanelNode(node: PanelTreeNode): boolean {
+  return node.kind !== "root";
+}
+
+export function targetGroupIdForPanelNode(
+  node: Extract<PanelTreeNode, { kind: "root" | "group" }>,
+): string | null {
+  return node.kind === "root" ? null : node.group.id;
+}
+
+export function canDropPanelNode(
+  groups: readonly MemberGroup[],
+  draggingNode: PanelTreeNode | undefined,
+  targetNode: PanelTreeNode | undefined,
+): boolean {
+  if (!draggingNode || !targetNode || draggingNode.kind === "root") {
+    return false;
+  }
+  if (targetNode.kind === "member") {
+    return false;
+  }
+  const targetGroupId = targetGroupIdForPanelNode(targetNode);
+  if (draggingNode.kind === "member") {
+    return (draggingNode.member.groupId ?? null) !== targetGroupId;
+  }
+  if ((draggingNode.group.parentGroupId ?? null) === targetGroupId) {
+    return false;
+  }
+  return (
+    targetGroupId === null || !blockedGroupIds(groups, draggingNode.group.id).has(targetGroupId)
+  );
 }

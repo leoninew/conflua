@@ -154,12 +154,12 @@
           </dl>
         </section>
       </template>
-      <template v-else-if="group">
+      <template v-else-if="group || rootGroup">
         <section class="message-detail-section detail-object-summary">
           <h3>{{ t("groups.label") }}</h3>
           <dl class="detail-message-meta">
             <dt>{{ t("details.name") }}</dt>
-            <dd>{{ group.name }}</dd>
+            <dd>{{ group ? group.name : t("sidebar.allMembers") }}</dd>
           </dl>
         </section>
       </template>
@@ -245,6 +245,7 @@
       channel?: Channel;
       member?: Member;
       group?: MemberGroup;
+      rootGroup?: boolean;
       members: Member[];
       sessions: Session[];
       busy?: boolean;
@@ -290,7 +291,7 @@
         ? "details.channel"
         : props.member
           ? "details.member"
-          : props.group
+          : props.group || props.rootGroup
             ? "details.group"
             : "details.message",
     ),

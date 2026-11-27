@@ -78,7 +78,7 @@
                       :key="`group:${group.groupId}`"
                       class="mention-chip inline-flex items-center gap-1"
                     >
-                      <AppIcon name="relay" class="size-3.5" />
+                      <AppIcon name="folder" class="size-3.5" />
                       {{ group.name }}
                     </span>
                   </div>

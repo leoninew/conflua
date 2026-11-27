@@ -4,11 +4,16 @@ import {
   availableParentGroups,
   blockedGroupIds,
   buildMemberTree,
+  buildPanelTree,
+  canDragPanelNode,
+  canDropPanelNode,
+  collectPanelFolderKeys,
+  computePanelTreeGuides,
+  findPanelTreeNode,
   flattenMemberTree,
   groupNodeKey,
   memberNodeKey,
   memberTreeRows,
-  moveNodeInTree,
 } from "@/domains/room/memberTree";
 import type { Member, MemberGroup } from "@/services/roomApi";
 
@@ -60,22 +65,34 @@ describe("memberTree", () => {
     });
   });
 
-  it("moves sibling nodes within root and nested folders while preserving tree hierarchy", () => {
+  it("computes accurate L/T/line tree guides across nested and collapsed folders", () => {
     const groups = [makeGroup("g1"), makeGroup("g1a", "g1"), makeGroup("g2")];
-    const members = [makeMember("m1", "g1"), makeMember("m2")];
-    const tree = buildMemberTree(groups, members);
+    const members = [makeMember("m1", "g1a"), makeMember("m2", "g2"), makeMember("m3")];
+    const tree = buildPanelTree(groups, members);
+    const allExpanded = collectPanelFolderKeys(tree);
 
-    // Move top-level member m2 up before group g2
-    const movedRoot = moveNodeInTree(tree, memberNodeKey("m2"), -1);
-    expect(movedRoot.map((node) => node.key)).toEqual(["group:g1", "member:m2", "group:g2"]);
+    expect(allExpanded).toEqual(["root", "group:g1", "group:g1a", "group:g2"]);
+    expect(findPanelTreeNode(tree, "member:m1")?.kind).toBe("member");
 
-    // Move nested member m1 up before nested subgroup g1a
-    const movedChild = moveNodeInTree(movedRoot, memberNodeKey("m1"), -1);
-    const g1 = movedChild[0];
-    expect(g1.kind).toBe("group");
-    if (g1.kind === "group") {
-      expect(g1.children.map((node) => node.key)).toEqual(["member:m1", "group:g1a"]);
-    }
+    const expandedGuides = computePanelTreeGuides(tree, allExpanded);
+    expect(Object.fromEntries(expandedGuides)).toEqual({
+      root: [],
+      "group:g1": ["tee"],
+      "group:g1a": ["line", "elbow"],
+      "member:m1": ["line", "blank", "elbow"],
+      "group:g2": ["tee"],
+      "member:m2": ["line", "elbow"],
+      "member:m3": ["elbow"],
+    });
+
+    const collapsedG1 = computePanelTreeGuides(tree, ["root", "group:g2"]);
+    expect(Object.fromEntries(collapsedG1)).toEqual({
+      root: [],
+      "group:g1": ["tee"],
+      "group:g2": ["tee"],
+      "member:m2": ["line", "elbow"],
+      "member:m3": ["elbow"],
+    });
   });
 
   it("blocks self and descendant folders from parent drops and builds flat composer rows", () => {
@@ -91,5 +108,39 @@ describe("memberTree", () => {
       ["group", 0],
       ["member", 0],
     ]);
+  });
+
+  it("enforces tree drag-and-drop rules between root, directories, and sessions", () => {
+    const groups = [makeGroup("g1"), makeGroup("g1a", "g1"), makeGroup("g2")];
+    const members = [makeMember("m1", "g1"), makeMember("m2")];
+    const tree = buildPanelTree(groups, members);
+    const root = findPanelTreeNode(tree, "root");
+    const g1 = findPanelTreeNode(tree, "group:g1");
+    const g1a = findPanelTreeNode(tree, "group:g1a");
+    const g2 = findPanelTreeNode(tree, "group:g2");
+    const m1 = findPanelTreeNode(tree, "member:m1");
+    const m2 = findPanelTreeNode(tree, "member:m2");
+
+    expect(root && canDragPanelNode(root)).toBe(false);
+    expect(g1 && canDragPanelNode(g1)).toBe(true);
+    expect(m1 && canDragPanelNode(m1)).toBe(true);
+
+    // Sessions can drop into other directories (root or group), never onto sessions or own directory
+    expect(canDropPanelNode(groups, m1, root)).toBe(true);
+    expect(canDropPanelNode(groups, m1, g2)).toBe(true);
+    expect(canDropPanelNode(groups, m1, g1)).toBe(false);
+    expect(canDropPanelNode(groups, m1, m2)).toBe(false);
+    expect(canDropPanelNode(groups, m2, g1)).toBe(true);
+    expect(canDropPanelNode(groups, m2, root)).toBe(false);
+
+    // Directories can drop into non-descendant directories (root or group), never into sessions/self/descendants
+    expect(canDropPanelNode(groups, g1, g2)).toBe(true);
+    expect(canDropPanelNode(groups, g1, g1)).toBe(false);
+    expect(canDropPanelNode(groups, g1, g1a)).toBe(false);
+    expect(canDropPanelNode(groups, g1, root)).toBe(false);
+    expect(canDropPanelNode(groups, g1, m1)).toBe(false);
+    expect(canDropPanelNode(groups, g1a, root)).toBe(true);
+    expect(canDropPanelNode(groups, g1a, g2)).toBe(true);
+    expect(canDropPanelNode(groups, g1a, m2)).toBe(false);
   });
 });

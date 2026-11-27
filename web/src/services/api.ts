@@ -16,6 +16,7 @@ export type ApiClientErrorOptions = {
   sessionId?: string;
   bindings?: SessionBinding[];
   removedMember?: ChangedMember;
+  groupRemovalPartial?: GroupRemovalPartial;
 };
 
 export type SessionBinding = {
@@ -23,6 +24,16 @@ export type SessionBinding = {
   channelId: string;
   memberId: string;
   memberName: string;
+};
+
+export type GroupRemovalPartial = {
+  groupId: string;
+  sessionCloseFailures: {
+    sessionId: string;
+    code: string;
+    status: "rejected" | "unknown";
+    bindings: SessionBinding[];
+  }[];
 };
 
 type ApiErrorBody = {
@@ -33,6 +44,8 @@ type ApiErrorBody = {
   sessionId?: unknown;
   bindings?: unknown;
   member?: unknown;
+  groupId?: unknown;
+  sessionCloseFailures?: unknown;
 };
 
 export class ApiClientError extends Error {
@@ -45,6 +58,7 @@ export class ApiClientError extends Error {
   readonly sessionId: string | undefined;
   readonly bindings: SessionBinding[] | undefined;
   readonly removedMember: ChangedMember | undefined;
+  readonly groupRemovalPartial: GroupRemovalPartial | undefined;
 
   constructor(message: string, kind: ApiClientErrorKind, options: ApiClientErrorOptions = {}) {
     super(message);
@@ -58,6 +72,7 @@ export class ApiClientError extends Error {
     this.sessionId = options.sessionId;
     this.bindings = options.bindings;
     this.removedMember = options.removedMember;
+    this.groupRemovalPartial = options.groupRemovalPartial;
   }
 }
 
@@ -153,6 +168,15 @@ function normalizeApiError(caught: unknown): ApiClientError {
     sessionId: typeof data.sessionId === "string" ? data.sessionId : undefined,
     bindings: Array.isArray(data.bindings) ? data.bindings.filter(isSessionBinding) : undefined,
     removedMember: isRemovedMember(data.member) ? data.member : undefined,
+    groupRemovalPartial:
+      data.code === "member_group_removal_partial" &&
+      data.outcome === "partial" &&
+      typeof data.groupId === "string" &&
+      Array.isArray(data.sessionCloseFailures) &&
+      data.sessionCloseFailures.length > 0 &&
+      data.sessionCloseFailures.every(isGroupSessionCloseFailure)
+        ? { groupId: data.groupId, sessionCloseFailures: data.sessionCloseFailures }
+        : undefined,
     ...options,
   });
 }
@@ -179,6 +203,22 @@ function isSessionBinding(value: unknown): value is SessionBinding {
   const binding = value as Record<string, unknown>;
   return ["roomId", "channelId", "memberId", "memberName"].every(
     (key) => typeof binding[key] === "string",
+  );
+}
+
+function isGroupSessionCloseFailure(
+  value: unknown,
+): value is GroupRemovalPartial["sessionCloseFailures"][number] {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const failure = value as Record<string, unknown>;
+  return (
+    typeof failure.sessionId === "string" &&
+    typeof failure.code === "string" &&
+    (failure.status === "rejected" || failure.status === "unknown") &&
+    Array.isArray(failure.bindings) &&
+    failure.bindings.every(isSessionBinding)
   );
 }
 

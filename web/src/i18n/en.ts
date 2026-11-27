@@ -185,17 +185,19 @@ export default {
       "This permanently removes this room's members, messages and delivery records. Linked Codex sessions are unaffected.",
     removeChannel:
       "This removes the channel from the list. Existing messages and delivery records remain; its working directory and linked Codex sessions are unaffected.",
-    removeMember: "Existing messages and delivery records remain.",
-    removeGroup:
-      "Only groups without child groups or members can be deleted. Existing messages remain.",
+    removeGroupConfirm:
+      "“{name}” and all its subgroups and members will be deleted. Their Codex sessions will close unless still bound to other members.",
+    confirmGroupContents: "I confirm deletion of this group and its contents",
   },
   sidebar: {
     members: "Members",
     addMember: "Add member",
     roomMembers: "Room members",
-    allMembers: "All members",
+    allMembers: "All",
     filterMember: "Filter member: {name}",
     filterGroup: "View group: {name}",
+    expandGroup: "Expand group: {name}",
+    collapseGroup: "Collapse group: {name}",
     addMemberToGroup: "Add member to {name}",
     reorderMember: "Reorder member: {name}",
     moveMember: "Move member: {name}",
@@ -265,8 +267,6 @@ export default {
     label: "Groups",
     name: "Group name",
     parent: "Parent group",
-    topLevel: "Top level",
-    ungrouped: "Ungrouped",
     unavailable: "The group changed. Refresh and try again.",
     removed: "Unavailable group",
     create: "New group",
@@ -337,7 +337,8 @@ export default {
     member_not_found: "Member not found.",
     member_group_not_found: "The group is unavailable in this channel. Choose another group.",
     member_group_name_conflict: "A sibling group already has this name. Choose a different name.",
-    member_group_not_empty: "Move the group's members and child groups before deleting it.",
+    member_group_not_empty:
+      "This group contains members or subgroups. Check the box to confirm deletion.",
     member_group_cycle: "A group cannot be moved into itself or one of its descendants.",
     member_tree_corrupt: "The member tree is inconsistent. No changes were saved.",
     message_not_found: "Message not found.",
@@ -381,6 +382,10 @@ export default {
       "Binding change is unconfirmed. Check the current member before acting again.",
     memberDeleteUnknown:
       "Member removal or session closure is unconfirmed. Refresh the member list before acting again.",
+    groupDeleteUnknown:
+      "Group deletion or session closure is unconfirmed. Check the member list and session status first.",
+    member_group_removal_partial:
+      "Group deleted. Some Codex sessions were not closed or their status is unconfirmed.",
     sessionCloseUnknown:
       "Session closure is unconfirmed. Query the original session before acting again.",
     sessionCloseFailed: "The session was not closed.",
