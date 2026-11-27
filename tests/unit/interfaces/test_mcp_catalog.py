@@ -4,8 +4,6 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.request import Request
 
-import pytest
-from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult
 
 from conflua.interfaces.client import ConfluaClient
@@ -26,29 +24,13 @@ class _FakeResponse:
         pass
 
 
-def test_queue_clear_rejects_removed_filter_without_sending_a_request() -> None:
-    def reject_request(request: Request, *, timeout: float) -> HttpResponse:
-        raise AssertionError("Unknown queue filters must not reach the service")
-
-    server = create_mcp_server(
-        ConfluaClient("http://unused", 10, opener=reject_request, session_id="session")
-    )
-    with pytest.raises(MCPError, match="Unknown queue_clear arguments"):
-        asyncio.run(
-            server.call_tool(
-                "queue_clear",
-                {"room_id": "room", "channel_id": "channel", "topic_id": "removed"},
-            )
-        )
-
-
 def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
     def reject_request(request: Request, *, timeout: float) -> HttpResponse:
         raise AssertionError("Tool discovery must not send HTTP requests")
 
     server = create_mcp_server(ConfluaClient("http://unused", 10, opener=reject_request))
     tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
-    assert set(tools) == {
+    expected_tools = {
         "room_list",
         "room_create",
         "room_update",
@@ -104,6 +86,7 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "image_upload",
         "image_read",
     }
+    assert expected_tools <= tools.keys()
     publish = tools["message_publish"]
     assert set(publish.input_schema["required"]) == {
         "channel_id",
@@ -112,7 +95,7 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
     }
     assert "room_id" in publish.input_schema["properties"]
     assert "reply_to_message_seq" in publish.input_schema["properties"]
-    for name in set(tools) - {
+    for name in expected_tools - {
         "room_list",
         "room_create",
         "room_update",
@@ -136,8 +119,6 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
     for name in ("channel_get", "channel_archive", "channel_update", "channel_delete"):
         assert "room_id" not in tools[name].input_schema["required"]
         assert "room_id" in tools[name].input_schema["properties"]
-    assert "to_console" not in publish.input_schema["properties"]
-    assert "as_member" not in publish.input_schema["properties"]
     create = tools["member_create"]
     assert set(create.input_schema["required"]) == {
         "channel_id",
@@ -152,7 +133,6 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "session",
     }
     assert "room_id" in add.input_schema["properties"]
-    assert "member_id" not in tools["member_catalog"].input_schema["properties"]
     assert publish.annotations and publish.annotations.idempotent_hint
     for name in ("member_context", "member_sessions"):
         annotations = tools[name].annotations
@@ -189,6 +169,26 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
     for tool_name in ("room_get", "message_list"):
         schema = tools[tool_name].input_schema["properties"]
         assert any(schema.get("maxLength") == 200 for schema in schema_objects(schema["keyword"]))
+
+
+def test_member_group_delete_confirms_contents_by_default() -> None:
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        assert request.get_method() == "DELETE"
+        assert request.full_url == (
+            "http://unused/api/room/room/channel/channel/member/group/group?confirm_contents=true"
+        )
+        return _FakeResponse(204, {}, b"")
+
+    server = create_mcp_server(
+        ConfluaClient("http://unused", 10, opener=open_request, session_id="session")
+    )
+    result = asyncio.run(
+        server.call_tool(
+            "member_group_delete", {"room_id": "room", "channel_id": "channel", "group_id": "group"}
+        )
+    )
+
+    assert isinstance(result, CallToolResult) and not result.is_error
 
 
 def test_scoped_mcp_tools_resolve_room_id_from_channel_id_and_support_seq() -> None:

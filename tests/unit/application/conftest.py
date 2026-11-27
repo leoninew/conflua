@@ -7,7 +7,7 @@ from conflua.application.channels.ports import ChannelRepository
 from conflua.application.context.ports import ContextRepository
 from conflua.application.delivery.ports import DeliveryRepository
 from conflua.application.dto.rooms import RoomEventPage
-from conflua.application.members.ports import MemberRepository
+from conflua.application.members.ports import GroupRepository, MemberRepository
 from conflua.application.messages.ports import MessageRepository
 from conflua.application.persistence import Repositories
 from conflua.application.rooms.ports import EventRepository, RoomRepository
@@ -148,6 +148,9 @@ def repositories(room_state: RoomState) -> Mock:
     members.save_sessions.side_effect = save_sessions
     members.save_observation.return_value = (False, False)
 
+    groups = Mock(spec=GroupRepository)
+    groups.list_groups.return_value = []
+
     messages = Mock(spec=MessageRepository)
     messages.next_seq.return_value = 1
     messages.publication.return_value = None
@@ -176,6 +179,7 @@ def repositories(room_state: RoomState) -> Mock:
     bundle = Mock(spec=Repositories)
     bundle.rooms = rooms
     bundle.channels = channels
+    bundle.groups = groups
     bundle.members = members
     bundle.messages = messages
     bundle.deliveries = deliveries

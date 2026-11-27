@@ -84,11 +84,13 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 | 创建分组 | `member_group_create(channel_id=CHANNEL, name=NAME, parent_group_id=PARENT_ID)`，省略父组建顶层组 | `member group create --channel-id CHANNEL --name NAME [--parent-group-id PARENT_ID]` |
 | 改名或移动分组 | `member_group_update(channel_id=CHANNEL, group_id=GROUP_ID, name=NAME, parent_group_id=PARENT_ID)` | `member group update GROUP_ID --channel-id CHANNEL [--name NAME] [--parent-group-id PARENT_ID]` |
 | 移至顶层 | `member_group_update(channel_id=CHANNEL, group_id=GROUP_ID, move_to_root=True)` | `member group update GROUP_ID --channel-id CHANNEL --root` |
-| 删除空组 | `member_group_delete(channel_id=CHANNEL, group_id=GROUP_ID)` | `member group delete GROUP_ID --channel-id CHANNEL` |
+| 删除分组及其内容 | `member_group_delete(channel_id=CHANNEL, group_id=GROUP_ID)` | `member group delete GROUP_ID --channel-id CHANNEL --confirm-contents` |
 | 成员归组或换组 | `member_update(channel_id=CHANNEL, member_id=MEMBER_ID, group_id=GROUP_ID)` | `member update MEMBER_ID --channel-id CHANNEL --group-id GROUP_ID` |
 | 取消归组 | `member_update(channel_id=CHANNEL, member_id=MEMBER_ID, clear_group=True)` | `member update MEMBER_ID --channel-id CHANNEL --ungroup` |
 
-`member_create` 与 `member_add` 可传 `group_id`，省略则未分组。更新成员或组时省略分组参数表示保持；`clear_group=True` / `move_to_root=True` 才显式清空归属或父组，不能与目标组 ID 同传。更新须至少指定一个字段，不接受会话替换。服务端拒绝同级重名、循环移动、跨频道父组和删除非空组；先按用户意图移动子项，不自动递归删除。
+`member_create` 与 `member_add` 可传 `group_id`，省略则未分组。更新成员或组时省略分组参数表示保持；`clear_group=True` / `move_to_root=True` 才显式清空归属或父组，不能与目标组 ID 同传。更新须至少指定一个字段，不接受会话替换。服务端拒绝同级重名、循环移动和跨频道父组。
+
+执行删除前，用成员树核对目标和子树，确认操作符合用户授权。`member_group_delete` 默认一并删除所有下级分组及成员，并关闭这些成员原来绑定且删除后不再有活动成员绑定的 Codex 会话；保留仍有绑定的会话、历史消息和投递记录。使用 CLI 代替 MCP 时，加 `--confirm-contents` 获得相同行为；不传该参数只可删除空组。若返回 `member_group_removal_partial`，删除已经完成，依据 `sessionCloseFailures` 查询相关会话，不要重复删除。
 
 发布使用 `mentioned_member_ids` 和/或 `mentioned_group_ids`，CLI 为可重复的 `--mention` / `--group`。组由服务端在发布时展开整个子树的可用成员，与直接点名合并去重并排除发送者；直接选成员只直达该成员。请求保留组 ID，不在客户端改写为成员列表。响应的显式组选择、`groupMentions` 名称快照和实际 `recipientIds` 含义不同。目标失效或没有实际接收人时修正本次选择；结果未知仍查询原 `publication_id`，不因树变化换目标重发。引用只关联原消息，不继承任何成员或组。
 

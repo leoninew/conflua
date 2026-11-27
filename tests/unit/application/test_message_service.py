@@ -50,6 +50,8 @@ def test_publication_normalizes_targets_and_saves_the_domain_result(
         room_state,
         content=request.content,
         mentioned_member_ids=["test-worker"],
+        mentioned_group_ids=[],
+        groups=None,
         sender_id="frontend-worker",
         sender_name="frontend-worker",
         created_at=ANY,
@@ -105,6 +107,7 @@ def test_publication_replay_returns_saved_facts_without_routing_or_writing_again
         message,
         content=request.content,
         mentions=request.mentioned_member_ids,
+        group_ids=[],
         reply_to_message_id=request.reply_to_message_id,
         capabilities=request.capabilities,
     )

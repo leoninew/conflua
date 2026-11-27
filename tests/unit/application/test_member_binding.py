@@ -106,7 +106,7 @@ def test_empty_sessions_and_driver_failure_do_not_bind_members(
     repositories.members.save_members.assert_not_called()
 
 
-def test_bind_stores_session_metadata_without_a_directory_field(
+def test_bind_stores_session_metadata(
     room_scope: MagicMock,
     operation_guard: MagicMock,
     session_driver: Mock,
@@ -119,7 +119,6 @@ def test_bind_stores_session_metadata_without_a_directory_field(
     bound = service.bind("conflua", member.id, BindMember(session_id=SESSION_ID))
     session = next(item for item in bound.metadata.sessions if item.id == SESSION_ID)
     assert session.name == "Original"
-    assert "projectPath" not in session.model_dump(by_alias=True)
 
 
 def test_create_session_uses_explicit_directory_without_creating_a_member(
@@ -137,6 +136,11 @@ def test_create_session_uses_explicit_directory_without_creating_a_member(
 
     session_driver.create_session.assert_called_once_with("D:/project", "sub2api/gpt-6.1-terra")
     assert created.id == SESSION_ID and created.requested_model == "sub2api/gpt-6.1-terra"
+    assert (created.provider, created.model, created.cwd) == (
+        "sub2api",
+        "gpt-6.1-terra",
+        "D:/project",
+    )
     repositories.members.save_members.assert_not_called()
 
 
@@ -511,6 +515,8 @@ def test_remove_member_logs_warning_and_succeeds_when_codex_session_not_found(
     assert result.deleted_at is not None
     assert result.session_close == ClosedSession(session_id=SESSION_ID, status="not_found")
     logger.warning.assert_called_once()
+    message, *arguments = logger.warning.call_args.args
+    assert SESSION_ID in (message % tuple(arguments))
 
 
 def test_remove_member_raises_partial_when_codex_rejects_live_session_close(

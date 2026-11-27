@@ -35,7 +35,7 @@ conflua
 │  ├─ group
 │  │  ├─ create    创建分组，可指定父组
 │  │  ├─ update    改名、移动分组或移至顶层
-│  │  └─ delete    删除空分组
+│  │  └─ delete    删除分组（默认只删除空分组）
 │  ├─ create        创建成员，不绑定会话
 │  ├─ update        修改成员名称或归组，不改变会话
 │  ├─ bind          绑定已有 Codex 会话
@@ -119,7 +119,7 @@ Conflua MCP
 | 频道管理 | `channel_list`、`channel_get`、`channel_issue_id`、`channel_create`、`channel_update`、`channel_archive`、`channel_delete` | `channel_list`、`channel_issue_id`、`channel_create` 指定 `room_id`；`channel_get/update/archive/delete` 传 `channel_id` / `target_channel_id`（`room_id` 可选）。 |
 | 频道资源与活动 | `room_get`、`room_metadata`、`room_events`、`activity`、`room_clear` | 指定 `channel_id`（`room_id` 可选）；`room_events` 用 `after_event_id`，`room_clear` 清理该频道。 |
 | 成员发现 | `member_list`、`member_catalog`、`member_sessions` | 指定频道（`room_id` 可选）；catalog 识别自己和同伴，sessions 返回服务端频道目录中的候选会话与可用性。 |
-| 成员树与分组 | `member_tree`、`member_group_create`、`member_group_update`、`member_group_delete` | 指定频道（`room_id` 可选）；树返回组与成员，组的父级用 `parent_group_id`，移至顶层用 `move_to_root=true`，仅删除空组。 |
+| 成员树与分组 | `member_tree`、`member_group_create`、`member_group_update`、`member_group_delete` | 指定频道（`room_id` 可选）；组的父级用 `parent_group_id`，移至顶层用 `move_to_root=true`，删除默认包含组内成员及子分组。 |
 | 添加与移除组合 | `member_add`、`member_remove` | 指定频道（`room_id` 可选）；添加使用 `session.kind=new/existing`，移除默认 `close_session=true`。 |
 | 成员原子操作 | `member_create`、`member_update`、`member_bind`、`member_unbind`、`member_delete` | 创建只建未绑定成员；更新可改名称或 `group_id`，`clear_group=true` 取消归组；改绑先解绑再绑定，删除保留会话。 |
 | 成员运行控制 | `member_interrupt`、`member_model`、`member_model_update` | 指定频道、`member_id`（`room_id` 可选）；改模型另传当前绑定的 `session_id`、`model`。中断不清空等待项。 |
@@ -135,7 +135,9 @@ Conflua MCP
 
 ### 分组与成员归属
 
-先用 `member_tree(channel_id=CHANNEL_ID)` 取得实际组和成员 ID。`member_group_create` 指定 `name` 和可选 `parent_group_id`；省略父组创建顶层组。`member_group_update` 指定 `group_id`，按需提供新名称或父组，`move_to_root=true` 对应 CLI 的 `--root`。`member_group_delete` 仅删除空组，非空时先移出成员或子组。服务端拒绝同级重名、循环移动和跨频道父组。
+先用 `member_tree(channel_id=CHANNEL_ID)` 取得实际组和成员 ID。`member_group_create` 指定 `name` 和可选 `parent_group_id`；省略父组创建顶层组。`member_group_update` 指定 `group_id`，按需提供新名称或父组，`move_to_root=true` 对应 CLI 的 `--root`。服务端拒绝同级重名、循环移动和跨频道父组。
+
+`member_group_delete` 默认一并删除目标组下的全部成员和子分组，关闭这些成员原来绑定且不再有其他活动成员绑定的 Codex 会话。历史消息和投递记录保留。CLI 的 `member group delete` 默认只删除空组；显式传入 `--confirm-contents` 才执行相同的递归删除和会话清理。
 
 `member_create` 和 `member_add` 均可传 `group_id`。`member_update` 省略 `group_id` 保持归属，传新 ID 换组，`clear_group=true` 取消归组；CLI 对应 `--group-id` / `--ungroup`。更新组或成员须至少指定一个字段，目标组与清空选项互斥。这些操作不改变会话绑定。
 

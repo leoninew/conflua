@@ -26,9 +26,11 @@ from conflua.application.dto.members import (
 from conflua.application.dto.session_models import SessionModelCatalog, UpdateSessionModel
 from conflua.application.errors.members import (
     MemberAdditionFailedError,
+    MemberGroupRemovalPartialError,
     MemberRemovalPartialError,
     SessionBindingUnavailableError,
     SessionBoundElsewhereError,
+    SessionCloseFailure,
     SessionCloseRejectedError,
     SessionCloseUnknownError,
     SessionCreationRejectedError,
@@ -36,7 +38,7 @@ from conflua.application.errors.members import (
     SessionModelRejectedError,
     SessionUnavailableError,
 )
-from conflua.application.members.groups import validate_member_group
+from conflua.application.members.groups import MemberGroupService, validate_member_group
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import (
     Repositories,
@@ -253,38 +255,65 @@ class MemberService:
         if not request.close_session or session_id is None:
             return MemberRemovalResult(**changed.model_dump())
         try:
-            closed = self.close_session(session_id)
-        except SessionCloseRejectedError as exc:
-            if exc.code == "session_not_found":
-                self.logger.warning(
-                    "Codex session missing or expired during member removal; "
-                    "member removed without closing session room=%s member=%s session=%s reason=%s",
-                    room_id,
-                    member_id,
-                    session_id,
-                    exc,
-                )
-                return MemberRemovalResult(
-                    **changed.model_dump(),
-                    session_close=ClosedSession(session_id=session_id, status="not_found"),
-                )
-            raise MemberRemovalPartialError(changed, exc) from exc
+            closed = self._close_after_removal(room_id, member_id, session_id)
         except (
+            SessionCloseRejectedError,
             SessionCloseUnknownError,
             SessionBoundElsewhereError,
         ) as exc:
             raise MemberRemovalPartialError(changed, exc) from exc
-        except RoomConflictError as exc:
-            raise MemberRemovalPartialError(
-                changed,
-                SessionCloseRejectedError(str(exc), session_id=session_id, code=exc.code),
-            ) from exc
-        except Exception as exc:
-            raise MemberRemovalPartialError(
-                changed,
-                SessionCloseUnknownError("无法确认会话关闭结果", session_id=session_id),
-            ) from exc
         return MemberRemovalResult(**changed.model_dump(), session_close=closed)
+
+    def remove_group(
+        self,
+        room_id: str,
+        group_id: str,
+        *,
+        confirm_contents: bool = False,
+        close_session: bool = True,
+    ) -> None:
+        groups = MemberGroupService(self.scope, self.guard, channel_id=self.channel_id)
+        removed_members = groups.delete(room_id, group_id, confirm_contents=confirm_contents)
+        if not close_session:
+            return
+
+        session_members = {
+            member.session_id: member.id
+            for member in removed_members
+            if member.session_id is not None
+        }
+        failures: dict[str, SessionCloseFailure] = {}
+        for session_id, member_id in session_members.items():
+            try:
+                self._close_after_removal(room_id, member_id, session_id)
+            except SessionBoundElsewhereError:
+                continue
+            except (SessionCloseRejectedError, SessionCloseUnknownError) as exc:
+                failures[session_id] = exc
+        if failures:
+            raise MemberGroupRemovalPartialError(group_id, failures)
+
+    def _close_after_removal(self, room_id: str, member_id: str, session_id: str) -> ClosedSession:
+        try:
+            return self.close_session(session_id)
+        except SessionCloseRejectedError as exc:
+            if exc.code != "session_not_found":
+                raise
+            self.logger.warning(
+                "Codex session missing or expired during member removal; "
+                "member removed without closing session room=%s member=%s session=%s reason=%s",
+                room_id,
+                member_id,
+                session_id,
+                exc,
+            )
+            return ClosedSession(session_id=session_id, status="not_found")
+        except (SessionCloseUnknownError, SessionBoundElsewhereError):
+            raise
+        except RoomConflictError as exc:
+            raise SessionCloseRejectedError(str(exc), session_id=session_id, code=exc.code) from exc
+        except Exception as exc:
+            raise SessionCloseUnknownError("无法确认会话关闭结果", session_id=session_id) from exc
 
     def interrupt(self, room_id: str, member_id: str) -> MemberInterruptResult:
         with self.scope.read() as repos:

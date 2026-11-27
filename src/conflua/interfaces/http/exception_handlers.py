@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -6,6 +8,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from conflua.application.errors.capabilities import CapabilityUnavailableError
 from conflua.application.errors.members import (
     MemberAdditionFailedError,
+    MemberGroupRemovalPartialError,
     MemberRemovalPartialError,
     SessionBindingUnavailableError,
     SessionBoundElsewhereError,
@@ -31,6 +34,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.exception_handler(SessionCreationUnknownError)(session_creation_unknown_handler)
     app.exception_handler(MemberAdditionFailedError)(member_addition_failed_handler)
     app.exception_handler(MemberRemovalPartialError)(member_removal_partial_handler)
+    app.exception_handler(MemberGroupRemovalPartialError)(member_group_removal_partial_handler)
     app.exception_handler(SessionCloseRejectedError)(session_close_rejected_handler)
     app.exception_handler(SessionCloseUnknownError)(session_close_unknown_handler)
     app.exception_handler(SessionBoundElsewhereError)(session_bound_elsewhere_handler)
@@ -179,6 +183,42 @@ async def member_removal_partial_handler(
             exc.session_id,
             cause.code,
             cause,
+        )
+    return response
+
+
+async def member_group_removal_partial_handler(
+    request: Request, exc: MemberGroupRemovalPartialError
+) -> JSONResponse:
+    unknown = any(isinstance(cause, SessionCloseUnknownError) for cause in exc.failures.values())
+    failures = [
+        {
+            "sessionId": session_id,
+            "code": cause.code,
+            "status": "unknown" if isinstance(cause, SessionCloseUnknownError) else "rejected",
+            "bindings": [binding.model_dump(by_alias=True) for binding in cause.bindings]
+            if isinstance(cause, SessionBoundElsewhereError)
+            else [],
+        }
+        for session_id, cause in exc.failures.items()
+    ]
+    response = error_json_response(
+        request,
+        503 if unknown else 409,
+        str(exc),
+        code=exc.code,
+        extra={"outcome": "partial", "groupId": exc.group_id, "sessionCloseFailures": failures},
+    )
+    logger = get_logger(request)
+    for session_id, cause in exc.failures.items():
+        logger.log(
+            logging.ERROR if isinstance(cause, SessionCloseUnknownError) else logging.WARNING,
+            "Group removal session close incomplete request_id=%s group=%s session=%s code=%s",
+            response.headers["X-Request-Id"],
+            exc.group_id,
+            session_id,
+            cause.code,
+            exc_info=cause if isinstance(cause, SessionCloseUnknownError) else None,
         )
     return response
 

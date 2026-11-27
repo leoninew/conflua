@@ -2,11 +2,36 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-11-27
+
+- Codex sessions created by Conflua now default to full filesystem access without approval prompts. Sessions that have not been persisted and cannot be archived are recognized as not needing to be closed.
+- Message sequence numbers are now assigned per channel. Upgrading does not renumber existing messages. Codex delivery headers use the channel ID and channel-local message sequence; the sequence can also be used to look up message context or reference a message in a reply.
+- The Web interface consistently labels the fixed human member as “User” and shows bound Codex session names without a prefix. The new-session model picker supports keyword filtering. Selecting a group in the sidebar no longer highlights a member or “All members” at the same time. The composer can send to the selected group, while inline @ mentions list only members.
+- The Web group deletion dialog uses one confirmation checkbox. Web, MCP, and the collaboration skill delete all members and subgroups by default and close their Codex sessions only if no active bindings remain. Shared sessions and message history are kept.
+
+Commits: `c53023f`, `2e7a458`, `a392f43`.
+
+## 2026-11-26
+
+- The CLI keeps session creation, member creation, binding, unbinding, member deletion, and session closure separate. Web and MCP can add a member with a new or existing session in one step. Removal closes the session by default, with an option to keep it. Closing preserves session history and is blocked while the session is still bound in another channel. If an add or removal only partly succeeds, the original session can be looked up to finish the remaining operation.
+- Channels support nested member groups. Members and groups can be moved by dragging in Web, and group management and tree queries are also available in CLI and MCP. A message can target both members and groups. Groups expand through all subgroups, recipients are deduplicated, and the sender is excluded. Message history retains the group names and actual recipients from the time of publication.
+
+Commits: `67a1515`, `d6ace63`, `e747fde`.
+
+## 2026-11-25
+
+- A session can be created with a chosen model in the shared Codex daemon and added to the target channel as a member.
+- CLI and MCP now cover more room and channel management operations, member turn interruption and model switching, batch retrieval of message updates, clearing pending deliveries for a single message, and uploading images or retrieving their URLs.
+- Removed topics, subscriptions, topic templates, topic read positions, and preset roles. Publishing now requires explicit member targets. The upgrade removes this legacy data while retaining message bodies, actual recipients, delivery records, and session bindings. See the [migration guide](migrations/README.md#话题和角色清理迁移).
+
+Commits: `d71ce80`, `72404c6`, `6b96615`.
+
 ## 2026-11-24
 
 - Preset roles and topics can be enabled or disabled separately in Settings. Disabled roles cannot be selected when adding members; disabled topics are hidden from channel navigation and new-message topic choices while their history and subscriptions are retained. New databases no longer seed roles or topics; existing settings are enabled when upgraded.
+- CLI results and errors default to human-readable text. Scripts that need JSON with `requestId` and either `data` or `error` must pass `-o json`, before or after the command path.
 
-Commit: `d50aff6`.
+Commits: `d50aff6`, `592efc3`.
 
 ## 2026-11-23
 

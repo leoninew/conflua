@@ -280,8 +280,16 @@ def update_member_group(
 
 
 @channel_router.delete("/member/group/{group_id}", status_code=204)
-def delete_member_group(room_id: str, group_id: str, service: MemberGroupServiceDependency) -> None:
-    service.delete(room_id, group_id)
+def delete_member_group(
+    room_id: str,
+    group_id: str,
+    service: MemberServiceDependency,
+    confirm_contents: bool = False,
+    close_session: bool = True,
+) -> None:
+    service.remove_group(
+        room_id, group_id, confirm_contents=confirm_contents, close_session=close_session
+    )
 
 
 @channel_router.post("/member/add", status_code=201)

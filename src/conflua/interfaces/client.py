@@ -462,10 +462,14 @@ class ConfluaClient:
             body=_group_patch(name, "parentGroupId", parent_group_id, move_to_root),
         )
 
-    def member_group_delete(self, room_id: str | None, group_id: str) -> ApiResult:
-        """Delete an empty group without changing historical messages."""
+    def member_group_delete(
+        self, room_id: str | None, group_id: str, *, confirm_contents: bool = True
+    ) -> ApiResult:
+        """Delete a group and its contents by default; close sessions with no remaining bindings."""
         return self.request(
-            "DELETE", f"{self._channel_path(room_id)}/member/group/{_segment(group_id)}"
+            "DELETE",
+            f"{self._channel_path(room_id)}/member/group/{_segment(group_id)}",
+            params={"confirm_contents": "true"} if confirm_contents else None,
         )
 
     def session_create(self, cwd: str, model: str) -> ApiResult:

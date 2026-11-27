@@ -65,12 +65,15 @@ def member_group_update(
     return client.member_group_update(room_id, group_id, name, parent_group_id, root)
 
 
-@member_group_commands.command("delete", help="删除空分组")
+@member_group_commands.command("delete", help="删除分组（默认只删除空分组）")
 @click.argument("group_id")
 @channel_scoped_options
+@click.option("--confirm-contents", is_flag=True, help="一并删除成员和子分组，关闭不再绑定的会话")
 @click.pass_obj
-def member_group_delete(client: ConfluaClient, group_id: str, room_id: str | None) -> ApiResult:
-    return client.member_group_delete(room_id, group_id)
+def member_group_delete(
+    client: ConfluaClient, group_id: str, room_id: str | None, confirm_contents: bool
+) -> ApiResult:
+    return client.member_group_delete(room_id, group_id, confirm_contents=confirm_contents)
 
 
 @member_commands.command("create", help="创建未绑定 Codex 会话的成员")

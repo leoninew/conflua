@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from conflua.application.dto.rooms import RoomActivity, RoomSummary
 from conflua.application.rooms.queries import RoomReader
 from conflua.domain.rooms.errors import RoomNotFoundError
 
@@ -28,6 +29,24 @@ def test_snapshot_reads_metadata_and_filtered_messages_in_one_repository_scope(
     )
     room_scope.write.assert_not_called()
     room_scope.read.return_value.__exit__.assert_called_once_with(None, None, None)
+
+
+def test_activity_combines_channel_message_counts_and_event_cursor(
+    room_scope: MagicMock, repositories: Mock
+) -> None:
+    repositories.messages.count.return_value = 7
+    repositories.deliveries.status_counts.return_value = {"queued": 2, "received": 3}
+    repositories.events.latest_event_id.return_value = 42
+
+    activity = RoomReader(room_scope).activity("conflua")
+
+    assert activity == RoomActivity(
+        event_id=42,
+        summary=RoomSummary(total_messages=7, queued_count=2, received_count=3),
+    )
+    repositories.messages.count.assert_called_once_with("conflua", "channel-default")
+    repositories.deliveries.status_counts.assert_called_once_with("conflua", "channel-default")
+    repositories.events.latest_event_id.assert_called_once_with("conflua", "channel-default")
 
 
 def test_missing_room_does_not_expose_a_message_from_another_scope(

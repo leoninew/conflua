@@ -1,6 +1,6 @@
 # Plan / 计划：独立成员分组树与子树消息路由
 
-最后修改时间: 2026-11-26 15:20:04
+最后修改时间: 2026-11-27 14:40:23
 
 ## 审查状态
 
@@ -20,7 +20,7 @@ Accepted。修订 2 定义基础成员树。用户继续授权主责自行实现
 | `message_group_mentions` | 按消息保存显式选择的组 ID、位置和发送时组名；按频道约束到消息和组，同一消息同一组选一次。历史无组选择，返回空数组。 |
 | `message_recipients` | 继续保存发布时解析得到的实际成员。组不写入成员、实际收件人或投递记录。 |
 
-组支持创建、改名、移动、移至顶层和删除。拒绝自引用、把组移入其后代、跨频道或已删除父组。只能软删除没有活动直接子组或成员的组；先移出子项，不递归删除、不自动提升子项。保留组记录以满足历史外键。成员删除/解绑沿用原语义，不触发组删除；换绑不会隐式改组。层级校验和写入共用同一写事务。树读返回确定排序的 `groups`、`members` 两个列表；展示和刷新依据服务端快照与现有事件机制。
+组支持创建、改名、移动、移至顶层和删除。拒绝自引用、把组移入其后代、跨频道或已删除父组。在同一写事务中先退役活动成员，再由子组到父组软删除，保留历史记录。「全部」是界面固定根，不是可删除的组资源。Web 用单项确认提交递归删除，MCP 与协作 Skill 默认确认；CLI 要求 `--confirm-contents` 才删除非空组。提交后只尝试关闭本次移除的成员原先绑定的会话。仍有其他活动绑定时跳过关闭，不报告为失败；其余关闭失败不回滚已提交的删除。成员删除/解绑不触发组删除；换绑不会隐式改组。树读返回确定排序的 `groups`、`members` 两个列表；展示和刷新依据服务端快照与现有事件机制。
 
 ## HTTP 与发布契约草案
 
@@ -31,14 +31,14 @@ Accepted。修订 2 定义基础成员树。用户继续授权主责自行实现
 | `GET /member/tree` | 返回 `{groups, members}`；组有 `id`、`name`、`parentGroupId`，成员投影带 `groupId`，未分组为 `null`。相关 snapshot、metadata/catalog 的频道成员投影同步。 |
 | `POST /member/group` | `name`、可选 `parentGroupId`；省略或传 `null` 创建顶层组。返回组。 |
 | `PATCH /member/group/{group_id}` | `name`、`parentGroupId`；缺省保持，显式 `null` 移到顶层。返回组。 |
-| `DELETE /member/group/{group_id}` | 只删除空组；冲突保持原树，成功返回 `204`。 |
+| `DELETE /member/group/{group_id}` | 删除目标组及其子树；有内容时要求查询参数 `confirm_contents=true`，否则返回 `409/member_group_not_empty`，保持原树。`close_session` 缺省为 `true`；跳过仍有活动绑定的会话，返回 `204` 表示完成。提交后关闭其他会话被拒绝或结果未知时返回 `409` 或 `503`、`member_group_removal_partial`、`outcome: partial`、`groupId` 和 `sessionCloseFailures`。 |
 | `POST /member`、`POST /member/add` | 原子创建未绑定成员，或按 `session.kind = new/existing` 统一添加绑定成员；两条入口均接受 `groupId`，缺省为 `null`。 |
 | `PATCH /member/{member_id}` | 可更新名称或仅移动分组；`groupId` 缺省保持、显式 `null` 取消归组，不接受会话替换字段。 |
 | `POST /message` | `mentionedMemberIds` 选直接成员，新增 `mentionedGroupIds` 选组，缺省各为 `[]`。响应分开返回两类选择、`groupMentions: [{groupId, name}]` 组名快照和实际 `recipientIds`。 |
 
 - **首次发布**：校验全部显式目标。直接成员不展开；组覆盖直属成员及全部下级组成员。稳定去重，沿用未删除、排除发送者、显式 human 自发限制和 agent 绑定会话判定，不按在线状态筛选。空组合法，但合并后无实际收件人则沿用 `no_recipients` / `no_other_recipients`。不存在、跨频道或已删除的显式目标使整个请求失败；树损坏不得返回部分收件人。
 - **原子性与重放**：选择快照、成文、收件人、投递和事件共用现有消息写事务；外部投递仍异步。对相同频道/发布者/`publicationId`，比较正文、引用、能力及分别规范化的两类选择集合；相同请求返回原快照，不校验当前树或重复发送，不同请求沿用 `publication_id_conflict`。消息已清空时沿用原语义。
-- **历史与引用**：重命名、移动组、成员换组或删除空组都不改变已发布快照。历史和上下文读取不展开当前树；添加、更换或取消引用只更改 `replyToMessageId`。
+- **历史与引用**：重命名、移动组、成员换组或删除分组都不改变已发布快照。历史和上下文读取不展开当前树；添加、更换或取消引用只更改 `replyToMessageId`。
 - **错误约定**：不存在、已删除或不在当前频道的组统一用 `member_group_not_found`，不暴露外频道资源；名称冲突、非空组分别为 `member_group_name_conflict`、`member_group_not_empty`；自引用或后代环路为 `member_group_cycle`；存储树损坏为 `member_tree_corrupt`，禁止部分发布。T03 用现有 HTTP 错误映射冻结响应及状态；旧话题字段不作为目标解释。
 
 ## 迁移与恢复

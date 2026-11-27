@@ -85,6 +85,19 @@ class MemberRemovalPartialError(RuntimeError):
         self.code = cause.code
 
 
+type SessionCloseFailure = (
+    SessionCloseRejectedError | SessionCloseUnknownError | SessionBoundElsewhereError
+)
+
+
+class MemberGroupRemovalPartialError(RuntimeError):
+    def __init__(self, group_id: str, failures: dict[str, SessionCloseFailure]) -> None:
+        super().__init__("分组及成员已删除，但部分 Codex 会话未能确认关闭")
+        self.group_id = group_id
+        self.failures = failures
+        self.code = "member_group_removal_partial"
+
+
 class SessionBindingUnavailableError(RuntimeError):
     """The target session is not usable for a new binding."""
 

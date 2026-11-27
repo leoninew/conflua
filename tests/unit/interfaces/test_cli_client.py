@@ -135,6 +135,22 @@ def test_channel_scope_applies_to_resource_requests_and_preserves_discovery(
     assert urlsplit(calls[-1].full_url).path == f"/api/room/{ROOM}/channel"
 
 
+@pytest.mark.parametrize("confirm_contents", [False, True])
+def test_member_group_delete_cli_requires_explicit_recursive_confirmation(
+    confirm_contents: bool,
+) -> None:
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        assert request.get_method() == "DELETE"
+        query = parse_qs(urlsplit(request.full_url).query)
+        assert query == ({"confirm_contents": ["true"]} if confirm_contents else {})
+        return BufferedResponse(204, {}, b"")
+
+    args = ["member", "group", "delete", "group", "--room-id", ROOM]
+    if confirm_contents:
+        args.append("--confirm-contents")
+    assert main(args, opener=open_request) == 0
+
+
 def test_channel_archive_posts_status_without_requiring_room_id(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

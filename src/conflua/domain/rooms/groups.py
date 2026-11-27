@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 
 from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
 from conflua.domain.rooms.models import Member, MemberGroup
@@ -52,7 +52,7 @@ def validate_member_tree(groups: Mapping[str, MemberGroup], members: Iterable[Me
             raise RoomConflictError("成员分组树已损坏", code="member_tree_corrupt")
 
 
-def expand_group_subtrees(groups: Mapping[str, MemberGroup], roots: Iterable[str]) -> set[str]:
+def walk_group_subtrees(groups: Mapping[str, MemberGroup], roots: Iterable[str]) -> Iterator[str]:
     children: dict[str, list[str]] = defaultdict(list)
     for group in groups.values():
         if group.parent_group_id is not None:
@@ -63,8 +63,12 @@ def expand_group_subtrees(groups: Mapping[str, MemberGroup], roots: Iterable[str
         group_id = pending.pop()
         if group_id not in expanded:
             expanded.add(group_id)
+            yield group_id
             pending.extend(children.get(group_id, ()))
-    return expanded
+
+
+def expand_group_subtrees(groups: Mapping[str, MemberGroup], roots: Iterable[str]) -> set[str]:
+    return set(walk_group_subtrees(groups, roots))
 
 
 def validate_group_name(groups: Iterable[MemberGroup], group: MemberGroup) -> None:
@@ -75,12 +79,3 @@ def validate_group_name(groups: Iterable[MemberGroup], group: MemberGroup) -> No
         for peer in groups
     ):
         raise RoomConflictError("同级分组名称已存在", code="member_group_name_conflict")
-
-
-def validate_group_empty(
-    groups: Iterable[MemberGroup], members: Iterable[Member], group_id: str
-) -> None:
-    if any(group.parent_group_id == group_id for group in groups) or any(
-        member.deleted_at is None and member.group_id == group_id for member in members
-    ):
-        raise RoomConflictError("分组仍有子组或成员", code="member_group_not_empty")
