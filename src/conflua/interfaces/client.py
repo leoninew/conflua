@@ -14,7 +14,13 @@ from urllib.request import Request, build_opener
 from pydantic import Field
 
 from conflua.application.dto.members import ExistingMemberSession, NewMemberSession
-from conflua.domain.rooms.models import AgentRuntime
+from conflua.application.dto.preferences import (
+    AntigravityPermission,
+    CodexPermission,
+    LanguagePreference,
+    ThemePreference,
+)
+from conflua.domain.rooms.models import AgentRuntime, CapabilityReference
 from conflua.interfaces.dto import ApiResult
 from conflua.interfaces.errors import ConfluaClientError
 from conflua.interfaces.transport import HttpResponse, NoRedirectHandler, RequestOpener
@@ -51,7 +57,6 @@ class ConfluaClient:
         session_id: str | None = None,
         channel_id: str | None = None,
         validate_url: bool = True,
-        resolved_rooms: dict[str, str] | None = None,
     ) -> None:
         if not math.isfinite(timeout) or timeout <= 0:
             raise ConfluaClientError(2, "invalid_timeout", "HTTP 超时必须为大于 0 的有限数值")
@@ -60,7 +65,6 @@ class ConfluaClient:
         self.session_id = session_id
         self.channel_id = channel_id
         self.opener = opener or cast(RequestOpener, build_opener(NoRedirectHandler()).open)
-        self._resolved_rooms = resolved_rooms if resolved_rooms is not None else {}
 
     def for_session(self, session_id: str) -> ConfluaClient:
         return ConfluaClient(
@@ -70,7 +74,6 @@ class ConfluaClient:
             session_id=session_id,
             channel_id=self.channel_id,
             validate_url=False,
-            resolved_rooms=self._resolved_rooms,
         )
 
     def for_channel(self, channel_id: str) -> ConfluaClient:
@@ -81,34 +84,9 @@ class ConfluaClient:
             session_id=self.session_id,
             channel_id=channel_id,
             validate_url=False,
-            resolved_rooms=self._resolved_rooms,
         )
 
-    def _resolve_room_id(self, room_id: str | None, channel_id: str) -> str:
-        if room_id is not None and room_id.strip():
-            return room_id
-        cached = self._resolved_rooms.get(channel_id)
-        if cached is not None:
-            return cached
-        result = self.request("GET", f"/api/channel/{_segment(channel_id)}")
-        resolved = _string(result.data.get("roomId")) if isinstance(result.data, dict) else None
-        if resolved is None:
-            raise ConfluaClientError(
-                4, "invalid_response", "Conflua 未返回频道所属聊天室", request_id=result.request_id
-            )
-        self._resolved_rooms[channel_id] = resolved
-        return resolved
-
-    def _room_id(self, room_id: str | None) -> str:
-        if room_id is not None and room_id.strip():
-            return room_id
-        if not self.channel_id:
-            raise ConfluaClientError(2, "channel_required", "请显式指定频道 ID")
-        return self._resolve_room_id(None, self.channel_id)
-
-    def _message_id(
-        self, room_id: str | None, message_id: str | None, message_seq: int | None
-    ) -> str:
+    def _message_id(self, message_id: str | None, message_seq: int | None) -> str:
         if (message_id is None) == (message_seq is None):
             raise ConfluaClientError(
                 2, "message_selector_invalid", "请提供 message_id 或 message_seq 中的一个"
@@ -116,7 +94,7 @@ class ConfluaClient:
         if message_id is not None:
             return message_id
         assert message_seq is not None
-        result = self.request("GET", f"{self._channel_path(room_id)}/message/by-seq/{message_seq}")
+        result = self.request("GET", f"{self._channel_path()}/message/by-seq/{message_seq}")
         resolved = _string(result.data.get("id")) if isinstance(result.data, dict) else None
         if resolved is None:
             raise ConfluaClientError(
@@ -124,13 +102,13 @@ class ConfluaClient:
             )
         return resolved
 
-    def _member_id(self, room_id: str | None, member_id: str | None = None) -> str:
+    def _member_id(self, member_id: str | None = None) -> str:
         if member_id is not None:
             return member_id
         if not self.session_id:
             raise ConfluaClientError(2, "session_required", "当前调用没有会话上下文")
         result = self.request(
-            "GET", f"{self._channel_path(room_id)}/session/{_segment(self.session_id)}/member"
+            "GET", f"{self._channel_path()}/session/{_segment(self.session_id)}/member"
         )
         if not isinstance(result.data, dict) or not isinstance(result.data.get("id"), str):
             raise ConfluaClientError(
@@ -299,6 +277,67 @@ class ConfluaClient:
                 failure.error[key] = value
         raise failure
 
+    def preferences_get(self) -> ApiResult:
+        """Read global preferences, including Codex and Antigravity paths and permissions."""
+        return self.request("GET", "/api/preferences")
+
+    def preferences_update(
+        self,
+        language: LanguagePreference | None = None,
+        theme: ThemePreference | None = None,
+        codex_path: str | None = None,
+        codex_permission: CodexPermission | None = None,
+        antigravity_path: str | None = None,
+        antigravity_permission: AntigravityPermission | None = None,
+    ) -> ApiResult:
+        """Update global preferences and/or Codex and Antigravity path and permission settings."""
+        body: dict[str, object] = {}
+        if language is not None:
+            body["language"] = language
+        if theme is not None:
+            body["theme"] = theme
+        agents: dict[str, object] = {}
+        codex: dict[str, object] = {}
+        if codex_path is not None:
+            codex["path"] = codex_path
+        if codex_permission is not None:
+            codex["permission"] = codex_permission
+        if codex:
+            agents["codex"] = codex
+        antigravity: dict[str, object] = {}
+        if antigravity_path is not None:
+            antigravity["path"] = antigravity_path
+        if antigravity_permission is not None:
+            antigravity["permission"] = antigravity_permission
+        if antigravity:
+            agents["antigravity"] = antigravity
+        if agents:
+            body["agents"] = agents
+        if not body:
+            raise ConfluaClientError(2, "update_fields_required", "请指定要更新的偏好设置")
+        return self.request("PATCH", "/api/preferences", body=body)
+
+    def channel_skills(
+        self,
+        force_reload: bool = False,
+        runtime: AgentRuntime | None = None,
+    ) -> ApiResult:
+        """List available skills for the target channel and runtime (codex or antigravity)."""
+        params: dict[str, str | int | None] = {}
+        if force_reload:
+            params["force_reload"] = "true"
+        if runtime is not None:
+            params["runtime"] = runtime
+        return self.request(
+            "GET",
+            f"{self._channel_path()}/skills",
+            params=params or None,
+        )
+
+    def member_mcp(self, member_id: str) -> ApiResult:
+        """List MCP servers exposed to the bound agent member."""
+        return self.request("GET", f"{self._member_path(member_id)}/mcp")
+
     def room_list(self) -> ApiResult:
         """List the available chatrooms."""
         return self.request("GET", "/api/room")
@@ -307,24 +346,34 @@ class ConfluaClient:
         """List channels and their working directories."""
         return self.request("GET", f"{_room_path(room_id)}/channel")
 
-    def channel_get(self, room_id: str | None, channel_id: str) -> ApiResult:
-        """Look up a channel creation result without sending another create request."""
-        resolved_room = self._resolve_room_id(room_id, channel_id)
-        return self.request("GET", f"{_room_path(resolved_room)}/channel/{_segment(channel_id)}")
+    def channel_get(self, channel_id: str) -> ApiResult:
+        """Look up a channel without sending another create request."""
+        return self.request("GET", f"/api/channel/{_segment(channel_id)}")
 
     def channel_create(
-        self, room_id: str, name: str, use_worktree: bool = False, description: str = ""
+        self,
+        room_id: str,
+        name: str,
+        use_worktree: bool = False,
+        description: str = "",
+        channel_id: str | None = None,
     ) -> ApiResult:
-        """Create a channel, optionally with a worktree from current HEAD. Keep the returned ID."""
+        """Create a channel, optionally with a worktree from current HEAD.
+
+        Automatically issues a channel ID when omitted; if the outcome is unknown, look up the
+        returned error.channelId with channel_get instead of creating again.
+        """
         path = f"{_room_path(room_id)}/channel"
-        issued = self.request("POST", f"{path}/issue-id")
-        channel_id = (
-            _string(issued.data.get("channelId")) if isinstance(issued.data, dict) else None
-        )
-        if channel_id is None:
-            raise ConfluaClientError(
-                4, "invalid_response", "Conflua 未返回频道编号", request_id=issued.request_id
+        resolved_id = channel_id
+        if resolved_id is None:
+            issued = self.request("POST", f"{path}/issue-id")
+            resolved_id = (
+                _string(issued.data.get("channelId")) if isinstance(issued.data, dict) else None
             )
+            if resolved_id is None:
+                raise ConfluaClientError(
+                    4, "invalid_response", "Conflua 未返回频道编号", request_id=issued.request_id
+                )
         try:
             return self.request(
                 "POST",
@@ -333,37 +382,28 @@ class ConfluaClient:
                     "name": name,
                     "description": description,
                     "useWorktree": use_worktree,
-                    "channelId": channel_id,
+                    "channelId": resolved_id,
                 },
             )
         except ConfluaClientError as exc:
-            exc.error["channelId"] = channel_id
+            exc.error["channelId"] = resolved_id
             raise
 
-    def channel_archive(self, room_id: str | None, target_channel_id: str) -> ApiResult:
+    def channel_archive(self, channel_id: str) -> ApiResult:
         """Hide a non-default channel by status, preserving all resources and deliveries."""
-        resolved_room = self._resolve_room_id(room_id, target_channel_id)
-        return self.request(
-            "POST", f"{_room_path(resolved_room)}/channel/{_segment(target_channel_id)}/archive"
-        )
+        return self.request("POST", f"/api/channel/{_segment(channel_id)}/archive")
 
-    def channel_update(
-        self, room_id: str | None, target_channel_id: str, name: str, description: str = ""
-    ) -> ApiResult:
+    def channel_update(self, channel_id: str, name: str, description: str = "") -> ApiResult:
         """Update channel display metadata without changing its working directory."""
-        resolved_room = self._resolve_room_id(room_id, target_channel_id)
         return self.request(
             "PATCH",
-            f"{_room_path(resolved_room)}/channel/{_segment(target_channel_id)}",
+            f"/api/channel/{_segment(channel_id)}",
             body={"name": name, "description": description},
         )
 
-    def channel_delete(self, room_id: str | None, target_channel_id: str) -> ApiResult:
+    def channel_delete(self, channel_id: str) -> ApiResult:
         """Delete a non-default channel and its active membership."""
-        resolved_room = self._resolve_room_id(room_id, target_channel_id)
-        return self.request(
-            "DELETE", f"{_room_path(resolved_room)}/channel/{_segment(target_channel_id)}"
-        )
+        return self.request("DELETE", f"/api/channel/{_segment(channel_id)}")
 
     def room_create(self, name: str, workspace_path: str) -> ApiResult:
         """Create a chatroom for an absolute workspace directory."""
@@ -383,13 +423,12 @@ class ConfluaClient:
         """Delete a chatroom and its persisted resources."""
         return self.request("DELETE", f"{_room_path(room_id)}")
 
-    def room_clear(self, room_id: str | None = None) -> ApiResult:
-        """Clear the selected channel's room resources while preserving the channel."""
-        return self.request("POST", f"{self._channel_path(room_id)}/clear")
+    def channel_clear(self) -> ApiResult:
+        """Clear the selected channel's messages and unavailable members."""
+        return self.request("POST", f"{self._channel_path()}/clear")
 
-    def room_get(
+    def channel_snapshot(
         self,
-        room_id: str | None = None,
         member_id: str | None = None,
         before_seq: Annotated[int | None, Field(ge=1)] = None,
         limit: Annotated[int, Field(ge=1, le=200)] = 50,
@@ -402,7 +441,7 @@ class ConfluaClient:
         """
         return self.request(
             "GET",
-            f"{self._channel_path(room_id)}/snapshot",
+            f"{self._channel_path()}/snapshot",
             params={
                 "member_id": member_id,
                 "keyword": keyword,
@@ -411,52 +450,49 @@ class ConfluaClient:
             },
         )
 
-    def room_metadata(self, room_id: str | None = None) -> ApiResult:
+    def channel_metadata(self) -> ApiResult:
         """Read channel resources, delivery counts and the event cursor."""
-        return self.request("GET", f"{self._channel_path(room_id)}/metadata")
+        return self.request("GET", f"{self._channel_path()}/metadata")
 
-    def room_events(
-        self, room_id: str | None = None, after_event_id: int = 0, limit: int = 200
-    ) -> ApiResult:
+    def channel_activity(self) -> ApiResult:
+        """Read lightweight activity, summary and event cursor for a channel."""
+        return self.request("GET", f"{self._channel_path()}/activity")
+
+    def channel_events(self, after_event_id: int = 0, limit: int = 200) -> ApiResult:
         """Read one bounded page of persisted channel events after the supplied cursor."""
         return self.request(
             "GET",
-            f"{self._channel_path(room_id)}/event",
+            f"{self._channel_path()}/event",
             params={"after_event_id": after_event_id, "limit": limit},
         )
 
-    def member_list(self, room_id: str | None = None) -> ApiResult:
+    def member_list(self) -> ApiResult:
         """List members, including records marked deleted_at."""
-        result = self.room_metadata(room_id)
+        result = self.channel_metadata()
         return ApiResult(self._rows(result, "members"), result.request_id)
 
-    def member_sessions(
-        self, room_id: str | None = None, runtime: AgentRuntime = "codex"
-    ) -> ApiResult:
-        """Refresh session candidates for the room's directory and their usability."""
+    def member_sessions(self, runtime: AgentRuntime = "codex") -> ApiResult:
+        """Refresh session candidates for the channel's directory and their usability."""
         return self.request(
             "GET",
-            f"{self._channel_path(room_id)}/session",
+            f"{self._channel_path()}/session",
             params={"runtime": runtime} if runtime != "codex" else None,
         )
 
-    def member_tree(self, room_id: str | None = None) -> ApiResult:
+    def member_tree(self) -> ApiResult:
         """Read the channel groups and their member assignments."""
-        return self.request("GET", f"{self._channel_path(room_id)}/member/tree")
+        return self.request("GET", f"{self._channel_path()}/member/tree")
 
-    def member_group_create(
-        self, room_id: str | None, name: str, parent_group_id: str | None = None
-    ) -> ApiResult:
+    def member_group_create(self, name: str, parent_group_id: str | None = None) -> ApiResult:
         """Create a group; omit parent_group_id for a top-level group."""
         return self.request(
             "POST",
-            f"{self._channel_path(room_id)}/member/group",
+            f"{self._channel_path()}/member/group",
             body={"name": name, "parentGroupId": parent_group_id},
         )
 
     def member_group_update(
         self,
-        room_id: str | None,
         group_id: str,
         name: str | None = None,
         parent_group_id: str | None = None,
@@ -465,18 +501,27 @@ class ConfluaClient:
         """Rename or move a group. Set move_to_root to clear its parent."""
         return self.request(
             "PATCH",
-            f"{self._channel_path(room_id)}/member/group/{_segment(group_id)}",
+            f"{self._channel_path()}/member/group/{_segment(group_id)}",
             body=_group_patch(name, "parentGroupId", parent_group_id, move_to_root),
         )
 
     def member_group_delete(
-        self, room_id: str | None, group_id: str, *, confirm_contents: bool = True
+        self,
+        group_id: str,
+        *,
+        confirm_contents: bool = True,
+        close_session: bool = True,
     ) -> ApiResult:
-        """Delete a group and its contents by default; close sessions with no remaining bindings."""
+        """Delete a group and its contents; set close_session=false to preserve bound sessions."""
+        params: dict[str, str | int | None] = {}
+        if confirm_contents:
+            params["confirm_contents"] = "true"
+        if not close_session:
+            params["close_session"] = "false"
         return self.request(
             "DELETE",
-            f"{self._channel_path(room_id)}/member/group/{_segment(group_id)}",
-            params={"confirm_contents": "true"} if confirm_contents else None,
+            f"{self._channel_path()}/member/group/{_segment(group_id)}",
+            params=params or None,
         )
 
     def session_create(
@@ -486,7 +531,7 @@ class ConfluaClient:
         runtime: AgentRuntime = "codex",
         reasoning_effort: str | None = None,
     ) -> ApiResult:
-        """Create a session for the chosen runtime (codex or antigravity)."""
+        """Create a Codex or Antigravity session with model and optional reasoning effort."""
         body: dict[str, object] = {"cwd": cwd, "model": model}
         if runtime != "codex":
             body["runtime"] = runtime
@@ -500,7 +545,7 @@ class ConfluaClient:
             raise
 
     def session_get(self, session_id: str, runtime: AgentRuntime | None = None) -> ApiResult:
-        """Query one session by its original ID without creating or changing it."""
+        """Query one session's status, runtime, model and reasoningEffort without modifying it."""
         return self.request(
             "GET",
             f"/api/session/{_segment(session_id)}",
@@ -508,7 +553,7 @@ class ConfluaClient:
         )
 
     def session_models(self, runtime: AgentRuntime = "codex") -> ApiResult:
-        """List models available for new sessions of the chosen runtime."""
+        """List models and supported reasoning efforts for new sessions of the chosen runtime."""
         return self.request(
             "GET",
             "/api/session/models",
@@ -516,7 +561,7 @@ class ConfluaClient:
         )
 
     def session_close(self, session_id: str) -> ApiResult:
-        """Close one unbound Codex session while preserving its history. Do not retry unknown."""
+        """Close one unbound agent session (Codex or Antigravity). Do not retry unknown."""
         try:
             result = self.request("POST", f"/api/session/{_segment(session_id)}/close")
             if (
@@ -542,27 +587,29 @@ class ConfluaClient:
         """List all live member bindings, including those in archived channels."""
         return self.request("GET", f"/api/session/{_segment(session_id)}/bindings")
 
-    def member_create(
-        self, room_id: str | None, name: str, group_id: str | None = None
-    ) -> ApiResult:
-        """Create an unbound agent member without creating or changing a Codex session."""
+    def member_create(self, name: str, group_id: str | None = None) -> ApiResult:
+        """Create an unbound agent member without creating or changing an agent session."""
         body: dict[str, object] = {"name": name}
         if group_id is not None:
             body["groupId"] = group_id
-        return self.request("POST", f"{self._channel_path(room_id)}/member", body=body)
+        return self.request("POST", f"{self._channel_path()}/member", body=body)
 
     def member_add(
         self,
-        room_id: str | None,
         name: str,
-        session: Annotated[ExistingMemberSession | NewMemberSession, Field(discriminator="kind")],
+        session: Annotated[ExistingMemberSession | NewMemberSession, Field(discriminator="kind")]
+        | None = None,
         group_id: str | None = None,
     ) -> ApiResult:
-        """Add a bound member. Choose session={kind: new, model} or {kind: existing, id}.
+        """Add an agent member for Codex/Antigravity, or an unbound member if session is omitted.
 
-        New sessions use the target channel directory and shared daemon. Existing sessions
-        do not accept a model. Returns the member, its sessionId and channel metadata.
+        Choose session={kind: new, model, runtime?, reasoningEffort?} or
+        {kind: existing, id, runtime?}. runtime defaults to codex. New sessions use
+        the target channel directory; existing sessions do not accept model or reasoningEffort.
+        Omit session to create an unbound member. Returns the member, its sessionId and metadata.
         """
+        if session is None:
+            return self.member_create(name, group_id=group_id)
         body: dict[str, object] = {
             "name": name,
             "session": session.model_dump(by_alias=True, exclude_none=True),
@@ -571,34 +618,32 @@ class ConfluaClient:
             body["groupId"] = group_id
         return self.request(
             "POST",
-            f"{self._channel_path(room_id)}/member/add",
+            f"{self._channel_path()}/member/add",
             body=body,
         )
 
     def member_bind(
         self,
-        room_id: str | None,
         member_id: str,
         session_id: str,
         runtime: AgentRuntime = "codex",
     ) -> ApiResult:
-        """Bind an unbound member to an existing usable session."""
+        """Bind an unbound member to an existing usable session (codex or antigravity)."""
         body: dict[str, object] = {"sessionId": session_id}
         if runtime != "codex":
             body["runtime"] = runtime
         return self.request(
             "POST",
-            f"{self._member_path(room_id, member_id)}/bind",
+            f"{self._member_path(member_id)}/bind",
             body=body,
         )
 
-    def member_unbind(self, room_id: str | None, member_id: str) -> ApiResult:
+    def member_unbind(self, member_id: str) -> ApiResult:
         """Remove a member's session binding without deleting the member or session."""
-        return self.request("POST", f"{self._member_path(room_id, member_id)}/unbind")
+        return self.request("POST", f"{self._member_path(member_id)}/unbind")
 
     def member_update(
         self,
-        room_id: str | None,
         member_id: str,
         name: str | None = None,
         group_id: str | None = None,
@@ -607,17 +652,16 @@ class ConfluaClient:
         """Rename or move a member without changing its session. clear_group removes its group."""
         return self.request(
             "PATCH",
-            self._member_path(room_id, member_id),
+            self._member_path(member_id),
             body=_group_patch(name, "groupId", group_id, clear_group),
         )
 
-    def member_delete(self, room_id: str | None, member_id: str) -> ApiResult:
-        """Remove a member from new routing without modifying its original Codex session."""
-        return self.request("DELETE", self._member_path(room_id, member_id))
+    def member_delete(self, member_id: str) -> ApiResult:
+        """Remove a member from new routing without modifying its original agent session."""
+        return self.request("DELETE", self._member_path(member_id))
 
     def member_remove(
         self,
-        room_id: str | None,
         member_id: str,
         close_session: bool = True,
         expected_session_id: str | None = None,
@@ -633,21 +677,20 @@ class ConfluaClient:
             body["expectedSessionId"] = expected_session_id
         return self.request(
             "POST",
-            f"{self._member_path(room_id, member_id)}/remove",
+            f"{self._member_path(member_id)}/remove",
             body=body,
         )
 
-    def member_interrupt(self, room_id: str | None, member_id: str) -> ApiResult:
+    def member_interrupt(self, member_id: str) -> ApiResult:
         """Interrupt a running member turn; the server reports when it was not running."""
-        return self.request("POST", f"{self._member_path(room_id, member_id)}/interrupt")
+        return self.request("POST", f"{self._member_path(member_id)}/interrupt")
 
-    def member_model(self, room_id: str | None, member_id: str) -> ApiResult:
-        """Read the bound session's model catalog and current model."""
-        return self.request("GET", f"{self._member_path(room_id, member_id)}/model")
+    def member_model(self, member_id: str) -> ApiResult:
+        """Read the bound session's model catalog, current model and reasoning effort options."""
+        return self.request("GET", f"{self._member_path(member_id)}/model")
 
     def member_model_update(
         self,
-        room_id: str | None,
         member_id: str,
         session_id: str,
         model: str,
@@ -659,19 +702,16 @@ class ConfluaClient:
             body["reasoningEffort"] = reasoning_effort
         return self.request(
             "PATCH",
-            f"{self._member_path(room_id, member_id)}/model",
+            f"{self._member_path(member_id)}/model",
             body=body,
         )
 
-    def member_catalog(self, room_id: str | None = None, member_id: str | None = None) -> ApiResult:
+    def member_catalog(self, member_id: str | None = None) -> ApiResult:
         """Read room/project context, and active member IDs."""
-        return self.request(
-            "GET", f"{self._member_path(room_id, self._member_id(room_id, member_id))}/catalog"
-        )
+        return self.request("GET", f"{self._member_path(self._member_id(member_id))}/catalog")
 
     def member_context(
         self,
-        room_id: str | None = None,
         member_id: str | None = None,
         message_id: str | None = None,
         keyword: str | None = None,
@@ -695,13 +735,12 @@ class ConfluaClient:
         }
         return self.request(
             "POST",
-            f"{self._member_path(room_id, self._member_id(room_id, member_id))}/context",
+            f"{self._member_path(self._member_id(member_id))}/context",
             body={key: value for key, value in values.items() if value is not None},
         )
 
     def message_list(
         self,
-        room_id: str | None = None,
         member_id: str | None = None,
         before_seq: Annotated[int | None, Field(ge=1)] = None,
         limit: Annotated[int, Field(ge=1, le=200)] = 50,
@@ -714,7 +753,7 @@ class ConfluaClient:
         """
         return self.request(
             "GET",
-            f"{self._channel_path(room_id)}/message",
+            f"{self._channel_path()}/message",
             params={
                 "member_id": member_id,
                 "keyword": keyword,
@@ -725,7 +764,6 @@ class ConfluaClient:
 
     def queue_list(
         self,
-        room_id: str | None = None,
         member_id: str | None = None,
         before_seq: Annotated[int | None, Field(ge=1)] = None,
         limit: Annotated[int, Field(ge=1, le=200)] = 50,
@@ -737,7 +775,7 @@ class ConfluaClient:
         """
         return self.request(
             "GET",
-            f"{self._channel_path(room_id)}/queue",
+            f"{self._channel_path()}/queue",
             params={
                 "member_id": member_id,
                 "before_seq": before_seq,
@@ -747,7 +785,6 @@ class ConfluaClient:
 
     def queue_clear(
         self,
-        room_id: str | None = None,
         member_id: str | None = None,
         clear_codex: bool = False,
     ) -> ApiResult:
@@ -760,7 +797,7 @@ class ConfluaClient:
         """
         result = self.request(
             "DELETE",
-            f"{self._channel_path(room_id)}/queue",
+            f"{self._channel_path()}/queue",
             params={
                 "member_id": member_id,
                 "clear_codex": "true" if clear_codex else None,
@@ -778,24 +815,18 @@ class ConfluaClient:
             )
         return result
 
-    def queue_delete_message(
+    def queue_delete(
         self,
-        room_id: str | None = None,
         message_id: str | None = None,
         *,
         message_seq: int | None = None,
     ) -> ApiResult:
         """Remove unfinished deliveries for one message while preserving its history."""
-        target_id = self._message_id(room_id, message_id, message_seq)
-        return self.request("DELETE", f"{self._channel_path(room_id)}/queue/{_segment(target_id)}")
-
-    def activity(self, room_id: str | None = None) -> ApiResult:
-        """Read lightweight activity, summary and event cursor for a channel."""
-        return self.request("GET", f"{self._channel_path(room_id)}/activity")
+        target_id = self._message_id(message_id, message_seq)
+        return self.request("DELETE", f"{self._channel_path()}/queue/{_segment(target_id)}")
 
     def message_updates(
         self,
-        room_id: str | None,
         message_ids: list[str],
         retained_ids: list[str] | None = None,
         member_id: str | None = None,
@@ -808,7 +839,7 @@ class ConfluaClient:
             raise ConfluaClientError(2, "keyword_too_long", "关键词最多 200 字符")
         return self.request(
             "POST",
-            f"{self._channel_path(room_id)}/message/updates",
+            f"{self._channel_path()}/message/updates",
             body={
                 "messageIds": message_ids,
                 "retainedIds": retained_ids or [],
@@ -819,7 +850,6 @@ class ConfluaClient:
 
     def message_get(
         self,
-        room_id: str | None = None,
         message_id: str | None = None,
         *,
         message_seq: int | None = None,
@@ -830,15 +860,12 @@ class ConfluaClient:
                 2, "message_selector_invalid", "请提供 message_id 或 message_seq 中的一个"
             )
         if message_seq is not None:
-            return self.request(
-                "GET", f"{self._channel_path(room_id)}/message/by-seq/{message_seq}"
-            )
+            return self.request("GET", f"{self._channel_path()}/message/by-seq/{message_seq}")
         assert message_id is not None
-        return self.request("GET", f"{self._channel_path(room_id)}/message/{_segment(message_id)}")
+        return self.request("GET", f"{self._channel_path()}/message/{_segment(message_id)}")
 
     def message_publish(
         self,
-        room_id: str | None,
         publication_id: str,
         content: str,
         mentioned_member_ids: list[str] | None = None,
@@ -847,10 +874,12 @@ class ConfluaClient:
         *,
         mentioned_group_ids: list[str] | None = None,
         reply_to_message_seq: int | None = None,
+        capabilities: list[CapabilityReference] | None = None,
     ) -> ApiResult:
         """Publish to explicit members or groups, including each group's descendants.
         as_member selects an active member publisher (excluded from recipients); otherwise
-        publish as the room user. Retain publication_id for lookup if the outcome is unknown.
+        publish as the room user. Optional capabilities attach skill or MCP server references.
+        Retain publication_id for lookup if the outcome is unknown.
         References do not inherit targets. A saved message does not confirm queue reception.
         """
         if not mentioned_member_ids and not mentioned_group_ids:
@@ -865,12 +894,8 @@ class ConfluaClient:
                 "message_reply_selector_invalid",
                 "reply_to_message_id 与 reply_to_message_seq 不能同时指定",
             )
-        publisher = self._member_id(room_id, as_member) if self.session_id else as_member
-        path = (
-            self._member_path(room_id, publisher)
-            if publisher is not None
-            else self._channel_path(room_id)
-        )
+        publisher = self._member_id(as_member) if self.session_id else as_member
+        path = self._member_path(publisher) if publisher is not None else self._channel_path()
         body: dict[str, object] = {
             "publicationId": publication_id,
             "content": content,
@@ -882,23 +907,23 @@ class ConfluaClient:
             body["replyToMessageSeq"] = reply_to_message_seq
         if mentioned_group_ids:
             body["mentionedGroupIds"] = mentioned_group_ids
+        if capabilities:
+            body["capabilities"] = [
+                capability.model_dump(by_alias=True, exclude_none=True)
+                for capability in capabilities
+            ]
         return self.request("POST", f"{path}/message", body=body)
 
-    def publication_get(
-        self, room_id: str | None, publication_id: str, as_member: str | None = None
+    def message_publication_get(
+        self, publication_id: str, as_member: str | None = None
     ) -> ApiResult:
         """Find the original saved publication without sending again; use the same as_member."""
-        publisher = self._member_id(room_id, as_member) if self.session_id else as_member
-        path = (
-            self._member_path(room_id, publisher)
-            if publisher is not None
-            else self._channel_path(room_id)
-        )
+        publisher = self._member_id(as_member) if self.session_id else as_member
+        path = self._member_path(publisher) if publisher is not None else self._channel_path()
         return self.request("GET", f"{path}/publication/{_segment(publication_id)}")
 
     def delivery_list(
         self,
-        room_id: str | None = None,
         message_id: str | None = None,
         status: str | None = None,
         member_id: str | None = None,
@@ -909,7 +934,7 @@ class ConfluaClient:
 
         Original status and deleted_at are preserved; use queue_list for the active queue.
         """
-        result = self.message_get(room_id, message_id, message_seq=message_seq)
+        result = self.message_get(message_id, message_seq=message_seq)
         resolved_id = (
             result.data.get("id")
             if isinstance(result.data, dict) and isinstance(result.data.get("id"), str)
@@ -925,7 +950,6 @@ class ConfluaClient:
 
     def delivery_get(
         self,
-        room_id: str | None = None,
         message_id: str | None = None,
         delivery_id: str | None = None,
         *,
@@ -934,7 +958,7 @@ class ConfluaClient:
         """Read one delivery's persisted queue/reception evidence."""
         if not delivery_id:
             raise ConfluaClientError(2, "delivery_required", "请提供投递 ID")
-        result = self.message_get(room_id, message_id, message_seq=message_seq)
+        result = self.message_get(message_id, message_seq=message_seq)
         for delivery in self._rows(result, "deliveries"):
             if delivery.get("id") == delivery_id:
                 return ApiResult(delivery, result.request_id)
@@ -942,7 +966,7 @@ class ConfluaClient:
             3, "delivery_not_found", "消息中不存在该投递记录", request_id=result.request_id
         )
 
-    def image_upload(self, room_id: str | None, file_path: str) -> ApiResult:
+    def image_upload(self, file_path: str) -> ApiResult:
         """Upload one local image and return its service URL and Markdown snippet."""
         path = Path(file_path)
         try:
@@ -951,24 +975,24 @@ class ConfluaClient:
             raise ConfluaClientError(2, "image_file_unreadable", "无法读取图片文件") from exc
         return self.request_multipart(
             "POST",
-            f"{self._channel_path(room_id)}/image",
+            f"{self._channel_path()}/image",
             field_name="file",
             filename=path.name,
             content=content,
         )
 
-    def image_read(self, room_id: str | None, image_id: str) -> ApiResult:
+    def image_read(self, image_id: str) -> ApiResult:
         """Return the binary image endpoint; callers fetch it with the returned URL."""
-        path = f"{self._channel_path(room_id)}/image/{_segment(image_id)}"
+        path = f"{self._channel_path()}/image/{_segment(image_id)}"
         return ApiResult({"imageId": image_id, "url": f"{self.base_url}{path}"}, None)
 
-    def _channel_path(self, room_id: str | None) -> str:
+    def _channel_path(self) -> str:
         if not self.channel_id:
             raise ConfluaClientError(2, "channel_required", "请显式指定频道 ID")
-        return f"{_room_path(self._room_id(room_id))}/channel/{_segment(self.channel_id)}"
+        return f"/api/channel/{_segment(self.channel_id)}"
 
-    def _member_path(self, room_id: str | None, member_id: str) -> str:
-        return f"{self._channel_path(room_id)}/member/{_segment(member_id)}"
+    def _member_path(self, member_id: str) -> str:
+        return f"{self._channel_path()}/member/{_segment(member_id)}"
 
     @staticmethod
     def _rows(result: ApiResult, field: str) -> list[dict[str, Any]]:

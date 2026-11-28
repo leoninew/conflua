@@ -54,7 +54,7 @@ describe("channel API", () => {
     expect(adapter).toHaveBeenCalledWith(
       expect.objectContaining({
         method: "patch",
-        url: "/api/room/room%2Fone/channel/channel%2Fapi",
+        url: "/api/channel/channel%2Fapi",
         data: JSON.stringify(request),
       }),
     );
@@ -75,7 +75,7 @@ describe("channel API", () => {
     expect(adapter).toHaveBeenCalledWith(
       expect.objectContaining({
         method: "delete",
-        url: "/api/room/room%2Fone/channel/channel%2Fapi",
+        url: "/api/channel/channel%2Fapi",
       }),
     );
   });
@@ -99,7 +99,7 @@ describe("channel API", () => {
     expect(adapter).toHaveBeenCalledWith(
       expect.objectContaining({
         method: "post",
-        url: "/api/room/room%2Fone/channel/channel%2Fapi/archive",
+        url: "/api/channel/channel%2Fapi/archive",
         data: JSON.stringify({ name }),
       }),
     );

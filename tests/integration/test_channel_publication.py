@@ -32,7 +32,7 @@ def default_channel(app: FastAPI, room: str) -> tuple[str, str]:
     defaults = [channel for channel in channels if channel["isDefault"]]
     assert len(defaults) == 1
     channel_id = defaults[0]["id"]
-    return f"{room}/channel/{channel_id}", channel_id
+    return f"/api/channel/{channel_id}", channel_id
 
 
 @pytest.fixture
@@ -68,7 +68,7 @@ def test_publications_use_channel_local_sequences_and_resolve_references(
         app, "POST", f"{room}/channel", {"name": "Other", "channelId": channel_id}
     )
     assert created_channel.status_code == 201
-    other_path = f"{room}/channel/{channel_id}"
+    other_path = f"/api/channel/{channel_id}"
     member = request(
         app,
         "POST",
@@ -112,10 +112,9 @@ def test_publications_use_channel_local_sequences_and_resolve_references(
 
     lookup = request(app, "GET", f"/api/channel/{channel_id}")
     assert lookup.status_code == 200
-    assert lookup.json() == {
-        "roomId": room.rsplit("/", maxsplit=1)[-1],
-        "channelId": channel_id,
-    }
+    assert lookup.json()["roomId"] == room.rsplit("/", maxsplit=1)[-1]
+    assert lookup.json()["id"] == channel_id
+    assert lookup.json()["name"] == "Other"
 
     by_seq = request(app, "GET", f"{default_path}/message/by-seq/1")
     assert by_seq.status_code == 200

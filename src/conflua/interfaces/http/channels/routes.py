@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response
 
 from conflua.application.dto.channels import (
     ArchiveChannel,
@@ -9,48 +9,96 @@ from conflua.application.dto.channels import (
     ChannelSnapshot,
     CreateChannel,
     IssuedChannelId,
-    ResolvedChannelRoom,
     UpdateChannel,
+)
+from conflua.application.dto.rooms import (
+    ChannelMessageHead,
+    ClearedRoom,
+    RoomActivity,
+    RoomEventPage,
+    RoomMetadata,
 )
 from conflua.interfaces.http.channels.dependencies import (
     ChannelQueriesDependency,
     ChannelServiceDependency,
 )
+from conflua.interfaces.http.members.dependencies import SessionDriverDependency
 from conflua.interfaces.http.message_output import MessageOutputDependency
-from conflua.interfaces.http.rooms.dependencies import RoomQueriesDependency
+from conflua.interfaces.http.persistence import IndependentRoomIdDependency, RequestRoomIdDependency
+from conflua.interfaces.http.rooms.dependencies import (
+    RoomClearServiceDependency,
+    RoomQueriesDependency,
+)
 
-router = APIRouter(prefix="/room/{room_id}/channel", tags=["channel"])
-lookup_router = APIRouter(prefix="/channel", tags=["channel"])
-
-
-@lookup_router.get("/{channel_id}")
-def resolve_channel_room(
-    channel_id: ChannelId, service: ChannelServiceDependency
-) -> ResolvedChannelRoom:
-    return ResolvedChannelRoom(room_id=service.resolve_room_id(channel_id), channel_id=channel_id)
+router = APIRouter(tags=["channel"])
 
 
-@router.get("")
+@router.get("/room/{room_id}/channel")
 def list_channels(room_id: ChannelId, queries: ChannelQueriesDependency) -> list[Channel]:
     return queries.channels(room_id)
 
 
-@router.post("/issue-id")
+@router.post("/room/{room_id}/channel/issue-id")
 def issue_channel_id(room_id: ChannelId, service: ChannelServiceDependency) -> IssuedChannelId:
     return service.issue_id(room_id)
 
 
-@router.get("/{channel_id}")
-def get_channel(
-    room_id: ChannelId, channel_id: ChannelId, queries: ChannelQueriesDependency
+@router.post("/room/{room_id}/channel", status_code=201)
+def create_channel(
+    room_id: ChannelId, request: CreateChannel, service: ChannelServiceDependency
 ) -> Channel:
+    return service.create(room_id, request)
+
+
+@router.get("/channel/message-heads")
+def channel_message_heads(
+    response: Response, queries: RoomQueriesDependency
+) -> list[ChannelMessageHead]:
+    heads, has_active_agents = queries.channel_message_heads_summary()
+    response.headers["X-Conflua-Active-Agents"] = "1" if has_active_agents else "0"
+    return heads
+
+
+@router.get("/channel/{channel_id}")
+def get_channel(
+    channel_id: ChannelId,
+    queries: ChannelQueriesDependency,
+    service: ChannelServiceDependency,
+) -> Channel:
+    room_id = service.resolve_room_id(channel_id)
     return queries.channel(room_id, channel_id)
 
 
-@router.get("/{channel_id}/snapshot")
-def get_channel_snapshot(
-    room_id: ChannelId,
+@router.patch("/channel/{channel_id}")
+def update_channel(
     channel_id: ChannelId,
+    request: UpdateChannel,
+    service: ChannelServiceDependency,
+) -> Channel:
+    room_id = service.resolve_room_id(channel_id)
+    return service.update(room_id, channel_id, request)
+
+
+@router.delete("/channel/{channel_id}", status_code=204)
+def delete_channel(channel_id: ChannelId, service: ChannelServiceDependency) -> None:
+    room_id = service.resolve_room_id(channel_id)
+    service.delete(room_id, channel_id)
+
+
+@router.post("/channel/{channel_id}/archive")
+def archive_channel(
+    channel_id: ChannelId,
+    service: ChannelServiceDependency,
+    request: ArchiveChannel | None = None,
+) -> Channel:
+    room_id = service.resolve_room_id(channel_id)
+    return service.archive(room_id, channel_id, name=request.name if request else None)
+
+
+@router.get("/channel/{channel_id}/snapshot")
+def get_channel_snapshot(
+    channel_id: ChannelId,
+    room_id: RequestRoomIdDependency,
     queries: ChannelQueriesDependency,
     rooms: RoomQueriesDependency,
     output: MessageOutputDependency,
@@ -77,35 +125,34 @@ def get_channel_snapshot(
     )
 
 
-@router.post("", status_code=201)
-def create_channel(
-    room_id: ChannelId, request: CreateChannel, service: ChannelServiceDependency
-) -> Channel:
-    return service.create(room_id, request)
+@router.get("/channel/{channel_id}/metadata")
+def get_channel_metadata(
+    room_id: RequestRoomIdDependency, queries: RoomQueriesDependency
+) -> RoomMetadata:
+    return queries.metadata(room_id)
 
 
-@router.patch("/{channel_id}")
-def update_channel(
-    room_id: ChannelId,
-    channel_id: ChannelId,
-    request: UpdateChannel,
-    service: ChannelServiceDependency,
-) -> Channel:
-    return service.update(room_id, channel_id, request)
+@router.get("/channel/{channel_id}/activity")
+def get_channel_activity(
+    room_id: RequestRoomIdDependency, queries: RoomQueriesDependency
+) -> RoomActivity:
+    return queries.activity(room_id)
 
 
-@router.delete("/{channel_id}", status_code=204)
-def delete_channel(
-    room_id: ChannelId, channel_id: ChannelId, service: ChannelServiceDependency
-) -> None:
-    service.delete(room_id, channel_id)
+@router.get("/channel/{channel_id}/event")
+def get_channel_events(
+    room_id: RequestRoomIdDependency,
+    queries: RoomQueriesDependency,
+    after_event_id: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 200,
+) -> RoomEventPage:
+    return queries.events(room_id, after_event_id, limit)
 
 
-@router.post("/{channel_id}/archive")
-def archive_channel(
-    room_id: ChannelId,
-    channel_id: ChannelId,
-    service: ChannelServiceDependency,
-    request: ArchiveChannel | None = None,
-) -> Channel:
-    return service.archive(room_id, channel_id, name=request.name if request else None)
+@router.post("/channel/{channel_id}/clear")
+def clear_channel(
+    room_id: IndependentRoomIdDependency,
+    service: RoomClearServiceDependency,
+    driver: SessionDriverDependency,
+) -> ClearedRoom:
+    return service.clear_room(room_id, driver)

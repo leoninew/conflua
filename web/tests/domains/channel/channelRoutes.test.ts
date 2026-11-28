@@ -7,22 +7,20 @@ const DEFAULT_CHANNEL_ID = "0000000000123";
 describe("channel scoping", () => {
   it("uses explicit channel paths for the default channel", () => {
     expect(roomResourcePath("room/one", DEFAULT_CHANNEL_ID)).toBe(
-      `/api/room/room%2Fone/channel/${DEFAULT_CHANNEL_ID}/snapshot`,
+      `/api/channel/${DEFAULT_CHANNEL_ID}/snapshot`,
     );
     expect(roomResourcePath("room/one", DEFAULT_CHANNEL_ID, "/message")).toBe(
-      `/api/room/room%2Fone/channel/${DEFAULT_CHANNEL_ID}/message`,
+      `/api/channel/${DEFAULT_CHANNEL_ID}/message`,
     );
     expect(roomResourcePath("room/one", DEFAULT_CHANNEL_ID, "/event/stream")).toBe(
-      `/api/room/room%2Fone/channel/${DEFAULT_CHANNEL_ID}/event/stream`,
+      `/api/channel/${DEFAULT_CHANNEL_ID}/event/stream`,
     );
   });
 
   it("uses explicit channel paths for non-default channels", () => {
-    expect(roomResourcePath("room/one", "channel-a")).toBe(
-      "/api/room/room%2Fone/channel/channel-a/snapshot",
-    );
+    expect(roomResourcePath("room/one", "channel-a")).toBe("/api/channel/channel-a/snapshot");
     expect(roomResourcePath("room/one", "channel/a", "/queue")).toBe(
-      "/api/room/room%2Fone/channel/channel%2Fa/queue",
+      "/api/channel/channel%2Fa/queue",
     );
   });
 

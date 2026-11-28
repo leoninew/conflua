@@ -5,8 +5,8 @@ import SettingsPage from "@/domains/settings/SettingsPage.vue";
 
 const routes: RouteRecordRaw[] = [
   {
-    path: "/settings",
-    name: "settings",
+    path: "/preferences",
+    name: "preferences",
     component: SettingsPage,
   },
   {
@@ -21,7 +21,7 @@ const routes: RouteRecordRaw[] = [
     props: true,
   },
   {
-    path: "/room/:roomId/channel/:channelId",
+    path: "/channel/:channelId",
     name: "channel",
     component: RoomPage,
     props: true,

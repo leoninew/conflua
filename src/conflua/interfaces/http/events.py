@@ -6,14 +6,18 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from starlette.concurrency import run_in_threadpool
 
 from conflua.domain.rooms.errors import RoomNotFoundError
+from conflua.interfaces.http.persistence import IndependentRoomIdDependency
 from conflua.interfaces.http.rooms.dependencies import EventQueriesDependency
 
 router = APIRouter()
 
 
-@router.websocket("/room/{room_id}/channel/{channel_id}/event/stream")
+@router.websocket("/channel/{channel_id}/event/stream")
 async def stream_events(
-    websocket: WebSocket, room_id: str, queries: EventQueriesDependency, after_event_id: int = 0
+    websocket: WebSocket,
+    room_id: IndependentRoomIdDependency,
+    queries: EventQueriesDependency,
+    after_event_id: int = 0,
 ) -> None:
     if after_event_id < 0:
         await websocket.close(code=1008)

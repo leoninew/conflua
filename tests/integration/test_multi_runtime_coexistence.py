@@ -267,14 +267,13 @@ class FakeAntigravityAdapter:
 
 def _wait_for_deliveries(
     client: TestClient,
-    room_id: str,
     channel_id: str,
     message_id: str,
     expected: dict[str, tuple[str, str]],
 ) -> None:
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
-        msg = client.get(f"/api/room/{room_id}/channel/{channel_id}/message/{message_id}").json()
+        msg = client.get(f"/api/channel/{channel_id}/message/{message_id}").json()
         actual = {
             d["targetMemberId"]: (d["status"], d["submissionMethod"])
             for d in msg.get("deliveries", [])
@@ -356,14 +355,14 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
 
         # 4. Add Codex member + Antigravity member in the same channel
         codex_member = client.post(
-            f"/api/room/{room_id}/channel/{ch_id}/member/add",
+            f"/api/channel/{ch_id}/member/add",
             json={
                 "name": "Codex Worker",
                 "session": {"kind": "new", "model": "gpt-5-codex", "runtime": "codex"},
             },
         ).json()
         agy_member = client.post(
-            f"/api/room/{room_id}/channel/{ch_id}/member/add",
+            f"/api/channel/{ch_id}/member/add",
             json={
                 "name": "Agy Worker",
                 "session": {"kind": "new", "model": "gemini-3-flash", "runtime": "antigravity"},
@@ -377,10 +376,10 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
 
         # 5. Listing antigravity candidates does NOT mark codex member unknown
         agy_candidates = client.get(
-            f"/api/room/{room_id}/channel/{ch_id}/session", params={"runtime": "antigravity"}
+            f"/api/channel/{ch_id}/session", params={"runtime": "antigravity"}
         ).json()
         assert len(agy_candidates) == 1 and agy_candidates[0]["runtime"] == "antigravity"
-        meta = client.get(f"/api/room/{room_id}/channel/{ch_id}/metadata").json()
+        meta = client.get(f"/api/channel/{ch_id}/metadata").json()
         codex_meta = next(m for m in meta["members"] if m["id"] == codex_member["id"])
         assert codex_meta["presence"] == "available"
 
@@ -389,7 +388,7 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
 
         # 7. Human publishes to BOTH Codex & Antigravity simultaneously
         msg_both = client.post(
-            f"/api/room/{room_id}/channel/{ch_id}/message",
+            f"/api/channel/{ch_id}/message",
             json={
                 "publicationId": "pub-both",
                 "content": "Hello both runtimes",
@@ -398,7 +397,6 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
         ).json()
         _wait_for_deliveries(
             client,
-            room_id,
             ch_id,
             msg_both["id"],
             {
@@ -411,11 +409,11 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
 
         # 8. Cross-runtime Agy -> Codex message (resolving member by session ID, like MCP/CLI)
         resolved_agy = client.get(
-            f"/api/room/{room_id}/channel/{ch_id}/session/{agy_member['sessionId']}/member"
+            f"/api/channel/{ch_id}/session/{agy_member['sessionId']}/member"
         ).json()
         assert resolved_agy["id"] == agy_member["id"]
         msg_a2c = client.post(
-            f"/api/room/{room_id}/channel/{ch_id}/member/{resolved_agy['id']}/message",
+            f"/api/channel/{ch_id}/member/{resolved_agy['id']}/message",
             json={
                 "publicationId": "pub-a2c",
                 "content": "From Agy to Codex",
@@ -424,16 +422,16 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
         ).json()
         assert msg_a2c["senderId"] == agy_member["id"]
         _wait_for_deliveries(
-            client, room_id, ch_id, msg_a2c["id"], {codex_member["id"]: ("queued", "queue")}
+            client, ch_id, msg_a2c["id"], {codex_member["id"]: ("queued", "queue")}
         )
 
         # 9. Cross-runtime Codex -> Agy message
         resolved_codex = client.get(
-            f"/api/room/{room_id}/channel/{ch_id}/session/{codex_member['sessionId']}/member"
+            f"/api/channel/{ch_id}/session/{codex_member['sessionId']}/member"
         ).json()
         assert resolved_codex["id"] == codex_member["id"]
         msg_c2a = client.post(
-            f"/api/room/{room_id}/channel/{ch_id}/member/{resolved_codex['id']}/message",
+            f"/api/channel/{ch_id}/member/{resolved_codex['id']}/message",
             json={
                 "publicationId": "pub-c2a",
                 "content": "From Codex to Agy",
@@ -442,30 +440,28 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
         ).json()
         assert msg_c2a["senderId"] == codex_member["id"]
         _wait_for_deliveries(
-            client, room_id, ch_id, msg_c2a["id"], {agy_member["id"]: ("received", "prompt")}
+            client, ch_id, msg_c2a["id"], {agy_member["id"]: ("received", "prompt")}
         )
 
         # 10. Interrupt & model switch route to exact runtime
-        int_agy = client.post(
-            f"/api/room/{room_id}/channel/{ch_id}/member/{agy_member['id']}/interrupt"
-        )
+        int_agy = client.post(f"/api/channel/{ch_id}/member/{agy_member['id']}/interrupt")
         assert int_agy.status_code == 200 and int_agy.json()["turnId"] == "acp-1"
         assert agy.interrupted == [agy_member["sessionId"]]
 
         upd_agy = client.patch(
-            f"/api/room/{room_id}/channel/{ch_id}/member/{agy_member['id']}/model",
+            f"/api/channel/{ch_id}/member/{agy_member['id']}/model",
             json={"sessionId": agy_member["sessionId"], "model": "gemini-3-pro"},
         )
         assert upd_agy.status_code == 200 and upd_agy.json()["currentModel"] == "gemini-3-pro"
 
         # 11. Remove members closes sessions on respective adapters
         rem_agy = client.post(
-            f"/api/room/{room_id}/channel/{ch_id}/member/{agy_member['id']}/remove",
+            f"/api/channel/{ch_id}/member/{agy_member['id']}/remove",
             json={"closeSession": True},
         )
         assert rem_agy.status_code == 200 and agy.closed == [agy_member["sessionId"]]
         rem_codex = client.post(
-            f"/api/room/{room_id}/channel/{ch_id}/member/{codex_member['id']}/remove",
+            f"/api/channel/{ch_id}/member/{codex_member['id']}/remove",
             json={"closeSession": True},
         )
         assert rem_codex.status_code == 200 and codex.closed == [codex_member["sessionId"]]

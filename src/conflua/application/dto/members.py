@@ -95,6 +95,8 @@ class SessionSnapshot(RoomModel):
     name: str
     status: SessionStatus
     archived: bool
+    model: str | None = None
+    reasoning_effort: str | None = None
     cwd: str | None
     usable: bool
 

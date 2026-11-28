@@ -1,8 +1,24 @@
-import click
+from typing import Literal
 
+import click
+from pydantic import ValidationError
+
+from conflua.domain.rooms.models import CapabilityReference, McpServerReference, SkillReference
 from conflua.interfaces.client import ConfluaClient
-from conflua.interfaces.cmds._options import channel_scoped_options, validate_keyword
+from conflua.interfaces.cmds._options import channel_id_option, validate_keyword
 from conflua.interfaces.dto import ApiResult
+
+
+def _parse_capability(raw: str, kind: Literal["skill", "mcp_server"]) -> CapabilityReference:
+    item_id, separator, item_name = raw.partition("=")
+    item_id = item_id.strip()
+    item_name = item_name.strip() if separator else item_id
+    try:
+        if kind == "skill":
+            return SkillReference(id=item_id, name=item_name)
+        return McpServerReference(id=item_id, name=item_name)
+    except ValidationError as exc:
+        raise click.BadParameter(f"无效的能力引用：{raw}") from exc
 
 
 @click.group("message", no_args_is_help=False)
@@ -11,7 +27,7 @@ def message_commands() -> None:
 
 
 @message_commands.command("list", help="查询消息页")
-@channel_scoped_options
+@channel_id_option
 @click.option("--member-id", help="筛选发送者或实际接收成员")
 @click.option("--keyword", callback=validate_keyword, help="正文中的字面子串，最多 200 字符")
 @click.option("--before-seq", type=click.IntRange(min=1))
@@ -19,25 +35,31 @@ def message_commands() -> None:
 @click.pass_obj
 def message_list(
     client: ConfluaClient,
-    room_id: str | None,
     member_id: str | None,
     keyword: str | None,
     before_seq: int | None,
     limit: int,
 ) -> ApiResult:
-    return client.message_list(room_id, member_id, before_seq, limit, keyword=keyword)
+    return client.message_list(member_id, before_seq, limit, keyword=keyword)
 
 
-@message_commands.command("get", help="查询单条消息")
-@click.argument("message_id")
-@channel_scoped_options
+@message_commands.command("get", help="查询单条消息（按消息 ID 或 --message-seq）")
+@click.argument("message_id", required=False)
+@channel_id_option
+@click.option("--message-seq", type=click.IntRange(min=1), help="按频道内消息序号查询")
 @click.pass_obj
-def message_get(client: ConfluaClient, message_id: str, room_id: str | None) -> ApiResult:
-    return client.message_get(room_id, message_id)
+def message_get(
+    client: ConfluaClient,
+    message_id: str | None,
+    message_seq: int | None,
+) -> ApiResult:
+    if message_seq is None:
+        return client.message_get(message_id)
+    return client.message_get(message_id, message_seq=message_seq)
 
 
 @message_commands.command("updates", help="按 ID 批量获取消息更新")
-@channel_scoped_options
+@channel_id_option
 @click.option("--message-id", "message_ids", multiple=True, required=True)
 @click.option("--retained-id", "retained_ids", multiple=True)
 @click.option("--member-id")
@@ -45,14 +67,12 @@ def message_get(client: ConfluaClient, message_id: str, room_id: str | None) -> 
 @click.pass_obj
 def message_updates(
     client: ConfluaClient,
-    room_id: str | None,
     message_ids: tuple[str, ...],
     retained_ids: tuple[str, ...],
     member_id: str | None,
     keyword: str | None,
 ) -> ApiResult:
     return client.message_updates(
-        room_id,
         list(message_ids),
         list(retained_ids),
         member_id,
@@ -61,28 +81,55 @@ def message_updates(
 
 
 @message_commands.command("publish", help="显式发布消息")
-@channel_scoped_options
+@channel_id_option
 @click.option("--publication-id", required=True)
 @click.option("--content", required=True)
 @click.option("--mention", multiple=True)
 @click.option("--group", "groups", multiple=True, help="选择分组及其全部下级成员")
 @click.option("--reply-to")
 @click.option("--reply-to-seq", type=click.IntRange(min=1), help="按频道内消息序号引用回复")
+@click.option(
+    "--skill",
+    "skills",
+    multiple=True,
+    help="附带技能引用（格式 ID 或 ID=NAME，可重复）",
+)
+@click.option(
+    "--mcp-server",
+    "mcp_servers",
+    multiple=True,
+    help="附带 MCP 服务引用（格式 ID 或 ID=NAME，可重复）",
+)
 @click.option("--as-member", help="以此成员发布；省略时使用固定用户身份")
 @click.pass_obj
 def message_publish(
     client: ConfluaClient,
-    room_id: str | None,
     publication_id: str,
     content: str,
     mention: tuple[str, ...],
     groups: tuple[str, ...],
     reply_to: str | None,
     reply_to_seq: int | None,
+    skills: tuple[str, ...],
+    mcp_servers: tuple[str, ...],
     as_member: str | None,
 ) -> ApiResult:
+    capabilities: list[CapabilityReference] = [
+        *(_parse_capability(item, "skill") for item in skills),
+        *(_parse_capability(item, "mcp_server") for item in mcp_servers),
+    ]
+    if capabilities:
+        return client.message_publish(
+            publication_id,
+            content,
+            list(mention),
+            reply_to,
+            as_member,
+            mentioned_group_ids=list(groups),
+            reply_to_message_seq=reply_to_seq,
+            capabilities=capabilities,
+        )
     return client.message_publish(
-        room_id,
         publication_id,
         content,
         list(mention),
@@ -95,10 +142,10 @@ def message_publish(
 
 @message_commands.command("publication", help="按稳定编号找回发布")
 @click.argument("publication_id")
-@channel_scoped_options
+@channel_id_option
 @click.option("--as-member", help="使用发布时的成员身份找回；省略时查询固定用户发布")
 @click.pass_obj
-def publication_get(
-    client: ConfluaClient, publication_id: str, room_id: str | None, as_member: str | None
+def message_publication_get(
+    client: ConfluaClient, publication_id: str, as_member: str | None
 ) -> ApiResult:
-    return client.publication_get(room_id, publication_id, as_member)
+    return client.message_publication_get(publication_id, as_member)

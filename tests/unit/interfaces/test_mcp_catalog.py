@@ -24,85 +24,82 @@ class _FakeResponse:
         pass
 
 
-def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
+def test_tool_catalog_exposes_streamlined_orthogonal_tools() -> None:
     def reject_request(request: Request, *, timeout: float) -> HttpResponse:
         raise AssertionError("Tool discovery must not send HTTP requests")
 
     server = create_mcp_server(ConfluaClient("http://unused", 10, opener=reject_request))
     tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
     expected_tools = {
+        "preferences_get",
+        "preferences_update",
         "room_list",
         "room_create",
         "room_update",
         "room_delete",
-        "room_clear",
-        "room_get",
-        "activity",
+        "channel_list",
+        "channel_get",
+        "channel_create",
+        "channel_update",
+        "channel_archive",
+        "channel_delete",
+        "channel_clear",
+        "channel_skills",
         "queue_list",
         "queue_clear",
-        "queue_delete_message",
-        "room_metadata",
-        "room_events",
-        "member_list",
+        "queue_delete",
+        "codex_queue_list",
         "member_tree",
         "member_group_create",
         "member_group_update",
         "member_group_delete",
         "member_sessions",
-        "member_create",
         "member_add",
         "member_bind",
         "member_unbind",
+        "member_update",
+        "member_interrupt",
+        "member_model",
+        "member_model_update",
+        "member_mcp",
+        "member_remove",
+        "member_catalog",
+        "member_context",
         "session_create",
         "session_get",
         "session_models",
         "session_close",
         "session_bindings",
-        "codex_session_list",
-        "codex_session_get",
-        "codex_queue_list",
-        "member_update",
-        "member_interrupt",
-        "member_model",
-        "member_model_update",
-        "member_delete",
-        "member_remove",
-        "member_catalog",
-        "member_context",
         "message_list",
         "message_get",
-        "message_updates",
         "message_publish",
-        "publication_get",
-        "delivery_list",
-        "delivery_get",
-        "channel_list",
-        "channel_get",
-        "channel_issue_id",
-        "channel_create",
-        "channel_archive",
-        "channel_update",
-        "channel_delete",
+        "message_publication_get",
         "image_upload",
-        "image_read",
     }
-    assert expected_tools <= tools.keys()
+    assert len(expected_tools) == 44
+    assert expected_tools == tools.keys()
+
     publish = tools["message_publish"]
     assert set(publish.input_schema["required"]) == {
         "channel_id",
         "publication_id",
         "content",
     }
-    assert "room_id" in publish.input_schema["properties"]
+    assert "room_id" not in publish.input_schema["properties"]
     assert "reply_to_message_seq" in publish.input_schema["properties"]
-    for name in expected_tools - {
+    assert "capabilities" in publish.input_schema["properties"]
+    assert "close_session" in tools["member_group_delete"].input_schema["properties"]
+
+    unscoped = {
+        "preferences_get",
+        "preferences_update",
         "room_list",
         "room_create",
         "room_update",
         "room_delete",
         "channel_list",
         "channel_get",
-        "channel_issue_id",
+        "channel_create",
         "channel_archive",
         "channel_update",
         "channel_delete",
@@ -111,37 +108,34 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
         "session_models",
         "session_close",
         "session_bindings",
-        "codex_session_list",
-        "codex_session_get",
         "codex_queue_list",
-    }:
+    }
+    for name in expected_tools - unscoped:
         assert "channel_id" in tools[name].input_schema["required"]
+        assert "room_id" not in tools[name].input_schema["properties"]
     for name in ("channel_get", "channel_archive", "channel_update", "channel_delete"):
-        assert "room_id" not in tools[name].input_schema["required"]
-        assert "room_id" in tools[name].input_schema["properties"]
-    create = tools["member_create"]
-    assert set(create.input_schema["required"]) == {
-        "channel_id",
-        "name",
-    }
-    assert "room_id" in create.input_schema["properties"]
+        assert "channel_id" in tools[name].input_schema["required"]
+        assert "room_id" not in tools[name].input_schema["properties"]
+
+    assert set(tools["channel_create"].input_schema["required"]) == {"room_id", "name"}
+    assert "channel_id" in tools["channel_create"].input_schema["properties"]
     assert set(tools["session_create"].input_schema["required"]) == {"cwd", "model"}
+
     add = tools["member_add"]
-    assert set(add.input_schema["required"]) == {
-        "channel_id",
-        "name",
-        "session",
-    }
-    assert "room_id" in add.input_schema["properties"]
+    assert set(add.input_schema["required"]) == {"channel_id", "name"}
+    assert "session" in add.input_schema["properties"]
+
     assert publish.annotations and publish.annotations.idempotent_hint
     for name in ("member_context", "member_sessions"):
         annotations = tools[name].annotations
         assert annotations and not annotations.read_only_hint
+
     queue_list = tools["queue_list"]
     assert queue_list.annotations
     assert queue_list.annotations.read_only_hint
     assert queue_list.annotations.idempotent_hint
     assert not queue_list.annotations.destructive_hint
+
     queue_clear = tools["queue_clear"]
     assert queue_clear.annotations
     assert not queue_clear.annotations.read_only_hint
@@ -159,23 +153,22 @@ def test_tool_catalog_exposes_typed_collaboration_and_management() -> None:
             return [schema for item in value for schema in schema_objects(item)]
         return []
 
-    for tool_name in ("room_get", "message_list", "queue_list"):
+    for tool_name in ("message_list", "queue_list"):
         schema = tools[tool_name].input_schema["properties"]
         before_schemas = schema_objects(schema["before_seq"])
         limit_schemas = schema_objects(schema["limit"])
         assert any(schema.get("minimum") == 1 for schema in before_schemas)
         assert any(schema.get("minimum") == 1 for schema in limit_schemas)
         assert any(schema.get("maximum") == 200 for schema in limit_schemas)
-    for tool_name in ("room_get", "message_list"):
-        schema = tools[tool_name].input_schema["properties"]
-        assert any(schema.get("maxLength") == 200 for schema in schema_objects(schema["keyword"]))
+    msg_schema = tools["message_list"].input_schema["properties"]
+    assert any(schema.get("maxLength") == 200 for schema in schema_objects(msg_schema["keyword"]))
 
 
 def test_member_group_delete_confirms_contents_by_default() -> None:
     def open_request(request: Request, *, timeout: float) -> HttpResponse:
         assert request.get_method() == "DELETE"
         assert request.full_url == (
-            "http://unused/api/room/room/channel/channel/member/group/group?confirm_contents=true"
+            "http://unused/api/channel/channel/member/group/group?confirm_contents=true"
         )
         return _FakeResponse(204, {}, b"")
 
@@ -183,23 +176,47 @@ def test_member_group_delete_confirms_contents_by_default() -> None:
         ConfluaClient("http://unused", 10, opener=open_request, session_id="session")
     )
     result = asyncio.run(
-        server.call_tool(
-            "member_group_delete", {"room_id": "room", "channel_id": "channel", "group_id": "group"}
-        )
+        server.call_tool("member_group_delete", {"channel_id": "channel", "group_id": "group"})
     )
 
     assert isinstance(result, CallToolResult) and not result.is_error
 
 
-def test_scoped_mcp_tools_resolve_room_id_from_channel_id_and_support_seq() -> None:
+def test_member_add_without_session_creates_unbound_member_and_channel_create_auto_issues_id() -> (
+    None
+):
     calls: list[tuple[str, str, Any]] = []
 
     def open_request(request: Request, *, timeout: float) -> HttpResponse:
         calls.append((request.get_method(), request.full_url, request.data))
-        if request.full_url.endswith("/api/channel/channel-default"):
-            return _FakeResponse(
-                200, {}, b'{"roomId":"room-resolved","channelId":"channel-default"}'
-            )
+        if request.full_url.endswith("/issue-id"):
+            return _FakeResponse(200, {}, b'{"channelId":"0000000000125"}')
+        if request.full_url.endswith("/channel"):
+            return _FakeResponse(201, {}, b'{"id":"0000000000125","name":"API"}')
+        return _FakeResponse(201, {}, b'{"id":"m-unbound","sessionId":null}')
+
+    server = create_mcp_server(
+        ConfluaClient("http://unused", 10, opener=open_request, session_id="session")
+    )
+    ch_result = asyncio.run(server.call_tool("channel_create", {"room_id": "r1", "name": "API"}))
+    mem_result = asyncio.run(
+        server.call_tool("member_add", {"channel_id": "ch-1", "name": "Placeholder"})
+    )
+
+    assert isinstance(ch_result, CallToolResult) and not ch_result.is_error
+    assert isinstance(mem_result, CallToolResult) and not mem_result.is_error
+    assert [(method, url.split("http://unused", 1)[1]) for method, url, _ in calls] == [
+        ("POST", "/api/room/r1/channel/issue-id"),
+        ("POST", "/api/room/r1/channel"),
+        ("POST", "/api/channel/ch-1/member"),
+    ]
+
+
+def test_scoped_mcp_tools_target_channel_routes_and_support_seq() -> None:
+    calls: list[tuple[str, str, Any]] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        calls.append((request.get_method(), request.full_url, request.data))
         if "/session/session/member" in request.full_url:
             return _FakeResponse(200, {}, b'{"id":"member-self"}')
         if "/message/by-seq/2" in request.full_url:
@@ -242,10 +259,9 @@ def test_scoped_mcp_tools_resolve_room_id_from_channel_id_and_support_seq() -> N
         "data": {"id": "message-two", "seq": 2},
     }
     assert [(method, url.split("http://unused", 1)[1]) for method, url, _ in calls] == [
-        ("GET", "/api/channel/channel-default"),
-        ("GET", "/api/room/room-resolved/channel/channel-default/session/session/member"),
-        ("POST", "/api/room/room-resolved/channel/channel-default/member/member-self/message"),
-        ("GET", "/api/room/room-resolved/channel/channel-default/message/by-seq/2"),
+        ("GET", "/api/channel/channel-default/session/session/member"),
+        ("POST", "/api/channel/channel-default/member/member-self/message"),
+        ("GET", "/api/channel/channel-default/message/by-seq/2"),
     ]
-    assert isinstance(calls[2][2], bytes)
-    assert b'"replyToMessageSeq": 2' in calls[2][2]
+    assert isinstance(calls[1][2], bytes)
+    assert b'"replyToMessageSeq": 2' in calls[1][2]

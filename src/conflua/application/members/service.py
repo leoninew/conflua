@@ -605,6 +605,8 @@ class MemberService:
             name=info.name,
             status=info.status,
             archived=info.archived,
+            model=info.model,
+            reasoning_effort=info.reasoning_effort,
             cwd=info.cwd,
             usable=info.usable,
         )

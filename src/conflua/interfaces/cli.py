@@ -9,6 +9,7 @@ from typing import cast
 import click
 
 from conflua.interfaces.client import ConfluaClient
+from conflua.interfaces.cmds.agy import agy_commands
 from conflua.interfaces.cmds.channel import channel_commands
 from conflua.interfaces.cmds.codex import codex_commands
 from conflua.interfaces.cmds.delivery import delivery_commands
@@ -16,8 +17,10 @@ from conflua.interfaces.cmds.image import image_commands
 from conflua.interfaces.cmds.mcp import mcp_server
 from conflua.interfaces.cmds.member import member_commands
 from conflua.interfaces.cmds.message import message_commands
+from conflua.interfaces.cmds.preferences import preferences_commands
 from conflua.interfaces.cmds.queue import queue_commands
 from conflua.interfaces.cmds.room import room_commands
+from conflua.interfaces.cmds.session import session_commands
 from conflua.interfaces.dto import ApiResult
 from conflua.interfaces.errors import ConfluaClientError
 from conflua.interfaces.transport import RequestOpener
@@ -65,7 +68,10 @@ def _default_session_id(environ: Mapping[str, str] | None = None) -> str | None:
     cls=OutputGroup,
     commands=[
         mcp_server,
+        session_commands,
+        preferences_commands,
         codex_commands,
+        agy_commands,
         room_commands,
         channel_commands,
         member_commands,
@@ -131,7 +137,7 @@ def cli(
         opener=cast(RequestOpener | None, context.obj),
         session_id=session_id,
         channel_id=channel_id,
-        validate_url=context.invoked_subcommand != "codex",
+        validate_url=context.invoked_subcommand not in {"codex", "agy"},
     )
 
 

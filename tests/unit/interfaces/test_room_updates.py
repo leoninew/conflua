@@ -10,10 +10,12 @@ from conflua.application.dto.messages import MessageUpdatesQuery
 from conflua.application.dto.rooms import RoomActivity, RoomSummary
 from conflua.application.images.message_text import ImageMessageText
 from conflua.application.rooms.ports import RoomQueries
+from conflua.interfaces.http.channels.routes import router as channel_router
 from conflua.interfaces.http.exception_handlers import register_exception_handlers
 from conflua.interfaces.http.message_output import get_message_output
+from conflua.interfaces.http.messages.routes import router as message_router
+from conflua.interfaces.http.persistence import get_request_room_id
 from conflua.interfaces.http.rooms.dependencies import get_room_queries
-from conflua.interfaces.http.rooms.routes import channel_router
 
 
 @pytest.fixture
@@ -26,6 +28,8 @@ def updates_api() -> tuple[FastAPI, Mock]:
     )
     app = FastAPI()
     app.include_router(channel_router, prefix="/api")
+    app.include_router(message_router, prefix="/api")
+    app.dependency_overrides[get_request_room_id] = lambda: "room"
     app.dependency_overrides[get_room_queries] = lambda: queries
     app.dependency_overrides[get_message_output] = lambda: ImageMessageText(None, "channel")
     app.state.logger = logging.getLogger(__name__)
@@ -41,7 +45,7 @@ def request(app: FastAPI, path: str, body: object = None) -> httpx2.Response:
         ) as client:
             return await client.request(
                 "POST" if body is not None else "GET",
-                "/api/room/room/channel/channel/" + path,
+                "/api/channel/channel/" + path,
                 json=body,
             )
 

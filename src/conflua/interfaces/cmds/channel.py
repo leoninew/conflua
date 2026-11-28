@@ -1,23 +1,26 @@
+from typing import cast
+
 import click
 
+from conflua.domain.rooms.models import AgentRuntime
 from conflua.interfaces.client import ConfluaClient
-from conflua.interfaces.cmds._options import room_id_option
+from conflua.interfaces.cmds._options import channel_id_option, validate_keyword
 from conflua.interfaces.dto import ApiResult
 
 
 @click.group("channel", no_args_is_help=False)
 def channel_commands() -> None:
-    """频道与工作目录。"""
+    """频道、工作目录与频道状态。"""
 
 
-@channel_commands.command("list")
+@channel_commands.command("list", help="列出指定聊天室的频道")
 @click.argument("room_id")
 @click.pass_obj
 def channel_list(client: ConfluaClient, room_id: str) -> ApiResult:
     return client.channel_list(room_id)
 
 
-@channel_commands.command("create")
+@channel_commands.command("create", help="在指定聊天室创建频道")
 @click.argument("room_id")
 @click.option("--name", required=True)
 @click.option("--description", default="")
@@ -29,41 +32,103 @@ def channel_create(
     return client.channel_create(room_id, name, worktree, description)
 
 
-@channel_commands.command("get")
+@channel_commands.command("get", help="读取频道信息")
 @click.argument("channel_id")
-@room_id_option
 @click.pass_obj
-def channel_get(client: ConfluaClient, channel_id: str, room_id: str | None) -> ApiResult:
-    return client.channel_get(room_id, channel_id)
+def channel_get(client: ConfluaClient, channel_id: str) -> ApiResult:
+    return client.channel_get(channel_id)
 
 
-@channel_commands.command("archive")
+@channel_commands.command("archive", help="归档非默认频道")
 @click.argument("channel_id")
-@room_id_option
 @click.pass_obj
-def channel_archive(client: ConfluaClient, channel_id: str, room_id: str | None) -> ApiResult:
-    return client.channel_archive(room_id, channel_id)
+def channel_archive(client: ConfluaClient, channel_id: str) -> ApiResult:
+    return client.channel_archive(channel_id)
 
 
-@channel_commands.command("update")
+@channel_commands.command("update", help="修改频道名称和描述")
 @click.argument("channel_id")
-@room_id_option
 @click.option("--name", required=True)
 @click.option("--description", default="")
 @click.pass_obj
 def channel_update(
     client: ConfluaClient,
     channel_id: str,
-    room_id: str | None,
     name: str,
     description: str,
 ) -> ApiResult:
-    return client.channel_update(room_id, channel_id, name, description)
+    return client.channel_update(channel_id, name, description)
 
 
-@channel_commands.command("delete")
+@channel_commands.command("delete", help="删除非默认频道")
 @click.argument("channel_id")
-@room_id_option
 @click.pass_obj
-def channel_delete(client: ConfluaClient, channel_id: str, room_id: str | None) -> ApiResult:
-    return client.channel_delete(room_id, channel_id)
+def channel_delete(client: ConfluaClient, channel_id: str) -> ApiResult:
+    return client.channel_delete(channel_id)
+
+
+@channel_commands.command("snapshot", help="读取指定频道的资源快照和消息页")
+@channel_id_option
+@click.option("--member-id", help="筛选发送者或实际接收成员")
+@click.option("--keyword", callback=validate_keyword, help="正文中的字面子串，最多 200 字符")
+@click.option("--before-seq", type=click.IntRange(min=1))
+@click.option("--limit", type=click.IntRange(1, 200), default=50, show_default=True)
+@click.pass_obj
+def channel_snapshot(
+    client: ConfluaClient,
+    member_id: str | None,
+    keyword: str | None,
+    before_seq: int | None,
+    limit: int,
+) -> ApiResult:
+    return client.channel_snapshot(member_id, before_seq, limit, keyword=keyword)
+
+
+@channel_commands.command("metadata", help="读取当前频道资源和统计")
+@channel_id_option
+@click.pass_obj
+def channel_metadata(client: ConfluaClient) -> ApiResult:
+    return client.channel_metadata()
+
+
+@channel_commands.command("activity", help="读取当前频道活动摘要和事件游标")
+@channel_id_option
+@click.pass_obj
+def channel_activity(client: ConfluaClient) -> ApiResult:
+    return client.channel_activity()
+
+
+@channel_commands.command("events", help="补取当前频道事件")
+@channel_id_option
+@click.option("--after-event-id", type=int, default=0, show_default=True)
+@click.option("--limit", type=click.IntRange(1, 200), default=200, show_default=True)
+@click.pass_obj
+def channel_events(client: ConfluaClient, after_event_id: int, limit: int) -> ApiResult:
+    return client.channel_events(after_event_id, limit)
+
+
+@channel_commands.command("clear", help="清空当前频道消息和不可用成员")
+@channel_id_option
+@click.pass_obj
+def channel_clear(client: ConfluaClient) -> ApiResult:
+    return client.channel_clear()
+
+
+@channel_commands.command("skills", help="查询当前频道可用的技能目录")
+@channel_id_option
+@click.option("--force-reload", is_flag=True, help="强制重新扫描技能目录")
+@click.option(
+    "--runtime",
+    type=click.Choice(("codex", "antigravity")),
+    help="目标智能体运行时（省略时使用默认运行时）",
+)
+@click.pass_obj
+def channel_skills(
+    client: ConfluaClient,
+    force_reload: bool,
+    runtime: str | None,
+) -> ApiResult:
+    return client.channel_skills(
+        force_reload=force_reload,
+        runtime=cast(AgentRuntime | None, runtime),
+    )

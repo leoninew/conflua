@@ -54,6 +54,8 @@ def test_http_session_and_room_routes_forward_runtime_query(tmp_path: Path) -> N
         provider="antigravity",
         name="Agy",
         status="idle",
+        model="gemini-3-flash",
+        reasoning_effort="medium",
         cwd=str(tmp_path),
         runtime="antigravity",
     )
@@ -68,13 +70,15 @@ def test_http_session_and_room_routes_forward_runtime_query(tmp_path: Path) -> N
         )
     ]
 
+    capability_driver = Mock()
+    capability_driver.list_skills.return_value = {"skills": [], "errors": []}
     app = create_app(
         logging.getLogger("tests.runtime-http"),
         static_directory=tmp_path,
         database=db,
         session_driver=session_driver,
         queue_driver=Mock(),
-        capability_driver=Mock(),
+        capability_driver=capability_driver,
     )
     try:
         with TestClient(app) as client:
@@ -88,6 +92,8 @@ def test_http_session_and_room_routes_forward_runtime_query(tmp_path: Path) -> N
             )
             assert status_resp.status_code == 200
             assert status_resp.json()["runtime"] == "antigravity"
+            assert status_resp.json()["model"] == "gemini-3-flash"
+            assert status_resp.json()["reasoningEffort"] == "medium"
             session_driver.find_session.assert_called_once_with(
                 "11111111-1111-1111-1111-111111111111", runtime="antigravity"
             )
@@ -99,12 +105,22 @@ def test_http_session_and_room_routes_forward_runtime_query(tmp_path: Path) -> N
             default_ch = channels[0]["id"]
 
             sessions_resp = client.get(
-                f"/api/room/{room['id']}/channel/{default_ch}/session",
+                f"/api/channel/{default_ch}/session",
                 params={"runtime": "antigravity"},
             )
             assert sessions_resp.status_code == 200
             assert sessions_resp.json()[0]["runtime"] == "antigravity"
             assert session_driver.list_sessions.call_args.kwargs["runtime"] == "antigravity"
+
+            skills_resp = client.get(
+                f"/api/channel/{default_ch}/skills",
+                params={"runtime": "antigravity", "force_reload": "true"},
+            )
+            assert skills_resp.status_code == 200
+            assert capability_driver.list_skills.call_args.kwargs == {
+                "force_reload": True,
+                "runtime": "antigravity",
+            }
     finally:
         db.close()
 
@@ -126,11 +142,10 @@ def test_cli_runtime_flags_forward_to_client(
     monkeypatch.setattr(ConfluaClient, "member_sessions", make_stub("member_sessions"))
     monkeypatch.setattr(ConfluaClient, "member_bind", make_stub("member_bind"))
 
-    assert main(["codex", "session", "models", "--runtime", "antigravity", "-o", "json"]) == 0
+    assert main(["session", "models", "--runtime", "antigravity", "-o", "json"]) == 0
     assert (
         main(
             [
-                "codex",
                 "session",
                 "create",
                 "--cwd",
@@ -183,10 +198,10 @@ def test_cli_runtime_flags_forward_to_client(
     assert calls == [
         ("session_models", (), {"runtime": "antigravity"}),
         ("session_create", ("d:/proj", "gemini-3-flash"), {"runtime": "antigravity"}),
-        ("member_sessions", (None,), {"runtime": "antigravity"}),
+        ("member_sessions", (), {"runtime": "antigravity"}),
         (
             "member_bind",
-            (None, "m-1", "11111111-1111-1111-1111-111111111111"),
+            ("m-1", "11111111-1111-1111-1111-111111111111"),
             {"runtime": "antigravity"},
         ),
     ]
@@ -215,8 +230,6 @@ def test_mcp_accepts_runtime_parameters_for_antigravity() -> None:
         del timeout
         body = json.loads(request.data.decode("utf-8")) if isinstance(request.data, bytes) else None
         recorded.append((request.get_method(), request.full_url, body))
-        if "/api/channel/" in request.full_url:
-            return FakeResponse(200, {"X-Request-Id": "req-resolve"}, b'{"roomId":"room-1"}')
         return FakeResponse(200, {"X-Request-Id": "req-ok"}, b'{"ok":true}')
 
     client = ConfluaClient(
@@ -254,7 +267,7 @@ def test_mcp_accepts_runtime_parameters_for_antigravity() -> None:
     ) in recorded
     assert (
         "GET",
-        "http://127.0.0.1:9081/api/room/room-1/channel/ch-1/session?runtime=antigravity",
+        "http://127.0.0.1:9081/api/channel/ch-1/session?runtime=antigravity",
         None,
     ) in recorded
     add_bodies = [body for _m, url, body in recorded if url.endswith("/member/add")]
@@ -263,34 +276,484 @@ def test_mcp_accepts_runtime_parameters_for_antigravity() -> None:
     assert add_bodies[0]["session"]["runtime"] == "antigravity"
 
 
-def test_install_agy_script_skips_when_missing_and_validates_when_present(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_install_script_supports_agy_and_skips_missing_clients_with_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    script_path = Path(__file__).resolve().parents[3] / "scripts" / "install_agy.py"
-    spec = importlib.util.spec_from_file_location("install_agy", script_path)
+    import sys
+
+    script_path = Path(__file__).resolve().parents[3] / "scripts" / "install.py"
+    spec = importlib.util.spec_from_file_location("conflua_install", script_path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "conflua_install", module)
     spec.loader.exec_module(module)
 
-    plugin_dir = tmp_path / "plugin"
-    plugin_dir.mkdir()
+    plugin_dir = tmp_path / "plugins" / "conflua"
+    (plugin_dir / "skills" / "conflua").mkdir(parents=True)
+    (plugin_dir / "skills" / "conflua" / "SKILL.md").write_text("---\nname: conflua\n---\n")
+    (plugin_dir / "plugin.json").write_text(json.dumps({"name": "conflua"}), encoding="utf-8")
 
+    monkeypatch.setattr(module, "REPOSITORY_ROOT", tmp_path)
+    monkeypatch.setattr(module, "PLUGIN_PACKAGES", {"conflua": plugin_dir})
+    monkeypatch.setattr(module, "PLUGIN_MARKETPLACE_ROOT", tmp_path)
+
+    # When both codex and agy are absent (non-strict), skip cleanly with warning logs
     monkeypatch.setattr(module.shutil, "which", lambda _name: None)
-    assert module.run_install_agy("check", plugin_dir=plugin_dir) == 0
-    assert module.run_install_agy("apply", plugin_dir=plugin_dir) == 0
+    with caplog.at_level("WARNING"):
+        assert module.main(["plugin", "check", "--codex", "--agy"]) == 0
+        assert module.main(["plugin", "apply", "--codex", "--agy"]) == 0
+    assert any(
+        "client=codex" in rec.message and "action=skip" in rec.message for rec in caplog.records
+    )
+    assert any(
+        "client=agy" in rec.message and "action=skip" in rec.message for rec in caplog.records
+    )
 
+    # With --strict, missing required clients still fail
+    assert module.main(["plugin", "check", "--codex", "--agy", "--strict"]) == 1
+
+    # When only agy is present, skip codex and run agy validate/install/list
     executed: list[list[str]] = []
 
-    def fake_run(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
-        del check
+    def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         executed.append(list(cmd))
-        return subprocess.CompletedProcess(cmd, 0)
+        stdout = json.dumps([{"name": "conflua"}]) if cmd[1:3] == ["plugin", "list"] else ""
+        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
 
-    monkeypatch.setattr(module.shutil, "which", lambda _name: "C:/bin/agy.exe")
+    monkeypatch.setattr(
+        module.shutil,
+        "which",
+        lambda name: "C:/bin/agy.exe" if name == "agy" else None,
+    )
     monkeypatch.setattr(module.subprocess, "run", fake_run)
 
-    assert module.run_install_agy("apply", plugin_dir=plugin_dir) == 0
+    assert module.main(["plugin", "check", "--codex", "--agy"]) == 0
+    assert executed == [["C:/bin/agy.exe", "plugin", "validate", str(plugin_dir)]]
+
+    executed.clear()
+    assert module.main(["plugin", "apply", "--codex", "--agy"]) == 0
     assert executed == [
-        ["C:/bin/agy.exe", "plugin", "validate", str(plugin_dir.resolve())],
-        ["C:/bin/agy.exe", "plugin", "install", str(plugin_dir.resolve())],
+        ["C:/bin/agy.exe", "plugin", "validate", str(plugin_dir)],
+        ["C:/bin/agy.exe", "plugin", "install", str(plugin_dir)],
+        ["C:/bin/agy.exe", "plugin", "list", "--json"],
     ]
+
+
+def test_mcp_covers_preferences_capabilities_group_preserve_and_antigravity_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections.abc import Mapping
+    from dataclasses import dataclass
+    from urllib.request import Request
+
+    @dataclass
+    class FakeResponse:
+        status: int
+        headers: Mapping[str, str]
+        content: bytes
+
+        def read(self) -> bytes:
+            return self.content
+
+        def close(self) -> None:
+            pass
+
+    recorded: list[tuple[str, str, dict[str, Any] | None, str | None]] = []
+
+    def fake_opener(request: Request, *, timeout: float) -> HttpResponse:
+        del timeout
+        body = json.loads(request.data.decode("utf-8")) if isinstance(request.data, bytes) else None
+        recorded.append(
+            (
+                request.get_method(),
+                request.full_url,
+                body,
+                request.headers.get("X-conflua-session-id"),
+            )
+        )
+        if "/session/agy-env-session/member" in request.full_url:
+            return FakeResponse(200, {"X-Request-Id": "req-member"}, b'{"id":"member-self"}')
+        return FakeResponse(200, {"X-Request-Id": "req-ok"}, b'{"ok":true}')
+
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "agy-env-session")
+    client = ConfluaClient("http://127.0.0.1:9081", 5.0, opener=fake_opener)
+    server = create_mcp_server(client)
+
+    async def exercise() -> None:
+        results = [
+            await server.call_tool("preferences_get", {}),
+            await server.call_tool(
+                "preferences_update",
+                {
+                    "antigravity_path": "agy",
+                    "antigravity_permission": "sandbox-auto",
+                    "codex_permission": "workspace-write",
+                },
+            ),
+            await server.call_tool(
+                "channel_skills",
+                {"channel_id": "ch-1", "force_reload": True, "runtime": "antigravity"},
+            ),
+            await server.call_tool("member_mcp", {"channel_id": "ch-1", "member_id": "m-1"}),
+            await server.call_tool(
+                "member_group_delete",
+                {"channel_id": "ch-1", "group_id": "g-1", "close_session": False},
+            ),
+            await server.call_tool(
+                "member_add",
+                {
+                    "channel_id": "ch-1",
+                    "name": "Agy Thinker",
+                    "session": {
+                        "kind": "new",
+                        "model": "gemini-3-flash",
+                        "runtime": "antigravity",
+                        "reasoningEffort": "high",
+                    },
+                },
+            ),
+            await server.call_tool(
+                "message_publish",
+                {
+                    "channel_id": "ch-1",
+                    "publication_id": "pub-cap-1",
+                    "content": "请使用指定技能检查",
+                    "mentioned_member_ids": ["m-1"],
+                    "capabilities": [
+                        {"type": "skill", "id": "skill-1", "name": "dev-check"},
+                        {"type": "mcp_server", "id": "conflua", "name": "Conflua"},
+                    ],
+                },
+            ),
+        ]
+        for res in results:
+            assert hasattr(res, "content")
+            payload = json.loads(res.content[0].text)  # type: ignore[union-attr]
+            assert "error" not in payload
+
+    asyncio.run(exercise())
+
+    assert all(session_header == "agy-env-session" for *_rest, session_header in recorded)
+    assert ("GET", "http://127.0.0.1:9081/api/preferences", None, "agy-env-session") in recorded
+    patch_pref = next(
+        body for m, url, body, _s in recorded if m == "PATCH" and "/preferences" in url
+    )
+    assert patch_pref == {
+        "agents": {
+            "codex": {"permission": "workspace-write"},
+            "antigravity": {"path": "agy", "permission": "sandbox-auto"},
+        }
+    }
+    assert any(
+        m == "GET"
+        and url
+        == "http://127.0.0.1:9081/api/channel/ch-1/skills?force_reload=true&runtime=antigravity"
+        for m, url, _b, _s in recorded
+    )
+    assert any(
+        m == "GET" and url == "http://127.0.0.1:9081/api/channel/ch-1/member/m-1/mcp"
+        for m, url, _b, _s in recorded
+    )
+    assert any(
+        m == "DELETE"
+        and url
+        == "http://127.0.0.1:9081/api/channel/ch-1/member/group/g-1?confirm_contents=true&close_session=false"
+        for m, url, _b, _s in recorded
+    )
+    add_body = next(body for _m, url, body, _s in recorded if url.endswith("/member/add"))
+    assert add_body is not None
+    assert add_body["session"] == {
+        "kind": "new",
+        "model": "gemini-3-flash",
+        "runtime": "antigravity",
+        "reasoningEffort": "high",
+    }
+    publish_body = next(body for _m, url, body, _s in recorded if url.endswith("/message"))
+    assert publish_body is not None
+    assert publish_body["capabilities"] == [
+        {"type": "skill", "id": "skill-1", "name": "dev-check"},
+        {"type": "mcp_server", "id": "conflua", "name": "Conflua"},
+    ]
+
+
+def test_cli_atomic_session_preferences_capabilities_and_seq_commands(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    def make_stub(name: str) -> Any:
+        def stub(_self: ConfluaClient, *args: Any, **kwargs: Any) -> ApiResult:
+            calls.append((name, args, kwargs))
+            return ApiResult({"ok": name}, "req-cli")
+
+        return stub
+
+    for method in (
+        "session_models",
+        "session_create",
+        "session_get",
+        "session_close",
+        "session_bindings",
+        "preferences_get",
+        "preferences_update",
+        "channel_skills",
+        "member_mcp",
+        "member_group_delete",
+        "message_get",
+        "message_publish",
+        "queue_delete",
+        "delivery_list",
+        "delivery_get",
+    ):
+        monkeypatch.setattr(ConfluaClient, method, make_stub(method))
+
+    sid = "11111111-1111-1111-1111-111111111111"
+    assert main(["session", "models", "--runtime", "antigravity", "-o", "json"]) == 0
+    assert (
+        main(
+            [
+                "session",
+                "create",
+                "--cwd",
+                "d:/proj",
+                "-m",
+                "gemini-3-flash",
+                "--runtime",
+                "antigravity",
+                "--reasoning-effort",
+                "high",
+                "-o",
+                "json",
+            ]
+        )
+        == 0
+    )
+    assert main(["session", "get", sid, "--runtime", "antigravity", "-o", "json"]) == 0
+    assert main(["session", "close", sid]) == 0
+    assert main(["session", "bindings", sid]) == 0
+    assert main(["preferences", "get"]) == 0
+    assert (
+        main(
+            [
+                "preferences",
+                "update",
+                "--antigravity-path",
+                "agy",
+                "--antigravity-permission",
+                "plan",
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "--channel-id",
+                "ch-1",
+                "channel",
+                "skills",
+                "--force-reload",
+                "--runtime",
+                "antigravity",
+            ]
+        )
+        == 0
+    )
+    assert main(["--channel-id", "ch-1", "member", "mcp", "m-1"]) == 0
+    assert (
+        main(
+            [
+                "--channel-id",
+                "ch-1",
+                "member",
+                "group",
+                "delete",
+                "g-1",
+                "--confirm-contents",
+                "--no-close-session",
+            ]
+        )
+        == 0
+    )
+    assert main(["--channel-id", "ch-1", "message", "get", "--message-seq", "5"]) == 0
+    assert (
+        main(
+            [
+                "--channel-id",
+                "ch-1",
+                "message",
+                "publish",
+                "--publication-id",
+                "pub-1",
+                "--content",
+                "hi",
+                "--mention",
+                "m-1",
+                "--skill",
+                "skill-1=dev-check",
+                "--mcp-server",
+                "conflua",
+            ]
+        )
+        == 0
+    )
+    assert main(["--channel-id", "ch-1", "queue", "delete", "--message-seq", "5"]) == 0
+    assert main(["--channel-id", "ch-1", "delivery", "list", "--message-seq", "5"]) == 0
+    assert main(["--channel-id", "ch-1", "delivery", "get", "del-1", "--message-seq", "5"]) == 0
+    assert main(["--channel-id", "ch-1", "delivery", "get", "msg-1", "del-1"]) == 0
+    # CLI keeps atomic boundary: composed member add / member remove are not CLI commands
+    assert main(["--channel-id", "ch-1", "member", "add"]) == 2
+    assert main(["--channel-id", "ch-1", "member", "remove", "m-1"]) == 2
+    _ = capsys.readouterr()
+
+    assert calls[0] == ("session_models", (), {"runtime": "antigravity"})
+    assert calls[1] == (
+        "session_create",
+        ("d:/proj", "gemini-3-flash"),
+        {"runtime": "antigravity", "reasoning_effort": "high"},
+    )
+    assert calls[2] == ("session_get", (sid,), {"runtime": "antigravity"})
+    assert calls[3] == ("session_close", (sid,), {})
+    assert calls[4] == ("session_bindings", (sid,), {})
+    assert calls[5] == ("preferences_get", (), {})
+    assert calls[6] == (
+        "preferences_update",
+        (),
+        {
+            "language": None,
+            "theme": None,
+            "codex_path": None,
+            "codex_permission": None,
+            "antigravity_path": "agy",
+            "antigravity_permission": "plan",
+        },
+    )
+    assert calls[7] == (
+        "channel_skills",
+        (),
+        {"force_reload": True, "runtime": "antigravity"},
+    )
+    assert calls[8] == ("member_mcp", ("m-1",), {})
+    assert calls[9] == (
+        "member_group_delete",
+        ("g-1",),
+        {"confirm_contents": True, "close_session": False},
+    )
+    assert calls[10] == ("message_get", (None,), {"message_seq": 5})
+    pub_call = calls[11]
+    assert pub_call[0] == "message_publish"
+    caps = pub_call[2]["capabilities"]
+    assert [c.model_dump() for c in caps] == [
+        {"id": "skill-1", "name": "dev-check", "type": "skill"},
+        {"id": "conflua", "name": "conflua", "type": "mcp_server"},
+    ]
+    assert calls[12] == ("queue_delete", (None,), {"message_seq": 5})
+    assert calls[13] == ("delivery_list", (None, None, None), {"message_seq": 5})
+    assert calls[14] == ("delivery_get", (None, "del-1"), {"message_seq": 5})
+    assert calls[15] == ("delivery_get", ("msg-1", "del-1"), {})
+
+
+def test_cli_and_mcp_local_agy_diagnostics_work_without_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from conflua.domain.rooms.rules import normalize_workspace_path
+    from conflua.infrastructure.antigravity.driver import AntigravityRuntimeAdapter
+
+    sid = "11111111-1111-4111-8111-111111111111"
+    working_path = normalize_workspace_path(str(tmp_path))
+
+    monkeypatch.setattr(
+        AntigravityRuntimeAdapter,
+        "list_models",
+        lambda _self: [
+            SessionModelOption(
+                id="gemini-3-flash",
+                model="gemini-3-flash",
+                display_name="Gemini 3 Flash",
+                description="",
+                default_reasoning_effort="medium",
+                supported_reasoning_efforts=["low", "medium", "high"],
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        AntigravityRuntimeAdapter,
+        "list_sessions",
+        lambda _self, path: [
+            SessionInfo(
+                id=sid,
+                provider="antigravity",
+                name="Local Agy",
+                status="idle",
+                cwd=path,
+                runtime="antigravity",
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        AntigravityRuntimeAdapter,
+        "find_session",
+        lambda _self, target_id: (
+            SessionInfo(
+                id=sid,
+                provider="antigravity",
+                name="Local Agy",
+                status="idle",
+                cwd=working_path,
+                runtime="antigravity",
+            )
+            if target_id == sid
+            else None
+        ),
+    )
+    monkeypatch.setenv("CONFLUA_URL", "invalid-http-address")
+
+    assert main(["agy", "models", "-o", "json"]) == 0
+    models_out = json.loads(capsys.readouterr().out)
+    assert models_out["requestId"] is None
+    assert models_out["data"][0]["model"] == "gemini-3-flash"
+    assert models_out["data"][0]["supportedReasoningEfforts"] == ["low", "medium", "high"]
+
+    assert main(["agy", "models"]) == 0
+    assert "gemini-3-flash" in capsys.readouterr().out
+
+    assert main(["agy", "session", "list", "--cwd", str(tmp_path), "-o", "json"]) == 0
+    list_out = json.loads(capsys.readouterr().out)
+    assert list_out == {
+        "requestId": None,
+        "data": [{"id": sid, "name": "Local Agy", "cwd": working_path, "status": "idle"}],
+    }
+
+    assert main(["agy", "session", "get", sid, "--cwd", str(tmp_path), "-o", "json"]) == 0
+    get_out = json.loads(capsys.readouterr().out)
+    assert get_out["data"]["runtime"] == "antigravity"
+    assert get_out["data"]["status"] == "idle"
+
+
+def test_cli_local_codex_models_works_without_server(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from conflua.interfaces import codex_local
+
+    driver = Mock()
+    driver.list_models.return_value = [
+        SessionModelOption(
+            id="gpt-5-codex",
+            model="gpt-5-codex",
+            display_name="GPT-5 Codex",
+            description="Codex model",
+            default_reasoning_effort="high",
+            supported_reasoning_efforts=["low", "medium", "high"],
+        )
+    ]
+    monkeypatch.setattr(codex_local, "_driver", lambda: driver)
+    monkeypatch.setenv("CONFLUA_URL", "invalid-http-address")
+
+    assert main(["codex", "models", "-o", "json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["requestId"] is None
+    assert out["data"][0]["model"] == "gpt-5-codex"
+    assert out["data"][0]["defaultReasoningEffort"] == "high"
+
+    assert main(["codex", "models"]) == 0
+    assert "gpt-5-codex" in capsys.readouterr().out

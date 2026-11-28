@@ -82,3 +82,13 @@ def test_driver_failure_has_a_safe_public_error(room_scope: MagicMock) -> None:
     with pytest.raises(CapabilityUnavailableError, match="无法读取能力目录") as caught:
         CapabilityService(room_scope, driver).skills("conflua")
     assert "secret-token" not in str(caught.value)
+
+
+def test_skills_forwards_explicit_runtime_to_driver(room_scope: MagicMock) -> None:
+    driver = Mock(spec=CapabilityDriver)
+    skills = SkillCatalog(skills=[], errors=[])
+    driver.list_skills.return_value = skills
+    assert CapabilityService(room_scope, driver).skills("conflua", runtime="antigravity") is skills
+    driver.list_skills.assert_called_once_with(
+        "d:/project", force_reload=False, runtime="antigravity"
+    )

@@ -1,11 +1,11 @@
-"""MCP adapter for the Conflua HTTP client and local shared Codex daemon queries."""
+"""MCP adapter for the Conflua HTTP client and local Codex waiting-queue diagnostics."""
 
 import inspect
 import json
+import os
 from collections.abc import Awaitable, Callable
 from functools import wraps
 from typing import Any, cast, get_type_hints
-from urllib.parse import quote
 from uuid import UUID
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -19,7 +19,7 @@ from mcp.types import (
 )
 from starlette.concurrency import run_in_threadpool
 
-from conflua.application.dto.channels import ChannelId
+from conflua.domain.rooms.models import CapabilityReference
 from conflua.interfaces import codex_local
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.dto import ApiResult
@@ -27,44 +27,40 @@ from conflua.interfaces.errors import ConfluaClientError
 
 READ_TOOLS = frozenset(
     {
+        "preferences_get",
         "room_list",
-        "room_get",
-        "activity",
-        "queue_list",
-        "room_metadata",
-        "room_events",
-        "member_list",
+        "channel_list",
+        "channel_get",
+        "channel_skills",
         "member_tree",
         "member_catalog",
         "member_model",
+        "member_mcp",
         "message_list",
         "message_get",
-        "message_updates",
-        "publication_get",
-        "delivery_list",
-        "delivery_get",
-        "channel_list",
-        "channel_get",
-        "image_read",
+        "message_publication_get",
+        "queue_list",
+        "codex_queue_list",
         "session_get",
         "session_models",
         "session_bindings",
-        "codex_session_list",
-        "codex_session_get",
-        "codex_queue_list",
     }
 )
 
 WRITE_TOOLS = frozenset(
     {
+        "preferences_update",
         "room_create",
         "room_update",
         "room_delete",
-        "room_clear",
+        "channel_create",
+        "channel_archive",
+        "channel_update",
+        "channel_delete",
+        "channel_clear",
         "queue_clear",
-        "queue_delete_message",
+        "queue_delete",
         "member_sessions",
-        "member_create",
         "member_add",
         "member_update",
         "member_group_create",
@@ -72,7 +68,6 @@ WRITE_TOOLS = frozenset(
         "member_group_delete",
         "member_interrupt",
         "member_model_update",
-        "member_delete",
         "member_remove",
         "member_bind",
         "member_unbind",
@@ -80,12 +75,29 @@ WRITE_TOOLS = frozenset(
         "session_close",
         "member_context",
         "message_publish",
-        "channel_issue_id",
+        "image_upload",
+    }
+)
+
+UNSCOPED_TOOLS = frozenset(
+    {
+        "preferences_get",
+        "preferences_update",
+        "room_list",
+        "room_create",
+        "room_update",
+        "room_delete",
+        "channel_list",
+        "channel_get",
         "channel_create",
         "channel_archive",
         "channel_update",
         "channel_delete",
-        "image_upload",
+        "session_create",
+        "session_get",
+        "session_models",
+        "session_close",
+        "session_bindings",
     }
 )
 
@@ -94,27 +106,7 @@ def _tool_handler(
     action: Callable[..., ApiResult],
     client: ConfluaClient,
 ) -> Callable[..., Awaitable[CallToolResult]]:
-    optional_room_tools = {
-        "channel_get",
-        "channel_archive",
-        "channel_update",
-        "channel_delete",
-    }
-    scoped = action.__name__ not in {
-        "room_list",
-        "room_create",
-        "room_update",
-        "room_delete",
-        "channel_list",
-        "channel_create",
-        "session_create",
-        "session_get",
-        "session_models",
-        "session_close",
-        "session_bindings",
-        *optional_room_tools,
-    }
-    optional_room_only = action.__name__ in optional_room_tools
+    scoped = action.__name__ not in UNSCOPED_TOOLS
 
     @wraps(action)
     async def handle(ctx: Context[None, Any], **arguments: Any) -> CallToolResult:
@@ -122,39 +114,21 @@ def _tool_handler(
             caller = _caller(client, ctx)
             if scoped:
                 caller = caller.for_channel(arguments.pop("channel_id"))
-            if (scoped or optional_room_only) and (
-                "room_id" not in arguments and "room_id" in inspect.signature(action).parameters
-            ):
-                arguments["room_id"] = None
             return cast(ApiResult, getattr(caller, action.__name__)(**arguments))
 
         return await _invoke(invoke)
 
     annotations = get_type_hints(action, include_extras=True)
-    parameters: list[inspect.Parameter] = []
-    optional_room = False
-    for parameter in inspect.signature(action).parameters.values():
-        annotation = annotations.get(parameter.name, parameter.annotation)
-        if (scoped or optional_room_only) and parameter.name == "room_id":
-            optional_room = True
-            annotations["room_id"] = str | None
-            continue
-        parameters.append(parameter.replace(annotation=annotation))
+    parameters: list[inspect.Parameter] = [
+        parameter.replace(annotation=annotations.get(parameter.name, parameter.annotation))
+        for parameter in inspect.signature(action).parameters.values()
+    ]
     parameters.append(
         inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context[None, Any])
     )
     if scoped:
         parameters.append(
             inspect.Parameter("channel_id", inspect.Parameter.KEYWORD_ONLY, annotation=str)
-        )
-    if optional_room:
-        parameters.append(
-            inspect.Parameter(
-                "room_id",
-                inspect.Parameter.KEYWORD_ONLY,
-                default=None,
-                annotation=str | None,
-            )
         )
     handle.__dict__["__signature__"] = inspect.signature(action).replace(parameters=parameters)
     handle.__annotations__ = {
@@ -187,9 +161,19 @@ def _caller(client: ConfluaClient, ctx: Context[None, Any]) -> ConfluaClient:
         meta = ctx.request_context.meta
     except ValueError:
         meta = None
-    session_id = meta.get("threadId") if meta else None
+    session_id: object = None
+    if meta:
+        for key in ("threadId", "conversationId", "sessionId"):
+            candidate = meta.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                session_id = candidate.strip()
+                break
     if not isinstance(session_id, str) or not session_id:
         session_id = client.session_id
+    if not session_id:
+        env_session = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+        if env_session and env_session.strip():
+            session_id = env_session.strip()
     if not session_id:
         raise ConfluaClientError(2, "session_required", "MCP 调用缺少会话上下文")
     return client.for_session(session_id)
@@ -200,8 +184,10 @@ class ConfluaMCPServer(MCPServer[None]):
         self, name: str, arguments: dict[str, Any], context: Context[None, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
         strict_tools = {
+            "preferences_update",
             "queue_clear",
-            "member_create",
+            "channel_skills",
+            "member_mcp",
             "member_add",
             "member_update",
             "member_group_create",
@@ -209,7 +195,7 @@ class ConfluaMCPServer(MCPServer[None]):
             "member_group_delete",
             "member_bind",
             "member_unbind",
-            "member_delete",
+            "member_model_update",
             "member_remove",
             "session_create",
             "session_get",
@@ -218,8 +204,6 @@ class ConfluaMCPServer(MCPServer[None]):
             "session_bindings",
         }
         local_tools = {
-            "codex_session_list": codex_local.list_sessions,
-            "codex_session_get": codex_local.get_session,
             "codex_queue_list": codex_local.list_queue,
         }
         if name in strict_tools or name in local_tools:
@@ -229,7 +213,7 @@ class ConfluaMCPServer(MCPServer[None]):
             )
             parameters = inspect.signature(action).parameters
             allowed = parameters.keys() - {"self"}
-            if "room_id" in allowed:
+            if name in strict_tools and name not in UNSCOPED_TOOLS:
                 allowed.add("channel_id")
             if arguments.keys() - allowed:
                 raise MCPError(code=INVALID_PARAMS, message=f"Unknown {name} arguments")
@@ -240,71 +224,44 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
     server = ConfluaMCPServer(
         "conflua",
         instructions=(
-            "Use the conflua skill to collaborate. Member tools resolve your identity from "
-            "the MCP request's session context (Codex threadId or CONFLUA_SESSION_ID) and "
-            "channel_id (room_id is optional and resolved from channel_id when omitted). "
-            "Use member_catalog to "
-            "discover members, including the human member named 用户. Use channel_list "
-            "to discover channels; pass channel_id explicitly for channel operations. "
-            "For a new channel, first use channel_issue_id, then call channel_create once with "
-            "that ID. For an unknown outcome, use channel_get with the same ID. "
-            "To add a member, call member_add once with channel_id, name and session "
-            "(room_id is optional and resolved from channel_id when omitted): "
-            "{kind: new, model: MODEL, runtime: codex|antigravity} or "
-            "{kind: existing, id: SESSION_ID, runtime: codex|antigravity}. "
-            "runtime defaults to codex when omitted. "
-            "Use session_models(runtime=...) to discover available models for new sessions. "
-            "codex_session_list, codex_session_get and codex_queue_list query the shared daemon "
-            "on the MCP host without room, channel or caller identity. cwd is local to that host; "
-            "list defaults to the MCP process directory and get/queue accept optional cwd checks. "
-            "session_get queries the Conflua server instead. Use member_sessions(channel_id, "
-            "runtime=...) to choose candidates for the target channel, especially when the server "
-            "is remote. "
-            "session_create, member_create and member_bind remain available for explicit "
-            "composition. member_create alone creates an unbound member. "
-            "To remove a member, call member_remove once with channel_id and member_id "
-            "(room_id is optional). "
-            "It closes the bound session by default; use close_session=false to preserve it. "
-            "A partial error includes the removed member and the sessionClose outcome. "
-            "Continue with the session only; do not repeat member_remove. "
-            "If a write reports unknown, query the original ID before taking any action and do "
-            "not retry create, bind, unbind or close blindly. "
-            "Publish explicit messages "
-            "using member or group IDs; ordinary model output is not published. "
-            "Use member_tree to find groups; a group targets all eligible descendant members. "
-            "message_publish rejects empty targets before HTTP. "
-            "Use member_interrupt and member_model_update for member control. "
-            "activity and message_updates are channel-scoped; image_upload reads a local path "
-            "and returns URL metadata, while image_read returns the binary endpoint URL. "
-            "Human recipients never enter agent delivery queues. queue_list reads active "
-            "unfinished Conflua deliveries; codex_queue_list reads local Codex waiting IDs "
-            "without content. "
-            "delivery_list and delivery_get preserve history, including deletedAt. "
-            "queue_clear defaults to Conflua only. Set clear_codex=true only when authorized to "
-            "delete matching waiting Codex items. It does not interrupt running turns. "
-            "Do not infer task completion from queued, received or an empty queue. "
-            "Retain publication_id and look up unknown publications without retry; do not blindly "
-            "retry a queue_clear with an unknown outcome."
+            "Use the conflua skill to collaborate across Codex and Antigravity sessions. "
+            "Member tools resolve your identity from the MCP request's session context "
+            "(Codex threadId, Antigravity conversationId/ANTIGRAVITY_CONVERSATION_ID, or "
+            "CONFLUA_SESSION_ID) and channel_id. "
+            "Use member_catalog to discover your room, workingPath, identity and active peers "
+            "(including the human member named 用户), and member_tree to inspect groups and all "
+            "members. "
+            "Use channel_list to discover channels; pass channel_id explicitly for channel "
+            "operations. channel_create issues a channel ID automatically when omitted; for an "
+            "unknown outcome, inspect error.channelId with channel_get instead of creating again. "
+            "Use preferences_get and preferences_update to read or configure language, theme, "
+            "and Codex/Antigravity executable paths and permission modes. "
+            "To add a member, call member_add with channel_id, name and optional session: "
+            "{kind: new, model: MODEL, runtime: codex|antigravity, reasoningEffort: EFFORT?}, "
+            "{kind: existing, id: SESSION_ID, runtime: codex|antigravity}, or omit session to "
+            "create an unbound member. Use session_models(runtime=...) for new-session models "
+            "and reasoning efforts, and member_sessions(channel_id, runtime=...) for existing "
+            "session candidates. "
+            "To remove a member, call member_remove(channel_id, member_id). It closes the bound "
+            "session by default; pass close_session=false to preserve it. On partial failure, "
+            "handle session closure via session_get/session_close instead of repeating removal. "
+            "member_group_delete also accepts close_session=false. "
+            "Use member_unbind and member_bind to rebind an existing member without changing its "
+            "ID, and member_interrupt / member_model / member_model_update for runtime control. "
+            "Use channel_skills(channel_id, runtime=...) and member_mcp(channel_id, member_id) "
+            "to inspect available capabilities. Publish explicit messages with member or group "
+            "IDs and optional capabilities (skill/mcp_server); ordinary model output is not "
+            "published. Retain publication_id and look up unknown publications with "
+            "message_publication_get. "
+            "message_get(channel_id, message_id|message_seq) returns the saved message together "
+            "with its full persisted delivery history (including deletedAt). "
+            "queue_list reads active unfinished Conflua deliveries; queue_delete clears one "
+            "message; queue_clear clears matching deliveries (set clear_codex=true only when "
+            "authorized). codex_queue_list queries the MCP host's local Codex daemon waiting IDs "
+            "without Conflua context. Do not infer task completion from queued, received or an "
+            "empty queue."
         ),
     )
-
-    async def codex_session_list(cwd: str = ".") -> CallToolResult:
-        """List unarchived sessions in an exact directory on the MCP host's shared daemon.
-
-        cwd defaults to the MCP process directory; subdirectories are excluded.
-        Returns id, name, status and daemonStatus. open is local runtime evidence,
-        not confirmation that the daemon can use the session. No Conflua context is required.
-        """
-        return await _invoke(lambda: ApiResult(codex_local.list_sessions(cwd), None))
-
-    async def codex_session_get(session_id: UUID, cwd: str | None = None) -> CallToolResult:
-        """Inspect a session on the MCP host's shared daemon, including archived history.
-
-        Requires a full UUID. Optional cwd checks the exact local directory.
-        Returns directory, model, daemonStatus, status and statusSource.
-        Use session_get for Conflua server state. No Conflua context is required.
-        """
-        return await _invoke(lambda: ApiResult(codex_local.get_session(session_id, cwd), None))
 
     async def codex_queue_list(session_id: UUID, cwd: str | None = None) -> CallToolResult:
         """List local Codex waiting IDs and clientUserMessageId, without message content.
@@ -320,18 +277,13 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             )
         )
 
-    async def member_catalog(
-        channel_id: str, ctx: Context[None, Any], room_id: str | None = None
-    ) -> CallToolResult:
+    async def member_catalog(channel_id: str, ctx: Context[None, Any]) -> CallToolResult:
         """Discover your room/project context, member identity and peers."""
-        return await _invoke(
-            lambda: _caller(client, ctx).for_channel(channel_id).member_catalog(room_id)
-        )
+        return await _invoke(lambda: _caller(client, ctx).for_channel(channel_id).member_catalog())
 
     async def member_context(
         channel_id: str,
         ctx: Context[None, Any],
-        room_id: str | None = None,
         message_id: str | None = None,
         message_seq: int | None = None,
         keyword: str | None = None,
@@ -348,7 +300,6 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                 _caller(client, ctx)
                 .for_channel(channel_id)
                 .member_context(
-                    room_id,
                     message_id=message_id,
                     message_seq=message_seq,
                     keyword=keyword,
@@ -364,16 +315,18 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
         publication_id: str,
         content: str,
         ctx: Context[None, Any],
-        room_id: str | None = None,
         mentioned_member_ids: list[str] | None = None,
         reply_to_message_id: str | None = None,
         reply_to_message_seq: int | None = None,
         mentioned_group_ids: list[str] | None = None,
+        capabilities: list[CapabilityReference] | None = None,
     ) -> CallToolResult:
         """Publish as yourself to explicit members or groups discovered through member_tree.
         Group targets include eligible members in every descendant group.
+        Optional capabilities attach skill or MCP server references discovered via
+        channel_skills or member_mcp.
         Mention the human member named 用户 to reply to the user, even with no other Agent present.
-        Human recipients are shown in the room and never enter the Codex queue.
+        Human recipients are shown in the room and never enter agent delivery queues.
         Retain publication_id for lookup. References do not inherit targets. Saved is not received.
         """
         return await _invoke(
@@ -381,75 +334,33 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                 _caller(client, ctx)
                 .for_channel(channel_id)
                 .message_publish(
-                    room_id,
                     publication_id,
                     content,
                     mentioned_member_ids,
                     reply_to_message_id,
                     mentioned_group_ids=mentioned_group_ids,
                     reply_to_message_seq=reply_to_message_seq,
+                    capabilities=capabilities,
                 )
             )
         )
 
-    async def publication_get(
-        channel_id: str, publication_id: str, ctx: Context[None, Any], room_id: str | None = None
+    async def message_publication_get(
+        channel_id: str, publication_id: str, ctx: Context[None, Any]
     ) -> CallToolResult:
         """Find your original saved publication without sending again."""
         return await _invoke(
             lambda: (
-                _caller(client, ctx)
-                .for_channel(channel_id)
-                .publication_get(room_id, publication_id)
+                _caller(client, ctx).for_channel(channel_id).message_publication_get(publication_id)
             )
         )
-
-    async def channel_issue_id(room_id: ChannelId, ctx: Context[None, Any]) -> CallToolResult:
-        """Issue a channel ID without creating a channel or worktree."""
-        return await _invoke(
-            lambda: _caller(client, ctx).request(
-                "POST", f"/api/room/{quote(room_id, safe='')}/channel/issue-id"
-            )
-        )
-
-    async def channel_create(
-        room_id: ChannelId,
-        channel_id: ChannelId,
-        name: str,
-        ctx: Context[None, Any],
-        use_worktree: bool = False,
-        description: str = "",
-    ) -> CallToolResult:
-        """Create once with an issued ID; look it up with channel_get if the outcome is unknown."""
-
-        def create() -> ApiResult:
-            try:
-                return _caller(client, ctx).request(
-                    "POST",
-                    f"/api/room/{quote(room_id, safe='')}/channel",
-                    body={
-                        "channelId": channel_id,
-                        "name": name,
-                        "description": description,
-                        "useWorktree": use_worktree,
-                    },
-                )
-            except ConfluaClientError as exc:
-                exc.error["channelId"] = channel_id
-                raise
-
-        return await _invoke(create)
 
     custom_tools: dict[str, Callable[..., Awaitable[CallToolResult]]] = {
-        "codex_session_list": codex_session_list,
-        "codex_session_get": codex_session_get,
         "codex_queue_list": codex_queue_list,
-        "channel_issue_id": channel_issue_id,
-        "channel_create": channel_create,
         "member_catalog": member_catalog,
         "member_context": member_context,
         "message_publish": message_publish,
-        "publication_get": publication_get,
+        "message_publication_get": message_publication_get,
     }
     for name in sorted(READ_TOOLS | WRITE_TOOLS):
         handler = (
@@ -468,8 +379,8 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                 or name
                 in {
                     "queue_clear",
-                    "queue_delete_message",
-                    "room_clear",
+                    "queue_delete",
+                    "channel_clear",
                     "member_unbind",
                     "member_remove",
                     "session_close",
@@ -487,8 +398,6 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                     "session_close",
                     "queue_clear",
                     "image_upload",
-                    "codex_session_list",
-                    "codex_session_get",
                     "codex_queue_list",
                 },
             ),

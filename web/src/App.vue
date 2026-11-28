@@ -19,7 +19,7 @@
         <KeepAlive :max="1">
           <component
             :is="Component"
-            :key="route.params.roomId ? roomCacheKey(String(route.params.roomId)) : route.path"
+            :key="route.name === 'preferences' ? 'preferences' : 'room-workbench'"
           />
         </KeepAlive>
       </RouterView>
@@ -38,7 +38,6 @@
   import AppToasts from "@/components/AppToasts.vue";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
   import { translateMessage } from "@/i18n";
-  import { roomCacheKey } from "@/services/cacheKeys";
   import { usePreferencesStore } from "@/stores/preferences";
 
   const { t } = useI18n();

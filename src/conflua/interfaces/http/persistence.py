@@ -20,12 +20,27 @@ def get_channel_id(connection: HTTPConnection) -> str | None:
 ChannelIdDependency = Annotated[str | None, Depends(get_channel_id)]
 
 
+def resolve_channel_room_id(
+    connection: HTTPConnection, scope: RepositoryScope[Repositories], channel_id: str
+) -> str:
+    cached = getattr(connection.state, "resolved_room_id", None)
+    if isinstance(cached, str):
+        return cached
+    with scope.read() as repos:
+        room_id = repos.channels.room_id_for_channel(channel_id)
+        repos.rooms.room(room_id)
+    connection.state.resolved_room_id = room_id
+    return room_id
+
+
 def validate_caller(
     connection: HTTPConnection, scope: RepositoryScope[Repositories], channel_id: str | None
 ) -> None:
     session_id = connection.headers.get("X-Conflua-Session-Id")
-    room_id = connection.path_params.get("room_id")
-    if session_id and room_id and channel_id:
+    if session_id and channel_id:
+        room_id = connection.path_params.get("room_id") or resolve_channel_room_id(
+            connection, scope, channel_id
+        )
         RoomReader(scope, channel_id=channel_id).member_for_session(room_id, session_id)
 
 
@@ -64,6 +79,22 @@ def get_request_scope(request: Request) -> RepositoryScope[Repositories]:
 
 
 RequestScopeDependency = Annotated[RepositoryScope[Repositories], Depends(get_request_scope)]
+
+
+def get_request_room_id(request: Request, scope: RequestScopeDependency) -> str:
+    channel_id = request.path_params["channel_id"]
+    return resolve_channel_room_id(request, scope, channel_id)
+
+
+RequestRoomIdDependency = Annotated[str, Depends(get_request_room_id)]
+
+
+def get_independent_room_id(connection: HTTPConnection, scope: IndependentScopeDependency) -> str:
+    channel_id = connection.path_params["channel_id"]
+    return resolve_channel_room_id(connection, scope, channel_id)
+
+
+IndependentRoomIdDependency = Annotated[str, Depends(get_independent_room_id)]
 
 
 def get_context_service(request: Request, scope: RequestScopeDependency) -> ContextService:

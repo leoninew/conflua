@@ -164,7 +164,7 @@ def test_codex_session_list_reports_daemon_failure(
     assert "internal connection detail" not in output.err
 
 
-def test_codex_session_create_uses_server_and_returns_model_identity(
+def test_session_create_uses_server_and_codex_group_stays_local_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     session_id = "01234567-89ab-cdef-0123-456789abcdef"
@@ -192,7 +192,6 @@ def test_codex_session_create_uses_server_and_returns_model_identity(
     assert (
         main(
             [
-                "codex",
                 "session",
                 "create",
                 "--cwd",
@@ -206,6 +205,14 @@ def test_codex_session_create_uses_server_and_returns_model_identity(
         == 0
     )
     assert json.loads(capsys.readouterr().out)["data"] == data
+
+    # Server session management commands are no longer duplicated under `codex session`
+    assert main(["codex", "session", "create", "--cwd", str(tmp_path), "-m", "x"]) == 2
+    assert main(["codex", "session", "models"]) == 2
+    assert main(["codex", "session", "close", session_id]) == 2
+    assert main(["codex", "session", "bindings", session_id]) == 2
+    assert main(["codex", "session", "get", session_id, "--server"]) == 2
+    _ = capsys.readouterr()
 
 
 def test_codex_session_get_reports_directory_model_and_runtime_evidence(

@@ -12,8 +12,7 @@ class ImageService:
     def upload(self, room_id: str, content: bytes) -> UploadedImage:
         self.queries.metadata(room_id)
         image = self.images.save(room_id, content)
-        prefix = f"/api/room/{room_id}/channel/{self.channel_id}"
-        url = f"{prefix}/image/{image.id}"
+        url = f"/api/channel/{self.channel_id}/image/{image.id}"
         return UploadedImage(
             id=image.id,
             url=url,

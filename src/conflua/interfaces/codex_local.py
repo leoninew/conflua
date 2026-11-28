@@ -58,6 +58,20 @@ def _status(
     return "unknown", daemon_status, None
 
 
+def list_models() -> list[dict[str, object]]:
+    from websockets.exceptions import WebSocketException
+
+    from conflua.infrastructure.codex.errors import RpcDisconnectedError, RpcRejectedError
+
+    try:
+        models = _driver().list_models()
+    except (OSError, ValueError, RpcDisconnectedError, RpcRejectedError, WebSocketException) as exc:
+        raise ConfluaClientError(
+            5, "codex_models_failed", "无法查询本机共享 Codex daemon 的模型列表"
+        ) from exc
+    return [model.model_dump(by_alias=True) for model in models]
+
+
 def list_sessions(cwd: str = ".") -> list[dict[str, str]]:
     from websockets.exceptions import WebSocketException
 

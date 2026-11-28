@@ -903,7 +903,14 @@ class CodexDriver:
             )
             return decode_skills(payload, workspace_path)
 
-    def list_skills(self, workspace_path: str, *, force_reload: bool = False) -> SkillCatalog:
+    def list_skills(
+        self,
+        workspace_path: str,
+        *,
+        force_reload: bool = False,
+        runtime: object = None,
+    ) -> SkillCatalog:
+        del runtime
         return self.discover_skills(workspace_path, force_reload=force_reload).public_catalog()
 
     def resolve_skill(self, workspace_path: str, skill_id: str) -> SkillBinding:

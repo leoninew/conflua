@@ -74,7 +74,7 @@ describe("room API", () => {
     expect(adapterMock).toHaveBeenCalledWith(
       expect.objectContaining({
         method: "post",
-        url: "/api/room/room/channel/channel/member/group",
+        url: "/api/channel/channel/member/group",
         data: JSON.stringify(request),
       }),
     );
@@ -87,7 +87,7 @@ describe("room API", () => {
     expect(adapterMock).toHaveBeenCalledWith(
       expect.objectContaining({
         method: "delete",
-        url: "/api/room/room/channel/channel/member/group/group",
+        url: "/api/channel/channel/member/group/group",
         params: { confirm_contents: true },
       }),
     );
@@ -125,9 +125,9 @@ describe("room API", () => {
     });
   });
 
-  it("uploads pasted image bytes to the actual room and channel URL", async () => {
+  it("uploads pasted image bytes to the actual channel URL", async () => {
     const id = "img-0123456789abcdef0123456789abcdef";
-    const url = `/api/room/0000000000122/channel/0000000000123/image/${id}`;
+    const url = `/api/channel/0000000000123/image/${id}`;
     const file = new File([new Uint8Array([137, 80, 78, 71])], "paste.png", { type: "image/png" });
     const image = {
       id,
@@ -152,7 +152,7 @@ describe("room API", () => {
     const [request] = adapterMock.mock.calls[0];
     expect(request).toMatchObject({
       method: "post",
-      url: "/api/room/0000000000122/channel/0000000000123/image",
+      url: "/api/channel/0000000000123/image",
       signal,
     });
     expect(request.data.get("file")).toBe(file);
@@ -169,14 +169,14 @@ describe("room API", () => {
     await fetchRoomMessageUpdates("room/a", query, signal, "channel/b");
     expect(adapterMock.mock.calls[0][0]).toMatchObject({
       method: "post",
-      url: "/api/room/room%2Fa/channel/channel%2Fb/message/updates",
+      url: "/api/channel/channel%2Fb/message/updates",
       signal,
     });
     expect(JSON.parse(adapterMock.mock.calls[0][0].data)).toEqual(query);
     await fetchRoomActivity("room/a", signal, "channel/b");
     expect(adapterMock.mock.calls[1][0]).toMatchObject({
       method: "get",
-      url: "/api/room/room%2Fa/channel/channel%2Fb/activity",
+      url: "/api/channel/channel%2Fb/activity",
       signal,
     });
   });
@@ -185,7 +185,7 @@ describe("room API", () => {
     await interruptRoomMember("room/a", "member/b", "channel/c");
     expect(adapterMock.mock.calls[0][0]).toMatchObject({
       method: "post",
-      url: "/api/room/room%2Fa/channel/channel%2Fc/member/member%2Fb/interrupt",
+      url: "/api/channel/channel%2Fc/member/member%2Fb/interrupt",
     });
     expect(adapterMock.mock.calls[0][0].data).toBeUndefined();
   });
@@ -194,7 +194,7 @@ describe("room API", () => {
     await fetchMemberModels("room/a", "member/b", "channel/c");
     expect(adapterMock.mock.calls[0][0]).toMatchObject({
       method: "get",
-      url: "/api/room/room%2Fa/channel/channel%2Fc/member/member%2Fb/model",
+      url: "/api/channel/channel%2Fc/member/member%2Fb/model",
     });
     await updateMemberModel("room/a", "member/b", "channel/c", {
       sessionId: "thread",
@@ -202,7 +202,7 @@ describe("room API", () => {
     });
     expect(adapterMock.mock.calls[1][0]).toMatchObject({
       method: "patch",
-      url: "/api/room/room%2Fa/channel/channel%2Fc/member/member%2Fb/model",
+      url: "/api/channel/channel%2Fc/member/member%2Fb/model",
     });
     expect(JSON.parse(adapterMock.mock.calls[1][0].data)).toEqual({
       sessionId: "thread",
@@ -214,7 +214,7 @@ describe("room API", () => {
     const signal = new AbortController().signal;
     await fetchRoomSkills("room/a", true, signal, "channel-default");
     expect(adapterMock.mock.calls[0][0]).toMatchObject({
-      url: "/api/room/room%2Fa/channel/channel-default/skills",
+      url: "/api/channel/channel-default/skills",
       params: { force_reload: true },
       signal,
     });
@@ -239,7 +239,7 @@ describe("room API", () => {
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         method: "get",
-        url: "/api/room/conflua/channel/channel-default/snapshot",
+        url: "/api/channel/channel-default/snapshot",
         params: {
           member_id: "frontend-worker",
           keyword: "接口%_",
@@ -260,7 +260,7 @@ describe("room API", () => {
     );
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        url: "/api/room/room%2Fone/channel/channel-default/message",
+        url: "/api/channel/channel-default/message",
         params: expect.objectContaining({ keyword: "接口", before_seq: 50 }),
         signal,
       }),
@@ -268,21 +268,21 @@ describe("room API", () => {
     await fetchRoomMessage("room/one", "message/one", signal, "channel-default");
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        url: "/api/room/room%2Fone/channel/channel-default/message/message%2Fone",
+        url: "/api/channel/channel-default/message/message%2Fone",
         signal,
       }),
     );
     await fetchRoomMetadata("room/one", signal, "channel-default");
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        url: "/api/room/room%2Fone/channel/channel-default/metadata",
+        url: "/api/channel/channel-default/metadata",
         signal,
       }),
     );
     await fetchRoomEvents("room/one", 123, signal, "channel-default");
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        url: "/api/room/room%2Fone/channel/channel-default/event",
+        url: "/api/channel/channel-default/event",
         params: { after_event_id: 123 },
         signal,
       }),
@@ -306,7 +306,7 @@ describe("room API", () => {
     expect(adapterMock).toHaveBeenCalledWith(
       expect.objectContaining({
         method: "post",
-        url: "/api/room/conflua/channel/channel-default/message",
+        url: "/api/channel/channel-default/message",
         data: JSON.stringify(request),
       }),
     );
@@ -323,7 +323,7 @@ describe("room API", () => {
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         method: "get",
-        url: "/api/room/room%2Fone/channel/channel-default/queue",
+        url: "/api/channel/channel-default/queue",
         params: {
           member_id: "test-worker",
           before_seq: 50,
@@ -340,7 +340,7 @@ describe("room API", () => {
     );
   });
 
-  it("removes one queue message using escaped room and message identities", async () => {
+  it("removes one queue message using escaped channel and message identities", async () => {
     adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
       config,
       data: { removedMessages: 1 },
@@ -356,7 +356,7 @@ describe("room API", () => {
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         method: "delete",
-        url: "/api/room/room%2Fone/channel/channel-default/queue/message%2Fone",
+        url: "/api/channel/channel-default/queue/message%2Fone",
       }),
     );
   });
@@ -393,7 +393,7 @@ describe("room API", () => {
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         method: "get",
-        url: "/api/room/room%2Fone/channel/channel-default/session",
+        url: "/api/channel/channel-default/session",
         signal,
       }),
     );
@@ -409,7 +409,7 @@ describe("room API", () => {
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         method: "post",
-        url: "/api/room/room%2Fone/channel/channel-default/member/worker/bind",
+        url: "/api/channel/channel-default/member/worker/bind",
         data: JSON.stringify({ sessionId: "existing-session" }),
       }),
     );
@@ -436,7 +436,7 @@ describe("room API", () => {
     );
   });
 
-  it("clears the entire room without passing message filters", async () => {
+  it("clears the entire channel without passing message filters", async () => {
     const result = { removedMessages: 2, removedMembers: 1, metadata: roomFixture() };
     adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
       config,
@@ -451,7 +451,7 @@ describe("room API", () => {
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         method: "post",
-        url: "/api/room/room%2Fone/channel/channel-default/clear",
+        url: "/api/channel/channel-default/clear",
       }),
     );
     expect(adapterMock.mock.calls[0][0].params).toBeUndefined();
@@ -562,7 +562,7 @@ describe("room API", () => {
     await fetchRoomSessions("room-1", controller.signal, "ch-1", "antigravity");
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        url: "/api/room/room-1/channel/ch-1/session",
+        url: "/api/channel/ch-1/session",
         params: { runtime: "antigravity" },
       }),
     );

@@ -129,11 +129,11 @@
   }
 
   function openSettings(): void {
-    if (route.name === "settings") {
+    if (route.name === "preferences") {
       return;
     }
     void router.push({
-      name: "settings",
+      name: "preferences",
       state: { settingsFromMenu: true },
     });
   }

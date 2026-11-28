@@ -261,10 +261,14 @@ class RuntimeRouter:
 
     # -- CapabilityDriver --------------------------------------------------
 
-    def list_skills(self, workspace_path: str, *, force_reload: bool = False) -> SkillCatalog:
-        return self.adapter(self._default_runtime).list_skills(
-            workspace_path, force_reload=force_reload
-        )
+    def list_skills(
+        self,
+        workspace_path: str,
+        *,
+        force_reload: bool = False,
+        runtime: AgentRuntime | None = None,
+    ) -> SkillCatalog:
+        return self.adapter(runtime).list_skills(workspace_path, force_reload=force_reload)
 
     def list_mcp_servers(self, thread_id: str) -> McpCatalog:
         return self._adapter_for_session(thread_id).list_mcp_servers(thread_id)

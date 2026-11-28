@@ -13,7 +13,7 @@ export type ChannelMessageHeadsSummary = {
 export async function fetchChannelMessageHeadsSummary(
   signal: AbortSignal,
 ): Promise<ChannelMessageHeadsSummary> {
-  const response = await apiClient.get<ChannelMessageHead[]>("/api/room/channel-message-heads", {
+  const response = await apiClient.get<ChannelMessageHead[]>("/api/channel/message-heads", {
     signal,
   });
   const header = response.headers?.["x-conflua-active-agents"];
@@ -61,8 +61,8 @@ function channelBase(roomId: string): string {
   return `/api/room/${encodeURIComponent(roomId)}/channel`;
 }
 
-function channelPath(roomId: string, channelId: string): string {
-  return `${channelBase(roomId)}/${encodeURIComponent(channelId)}`;
+function channelPath(channelId: string): string {
+  return `/api/channel/${encodeURIComponent(channelId)}`;
 }
 
 export async function fetchChannels(roomId: string, signal?: AbortSignal): Promise<Channel[]> {
@@ -84,34 +84,34 @@ export async function issueChannelId(roomId: string): Promise<string> {
 }
 
 export async function fetchChannel(
-  roomId: string,
+  _roomId: string,
   channelId: string,
   signal?: AbortSignal,
 ): Promise<Channel> {
-  const { data } = await apiClient.get<Channel>(channelPath(roomId, channelId), { signal });
+  const { data } = await apiClient.get<Channel>(channelPath(channelId), { signal });
   return data;
 }
 
-export async function deleteChannel(roomId: string, channelId: string): Promise<void> {
-  await apiClient.delete(channelPath(roomId, channelId));
+export async function deleteChannel(_roomId: string, channelId: string): Promise<void> {
+  await apiClient.delete(channelPath(channelId));
 }
 
 export async function archiveChannel(
-  roomId: string,
+  _roomId: string,
   channelId: string,
   name: string,
 ): Promise<Channel> {
-  const { data } = await apiClient.post<Channel>(`${channelPath(roomId, channelId)}/archive`, {
+  const { data } = await apiClient.post<Channel>(`${channelPath(channelId)}/archive`, {
     name,
   });
   return data;
 }
 
 export async function updateChannel(
-  roomId: string,
+  _roomId: string,
   channelId: string,
   request: UpdateChannel,
 ): Promise<Channel> {
-  const { data } = await apiClient.patch<Channel>(channelPath(roomId, channelId), request);
+  const { data } = await apiClient.patch<Channel>(channelPath(channelId), request);
   return data;
 }

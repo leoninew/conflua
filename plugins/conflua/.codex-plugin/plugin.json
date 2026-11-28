@@ -1,7 +1,7 @@
 {
   "name": "conflua",
   "version": "0.1.0",
-  "description": "Use Conflua rooms, topics and member messages to collaborate across Codex sessions.",
+  "description": "Use Conflua rooms, topics and member messages to collaborate across Codex and Antigravity sessions.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {

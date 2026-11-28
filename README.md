@@ -11,7 +11,7 @@
 - Python 3.12+、uv。
 - Node.js（版本见 `.node-version`）、Corepack；pnpm 版本由 `web/package.json` 固定。
 - GNU Make 和 Bash；Windows 可使用 Git Bash。
-- Codex 会话功能需要已认证的 Codex CLI，以及共享 daemon。
+- Codex 会话功能需要已认证的 Codex CLI 及共享 daemon；Antigravity 会话功能需要已认证的 Antigravity CLI（`agy`）。
 
 ### 本地开发
 
@@ -45,13 +45,13 @@ make binary
 - Windows x64：需要 Microsoft Edge WebView2 Runtime，见 [Windows 桌面使用指南](docs/guide/windows-desktop.md)。
 - macOS amd64（Intel）和 arm64（Apple Silicon）：使用系统 WKWebView，生成 `Conflua.app`，见 [macOS 桌面使用指南](docs/guide/macos-desktop.md)。两种架构分别使用对应架构的 Python 构建，不是 universal2 通用包。
 
-### Codex 集成
+### Codex / Antigravity 集成
 
 ```bash
 make install
 ```
 
-`make install` 安装 Codex MCP 和协作 skill，安装后需重新开启 Codex 会话。MCP 默认连接 `http://127.0.0.1:9081`，可通过 `CONFLUA_URL` 覆盖。
+`make install` 通过 `scripts/install.py plugin check/apply --codex --agy` 为本机已安装的 Codex 与 Antigravity 同步 MCP 和协作 skill（未安装的客户端会自动跳过并记录警告日志），安装后需重新开启会话。MCP 默认连接 `http://127.0.0.1:9081`，可通过 `CONFLUA_URL` 覆盖。
 
 ## 配置与数据
 
@@ -70,17 +70,10 @@ make test
 
 - [Conflua 使用帮助](https://leoninew.github.io/conflua/)：从聊天室派工、查看回报，到交接与审查。
 - [CLI 命令总览与用法](help/content/guide/agents.md#cli-commands)：完整命令树、全局参数，以及创建会话、绑定和移除成员的操作示例。
-- [MCP 工具总览](help/content/guide/agents.md#mcp-tools)：54 个 MCP 工具的作用域、组合方式，以及服务端和本机 Codex daemon 查询的区别。
+- [MCP 工具总览](help/content/guide/agents.md#mcp-tools)：44 个正交 MCP 工具的作用域与组合方式。
+- [Conflua 协作 skill](plugins/conflua/skills/conflua/SKILL.md)：成员协作、发布、派工与交接规则。
 - [Windows 桌面使用指南](docs/guide/windows-desktop.md)
 - [macOS 桌面使用指南](docs/guide/macos-desktop.md)
-- [TSID 主键评估](docs/guide/tsid-primary-keys.md)
-- [数据库迁移指南](migrations/README.md)
-- [发布指南](docs/guide/releases.md)
-- [后端架构](docs/design/backend-architecture.md)
-- [协作设计](docs/design/codex-session-chat-collaboration.md)
-- [统一术语](docs/design/terminology.md)
-- [Conflua 协作 skill](plugins/conflua/skills/conflua/SKILL.md)
-- [变更记录](RELEASE.md)
 
 ## 许可证
 

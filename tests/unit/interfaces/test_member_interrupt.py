@@ -19,7 +19,7 @@ from conflua.application.rooms.ports import RoomRepository
 from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.rooms.models import Channel, Member, Room, RoomState
 from conflua.interfaces.http.exception_handlers import register_exception_handlers
-from conflua.interfaces.http.rooms.routes import channel_router
+from conflua.interfaces.http.members.routes import router as member_router
 
 
 @pytest.fixture
@@ -50,6 +50,7 @@ def interrupt_api() -> tuple[FastAPI, Mock, Mock]:
     repos.rooms = Mock(spec=RoomRepository)
     repos.rooms.room.return_value = state.room
     repos.channels = Mock(spec=ChannelRepository)
+    repos.channels.room_id_for_channel.return_value = "room"
     repos.channels.channel.return_value = Channel(
         id="channel",
         room_id="room",
@@ -69,7 +70,7 @@ def interrupt_api() -> tuple[FastAPI, Mock, Mock]:
     driver = Mock()
     driver.interrupt.return_value = MemberInterruptResult(status="interrupted", turn_id="turn")
     app = FastAPI()
-    app.include_router(channel_router, prefix="/api")
+    app.include_router(member_router, prefix="/api")
     app.state.http_dependencies = SimpleNamespace(scope=scope, guard=guard, session_driver=driver)
     app.state.logger = logging.getLogger(__name__)
     register_exception_handlers(app)
@@ -84,7 +85,7 @@ def request(
             transport=httpx2.ASGITransport(app=app), base_url="http://test"
         ) as client:
             return await client.post(
-                f"/api/room/room/channel/channel/member/{member_id}/interrupt",
+                f"/api/channel/channel/member/{member_id}/interrupt",
                 headers={"X-Request-Id": request_id},
             )
 

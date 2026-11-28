@@ -1,0 +1,1 @@
+"""Image HTTP routes."""

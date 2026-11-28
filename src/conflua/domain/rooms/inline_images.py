@@ -6,14 +6,15 @@ from conflua.domain.rooms.models import InlineImage
 
 _IMAGE_LINK = re.compile(
     r"!\[(?:\\[^\r\n]|[^\]\\\r\n])*\]"
-    rf"\((/api/room/({TSID_BODY})/channel/({TSID_BODY})/image/(img-[a-f0-9]{{32}}))\)"
+    rf"\((/api/channel/({TSID_BODY})/image/(img-[a-f0-9]{{32}}))\)"
 )
 
 
 def inline_images(content: str, room_id: str, channel_id: str) -> list[InlineImage]:
-    """Locate destinations in the same managed Markdown format used by the editor."""
+    """Locate destinations in the managed Markdown format used by the editor."""
+    del room_id
     return [
-        InlineImage(match.start(1), match.end(1), match[4])
+        InlineImage(match.start(1), match.end(1), match[3])
         for match in inline_matches(content, _IMAGE_LINK)
-        if match[2] == room_id and match[3] == channel_id
+        if match[2] == channel_id
     ]

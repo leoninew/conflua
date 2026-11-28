@@ -28,7 +28,7 @@ describe("managed channel images", () => {
 
   it("does not decode managed images from a different channel", () => {
     const id = "img-0123456789abcdef0123456789abcdef";
-    const path = `/api/room/0000000000122/channel/0000000000123/image/${id}`;
+    const path = `/api/channel/0000000000123/image/${id}`;
     expect(imageReferences(`![img](${path})`, "0000000000122", "0000000000223")).toEqual([]);
   });
 });

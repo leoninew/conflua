@@ -26,7 +26,7 @@
               v-for="room in rooms"
               :key="room.id"
               class="room-tab-row"
-              :class="{ 'is-current': route.params.roomId === room.id }"
+              :class="{ 'is-current': activeRoomId === room.id }"
             >
               <button
                 v-if="rooms.length > 1"
@@ -40,7 +40,7 @@
               >
                 <AppIcon name="grip" />
               </button>
-              <NavigationMenuLink as-child :active="route.params.roomId === room.id">
+              <NavigationMenuLink as-child :active="activeRoomId === room.id">
                 <RouterLink
                   :to="{
                     name: 'room-entry',
@@ -193,8 +193,15 @@
   const roomNavigation = ref<HTMLElement>();
   const roomsStore = useRoomsStore();
   const activity = useNavigationActivity();
+  const activeRoomId = computed(() =>
+    route.params.roomId
+      ? String(route.params.roomId)
+      : route.name === "channel"
+        ? roomsStore.recentRoomId
+        : undefined,
+  );
   const roomHasActivity = (roomId: string) =>
-    roomId !== route.params.roomId && activity.unread.has(roomId);
+    roomId !== activeRoomId.value && activity.unread.has(roomId);
   const channelsStore = useChannelsStore();
   const { orderedItems: rooms, moveItem: moveRoom } = useStoredOrder(
     () => appCacheKey("rooms-order"),
@@ -327,7 +334,7 @@
     }
     roomToDelete.value = undefined;
     toasts.success({ key: "notice.roomDeleted" });
-    if (route.params.roomId === room.id) {
+    if (activeRoomId.value === room.id) {
       const nextRoom = rooms.value[0];
       await router.replace(
         nextRoom
@@ -344,7 +351,7 @@
     void load();
   });
   watch(
-    [() => route.params.roomId, () => rooms.value.map((room) => room.id).join(",")],
+    [() => activeRoomId.value, () => rooms.value.map((room) => room.id).join(",")],
     async () => {
       await nextTick();
       roomNavigation.value
