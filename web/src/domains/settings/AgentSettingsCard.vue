@@ -1,93 +1,42 @@
 <template>
-  <SettingsCard :title="t('settings.agents')" :section-id="sectionId">
-    <form class="agent-settings-form" novalidate @submit.prevent="submit">
-      <div class="agent-settings-grid">
-        <fieldset class="agent-fieldset" :disabled="formDisabled">
-          <legend class="agent-legend">
-            <AppIcon name="codex" class="agent-legend-icon" />
-            {{ t("settings.codexSection") }}
-          </legend>
-          <div class="setup-field">
-            <label for="settings-codex-path">
-              {{ t("settings.agentPath") }} <span class="required-mark">*</span>
-            </label>
-            <AppInput
-              id="settings-codex-path"
-              v-model="codexPath"
-              :maxlength="500"
-              :disabled="formDisabled"
-              :invalid="!!errors.codexPath"
-              :clear-label="t('settings.clearAgentPath')"
-              aria-describedby="settings-codex-path-error"
-              autocomplete="off"
-            />
-            <p v-if="errors.codexPath" id="settings-codex-path-error" class="field-error">
-              {{ translateMessage(errors.codexPath) }}
-            </p>
-          </div>
-          <AppSelect
-            id="settings-codex-permission"
-            v-model="codexPermission"
-            :label="t('settings.agentPermission')"
-            :placeholder="t('settings.agentPermission')"
-            :options="codexPermissionOptions"
-            :disabled="formDisabled"
-          />
-        </fieldset>
-
-        <fieldset class="agent-fieldset" :disabled="formDisabled">
-          <legend class="agent-legend">
-            <AppIcon name="antigravity" class="agent-legend-icon" />
-            {{ t("settings.antigravitySection") }}
-          </legend>
-          <div class="setup-field">
-            <label for="settings-antigravity-path">
-              {{ t("settings.agentPath") }} <span class="required-mark">*</span>
-            </label>
-            <AppInput
-              id="settings-antigravity-path"
-              v-model="antigravityPath"
-              :maxlength="500"
-              :disabled="formDisabled"
-              :invalid="!!errors.antigravityPath"
-              :clear-label="t('settings.clearAgentPath')"
-              aria-describedby="settings-antigravity-path-error"
-              autocomplete="off"
-            />
-            <p
-              v-if="errors.antigravityPath"
-              id="settings-antigravity-path-error"
-              class="field-error"
-            >
-              {{ translateMessage(errors.antigravityPath) }}
-            </p>
-          </div>
-          <AppSelect
-            id="settings-antigravity-permission"
-            v-model="antigravityPermission"
-            :label="t('settings.agentPermission')"
-            :placeholder="t('settings.agentPermission')"
-            :options="antigravityPermissionOptions"
-            :disabled="formDisabled"
-          />
-        </fieldset>
+  <SettingsCard :title="sectionTitle" :section-id="sectionId">
+    <div class="agent-settings-fields" :aria-busy="preferences.saving">
+      <div class="setup-field">
+        <label :for="pathInputId">
+          {{ t("settings.agentPath") }} <span class="required-mark">*</span>
+        </label>
+        <AppInput
+          :id="pathInputId"
+          v-model="agentPath"
+          :maxlength="500"
+          :disabled="controlsDisabled"
+          :invalid="!!pathError"
+          :clear-label="t('settings.clearAgentPath')"
+          :aria-describedby="pathError ? pathErrorId : undefined"
+          autocomplete="off"
+          @change="commitPath"
+          @blur="commitPath"
+          @keydown.enter.prevent="commitPath"
+        />
+        <p v-if="pathError" :id="pathErrorId" class="field-error">
+          {{ translateMessage(pathError) }}
+        </p>
       </div>
+
+      <AppSelect
+        :id="permissionInputId"
+        :model-value="currentConfig.permission"
+        :label="t('settings.agentPermission')"
+        :placeholder="t('settings.agentPermission')"
+        :options="permissionOptions"
+        :disabled="controlsDisabled"
+        @update:model-value="selectPermission"
+      />
 
       <p v-if="saveError" class="field-error" role="alert">
         {{ translateMessage(saveError) }}
       </p>
-
-      <div class="agent-settings-actions">
-        <AppButton
-          type="submit"
-          :loading="preferences.saving"
-          :loading-label="t('settings.saving')"
-          :disabled="formDisabled || !dirty"
-        >
-          {{ t("settings.save") }}
-        </AppButton>
-      </div>
-    </form>
+    </div>
   </SettingsCard>
 </template>
 
@@ -95,8 +44,6 @@
   import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
-  import AppButton from "@/components/AppButton.vue";
-  import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
   import AppSelect from "@/components/AppSelect.vue";
   import type { AppSelectOption } from "@/components/AppSelect.vue";
@@ -107,135 +54,115 @@
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
 
-  defineProps<{ sectionId: string }>();
+  const props = defineProps<{ runtime: "codex" | "antigravity"; sectionId: string }>();
 
   const { t } = useI18n();
   const preferences = usePreferencesStore();
   const toasts = useToastsStore();
 
-  const codexPath = ref(preferences.agents.codex.path);
-  const codexPermission = ref<CodexPermission>(preferences.agents.codex.permission);
-  const antigravityPath = ref(preferences.agents.antigravity.path);
-  const antigravityPermission = ref<AntigravityPermission>(
-    preferences.agents.antigravity.permission,
+  const currentConfig = computed(() =>
+    props.runtime === "codex" ? preferences.agents.codex : preferences.agents.antigravity,
   );
-  const errors = ref<Record<string, MessageDescriptor>>({});
+  const sectionTitle = computed(() =>
+    props.runtime === "codex" ? t("settings.codexSection") : t("settings.antigravitySection"),
+  );
+  const pathInputId = computed(() => `settings-${props.runtime}-path`);
+  const pathErrorId = computed(() => `settings-${props.runtime}-path-error`);
+  const permissionInputId = computed(() => `settings-${props.runtime}-permission`);
+
+  const agentPath = ref(currentConfig.value.path);
+  const pathError = ref<MessageDescriptor | null>(null);
+  const failedHere = ref(false);
 
   const loadFailed = computed(() => preferences.error?.key === "settings.loadFailed");
-  const formDisabled = computed(
+  const controlsDisabled = computed(
     () => preferences.loading || preferences.saving || loadFailed.value,
   );
-  const saveError = computed(() => (loadFailed.value ? null : preferences.error));
-
-  const dirty = computed(
-    () =>
-      codexPath.value.trim() !== preferences.agents.codex.path ||
-      codexPermission.value !== preferences.agents.codex.permission ||
-      antigravityPath.value.trim() !== preferences.agents.antigravity.path ||
-      antigravityPermission.value !== preferences.agents.antigravity.permission,
+  const saveError = computed(() =>
+    failedHere.value && !loadFailed.value ? preferences.error : null,
   );
 
-  const codexPermissionOptions = computed<AppSelectOption[]>(() => [
-    { value: "full-access", label: t("settings.permissions.codex.fullAccess") },
-    { value: "workspace-write", label: t("settings.permissions.codex.workspaceWrite") },
-    { value: "read-only", label: t("settings.permissions.codex.readOnly") },
-  ]);
-
-  const antigravityPermissionOptions = computed<AppSelectOption[]>(() => [
-    { value: "full-access", label: t("settings.permissions.antigravity.fullAccess") },
-    { value: "sandbox-auto", label: t("settings.permissions.antigravity.sandboxAuto") },
-    { value: "accept-edits", label: t("settings.permissions.antigravity.acceptEdits") },
-    { value: "plan", label: t("settings.permissions.antigravity.plan") },
-  ]);
+  const permissionOptions = computed<AppSelectOption[]>(() =>
+    props.runtime === "codex"
+      ? [
+          { value: "full-access", label: t("settings.permissions.codex.fullAccess") },
+          { value: "workspace-write", label: t("settings.permissions.codex.workspaceWrite") },
+          { value: "read-only", label: t("settings.permissions.codex.readOnly") },
+        ]
+      : [
+          { value: "full-access", label: t("settings.permissions.antigravity.fullAccess") },
+          { value: "sandbox-auto", label: t("settings.permissions.antigravity.sandboxAuto") },
+          { value: "accept-edits", label: t("settings.permissions.antigravity.acceptEdits") },
+          { value: "plan", label: t("settings.permissions.antigravity.plan") },
+        ],
+  );
 
   watch(
-    () => preferences.agents,
-    (next) => {
-      codexPath.value = next.codex.path;
-      codexPermission.value = next.codex.permission;
-      antigravityPath.value = next.antigravity.path;
-      antigravityPermission.value = next.antigravity.permission;
-      errors.value = {};
+    () => currentConfig.value.path,
+    (nextPath) => {
+      agentPath.value = nextPath;
+      pathError.value = null;
     },
-    { deep: true },
   );
 
-  watch(codexPath, (value) => {
+  watch(agentPath, (value) => {
     if (value.trim()) {
-      delete errors.value.codexPath;
+      pathError.value = null;
     }
   });
 
-  watch(antigravityPath, (value) => {
-    if (value.trim()) {
-      delete errors.value.antigravityPath;
-    }
-  });
-
-  async function submit(): Promise<void> {
-    if (formDisabled.value || !dirty.value) {
-      return;
-    }
-    errors.value = {};
-    const trimmedCodex = codexPath.value.trim();
-    const trimmedAgy = antigravityPath.value.trim();
-    if (!trimmedCodex) {
-      errors.value.codexPath = { key: "settings.agentPathRequired" };
-    }
-    if (!trimmedAgy) {
-      errors.value.antigravityPath = { key: "settings.agentPathRequired" };
-    }
-    if (Object.keys(errors.value).length) {
-      return;
-    }
-    const saved = await preferences.saveAgents({
-      codex: { path: trimmedCodex, permission: codexPermission.value },
-      antigravity: { path: trimmedAgy, permission: antigravityPermission.value },
-    });
+  async function savePatch(patch: {
+    path?: string;
+    permission?: CodexPermission | AntigravityPermission;
+  }): Promise<void> {
+    failedHere.value = false;
+    const saved =
+      props.runtime === "codex"
+        ? await preferences.saveAgents({
+            codex: patch as { path?: string; permission?: CodexPermission },
+          })
+        : await preferences.saveAgents({
+            antigravity: patch as { path?: string; permission?: AntigravityPermission },
+          });
     if (saved) {
       toasts.success({ key: "settings.agentsSaved" });
+    } else {
+      failedHere.value = true;
     }
+  }
+
+  async function commitPath(): Promise<void> {
+    if (controlsDisabled.value) {
+      return;
+    }
+    const trimmed = agentPath.value.trim();
+    if (!trimmed) {
+      pathError.value = { key: "settings.agentPathRequired" };
+      return;
+    }
+    pathError.value = null;
+    if (trimmed === currentConfig.value.path) {
+      agentPath.value = trimmed;
+      return;
+    }
+    await savePatch({ path: trimmed });
+  }
+
+  async function selectPermission(value: string): Promise<void> {
+    if (controlsDisabled.value || value === currentConfig.value.permission) {
+      return;
+    }
+    if (!permissionOptions.value.some((option) => option.value === value)) {
+      return;
+    }
+    await savePatch({ permission: value as CodexPermission | AntigravityPermission });
   }
 </script>
 
 <style scoped>
-  .agent-settings-form {
+  .agent-settings-fields {
     display: grid;
-    gap: 16px;
-  }
-  .agent-settings-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-    gap: 16px;
-  }
-  .agent-fieldset {
-    display: grid;
-    gap: 12px;
-    margin: 0;
-    padding: 14px 16px 16px;
-    border: 1px solid hsl(var(--border));
-    border-radius: 6px;
-    background: hsl(var(--card));
-    min-width: 0;
-  }
-  .agent-fieldset legend {
-    padding: 0 6px;
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    font-weight: 600;
-  }
-  .agent-legend {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .agent-legend-icon {
-    width: 1em;
-    height: 1em;
-    flex: none;
-  }
-  .agent-settings-actions {
-    display: flex;
-    justify-content: flex-start;
+    gap: 14px;
+    max-width: 520px;
   }
 </style>
