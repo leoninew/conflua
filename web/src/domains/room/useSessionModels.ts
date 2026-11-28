@@ -1,8 +1,6 @@
-import { computed, onScopeDispose, ref, watch } from "vue";
+import { computed, onScopeDispose, watch } from "vue";
 
-import { ApiClientError, describeApiError } from "@/services/api";
 import { appCacheKey } from "@/services/cacheKeys";
-import { fetchMemberModels, updateMemberModel } from "@/services/roomApi";
 import type {
   AgentRuntime,
   Member,
@@ -11,20 +9,29 @@ import type {
 } from "@/services/roomApi";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import type { JSONStorage } from "@/services/storage";
-import { useToastsStore } from "@/stores/toasts";
+import {
+  sessionModelScopeKey,
+  useSessionModelsStore,
+  type SessionModelSubscriptionOptions,
+  type SessionModelTarget,
+} from "@/stores/sessionModels";
+
+export function isModelEligibleMember(member: Member | undefined): member is Member {
+  return Boolean(
+    member &&
+    member.kind === "agent" &&
+    !member.deletedAt &&
+    member.sessionId &&
+    (member.presence === "available" || member.presence === "busy"),
+  );
+}
 
 export function modelTarget(members: Member[], selectedIds: string[]): Member | undefined {
   if (selectedIds.length !== 1) {
     return undefined;
   }
-  return members.find(
-    (member) =>
-      member.id === selectedIds[0] &&
-      member.kind === "agent" &&
-      !member.deletedAt &&
-      Boolean(member.sessionId) &&
-      (member.presence === "available" || member.presence === "busy"),
-  );
+  const candidate = members.find((member) => member.id === selectedIds[0]);
+  return isModelEligibleMember(candidate) ? candidate : undefined;
 }
 
 export const MODEL_PREVIEW_LIMIT = 2;
@@ -207,130 +214,121 @@ export function currentModelEfforts(catalog: SessionModelCatalog | undefined): s
   return current?.supportedReasoningEfforts ?? [];
 }
 
+export type MemberModelSummary = {
+  model: {
+    state: "loading" | "value" | "unknown";
+    value?: string;
+    title?: string;
+  };
+  reasoningEffort: {
+    state: "loading" | "value" | "none" | "unknown";
+    value?: string;
+    title?: string;
+  };
+};
+
+export function describeMemberModel(input: {
+  eligible: boolean;
+  loading: boolean;
+  catalog: SessionModelCatalog | undefined;
+}): MemberModelSummary {
+  if (!input.eligible) {
+    return {
+      model: { state: "unknown" },
+      reasoningEffort: { state: "unknown" },
+    };
+  }
+  if (input.loading && !input.catalog) {
+    return {
+      model: { state: "loading" },
+      reasoningEffort: { state: "loading" },
+    };
+  }
+  if (!input.catalog) {
+    return {
+      model: { state: "unknown" },
+      reasoningEffort: { state: "unknown" },
+    };
+  }
+  const currentModel = input.catalog.currentModel;
+  const option = currentModel
+    ? input.catalog.models.find((candidate) => candidate.model === currentModel)
+    : undefined;
+  const model: MemberModelSummary["model"] = currentModel
+    ? { state: "value", value: currentModel, title: option?.displayName || currentModel }
+    : { state: "unknown" };
+  const effort = input.catalog.currentReasoningEffort;
+  const reasoningEffort: MemberModelSummary["reasoningEffort"] = effort
+    ? { state: "value", value: effort, title: effort }
+    : currentModelEfforts(input.catalog).length === 0
+      ? { state: "none" }
+      : { state: "unknown" };
+  return { model, reasoningEffort };
+}
+
 export function useSessionModels(
   roomId: () => string,
   channelId: () => string,
   member: () => Member | undefined,
+  options: SessionModelSubscriptionOptions = {},
 ) {
-  const toasts = useToastsStore();
-  const catalog = ref<SessionModelCatalog>();
-  const loading = ref(false);
-  const pending = ref(new Set<string>());
-  const scope = computed(() => {
-    const target = member();
-    return target?.sessionId
-      ? JSON.stringify([roomId(), channelId(), target.id, target.sessionId])
-      : undefined;
-  });
-  const updating = computed(() => Boolean(scope.value && pending.value.has(scope.value)));
-  let generation = 0;
-  let readSequence = 0;
-  let disposed = false;
-
-  function validate(result: SessionModelCatalog, sessionId: string): SessionModelCatalog {
-    if (result.sessionId !== sessionId) {
-      throw new ApiClientError("Session binding changed.", "http_error", {
-        status: 409,
-        code: "session_binding_changed",
-      });
+  const store = useSessionModelsStore();
+  const target = computed<SessionModelTarget | undefined>(() => {
+    const currentRoomId = roomId();
+    const currentChannelId = channelId();
+    const currentMember = member();
+    if (!currentRoomId || !currentChannelId || !currentMember?.sessionId) {
+      return undefined;
     }
-    return result;
-  }
+    return {
+      roomId: currentRoomId,
+      channelId: currentChannelId,
+      memberId: currentMember.id,
+      sessionId: currentMember.sessionId,
+    };
+  });
+  const scope = computed(() => (target.value ? sessionModelScopeKey(target.value) : undefined));
+  const catalog = computed(() => (scope.value ? store.entries[scope.value]?.catalog : undefined));
+  const loading = computed(() =>
+    scope.value ? Boolean(store.entries[scope.value]?.loading) : false,
+  );
+  const updating = computed(() =>
+    scope.value ? Boolean(store.entries[scope.value]?.updating) : false,
+  );
+
+  let subscribedKey: string | undefined;
+  watch(
+    scope,
+    () => {
+      if (subscribedKey !== undefined) {
+        store.unsubscribe(subscribedKey, options);
+        subscribedKey = undefined;
+      }
+      if (target.value) {
+        subscribedKey = store.subscribe(target.value, options);
+      }
+    },
+    { immediate: true, flush: "sync" },
+  );
+  onScopeDispose(() => {
+    if (subscribedKey !== undefined) {
+      store.unsubscribe(subscribedKey, options);
+      subscribedKey = undefined;
+    }
+  });
 
   async function refresh(): Promise<void> {
-    const target = member();
-    if (disposed || !scope.value || !target?.sessionId || updating.value) {
+    if (!target.value) {
       return;
     }
-    const version = generation;
-    const sequence = ++readSequence;
-    const sessionId = target.sessionId;
-    loading.value = true;
-    catalog.value = undefined;
-    try {
-      const result = await fetchMemberModels(roomId(), target.id, channelId());
-      if (version !== generation || sequence !== readSequence) {
-        return;
-      }
-      catalog.value = validate(result, sessionId);
-    } catch (caught) {
-      if (version === generation && sequence === readSequence) {
-        toasts.error(describeApiError(caught, "errors.memberModels"));
-      }
-    } finally {
-      if (version === generation && sequence === readSequence) {
-        loading.value = false;
-      }
-    }
+    await store.refresh(target.value);
   }
 
   async function select(model: string, reasoningEffort?: string): Promise<void> {
-    const target = member();
-    const key = scope.value;
-    const option = catalog.value?.models.find((candidate) => candidate.model === model);
-    if (disposed || !key || !target?.sessionId || loading.value || updating.value || !option) {
+    if (!target.value) {
       return;
     }
-    if (reasoningEffort === undefined) {
-      if (catalog.value?.currentModel === model) {
-        return;
-      }
-    } else {
-      const supported = option.supportedReasoningEfforts ?? [];
-      if (supported.length > 0 && !supported.includes(reasoningEffort)) {
-        return;
-      }
-      if (
-        catalog.value?.currentModel === model &&
-        catalog.value?.currentReasoningEffort === reasoningEffort
-      ) {
-        return;
-      }
-    }
-    const version = generation;
-    const sessionId = target.sessionId;
-    let failed = false;
-    pending.value.add(key);
-    try {
-      const result = await updateMemberModel(roomId(), target.id, channelId(), {
-        sessionId,
-        model,
-        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-      });
-      if (version !== generation) {
-        return;
-      }
-      const confirmed = validate(result, sessionId);
-      if (
-        confirmed.currentModel !== model ||
-        (reasoningEffort !== undefined && confirmed.currentReasoningEffort !== reasoningEffort)
-      ) {
-        throw new ApiClientError("Unconfirmed model update.", "contract_mismatch");
-      }
-      catalog.value = confirmed;
-    } catch (caught) {
-      if (version !== generation) {
-        return;
-      }
-      const rejected =
-        caught instanceof ApiClientError &&
-        caught.kind === "http_error" &&
-        caught.status !== undefined &&
-        caught.status < 500;
-      toasts.error(
-        describeApiError(
-          caught,
-          rejected ? "errors.memberModelRejected" : "errors.session_model_update_unknown",
-        ),
-      );
-      failed = true;
-      catalog.value = undefined;
-    } finally {
-      pending.value.delete(key);
-      if (scope.value === key && (version !== generation || failed)) {
-        await refresh();
-      }
-    }
+    await store.select(target.value, model, reasoningEffort);
   }
 
   async function selectReasoningEffort(reasoningEffort: string): Promise<void> {
@@ -340,22 +338,6 @@ export function useSessionModels(
     }
     await select(currentModel, reasoningEffort);
   }
-
-  watch(
-    scope,
-    () => {
-      generation++;
-      readSequence++;
-      catalog.value = undefined;
-      loading.value = false;
-      void refresh();
-    },
-    { immediate: true, flush: "sync" },
-  );
-  onScopeDispose(() => {
-    disposed = true;
-    generation++;
-  });
 
   return { catalog, loading, updating, refresh, select, selectReasoningEffort };
 }

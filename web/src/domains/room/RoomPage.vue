@@ -181,6 +181,8 @@
 
     <template #details="{ collapse }">
       <MessageDetails
+        :room-id="snapshot.room.id"
+        :channel-id="currentChannelId!"
         :message="detailMessage"
         :channel="detailChannel"
         :member="detailMember"
@@ -383,10 +385,11 @@
     SaveMemberGroup,
   } from "@/services/roomApi";
   import { subscribeRoomEvents } from "@/services/roomEvents";
-  import type { Channel, UpdateChannel } from "@/services/channelApi";
+  import { fetchChannel, type Channel, type UpdateChannel } from "@/services/channelApi";
   import { useRoomsStore } from "@/stores/rooms";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useChannelsStore } from "@/stores/channels";
+  import { useSessionModelsStore } from "@/stores/sessionModels";
   import { useToastsStore } from "@/stores/toasts";
 
   import "./room.css";
@@ -398,6 +401,7 @@
   const router = useRouter();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
+  const sessionModelsStore = useSessionModelsStore();
   const active = ref(true);
   let activatedBefore = false;
   const toasts = useToastsStore();
@@ -517,7 +521,6 @@
       !activity.visible ||
       !roomId ||
       !channelId ||
-      roomId !== props.roomId ||
       channelId !== props.channelId ||
       !timeline.value ||
       loading.value ||
@@ -941,6 +944,46 @@
     }
   }
 
+  async function resolveRoomIdForChannel(channelId: string): Promise<string | undefined> {
+    if (
+      currentRoomId.value &&
+      channelsStore.activeChannels(currentRoomId.value).some((ch) => ch.id === channelId)
+    ) {
+      return currentRoomId.value;
+    }
+    for (const room of roomsStore.rooms) {
+      if (channelsStore.activeChannels(room.id).some((ch) => ch.id === channelId)) {
+        return room.id;
+      }
+    }
+    const found = await fetchChannel("", channelId);
+    return found.roomId;
+  }
+
+  async function openDirectChannel(channelId: string): Promise<void> {
+    const version = ++initializationVersion;
+    loading.value = true;
+    loadError.value = null;
+    try {
+      const roomId = await resolveRoomIdForChannel(channelId);
+      if (!active.value || version !== initializationVersion) {
+        return;
+      }
+      if (!roomId) {
+        loadError.value = { key: "errors.channel_not_found" };
+        loading.value = false;
+        return;
+      }
+      await openRoom(roomId, channelId);
+    } catch (caught) {
+      if (!active.value || version !== initializationVersion) {
+        return;
+      }
+      loadError.value = describeApiError(caught, "errors.channelLoad");
+      loading.value = false;
+    }
+  }
+
   async function initialize(): Promise<void> {
     const version = ++initializationVersion;
     loading.value = true;
@@ -952,6 +995,8 @@
       }
       if (props.roomId) {
         await openRoom(props.roomId, props.channelId);
+      } else if (props.channelId) {
+        await openDirectChannel(props.channelId);
       } else if (roomsStore.rooms.length) {
         await router.replace({ name: "room-entry", params: { roomId: roomsStore.rooms[0].id } });
       } else {
@@ -1008,10 +1053,10 @@
     await openChannel(roomId, channelId);
   }
 
-  function channelRoute(roomId: string, channelId: string) {
+  function channelRoute(_roomId: string, channelId: string) {
     return {
       name: "channel",
-      params: { roomId, channelId },
+      params: { channelId },
     };
   }
 
@@ -1272,6 +1317,7 @@
     ) {
       return;
     }
+    sessionModelsStore.refreshChannel(roomId, channelId);
   }
 
   function editChannel(channel: Channel): void {
@@ -1831,7 +1877,7 @@
   });
 
   watch([() => props.roomId, () => props.channelId], ([roomId, channelId]) => {
-    if (!roomId) {
+    if (!roomId && !channelId) {
       cancelQueries();
       messageQueue.reset();
       roomPanel.reset();
@@ -1841,13 +1887,30 @@
       void initialize();
       return;
     }
+    if (!roomId && channelId) {
+      if (
+        currentRoomId.value &&
+        channelsStore.loadedRooms[roomCacheKey(currentRoomId.value, "channels")] &&
+        channelsStore.activeChannels(currentRoomId.value).some((ch) => ch.id === channelId)
+      ) {
+        if (channelId !== currentChannelId.value) {
+          void openChannel(currentRoomId.value, channelId);
+        }
+        return;
+      }
+      void openDirectChannel(channelId);
+      return;
+    }
     if (
+      !roomId ||
       !channelId ||
       currentRoomId.value !== roomId ||
       !currentChannelId.value ||
       !channelsStore.loadedRooms[roomCacheKey(roomId, "channels")]
     ) {
-      void openRoom(roomId, channelId);
+      if (roomId) {
+        void openRoom(roomId, channelId);
+      }
       return;
     }
     if (!channelsStore.activeChannels(roomId).some((channel) => channel.id === channelId)) {

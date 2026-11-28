@@ -7,7 +7,9 @@ import {
   createModelFilterStorage,
   createNewSessionSelectionStorage,
   currentModelEfforts,
+  describeMemberModel,
   filterSessionModels,
+  isModelEligibleMember,
   modelPreview,
   modelTarget,
   resolveReasoningEffort,
@@ -425,5 +427,168 @@ describe("session model selection", () => {
     await update;
     expect(fetchMemberModels).toHaveBeenCalledTimes(1);
     expect(useToastsStore().items).toEqual([]);
+  });
+
+  it("shares catalog reads and updates between picker and member details without duplicate fetches", async () => {
+    const withEfforts: SessionModelCatalog = {
+      sessionId: "session-frontend",
+      currentModel: "old",
+      currentReasoningEffort: "high",
+      provider: "provider",
+      models: [
+        {
+          id: "old-id",
+          model: "old",
+          displayName: "Old Model",
+          description: "",
+          defaultReasoningEffort: "medium",
+          supportedReasoningEfforts: ["low", "medium", "high"],
+        },
+        {
+          id: "new-id",
+          model: "new",
+          displayName: "New Model",
+          description: "",
+          defaultReasoningEffort: "high",
+          supportedReasoningEfforts: ["medium", "high"],
+        },
+      ],
+    };
+    vi.mocked(fetchMemberModels).mockResolvedValueOnce(withEfforts);
+    vi.mocked(updateMemberModel).mockResolvedValueOnce({
+      ...withEfforts,
+      currentModel: "new",
+      currentReasoningEffort: "medium",
+    });
+
+    const { room, channel, members, selected, models: pickerModels } = setup();
+    const detailScope = effectScope();
+    scopes.push(detailScope);
+    let detailModels!: ReturnType<typeof useSessionModels>;
+    detailScope.run(() => {
+      detailModels = useSessionModels(
+        () => room.value,
+        () => channel.value,
+        () => (isModelEligibleMember(members.value[0]) ? members.value[0] : undefined),
+        { notifyOnReadError: false },
+      );
+    });
+
+    await setImmediate();
+    expect(fetchMemberModels).toHaveBeenCalledTimes(1);
+    expect(detailModels.catalog.value?.currentModel).toBe("old");
+    expect(detailModels.catalog.value?.currentReasoningEffort).toBe("high");
+
+    await pickerModels.select("new", "medium");
+    expect(detailModels.catalog.value?.currentModel).toBe("new");
+    expect(detailModels.catalog.value?.currentReasoningEffort).toBe("medium");
+
+    selected.value = ["frontend-worker", "backend-worker"];
+    expect(pickerModels.catalog.value).toBeUndefined();
+    expect(detailModels.catalog.value?.currentModel).toBe("new");
+    expect(detailModels.catalog.value?.currentReasoningEffort).toBe("medium");
+  });
+
+  it("suppresses read error toasts when only silent member details watches the session", async () => {
+    vi.mocked(fetchMemberModels).mockRejectedValueOnce(new ApiClientError("down", "network_error"));
+    const members = roomFixture().members;
+    const scope = effectScope();
+    scopes.push(scope);
+    let detailModels!: ReturnType<typeof useSessionModels>;
+    scope.run(() => {
+      detailModels = useSessionModels(
+        () => "room",
+        () => "channel",
+        () => members[0],
+        { notifyOnReadError: false },
+      );
+    });
+    await setImmediate();
+    expect(detailModels.catalog.value).toBeUndefined();
+    expect(detailModels.loading.value).toBe(false);
+    expect(useToastsStore().items).toEqual([]);
+  });
+
+  it("summarizes member model and reasoning effort states for details panel", () => {
+    expect(describeMemberModel({ eligible: false, loading: false, catalog: undefined })).toEqual({
+      model: { state: "unknown" },
+      reasoningEffort: { state: "unknown" },
+    });
+    expect(describeMemberModel({ eligible: true, loading: true, catalog: undefined })).toEqual({
+      model: { state: "loading" },
+      reasoningEffort: { state: "loading" },
+    });
+    expect(
+      describeMemberModel({
+        eligible: true,
+        loading: false,
+        catalog: {
+          sessionId: "s1",
+          provider: "antigravity",
+          currentModel: "gemini-4-neon",
+          currentReasoningEffort: "high",
+          models: [
+            {
+              id: "gemini-4-neon",
+              model: "gemini-4-neon",
+              displayName: "Gemini 4 Neon",
+              description: "",
+              supportedReasoningEfforts: ["low", "medium", "high"],
+            },
+          ],
+        },
+      }),
+    ).toEqual({
+      model: { state: "value", value: "gemini-4-neon", title: "Gemini 4 Neon" },
+      reasoningEffort: { state: "value", value: "high", title: "high" },
+    });
+    expect(
+      describeMemberModel({
+        eligible: true,
+        loading: false,
+        catalog: {
+          sessionId: "s1",
+          provider: "antigravity",
+          currentModel: "orchestrator",
+          currentReasoningEffort: null,
+          models: [
+            {
+              id: "orchestrator",
+              model: "orchestrator",
+              displayName: "Orchestrator",
+              description: "",
+              supportedReasoningEfforts: [],
+            },
+          ],
+        },
+      }),
+    ).toEqual({
+      model: { state: "value", value: "orchestrator", title: "Orchestrator" },
+      reasoningEffort: { state: "none" },
+    });
+    expect(
+      describeMemberModel({
+        eligible: true,
+        loading: false,
+        catalog: {
+          sessionId: "s1",
+          provider: "codex",
+          currentModel: "gpt-5.4",
+          currentReasoningEffort: null,
+          models: [
+            {
+              id: "gpt-5.4",
+              model: "gpt-5.4",
+              displayName: "GPT-5.4",
+              description: "",
+              supportedReasoningEfforts: ["low", "high"],
+            },
+          ],
+        },
+      }),
+    ).toEqual({
+      model: { state: "value", value: "gpt-5.4", title: "GPT-5.4" },
+      reasoningEffort: { state: "unknown" },
+    });
   });
 });

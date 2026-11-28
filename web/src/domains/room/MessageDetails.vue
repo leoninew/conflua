@@ -152,6 +152,24 @@
             >
               {{ sessionName(member) ?? t("member.sessionUnavailable") }}
             </dd>
+            <template v-if="member.sessionId">
+              <dt>{{ t("models.label") }}</dt>
+              <dd
+                :class="{ 'detail-meta-muted': memberModelSummary.model.state !== 'value' }"
+                :title="memberModelSummary.model.title"
+              >
+                {{ memberModelText }}
+              </dd>
+              <dt>{{ t("models.reasoningEffort") }}</dt>
+              <dd
+                :class="{
+                  'detail-meta-muted': memberModelSummary.reasoningEffort.state !== 'value',
+                }"
+                :title="memberModelSummary.reasoningEffort.title"
+              >
+                {{ memberReasoningEffortText }}
+              </dd>
+            </template>
           </dl>
         </section>
       </template>
@@ -237,6 +255,11 @@
   import { useI18n } from "vue-i18n";
   import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
+  import {
+    describeMemberModel,
+    isModelEligibleMember,
+    useSessionModels,
+  } from "@/domains/room/useSessionModels";
   import type { Channel } from "@/services/channelApi";
   import type { Member, MemberGroup, RoomMessage, Session } from "@/services/roomApi";
   import { useToastsStore } from "@/stores/toasts";
@@ -244,6 +267,8 @@
 
   const props = withDefaults(
     defineProps<{
+      roomId: string;
+      channelId: string;
       message?: RoomMessage;
       channel?: Channel;
       member?: Member;
@@ -261,8 +286,45 @@
       busy: false,
     },
   );
-  const { t } = useI18n();
+  const { t, te } = useI18n();
   const toasts = useToastsStore();
+  const modelMember = computed(() =>
+    isModelEligibleMember(props.member) ? props.member : undefined,
+  );
+  const { catalog: memberModelCatalog, loading: memberModelLoading } = useSessionModels(
+    () => props.roomId,
+    () => props.channelId,
+    () => modelMember.value,
+    { notifyOnReadError: false },
+  );
+  const memberModelSummary = computed(() =>
+    describeMemberModel({
+      eligible: Boolean(modelMember.value),
+      loading: memberModelLoading.value,
+      catalog: memberModelCatalog.value,
+    }),
+  );
+  const memberModelText = computed(() => {
+    const model = memberModelSummary.value.model;
+    if (model.state === "loading") {
+      return t("common.loading");
+    }
+    return model.state === "value" && model.value ? model.value : t("models.unknown");
+  });
+  const memberReasoningEffortText = computed(() => {
+    const effort = memberModelSummary.value.reasoningEffort;
+    if (effort.state === "loading") {
+      return t("common.loading");
+    }
+    if (effort.state === "none") {
+      return "-";
+    }
+    if (effort.state === "value" && effort.value) {
+      const key = `models.efforts.${effort.value}`;
+      return te(key) ? t(key) : effort.value;
+    }
+    return t("models.unknown");
+  });
   defineEmits<{
     close: [];
     collapse: [];
