@@ -1,6 +1,10 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { fetchChannelMessageHeads, fetchChannels, type Channel } from "@/services/channelApi";
+import {
+  fetchChannelMessageHeadsSummary,
+  fetchChannels,
+  type Channel,
+} from "@/services/channelApi";
 import { fetchRooms } from "@/services/roomApi";
 import { useChannelsStore } from "@/stores/channels";
 import { useRoomsStore } from "@/stores/rooms";
@@ -8,7 +12,7 @@ import { useNavigationActivity } from "@/stores/navigationActivity";
 import { roomFixture } from "../fixtures/room";
 
 vi.mock("@/services/channelApi", () => ({
-  fetchChannelMessageHeads: vi.fn(),
+  fetchChannelMessageHeadsSummary: vi.fn(),
   fetchChannels: vi.fn(),
 }));
 vi.mock("@/services/roomApi", () => ({ fetchRooms: vi.fn() }));
@@ -16,6 +20,10 @@ const head = (roomId: string, latestSeq: number, channelId = "default") => ({
   roomId,
   channelId,
   latestSeq,
+});
+const summary = (heads: ReturnType<typeof head>[], hasActiveAgents = true) => ({
+  heads,
+  hasActiveAgents,
 });
 
 beforeEach(() => {
@@ -57,13 +65,13 @@ it("only polls in the foreground and keeps reminders through a refresh failure",
   vi.useFakeTimers();
   const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
   vi.stubGlobal("document", doc);
-  const fetch = vi.mocked(fetchChannelMessageHeads);
+  const fetch = vi.mocked(fetchChannelMessageHeadsSummary);
   useRoomsStore().rooms = [{ ...roomFixture().room, id: "room" }];
   fetch
-    .mockResolvedValueOnce([head("room", 0)])
-    .mockResolvedValueOnce([head("room", 3)])
+    .mockResolvedValueOnce(summary([head("room", 0)]))
+    .mockResolvedValueOnce(summary([head("room", 3)]))
     .mockRejectedValueOnce(new Error("offline"))
-    .mockResolvedValue([head("room", 4)]);
+    .mockResolvedValue(summary([head("room", 4)]));
   const store = useNavigationActivity();
   const stop = store.subscribe();
   await vi.advanceTimersByTimeAsync(10000);
@@ -107,7 +115,7 @@ it("reconciles changed IDs, retries failed loads and leaves unopened rooms lazy"
     .mockResolvedValue([channel("kept", "new"), { ...channel("kept", "old"), status: "archived" }]);
   vi.mocked(fetchRooms).mockResolvedValue([room("kept"), room("added")]);
   const rows = [head("added", 0), head("kept", 0, "new")];
-  vi.mocked(fetchChannelMessageHeads).mockResolvedValue(rows);
+  vi.mocked(fetchChannelMessageHeadsSummary).mockResolvedValue(summary(rows));
   const activity = useNavigationActivity();
   const stop = activity.subscribe();
   await vi.advanceTimersByTimeAsync(0);
@@ -116,10 +124,38 @@ it("reconciles changed IDs, retries failed loads and leaves unopened rooms lazy"
   expect(fetchChannels).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(5000);
   expect(channels.activeChannels("kept").map(({ id }) => id)).toEqual(["new"]);
-  vi.mocked(fetchChannelMessageHeads).mockResolvedValue([head("kept", 3, "new"), head("added", 2)]);
+  vi.mocked(fetchChannelMessageHeadsSummary).mockResolvedValue(
+    summary([head("kept", 3, "new"), head("added", 2)]),
+  );
   await vi.advanceTimersByTimeAsync(5000);
   expect(activity.unread.size).toBe(2);
   expect(fetchRooms).toHaveBeenCalledOnce();
   expect(vi.mocked(fetchChannels).mock.calls.map(([roomId]) => roomId)).toEqual(["kept", "kept"]);
+  stop();
+});
+
+it("pauses polling when no active agent sessions exist and resumes on wake", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  useRoomsStore().rooms = [{ ...roomFixture().room, id: "room" }];
+  const fetch = vi.mocked(fetchChannelMessageHeadsSummary);
+  fetch
+    .mockResolvedValueOnce(summary([head("room", 0)], false))
+    .mockResolvedValue(summary([head("room", 1)], true));
+  const activity = useNavigationActivity();
+  const stop = activity.subscribe();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(fetch).toHaveBeenCalledTimes(1);
+
+  activity.wake();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(activity.unread.has("room")).toBe(true);
+
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(fetch).toHaveBeenCalledTimes(3);
   stop();
 });

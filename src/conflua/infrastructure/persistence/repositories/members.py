@@ -122,6 +122,24 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
             grouped[(room_id, channel_id)].append(member_id)
         return dict(grouped)
 
+    def has_active_agent_sessions(self, pairs: Sequence[tuple[str, str]]) -> bool:
+        if not pairs:
+            return False
+        return (
+            self.scalar(
+                select(MemberRecord.id)
+                .where(
+                    tuple_(MemberRecord.room_id, MemberRecord.channel_id).in_(list(pairs)),
+                    MemberRecord.kind == "agent",
+                    (MemberRecord.is_deleted == false()),
+                    MemberRecord.session_id.is_not(None),
+                    MemberRecord.presence.in_(("available", "busy")),
+                )
+                .limit(1)
+            )
+            is not None
+        )
+
     def active_bindings_in_room(self, room_id: str) -> list[tuple[str, str, str]]:
         return [
             (session_id, channel_id, member_id)

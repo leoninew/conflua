@@ -72,3 +72,34 @@ def test_each_event_poll_releases_its_repository_scope(
     assert room_scope.read.return_value.__exit__.call_count == 2
     assert repositories.events.events.call_count == 2
     room_scope.write.assert_not_called()
+
+
+def test_channel_message_heads_summary_reports_active_agent_session_flag(
+    room_scope: MagicMock, repositories: Mock
+) -> None:
+    from conflua.domain.rooms.models import Channel
+
+    repositories.channels.list_active_for_rooms.return_value = [
+        Channel(
+            id="channel-default",
+            room_id="conflua",
+            name="默认",
+            description="",
+            working_path="D:/Work",
+            is_default=True,
+            status="active",
+        )
+    ]
+    repositories.members.human_member_ids.return_value = {("conflua", "channel-default"): "user"}
+    repositories.messages.latest_seqs_excluding_publishers.return_value = {
+        ("conflua", "channel-default"): 5
+    }
+    repositories.members.has_active_agent_sessions.return_value = False
+
+    heads, has_active = RoomReader(room_scope).channel_message_heads_summary()
+    assert len(heads) == 1 and heads[0].latest_seq == 5
+    assert has_active is False
+
+    repositories.members.has_active_agent_sessions.return_value = True
+    _heads, has_active_after = RoomReader(room_scope).channel_message_heads_summary()
+    assert has_active_after is True

@@ -5,6 +5,7 @@ import { apiClient } from "@/services/api";
 import {
   archiveChannel,
   deleteChannel,
+  fetchChannelMessageHeadsSummary,
   issueChannelId,
   updateChannel,
 } from "@/services/channelApi";
@@ -102,5 +103,25 @@ describe("channel API", () => {
         data: JSON.stringify({ name }),
       }),
     );
+  });
+
+  it("parses X-Conflua-Active-Agents header on channel-message-heads summary", async () => {
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: [{ roomId: "r1", channelId: "c1", latestSeq: 2 }],
+      headers: {
+        "content-type": "application/json",
+        "x-conflua-active-agents": "0",
+      },
+      status: 200,
+      statusText: "OK",
+    }));
+    apiClient.defaults.adapter = adapter as AxiosAdapter;
+
+    const controller = new AbortController();
+    await expect(fetchChannelMessageHeadsSummary(controller.signal)).resolves.toEqual({
+      heads: [{ roomId: "r1", channelId: "c1", latestSeq: 2 }],
+      hasActiveAgents: false,
+    });
   });
 });

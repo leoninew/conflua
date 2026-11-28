@@ -1,7 +1,7 @@
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 import { appCacheKey, channelCacheKey, roomCacheKey } from "@/services/cacheKeys";
-import { fetchChannelMessageHeads, type ChannelMessageHead } from "@/services/channelApi";
+import { fetchChannelMessageHeadsSummary, type ChannelMessageHead } from "@/services/channelApi";
 import { browserStorage } from "@/services/storage";
 import { useChannelsStore } from "@/stores/channels";
 import { useRoomsStore } from "@/stores/rooms";
@@ -17,6 +17,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
   const heads = ref<ChannelMessageHead[]>([]);
   const seen = ref<Record<string, number>>({});
   const visible = ref(false);
+  let wakeCallback: (() => void) | undefined;
 
   function advance(key: string, seq: number) {
     const stored = Number(storage?.getItem(key)) || 0;
@@ -63,11 +64,17 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     }
   }
 
+  function wake() {
+    wakeCallback?.();
+  }
+
   function subscribe() {
     const rooms = useRoomsStore();
     const channels = useChannelsStore();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let request: AbortController | undefined;
+    let shouldPoll = false;
+    let inFlight = false;
     function reconcileDirectory(rows: ChannelMessageHead[]) {
       const byRoom = new Map<string, Set<string>>();
       for (const { roomId, channelId } of rows) {
@@ -90,25 +97,36 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       return Promise.allSettled(loads);
     }
     async function refresh() {
+      clearTimeout(timer);
+      timer = undefined;
       const controller = new AbortController();
       request = controller;
+      inFlight = true;
       try {
-        const rows = await fetchChannelMessageHeads(controller.signal);
+        const summary = await fetchChannelMessageHeadsSummary(controller.signal);
         if (!controller.signal.aborted) {
-          apply(rows);
-          void reconcileDirectory(rows);
+          shouldPoll = summary.hasActiveAgents;
+          apply(summary.heads);
+          void reconcileDirectory(summary.heads);
         }
       } catch {
-        // Keep the last successful summary until the next poll.
+        // Keep the last successful summary and polling state until the next wake/poll.
       } finally {
-        if (!controller.signal.aborted) {
+        if (request === controller) {
+          inFlight = false;
+          request = undefined;
+        }
+        if (!controller.signal.aborted && visible.value && shouldPoll) {
           timer = setTimeout(refresh, 5000);
         }
       }
     }
     function stop() {
       clearTimeout(timer);
+      timer = undefined;
       request?.abort();
+      request = undefined;
+      inFlight = false;
       visible.value = false;
     }
     function visibilityChanged() {
@@ -118,12 +136,18 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
         void refresh();
       }
     }
+    wakeCallback = () => {
+      if (visible.value && !inFlight && !shouldPoll) {
+        void refresh();
+      }
+    };
     document.addEventListener("visibilitychange", visibilityChanged);
     visibilityChanged();
     return () => {
+      wakeCallback = undefined;
       stop();
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }
-  return { unread, visible, presented, subscribe, apply };
+  return { unread, visible, presented, subscribe, apply, wake };
 });

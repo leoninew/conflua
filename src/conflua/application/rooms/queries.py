@@ -37,12 +37,17 @@ class RoomReader(RoomQueries):
             return repos.rooms.rooms()
 
     def channel_message_heads(self) -> list[ChannelMessageHead]:
+        heads, _has_active_agents = self.channel_message_heads_summary()
+        return heads
+
+    def channel_message_heads_summary(self) -> tuple[list[ChannelMessageHead], bool]:
         with self.scope.read() as repos:
             rooms = {room.id: room.workspace_path for room in repos.rooms.rooms()}
             channels = repos.channels.list_active_for_rooms(rooms)
             if not channels:
-                return []
+                return [], False
             pairs = [(channel.room_id, channel.id) for channel in channels]
+            has_active_agents = repos.members.has_active_agent_sessions(pairs)
             humans = repos.members.human_member_ids(pairs)
             seqs = repos.messages.latest_seqs_excluding_publishers(
                 [
@@ -50,7 +55,7 @@ class RoomReader(RoomQueries):
                     for room_id, channel_id in pairs
                 ]
             )
-            return [
+            heads = [
                 ChannelMessageHead(
                     room_id=channel.room_id,
                     channel_id=channel.id,
@@ -58,6 +63,7 @@ class RoomReader(RoomQueries):
                 )
                 for channel in channels
             ]
+            return heads, has_active_agents
 
     def member_for_session(self, room_id: str, session_id: str) -> Member:
         with self.scope.read() as repos:

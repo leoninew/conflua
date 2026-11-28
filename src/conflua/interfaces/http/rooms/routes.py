@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, UploadFile
+from fastapi import APIRouter, Path, Query, Response, UploadFile
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -92,8 +92,12 @@ def list_rooms(queries: RoomQueriesDependency) -> list[Room]:
 
 
 @router.get("/channel-message-heads")
-def channel_message_heads(queries: RoomQueriesDependency) -> list[ChannelMessageHead]:
-    return queries.channel_message_heads()
+def channel_message_heads(
+    response: Response, queries: RoomQueriesDependency
+) -> list[ChannelMessageHead]:
+    heads, has_active_agents = queries.channel_message_heads_summary()
+    response.headers["X-Conflua-Active-Agents"] = "1" if has_active_agents else "0"
+    return heads
 
 
 @router.post("", status_code=201)

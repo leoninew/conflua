@@ -1525,6 +1525,7 @@
 
   function applyResourceChange(metadata: RoomMetadata, channelId: string): void {
     roomsStore.syncMetadata(metadata, channelId);
+    activity.wake();
     if (
       metadata.room.id === currentRoomId.value &&
       channelId === currentChannelId.value &&

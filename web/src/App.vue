@@ -29,8 +29,8 @@
 </template>
 
 <script setup lang="ts">
-  import { RouterLink, RouterView } from "vue-router";
-  import { onMounted, onBeforeUnmount } from "vue";
+  import { RouterLink, RouterView, useRoute } from "vue-router";
+  import { onMounted, onBeforeUnmount, watch } from "vue";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useI18n } from "vue-i18n";
 
@@ -42,12 +42,17 @@
   import { usePreferencesStore } from "@/stores/preferences";
 
   const { t } = useI18n();
+  const currentRoute = useRoute();
   const preferences = usePreferencesStore();
   const activity = useNavigationActivity();
   let unsubscribe: (() => void) | undefined;
   onMounted(() => {
     unsubscribe = activity.subscribe();
   });
+  watch(
+    () => currentRoute.fullPath,
+    () => activity.wake(),
+  );
   onBeforeUnmount(() => unsubscribe?.());
   const brandIconUrl = `${import.meta.env.BASE_URL}conflua.png`;
 </script>

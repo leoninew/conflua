@@ -5,12 +5,26 @@ export type ChannelWorkspaceKind = "existing" | "worktree";
 export type ChannelStatus = "active" | "archived";
 
 export type ChannelMessageHead = { roomId: string; channelId: string; latestSeq: number };
+export type ChannelMessageHeadsSummary = {
+  heads: ChannelMessageHead[];
+  hasActiveAgents: boolean;
+};
 
-export async function fetchChannelMessageHeads(signal: AbortSignal): Promise<ChannelMessageHead[]> {
-  const { data } = await apiClient.get<ChannelMessageHead[]>("/api/room/channel-message-heads", {
+export async function fetchChannelMessageHeadsSummary(
+  signal: AbortSignal,
+): Promise<ChannelMessageHeadsSummary> {
+  const response = await apiClient.get<ChannelMessageHead[]>("/api/room/channel-message-heads", {
     signal,
   });
-  return data;
+  const header = response.headers?.["x-conflua-active-agents"];
+  return {
+    heads: response.data,
+    hasActiveAgents: header !== "0",
+  };
+}
+
+export async function fetchChannelMessageHeads(signal: AbortSignal): Promise<ChannelMessageHead[]> {
+  return (await fetchChannelMessageHeadsSummary(signal)).heads;
 }
 
 export type Channel = {
