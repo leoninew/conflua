@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import socket
 import subprocess
+from collections.abc import Callable, Sequence
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import ExitStack, suppress
 from pathlib import Path
-from threading import Thread
+from threading import Lock, Thread, current_thread
 from time import monotonic
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 from websockets.sync.client import ClientConnection, connect
 
@@ -19,8 +23,16 @@ from conflua.infrastructure.codex.errors import (
     RpcRejectedError,
 )
 
+logger = logging.getLogger(__name__)
 
-def _launch_command(command: list[str]) -> list[str]:
+
+class CodexRpc(Protocol):
+    timeout: float
+
+    def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]: ...
+
+
+def _launch_command(command: Sequence[str]) -> list[str]:
     executable = shutil.which(command[0]) or command[0]
     path = Path(executable)
     if path.suffix.lower() not in {".cmd", ".bat", ".ps1"}:
@@ -44,20 +56,55 @@ def _launch_command(command: list[str]) -> list[str]:
     return [str(node), str(entry), *command[1:]]
 
 
-class ProxyRpc:
-    """A short-lived connection to the shared daemon, never its execution host."""
+def _parse_rpc_result(message: dict[str, Any]) -> dict[str, Any]:
+    if "error" in message:
+        error = message["error"]
+        if (
+            not isinstance(error, dict)
+            or type(error.get("code")) is not int
+            or not isinstance(error.get("message"), str)
+        ):
+            raise RpcDisconnectedError("Invalid Codex RPC error")
+        raise RpcRejectedError(error["message"], error["code"], error.get("data"))
+    if not isinstance(message.get("result"), dict):
+        raise RpcDisconnectedError("Invalid Codex RPC result")
+    return cast(dict[str, Any], message["result"])
 
-    def __init__(self, command: list[str], timeout: float) -> None:
-        self.command = command
+
+def _unsupported_request_reply(request_id: Any) -> str:
+    return json.dumps(
+        {
+            "id": request_id,
+            "error": {
+                "code": -32601,
+                "message": "This metadata client has no request handler.",
+            },
+        }
+    )
+
+
+class _ProxyTransport:
+    """Shared process + socketpair + WebSocket lifecycle for `codex app-server proxy`."""
+
+    def __init__(self, command: Sequence[str], timeout: float) -> None:
+        self.command = list(command)
         self.timeout = timeout
         self.process: subprocess.Popen[bytes] | None = None
         self.ws: ClientConnection | None = None
         self.sockets: list[socket.socket] = []
         self.bridges: list[Thread] = []
-        self._counter = 0
         self._connections = ExitStack()
+        self._closed = False
 
-    def __enter__(self) -> ProxyRpc:
+    @property
+    def is_alive(self) -> bool:
+        return (
+            not self._closed
+            and self.ws is not None
+            and (self.process is None or self.process.poll() is None)
+        )
+
+    def open(self) -> ClientConnection:
         try:
             process = subprocess.Popen(
                 _launch_command(self.command),
@@ -110,6 +157,56 @@ class ProxyRpc:
                     max_size=None,
                 )
             )
+            return self.ws
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        self._closed = True
+        with suppress(Exception):
+            self._connections.close()
+        self.ws = None
+        for stream in self.sockets:
+            with suppress(OSError):
+                stream.shutdown(socket.SHUT_RDWR)
+            stream.close()
+        self.sockets.clear()
+        if self.process is not None:
+            # Let the proxy and its Node launcher exit after WebSocket close.
+            # Never terminate the shared daemon or user execution hosts.
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait(timeout=3)
+            for thread in self.bridges:
+                if thread is not current_thread():
+                    thread.join(timeout=3)
+            self.bridges.clear()
+            for pipe in (self.process.stdin, self.process.stdout):
+                if pipe is not None:
+                    pipe.close()
+            self.process = None
+
+
+class ProxyRpc:
+    """A short-lived connection to the shared daemon, never its execution host."""
+
+    def __init__(self, command: list[str], timeout: float) -> None:
+        self.command = command
+        self.timeout = timeout
+        self._transport = _ProxyTransport(command, timeout)
+        self.ws: ClientConnection | None = None
+        self._counter = 0
+
+    def __enter__(self) -> ProxyRpc:
+        try:
+            self.ws = self._transport.open()
             self.call(
                 "initialize",
                 {
@@ -136,58 +233,192 @@ class ProxyRpc:
                 raise RpcDisconnectedError("Invalid Codex RPC response")
             if "method" in message:
                 if "id" in message:
-                    self.ws.send(
-                        json.dumps(
-                            {
-                                "id": message["id"],
-                                "error": {
-                                    "code": -32601,
-                                    "message": "This metadata client has no request handler.",
-                                },
-                            }
-                        )
-                    )
+                    self.ws.send(_unsupported_request_reply(message["id"]))
                 continue
             if message.get("id") != request_id:
                 raise RpcDisconnectedError("Unexpected Codex RPC response ID")
-            if "error" in message:
-                error = message["error"]
-                if (
-                    not isinstance(error, dict)
-                    or type(error.get("code")) is not int
-                    or not isinstance(error.get("message"), str)
-                ):
-                    raise RpcDisconnectedError("Invalid Codex RPC error")
-                raise RpcRejectedError(error["message"], error["code"], error.get("data"))
-            if not isinstance(message.get("result"), dict):
-                raise RpcDisconnectedError("Invalid Codex RPC result")
-            return cast(dict[str, Any], message["result"])
+            return _parse_rpc_result(message)
         raise TimeoutError(method)
 
     def close(self) -> None:
-        with suppress(Exception):
-            self._connections.close()
-        for stream in self.sockets:
-            with suppress(OSError):
-                stream.shutdown(socket.SHUT_RDWR)
-            stream.close()
-        if self.process is not None:
-            # Let the proxy and its Node launcher exit after WebSocket close.
-            # Never terminate the shared daemon or user execution hosts.
-            try:
-                self.process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                self.process.terminate()
-                try:
-                    self.process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    self.process.kill()
-                    self.process.wait(timeout=3)
-            for thread in self.bridges:
-                thread.join(timeout=3)
-            for pipe in (self.process.stdin, self.process.stdout):
-                if pipe is not None:
-                    pipe.close()
+        self.ws = None
+        self._transport.close()
 
     def __exit__(self, *args: object) -> None:
         self.close()
+
+
+class PersistentProxyRpc:
+    """Thread-safe multiplexed persistent connection keeping Codex thread subscriptions alive."""
+
+    def __init__(
+        self,
+        command: Sequence[str],
+        timeout: float,
+        *,
+        on_activity_change: Callable[[str], None] | None = None,
+        transport_factory: Callable[[Sequence[str], float], _ProxyTransport] = _ProxyTransport,
+    ) -> None:
+        self.command = tuple(command)
+        self.timeout = timeout
+        self._on_activity_change = on_activity_change
+        self._transport_factory = transport_factory
+
+        self._state_lock = Lock()
+        self._write_lock = Lock()
+        self._transport: _ProxyTransport | None = None
+        self._ws: ClientConnection | None = None
+        self._reader: Thread | None = None
+        self._counter = 0
+        self._pending: dict[int, Future[dict[str, Any]]] = {}
+        self._closed = False
+
+    def set_activity_callback(self, callback: Callable[[str], None] | None) -> None:
+        self._on_activity_change = callback
+
+    @property
+    def is_alive(self) -> bool:
+        with self._state_lock:
+            return (
+                not self._closed
+                and self._ws is not None
+                and self._transport is not None
+                and self._transport.is_alive
+            )
+
+    def start(self) -> PersistentProxyRpc:
+        transport = self._transport_factory(self.command, self.timeout)
+        try:
+            ws = transport.open()
+            with self._state_lock:
+                self._transport = transport
+                self._ws = ws
+                self._closed = False
+            reader = Thread(
+                target=self._read_loop,
+                args=(ws,),
+                name="conflua-codex-proxy-listen",
+                daemon=True,
+            )
+            self._reader = reader
+            reader.start()
+            self.call(
+                "initialize",
+                {
+                    "clientInfo": {"name": "conflua", "version": "0.1.0"},
+                    "capabilities": {"experimentalApi": True},
+                },
+            )
+            self._send_raw(json.dumps({"method": "initialized", "params": {}}))
+            return self
+        except BaseException:
+            self.close()
+            raise
+
+    def _send_raw(self, payload: str) -> None:
+        with self._state_lock:
+            if self._closed or self._ws is None:
+                raise RpcDisconnectedError("Codex persistent proxy is not connected")
+            ws = self._ws
+        try:
+            with self._write_lock:
+                ws.send(payload)
+        except Exception as exc:
+            self._mark_disconnected(f"Failed to send Codex RPC frame: {exc}")
+            raise RpcDisconnectedError("Codex persistent proxy disconnected while sending") from exc
+
+    def call(
+        self, method: str, params: dict[str, Any], *, timeout: float | None = None
+    ) -> dict[str, Any]:
+        future: Future[dict[str, Any]] = Future()
+        with self._state_lock:
+            if self._closed or self._ws is None:
+                raise RpcDisconnectedError("Codex persistent proxy is not connected")
+            self._counter += 1
+            request_id = self._counter
+            self._pending[request_id] = future
+        payload = json.dumps({"id": request_id, "method": method, "params": params})
+        try:
+            self._send_raw(payload)
+        except BaseException:
+            with self._state_lock:
+                self._pending.pop(request_id, None)
+            raise
+        effective_timeout = self.timeout if timeout is None else timeout
+        try:
+            return future.result(timeout=effective_timeout)
+        except FutureTimeoutError as exc:
+            with self._state_lock:
+                self._pending.pop(request_id, None)
+            raise TimeoutError(method) from exc
+
+    def _read_loop(self, ws: ClientConnection) -> None:
+        reason = "Codex persistent proxy disconnected"
+        try:
+            while True:
+                raw = ws.recv()
+                if not isinstance(raw, (str, bytes)):
+                    continue
+                try:
+                    message = json.loads(raw)
+                except json.JSONDecodeError:
+                    logger.warning("Ignoring malformed JSON frame from Codex proxy")
+                    continue
+                if not isinstance(message, dict):
+                    continue
+                if "method" in message:
+                    self._handle_incoming_message(message)
+                    continue
+                req_id = message.get("id")
+                if not isinstance(req_id, int):
+                    continue
+                with self._state_lock:
+                    future = self._pending.pop(req_id, None)
+                if future is None or future.done():
+                    continue
+                try:
+                    result = _parse_rpc_result(message)
+                except Exception as exc:
+                    future.set_exception(exc)
+                else:
+                    future.set_result(result)
+        except Exception as exc:
+            reason = f"Codex persistent proxy closed: {exc}"
+        finally:
+            self._mark_disconnected(reason)
+
+    def _handle_incoming_message(self, message: dict[str, Any]) -> None:
+        method = message.get("method")
+        if "id" in message:
+            with suppress(Exception):
+                self._send_raw(_unsupported_request_reply(message["id"]))
+            return
+        if method == "thread/status/changed":
+            params = message.get("params")
+            thread_id = params.get("threadId") if isinstance(params, dict) else None
+            callback = self._on_activity_change
+            if isinstance(thread_id, str) and thread_id and callback is not None:
+                with suppress(Exception):
+                    callback(thread_id)
+
+    def _mark_disconnected(self, reason: str) -> None:
+        with self._state_lock:
+            self._closed = True
+            self._ws = None
+            pending = list(self._pending.values())
+            self._pending.clear()
+            transport = self._transport
+            self._transport = None
+        for future in pending:
+            if not future.done():
+                future.set_exception(RpcDisconnectedError(reason))
+        if transport is not None:
+            with suppress(Exception):
+                transport.close()
+
+    def close(self) -> None:
+        self._mark_disconnected("Codex persistent proxy closed")
+        reader = self._reader
+        self._reader = None
+        if reader is not None and reader is not current_thread():
+            reader.join(timeout=3)

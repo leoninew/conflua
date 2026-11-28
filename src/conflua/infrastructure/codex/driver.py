@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
+from threading import Lock
 from time import monotonic, sleep
 from typing import Any, cast
 from uuid import UUID
@@ -65,7 +67,7 @@ from conflua.infrastructure.codex.errors import (
     RpcRejectedError,
 )
 from conflua.infrastructure.codex.models import McpPage, SkillBinding, SkillDiscovery
-from conflua.infrastructure.codex.rpc import ProxyRpc
+from conflua.infrastructure.codex.rpc import CodexRpc, PersistentProxyRpc, ProxyRpc
 from conflua.infrastructure.codex.session_models import (
     public_catalog,
     public_options,
@@ -105,11 +107,28 @@ class CodexDriver:
         *,
         permission: CodexPermission = "full-access",
         config_provider: Callable[[], CodexRuntimeConfig] | None = None,
+        persistent: bool = False,
+        persistent_rpc_factory: Callable[..., PersistentProxyRpc] = PersistentProxyRpc,
+        on_activity_change: Callable[[str], None] | None = None,
     ) -> None:
         self.command = command
         self.timeout = timeout
         self.permission = permission
         self._config_provider = config_provider
+        self._persistent = persistent
+        self._persistent_rpc_factory = persistent_rpc_factory
+        self._on_activity_change = on_activity_change
+        self._persistent_lock = Lock()
+        self._persistent_client: PersistentProxyRpc | None = None
+        self._persistent_command: tuple[str, ...] | None = None
+        self._subscribed_threads: set[str] = set()
+
+    def set_activity_callback(self, callback: Callable[[str], None] | None) -> None:
+        self._on_activity_change = callback
+        with self._persistent_lock:
+            client = self._persistent_client
+        if client is not None:
+            client.set_activity_callback(callback)
 
     def _active_config(self) -> CodexRuntimeConfig:
         if self._config_provider is not None:
@@ -120,16 +139,139 @@ class CodexDriver:
             permission=self.permission,
         )
 
-    def _rpc(self) -> ProxyRpc:
-        config = self._active_config()
-        return ProxyRpc(list(config.command), config.timeout)
+    def _ensure_persistent(self, config: CodexRuntimeConfig) -> PersistentProxyRpc:
+        desired_command = tuple(config.command)
+        stale: PersistentProxyRpc | None = None
+        with self._persistent_lock:
+            current = self._persistent_client
+            if (
+                current is not None
+                and current.is_alive
+                and self._persistent_command == desired_command
+            ):
+                current.timeout = config.timeout
+                return current
+            if current is not None:
+                stale = current
+                self._persistent_client = None
+                self._persistent_command = None
+        if stale is not None:
+            stale.close()
+        with self._persistent_lock:
+            current = self._persistent_client
+            if (
+                current is not None
+                and current.is_alive
+                and self._persistent_command == desired_command
+            ):
+                current.timeout = config.timeout
+                return current
+            client = self._persistent_rpc_factory(
+                desired_command,
+                config.timeout,
+                on_activity_change=self._on_activity_change,
+            )
+            client.start()
+            self._persistent_client = client
+            self._persistent_command = desired_command
+            self._subscribed_threads.clear()
+            return client
+
+    @contextmanager
+    def _rpc(self, config: CodexRuntimeConfig | None = None) -> Iterator[CodexRpc]:
+        active = config if config is not None else self._active_config()
+        if not self._persistent:
+            with ProxyRpc(list(active.command), active.timeout) as rpc:
+                yield rpc
+            return
+        yield self._ensure_persistent(active)
 
     def external_queue(self, session_id: str) -> ExternalQueueSupport | None:
         del session_id
         return self
 
     def close(self) -> None:
-        return None
+        with self._persistent_lock:
+            client = self._persistent_client
+            self._persistent_client = None
+            self._persistent_command = None
+            self._subscribed_threads.clear()
+        if client is not None:
+            client.close()
+
+    def _mark_subscribed(self, thread_id: str) -> None:
+        with self._persistent_lock:
+            self._subscribed_threads.add(thread_id)
+
+    def _clear_subscribed(self, thread_id: str) -> None:
+        with self._persistent_lock:
+            self._subscribed_threads.discard(thread_id)
+
+    def _is_subscribed(self, thread_id: str) -> bool:
+        with self._persistent_lock:
+            return thread_id in self._subscribed_threads
+
+    def _ensure_subscribed(
+        self,
+        rpc: CodexRpc,
+        thread_id: str,
+        session: SessionInfo,
+        *,
+        resume_unloaded: bool,
+    ) -> SessionInfo:
+        if not self._persistent or session.id != thread_id:
+            return session
+        if session.archived or session.status == "error":
+            self._clear_subscribed(thread_id)
+            return session
+        if session.usable:
+            if self._is_subscribed(thread_id):
+                return session
+            try:
+                resumed = rpc.call("thread/resume", {"threadId": thread_id, "excludeTurns": True})
+            except RpcRejectedError:
+                logger.warning(
+                    "Codex rejected subscription thread/resume for loaded session=%s",
+                    thread_id,
+                )
+                return session
+            updated = self._session_from_resume(resumed)
+            self._mark_subscribed(thread_id)
+            return updated if updated is not None and updated.id == thread_id else session
+        if not resume_unloaded:
+            self._clear_subscribed(thread_id)
+            return session
+        if self._has_thread_history(rpc, thread_id, archived=True):
+            self._clear_subscribed(thread_id)
+            return replace(session, archived=True)
+        try:
+            resumed = rpc.call("thread/resume", {"threadId": thread_id, "excludeTurns": True})
+        except RpcRejectedError as exc:
+            logger.warning(
+                "Codex rejected on-demand thread/resume session=%s code=%s reason=%s",
+                thread_id,
+                exc.code,
+                exc,
+            )
+            self._clear_subscribed(thread_id)
+            return session
+        updated = self._session_from_resume(resumed)
+        if updated is not None and updated.id == thread_id and updated.usable:
+            self._mark_subscribed(thread_id)
+            return updated
+        self._clear_subscribed(thread_id)
+        return session
+
+    def _session_from_resume(self, result: dict[str, Any]) -> SessionInfo | None:
+        thread = result.get("thread")
+        if not isinstance(thread, dict):
+            return None
+        info = self._session(thread)
+        if info.reasoning_effort is None:
+            raw_effort = result.get("reasoningEffort")
+            if isinstance(raw_effort, str) and raw_effort.strip():
+                info = replace(info, reasoning_effort=raw_effort.strip())
+        return info
 
     @staticmethod
     def _session(thread: Any, *, archived: bool = False) -> SessionInfo:
@@ -241,7 +383,7 @@ class CodexDriver:
         try:
             config = self._active_config()
             approval_policy, sandbox = _CODEX_PERMISSION_POLICIES[config.permission]
-            with ProxyRpc(list(config.command), config.timeout) as rpc:
+            with self._rpc(config) as rpc:
                 try:
                     attempted = True
                     result = rpc.call(
@@ -270,6 +412,8 @@ class CodexDriver:
                     raise RpcDisconnectedError("Created Codex session directory does not match")
                 if not self._model_matches(model, info):
                     raise RpcDisconnectedError("Created Codex session model does not match")
+                if self._persistent:
+                    self._mark_subscribed(info.id)
                 return info
         except (SessionCreationRejectedError, SessionCreationUnknownError):
             raise
@@ -325,7 +469,9 @@ class CodexDriver:
                             code="session_close_unsupported",
                         ) from exc
                     return self._handle_close_rejection(rpc, thread_id, exc)
-                return self._confirm_closed(rpc, thread_id)
+                closed = self._confirm_closed(rpc, thread_id)
+                self._clear_subscribed(thread_id)
+                return closed
         except (SessionCloseRejectedError, SessionCloseUnknownError):
             raise
         except (ProxyConfigurationError, FileNotFoundError, PermissionError) as exc:
@@ -352,7 +498,7 @@ class CodexDriver:
             ) from exc
 
     def _handle_close_rejection(
-        self, rpc: ProxyRpc, thread_id: str, exc: RpcRejectedError
+        self, rpc: CodexRpc, thread_id: str, exc: RpcRejectedError
     ) -> ClosedSession:
         try:
             loaded = self._has_loaded_thread(rpc, thread_id)
@@ -389,7 +535,7 @@ class CodexDriver:
             code="session_close_rejected",
         ) from exc
 
-    def _confirm_closed(self, rpc: ProxyRpc, thread_id: str) -> ClosedSession:
+    def _confirm_closed(self, rpc: CodexRpc, thread_id: str) -> ClosedSession:
         try:
             archived = self._has_thread_history(rpc, thread_id, archived=True)
             loaded = self._has_loaded_thread(rpc, thread_id)
@@ -407,7 +553,7 @@ class CodexDriver:
             )
         return ClosedSession(session_id=thread_id, status="closed")
 
-    def _iter_loaded_pages(self, rpc: ProxyRpc) -> Iterator[list[str]]:
+    def _iter_loaded_pages(self, rpc: CodexRpc) -> Iterator[list[str]]:
         cursor: str | None = None
         seen: set[str] = set()
         while True:
@@ -423,7 +569,7 @@ class CodexDriver:
                 raise RpcDisconnectedError("Invalid loaded Codex pagination cursor")
             seen.add(cursor)
 
-    def _has_loaded_thread(self, rpc: ProxyRpc, thread_id: str) -> bool:
+    def _has_loaded_thread(self, rpc: CodexRpc, thread_id: str) -> bool:
         return any(
             any(same_session_id(value, thread_id) for value in ids)
             for ids in self._iter_loaded_pages(rpc)
@@ -431,7 +577,7 @@ class CodexDriver:
 
     def _has_thread_history(
         self,
-        rpc: ProxyRpc,
+        rpc: CodexRpc,
         thread_id: str,
         *,
         archived: bool,
@@ -443,7 +589,7 @@ class CodexDriver:
         )
 
     def _session_history(
-        self, rpc: ProxyRpc, working_path: str | None, *, archived: bool
+        self, rpc: CodexRpc, working_path: str | None, *, archived: bool
     ) -> Iterator[SessionInfo]:
         cursor: str | None = None
         seen: set[str] = set()
@@ -512,7 +658,7 @@ class CodexDriver:
                 result.append(info)
         return result
 
-    def _read_thread_summary(self, rpc: ProxyRpc, thread_id: str) -> SessionInfo:
+    def _read_thread_summary(self, rpc: CodexRpc, thread_id: str) -> SessionInfo:
         result = rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False})
         return self._session(result.get("thread"))
 
@@ -527,7 +673,7 @@ class CodexDriver:
         with self._rpc() as rpc:
             info = self._read_thread_summary(rpc, thread_id)
             if not check_archived or info.id != thread_id:
-                return info
+                return self._ensure_subscribed(rpc, thread_id, info, resume_unloaded=False)
             working_path = normalize_workspace_path(info.cwd) if info.cwd is not None else None
             archived = self._has_thread_history(
                 rpc, thread_id, archived=True, working_path=working_path
@@ -549,7 +695,10 @@ class CodexDriver:
                 if cancelled is not None and cancelled():
                     return results
                 try:
-                    results[thread_id] = self._read_thread_summary(rpc, thread_id)
+                    summary = self._read_thread_summary(rpc, thread_id)
+                    results[thread_id] = self._ensure_subscribed(
+                        rpc, thread_id, summary, resume_unloaded=True
+                    )
                 except (
                     ConnectionError,
                     TimeoutError,
@@ -586,7 +735,7 @@ class CodexDriver:
                 "无法读取新会话模型", code="session_model_unavailable"
             ) from exc
 
-    def _model_session(self, rpc: ProxyRpc, thread_id: str) -> SessionInfo:
+    def _model_session(self, rpc: CodexRpc, thread_id: str) -> SessionInfo:
         try:
             return self._target_session(rpc, thread_id)
         except QueueRejectedError as exc:
@@ -684,7 +833,7 @@ class CodexDriver:
             ) from exc
 
     def _confirm_interrupt(
-        self, rpc: ProxyRpc, thread_id: str, turn_id: str
+        self, rpc: CodexRpc, thread_id: str, turn_id: str
     ) -> MemberInterruptResult:
         deadline = monotonic() + min(self.timeout, 5)
         while (remaining := deadline - monotonic()) > 0:
@@ -747,7 +896,7 @@ class CodexDriver:
 
     @staticmethod
     def _mcp_catalog(
-        rpc: ProxyRpc,
+        rpc: CodexRpc,
         thread_id: str,
         required_ids: frozenset[str] = frozenset(),
         server_name: str | None = None,
@@ -791,17 +940,18 @@ class CodexDriver:
                 raise RpcDisconnectedError("Invalid MCP pagination cursor")
             seen_cursors.add(cursor)
 
-    def _target_session(self, rpc: ProxyRpc, thread_id: str) -> SessionInfo:
+    def _target_session(self, rpc: CodexRpc, thread_id: str) -> SessionInfo:
         metadata = rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False})
         session = self._session(metadata.get("thread"))
         if session.id != thread_id:
             raise QueueRejectedError("目标 Codex 会话标识与绑定不符")
+        session = self._ensure_subscribed(rpc, thread_id, session, resume_unloaded=True)
         if not session.usable:
             raise TargetSessionUnavailableError("目标 Codex 会话暂时未接入或状态异常，稍后重试")
         return session
 
     def _queue_inputs(
-        self, rpc: ProxyRpc, thread_id: str, request: QueueRequest
+        self, rpc: CodexRpc, thread_id: str, request: QueueRequest
     ) -> list[dict[str, Any]]:
         self._target_session(rpc, thread_id)
         discovery = decode_skills(
@@ -871,7 +1021,7 @@ class CodexDriver:
 
     @staticmethod
     def _enqueue(
-        rpc: ProxyRpc, thread_id: str, client_message_id: str, inputs: list[dict[str, Any]]
+        rpc: CodexRpc, thread_id: str, client_message_id: str, inputs: list[dict[str, Any]]
     ) -> QueueReceipt:
         try:
             result = rpc.call(
@@ -899,7 +1049,7 @@ class CodexDriver:
         )
 
     @staticmethod
-    def _active_turn(rpc: ProxyRpc, thread_id: str) -> str | None:
+    def _active_turn(rpc: CodexRpc, thread_id: str) -> str | None:
         try:
             result = rpc.call(
                 "thread/turns/list",
@@ -929,7 +1079,7 @@ class CodexDriver:
             raise RpcDisconnectedError("Missing Codex active turn identity")
         return turn_id
 
-    def _steer_fallback(self, rpc: ProxyRpc, thread_id: str, expected_turn_id: str) -> bool:
+    def _steer_fallback(self, rpc: CodexRpc, thread_id: str, expected_turn_id: str) -> bool:
         try:
             session = self._target_session(rpc, thread_id)
             if session.status == "idle":
@@ -1046,7 +1196,7 @@ class CodexDriver:
 
     @staticmethod
     def _queue_page(
-        rpc: ProxyRpc, thread_id: str, cursor: str | None
+        rpc: CodexRpc, thread_id: str, cursor: str | None
     ) -> tuple[list[tuple[QueueEntry, dict[str, Any]]], str | None]:
         page = rpc.call(
             "thread/queue/list", {"threadId": thread_id, "cursor": cursor, "limit": 100}
@@ -1131,7 +1281,7 @@ class CodexDriver:
                 raise
 
     @staticmethod
-    def _read_input_page(rpc: ProxyRpc, thread_id: str, cursor: str | None) -> InputPage:
+    def _read_input_page(rpc: CodexRpc, thread_id: str, cursor: str | None) -> InputPage:
         source = "items"
         if cursor is not None:
             source, separator, cursor = cursor.partition(":")

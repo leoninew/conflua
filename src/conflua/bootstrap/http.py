@@ -18,6 +18,7 @@ from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.antigravity.dependencies import create_antigravity_adapter
 from conflua.infrastructure.antigravity.driver import AntigravityRuntimeAdapter
 from conflua.infrastructure.codex.dependencies import create_codex_driver
+from conflua.infrastructure.codex.driver import CodexDriver
 from conflua.infrastructure.dispatch.dependencies import (
     create_delivery_runner,
     create_presence_runner,
@@ -101,6 +102,7 @@ def _configure_app(
         else create_preferences_service(configured)
     )
     runtime_router: RuntimeRouter | None = None
+    codex_driver: CodexDriver | None = None
     antigravity_adapter: AntigravityRuntimeAdapter | None = None
     if session_driver is None or queue_driver is None or capability_driver is None:
         lookup_scope = create_repository_scope(database)
@@ -117,6 +119,7 @@ def _configure_app(
             configured.codex.command,
             configured.codex.rpc_timeout,
             config_provider=preferences.codex_config,
+            persistent=True,
         )
         antigravity_adapter = create_antigravity_adapter(
             configured.antigravity.command,
@@ -136,6 +139,8 @@ def _configure_app(
     assert sessions is not None and queue is not None and capabilities is not None
 
     presence_runner = create_presence_runner(database, sessions, logger)
+    if codex_driver is not None:
+        codex_driver.set_activity_callback(presence_runner.request_refresh)
     if antigravity_adapter is not None:
         antigravity_adapter.set_activity_callback(presence_runner.request_refresh)
     delivery_runner = create_delivery_runner(

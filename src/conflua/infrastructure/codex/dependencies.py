@@ -12,8 +12,16 @@ def create_codex_driver(
     timeout: float,
     *,
     config_provider: Callable[[], CodexRuntimeConfig] | None = None,
+    persistent: bool = False,
+    on_activity_change: Callable[[str], None] | None = None,
 ) -> CodexDriver:
-    return CodexDriver(command, timeout, config_provider=config_provider)
+    return CodexDriver(
+        command,
+        timeout,
+        config_provider=config_provider,
+        persistent=persistent,
+        on_activity_change=on_activity_change,
+    )
 
 
 def create_session_driver(
