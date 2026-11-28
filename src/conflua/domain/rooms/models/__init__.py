@@ -9,6 +9,7 @@ from conflua.domain.rooms.models.delivery import Delivery, SubmissionFailure, Su
 from conflua.domain.rooms.models.inline import InlineImage, InlineSkill
 from conflua.domain.rooms.models.messages import Message, MessageGroupMention
 from conflua.domain.rooms.models.rooms import (
+    AgentRuntime,
     Channel,
     ChannelStatus,
     Member,
@@ -20,6 +21,7 @@ from conflua.domain.rooms.models.rooms import (
 )
 
 __all__ = [
+    "AgentRuntime",
     "CapabilityReference",
     "CapabilityReferenceModel",
     "Channel",

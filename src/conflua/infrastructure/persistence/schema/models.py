@@ -106,11 +106,13 @@ class SessionRecord(Base):
     room_id: Mapped[str] = mapped_column(Text, ForeignKey("rooms.id"), primary_key=True)
     name: Mapped[str] = mapped_column(Text)
     provider: Mapped[str] = mapped_column(Text)
+    runtime: Mapped[str] = mapped_column(Text, default="codex", server_default="codex")
     presence: Mapped[str] = mapped_column(Text)
     observed_at: Mapped[datetime | None] = mapped_column(ISODateTime)
 
     __table_args__ = (
         PrimaryKeyConstraint("room_id", "id"),
+        CheckConstraint("runtime IN ('codex', 'antigravity')"),
         CheckConstraint("presence IN ('available', 'busy', 'offline', 'unknown')"),
     )
 
@@ -335,7 +337,7 @@ class DeliveryRecord(ScopedEntity, SoftDelete, Base):
         CheckConstraint(
             "status IN ('pending', 'submitting', 'queued', 'received', 'rejected', 'unknown')"
         ),
-        CheckConstraint("submission_method IN ('queue', 'steer')"),
+        CheckConstraint("submission_method IN ('queue', 'steer', 'prompt')"),
         UniqueConstraint("room_id", "channel_id", "message_id", "target_member_id"),
         ForeignKeyConstraint(
             ["room_id", "channel_id", "message_id"],

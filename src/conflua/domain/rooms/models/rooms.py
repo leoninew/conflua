@@ -6,6 +6,7 @@ from pydantic import model_validator
 
 from conflua.domain.rooms.models.base import RoomModel
 
+type AgentRuntime = Literal["codex", "antigravity"]
 type ChannelStatus = Literal["active", "archived"]
 RoomChangeKind = Literal["room", "member", "session", "message", "delivery", "clear"]
 
@@ -67,6 +68,7 @@ class Session(RoomModel):
     id: str
     name: str
     provider: str
+    runtime: AgentRuntime = "codex"
     presence: Literal["available", "busy", "offline", "unknown"]
     observed_at: datetime | None = None
 

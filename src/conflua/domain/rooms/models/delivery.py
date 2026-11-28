@@ -6,7 +6,7 @@ from pydantic import model_validator
 
 from conflua.domain.rooms.models.base import RoomModel
 
-type SubmissionMethod = Literal["queue", "steer"]
+type SubmissionMethod = Literal["queue", "steer", "prompt"]
 
 
 class Delivery(RoomModel):
@@ -48,6 +48,24 @@ class Delivery(RoomModel):
                 self.received_at is None or not self.received_item_id or not self.received_turn_id
             ):
                 raise ValueError("Received steered input requires history evidence")
+        if self.submission_method == "prompt":
+            if any(
+                value is not None
+                for value in (
+                    self.queued_at,
+                    self.queued_submission_id,
+                    self.receipt,
+                    self.activation_attempted_at,
+                    self.steered_turn_id,
+                )
+            ):
+                raise ValueError("Direct prompt input cannot have queue or steer facts")
+            if self.status == "queued":
+                raise ValueError("Direct prompt input cannot be queued")
+            if self.status == "received" and (
+                self.received_at is None or not self.received_item_id or not self.received_turn_id
+            ):
+                raise ValueError("Received direct prompt input requires confirmation identifiers")
         if self.steered_turn_id is not None and (
             self.submission_method != "steer" or not self.steered_turn_id.strip()
         ):

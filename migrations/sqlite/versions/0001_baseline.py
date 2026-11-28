@@ -1,10 +1,10 @@
-"""Create the current SQLite schema."""
+"""Create the current SQLite baseline schema."""
 
 from pathlib import Path
 
 from conflua.infrastructure.persistence.migration_sql import execute_sql_file
 
-revision = "schema_governance_20261119"
+revision = "baseline_20261128"
 down_revision = None
 branch_labels = None
 depends_on = None

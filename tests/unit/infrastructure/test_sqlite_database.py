@@ -4,11 +4,17 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from conflua.infrastructure.persistence.migrations import MIGRATION_HEAD, run_migrations
+from conflua.infrastructure.persistence.migrations import (
+    MIGRATION_HEAD,
+    check_database_revision,
+    run_migrations,
+)
+from conflua.infrastructure.persistence.orm.base import Base
 from conflua.infrastructure.persistence.orm.database import Database
 from conflua.infrastructure.persistence.orm.dialect import _begin, _configure_connection
 from conflua.infrastructure.persistence.orm.repository import SQLAlchemyRepository
 from conflua.infrastructure.persistence.repositories.events import SQLAlchemyEventRepository
+from conflua.infrastructure.persistence.schema import models as _schema_models  # noqa: F401
 
 
 class _FakeCursor:
@@ -158,64 +164,102 @@ def test_orm_repository_governs_synchronized_dml_and_channel_events() -> None:
     session.flush.assert_called_once()
 
 
-def test_migration_0007_rebuilds_messages_per_channel_seq_and_renames_human_member(
+def test_squashed_baseline_migration_matches_orm_and_enforces_constraints(
     tmp_path: Path,
 ) -> None:
-    db_path = tmp_path / "upgrade.sqlite3"
-    run_migrations(db_path, revision="member_groups_20261125")
-
-    with sqlite3.connect(db_path) as conn:
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute(
-            "INSERT INTO rooms "
-            "(id, name, workspace_path, raw_workspace_path, description, created_at, updated_at) "
-            "VALUES ('room-1', 'Room', '/tmp/ws', '/tmp/ws', '', "
-            "'2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z')"
-        )
-        conn.execute(
-            "INSERT INTO channels (id, room_id, name, is_default, workspace_kind) "
-            "VALUES ('ch-1', 'room-1', 'Default', 1, 'existing')"
-        )
-        conn.execute(
-            "INSERT INTO channels (id, room_id, name, is_default, workspace_kind) "
-            "VALUES ('ch-2', 'room-1', 'Second', 0, 'existing')"
-        )
-        conn.execute(
-            "INSERT INTO sessions (id, room_id, name, provider, presence) "
-            "VALUES ('sess-1', 'room-1', 'sess', 'codex', 'available')"
-        )
-        conn.execute(
-            "INSERT INTO members "
-            "(id, room_id, channel_id, kind, name, initials, presence, activity, activity_source) "
-            "VALUES "
-            "('m-human', 'room-1', 'ch-1', 'human', '你', '你', 'available', '', 'unknown'), "
-            "('m-human-2', 'room-1', 'ch-2', 'human', '你', '你', 'available', '', 'unknown')"
-        )
-        conn.execute(
-            "INSERT INTO messages "
-            "(id, room_id, channel_id, publisher_id, seq, publication_id, content) "
-            "VALUES ('msg-1', 'room-1', 'ch-1', 'm-human', 1, 'pub-1', 'hi')"
-        )
-        conn.execute(
-            "INSERT INTO deliveries "
-            "(id, room_id, channel_id, message_id, target_member_id, "
-            "target_session_id, client_message_id, status) "
-            "VALUES ('del-1', 'room-1', 'ch-1', 'msg-1', 'm-human', 'sess-1', 'cm-1', 'queued')"
-        )
-        conn.commit()
-
+    db_path = tmp_path / "baseline.sqlite3"
     run_migrations(db_path, revision="head")
 
     with sqlite3.connect(db_path) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         rev = conn.execute("SELECT version_num FROM alembic_version").fetchone()
         assert rev == (MIGRATION_HEAD,)
-        human = conn.execute("SELECT name, initials FROM members WHERE id = 'm-human'").fetchone()
-        assert human == ("用户", "用户")
+        assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name NOT GLOB 'sqlite_*' AND name != 'alembic_version'"
+            ).fetchall()
+        }
+        assert tables == set(Base.metadata.tables)
+
+        for table_name, table_meta in Base.metadata.tables.items():
+            sql_columns = {
+                row[1] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+            }
+            assert sql_columns == set(table_meta.columns.keys()), table_name
+
+        conn.execute(
+            "INSERT INTO rooms "
+            "(id, name, workspace_path, raw_workspace_path, description) "
+            "VALUES ('room-1', 'Room', '/tmp/ws', '/tmp/ws', '')"
+        )
+        conn.execute(
+            "INSERT INTO channels (id, room_id, name, is_default, workspace_kind) "
+            "VALUES ('ch-1', 'room-1', 'Default', 1, 'existing'), "
+            "('ch-2', 'room-1', 'Second', 0, 'existing')"
+        )
+        conn.execute(
+            "INSERT INTO sessions (id, room_id, name, provider, presence) "
+            "VALUES ('sess-codex', 'room-1', 'codex-session', 'openai', 'available')"
+        )
+        conn.execute(
+            "INSERT INTO sessions (id, room_id, name, provider, runtime, presence) "
+            "VALUES ('sess-agy', 'room-1', 'agy-session', 'antigravity', "
+            "'antigravity', 'available')"
+        )
+        runtimes = dict(conn.execute("SELECT id, runtime FROM sessions").fetchall())
+        assert runtimes == {"sess-codex": "codex", "sess-agy": "antigravity"}
+
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO sessions (id, room_id, name, provider, runtime, presence) "
+                "VALUES ('sess-bad', 'room-1', 'bad', 'other', 'invalid', 'available')"
+            )
+
+        conn.execute(
+            "INSERT INTO members "
+            "(id, room_id, channel_id, session_id, kind, name, initials, presence, activity, "
+            "activity_source) VALUES "
+            "('m-human-1', 'room-1', 'ch-1', NULL, 'human', '用户', '用户', "
+            "'available', '', 'unknown'), "
+            "('m-human-2', 'room-1', 'ch-2', NULL, 'human', '用户', '用户', "
+            "'available', '', 'unknown'), "
+            "('m-agy', 'room-1', 'ch-1', 'sess-agy', 'agent', 'Agy', 'AG', "
+            "'available', '', 'antigravity')"
+        )
         conn.execute(
             "INSERT INTO messages "
             "(id, room_id, channel_id, publisher_id, seq, publication_id, content) "
-            "VALUES ('msg-2', 'room-1', 'ch-2', 'm-human-2', 1, 'pub-2', 'second channel seq 1')"
+            "VALUES "
+            "('msg-1', 'room-1', 'ch-1', 'm-human-1', 1, 'pub-1', 'hi'), "
+            "('msg-2', 'room-1', 'ch-2', 'm-human-2', 1, 'pub-2', 'channel-2 seq 1')"
         )
-        del_row = conn.execute("SELECT message_id FROM deliveries WHERE id = 'del-1'").fetchone()
-        assert del_row == ("msg-1",)
+        conn.execute(
+            "INSERT INTO deliveries "
+            "(id, room_id, channel_id, message_id, target_member_id, target_session_id, "
+            "client_message_id, status, submission_method, received_at, received_item_id, "
+            "received_turn_id) "
+            "VALUES ('del-1', 'room-1', 'ch-1', 'msg-1', 'm-agy', 'sess-agy', 'cm-1', "
+            "'received', 'prompt', '2026-11-28T00:00:00+00:00', 'cm-1', 'acp-1')"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO deliveries "
+                "(id, room_id, channel_id, message_id, target_member_id, target_session_id, "
+                "client_message_id, status, submission_method) "
+                "VALUES ('del-2', 'room-1', 'ch-1', 'msg-1', 'm-human-1', 'sess-codex', 'cm-2', "
+                "'queued', 'unsupported')"
+            )
+
+
+def test_check_database_revision_rejects_retired_revisions() -> None:
+    connection = MagicMock()
+    connection.exec_driver_sql.return_value.scalars.return_value = ["alembic_version", "rooms"]
+    connection.scalars.return_value = ["channel_message_seq_20261127"]
+
+    with pytest.raises(RuntimeError, match=MIGRATION_HEAD):
+        check_database_revision(connection, for_migration=True)
