@@ -57,12 +57,21 @@
 }
 
 .member-runtime-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   min-height: 30px;
   padding: 4px 12px;
   border-radius: 4px;
   color: hsl(var(--muted-foreground));
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
+}
+
+.runtime-option-icon {
+  width: 1em;
+  height: 1em;
+  flex: none;
 }
 
 .member-runtime-option:not(:disabled) {

@@ -116,7 +116,9 @@
                 :session-name="
                   memberSessionName(item.value.member, snapshot.members, snapshot.sessions)
                 "
-                marker="bot"
+                :runtime="
+                  memberSessionRuntime(item.value.member, snapshot.members, snapshot.sessions)
+                "
               />
               <span
                 v-if="item.value.member.kind === 'agent'"
@@ -167,7 +169,7 @@
   import AppIcon from "@/components/AppIcon.vue";
   import MemberIdentity from "@/domains/room/MemberIdentity.vue";
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
-  import { memberSessionName } from "@/domains/room/memberSessionName";
+  import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import { memberSidebarAction } from "@/domains/room/memberSidebarAction";
   import {
     buildPanelTree,

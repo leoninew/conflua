@@ -48,9 +48,12 @@
     X,
   } from "@lucide/vue";
 
+  import { AntigravityBrandIcon, CodexBrandIcon } from "@/components/BrandIcons";
+
   defineProps<{ name: keyof typeof icons }>();
 
   const icons = {
+    antigravity: AntigravityBrandIcon,
     "chevron-down": ChevronDown,
     arrow: ArrowRight,
     at: AtSign,
@@ -60,6 +63,7 @@
     check: Check,
     chevron: ChevronRight,
     close: X,
+    codex: CodexBrandIcon,
     copy: Copy,
     enter: CornerDownLeft,
     more: Ellipsis,

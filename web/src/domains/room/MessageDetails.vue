@@ -110,6 +110,7 @@
               <MemberRecipientButton
                 :member="member"
                 :session-name="sessionName(member)"
+                :runtime="sessionRuntime(member)"
                 :disabled="busy"
                 @select="$emit('selectMember', $event)"
               />
@@ -174,6 +175,7 @@
               <MemberRecipientButton
                 :member="sender"
                 :session-name="sessionName(sender)"
+                :runtime="sessionRuntime(sender)"
                 :disabled="busy"
                 @select="$emit('selectMember', $event)"
               />
@@ -199,6 +201,7 @@
                   <MemberRecipientButton
                     :member="recipient"
                     :session-name="sessionName(recipient)"
+                    :runtime="sessionRuntime(recipient)"
                     :disabled="busy"
                     @select="$emit('selectMember', $event)"
                   />
@@ -232,7 +235,7 @@
   import MemberRecipientButton from "@/domains/room/MemberRecipientButton.vue";
   import { deliveryStage } from "@/domains/room/deliveryStage";
   import { useI18n } from "vue-i18n";
-  import { memberSessionName } from "@/domains/room/memberSessionName";
+  import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
   import type { Channel } from "@/services/channelApi";
   import type { Member, MemberGroup, RoomMessage, Session } from "@/services/roomApi";
@@ -274,6 +277,10 @@
 
   function sessionName(member: Pick<Member, "id">): string | undefined {
     return memberSessionName(member, props.members, props.sessions);
+  }
+
+  function sessionRuntime(member: Pick<Member, "id">) {
+    return memberSessionRuntime(member, props.members, props.sessions);
   }
 
   function memberRuntimeHeading(member: Member): string {

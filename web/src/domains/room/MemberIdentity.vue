@@ -24,7 +24,8 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import { memberDisplayName } from "@/domains/room/memberDisplayName";
-  import type { Member } from "@/services/roomApi";
+  import { memberMarkerIcon, type MemberMarkerIcon } from "@/domains/room/memberSessionName";
+  import type { AgentRuntime, Member } from "@/services/roomApi";
 
   defineOptions({ inheritAttrs: false });
   const { t } = useI18n();
@@ -32,12 +33,15 @@
     defineProps<{
       member: Pick<Member, "id" | "name"> & Partial<Pick<Member, "kind">>;
       sessionName?: string;
+      runtime?: AgentRuntime;
       appearance?: "default" | "author" | "text";
-      marker?: "at" | "bot";
+      marker?: MemberMarkerIcon;
     }>(),
-    { appearance: "default", sessionName: undefined, marker: undefined },
+    { appearance: "default", sessionName: undefined, runtime: undefined, marker: undefined },
   );
-  const iconName = computed(() => props.marker ?? (props.member.kind === "human" ? "at" : "bot"));
+  const iconName = computed<MemberMarkerIcon>(
+    () => props.marker ?? memberMarkerIcon(props.member, props.runtime),
+  );
   const tooltipText = computed(() =>
     props.member.kind === "human"
       ? undefined

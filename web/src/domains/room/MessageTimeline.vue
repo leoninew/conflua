@@ -56,31 +56,25 @@
                   <MemberRecipientButton
                     :member="identityMember(message.senderId)"
                     :session-name="sessionName(message.senderId)"
+                    :runtime="sessionRuntime(message.senderId)"
                     appearance="author"
                     @select="$emit('selectMember', $event)"
                   />
                   <div
-                    v-if="message.mentionedMemberIds.length || message.groupMentions?.length"
+                    v-if="recipientIds(message).length"
                     class="message-mentions"
                     :aria-label="t('timeline.mentions')"
                   >
                     <MemberRecipientButton
-                      v-for="memberId in message.mentionedMemberIds"
+                      v-for="memberId in recipientIds(message)"
                       :key="memberId"
                       class="mention-chip"
                       :member="identityMember(memberId)"
                       :session-name="sessionName(memberId)"
+                      :runtime="sessionRuntime(memberId)"
                       appearance="text"
                       @select="$emit('selectMember', $event)"
                     />
-                    <span
-                      v-for="group in message.groupMentions"
-                      :key="`group:${group.groupId}`"
-                      class="mention-chip inline-flex items-center gap-1"
-                    >
-                      <AppIcon name="folder" class="size-3.5" />
-                      {{ group.name }}
-                    </span>
                   </div>
                 </div>
                 <div
@@ -167,7 +161,8 @@
   import MemberRecipientButton from "@/domains/room/MemberRecipientButton.vue";
   import { deliveryStage } from "@/domains/room/deliveryStage";
   import { memberDisplayName } from "@/domains/room/memberDisplayName";
-  import { memberSessionName } from "@/domains/room/memberSessionName";
+  import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
+  import { orderResourceIds } from "@/domains/room/orderResourceIds";
   import { messageText } from "@/domains/room/inlineSkills";
   import { renderMessage } from "@/domains/room/messageMarkdown";
   import type { Member, RoomMessage, Session } from "@/services/roomApi";
@@ -302,6 +297,15 @@
 
   function sessionName(memberId: string): string | undefined {
     return memberSessionName({ id: memberId }, props.members, props.sessions);
+  }
+
+  function sessionRuntime(memberId: string) {
+    return memberSessionRuntime({ id: memberId }, props.members, props.sessions);
+  }
+
+  function recipientIds(message: RoomMessage): string[] {
+    const ids = message.recipientIds.length ? message.recipientIds : message.mentionedMemberIds;
+    return orderResourceIds(ids, props.members);
   }
 
   function deliverySummary(message: RoomMessage):

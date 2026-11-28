@@ -9,6 +9,7 @@
     <MemberIdentity
       :member="member"
       :session-name="sessionName"
+      :runtime="runtime"
       :appearance="appearance"
       tabindex="-1"
     />
@@ -18,11 +19,12 @@
 <script setup lang="ts">
   import { useI18n } from "vue-i18n";
   import MemberIdentity from "@/domains/room/MemberIdentity.vue";
-  import type { Member } from "@/services/roomApi";
+  import type { AgentRuntime, Member } from "@/services/roomApi";
 
   defineProps<{
     member: Pick<Member, "id" | "name"> & Partial<Pick<Member, "kind" | "deletedAt">>;
     sessionName?: string;
+    runtime?: AgentRuntime;
     appearance?: "default" | "author" | "text";
     disabled?: boolean;
   }>();

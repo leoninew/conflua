@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { memberSessionName } from "@/domains/room/memberSessionName";
+import {
+  memberMarkerIcon,
+  memberSessionName,
+  memberSessionRuntime,
+} from "@/domains/room/memberSessionName";
 
 import { roomFixture } from "../../fixtures/room";
 
-describe("member session names", () => {
+describe("member session names and runtime icons", () => {
   it("resolves the original session name through the member binding", () => {
     const snapshot = roomFixture();
 
@@ -19,5 +23,31 @@ describe("member session names", () => {
     expect(
       memberSessionName({ id: "backend-worker" }, snapshot.members, snapshot.sessions),
     ).toBeUndefined();
+  });
+
+  it("resolves runtime from bound session first and falls back to activitySource", () => {
+    const snapshot = roomFixture();
+    snapshot.sessions[0] = { ...snapshot.sessions[0], runtime: "antigravity" };
+    snapshot.members[1] = { ...snapshot.members[1], activitySource: "codex" };
+
+    expect(
+      memberSessionRuntime({ id: "frontend-worker" }, snapshot.members, snapshot.sessions),
+    ).toBe("antigravity");
+
+    snapshot.members[2] = { ...snapshot.members[2], activitySource: "codex" };
+    expect(
+      memberSessionRuntime({ id: "backend-worker" }, snapshot.members, snapshot.sessions),
+    ).toBe("codex");
+
+    expect(
+      memberSessionRuntime({ id: "user" }, snapshot.members, snapshot.sessions),
+    ).toBeUndefined();
+  });
+
+  it("maps member kind and runtime to the appropriate icon marker", () => {
+    expect(memberMarkerIcon({ kind: "human" }, "codex")).toBe("at");
+    expect(memberMarkerIcon({ kind: "agent" }, "codex")).toBe("codex");
+    expect(memberMarkerIcon({ kind: "agent" }, "antigravity")).toBe("antigravity");
+    expect(memberMarkerIcon({ kind: "agent" }, undefined)).toBe("bot");
   });
 });

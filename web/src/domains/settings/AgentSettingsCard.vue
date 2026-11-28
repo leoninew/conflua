@@ -3,7 +3,10 @@
     <form class="agent-settings-form" novalidate @submit.prevent="submit">
       <div class="agent-settings-grid">
         <fieldset class="agent-fieldset" :disabled="formDisabled">
-          <legend>{{ t("settings.codexSection") }}</legend>
+          <legend class="agent-legend">
+            <AppIcon name="codex" class="agent-legend-icon" />
+            {{ t("settings.codexSection") }}
+          </legend>
           <div class="setup-field">
             <label for="settings-codex-path">
               {{ t("settings.agentPath") }} <span class="required-mark">*</span>
@@ -33,7 +36,10 @@
         </fieldset>
 
         <fieldset class="agent-fieldset" :disabled="formDisabled">
-          <legend>{{ t("settings.antigravitySection") }}</legend>
+          <legend class="agent-legend">
+            <AppIcon name="antigravity" class="agent-legend-icon" />
+            {{ t("settings.antigravitySection") }}
+          </legend>
           <div class="setup-field">
             <label for="settings-antigravity-path">
               {{ t("settings.agentPath") }} <span class="required-mark">*</span>
@@ -90,6 +96,7 @@
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
+  import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
   import AppSelect from "@/components/AppSelect.vue";
   import type { AppSelectOption } from "@/components/AppSelect.vue";
@@ -216,6 +223,16 @@
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
     font-weight: 600;
+  }
+  .agent-legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .agent-legend-icon {
+    width: 1em;
+    height: 1em;
+    flex: none;
   }
   .agent-settings-actions {
     display: flex;

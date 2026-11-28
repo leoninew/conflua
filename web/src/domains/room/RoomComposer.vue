@@ -45,6 +45,7 @@
               <MemberIdentity
                 :member="member"
                 :session-name="memberSessionName(member, members, sessions)"
+                :runtime="memberSessionRuntime(member, members, sessions)"
                 appearance="text"
               />
             </AppCheckbox>
@@ -227,7 +228,7 @@
   import RoomModelPicker from "@/domains/room/RoomModelPicker.vue";
   import { modelTarget } from "@/domains/room/useSessionModels";
   import type { ComposerCatalog } from "@/domains/room/useRoomCapabilities";
-  import { memberSessionName } from "@/domains/room/memberSessionName";
+  import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import { memberDisplayName } from "@/domains/room/memberDisplayName";
   import {
     inlineSkills,
