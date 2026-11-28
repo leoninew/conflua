@@ -8,6 +8,8 @@ on:
         required: true
         type: string
   push:
+    branches:
+      - develop
     tags:
       - 'v*'
 
@@ -15,11 +17,11 @@ permissions:
   contents: read
 
 env:
-  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  RELEASE_TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name || '') }}
 
 concurrency:
-  group: desktop-release-${{ inputs.tag || github.ref_name }}
-  cancel-in-progress: false
+  group: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && format('desktop-release-{0}', inputs.tag || github.ref_name) || format('desktop-ci-{0}', github.ref_name) }}
+  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) }}
 
 jobs:
   build:
@@ -49,10 +51,11 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || '' }}
           fetch-depth: 0
 
       - name: Verify checked out release tag
+        if: env.RELEASE_TAG != ''
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             printf 'Invalid release tag: %s\n' "$RELEASE_TAG" >&2
@@ -93,10 +96,10 @@ jobs:
       - name: Install locked dependencies
         run: make deps
 
-      - name: Check version tag
+      - name: Check version consistency
         run: |
           version="$(uv run --locked --no-sync python scripts/binary.py --check-version)"
-          if [[ "$RELEASE_TAG" != "v$version" ]]; then
+          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "v$version" ]]; then
             printf 'Release tag %s does not match project version v%s\n' "$RELEASE_TAG" "$version" >&2
             exit 1
           fi
@@ -120,6 +123,7 @@ jobs:
           test "$ARTIFACT_NAME" = "conflua-$version-$EXPECTED_SUFFIX"
 
       - name: Upload desktop ZIP
+        if: env.RELEASE_TAG != ''
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.binary.outputs.artifact_name }}
@@ -129,6 +133,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
