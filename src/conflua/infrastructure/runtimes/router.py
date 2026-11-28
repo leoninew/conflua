@@ -1,0 +1,269 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from threading import Lock
+
+from conflua.application.dto.capabilities import McpCatalog, SkillCatalog
+from conflua.application.dto.delivery import (
+    InputPage,
+    QueueHead,
+    QueuePage,
+    QueueReceipt,
+    QueueRequest,
+)
+from conflua.application.dto.members import ClosedSession, MemberInterruptResult, SessionInfo
+from conflua.application.dto.session_models import (
+    SessionModelCatalog,
+    SessionModelOption,
+    UpdateSessionModel,
+)
+from conflua.application.errors.delivery import InputHistoryUnavailableError, QueueRejectedError
+from conflua.application.errors.members import SessionUnavailableError
+from conflua.application.runtimes.ports import (
+    AgentRuntimeAdapter,
+    ExternalQueueSupport,
+    SubmissionReceipt,
+    as_external_queue,
+)
+from conflua.domain.rooms.models import AgentRuntime
+
+
+class RuntimeRouter:
+    """Single registry and routing facade across all configured agent runtimes."""
+
+    def __init__(
+        self,
+        adapters: Mapping[AgentRuntime, AgentRuntimeAdapter],
+        *,
+        default_runtime: AgentRuntime = "codex",
+        runtime_lookup: Callable[[str], AgentRuntime | None] | None = None,
+        batch_runtime_lookup: Callable[[Sequence[str]], dict[str, AgentRuntime]] | None = None,
+    ) -> None:
+        if not adapters:
+            raise ValueError("At least one agent runtime adapter must be registered")
+        if default_runtime not in adapters:
+            raise ValueError(f"Default runtime {default_runtime!r} is not registered")
+        self._adapters: dict[AgentRuntime, AgentRuntimeAdapter] = dict(adapters)
+        self._default_runtime: AgentRuntime = default_runtime
+        self._runtime_lookup = runtime_lookup
+        self._batch_runtime_lookup = batch_runtime_lookup
+        self._cache: dict[str, AgentRuntime] = {}
+        self._lock = Lock()
+
+    def register(self, session_id: str, runtime: AgentRuntime) -> None:
+        with self._lock:
+            self._cache[session_id] = runtime
+
+    def adapter(self, runtime: AgentRuntime | None = None) -> AgentRuntimeAdapter:
+        selected = runtime or self._default_runtime
+        found = self._adapters.get(selected)
+        if found is None:
+            raise SessionUnavailableError(
+                f"不支持的智能体运行时：{selected}", code="runtime_unavailable"
+            )
+        return found
+
+    def resolve_runtime(
+        self, session_id: str, *, explicit: AgentRuntime | None = None
+    ) -> AgentRuntime:
+        if explicit is not None:
+            return explicit
+        with self._lock:
+            cached = self._cache.get(session_id)
+        if cached is not None:
+            return cached
+        if self._runtime_lookup is not None:
+            stored = self._runtime_lookup(session_id)
+            if stored is not None and stored in self._adapters:
+                self.register(session_id, stored)
+                return stored
+        return self._default_runtime
+
+    def _adapter_for_session(
+        self, session_id: str, *, explicit: AgentRuntime | None = None
+    ) -> AgentRuntimeAdapter:
+        return self.adapter(self.resolve_runtime(session_id, explicit=explicit))
+
+    def _resolve_batch(self, session_ids: Sequence[str]) -> dict[AgentRuntime, list[str]]:
+        unique_ids = list(dict.fromkeys(session_ids))
+        missing: list[str] = []
+        resolved: dict[str, AgentRuntime] = {}
+        with self._lock:
+            for sid in unique_ids:
+                cached = self._cache.get(sid)
+                if cached is not None:
+                    resolved[sid] = cached
+                else:
+                    missing.append(sid)
+        if missing and self._batch_runtime_lookup is not None:
+            found = self._batch_runtime_lookup(missing)
+            with self._lock:
+                for sid, runtime in found.items():
+                    if runtime in self._adapters:
+                        self._cache[sid] = runtime
+                        resolved[sid] = runtime
+        grouped: dict[AgentRuntime, list[str]] = defaultdict(list)
+        for sid in unique_ids:
+            selected_runtime: AgentRuntime | None = resolved.get(sid)
+            if selected_runtime is None and self._runtime_lookup is not None:
+                looked_up = self._runtime_lookup(sid)
+                if looked_up is not None and looked_up in self._adapters:
+                    selected_runtime = looked_up
+                    self.register(sid, looked_up)
+            grouped[selected_runtime or self._default_runtime].append(sid)
+        return grouped
+
+    # -- SessionDriver -----------------------------------------------------
+
+    def list_sessions(
+        self, working_path: str | None = None, *, runtime: AgentRuntime | None = None
+    ) -> list[SessionInfo]:
+        adapter = self.adapter(runtime)
+        sessions = adapter.list_sessions(working_path)
+        for info in sessions:
+            self.register(info.id, info.runtime)
+        return sessions
+
+    def find_session(
+        self, thread_id: str, *, runtime: AgentRuntime | None = None
+    ) -> SessionInfo | None:
+        if runtime is not None:
+            info = self.adapter(runtime).find_session(thread_id)
+            if info is not None:
+                self.register(info.id, info.runtime)
+            return info
+
+        primary = self.resolve_runtime(thread_id)
+        candidates = [primary, *(rt for rt in self._adapters if rt != primary)]
+        last_error: Exception | None = None
+        for candidate in candidates:
+            try:
+                info = self._adapters[candidate].find_session(thread_id)
+            except Exception as exc:
+                last_error = exc
+                continue
+            if info is not None:
+                self.register(info.id, info.runtime)
+                return info
+        if last_error is not None:
+            raise last_error
+        return None
+
+    def connected_sessions(self, session_ids: frozenset[str]) -> list[SessionInfo]:
+        if not session_ids:
+            return []
+        result: list[SessionInfo] = []
+        for runtime, ids in self._resolve_batch(sorted(session_ids)).items():
+            result.extend(self._adapters[runtime].connected_sessions(frozenset(ids)))
+        return result
+
+    def create_session(
+        self, working_path: str, model: str, *, runtime: AgentRuntime | None = None
+    ) -> SessionInfo:
+        info = self.adapter(runtime).create_session(working_path, model)
+        self.register(info.id, info.runtime)
+        return info
+
+    def close_session(self, thread_id: str) -> ClosedSession:
+        return self._adapter_for_session(thread_id).close_session(thread_id)
+
+    def inspect(self, thread_id: str, *, runtime: AgentRuntime | None = None) -> SessionInfo:
+        info = self._adapter_for_session(thread_id, explicit=runtime).inspect(thread_id)
+        self.register(info.id, info.runtime)
+        return info
+
+    def inspect_sessions(
+        self,
+        thread_ids: Sequence[str],
+        *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict[str, SessionInfo | Exception]:
+        if not thread_ids or (cancelled is not None and cancelled()):
+            return {}
+        results: dict[str, SessionInfo | Exception] = {}
+        for runtime, ids in self._resolve_batch(thread_ids).items():
+            if cancelled is not None and cancelled():
+                return results
+            outcomes = self._adapters[runtime].inspect_sessions(ids, cancelled=cancelled)
+            for sid, outcome in outcomes.items():
+                if isinstance(outcome, SessionInfo):
+                    self.register(outcome.id, outcome.runtime)
+                results[sid] = outcome
+        return results
+
+    def interrupt(self, thread_id: str) -> MemberInterruptResult:
+        return self._adapter_for_session(thread_id).interrupt(thread_id)
+
+    def list_models(self, *, runtime: AgentRuntime | None = None) -> list[SessionModelOption]:
+        return self.adapter(runtime).list_models()
+
+    def model_catalog(self, thread_id: str) -> SessionModelCatalog:
+        return self._adapter_for_session(thread_id).model_catalog(thread_id)
+
+    def update_model(self, thread_id: str, request: UpdateSessionModel) -> SessionModelCatalog:
+        return self._adapter_for_session(thread_id).update_model(thread_id, request)
+
+    # -- DeliveryDriver / ExternalQueueSupport -----------------------------
+
+    def submit(
+        self, thread_id: str, client_message_id: str, request: QueueRequest
+    ) -> SubmissionReceipt:
+        return self._adapter_for_session(thread_id).submit(thread_id, client_message_id, request)
+
+    def external_queue(self, session_id: str) -> ExternalQueueSupport | None:
+        return as_external_queue(self._adapter_for_session(session_id))
+
+    def enqueue(
+        self, thread_id: str, client_message_id: str, request: QueueRequest
+    ) -> QueueReceipt:
+        queue = self.external_queue(thread_id)
+        if queue is None:
+            raise QueueRejectedError("当前会话运行时不支持外部队列入队")
+        return queue.enqueue(thread_id, client_message_id, request)
+
+    def delete(self, thread_id: str, queued_submission_id: str) -> bool:
+        queue = self.external_queue(thread_id)
+        if queue is None:
+            return False
+        return queue.delete(thread_id, queued_submission_id)
+
+    def activation_candidate(self, thread_id: str) -> QueueHead | None:
+        queue = self.external_queue(thread_id)
+        if queue is None:
+            return None
+        return queue.activation_candidate(thread_id)
+
+    def activate(self, thread_id: str, queued_submission_id: str) -> str:
+        queue = self.external_queue(thread_id)
+        if queue is None:
+            raise QueueRejectedError("当前会话运行时不支持外部队列激活")
+        return queue.activate(thread_id, queued_submission_id)
+
+    def read_input_page(self, thread_id: str, cursor: str | None = None) -> InputPage:
+        queue = self.external_queue(thread_id)
+        if queue is None:
+            raise InputHistoryUnavailableError("当前会话运行时无需轮询外部输入历史")
+        return queue.read_input_page(thread_id, cursor)
+
+    def read_queue_page(self, thread_id: str, cursor: str | None = None) -> QueuePage:
+        queue = self.external_queue(thread_id)
+        if queue is None:
+            return QueuePage((), None)
+        return queue.read_queue_page(thread_id, cursor)
+
+    # -- CapabilityDriver --------------------------------------------------
+
+    def list_skills(self, workspace_path: str, *, force_reload: bool = False) -> SkillCatalog:
+        return self.adapter(self._default_runtime).list_skills(
+            workspace_path, force_reload=force_reload
+        )
+
+    def list_mcp_servers(self, thread_id: str) -> McpCatalog:
+        return self._adapter_for_session(thread_id).list_mcp_servers(thread_id)
+
+    # -- Lifecycle ---------------------------------------------------------
+
+    def close(self) -> None:
+        for adapter in self._adapters.values():
+            adapter.close()

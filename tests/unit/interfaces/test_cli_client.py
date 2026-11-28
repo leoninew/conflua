@@ -25,6 +25,7 @@ def request_body(request: Request) -> bytes:
 @pytest.fixture(autouse=True)
 def operator_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
     monkeypatch.delenv("CONFLUA_SESSION_ID", raising=False)
     monkeypatch.setenv("CONFLUA_CHANNEL_ID", "channel-default")
 

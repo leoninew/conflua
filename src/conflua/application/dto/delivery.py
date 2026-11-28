@@ -9,10 +9,17 @@ from conflua.domain.rooms.models import (
 
 
 @dataclass(frozen=True)
+class DeliveryImage:
+    media_type: str
+    path: str
+
+
+@dataclass(frozen=True)
 class QueueRequest:
     text: str
     workspace_path: str
     capabilities: tuple[CapabilityReference, ...] = ()
+    images: tuple[DeliveryImage, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -25,6 +32,13 @@ class QueueReceipt:
 @dataclass(frozen=True)
 class SteerReceipt:
     turn_id: str
+
+
+@dataclass(frozen=True)
+class DirectReceipt:
+    item_id: str
+    turn_id: str
+    note: str | None = None
 
 
 @dataclass(frozen=True)

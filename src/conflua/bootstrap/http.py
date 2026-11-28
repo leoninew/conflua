@@ -1,5 +1,5 @@
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -14,17 +14,20 @@ from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.dependencies import create_http_dependencies
 from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.settings import Settings
-from conflua.infrastructure.codex.dependencies import (
-    create_capability_driver,
-    create_queue_driver,
-    create_session_driver,
-)
+from conflua.domain.rooms.models import AgentRuntime
+from conflua.infrastructure.antigravity.dependencies import create_antigravity_adapter
+from conflua.infrastructure.antigravity.driver import AntigravityRuntimeAdapter
+from conflua.infrastructure.codex.dependencies import create_codex_driver
 from conflua.infrastructure.dispatch.dependencies import (
     create_delivery_runner,
     create_presence_runner,
 )
-from conflua.infrastructure.persistence.dependencies import create_database
+from conflua.infrastructure.persistence.dependencies import (
+    create_database,
+    create_repository_scope,
+)
 from conflua.infrastructure.persistence.orm.database import Database
+from conflua.infrastructure.runtimes.router import RuntimeRouter
 from conflua.interfaces.http.exception_handlers import (
     register_exception_handlers,
     unexpected_exception_handler,
@@ -35,6 +38,15 @@ from conflua.interfaces.http.middleware import (
 )
 from conflua.interfaces.http.routes import api_router
 from conflua.interfaces.http.static_files import mount_static_files
+
+
+def _local_server_url(host: str, port: int) -> str:
+    normalized = host.strip()
+    if normalized in {"", "0.0.0.0", "::", "[::]"}:
+        normalized = "127.0.0.1"
+    elif ":" in normalized and not normalized.startswith("["):
+        normalized = f"[{normalized}]"
+    return f"http://{normalized}:{port}"
 
 
 def create_app(
@@ -83,20 +95,55 @@ def _configure_app(
     capability_driver: CapabilityDriver | None,
     preferences_service: PreferencesService | None,
 ) -> FastAPI:
-    codex = configured.codex
-    sessions = (
-        session_driver
-        if session_driver is not None
-        else create_session_driver(codex.command, codex.rpc_timeout)
+    preferences = (
+        preferences_service
+        if preferences_service is not None
+        else create_preferences_service(configured)
     )
-    queue = (
-        queue_driver
-        if queue_driver is not None
-        else create_queue_driver(codex.command, codex.rpc_timeout)
-    )
+    runtime_router: RuntimeRouter | None = None
+    antigravity_adapter: AntigravityRuntimeAdapter | None = None
+    if session_driver is None or queue_driver is None or capability_driver is None:
+        lookup_scope = create_repository_scope(database)
+
+        def lookup_runtime(session_id: str) -> AgentRuntime | None:
+            with lookup_scope.read() as repos:
+                return repos.members.session_runtime(session_id)
+
+        def lookup_runtimes(session_ids: Sequence[str]) -> dict[str, AgentRuntime]:
+            with lookup_scope.read() as repos:
+                return repos.members.session_runtimes(session_ids)
+
+        codex_driver = create_codex_driver(
+            configured.codex.command,
+            configured.codex.rpc_timeout,
+            config_provider=preferences.codex_config,
+        )
+        antigravity_adapter = create_antigravity_adapter(
+            configured.antigravity.command,
+            configured.antigravity.rpc_timeout,
+            conflua_url=_local_server_url(configured.server.host, configured.server.port),
+            config_provider=preferences.antigravity_config,
+        )
+        runtime_router = RuntimeRouter(
+            {"codex": codex_driver, "antigravity": antigravity_adapter},
+            runtime_lookup=lookup_runtime,
+            batch_runtime_lookup=lookup_runtimes,
+        )
+
+    sessions = session_driver if session_driver is not None else runtime_router
+    queue = queue_driver if queue_driver is not None else runtime_router
+    capabilities = capability_driver if capability_driver is not None else runtime_router
+    assert sessions is not None and queue is not None and capabilities is not None
+
     presence_runner = create_presence_runner(database, sessions, logger)
+    if antigravity_adapter is not None:
+        antigravity_adapter.set_activity_callback(presence_runner.request_refresh)
     delivery_runner = create_delivery_runner(
-        database, queue, logger, codex.queue_concurrency, presence_runner.request_refresh
+        database,
+        queue,
+        logger,
+        configured.codex.queue_concurrency,
+        presence_runner.request_refresh,
     )
 
     @asynccontextmanager
@@ -112,22 +159,18 @@ def _configure_app(
             finally:
                 await run_in_threadpool(delivery_runner.close)
         finally:
-            if owned:
-                await run_in_threadpool(database.close)
+            try:
+                if runtime_router is not None:
+                    await run_in_threadpool(runtime_router.close)
+            finally:
+                if owned:
+                    await run_in_threadpool(database.close)
 
     app = FastAPI(title="Conflua", lifespan=lifespan)
     app.state.logger = logger
     app.state.database = database
-    app.state.preferences = (
-        preferences_service
-        if preferences_service is not None
-        else create_preferences_service(configured)
-    )
-    capabilities = (
-        capability_driver
-        if capability_driver is not None
-        else create_capability_driver(codex.command, codex.rpc_timeout)
-    )
+    app.state.preferences = preferences
+    app.state.runtime_router = runtime_router
     app.state.http_dependencies = create_http_dependencies(
         database, sessions, queue, capabilities, configured.logging
     )

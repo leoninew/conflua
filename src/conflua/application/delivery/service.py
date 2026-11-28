@@ -9,6 +9,7 @@ from conflua.application.dto.delivery import (
     ActivationWork,
     ClaimedDelivery,
     DeliveryOutcome,
+    DirectReceipt,
     QueueHead,
     QueueRequest,
     SteerReceipt,
@@ -29,6 +30,7 @@ from conflua.domain.rooms.delivery import (
     REJECTED_SUBMISSION,
     UNCERTAIN_SUBMISSION,
     can_dispatch_delivery,
+    prompt_accepted,
     queue_accepted,
     steer_accepted,
     submission_failed,
@@ -235,6 +237,7 @@ class DeliveryService(DeliveryCoordinator):
         content = text_output.text(
             work.room_id, message_text(work.message.content, work.message.capabilities)
         )
+        images = text_output.delivery_images(work.room_id, work.message.content)
         text = (
             f"channelId: {work.channel_id}\n"
             f"messageSeq: {work.message.seq}\n"
@@ -243,7 +246,7 @@ class DeliveryService(DeliveryCoordinator):
             f"{refer_to}\n"
             f"{content}"
         )
-        return QueueRequest(text, work.working_path, work.message.capabilities)
+        return QueueRequest(text, work.working_path, work.message.capabilities, images)
 
     def _submit(self, work: ClaimedDelivery, request: QueueRequest) -> DeliveryOutcome:
         delivery = work.delivery
@@ -255,6 +258,14 @@ class DeliveryService(DeliveryCoordinator):
             )
             if isinstance(receipt, SteerReceipt):
                 delivery = steer_accepted(delivery, receipt.turn_id, datetime.now(UTC))
+            elif isinstance(receipt, DirectReceipt):
+                delivery = prompt_accepted(
+                    delivery,
+                    receipt.item_id,
+                    receipt.turn_id,
+                    datetime.now(UTC),
+                    note=receipt.note,
+                )
             else:
                 delivery = queue_accepted(delivery, receipt.id, receipt.metadata, datetime.now(UTC))
                 if receipt.note:
@@ -311,6 +322,18 @@ class DeliveryService(DeliveryCoordinator):
                 room_id=work.room_id,
                 channel_id=work.channel_id,
             )
+        elif (
+            saved
+            and delivery.status == "received"
+            and delivery.submission_method == "prompt"
+            and self.request_presence is not None
+        ):
+            try:
+                self.request_presence(delivery.target_session_id)
+            except Exception:
+                self.logger.exception(
+                    "Unable to request member presence session=%s", delivery.target_session_id
+                )
         return None
 
     def _claim_activation_if_dispatchable(
@@ -383,6 +406,8 @@ class DeliveryService(DeliveryCoordinator):
         channel_id: str | None = None,
     ) -> None:
         """Start a saved FIFO head only after its one-time activation claim."""
+        if self.driver.external_queue(session_id) is None:
+            return
         prefix = f"{submission_note}；" if submission_note else ""
         try:
             head = self.driver.activation_candidate(session_id)
@@ -423,6 +448,8 @@ class DeliveryService(DeliveryCoordinator):
         )
 
     def observe(self, session_id: str, client_message_ids: set[str]) -> None:
+        if self.driver.external_queue(session_id) is None:
+            return
         self._observe_queue(session_id, client_message_ids)
         confirmed = False
         try:

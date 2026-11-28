@@ -368,6 +368,7 @@
     deleteRoomMemberGroup,
   } from "@/services/roomApi";
   import type {
+    AgentRuntime,
     NewMember,
     Member,
     MessageDraft,
@@ -1179,20 +1180,24 @@
     }
   }
 
+  const setupRuntime = ref<AgentRuntime>("codex");
+
   function openMemberSetup(groupId?: string): void {
     setupError.value = null;
     editingMember.value = undefined;
     deleteTarget.value = undefined;
     newMemberGroupId.value = groupId;
+    setupRuntime.value = "codex";
     setupMode.value = "member";
     newMemberSessionId.value = undefined;
-    void loadSessions();
+    void loadSessions("codex");
   }
 
-  async function loadSessions(): Promise<void> {
+  async function loadSessions(runtime: AgentRuntime = setupRuntime.value): Promise<void> {
     if (!currentRoomId.value || !currentChannelId.value || !active.value) {
       return;
     }
+    setupRuntime.value = runtime;
     const roomId = currentRoomId.value;
     const channelId = currentChannelId.value;
     const version = ++sessionsVersion;
@@ -1201,7 +1206,7 @@
     sessionsLoading.value = true;
     sessionsError.value = null;
     try {
-      const result = await fetchRoomSessions(roomId, sessionsController.signal, channelId);
+      const result = await fetchRoomSessions(roomId, sessionsController.signal, channelId, runtime);
       if (version === sessionsVersion) {
         sessions.value = result;
       }
@@ -1233,7 +1238,19 @@
     refreshController = new AbortController();
     refreshingSessions.value = true;
     try {
-      await fetchRoomSessions(roomId, refreshController.signal, channelId);
+      const runtimes = Array.from(
+        new Set<AgentRuntime>(
+          (snapshot.value?.sessions ?? []).map((session) => session.runtime ?? "codex"),
+        ),
+      );
+      if (!runtimes.length) {
+        runtimes.push("codex");
+      }
+      await Promise.all(
+        runtimes.map((runtime) =>
+          fetchRoomSessions(roomId, refreshController!.signal, channelId, runtime),
+        ),
+      );
     } catch (caught) {
       if (active.value && version === initializationVersion) {
         toasts.error(describeApiError(caught, "errors.sessionRefresh"));
@@ -1532,7 +1549,14 @@
     setupError.value = null;
     const submitted =
       request.session.kind === "new" && newMemberSessionId.value
-        ? { ...request, session: { kind: "existing" as const, id: newMemberSessionId.value } }
+        ? {
+            ...request,
+            session: {
+              kind: "existing" as const,
+              id: newMemberSessionId.value,
+              runtime: request.session.runtime,
+            },
+          }
         : request;
     try {
       const added = await addRoomMember(roomId, submitted, channelId);

@@ -3,14 +3,45 @@ import { apiClient } from "@/services/api";
 
 export type LanguagePreference = "system" | ResolvedLanguage;
 export type ThemePreference = "system" | "light" | "dark";
+export type CodexPermission = "full-access" | "workspace-write" | "read-only";
+export type AntigravityPermission = "full-access" | "sandbox-auto" | "accept-edits" | "plan";
+
+export type CodexAgentPreferences = {
+  path: string;
+  permission: CodexPermission;
+};
+
+export type AntigravityAgentPreferences = {
+  path: string;
+  permission: AntigravityPermission;
+};
+
+export type AgentPreferences = {
+  codex: CodexAgentPreferences;
+  antigravity: AntigravityAgentPreferences;
+};
+
+export type AgentPreferencesUpdate = {
+  codex?: Partial<CodexAgentPreferences>;
+  antigravity?: Partial<AntigravityAgentPreferences>;
+};
+
 export type Preferences = {
   language: LanguagePreference;
   resolvedLanguage: ResolvedLanguage;
   theme: ThemePreference;
+  agents?: AgentPreferences;
 };
+
 export type PreferencesUpdate = {
   language?: LanguagePreference;
   theme?: ThemePreference;
+  agents?: AgentPreferencesUpdate;
+};
+
+export const DEFAULT_AGENT_PREFERENCES: AgentPreferences = {
+  codex: { path: "codex", permission: "full-access" },
+  antigravity: { path: "agy", permission: "full-access" },
 };
 
 const timeout = 5000;

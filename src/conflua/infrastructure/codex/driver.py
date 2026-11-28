@@ -27,6 +27,7 @@ from conflua.application.dto.members import (
     SessionInfo,
     SessionStatus,
 )
+from conflua.application.dto.preferences import CodexPermission
 from conflua.application.dto.session_models import (
     SessionModelCatalog,
     SessionModelOption,
@@ -50,7 +51,8 @@ from conflua.application.errors.members import (
     SessionModelRejectedError,
     SessionUnavailableError,
 )
-from conflua.domain.rooms.models import SubmissionMethod
+from conflua.application.runtimes.ports import CodexRuntimeConfig, ExternalQueueSupport
+from conflua.domain.rooms.models import AgentRuntime, SubmissionMethod
 from conflua.domain.rooms.rules import (
     normalize_workspace_identity,
     normalize_workspace_path,
@@ -86,10 +88,48 @@ SOURCE_KINDS = [
 ]
 
 
+_CODEX_PERMISSION_POLICIES: dict[CodexPermission, tuple[str, str]] = {
+    "full-access": ("never", "danger-full-access"),
+    "workspace-write": ("on-request", "workspace-write"),
+    "read-only": ("on-request", "read-only"),
+}
+
+
 class CodexDriver:
-    def __init__(self, command: list[str], timeout: float) -> None:
+    runtime: AgentRuntime = "codex"
+
+    def __init__(
+        self,
+        command: list[str],
+        timeout: float,
+        *,
+        permission: CodexPermission = "full-access",
+        config_provider: Callable[[], CodexRuntimeConfig] | None = None,
+    ) -> None:
         self.command = command
         self.timeout = timeout
+        self.permission = permission
+        self._config_provider = config_provider
+
+    def _active_config(self) -> CodexRuntimeConfig:
+        if self._config_provider is not None:
+            return self._config_provider()
+        return CodexRuntimeConfig(
+            command=tuple(self.command),
+            timeout=self.timeout,
+            permission=self.permission,
+        )
+
+    def _rpc(self) -> ProxyRpc:
+        config = self._active_config()
+        return ProxyRpc(list(config.command), config.timeout)
+
+    def external_queue(self, session_id: str) -> ExternalQueueSupport | None:
+        del session_id
+        return self
+
+    def close(self) -> None:
+        return None
 
     @staticmethod
     def _session(thread: Any, *, archived: bool = False) -> SessionInfo:
@@ -135,9 +175,12 @@ class CodexDriver:
             cwd=cwd,
         )
 
-    def list_sessions(self, working_path: str | None = None) -> list[SessionInfo]:
+    def list_sessions(
+        self, working_path: str | None = None, *, runtime: AgentRuntime | None = None
+    ) -> list[SessionInfo]:
+        del runtime
         result: dict[str, SessionInfo] = {}
-        with ProxyRpc(self.command, self.timeout) as rpc:
+        with self._rpc() as rpc:
             for archived in (False, True):
                 for info in self._session_history(rpc, working_path, archived=archived):
                     result.setdefault(info.id, info)
@@ -189,11 +232,16 @@ class CodexDriver:
             return False
         return requested in {session.model, f"{session.provider}/{session.model}"}
 
-    def create_session(self, working_path: str, model: str) -> SessionInfo:
+    def create_session(
+        self, working_path: str, model: str, *, runtime: AgentRuntime | None = None
+    ) -> SessionInfo:
+        del runtime
         session_id: str | None = None
         attempted = False
         try:
-            with ProxyRpc(self.command, self.timeout) as rpc:
+            config = self._active_config()
+            approval_policy, sandbox = _CODEX_PERMISSION_POLICIES[config.permission]
+            with ProxyRpc(list(config.command), config.timeout) as rpc:
                 try:
                     attempted = True
                     result = rpc.call(
@@ -201,8 +249,8 @@ class CodexDriver:
                         {
                             "cwd": working_path,
                             "model": model,
-                            "approvalPolicy": "never",
-                            "sandbox": "danger-full-access",
+                            "approvalPolicy": approval_policy,
+                            "sandbox": sandbox,
                         },
                     )
                 except RpcRejectedError as exc:
@@ -254,7 +302,7 @@ class CodexDriver:
 
     def close_session(self, thread_id: str) -> ClosedSession:
         try:
-            with ProxyRpc(self.command, self.timeout) as rpc:
+            with self._rpc() as rpc:
                 try:
                     rpc.call("thread/archive", {"threadId": thread_id})
                 except RpcRejectedError as exc:
@@ -424,8 +472,11 @@ class CodexDriver:
                 raise RpcDisconnectedError("Invalid Codex pagination cursor")
             seen.add(cursor)
 
-    def find_session(self, thread_id: str) -> SessionInfo | None:
-        with ProxyRpc(self.command, self.timeout) as rpc:
+    def find_session(
+        self, thread_id: str, *, runtime: AgentRuntime | None = None
+    ) -> SessionInfo | None:
+        del runtime
+        with self._rpc() as rpc:
             loaded = self._has_loaded_thread(rpc, thread_id)
             matches = [
                 info
@@ -448,7 +499,7 @@ class CodexDriver:
         if not session_ids:
             return []
         result = []
-        with ProxyRpc(self.command, self.timeout) as rpc:
+        with self._rpc() as rpc:
             loaded: set[str] = set()
             for ids in self._iter_loaded_pages(rpc):
                 loaded.update(session_ids.intersection(ids))
@@ -465,8 +516,15 @@ class CodexDriver:
         result = rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False})
         return self._session(result.get("thread"))
 
-    def inspect(self, thread_id: str, *, check_archived: bool = False) -> SessionInfo:
-        with ProxyRpc(self.command, self.timeout) as rpc:
+    def inspect(
+        self,
+        thread_id: str,
+        *,
+        check_archived: bool = False,
+        runtime: AgentRuntime | None = None,
+    ) -> SessionInfo:
+        del runtime
+        with self._rpc() as rpc:
             info = self._read_thread_summary(rpc, thread_id)
             if not check_archived or info.id != thread_id:
                 return info
@@ -486,7 +544,7 @@ class CodexDriver:
         if not unique_ids or (cancelled is not None and cancelled()):
             return {}
         results: dict[str, SessionInfo | Exception] = {}
-        with ProxyRpc(self.command, self.timeout) as rpc:
+        with self._rpc() as rpc:
             for index, thread_id in enumerate(unique_ids):
                 if cancelled is not None and cancelled():
                     return results
@@ -508,7 +566,7 @@ class CodexDriver:
 
     def model_catalog(self, thread_id: str) -> SessionModelCatalog:
         try:
-            with ProxyRpc(self.command, self.timeout) as rpc:
+            with self._rpc() as rpc:
                 session = self._model_session(rpc, thread_id)
                 return public_catalog(session, read_models(rpc, session.provider))
         except (SessionModelRejectedError, SessionUnavailableError):
@@ -518,9 +576,10 @@ class CodexDriver:
                 "无法读取会话模型", code="session_model_unavailable"
             ) from exc
 
-    def list_models(self) -> list[SessionModelOption]:
+    def list_models(self, *, runtime: AgentRuntime | None = None) -> list[SessionModelOption]:
+        del runtime
         try:
-            with ProxyRpc(self.command, self.timeout) as rpc:
+            with self._rpc() as rpc:
                 return public_options(read_models(rpc))
         except Exception as exc:
             raise SessionUnavailableError(
@@ -538,7 +597,7 @@ class CodexDriver:
     def update_model(self, thread_id: str, request: UpdateSessionModel) -> SessionModelCatalog:
         attempted = False
         try:
-            with ProxyRpc(self.command, self.timeout) as rpc:
+            with self._rpc() as rpc:
                 if request.session_id != thread_id:
                     raise SessionModelRejectedError(
                         "成员会话已变化", code="session_binding_changed"
@@ -588,7 +647,7 @@ class CodexDriver:
 
     def interrupt(self, thread_id: str) -> MemberInterruptResult:
         try:
-            with ProxyRpc(self.command, self.timeout) as rpc:
+            with self._rpc() as rpc:
                 try:
                     session = self._target_session(rpc, thread_id)
                 except QueueRejectedError as exc:
@@ -666,7 +725,7 @@ class CodexDriver:
         )
 
     def discover_skills(self, workspace_path: str, *, force_reload: bool = False) -> SkillDiscovery:
-        with ProxyRpc(self.command, self.timeout) as rpc:
+        with self._rpc() as rpc:
             payload = rpc.call(
                 "skills/list", {"cwds": [workspace_path], "forceReload": force_reload}
             )
@@ -683,7 +742,7 @@ class CodexDriver:
         raise RpcDisconnectedError("Selected skill is unavailable")
 
     def list_mcp_servers(self, thread_id: str) -> McpCatalog:
-        with ProxyRpc(self.command, self.timeout) as rpc:
+        with self._rpc() as rpc:
             return self._mcp_catalog(rpc, thread_id)
 
     @staticmethod
@@ -801,7 +860,7 @@ class CodexDriver:
     def enqueue(
         self, thread_id: str, client_message_id: str, request: QueueRequest
     ) -> QueueReceipt:
-        with ProxyRpc(self.command, self.timeout) as rpc:
+        with self._rpc() as rpc:
             try:
                 inputs = self._queue_inputs(rpc, thread_id, request)
             except Exception as exc:
@@ -885,7 +944,7 @@ class CodexDriver:
     ) -> QueueReceipt | SteerReceipt:
         method: SubmissionMethod | None = None
         try:
-            with ProxyRpc(self.command, self.timeout) as rpc:
+            with self._rpc() as rpc:
                 inputs = self._queue_inputs(rpc, thread_id, request)
                 session = self._target_session(rpc, thread_id)
                 turn_id = self._active_turn(rpc, thread_id) if session.status == "active" else None
@@ -960,7 +1019,7 @@ class CodexDriver:
             raise SubmissionUnknownError("Codex submission result is uncertain", method) from exc
 
     def read_queue_page(self, thread_id: str, cursor: str | None = None) -> QueuePage:
-        with ProxyRpc(self.command, self.timeout) as rpc:
+        with self._rpc() as rpc:
             rows, next_cursor = self._queue_page(rpc, thread_id, cursor)
         inputs = []
         for entry, row in rows:
@@ -975,7 +1034,7 @@ class CodexDriver:
         entries: list[QueueEntry] = []
         cursor: str | None = None
         seen: set[str] = set()
-        with ProxyRpc(self.command, self.timeout) as rpc:
+        with self._rpc() as rpc:
             while True:
                 rows, cursor = self._queue_page(rpc, thread_id, cursor)
                 entries.extend(entry for entry, _row in rows)
@@ -1011,7 +1070,7 @@ class CodexDriver:
         return rows, next_cursor
 
     def delete(self, thread_id: str, queued_submission_id: str) -> bool:
-        with ProxyRpc(self.command, self.timeout) as rpc:
+        with self._rpc() as rpc:
             try:
                 result = rpc.call(
                     "thread/queue/delete",
@@ -1025,7 +1084,7 @@ class CodexDriver:
             return deleted
 
     def activation_candidate(self, thread_id: str) -> QueueHead | None:
-        with ProxyRpc(self.command, self.timeout) as rpc:
+        with self._rpc() as rpc:
             metadata = rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False})
             info = self._session(metadata.get("thread"))
             if info.id != thread_id:
@@ -1045,7 +1104,7 @@ class CodexDriver:
             return QueueHead(head["id"], client_id if isinstance(client_id, str) else None)
 
     def activate(self, thread_id: str, queued_submission_id: str) -> str:
-        with ProxyRpc(self.command, self.timeout) as rpc:
+        with self._rpc() as rpc:
             try:
                 result = rpc.call(
                     "thread/queue/start",
@@ -1059,7 +1118,7 @@ class CodexDriver:
             return cast(str, turn["id"])
 
     def read_input_page(self, thread_id: str, cursor: str | None = None) -> InputPage:
-        with ProxyRpc(self.command, self.timeout) as rpc:
+        with self._rpc() as rpc:
             try:
                 return self._read_input_page(rpc, thread_id, cursor)
             except RpcRejectedError as exc:

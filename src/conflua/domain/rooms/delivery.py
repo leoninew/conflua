@@ -51,6 +51,26 @@ def steer_accepted(delivery: Delivery, turn_id: str, at: datetime) -> Delivery:
     return result
 
 
+def prompt_accepted(
+    delivery: Delivery,
+    item_id: str,
+    turn_id: str,
+    at: datetime,
+    note: str | None = None,
+) -> Delivery:
+    if delivery.status != "submitting" or not item_id.strip() or not turn_id.strip():
+        raise ValueError("Only a submitting delivery can receive a valid prompt result")
+    result = delivery.model_copy(deep=True)
+    result.status = "received"
+    result.submission_method = "prompt"
+    result.received_at = at
+    result.received_item_id = item_id
+    result.received_turn_id = turn_id
+    result.updated_at = at
+    result.note = note
+    return result
+
+
 def submission_failed(
     delivery: Delivery,
     failure: SubmissionFailure,

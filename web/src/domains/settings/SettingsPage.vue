@@ -8,6 +8,7 @@
       </AppButton>
     </header>
     <LanguageSettingsCard section-id="settings-language" />
+    <AgentSettingsCard section-id="settings-agents" />
   </div>
 </template>
 
@@ -17,6 +18,7 @@
   import { useRouter } from "vue-router";
 
   import AppButton from "@/components/AppButton.vue";
+  import AgentSettingsCard from "@/domains/settings/AgentSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
 
   const { t } = useI18n();

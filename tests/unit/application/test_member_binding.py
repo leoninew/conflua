@@ -57,7 +57,8 @@ def test_bind_releases_read_scope_and_validates_current_resources_before_saving(
     )
     room_state.members.append(member)
 
-    def inspect(thread_id: str) -> SessionInfo:
+    def inspect(thread_id: str, *, runtime: str | None = None) -> SessionInfo:
+        del runtime
         room_scope.read.return_value.__exit__.assert_called_once()
         if changed_facts:
             member.session_id = OTHER_SESSION_ID
@@ -75,7 +76,7 @@ def test_bind_releases_read_scope_and_validates_current_resources_before_saving(
         assert bound.session_id == SESSION_ID
         assert bound.metadata.members[-1].id == member.id
         repositories.members.save_members.assert_called_once()
-    session_driver.inspect.assert_called_once_with(SESSION_ID)
+    session_driver.inspect.assert_called_once_with(SESSION_ID, runtime="codex")
 
 
 def test_empty_sessions_and_driver_failure_do_not_bind_members(
@@ -134,7 +135,9 @@ def test_create_session_uses_explicit_directory_without_creating_a_member(
         CreateSessionRequest(cwd="D:/project", model="sub2api/gpt-6.1-terra"),
     )
 
-    session_driver.create_session.assert_called_once_with("D:/project", "sub2api/gpt-6.1-terra")
+    session_driver.create_session.assert_called_once_with(
+        "D:/project", "sub2api/gpt-6.1-terra", runtime="codex"
+    )
     assert created.id == SESSION_ID and created.requested_model == "sub2api/gpt-6.1-terra"
     assert (created.provider, created.model, created.cwd) == (
         "sub2api",
@@ -195,7 +198,7 @@ def test_discovery_queries_sessions_in_the_channel_working_directory(
         SessionInfo("matching", "codex", "Matching", "idle"),
     ]
     candidates = MemberService(room_scope, operation_guard, session_driver).candidates("conflua")
-    session_driver.list_sessions.assert_called_once_with(working_path)
+    session_driver.list_sessions.assert_called_once_with(working_path, runtime="codex")
     assert [candidate.id for candidate in candidates] == ["matching"]
 
 
@@ -599,3 +602,33 @@ def test_candidates_explain_unavailable_sessions_and_record_presence(
     assert recorded.args[4] == candidate.presence
     if not candidate.usable:
         assert recorded.args[5] == candidate.unavailable_reason
+
+
+def test_candidates_for_antigravity_does_not_mark_codex_members_unknown(
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    session_driver: Mock,
+) -> None:
+    repositories.members.session_runtimes.return_value = {
+        "frontend-worker-session": "codex",
+        "backend-worker-session": "codex",
+        "test-worker-session": "codex",
+    }
+    session_driver.list_sessions.return_value = [
+        SessionInfo(
+            "agy-session-1",
+            "antigravity",
+            "Agy Session",
+            "idle",
+            cwd="d:/project",
+            runtime="antigravity",
+        )
+    ]
+    candidates = MemberService(room_scope, operation_guard, session_driver).candidates(
+        "conflua", runtime="antigravity"
+    )
+    session_driver.list_sessions.assert_called_once_with("d:/project", runtime="antigravity")
+    assert len(candidates) == 1
+    assert candidates[0].runtime == "antigravity"
+    repositories.members.save_observation.assert_not_called()

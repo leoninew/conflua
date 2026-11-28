@@ -1,0 +1,280 @@
+from __future__ import annotations
+
+import base64
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+
+from conflua.application.dto.delivery import DeliveryImage, DirectReceipt, QueueRequest
+from conflua.application.dto.preferences import AntigravityPermission
+from conflua.application.runtimes.ports import AntigravityRuntimeConfig
+from conflua.domain.rooms.models import SkillReference
+from conflua.infrastructure.antigravity.driver import (
+    AntigravityRuntimeAdapter,
+    permission_launch_options,
+)
+from conflua.infrastructure.antigravity.models import parse_cli_models_output
+from conflua.infrastructure.antigravity.session import CONFLUA_SYSTEM_PROMPT_APPEND
+
+
+@pytest.mark.parametrize(
+    ("permission", "expected_flags", "expected_mode"),
+    [
+        ("full-access", ["--dangerously-skip-permissions"], None),
+        ("sandbox-auto", ["--sandbox"], "auto"),
+        ("accept-edits", [], "accept-edits"),
+        ("plan", [], "plan"),
+    ],
+)
+def test_permission_launch_options(
+    permission: AntigravityPermission, expected_flags: list[str], expected_mode: str | None
+) -> None:
+    assert permission_launch_options(permission) == (expected_flags, expected_mode)
+
+
+def test_parse_cli_models_output() -> None:
+    stdout = (
+        "Fetching models...\n"
+        "gemini-3-flash\tGemini 3 Flash\n"
+        "gemini-3-pro\tGemini 3 Pro (High)\n"
+        "invalid line without tab\n"
+    )
+    parsed = parse_cli_models_output(stdout)
+    assert [m.model_id for m in parsed] == ["gemini-3-flash", "gemini-3-pro"]
+    assert parsed[0].name == "Gemini 3 Flash"
+    assert parsed[1].name == "Gemini 3 Pro (High)"
+
+
+class ScriptedAcpRpc:
+    """In-memory stand-in for AcpRpcClient capturing every launch and RPC call."""
+
+    def __init__(
+        self,
+        command: Sequence[str],
+        timeout: float,
+        *,
+        env: Mapping[str, str] | None = None,
+        on_notification: Callable[[str, dict[str, Any]], None] | None = None,
+        on_request: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+        on_close: Callable[[], None] | None = None,
+        allocated_id: str = "22222222-2222-2222-2222-222222222222",
+        sessions_list: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.command = list(command)
+        self.timeout = timeout
+        self.env = dict(env or {})
+        self.on_notification = on_notification
+        self.on_request = on_request
+        self.on_close = on_close
+        self.allocated_id = allocated_id
+        self.sessions_list = sessions_list or []
+        self.alive = False
+        self.counter = 0
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.notifications: list[tuple[str, dict[str, Any]]] = []
+        self.prompts: list[dict[str, Any]] = []
+
+    @property
+    def is_alive(self) -> bool:
+        return self.alive
+
+    def start(self) -> None:
+        self.alive = True
+
+    def __enter__(self) -> ScriptedAcpRpc:
+        self.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+    def call(
+        self, method: str, params: dict[str, Any], *, timeout: float | None = None
+    ) -> dict[str, Any]:
+        del timeout
+        payload = dict(params)
+        self.calls.append((method, payload))
+        if method == "initialize":
+            return {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+        if method == "session/new":
+            return {
+                "sessionId": self.allocated_id,
+                "models": {
+                    "currentModelId": "gemini-3-flash",
+                    "availableModels": [
+                        {"modelId": "gemini-3-flash", "name": "Gemini 3 Flash"},
+                        {"modelId": "gemini-3-pro", "name": "Gemini 3 Pro"},
+                    ],
+                },
+            }
+        if method == "session/resume":
+            return {
+                "sessionId": payload["sessionId"],
+                "models": {
+                    "currentModelId": "gemini-3-flash",
+                    "availableModels": [
+                        {"modelId": "gemini-3-flash", "name": "Gemini 3 Flash"},
+                        {"modelId": "gemini-3-pro", "name": "Gemini 3 Pro"},
+                    ],
+                },
+            }
+        if method == "session/list":
+            return {"sessions": self.sessions_list}
+        if method in {"session/close", "session/set_config_option", "session/set_model"}:
+            return {}
+        raise AssertionError(f"Unexpected RPC method: {method}")
+
+    def send_request(
+        self, method: str, params: dict[str, Any]
+    ) -> tuple[int, Future[dict[str, Any]]]:
+        self.counter += 1
+        payload = dict(params)
+        self.calls.append((method, payload))
+        self.prompts.append(payload)
+        future: Future[dict[str, Any]] = Future()
+        future.set_result({"stopReason": "end_turn"})
+        return self.counter, future
+
+    def notify(self, method: str, params: dict[str, Any]) -> None:
+        self.notifications.append((method, dict(params)))
+
+    def close(self) -> None:
+        self.alive = False
+
+
+def test_create_session_injects_mcp_env_system_prompt_mode_and_model(tmp_path: Path) -> None:
+    launched: list[ScriptedAcpRpc] = []
+
+    def factory(command: Sequence[str], timeout: float, **kwargs: Any) -> ScriptedAcpRpc:
+        client = ScriptedAcpRpc(command, timeout, **kwargs)
+        launched.append(client)
+        return client
+
+    adapter = AntigravityRuntimeAdapter(
+        ["agy"],
+        10.0,
+        conflua_url="http://127.0.0.1:9081",
+        config_provider=lambda: AntigravityRuntimeConfig(
+            command=("agy",), timeout=10.0, permission="sandbox-auto"
+        ),
+        rpc_factory=factory,  # type: ignore[arg-type]
+    )
+    try:
+        info = adapter.create_session(str(tmp_path), "gemini-3-pro")
+        assert info.id == "22222222-2222-2222-2222-222222222222"
+        assert info.runtime == "antigravity"
+        assert info.provider == "antigravity"
+        assert info.model == "gemini-3-pro"
+
+        assert len(launched) == 2
+        alloc_rpc, worker_rpc = launched
+        assert not alloc_rpc.is_alive
+        assert worker_rpc.is_alive
+        assert "--sandbox" in worker_rpc.command
+
+        resume_calls = [params for method, params in worker_rpc.calls if method == "session/resume"]
+        assert len(resume_calls) == 1
+        resume = resume_calls[0]
+        assert resume["sessionId"] == info.id
+        assert resume["_meta"] == {
+            "antigravity": {"systemPrompt": {"append": CONFLUA_SYSTEM_PROMPT_APPEND}}
+        }
+        mcp_servers = resume["mcpServers"]
+        assert len(mcp_servers) == 1
+        assert mcp_servers[0]["name"] == "conflua"
+        env_map = {entry["name"]: entry["value"] for entry in mcp_servers[0]["env"]}
+        assert env_map["CONFLUA_SESSION_ID"] == info.id
+        assert env_map["CONFLUA_URL"] == "http://127.0.0.1:9081"
+
+        assert (
+            "session/set_config_option",
+            {"sessionId": info.id, "configId": "mode", "value": "auto"},
+        ) in worker_rpc.calls
+        assert (
+            "session/set_model",
+            {"sessionId": info.id, "modelId": "gemini-3-pro"},
+        ) in worker_rpc.calls
+    finally:
+        adapter.close()
+    assert not launched[-1].is_alive
+
+
+def test_submit_lazy_recovery_images_and_skills(tmp_path: Path) -> None:
+    launched: list[ScriptedAcpRpc] = []
+
+    def factory(command: Sequence[str], timeout: float, **kwargs: Any) -> ScriptedAcpRpc:
+        client = ScriptedAcpRpc(command, timeout, **kwargs)
+        launched.append(client)
+        return client
+
+    adapter = AntigravityRuntimeAdapter(
+        ["agy"],
+        10.0,
+        conflua_url="http://127.0.0.1:9081",
+        rpc_factory=factory,  # type: ignore[arg-type]
+    )
+    img_path = tmp_path / "shot.png"
+    img_bytes = b"\x89PNG\r\n\x1a\nfake"
+    img_path.write_bytes(img_bytes)
+
+    sid = "33333333-3333-3333-3333-333333333333"
+    try:
+        receipt = adapter.submit(
+            sid,
+            "client-msg-1",
+            QueueRequest(
+                text="Check screenshot",
+                workspace_path=str(tmp_path),
+                capabilities=(SkillReference(id="s1", name="dev-check"),),
+                images=(DeliveryImage(path=str(img_path), media_type="image/png"),),
+            ),
+        )
+        assert isinstance(receipt, DirectReceipt)
+        assert receipt.item_id == "client-msg-1"
+        assert len(launched) == 1
+        assert "--dangerously-skip-permissions" in launched[0].command
+
+        prompt_blocks = launched[0].prompts[0]["prompt"]
+        assert prompt_blocks[0]["type"] == "text"
+        assert "/dev-check" in prompt_blocks[0]["text"]
+        assert "Check screenshot" in prompt_blocks[0]["text"]
+        assert prompt_blocks[1] == {
+            "type": "image",
+            "data": base64.b64encode(img_bytes).decode("ascii"),
+            "mimeType": "image/png",
+        }
+
+        closed = adapter.close_session(sid)
+        assert closed.status == "closed"
+        assert not launched[0].is_alive
+    finally:
+        adapter.close()
+
+
+def test_list_models_falls_back_to_cli_and_caches(monkeypatch: pytest.MonkeyPatch) -> None:
+    completed = subprocess.CompletedProcess(
+        args=["agy", "models"],
+        returncode=0,
+        stdout="gemini-3-flash\tGemini 3 Flash\ngemini-3-pro\tGemini 3 Pro\n",
+        stderr="",
+    )
+    run_mock = Mock(return_value=completed)
+    monkeypatch.setattr("conflua.infrastructure.antigravity.driver.subprocess.run", run_mock)
+    monkeypatch.setattr(
+        "conflua.infrastructure.antigravity.driver.resolve_acp_command",
+        lambda command: [command[0], "acp", "--stdio"],
+    )
+
+    adapter = AntigravityRuntimeAdapter(["agy"], 10.0)
+    first = adapter.list_models()
+    second = adapter.list_models()
+
+    assert [m.model for m in first] == ["gemini-3-flash", "gemini-3-pro"]
+    assert first[0].display_name == "Gemini 3 Flash"
+    assert second == first
+    run_mock.assert_called_once()

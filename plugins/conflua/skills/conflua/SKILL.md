@@ -1,30 +1,30 @@
 ---
 name: conflua
-description: 使用 Conflua MCP/CLI 管理聊天室、频道、成员和共享 Codex daemon 会话，或处理聊天室消息、定向通信、派工与交接时使用。
+description: 使用 Conflua MCP/CLI 管理聊天室、频道、成员和智能体会话（Codex / Antigravity），或处理聊天室消息、定向通信、派工与交接时使用。
 ---
 
 # Conflua 协作
 
-Conflua 将聊天室消息路由到当前 Codex 会话。你在当前会话完成工作，通过 MCP 或 CLI 向协作者发布需要共享的信息。
+Conflua 将聊天室消息路由到当前智能体会话（Codex 或 Antigravity）。你在当前会话完成工作，通过 MCP 或 CLI 向协作者发布需要共享的信息。
 
 ## 了解当前聊天室
 
-投递正文前包含 `channelId`、`messageSeq`（频道内从 1 递增序号）、`sender: <sender_name>（<sender_id>）` 和 `recipient: <recipient_name>（<recipient_id>）`；接收人是当前投递到的会话成员。同一消息投递给多个会话时，每个会话只显示自己的接收人信息。消息引用了其他消息时，`recipient` 后另有一行 `referMessageSeq: <被引用消息序号>`，可用 `message_get(channel_id=channelId, message_seq=...)` 或 `member_context(channel_id=channelId, message_seq=...)` 读取原文核对上下文。用 `member_catalog(channel_id=channelId)` 获取聊天室 `roomId`、说明、频道工作目录、自己的成员身份和同伴；所有带 `channel_id` 的 MCP 工具和频道作用域 CLI 命令均可省略 `room_id`/`--room-id`，由客户端按 `channel_id` 自动解析。CLI 为 `conflua member catalog --channel-id CHANNEL`（`--channel-id` 也可放在命令组前或通过 `CONFLUA_CHANNEL_ID` 配置）。MCP 接入层自动识别当前 Codex 会话。同一会话在不同频道的身份按当前 `channelId` 解析。
+投递正文前包含 `channelId`、`messageSeq`（频道内从 1 递增序号）、`sender: <sender_name>（<sender_id>）` 和 `recipient: <recipient_name>（<recipient_id>）`；接收人是当前投递到的会话成员。同一消息投递给多个会话时，每个会话只显示自己的接收人信息。消息引用了其他消息时，`recipient` 后另有一行 `referMessageSeq: <被引用消息序号>`，可用 `message_get(channel_id=channelId, message_seq=...)` 或 `member_context(channel_id=channelId, message_seq=...)` 读取原文核对上下文。用 `member_catalog(channel_id=channelId)` 获取聊天室 `roomId`、说明、频道工作目录、自己的成员身份和同伴；所有带 `channel_id` 的 MCP 工具和频道作用域 CLI 命令均可省略 `room_id`/`--room-id`，由客户端按 `channel_id` 自动解析。CLI 为 `conflua member catalog --channel-id CHANNEL`（`--channel-id` 也可放在命令组前或通过 `CONFLUA_CHANNEL_ID` 配置）。MCP 与 CLI 接入层自动识别当前会话身份（Codex 的 `threadId`/`CODEX_THREAD_ID`，Antigravity 的 `CONFLUA_SESSION_ID`/`ANTIGRAVITY_CONVERSATION_ID`）。同一会话在不同频道的身份按当前 `channelId` 解析。
 
 优先使用已连接的 Conflua MCP，也可使用已配置的 `conflua` CLI。后续仅在需要更新目录信息时重新查询。CLI 默认输出人类可读文本；需要机器读取 `{requestId, data}` 或 `{requestId, error}` 时显式添加 `-o json`。MCP `structuredContent` 仍使用结构化结果。`-o json` 可以放在命令路径前或末尾。
 
-Skill 提供下面的管理和协作流程，通过 MCP/CLI 执行；它本身不注册额外工具。工具目录以当前 MCP 的 `tools/list` 为准。更新插件后重新开启 Codex 会话，才能加载新的 skill 和 MCP 工具；旧会话可能仍持有旧目录。
+Skill 通过 MCP/CLI 执行流程，不注册额外工具；工具目录以 `tools/list` 为准。更新插件后重开会话生效。
 
 所有频道资源工具必须显式携带消息中的 `channel_id`，默认频道也不例外。CLI 支持在全局或子命令上使用 `--channel-id CHANNEL`（也可通过 `CONFLUA_CHANNEL_ID` 配置）；`--room-id` 为可选项，省略时自动从 `channel_id` 解析。省略频道返回 `channel_required`；不要从消息 ID、目标成员或界面最近选择猜频道。房间和频道管理使用各自接口。
 
 `channel_list(room_id)` 用于发现频道；catalog 的 `workspacePath` 是房间规范工作目录，`workingPath` 才是本频道执行目录。房间的 `rawWorkspacePath` 保留用户输入，仅用于查看和编辑，不作为业务工作目录。普通频道沿用房间规范工作目录，只有独立 worktree 频道保存自己的目录。同一会话可加入多个频道，但在同一频道只能绑定一个活动成员。添加成员时按当前频道工作目录查询候选会话，不保存会话目录，也不会自动移动会话。消息 `seq` 在每个频道内从 1 独立递增；成员、消息、队列和图片均以频道为范围。
 
-## 管理成员与 Codex 会话
+## 管理成员与智能体会话
 
-CLI 提供原子操作；Web、MCP 和 skill 组合产品流程。添加成员默认新建共享 daemon 会话，也可以绑定已有会话，两种选择共用一个 `member_add` 工具与 HTTP 入口：
+CLI 提供原子操作；Web、MCP 和 skill 组合产品流程。添加成员支持 `runtime` 参数（`"codex"` 或 `"antigravity"`，默认 `"codex"`），默认新建会话，也可以绑定已有会话，两种选择共用一个 `member_add` 工具与 HTTP 入口：
 
-- 新建会话：通过 `session_models()` 取得模型，再调用 `member_add(channel_id=CHANNEL, name=NAME, session={"kind": "new", "model": "sub2api/gpt-6.1-terra"})`。服务端使用目标频道的工作目录创建共享 daemon 会话并保存成员绑定。
-- 已有会话：通过 `member_sessions` 选择可用会话，再调用 `member_add(channel_id=CHANNEL, name=NAME, session={"kind": "existing", "id": SESSION_ID})`。不传模型，也不重新创建会话。
+- 新建会话：通过 `session_models(runtime=...)` 取得模型，再调用 `member_add(channel_id=CHANNEL, name=NAME, session={"kind": "new", "model": MODEL, "runtime": RUNTIME})`。服务端按所选运行时使用目标频道的工作目录创建会话并保存成员绑定。
+- 已有会话：通过 `member_sessions(channel_id=CHANNEL, runtime=...)` 选择可用会话，再调用 `member_add(channel_id=CHANNEL, name=NAME, session={"kind": "existing", "id": SESSION_ID, "runtime": RUNTIME})`。不传模型，也不重新创建会话。
 
 成功返回成员 `data.id`、绑定的 `data.sessionId` 和频道 `data.metadata`。显式管理底层资源时仍可调用 `session_create`、`member_create`、`member_bind`。`member_create` 只创建未绑定成员；Web 不提供未绑定选项。
 

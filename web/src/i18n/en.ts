@@ -13,10 +13,10 @@ export default {
     deleteGroup: "Delete group: {name}",
     collapse: "Collapse right panel",
     user: "User",
-    codex: "Codex",
+    codex: "Session",
     codexSessionId: "ID",
-    codexSessionName: "Session",
-    copyCodexId: "Copy Codex ID",
+    codexSessionName: "Name",
+    copyCodexId: "Copy session ID",
     sequence: "Sequence",
     sender: "Sender",
     sentAt: "Sent at",
@@ -81,7 +81,10 @@ export default {
     updating: "Switching model...",
   },
   setup: {
-    recoverySessionId: "Codex session: {id}",
+    agentRuntime: "Agent",
+    runtimeCodex: "Codex",
+    runtimeAntigravity: "Antigravity",
+    recoverySessionId: "Session: {id}",
     sessionSource: "Session source",
     existingSession: "Existing session",
     newSession: "New session",
@@ -99,7 +102,7 @@ export default {
     joinedChannels: "Joined channels:",
     noJoinedChannels: "None",
     noAvailable: "No sessions available to join",
-    noSessions: "No Codex sessions",
+    noSessions: "No available sessions",
     unavailableSessions: "Unavailable sessions",
     workspacePath: "Workspace path",
     clearPath: "Clear workspace path",
@@ -165,7 +168,7 @@ export default {
     unboundSession: "No session bound",
     bindSession: "Bind session",
     unbindSession: "Unbind session",
-    closeSession: "Also close the Codex session",
+    closeSession: "Also close the linked session",
     deleteAndClose: "Delete and close session",
     sessionBindings: "Cannot close: the session is still bound to other members.",
     sessionBinding: "{memberName} ({roomId}/{channelId})",
@@ -182,11 +185,11 @@ export default {
     kindMember: "member",
     kindGroup: "group",
     removeRoom:
-      "This permanently removes this room's members, messages and delivery records. Linked Codex sessions are unaffected.",
+      "This permanently removes this room's members, messages and delivery records. Linked sessions are unaffected.",
     removeChannel:
-      "This removes the channel from the list. Existing messages and delivery records remain; its working directory and linked Codex sessions are unaffected.",
+      "This removes the channel from the list. Existing messages and delivery records remain; its working directory and linked sessions are unaffected.",
     removeGroupConfirm:
-      "“{name}” and all its subgroups and members will be deleted. Their Codex sessions will close unless still bound to other members.",
+      "“{name}” and all its subgroups and members will be deleted. Their sessions will close unless still bound to other members.",
     confirmGroupContents: "I confirm deletion of this group and its contents",
   },
   sidebar: {
@@ -249,9 +252,9 @@ export default {
     memberAdded: "Member added.",
     memberSaved: "Member saved.",
     memberDeleted: "Member removed.",
-    memberDeletedAndClosed: "Member removed and Codex session closed.",
+    memberDeletedAndClosed: "Member removed and linked session closed.",
     memberDeletedSessionNotFound:
-      "Member removed; the Codex session was no longer present to close.",
+      "Member removed; the linked session was no longer present to close.",
     memberBound: "Session bound.",
     memberUnbound: "Session unbound. The old session is kept.",
     memberInterrupted: "Interrupted {name}'s current turn.",
@@ -259,8 +262,8 @@ export default {
     published: "Message published.",
     copied: "Message copied.",
     copyFailed: "Could not copy the message. Try again or copy it manually.",
-    codexIdCopied: "Codex ID copied.",
-    codexIdCopyFailed: "Could not copy the Codex ID. Try again or copy it manually.",
+    codexIdCopied: "Session ID copied.",
+    codexIdCopyFailed: "Could not copy the session ID. Try again or copy it manually.",
     cleared: "Cleared {messages} messages and removed {members} members.",
   },
   groups: {
@@ -371,13 +374,13 @@ export default {
     session_directory_mismatch: "The session directory does not match the channel.",
     member_session_conflict:
       "The session is already bound in this channel, or this member is already bound.",
-    sessionCreateUnknown: "Codex did not confirm session creation.",
-    session_create_unknown: "Codex did not confirm session creation.",
+    sessionCreateUnknown: "Session creation was not confirmed.",
+    session_create_unknown: "Session creation was not confirmed.",
     session_not_found: "Session not found or unavailable.",
     memberAddFailed: "Could not confirm that the member was added.",
     member_add_failed: "The session was created, but adding the member failed. Try adding again.",
     session_create_rejected:
-      "Codex rejected the session request. Check the selected model and working directory, then try again.",
+      "The session request was rejected. Check the selected model and working directory, then try again.",
     memberBindingUnknown:
       "Binding change is unconfirmed. Check the current member before acting again.",
     memberDeleteUnknown:
@@ -385,13 +388,13 @@ export default {
     groupDeleteUnknown:
       "Group deletion or session closure is unconfirmed. Check the member list and session status first.",
     member_group_removal_partial:
-      "Group deleted. Some Codex sessions were not closed or their status is unconfirmed.",
+      "Group deleted. Some linked sessions were not closed or their status is unconfirmed.",
     sessionCloseUnknown:
       "Session closure is unconfirmed. Query the original session before acting again.",
     sessionCloseFailed: "The session was not closed.",
     session_close_rejected:
-      "Codex rejected closing this session (it may no longer be active or archivable).",
-    session_close_unsupported: "The current Codex version does not support closing sessions.",
+      "Closing this session was rejected (it may no longer be active or closable).",
+    session_close_unsupported: "The current runtime version does not support closing sessions.",
     session_close_unconfirmed:
       "Session close was requested, but unloading and archiving could not be confirmed. Query the original session before acting again.",
     session_close_unknown:
@@ -431,7 +434,7 @@ export default {
   member: {
     you: "User",
     session: "{name}",
-    sessionUnavailable: "Codex session name unavailable",
+    sessionUnavailable: "Session name unavailable",
   },
   session: {
     lookup: "Check session",
@@ -483,6 +486,27 @@ export default {
     title: "Settings",
     index: "Settings sections",
     language: "Language",
+    agents: "Agent runtimes",
+    codexSection: "Codex",
+    antigravitySection: "Antigravity",
+    agentPath: "CLI path",
+    clearAgentPath: "Clear CLI path",
+    agentPathRequired: "Enter a CLI path.",
+    agentPermission: "Permission policy",
+    agentsSaved: "Agent settings saved",
+    permissions: {
+      codex: {
+        fullAccess: "Full access (default allow)",
+        workspaceWrite: "Workspace write (approval on request)",
+        readOnly: "Read only (approval on request)",
+      },
+      antigravity: {
+        fullAccess: "Full access (skip all permission prompts)",
+        sandboxAuto: "Sandbox auto",
+        acceptEdits: "Accept edits",
+        plan: "Plan only",
+      },
+    },
     appearance: "Appearance",
     system: "System",
     light: "Light",

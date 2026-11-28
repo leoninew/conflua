@@ -44,6 +44,45 @@
   border-bottom: 1px solid hsl(var(--border));
 }
 
+.member-runtime-options {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  max-width: 100%;
+  padding: 3px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--muted));
+  justify-self: start;
+}
+
+.member-runtime-option {
+  min-height: 30px;
+  padding: 4px 12px;
+  border-radius: 4px;
+  color: hsl(var(--muted-foreground));
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+}
+
+.member-runtime-option:not(:disabled) {
+  cursor: pointer;
+}
+
+.member-runtime-option:not(:disabled):hover {
+  color: hsl(var(--foreground));
+}
+
+.member-runtime-option[data-state="checked"] {
+  background: hsl(var(--primary) / 0.16);
+  color: hsl(var(--primary));
+}
+
+.member-runtime-option:focus-visible {
+  outline: 2px solid hsl(var(--primary));
+  outline-offset: -2px;
+}
+
 .member-session-tabs [role="tab"] {
   padding: 6px 8px;
   border-bottom: 2px solid transparent;

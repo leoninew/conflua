@@ -1,11 +1,12 @@
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime
+from typing import cast
 
 from sqlalchemy import false, func, or_, select, tuple_, update
 
 from conflua.domain.rooms.errors import RoomConflictError
-from conflua.domain.rooms.models import Member, Session
+from conflua.domain.rooms.models import AgentRuntime, Member, Session
 from conflua.infrastructure.persistence.orm.dialect import time_at_or_before
 from conflua.infrastructure.persistence.orm.repository import SQLAlchemyRepository
 from conflua.infrastructure.persistence.schema.mappers import (
@@ -154,6 +155,28 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
             if session_id is not None
         ]
 
+    def session_runtime(self, session_id: str) -> AgentRuntime | None:
+        value = self.scalar(
+            select(SessionRecord.runtime).where(SessionRecord.id == session_id).limit(1)
+        )
+        if value in {"codex", "antigravity"}:
+            return cast(AgentRuntime, value)
+        return None
+
+    def session_runtimes(self, session_ids: Sequence[str]) -> dict[str, AgentRuntime]:
+        unique_ids = list(dict.fromkeys(session_ids))
+        if not unique_ids:
+            return {}
+        return {
+            session_id: cast(AgentRuntime, runtime)
+            for session_id, runtime in self.tuples(
+                select(SessionRecord.id, SessionRecord.runtime).where(
+                    SessionRecord.id.in_(unique_ids)
+                )
+            )
+            if runtime in {"codex", "antigravity"}
+        }
+
     def save_members(
         self,
         room_id: str,
@@ -221,6 +244,7 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
         session_name: str | None,
         *,
         refresh_cutoff: datetime,
+        activity_source: str = "codex",
     ) -> tuple[bool, bool]:
         member_updated = self.scalar_synchronized(
             update(MemberRecord)
@@ -234,7 +258,7 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
                 or_(
                     MemberRecord.presence.is_distinct_from(presence),
                     MemberRecord.activity.is_distinct_from(activity),
-                    MemberRecord.activity_source.is_distinct_from("codex"),
+                    MemberRecord.activity_source.is_distinct_from(activity_source),
                     MemberRecord.observed_at.is_(None),
                     time_at_or_before(MemberRecord.observed_at, refresh_cutoff),
                 ),
@@ -242,7 +266,7 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
             .values(
                 presence=presence,
                 activity=activity,
-                activity_source="codex",
+                activity_source=activity_source,
                 observed_at=observed_at,
             )
             .returning(MemberRecord.id)

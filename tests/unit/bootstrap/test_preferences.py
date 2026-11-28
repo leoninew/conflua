@@ -115,14 +115,70 @@ def test_legacy_language_file_keeps_theme_default(tmp_path: Path) -> None:
         "language": "en",
         "resolvedLanguage": "en",
         "theme": "system",
+        "agents": {
+            "codex": {"path": "codex", "permission": "full-access"},
+            "antigravity": {"path": "agy", "permission": "full-access"},
+        },
     }
     assert json.loads(path.read_text(encoding="utf-8")) == {"language": "en"}
-
     service.update(theme="dark")
     assert json.loads(path.read_text(encoding="utf-8")) == {
         "language": "en",
         "theme": "dark",
     }
+
+
+def test_agent_preferences_partial_updates_and_runtime_configs(tmp_path: Path) -> None:
+    from conflua.application.dto.preferences import (
+        UpdateAgentPreferences,
+        UpdateAntigravityAgentPreferences,
+        UpdateCodexAgentPreferences,
+    )
+
+    path = tmp_path / "preferences.json"
+    service = PreferencesService(
+        "zh-CN",
+        "system",
+        FilePreferencesStore(path),
+        "zh-CN",
+        codex_command=["codex", "app-server", "proxy"],
+        codex_timeout=25.0,
+        antigravity_command=["agy", "acp", "--stdio"],
+        antigravity_timeout=20.0,
+    )
+
+    updated = service.update(
+        agents=UpdateAgentPreferences(
+            codex=UpdateCodexAgentPreferences(path="D:/tools/codex.exe"),
+        )
+    )
+    assert updated.agents.codex.path == "D:/tools/codex.exe"
+    assert updated.agents.codex.permission == "full-access"
+    assert updated.agents.antigravity.path == "agy"
+    assert updated.agents.antigravity.permission == "full-access"
+
+    updated = service.update(
+        agents=UpdateAgentPreferences(
+            codex=UpdateCodexAgentPreferences(permission="workspace-write"),
+            antigravity=UpdateAntigravityAgentPreferences(
+                path="D:/tools/agy.exe", permission="sandbox-auto"
+            ),
+        )
+    )
+    assert updated.agents.codex.path == "D:/tools/codex.exe"
+    assert updated.agents.codex.permission == "workspace-write"
+    assert updated.agents.antigravity.path == "D:/tools/agy.exe"
+    assert updated.agents.antigravity.permission == "sandbox-auto"
+
+    codex_cfg = service.codex_config()
+    assert codex_cfg.command == ("D:/tools/codex.exe", "app-server", "proxy")
+    assert codex_cfg.timeout == 25.0
+    assert codex_cfg.permission == "workspace-write"
+
+    agy_cfg = service.antigravity_config()
+    assert agy_cfg.command == ("D:/tools/agy.exe", "acp", "--stdio")
+    assert agy_cfg.timeout == 20.0
+    assert agy_cfg.permission == "sandbox-auto"
 
 
 def test_theme_update_does_not_persist_config_defaults(tmp_path: Path) -> None:

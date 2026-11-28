@@ -2,13 +2,22 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from conflua.application.dto.preferences import LanguagePreference, ThemePreference
+from conflua.application.dto.preferences import (
+    DEFAULT_ANTIGRAVITY_PERMISSION,
+    DEFAULT_CODEX_PERMISSION,
+    AntigravityPermission,
+    CodexPermission,
+    LanguagePreference,
+    ThemePreference,
+)
 
 
 class PreferencesSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     language: LanguagePreference = "system"
     theme: ThemePreference = "system"
+    codex_permission: CodexPermission = DEFAULT_CODEX_PERMISSION
+    antigravity_permission: AntigravityPermission = DEFAULT_ANTIGRAVITY_PERMISSION
 
 
 class RequestLogMessages(BaseModel):
@@ -49,6 +58,19 @@ class CodexSettings(BaseModel):
         return value
 
 
+class AntigravitySettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    command: list[str] = Field(default_factory=lambda: ["agy", "acp", "--stdio"], min_length=1)
+    rpc_timeout: float = Field(default=30.0, gt=0, le=300)
+
+    @field_validator("command")
+    @classmethod
+    def validate_command(cls, value: list[str]) -> list[str]:
+        if any(not item.strip() for item in value):
+            raise ValueError("Antigravity command arguments cannot be blank")
+        return value
+
+
 class BodyLoggingSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     limit: int = Field(ge=0)
@@ -83,5 +105,6 @@ class Settings(BaseModel):
     static: StaticSettings
     database: DatabaseSettings
     codex: CodexSettings
+    antigravity: AntigravitySettings = Field(default_factory=AntigravitySettings)
     logging: LoggingSettings
     preferences: PreferencesSettings = Field(default_factory=PreferencesSettings)

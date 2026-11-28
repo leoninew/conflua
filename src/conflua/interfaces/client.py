@@ -14,6 +14,7 @@ from urllib.request import Request, build_opener
 from pydantic import Field
 
 from conflua.application.dto.members import ExistingMemberSession, NewMemberSession
+from conflua.domain.rooms.models import AgentRuntime
 from conflua.interfaces.dto import ApiResult
 from conflua.interfaces.errors import ConfluaClientError
 from conflua.interfaces.transport import HttpResponse, NoRedirectHandler, RequestOpener
@@ -127,7 +128,7 @@ class ConfluaClient:
         if member_id is not None:
             return member_id
         if not self.session_id:
-            raise ConfluaClientError(2, "session_required", "当前调用没有 Codex 会话上下文")
+            raise ConfluaClientError(2, "session_required", "当前调用没有会话上下文")
         result = self.request(
             "GET", f"{self._channel_path(room_id)}/session/{_segment(self.session_id)}/member"
         )
@@ -429,9 +430,15 @@ class ConfluaClient:
         result = self.room_metadata(room_id)
         return ApiResult(self._rows(result, "members"), result.request_id)
 
-    def member_sessions(self, room_id: str | None = None) -> ApiResult:
-        """Refresh Codex session candidates for the room's directory and their usability."""
-        return self.request("GET", f"{self._channel_path(room_id)}/session")
+    def member_sessions(
+        self, room_id: str | None = None, runtime: AgentRuntime = "codex"
+    ) -> ApiResult:
+        """Refresh session candidates for the room's directory and their usability."""
+        return self.request(
+            "GET",
+            f"{self._channel_path(room_id)}/session",
+            params={"runtime": runtime} if runtime != "codex" else None,
+        )
 
     def member_tree(self, room_id: str | None = None) -> ApiResult:
         """Read the channel groups and their member assignments."""
@@ -472,22 +479,33 @@ class ConfluaClient:
             params={"confirm_contents": "true"} if confirm_contents else None,
         )
 
-    def session_create(self, cwd: str, model: str) -> ApiResult:
-        """Create a Codex session through the server's shared daemon."""
+    def session_create(self, cwd: str, model: str, runtime: AgentRuntime = "codex") -> ApiResult:
+        """Create a session for the chosen runtime (codex or antigravity)."""
+        body: dict[str, object] = {"cwd": cwd, "model": model}
+        if runtime != "codex":
+            body["runtime"] = runtime
         try:
-            return self.request("POST", "/api/session", body={"cwd": cwd, "model": model})
+            return self.request("POST", "/api/session", body=body)
         except ConfluaClientError as exc:
             if exc.error.get("outcome") == "unknown":
                 exc.error.setdefault("recovery", "list_sessions")
             raise
 
-    def session_get(self, session_id: str) -> ApiResult:
-        """Query one Codex session by its original ID without creating or changing it."""
-        return self.request("GET", f"/api/session/{_segment(session_id)}")
+    def session_get(self, session_id: str, runtime: AgentRuntime | None = None) -> ApiResult:
+        """Query one session by its original ID without creating or changing it."""
+        return self.request(
+            "GET",
+            f"/api/session/{_segment(session_id)}",
+            params={"runtime": runtime} if runtime is not None else None,
+        )
 
-    def session_models(self) -> ApiResult:
-        """List models available for new shared-daemon sessions without creating a session."""
-        return self.request("GET", "/api/session/models")
+    def session_models(self, runtime: AgentRuntime = "codex") -> ApiResult:
+        """List models available for new sessions of the chosen runtime."""
+        return self.request(
+            "GET",
+            "/api/session/models",
+            params={"runtime": runtime} if runtime != "codex" else None,
+        )
 
     def session_close(self, session_id: str) -> ApiResult:
         """Close one unbound Codex session while preserving its history. Do not retry unknown."""
@@ -546,12 +564,21 @@ class ConfluaClient:
             body=body,
         )
 
-    def member_bind(self, room_id: str | None, member_id: str, session_id: str) -> ApiResult:
-        """Bind an unbound member to an existing usable Codex session."""
+    def member_bind(
+        self,
+        room_id: str | None,
+        member_id: str,
+        session_id: str,
+        runtime: AgentRuntime = "codex",
+    ) -> ApiResult:
+        """Bind an unbound member to an existing usable session."""
+        body: dict[str, object] = {"sessionId": session_id}
+        if runtime != "codex":
+            body["runtime"] = runtime
         return self.request(
             "POST",
             f"{self._member_path(room_id, member_id)}/bind",
-            body={"sessionId": session_id},
+            body=body,
         )
 
     def member_unbind(self, room_id: str | None, member_id: str) -> ApiResult:

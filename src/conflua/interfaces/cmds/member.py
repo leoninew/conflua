@@ -1,5 +1,8 @@
+from typing import cast
+
 import click
 
+from conflua.domain.rooms.models import AgentRuntime
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.cmds._options import channel_scoped_options
 from conflua.interfaces.dto import ApiResult
@@ -17,11 +20,18 @@ def member_list(client: ConfluaClient, room_id: str | None) -> ApiResult:
     return client.member_list(room_id)
 
 
-@member_commands.command("sessions", help="列出项目目录内的 Codex 会话")
+@member_commands.command("sessions", help="列出项目目录内的候选会话")
 @channel_scoped_options
+@click.option(
+    "--runtime",
+    type=click.Choice(("codex", "antigravity")),
+    default="codex",
+    show_default=True,
+    help="目标智能体运行时",
+)
 @click.pass_obj
-def member_sessions(client: ConfluaClient, room_id: str | None) -> ApiResult:
-    return client.member_sessions(room_id)
+def member_sessions(client: ConfluaClient, room_id: str | None, runtime: str) -> ApiResult:
+    return client.member_sessions(room_id, runtime=cast(AgentRuntime, runtime))
 
 
 @member_commands.command("tree", help="读取频道成员树")
@@ -90,15 +100,22 @@ def member_create(
     return client.member_create(room_id, name, group_id)
 
 
-@member_commands.command("bind", help="将已有 Codex 会话绑定到未绑定成员")
+@member_commands.command("bind", help="将已有会话绑定到未绑定成员")
 @click.argument("member_id")
 @channel_scoped_options
-@click.option("--session-id", required=True, help="完整 Codex 会话 UUID")
+@click.option("--session-id", required=True, help="完整会话 UUID")
+@click.option(
+    "--runtime",
+    type=click.Choice(("codex", "antigravity")),
+    default="codex",
+    show_default=True,
+    help="目标智能体运行时",
+)
 @click.pass_obj
 def member_bind(
-    client: ConfluaClient, member_id: str, room_id: str | None, session_id: str
+    client: ConfluaClient, member_id: str, room_id: str | None, session_id: str, runtime: str
 ) -> ApiResult:
-    return client.member_bind(room_id, member_id, session_id)
+    return client.member_bind(room_id, member_id, session_id, runtime=cast(AgentRuntime, runtime))
 
 
 @member_commands.command("unbind", help="解绑成员与 Codex 会话，保留成员和会话")

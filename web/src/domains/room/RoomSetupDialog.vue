@@ -55,6 +55,23 @@
             {{ translateMessage(errors.workspacePath) }}
           </p>
         </div>
+        <div v-if="mode === 'member'" class="setup-field">
+          <span id="setup-runtime-label">{{ t("setup.agentRuntime") }}</span>
+          <RadioGroupRoot
+            v-model="runtime"
+            class="member-runtime-options"
+            orientation="horizontal"
+            aria-labelledby="setup-runtime-label"
+            :disabled="saving || newSessionCreated"
+          >
+            <RadioGroupItem value="codex" class="member-runtime-option">
+              {{ t("setup.runtimeCodex") }}
+            </RadioGroupItem>
+            <RadioGroupItem value="antigravity" class="member-runtime-option">
+              {{ t("setup.runtimeAntigravity") }}
+            </RadioGroupItem>
+          </RadioGroupRoot>
+        </div>
         <TabsRoot
           v-if="mode === 'member'"
           v-model="sessionSource"
@@ -143,7 +160,7 @@
               variant="plain"
               class="session-reload justify-self-end"
               :disabled="saving"
-              @click="$emit('reloadSessions')"
+              @click="$emit('reloadSessions', runtime)"
             >
               {{ t("setup.refreshSessions") }}
             </AppButton>
@@ -280,6 +297,7 @@
   import { describeApiError } from "@/services/api";
   import { fetchSessionModels } from "@/services/roomApi";
   import type {
+    AgentRuntime,
     CreateRoom,
     MemberGroup,
     NewMember,
@@ -310,11 +328,12 @@
     createRoom: [request: CreateRoom];
     updateRoom: [request: UpdateRoom];
     createMember: [request: NewMember];
-    reloadSessions: [];
+    reloadSessions: [runtime: AgentRuntime];
   }>();
 
   const modelFilterStorage = createModelFilterStorage();
   const name = ref("");
+  const runtime = ref<AgentRuntime>("codex");
   const model = ref("");
   const modelQuery = ref(modelFilterStorage.load());
   const modelCatalog = ref<SessionModelOption[]>();
@@ -322,8 +341,9 @@
   const filteredModels = computed(() => filterSessionModels(models.value, modelQuery.value));
   const modelsLoading = ref(false);
   const modelsError = ref<MessageDescriptor | null>(null);
-  const modelsController = new AbortController();
-  onScopeDispose(() => modelsController.abort());
+  let modelsController: AbortController | null = null;
+  let modelsVersion = 0;
+  onScopeDispose(() => modelsController?.abort());
   const sessionSource = ref("new");
   const sessionId = ref("");
   const groupId = ref<string | null>(props.groupId ?? null);
@@ -422,6 +442,12 @@
     ],
     () => {
       name.value = props.room?.name ?? "";
+      const runtimeChanged = runtime.value !== "codex";
+      runtime.value = "codex";
+      if (runtimeChanged) {
+        modelCatalog.value = undefined;
+        modelsError.value = null;
+      }
       model.value = filteredModels.value[0]?.model ?? modelCatalog.value?.[0]?.model ?? "";
       sessionSource.value = "new";
       sessionId.value = "";
@@ -429,8 +455,29 @@
       unavailableOpen.value = false;
       workspacePath.value = props.room?.rawWorkspacePath ?? "";
       errors.value = {};
+      if (props.mode === "member" && modelCatalog.value === undefined) {
+        void loadModels();
+      }
     },
   );
+
+  watch(runtime, (nextRuntime) => {
+    if (props.mode !== "member") {
+      return;
+    }
+    modelsController?.abort();
+    modelCatalog.value = undefined;
+    model.value = "";
+    modelsError.value = null;
+    sessionId.value = "";
+    unavailableOpen.value = false;
+    delete errors.value.model;
+    delete errors.value.session;
+    emit("reloadSessions", nextRuntime);
+    if (choosingModel.value) {
+      void loadModels();
+    }
+  });
 
   watch(
     choosingModel,
@@ -484,22 +531,33 @@
   });
 
   async function loadModels(): Promise<void> {
-    if (modelsLoading.value || !choosingModel.value) {
+    if (!choosingModel.value) {
       return;
     }
+    const targetRuntime = runtime.value;
+    const version = ++modelsVersion;
+    modelsController?.abort();
+    const controller = new AbortController();
+    modelsController = controller;
     modelsError.value = null;
     modelsLoading.value = true;
     try {
-      modelCatalog.value = await fetchSessionModels(modelsController.signal);
-      if (!model.value && modelCatalog.value[0]) {
-        model.value = filteredModels.value[0]?.model ?? modelCatalog.value[0].model;
+      const loaded = await fetchSessionModels(controller.signal, targetRuntime);
+      if (version !== modelsVersion) {
+        return;
+      }
+      modelCatalog.value = loaded;
+      if (!model.value && loaded[0]) {
+        model.value = filteredModels.value[0]?.model ?? loaded[0].model;
       }
     } catch (caught) {
-      if (!modelsController.signal.aborted) {
+      if (version === modelsVersion && !controller.signal.aborted) {
         modelsError.value = describeApiError(caught, "errors.session_model_unavailable");
       }
     } finally {
-      modelsLoading.value = false;
+      if (version === modelsVersion) {
+        modelsLoading.value = false;
+      }
     }
   }
 
@@ -536,8 +594,8 @@
     }
     if (props.mode === "member") {
       const session = choosingModel.value
-        ? { kind: "new" as const, model: model.value }
-        : { kind: "existing" as const, id: sessionId.value };
+        ? { kind: "new" as const, model: model.value, runtime: runtime.value }
+        : { kind: "existing" as const, id: sessionId.value, runtime: runtime.value };
       emit("createMember", { name: name.value.trim(), session, groupId: groupId.value });
     }
   }

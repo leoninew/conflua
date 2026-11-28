@@ -9,8 +9,12 @@ from pydantic import ValidationError
 
 from conflua.application.dto.preferences import (
     LanguagePreference,
+    StoredAgentPreferences,
+    StoredAntigravityAgentPreferences,
+    StoredCodexAgentPreferences,
     StoredPreferences,
     ThemePreference,
+    UpdateAgentPreferences,
 )
 from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
 
@@ -30,12 +34,14 @@ class FilePreferencesStore:
         *,
         language: LanguagePreference | None = None,
         theme: ThemePreference | None = None,
+        agents: UpdateAgentPreferences | None = None,
     ) -> StoredPreferences:
         with self._lock:
             stored = self._load()
             merged = StoredPreferences(
                 language=language if language is not None else stored.language,
                 theme=theme if theme is not None else stored.theme,
+                agents=_merge_agents(stored.agents, agents),
             )
             self._save(merged)
             return merged
@@ -80,3 +86,47 @@ class FilePreferencesStore:
                     temporary.unlink(missing_ok=True)
                 except OSError:
                     logger.warning("Unable to remove temporary preferences file", exc_info=True)
+
+
+def _merge_agents(
+    existing: StoredAgentPreferences | None,
+    update: UpdateAgentPreferences | None,
+) -> StoredAgentPreferences | None:
+    if update is None:
+        return existing
+    existing_codex = existing.codex if existing is not None else None
+    existing_agy = existing.antigravity if existing is not None else None
+
+    codex = existing_codex
+    if update.codex is not None:
+        codex = StoredCodexAgentPreferences(
+            path=(
+                update.codex.path
+                if update.codex.path is not None
+                else (existing_codex.path if existing_codex is not None else None)
+            ),
+            permission=(
+                update.codex.permission
+                if update.codex.permission is not None
+                else (existing_codex.permission if existing_codex is not None else None)
+            ),
+        )
+
+    antigravity = existing_agy
+    if update.antigravity is not None:
+        antigravity = StoredAntigravityAgentPreferences(
+            path=(
+                update.antigravity.path
+                if update.antigravity.path is not None
+                else (existing_agy.path if existing_agy is not None else None)
+            ),
+            permission=(
+                update.antigravity.permission
+                if update.antigravity.permission is not None
+                else (existing_agy.permission if existing_agy is not None else None)
+            ),
+        )
+
+    if codex is None and antigravity is None:
+        return None
+    return StoredAgentPreferences(codex=codex, antigravity=antigravity)

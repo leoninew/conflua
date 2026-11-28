@@ -12,9 +12,9 @@ from conflua.application.dto.delivery import (
     QueueReceipt,
     QueueRequest,
     ReceivedInput,
-    SteerReceipt,
 )
 from conflua.application.dto.messages import CodexQueueTarget
+from conflua.application.runtimes.ports import ExternalQueueSupport, SubmissionReceipt
 from conflua.domain.rooms.models import Delivery
 
 
@@ -32,7 +32,8 @@ class QueueDriver(Protocol):
 class DeliveryDriver(QueueDriver, Protocol):
     def submit(
         self, thread_id: str, client_message_id: str, request: QueueRequest
-    ) -> QueueReceipt | SteerReceipt: ...
+    ) -> SubmissionReceipt: ...
+    def external_queue(self, session_id: str) -> ExternalQueueSupport | None: ...
 
 
 class DeliveryRepository(Protocol):

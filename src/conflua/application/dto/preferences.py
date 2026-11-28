@@ -1,10 +1,59 @@
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 type LanguagePreference = Literal["system", "zh-CN", "en"]
 type ResolvedLanguage = Literal["zh-CN", "en"]
 type ThemePreference = Literal["system", "light", "dark"]
+type CodexPermission = Literal["full-access", "workspace-write", "read-only"]
+type AntigravityPermission = Literal["full-access", "sandbox-auto", "accept-edits", "plan"]
+
+DEFAULT_CODEX_PATH = "codex"
+DEFAULT_CODEX_PERMISSION: CodexPermission = "full-access"
+DEFAULT_ANTIGRAVITY_PATH = "agy"
+DEFAULT_ANTIGRAVITY_PERMISSION: AntigravityPermission = "full-access"
+
+
+def _validate_agent_path(value: str) -> str:
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("Agent executable path cannot be blank")
+    if len(stripped) > 500:
+        raise ValueError("Agent executable path is too long")
+    if any(char in stripped for char in ("\x00", "\r", "\n")):
+        raise ValueError("Agent executable path contains invalid control characters")
+    return stripped
+
+
+class CodexAgentPreferences(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    path: str = DEFAULT_CODEX_PATH
+    permission: CodexPermission = DEFAULT_CODEX_PERMISSION
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str) -> str:
+        return _validate_agent_path(value)
+
+
+class AntigravityAgentPreferences(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    path: str = DEFAULT_ANTIGRAVITY_PATH
+    permission: AntigravityPermission = DEFAULT_ANTIGRAVITY_PERMISSION
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str) -> str:
+        return _validate_agent_path(value)
+
+
+class AgentPreferences(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    codex: CodexAgentPreferences = Field(default_factory=CodexAgentPreferences)
+    antigravity: AntigravityAgentPreferences = Field(default_factory=AntigravityAgentPreferences)
 
 
 class Preferences(BaseModel):
@@ -13,6 +62,38 @@ class Preferences(BaseModel):
     language: LanguagePreference
     resolved_language: ResolvedLanguage = Field(alias="resolvedLanguage")
     theme: ThemePreference
+    agents: AgentPreferences = Field(default_factory=AgentPreferences)
+
+
+class StoredCodexAgentPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str | None = None
+    permission: CodexPermission | None = None
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str | None) -> str | None:
+        return _validate_agent_path(value) if value is not None else None
+
+
+class StoredAntigravityAgentPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str | None = None
+    permission: AntigravityPermission | None = None
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str | None) -> str | None:
+        return _validate_agent_path(value) if value is not None else None
+
+
+class StoredAgentPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    codex: StoredCodexAgentPreferences | None = None
+    antigravity: StoredAntigravityAgentPreferences | None = None
 
 
 class StoredPreferences(BaseModel):
@@ -20,6 +101,62 @@ class StoredPreferences(BaseModel):
 
     language: LanguagePreference | None = None
     theme: ThemePreference | None = None
+    agents: StoredAgentPreferences | None = None
+
+
+class UpdateCodexAgentPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str | None = None
+    permission: CodexPermission | None = None
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str | None) -> str | None:
+        return _validate_agent_path(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def require_update(self) -> Self:
+        if any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("Codex preference values cannot be null")
+        if self.path is None and self.permission is None:
+            raise ValueError("At least one Codex preference is required")
+        return self
+
+
+class UpdateAntigravityAgentPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str | None = None
+    permission: AntigravityPermission | None = None
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str | None) -> str | None:
+        return _validate_agent_path(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def require_update(self) -> Self:
+        if any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("Antigravity preference values cannot be null")
+        if self.path is None and self.permission is None:
+            raise ValueError("At least one Antigravity preference is required")
+        return self
+
+
+class UpdateAgentPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    codex: UpdateCodexAgentPreferences | None = None
+    antigravity: UpdateAntigravityAgentPreferences | None = None
+
+    @model_validator(mode="after")
+    def require_update(self) -> Self:
+        if any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("Agent preference sections cannot be null")
+        if self.codex is None and self.antigravity is None:
+            raise ValueError("At least one agent preference section is required")
+        return self
 
 
 class UpdatePreferences(BaseModel):
@@ -27,11 +164,12 @@ class UpdatePreferences(BaseModel):
 
     language: LanguagePreference | None = None
     theme: ThemePreference | None = None
+    agents: UpdateAgentPreferences | None = None
 
     @model_validator(mode="after")
-    def require_update(self) -> "UpdatePreferences":
+    def require_update(self) -> Self:
         if any(getattr(self, field) is None for field in self.model_fields_set):
             raise ValueError("Preference values cannot be null")
-        if self.language is None and self.theme is None:
+        if self.language is None and self.theme is None and self.agents is None:
             raise ValueError("At least one preference is required")
         return self

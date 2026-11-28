@@ -4,6 +4,7 @@ from conflua.application.dto.preferences import (
     LanguagePreference,
     StoredPreferences,
     ThemePreference,
+    UpdateAgentPreferences,
 )
 
 
@@ -14,4 +15,5 @@ class PreferencesStore(Protocol):
         *,
         language: LanguagePreference | None = None,
         theme: ThemePreference | None = None,
+        agents: UpdateAgentPreferences | None = None,
     ) -> StoredPreferences: ...

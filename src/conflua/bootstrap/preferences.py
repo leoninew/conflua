@@ -1,5 +1,10 @@
 from pathlib import Path
 
+from conflua.application.dto.preferences import (
+    AgentPreferences,
+    AntigravityAgentPreferences,
+    CodexAgentPreferences,
+)
 from conflua.application.preferences.service import PreferencesService
 from conflua.bootstrap.paths import user_data_root
 from conflua.bootstrap.settings import Settings
@@ -10,9 +15,24 @@ from conflua.infrastructure.preferences.system_language import detect_system_lan
 def create_preferences_service(
     settings: Settings, *, user_root: Path | None = None
 ) -> PreferencesService:
+    default_agents = AgentPreferences(
+        codex=CodexAgentPreferences(
+            path=settings.codex.command[0],
+            permission=settings.preferences.codex_permission,
+        ),
+        antigravity=AntigravityAgentPreferences(
+            path=settings.antigravity.command[0],
+            permission=settings.preferences.antigravity_permission,
+        ),
+    )
     return PreferencesService(
         settings.preferences.language,
         settings.preferences.theme,
         FilePreferencesStore((user_root or user_data_root()) / "preferences.json"),
         detect_system_language(),
+        default_agents=default_agents,
+        codex_command=settings.codex.command,
+        codex_timeout=settings.codex.rpc_timeout,
+        antigravity_command=settings.antigravity.command,
+        antigravity_timeout=settings.antigravity.rpc_timeout,
     )

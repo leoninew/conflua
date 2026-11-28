@@ -19,6 +19,7 @@ import {
   fetchRoomActivity,
   fetchMessageQueue,
   fetchRoomSessions,
+  fetchSessionModels,
   fetchRooms,
   fetchRoomSkills,
   fetchMemberModels,
@@ -530,5 +531,40 @@ describe("room API", () => {
         "channel-default",
       ),
     ).rejects.toMatchObject({ kind: "contract_mismatch" });
+  });
+
+  it("passes runtime query param for antigravity models and sessions", async () => {
+    const controller = new AbortController();
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: [
+        { id: "gemini-3-flash", model: "gemini-3-flash", displayName: "Flash", description: "" },
+      ],
+      headers: { "content-type": "application/json" },
+      status: 200,
+      statusText: "OK",
+    }));
+    await fetchSessionModels(controller.signal, "antigravity");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        url: "/api/session/models",
+        params: { runtime: "antigravity" },
+      }),
+    );
+
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: [],
+      headers: { "content-type": "application/json" },
+      status: 200,
+      statusText: "OK",
+    }));
+    await fetchRoomSessions("room-1", controller.signal, "ch-1", "antigravity");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        url: "/api/room/room-1/channel/ch-1/session",
+        params: { runtime: "antigravity" },
+      }),
+    );
   });
 });

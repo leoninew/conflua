@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 from uuid import UUID
 
 import click
 
+from conflua.domain.rooms.models import AgentRuntime
 from conflua.interfaces import codex_local
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.dto import ApiResult
@@ -26,12 +28,22 @@ def _codex_display(value: str | None) -> str:
     return "".join(character if character.isprintable() else " " for character in value)
 
 
-@codex_session_commands.command("create", help="在共享 daemon 中创建指定模型的 Codex 会话")
+@codex_session_commands.command("create", help="通过服务端创建指定模型的智能体会话")
 @click.option("--cwd", required=True, help="Conflua 服务端上的绝对工作目录")
 @click.option("-m", "--model", required=True, help="完整模型值，例如 sub2api/gpt-6.1-terra")
+@click.option(
+    "--runtime",
+    type=click.Choice(("codex", "antigravity")),
+    default="codex",
+    show_default=True,
+    help="目标智能体运行时",
+)
 @click.pass_obj
-def codex_session_create(client: ConfluaClient, cwd: str, model: str) -> ApiResult:
-    return client.session_create(cwd, model)
+def codex_session_create(client: ConfluaClient, cwd: str, model: str, runtime: str) -> ApiResult:
+    selected = cast(AgentRuntime, runtime)
+    if selected == "codex":
+        return client.session_create(cwd, model)
+    return client.session_create(cwd, model, runtime=selected)
 
 
 @codex_session_commands.command("close", help="关闭共享 daemon 中的 Codex 会话并保留历史")
@@ -48,10 +60,17 @@ def codex_session_bindings(client: ConfluaClient, session_id: UUID) -> ApiResult
     return client.session_bindings(str(session_id))
 
 
-@codex_session_commands.command("models", help="列出可用于新建共享 daemon 会话的模型")
+@codex_session_commands.command("models", help="列出可用于新建会话的模型")
+@click.option(
+    "--runtime",
+    type=click.Choice(("codex", "antigravity")),
+    default="codex",
+    show_default=True,
+    help="目标智能体运行时",
+)
 @click.pass_obj
-def codex_session_models(client: ConfluaClient) -> ApiResult:
-    return client.session_models()
+def codex_session_models(client: ConfluaClient, runtime: str) -> ApiResult:
+    return client.session_models(runtime=cast(AgentRuntime, runtime))
 
 
 @codex_session_commands.command("list", help="列出指定目录未归档的 Codex 会话及其状态")

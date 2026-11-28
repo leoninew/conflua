@@ -7,6 +7,7 @@ from conflua.domain.rooms.delivery import (
     PROCESSING_FAILURE,
     REJECTED_SUBMISSION,
     UNCERTAIN_SUBMISSION,
+    prompt_accepted,
     queue_accepted,
     steer_accepted,
     submission_failed,
@@ -69,3 +70,17 @@ def test_uncertain_steer_retains_method_without_faking_acceptance(delivery: Deli
     result = submission_failed(delivery, UNCERTAIN_SUBMISSION, datetime.now(UTC), "steer")
     assert result.status == "unknown" and result.submission_method == "steer"
     assert result.steered_turn_id is None and result.received_at is None
+
+
+def test_prompt_accepted_transitions_directly_to_received(delivery: Delivery) -> None:
+    at = datetime.now(UTC)
+    result = prompt_accepted(delivery, "client", "acp-1", at, note="已送入会话")
+    assert result.status == "received"
+    assert result.submission_method == "prompt"
+    assert result.received_at == at
+    assert result.received_item_id == "client"
+    assert result.received_turn_id == "acp-1"
+    assert result.note == "已送入会话"
+    assert result.queued_submission_id is None and result.steered_turn_id is None
+    with pytest.raises(ValueError):
+        submission_failed(result, PROCESSING_FAILURE, at)

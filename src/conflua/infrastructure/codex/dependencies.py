@@ -1,16 +1,43 @@
+from collections.abc import Callable
+
 from conflua.application.capabilities.ports import CapabilityDriver
 from conflua.application.delivery.ports import DeliveryDriver
 from conflua.application.members.sessions import SessionDriver
+from conflua.application.runtimes.ports import CodexRuntimeConfig
 from conflua.infrastructure.codex.driver import CodexDriver
 
 
-def create_session_driver(command: list[str], timeout: float) -> SessionDriver:
-    return CodexDriver(command, timeout)
+def create_codex_driver(
+    command: list[str],
+    timeout: float,
+    *,
+    config_provider: Callable[[], CodexRuntimeConfig] | None = None,
+) -> CodexDriver:
+    return CodexDriver(command, timeout, config_provider=config_provider)
 
 
-def create_queue_driver(command: list[str], timeout: float) -> DeliveryDriver:
-    return CodexDriver(command, timeout)
+def create_session_driver(
+    command: list[str],
+    timeout: float,
+    *,
+    config_provider: Callable[[], CodexRuntimeConfig] | None = None,
+) -> SessionDriver:
+    return create_codex_driver(command, timeout, config_provider=config_provider)
 
 
-def create_capability_driver(command: list[str], timeout: float) -> CapabilityDriver:
-    return CodexDriver(command, timeout)
+def create_queue_driver(
+    command: list[str],
+    timeout: float,
+    *,
+    config_provider: Callable[[], CodexRuntimeConfig] | None = None,
+) -> DeliveryDriver:
+    return create_codex_driver(command, timeout, config_provider=config_provider)
+
+
+def create_capability_driver(
+    command: list[str],
+    timeout: float,
+    *,
+    config_provider: Callable[[], CodexRuntimeConfig] | None = None,
+) -> CapabilityDriver:
+    return create_codex_driver(command, timeout, config_provider=config_provider)

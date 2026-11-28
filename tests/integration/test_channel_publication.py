@@ -38,7 +38,7 @@ def default_channel(app: FastAPI, room: str) -> tuple[str, str]:
 @pytest.fixture
 def binding_api(tmp_path: Path, database: Database) -> tuple[FastAPI, Database, str]:
     driver = Mock()
-    driver.inspect.side_effect = lambda session_id: SessionInfo(
+    driver.inspect.side_effect = lambda session_id, **_kwargs: SessionInfo(
         id=session_id, provider="codex", name=session_id, status="active", cwd=str(tmp_path)
     )
     app = create_app(

@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Request
+from typing import Annotated
+
+from fastapi import APIRouter, Query, Request
 
 from conflua.application.dto.members import (
     ClosedSession,
@@ -9,6 +11,7 @@ from conflua.application.dto.members import (
 )
 from conflua.application.dto.session_models import SessionModelOption
 from conflua.domain.rooms.errors import RoomInputError
+from conflua.domain.rooms.models import AgentRuntime
 from conflua.interfaces.http.members.dependencies import (
     SessionDriverDependency,
     SessionServiceDependency,
@@ -26,13 +29,20 @@ def create_session(
 
 
 @router.get("/models")
-def list_session_models(driver: SessionDriverDependency) -> list[SessionModelOption]:
-    return driver.list_models()
+def list_session_models(
+    driver: SessionDriverDependency,
+    runtime: Annotated[AgentRuntime, Query()] = "codex",
+) -> list[SessionModelOption]:
+    return driver.list_models(runtime=runtime)
 
 
 @router.get("/{session_id}")
-def get_session(session_id: str, service: SessionServiceDependency) -> SessionSnapshot:
-    return service.session_status(session_id)
+def get_session(
+    session_id: str,
+    service: SessionServiceDependency,
+    runtime: Annotated[AgentRuntime | None, Query()] = None,
+) -> SessionSnapshot:
+    return service.session_status(session_id, runtime=runtime)
 
 
 @router.get("/{session_id}/bindings")

@@ -2,6 +2,8 @@ import { ApiClientError, apiClient } from "@/services/api";
 import type { SessionBinding } from "@/services/api";
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
 
+export type AgentRuntime = "codex" | "antigravity";
+
 export type Member = {
   id: string;
   kind: "human" | "agent";
@@ -35,8 +37,14 @@ export type SessionModelCatalog = {
   models: SessionModelOption[];
 };
 
-export async function fetchSessionModels(signal: AbortSignal): Promise<SessionModelOption[]> {
-  const { data } = await apiClient.get<SessionModelOption[]>("/api/session/models", { signal });
+export async function fetchSessionModels(
+  signal: AbortSignal,
+  runtime: AgentRuntime = "codex",
+): Promise<SessionModelOption[]> {
+  const { data } = await apiClient.get<SessionModelOption[]>("/api/session/models", {
+    params: runtime !== "codex" ? { runtime } : undefined,
+    signal,
+  });
   return data;
 }
 
@@ -79,7 +87,7 @@ export type Delivery = {
   activationAttemptedAt: string | null;
   note: string | null;
   queuedSubmissionId: string | null;
-  submissionMethod?: "queue" | "steer" | null;
+  submissionMethod?: "queue" | "steer" | "prompt" | null;
   steeredTurnId?: string | null;
   receipt: Record<string, unknown> | null;
   error: string | null;
@@ -266,12 +274,15 @@ export type SaveMemberGroup = { name: string; parentGroupId?: string | null };
 export type UpdateMember = { name?: string; groupId?: string | null };
 export type NewMember = UpdateMember & {
   name: string;
-  session: { kind: "new"; model: string } | { kind: "existing"; id: string };
+  session:
+    | { kind: "new"; model: string; runtime?: AgentRuntime }
+    | { kind: "existing"; id: string; runtime?: AgentRuntime };
 };
 export type Session = {
   id: string;
   name: string;
   provider: string;
+  runtime?: AgentRuntime;
   presence: Member["presence"];
   observedAt: string | null;
 };
@@ -582,10 +593,14 @@ export async function fetchRoomSessions(
   roomId: string,
   signal: AbortSignal | undefined,
   channelId: string,
+  runtime: AgentRuntime = "codex",
 ): Promise<SessionCandidate[]> {
   const { data } = await apiClient.get<SessionCandidate[]>(
     roomResourcePath(roomId, channelId, "/session"),
-    { signal },
+    {
+      params: runtime !== "codex" ? { runtime } : undefined,
+      signal,
+    },
   );
   return data;
 }

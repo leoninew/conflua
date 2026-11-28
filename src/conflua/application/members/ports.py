@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol
 
-from conflua.domain.rooms.models import Member, MemberGroup, Session
+from conflua.domain.rooms.models import AgentRuntime, Member, MemberGroup, Session
 
 
 class GroupRepository(Protocol):
@@ -29,6 +29,8 @@ class MemberRepository(Protocol):
     ) -> dict[tuple[str, str], list[str]]: ...
     def active_bindings_in_room(self, room_id: str) -> list[tuple[str, str, str]]: ...
     def all_active_bindings(self) -> list[tuple[str, str, str, str, str]]: ...
+    def session_runtime(self, session_id: str) -> AgentRuntime | None: ...
+    def session_runtimes(self, session_ids: Sequence[str]) -> dict[str, AgentRuntime]: ...
     def save_members(
         self,
         room_id: str,
@@ -54,6 +56,7 @@ class MemberRepository(Protocol):
         session_name: str | None,
         *,
         refresh_cutoff: datetime,
+        activity_source: str = "codex",
     ) -> tuple[bool, bool]: ...
     def mark_agents_deleted(
         self, room_id: str, *, channel_id: str | None = None, deleted_at: datetime

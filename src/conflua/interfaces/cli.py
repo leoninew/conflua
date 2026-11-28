@@ -51,6 +51,15 @@ class OutputGroup(click.Group):
         return super().parse_args(context, output_args + remaining)
 
 
+def _default_session_id(environ: Mapping[str, str] | None = None) -> str | None:
+    env = os.environ if environ is None else environ
+    for key in ("CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"):
+        value = env.get(key)
+        if value and value.strip():
+            return value.strip()
+    return None
+
+
 @click.group(
     context_settings={"help_option_names": ["-h", "--help"]},
     cls=OutputGroup,
@@ -76,7 +85,7 @@ class OutputGroup(click.Group):
     "--session-id",
     envvar="CONFLUA_SESSION_ID",
     show_envvar=True,
-    help="绑定 Codex 会话；CLI 默认读取执行环境的 CODEX_THREAD_ID",
+    help="绑定会话 ID；CLI 默认依次读取 CODEX_THREAD_ID 和 ANTIGRAVITY_CONVERSATION_ID",
 )
 @click.option(
     "--base-url",
@@ -112,10 +121,10 @@ def cli(
     channel_id: str | None,
     output: str,
 ) -> None:
-    """管理 Conflua 聊天室和 Codex 会话。"""
+    """管理 Conflua 聊天室与智能体会话。"""
     context.meta["output"] = output
     if session_id is None and context.invoked_subcommand != "mcp":
-        session_id = os.environ.get("CODEX_THREAD_ID")
+        session_id = _default_session_id()
     context.obj = ConfluaClient(
         base_url,
         timeout,

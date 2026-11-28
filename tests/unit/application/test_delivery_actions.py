@@ -11,6 +11,7 @@ from conflua.application.delivery.service import DeliveryService
 from conflua.application.dto.delivery import (
     ActivationWork,
     ClaimedDelivery,
+    DirectReceipt,
     InputPage,
     QueuedInput,
     QueueHead,
@@ -501,3 +502,41 @@ def test_conditional_save_false_does_not_retry_or_start(
     assert service.submit(work) is None
     queue_driver.submit.assert_called_once()
     queue_driver.activate.assert_not_called()
+
+
+def test_direct_prompt_receipt_marks_received_and_requests_presence(
+    work: ClaimedDelivery,
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
+    queue_driver: Mock,
+) -> None:
+    queue_driver.submit.return_value = DirectReceipt(item_id="client", turn_id="acp-turn-1")
+    presence = Mock()
+    service = DeliveryService(
+        delivery_scope,
+        queue_driver,
+        logging.getLogger("tests.delivery"),
+        request_presence=presence,
+    )
+    assert service.submit(work) is None
+    saved_delivery = delivery_repo.finish_delivery.call_args.args[2]
+    assert saved_delivery.status == "received"
+    assert saved_delivery.submission_method == "prompt"
+    assert saved_delivery.received_turn_id == "acp-turn-1"
+    presence.assert_called_once_with("original-session")
+    queue_driver.activation_candidate.assert_not_called()
+
+
+def test_non_queue_runtime_skips_activation_and_external_observation(
+    delivery_scope: MagicMock,
+    delivery_repo: Mock,
+    queue_driver: Mock,
+) -> None:
+    queue_driver.external_queue.return_value = None
+    service = DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery"))
+    service.activate_after_submission("agy-session", "client")
+    service.observe("agy-session", {"client"})
+    queue_driver.activation_candidate.assert_not_called()
+    queue_driver.read_queue_page.assert_not_called()
+    queue_driver.read_input_page.assert_not_called()
+    delivery_repo.confirm_input.assert_not_called()

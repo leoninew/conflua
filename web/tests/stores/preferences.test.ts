@@ -104,4 +104,57 @@ describe("preferences", () => {
     expect(store.language).toBe("zh-CN");
     expect(updatePreferences).toHaveBeenCalledTimes(1);
   });
+
+  it("loads and saves agent path and permission preferences", async () => {
+    vi.mocked(fetchPreferences).mockResolvedValue({
+      language: "en",
+      resolvedLanguage: "en",
+      theme: "system",
+      agents: {
+        codex: { path: "codex", permission: "full-access" },
+        antigravity: { path: "agy", permission: "full-access" },
+      },
+    });
+    const store = usePreferencesStore();
+    expect(await store.load()).toBe(true);
+    expect(store.agents.antigravity).toEqual({ path: "agy", permission: "full-access" });
+
+    vi.mocked(updatePreferences).mockResolvedValue({
+      language: "en",
+      resolvedLanguage: "en",
+      theme: "system",
+      agents: {
+        codex: { path: "codex", permission: "workspace-write" },
+        antigravity: { path: "C:/bin/agy.exe", permission: "sandbox-auto" },
+      },
+    });
+    expect(
+      await store.saveAgents({
+        codex: { path: "codex", permission: "workspace-write" },
+        antigravity: { path: "C:/bin/agy.exe", permission: "sandbox-auto" },
+      }),
+    ).toBe(true);
+    expect(store.agents.codex.permission).toBe("workspace-write");
+    expect(store.agents.antigravity).toEqual({
+      path: "C:/bin/agy.exe",
+      permission: "sandbox-auto",
+    });
+  });
+
+  it("confirms agent preference updates after a timeout without retrying patch", async () => {
+    vi.mocked(updatePreferences).mockRejectedValue(new ApiClientError("timeout", "timeout"));
+    vi.mocked(fetchPreferences).mockResolvedValue({
+      language: "en",
+      resolvedLanguage: "en",
+      theme: "system",
+      agents: {
+        codex: { path: "codex", permission: "full-access" },
+        antigravity: { path: "agy", permission: "plan" },
+      },
+    });
+    const store = usePreferencesStore();
+    expect(await store.saveAgents({ antigravity: { permission: "plan" } })).toBe(true);
+    expect(store.agents.antigravity.permission).toBe("plan");
+    expect(updatePreferences).toHaveBeenCalledTimes(1);
+  });
 });

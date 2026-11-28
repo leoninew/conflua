@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from pydantic import ConfigDict, Field, field_validator
 
 from conflua.application.dto.rooms import RoomMetadata
-from conflua.domain.rooms.models import Member, RoomModel, Session
+from conflua.domain.rooms.models import AgentRuntime, Member, RoomModel, Session
 
 type SessionStatus = Literal["unavailable", "idle", "active", "error"]
 
@@ -19,6 +19,7 @@ class SessionInfo:
     model: str | None = None
     reasoning_effort: str | None = None
     cwd: str | None = None
+    runtime: AgentRuntime = "codex"
 
     @property
     def usable(self) -> bool:
@@ -27,13 +28,15 @@ class SessionInfo:
     @property
     def unavailable_reason(self) -> str | None:
         if self.archived:
-            return "会话已归档；请在 Codex 中恢复并接入共享 daemon 后刷新"
+            return "会话已归档；请在原会话客户端恢复后刷新"
         if self.status == "error":
-            return "会话状态异常；请在原 Codex 会话处理后刷新"
+            return "会话状态异常；请检查原会话后刷新"
         if not self.usable:
             return (
                 "未接入当前消息通道，可能未运行或在独立实例中运行；"
                 "请使用共享 daemon 打开此会话后刷新"
+                if self.runtime == "codex"
+                else "托管会话当前不可用，请检查 Antigravity CLI 配置后刷新"
             )
         return None
 
@@ -74,6 +77,7 @@ class ClosedSession(RoomModel):
 class CreatedSession(RoomModel):
     id: str
     provider: str
+    runtime: AgentRuntime = "codex"
     name: str
     status: SessionStatus
     archived: bool = False
@@ -87,6 +91,7 @@ class CreatedSession(RoomModel):
 class SessionSnapshot(RoomModel):
     id: str
     provider: str
+    runtime: AgentRuntime = "codex"
     name: str
     status: SessionStatus
     archived: bool
@@ -167,6 +172,7 @@ class ExistingMemberSession(RoomModel):
 
     kind: Literal["existing"]
     id: str = Field(min_length=1, max_length=128)
+    runtime: AgentRuntime = "codex"
 
     @field_validator("id")
     @classmethod
@@ -182,6 +188,7 @@ class NewMemberSession(RoomModel):
 
     kind: Literal["new"]
     model: str = Field(min_length=1, max_length=200)
+    runtime: AgentRuntime = "codex"
 
     @field_validator("model")
     @classmethod
@@ -205,6 +212,7 @@ class BindMember(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
     session_id: str = Field(min_length=1, max_length=128)
+    runtime: AgentRuntime = "codex"
 
     @field_validator("session_id")
     @classmethod
@@ -220,6 +228,7 @@ class CreateSessionRequest(RoomModel):
 
     model: str = Field(min_length=1, max_length=200)
     cwd: str = Field(min_length=1, max_length=500)
+    runtime: AgentRuntime = "codex"
 
     @field_validator("model", "cwd")
     @classmethod

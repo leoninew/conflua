@@ -191,7 +191,7 @@ def _caller(client: ConfluaClient, ctx: Context[None, Any]) -> ConfluaClient:
     if not isinstance(session_id, str) or not session_id:
         session_id = client.session_id
     if not session_id:
-        raise ConfluaClientError(2, "session_required", "MCP 调用缺少 Codex 会话上下文")
+        raise ConfluaClientError(2, "session_required", "MCP 调用缺少会话上下文")
     return client.for_session(session_id)
 
 
@@ -241,22 +241,25 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
         "conflua",
         instructions=(
             "Use the conflua skill to collaborate. Member tools resolve your identity from "
-            "the MCP request's Codex threadId and channel_id (room_id is optional and resolved "
-            "from channel_id when omitted). Use member_catalog to "
+            "the MCP request's session context (Codex threadId or CONFLUA_SESSION_ID) and "
+            "channel_id (room_id is optional and resolved from channel_id when omitted). "
+            "Use member_catalog to "
             "discover members, including the human member named 用户. Use channel_list "
             "to discover channels; pass channel_id explicitly for channel operations. "
             "For a new channel, first use channel_issue_id, then call channel_create once with "
             "that ID. For an unknown outcome, use channel_get with the same ID. "
             "To add a member, call member_add once with channel_id, name and session "
             "(room_id is optional and resolved from channel_id when omitted): "
-            "{kind: new, model: MODEL} or {kind: existing, id: SESSION_ID}. New sessions use the "
-            "channel directory and shared daemon; existing sessions do not accept a model. "
-            "Use session_models to discover available models for new sessions. "
+            "{kind: new, model: MODEL, runtime: codex|antigravity} or "
+            "{kind: existing, id: SESSION_ID, runtime: codex|antigravity}. "
+            "runtime defaults to codex when omitted. "
+            "Use session_models(runtime=...) to discover available models for new sessions. "
             "codex_session_list, codex_session_get and codex_queue_list query the shared daemon "
             "on the MCP host without room, channel or caller identity. cwd is local to that host; "
             "list defaults to the MCP process directory and get/queue accept optional cwd checks. "
-            "session_get queries the Conflua server instead. Use member_sessions to choose "
-            "candidates for the target channel, especially when the server is remote. "
+            "session_get queries the Conflua server instead. Use member_sessions(channel_id, "
+            "runtime=...) to choose candidates for the target channel, especially when the server "
+            "is remote. "
             "session_create, member_create and member_bind remain available for explicit "
             "composition. member_create alone creates an unbound member. "
             "To remove a member, call member_remove once with channel_id and member_id "
@@ -273,8 +276,9 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "Use member_interrupt and member_model_update for member control. "
             "activity and message_updates are channel-scoped; image_upload reads a local path "
             "and returns URL metadata, while image_read returns the binary endpoint URL. "
-            "Human recipients never enter the Codex queue. queue_list reads active unfinished "
-            "Conflua deliveries; codex_queue_list reads local Codex waiting IDs without content. "
+            "Human recipients never enter agent delivery queues. queue_list reads active "
+            "unfinished Conflua deliveries; codex_queue_list reads local Codex waiting IDs "
+            "without content. "
             "delivery_list and delivery_get preserve history, including deletedAt. "
             "queue_clear defaults to Conflua only. Set clear_codex=true only when authorized to "
             "delete matching waiting Codex items. It does not interrupt running turns. "

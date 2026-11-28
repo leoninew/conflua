@@ -32,11 +32,15 @@ def test_routes_use_injected_service() -> None:
     assert get_preferences(request) is service
     assert get_route(service) == expected
     assert update_preferences(UpdatePreferences(language="system"), service) == expected
-    service.update.assert_called_once_with(language="system", theme=None)
+    service.update.assert_called_once_with(language="system", theme=None, agents=None)
     assert expected.model_dump(by_alias=True) == {
         "language": "system",
         "resolvedLanguage": "zh-CN",
         "theme": "system",
+        "agents": {
+            "codex": {"path": "codex", "permission": "full-access"},
+            "antigravity": {"path": "agy", "permission": "full-access"},
+        },
     }
 
 
@@ -69,6 +73,12 @@ def test_app_preserves_injected_service(tmp_path: Path, monkeypatch: pytest.Monk
         {"language": "fr"},
         {"theme": "auto"},
         {"language": "en", "extra": True},
+        {"agents": {}},
+        {"agents": None},
+        {"agents": {"codex": {}}},
+        {"agents": {"codex": {"path": "   "}}},
+        {"agents": {"codex": {"permission": "unknown"}}},
+        {"agents": {"antigravity": {"permission": "invalid"}}},
     ],
 )
 def test_update_rejects_invalid_request(value: dict[str, object]) -> None:
@@ -82,6 +92,8 @@ def test_update_rejects_invalid_request(value: dict[str, object]) -> None:
         {"language": "en"},
         {"theme": "dark"},
         {"language": "system", "theme": "light"},
+        {"agents": {"codex": {"path": "codex", "permission": "workspace-write"}}},
+        {"agents": {"antigravity": {"path": "agy", "permission": "sandbox-auto"}}},
     ],
 )
 def test_update_accepts_partial_preferences(value: dict[str, object]) -> None:

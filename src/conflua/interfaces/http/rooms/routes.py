@@ -41,7 +41,7 @@ from conflua.application.dto.rooms import (
 )
 from conflua.application.dto.session_models import SessionModelCatalog, UpdateSessionModel
 from conflua.application.images.ports import MAX_IMAGE_BYTES
-from conflua.domain.rooms.models import Member, Message, Room
+from conflua.domain.rooms.models import AgentRuntime, Member, Message, Room
 from conflua.interfaces.http.members.dependencies import (
     MemberGroupServiceDependency,
     MemberServiceDependency,
@@ -246,8 +246,12 @@ def get_publication(
 
 
 @channel_router.get("/session")
-def list_sessions(room_id: str, service: MemberServiceDependency) -> list[SessionCandidate]:
-    return service.candidates(room_id)
+def list_sessions(
+    room_id: str,
+    service: MemberServiceDependency,
+    runtime: Annotated[AgentRuntime, Query()] = "codex",
+) -> list[SessionCandidate]:
+    return service.candidates(room_id, runtime=runtime)
 
 
 @channel_router.get("/session/{session_id}/member")

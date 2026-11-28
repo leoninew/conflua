@@ -125,7 +125,7 @@
           </dl>
         </section>
         <section v-if="member.kind === 'agent'" class="message-detail-section">
-          <h3>{{ t("details.codex") }}</h3>
+          <h3>{{ memberRuntimeHeading(member) }}</h3>
           <dl class="detail-message-meta">
             <template v-if="member.sessionId">
               <dt>{{ t("details.codexSessionId") }}</dt>
@@ -274,6 +274,17 @@
 
   function sessionName(member: Pick<Member, "id">): string | undefined {
     return memberSessionName(member, props.members, props.sessions);
+  }
+
+  function memberRuntimeHeading(member: Member): string {
+    const session = props.sessions.find((item) => item.id === member.sessionId);
+    if (session?.runtime === "antigravity") {
+      return t("setup.runtimeAntigravity");
+    }
+    if (session?.runtime === "codex") {
+      return t("setup.runtimeCodex");
+    }
+    return t("details.codex");
   }
 
   async function copyCodexId(sessionId: string): Promise<void> {

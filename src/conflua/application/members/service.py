@@ -62,7 +62,7 @@ from conflua.domain.rooms.members import (
     unbind_member_session,
     validate_member_bindable,
 )
-from conflua.domain.rooms.models import Member, Session
+from conflua.domain.rooms.models import AgentRuntime, Member, Session
 from conflua.domain.rooms.rules import (
     canonical_session_id,
     normalize_workspace_identity,
@@ -100,15 +100,17 @@ class MemberService:
                 "无法读取 Codex 会话，请刷新后重试", code="session_metadata_unavailable"
             ) from exc
 
-    def candidates(self, room_id: str) -> list[SessionCandidate]:
+    def candidates(
+        self, room_id: str, *, runtime: AgentRuntime = "codex"
+    ) -> list[SessionCandidate]:
         with self.scope.read() as repos:
             room, channel = resolve_channel(repos, room_id, self.channel_id)
             working_path = repos.channels.working_path(
                 room.id, channel.id, workspace_path=room.workspace_path
             )
         observed_at = datetime.now(UTC)
-        sessions = self._metadata(lambda: self.driver.list_sessions(working_path))
-        self.record_observations(room_id, sessions, observed_at)
+        sessions = self._metadata(lambda: self.driver.list_sessions(working_path, runtime=runtime))
+        self.record_observations(room_id, sessions, observed_at, runtime=runtime)
         sessions = [info for info in sessions if not info.archived]
         with self.scope.read() as repos:
             room, channel = resolve_channel(repos, room_id, self.channel_id)
@@ -142,6 +144,7 @@ class MemberService:
                     id=info.id,
                     name=info.name,
                     provider=info.provider,
+                    runtime=info.runtime,
                     presence=info.presence,
                     archived=info.archived,
                     observed_at=observed_at,
@@ -155,7 +158,12 @@ class MemberService:
         return result
 
     def record_observations(
-        self, room_id: str, sessions: list[SessionInfo], observed_at: datetime
+        self,
+        room_id: str,
+        sessions: list[SessionInfo],
+        observed_at: datetime,
+        *,
+        runtime: AgentRuntime | None = None,
     ) -> None:
         """Refresh session metadata without changing member names or bindings."""
         by_id = {info.id: info for info in sessions}
@@ -163,14 +171,29 @@ class MemberService:
         with self.scope.write() as repos:
             room, channel = resolve_channel(repos, room_id, self.channel_id)
             members = repos.members.list_members(room.id, channel.id)
-            for member_id, session_id in active_session_bindings(members).items():
+            active_bindings = active_session_bindings(members)
+            stored_runtimes = (
+                repos.members.session_runtimes(list(active_bindings.values()))
+                if active_bindings
+                else {}
+            )
+            for member_id, session_id in active_bindings.items():
                 info = by_id.get(session_id)
+                session_runtime = stored_runtimes.get(session_id)
+                if runtime is not None and info is None and session_runtime != runtime:
+                    continue
                 presence = info.presence if info is not None else "unknown"
-                activity = (
-                    self.activity(info)
-                    if info is not None
-                    else "未能核验原会话的当前接入状态；请使用共享 daemon 打开后刷新"
-                )
+                if info is not None:
+                    activity = self.activity(info)
+                    activity_source: str = info.runtime
+                else:
+                    effective_runtime = session_runtime or runtime
+                    activity = (
+                        "未能核验托管会话的当前状态；请检查 Antigravity CLI 配置后刷新"
+                        if effective_runtime == "antigravity"
+                        else "未能核验原会话的当前接入状态；请使用共享 daemon 打开后刷新"
+                    )
+                    activity_source = effective_runtime or "unknown"
                 member_changed, session_changed = repos.members.save_observation(
                     room.id,
                     channel.id,
@@ -181,6 +204,7 @@ class MemberService:
                     observed_at,
                     info.name if info is not None else None,
                     refresh_cutoff=cutoff,
+                    activity_source=activity_source,
                 )
                 if member_changed:
                     repos.events.append(room.id, channel.id, "member", member_id)
@@ -189,13 +213,17 @@ class MemberService:
 
     @staticmethod
     def activity(info: SessionInfo) -> str:
-        return (
-            info.unavailable_reason
-            or {
-                "idle": "共享 Codex 会话空闲",
-                "active": "共享 Codex 会话忙碌，消息可排队",
+        if info.unavailable_reason:
+            return info.unavailable_reason
+        if info.runtime == "antigravity":
+            return {
+                "idle": "Antigravity 会话空闲",
+                "active": "Antigravity 会话忙碌，消息可直接投递",
             }[info.status]
-        )
+        return {
+            "idle": "共享 Codex 会话空闲",
+            "active": "共享 Codex 会话忙碌，消息可排队",
+        }[info.status]
 
     @staticmethod
     def _validate_session_directory(info: SessionInfo, working_path: str) -> None:
@@ -360,14 +388,16 @@ class MemberService:
         if request.session.kind == "existing":
             session_id = canonical_session_id(request.session.id)
             with self.guard.session(session_id):
-                info = self._binding_info(session_id)
+                info = self._binding_info(session_id, runtime=request.session.runtime)
                 return self._create_member(room_id, request, info)
 
         with self.scope.read() as repos:
             state = load_room_state(repos, room_id, self.channel_id)
             validate_member(state, request.name)
             working_path = state.working_path
-        info = self._create_session_info(working_path, request.session.model)
+        info = self._create_session_info(
+            working_path, request.session.model, runtime=request.session.runtime
+        )
         try:
             with self.guard.session(info.id):
                 return self._create_member(room_id, request, info)
@@ -403,6 +433,7 @@ class MemberService:
                         id=info.id,
                         name=info.name,
                         provider=info.provider,
+                        runtime=info.runtime,
                         presence=info.presence,
                         observed_at=now,
                     ),
@@ -426,7 +457,7 @@ class MemberService:
             working_path = repos.channels.working_path(
                 state.room.id, state.channel_id, workspace_path=state.room.workspace_path
             )
-        info = self._binding_info(request.session_id)
+        info = self._binding_info(request.session_id, runtime=request.runtime)
         with self.scope.write() as repos:
             state = load_room_state(repos, room_id, self.channel_id)
             if normalize_workspace_identity(state.working_path) != normalize_workspace_identity(
@@ -443,6 +474,7 @@ class MemberService:
                     id=info.id,
                     name=info.name,
                     provider=info.provider,
+                    runtime=info.runtime,
                     presence=info.presence,
                     observed_at=now,
                 ),
@@ -454,17 +486,17 @@ class MemberService:
                 **target.model_dump(), metadata=build_metadata(repos, room_id, state.channel_id)
             )
 
-    def _binding_info(self, session_id: str) -> SessionInfo:
-        info = self._metadata(lambda: self.driver.inspect(session_id))
+    def _binding_info(self, session_id: str, *, runtime: AgentRuntime | None = None) -> SessionInfo:
+        info = self._metadata(lambda: self.driver.inspect(session_id, runtime=runtime))
         if info.id != session_id:
             raise SessionBindingUnavailableError(
-                "Codex 返回的会话身份不匹配",
+                "返回的会话身份不匹配",
                 session_id=session_id,
                 code="session_identity_mismatch",
             )
         if not info.usable:
             raise SessionBindingUnavailableError(
-                info.unavailable_reason or "所选 Codex 会话当前不可用",
+                info.unavailable_reason or "所选会话当前不可用",
                 session_id=session_id,
                 code=info.unavailable_reason_code or "member_session_unavailable",
             )
@@ -519,10 +551,11 @@ class MemberService:
 
     def create_session(self, request: CreateSessionRequest) -> CreatedSession:
         requested_path = normalize_workspace_path(request.cwd)
-        info = self._create_session_info(requested_path, request.model)
+        info = self._create_session_info(requested_path, request.model, runtime=request.runtime)
         return CreatedSession(
             id=info.id,
             provider=info.provider,
+            runtime=info.runtime,
             name=info.name,
             status=info.status,
             archived=info.archived,
@@ -533,20 +566,25 @@ class MemberService:
             usable=None,
         )
 
-    def _create_session_info(self, working_path: str, model: str) -> SessionInfo:
+    def _create_session_info(
+        self, working_path: str, model: str, *, runtime: AgentRuntime = "codex"
+    ) -> SessionInfo:
         try:
-            return self.driver.create_session(working_path, model)
+            return self.driver.create_session(working_path, model, runtime=runtime)
         except SessionCreationRejectedError as exc:
             raise RoomConflictError(str(exc), code=exc.code) from exc
 
-    def session_status(self, session_id: str) -> SessionSnapshot:
+    def session_status(
+        self, session_id: str, *, runtime: AgentRuntime | None = None
+    ) -> SessionSnapshot:
         session_id = canonical_session_id(session_id)
-        info = self._metadata(lambda: self.driver.find_session(session_id))
+        info = self._metadata(lambda: self.driver.find_session(session_id, runtime=runtime))
         if info is None:
             raise RoomNotFoundError("会话不存在或无法查询", code="session_not_found")
         return SessionSnapshot(
             id=info.id,
             provider=info.provider,
+            runtime=info.runtime,
             name=info.name,
             status=info.status,
             archived=info.archived,
@@ -630,6 +668,7 @@ class MemberService:
                         observed_at,
                         info.name,
                         refresh_cutoff=cutoff,
+                        activity_source=info.runtime,
                     )
                     if member_changed:
                         repos.events.append(room_id, channel_id, "member", member_id)

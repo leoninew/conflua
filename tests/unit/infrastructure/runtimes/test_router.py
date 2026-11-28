@@ -1,0 +1,245 @@
+from collections.abc import Callable, Sequence
+from unittest.mock import Mock
+
+import pytest
+
+from conflua.application.dto.capabilities import McpCatalog, SkillCatalog
+from conflua.application.dto.delivery import (
+    DirectReceipt,
+    InputPage,
+    QueueHead,
+    QueuePage,
+    QueueReceipt,
+    QueueRequest,
+)
+from conflua.application.dto.members import ClosedSession, MemberInterruptResult, SessionInfo
+from conflua.application.dto.session_models import (
+    SessionModelCatalog,
+    SessionModelOption,
+    UpdateSessionModel,
+)
+from conflua.application.runtimes.ports import SubmissionReceipt
+from conflua.domain.rooms.models import AgentRuntime
+from conflua.infrastructure.runtimes.router import RuntimeRouter
+
+
+class _FakeCodexAdapter:
+    runtime: AgentRuntime = "codex"
+
+    def __init__(self) -> None:
+        self.closed = False
+        self.sessions: dict[str, SessionInfo] = {}
+
+    def list_sessions(self, working_path: str | None = None) -> list[SessionInfo]:
+        return list(self.sessions.values())
+
+    def find_session(self, session_id: str) -> SessionInfo | None:
+        return self.sessions.get(session_id)
+
+    def connected_sessions(self, session_ids: frozenset[str]) -> list[SessionInfo]:
+        return [info for sid, info in self.sessions.items() if sid in session_ids]
+
+    def create_session(self, working_path: str, model: str) -> SessionInfo:
+        info = SessionInfo(
+            id="codex-1",
+            provider="openai",
+            name="Codex",
+            status="idle",
+            model=model,
+            cwd=working_path,
+            runtime="codex",
+        )
+        self.sessions[info.id] = info
+        return info
+
+    def close_session(self, session_id: str) -> ClosedSession:
+        return ClosedSession(session_id=session_id, status="closed")
+
+    def inspect(self, session_id: str) -> SessionInfo:
+        return self.sessions[session_id]
+
+    def inspect_sessions(
+        self,
+        session_ids: Sequence[str],
+        *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict[str, SessionInfo | Exception]:
+        return {sid: self.sessions[sid] for sid in session_ids if sid in self.sessions}
+
+    def interrupt(self, session_id: str) -> MemberInterruptResult:
+        return MemberInterruptResult(status="interrupted", turn_id="codex-turn")
+
+    def list_models(self) -> list[SessionModelOption]:
+        return [
+            SessionModelOption(
+                id="gpt", model="openai/gpt", display_name="GPT", description="Codex model"
+            )
+        ]
+
+    def model_catalog(self, session_id: str) -> SessionModelCatalog:
+        return SessionModelCatalog(
+            session_id=session_id,
+            provider="openai",
+            current_model="openai/gpt",
+            models=self.list_models(),
+        )
+
+    def update_model(self, session_id: str, request: UpdateSessionModel) -> SessionModelCatalog:
+        return self.model_catalog(session_id)
+
+    def submit(
+        self, session_id: str, client_message_id: str, request: QueueRequest
+    ) -> SubmissionReceipt:
+        return QueueReceipt("q-1", {"id": "q-1"})
+
+    def enqueue(
+        self, thread_id: str, client_message_id: str, request: QueueRequest
+    ) -> QueueReceipt:
+        return QueueReceipt("q-1", {"id": "q-1"})
+
+    def delete(self, thread_id: str, queued_submission_id: str) -> bool:
+        return True
+
+    def activation_candidate(self, thread_id: str) -> QueueHead | None:
+        return None
+
+    def activate(self, thread_id: str, queued_submission_id: str) -> str:
+        return "turn-1"
+
+    def read_input_page(self, thread_id: str, cursor: str | None = None) -> InputPage:
+        return InputPage((), None)
+
+    def read_queue_page(self, thread_id: str, cursor: str | None = None) -> QueuePage:
+        return QueuePage((), None)
+
+    def list_skills(self, workspace_path: str, *, force_reload: bool = False) -> SkillCatalog:
+        return SkillCatalog(skills=[], errors=[])
+
+    def list_mcp_servers(self, session_id: str) -> McpCatalog:
+        return McpCatalog(servers=[])
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeAntigravityAdapter:
+    runtime: AgentRuntime = "antigravity"
+
+    def __init__(self) -> None:
+        self.closed = False
+        self.sessions: dict[str, SessionInfo] = {}
+
+    def list_sessions(self, working_path: str | None = None) -> list[SessionInfo]:
+        return list(self.sessions.values())
+
+    def find_session(self, session_id: str) -> SessionInfo | None:
+        return self.sessions.get(session_id)
+
+    def connected_sessions(self, session_ids: frozenset[str]) -> list[SessionInfo]:
+        return [info for sid, info in self.sessions.items() if sid in session_ids]
+
+    def create_session(self, working_path: str, model: str) -> SessionInfo:
+        info = SessionInfo(
+            id="agy-1",
+            provider="antigravity",
+            name="Agy",
+            status="idle",
+            model=model,
+            cwd=working_path,
+            runtime="antigravity",
+        )
+        self.sessions[info.id] = info
+        return info
+
+    def close_session(self, session_id: str) -> ClosedSession:
+        return ClosedSession(session_id=session_id, status="closed")
+
+    def inspect(self, session_id: str) -> SessionInfo:
+        return self.sessions[session_id]
+
+    def inspect_sessions(
+        self,
+        session_ids: Sequence[str],
+        *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict[str, SessionInfo | Exception]:
+        return {sid: self.sessions[sid] for sid in session_ids if sid in self.sessions}
+
+    def interrupt(self, session_id: str) -> MemberInterruptResult:
+        return MemberInterruptResult(status="interrupted", turn_id="acp-1")
+
+    def list_models(self) -> list[SessionModelOption]:
+        return [
+            SessionModelOption(
+                id="gemini",
+                model="gemini-4-neon-high",
+                display_name="Gemini 4 Neon (High)",
+                description="",
+            )
+        ]
+
+    def model_catalog(self, session_id: str) -> SessionModelCatalog:
+        return SessionModelCatalog(
+            session_id=session_id,
+            provider="antigravity",
+            current_model="gemini-4-neon-high",
+            models=self.list_models(),
+        )
+
+    def update_model(self, session_id: str, request: UpdateSessionModel) -> SessionModelCatalog:
+        return self.model_catalog(session_id)
+
+    def submit(
+        self, session_id: str, client_message_id: str, request: QueueRequest
+    ) -> SubmissionReceipt:
+        return DirectReceipt(client_message_id, "acp-1")
+
+    def list_skills(self, workspace_path: str, *, force_reload: bool = False) -> SkillCatalog:
+        return SkillCatalog(skills=[], errors=[])
+
+    def list_mcp_servers(self, session_id: str) -> McpCatalog:
+        return McpCatalog(servers=[])
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_runtime_router_dispatches_sessions_delivery_and_external_queue_by_runtime() -> None:
+    codex = _FakeCodexAdapter()
+    agy = _FakeAntigravityAdapter()
+    lookup = Mock(side_effect=lambda sid: "antigravity" if sid == "agy-1" else "codex")
+    router = RuntimeRouter({"codex": codex, "antigravity": agy}, runtime_lookup=lookup)
+
+    assert router.list_models()[0].model == "openai/gpt"
+    assert router.list_models(runtime="antigravity")[0].model == "gemini-4-neon-high"
+
+    c_info = router.create_session("/ws", "openai/gpt", runtime="codex")
+    a_info = router.create_session("/ws", "gemini-4-neon-high", runtime="antigravity")
+    assert c_info.runtime == "codex" and a_info.runtime == "antigravity"
+
+    assert isinstance(router.submit("codex-1", "cm-1", QueueRequest("hi", "/ws")), QueueReceipt)
+    assert isinstance(router.submit("agy-1", "cm-2", QueueRequest("hi", "/ws")), DirectReceipt)
+
+    assert router.external_queue("codex-1") is codex
+    assert router.external_queue("agy-1") is None
+
+    inspected = router.inspect_sessions(["codex-1", "agy-1"])
+    assert inspected["codex-1"] == c_info
+    assert inspected["agy-1"] == a_info
+
+    router.close()
+    assert codex.closed and agy.closed
+
+
+def test_runtime_router_find_session_probes_registered_adapters() -> None:
+    codex = _FakeCodexAdapter()
+    agy = _FakeAntigravityAdapter()
+    agy.create_session("/ws", "gemini-4-neon-high")
+    router = RuntimeRouter({"codex": codex, "antigravity": agy})
+
+    found = router.find_session("agy-1")
+    assert found is not None and found.runtime == "antigravity"
+    assert router.resolve_runtime("agy-1") == "antigravity"
+
+    with pytest.raises(ValueError):
+        RuntimeRouter({}, default_runtime="codex")
