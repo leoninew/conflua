@@ -40,14 +40,26 @@ def test_permission_launch_options(
 def test_parse_cli_models_output() -> None:
     stdout = (
         "Fetching models...\n"
-        "gemini-3-flash\tGemini 3 Flash\n"
-        "gemini-3-pro\tGemini 3 Pro (High)\n"
+        "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+        "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n"
+        "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n"
+        "gemini-4-neon-low\tGemini 4 Neon (Low)\n"
+        "gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n"
+        "gpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n"
         "invalid line without tab\n"
     )
     parsed = parse_cli_models_output(stdout)
-    assert [m.model_id for m in parsed] == ["gemini-3-flash", "gemini-3-pro"]
-    assert parsed[0].name == "Gemini 3 Flash"
-    assert parsed[1].name == "Gemini 3 Pro (High)"
+    assert [m.model_id for m in parsed] == [
+        "gemini-4-neon",
+        "gemini-pro-orchestrator-neon",
+        "gpt-oss-120b-medium",
+    ]
+    assert parsed[0].name == "Gemini 4 Neon"
+    assert parsed[0].default_reasoning_effort == "high"
+    assert parsed[0].supported_reasoning_efforts == ("low", "medium", "high", "xhigh")
+    assert parsed[1].supported_reasoning_efforts == ()
+    assert parsed[2].name == "GPT-OSS 120B (Medium)"
+    assert parsed[2].supported_reasoning_efforts == ()
 
 
 class ScriptedAcpRpc:
@@ -278,3 +290,167 @@ def test_list_models_falls_back_to_cli_and_caches(monkeypatch: pytest.MonkeyPatc
     assert first[0].display_name == "Gemini 3 Flash"
     assert second == first
     run_mock.assert_called_once()
+
+
+def test_create_session_applies_config_options_model_and_thought_level(tmp_path: Path) -> None:
+    from conflua.application.errors.members import SessionCreationRejectedError
+
+    class ConfigOptionsAcpRpc(ScriptedAcpRpc):
+        def call(
+            self, method: str, params: dict[str, Any], *, timeout: float | None = None
+        ) -> dict[str, Any]:
+            if method == "session/resume":
+                self.calls.append((method, dict(params)))
+                return {
+                    "sessionId": params["sessionId"],
+                    "models": {
+                        "currentModelId": "gemini-4-neon-high",
+                        "availableModels": [
+                            {"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
+                            {"modelId": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)"},
+                            {"modelId": "claude-opus-5-5-low", "name": "Claude Opus 5.5 (Low)"},
+                            {
+                                "modelId": "claude-opus-5-5-medium",
+                                "name": "Claude Opus 5.5 (Medium)",
+                            },
+                            {"modelId": "claude-opus-5-5-high", "name": "Claude Opus 5.5 (High)"},
+                            {
+                                "modelId": "gemini-pro-orchestrator-neon",
+                                "name": "Orchestrator (Neon)",
+                            },
+                        ],
+                    },
+                    "configOptions": [
+                        {
+                            "id": "model",
+                            "currentValue": "gemini-4-neon",
+                            "options": [
+                                {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                                {"value": "claude-opus-5-5", "name": "Claude Opus 5.5"},
+                                {
+                                    "value": "gemini-pro-orchestrator-neon",
+                                    "name": "Orchestrator (Neon)",
+                                },
+                            ],
+                        },
+                        {
+                            "id": "thought_level",
+                            "currentValue": "high",
+                            "options": [
+                                {"value": "low", "name": "Low"},
+                                {"value": "high", "name": "High"},
+                            ],
+                        },
+                    ],
+                }
+            if method == "session/set_config_option":
+                self.calls.append((method, dict(params)))
+                if params["configId"] == "model":
+                    val = params["value"]
+                    if val == "claude-opus-5-5":
+                        return {
+                            "configOptions": [
+                                {
+                                    "id": "model",
+                                    "currentValue": "claude-opus-5-5",
+                                    "options": [
+                                        {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                                        {"value": "claude-opus-5-5", "name": "Claude Opus 5.5"},
+                                    ],
+                                },
+                                {
+                                    "id": "thought_level",
+                                    "currentValue": "high",
+                                    "options": [
+                                        {"value": "low", "name": "Low"},
+                                        {"value": "medium", "name": "Medium"},
+                                        {"value": "high", "name": "High"},
+                                    ],
+                                },
+                            ]
+                        }
+                    if val == "gemini-pro-orchestrator-neon":
+                        return {
+                            "configOptions": [
+                                {
+                                    "id": "model",
+                                    "currentValue": "gemini-pro-orchestrator-neon",
+                                    "options": [
+                                        {
+                                            "value": "gemini-pro-orchestrator-neon",
+                                            "name": "Orchestrator (Neon)",
+                                        }
+                                    ],
+                                }
+                            ]
+                        }
+                if params["configId"] == "thought_level":
+                    return {
+                        "configOptions": [
+                            {
+                                "id": "thought_level",
+                                "currentValue": params["value"],
+                                "options": [
+                                    {"value": "low", "name": "Low"},
+                                    {"value": "medium", "name": "Medium"},
+                                    {"value": "high", "name": "High"},
+                                ],
+                            }
+                        ]
+                    }
+                return {}
+            return super().call(method, params, timeout=timeout)
+
+    launched: list[ConfigOptionsAcpRpc] = []
+
+    def factory(command: Sequence[str], timeout: float, **kwargs: Any) -> ConfigOptionsAcpRpc:
+        client = ConfigOptionsAcpRpc(command, timeout, **kwargs)
+        launched.append(client)
+        return client
+
+    adapter = AntigravityRuntimeAdapter(
+        ["agy"],
+        10.0,
+        rpc_factory=factory,  # type: ignore[arg-type]
+    )
+    try:
+        info = adapter.create_session(str(tmp_path), "claude-opus-5-5", reasoning_effort="medium")
+        assert info.model == "claude-opus-5-5"
+        assert info.reasoning_effort == "medium"
+        worker_rpc = launched[-1]
+        assert (
+            "session/set_config_option",
+            {"sessionId": info.id, "configId": "model", "value": "claude-opus-5-5"},
+        ) in worker_rpc.calls
+        assert (
+            "session/set_config_option",
+            {"sessionId": info.id, "configId": "thought_level", "value": "medium"},
+        ) in worker_rpc.calls
+
+        models = adapter.list_models()
+        claude = next(item for item in models if item.model == "claude-opus-5-5")
+        assert claude.supported_reasoning_efforts == ["low", "medium", "high"]
+
+        from conflua.application.dto.session_models import UpdateSessionModel
+
+        catalog = adapter.model_catalog(info.id)
+        assert catalog.current_model == "claude-opus-5-5"
+        assert catalog.current_reasoning_effort == "medium"
+
+        updated = adapter.update_model(
+            info.id,
+            UpdateSessionModel(session_id=info.id, model="claude-opus-5-5", reasoning_effort="low"),
+        )
+        assert updated.current_model == "claude-opus-5-5"
+        assert updated.current_reasoning_effort == "low"
+        assert (
+            "session/set_config_option",
+            {"sessionId": info.id, "configId": "thought_level", "value": "low"},
+        ) in worker_rpc.calls
+
+        with pytest.raises(SessionCreationRejectedError):
+            adapter.create_session(
+                str(tmp_path), "gemini-pro-orchestrator-neon", reasoning_effort="high"
+            )
+    finally:
+        adapter.close()

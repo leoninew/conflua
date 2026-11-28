@@ -173,6 +173,7 @@ def member_model(client: ConfluaClient, member_id: str, room_id: str | None) -> 
 @channel_scoped_options
 @click.option("--session-id", required=True)
 @click.option("-m", "--model", required=True)
+@click.option("--reasoning-effort", help="推理强度，例如 low、medium、high、xhigh")
 @click.pass_obj
 def member_model_update(
     client: ConfluaClient,
@@ -180,8 +181,13 @@ def member_model_update(
     room_id: str | None,
     session_id: str,
     model: str,
+    reasoning_effort: str | None,
 ) -> ApiResult:
-    return client.member_model_update(room_id, member_id, session_id, model)
+    if reasoning_effort is None:
+        return client.member_model_update(room_id, member_id, session_id, model)
+    return client.member_model_update(
+        room_id, member_id, session_id, model, reasoning_effort=reasoning_effort
+    )
 
 
 @member_commands.command("catalog", help="查看聊天室和同伴")

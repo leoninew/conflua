@@ -14,8 +14,11 @@ from conflua.infrastructure.antigravity.errors import AcpDisconnectedError, AcpR
 from conflua.infrastructure.antigravity.models import (
     AcpCommandOption,
     AcpModelOption,
+    merge_model_options,
     parse_available_commands,
+    parse_config_options,
     parse_models,
+    resolve_flat_model_variant,
 )
 from conflua.infrastructure.antigravity.rpc import AcpRpcClient
 
@@ -79,7 +82,10 @@ class ManagedAcpSession:
         self._rpc: AcpRpcClient | None = None
         self._name = initial_name
         self._current_model_id: str | None = None
+        self._current_reasoning_effort: str | None = None
         self._available_models: tuple[AcpModelOption, ...] = ()
+        self._config_model_ids: frozenset[str] = frozenset()
+        self._current_thought_levels: tuple[str, ...] = ()
         self._available_commands: tuple[AcpCommandOption, ...] = ()
         self._pending_prompts: dict[int, Future[dict[str, Any]]] = {}
 
@@ -92,6 +98,11 @@ class ManagedAcpSession:
     def current_model_id(self) -> str | None:
         with self._lock:
             return self._current_model_id
+
+    @property
+    def current_reasoning_effort(self) -> str | None:
+        with self._lock:
+            return self._current_reasoning_effort
 
     @property
     def available_models(self) -> tuple[AcpModelOption, ...]:
@@ -123,11 +134,12 @@ class ManagedAcpSession:
                 status=status,
                 archived=False,
                 model=self._current_model_id,
+                reasoning_effort=self._current_reasoning_effort,
                 cwd=self.cwd,
                 runtime="antigravity",
             )
 
-    def open(self, *, model: str | None = None) -> SessionInfo:
+    def open(self, *, model: str | None = None, reasoning_effort: str | None = None) -> SessionInfo:
         rpc = self._rpc_factory(
             self._command,
             self._timeout,
@@ -156,7 +168,34 @@ class ManagedAcpSession:
                     },
                 },
             )
-            current_model, models = parse_models(resume_result.get("models"))
+            parsed_model, grouped_models = parse_models(resume_result.get("models"))
+            raw_current_id = (
+                resume_result.get("models", {}).get("currentModelId")
+                if isinstance(resume_result.get("models"), dict)
+                else None
+            )
+            _norm_model, parsed_effort = resolve_flat_model_variant(
+                raw_current_id if isinstance(raw_current_id, str) else None,
+                grouped_models,
+            )
+            config_snapshot = parse_config_options(resume_result.get("configOptions"))
+            models = merge_model_options(grouped_models, config_snapshot)
+            config_model_ids = (
+                frozenset(option.model_id for option in config_snapshot.models)
+                if config_snapshot is not None
+                else frozenset()
+            )
+            current_model = (
+                config_snapshot.current_model_id
+                if config_snapshot is not None and config_snapshot.current_model_id is not None
+                else parsed_model
+            )
+            current_effort = (
+                config_snapshot.current_thought_level
+                if config_snapshot is not None
+                else parsed_effort
+            )
+            thought_levels = config_snapshot.thought_levels if config_snapshot is not None else ()
             if self._acp_mode is not None:
                 rpc.call(
                     "session/set_config_option",
@@ -166,12 +205,56 @@ class ManagedAcpSession:
                         "value": self._acp_mode,
                     },
                 )
-            if model is not None and model != current_model:
-                rpc.call(
-                    "session/set_model",
-                    {"sessionId": self.session_id, "modelId": model},
-                )
-                current_model = model
+            if model is not None:
+                if config_model_ids and model in config_model_ids:
+                    if model != current_model:
+                        updated = rpc.call(
+                            "session/set_config_option",
+                            {
+                                "sessionId": self.session_id,
+                                "configId": "model",
+                                "value": model,
+                            },
+                        )
+                        updated_snapshot = parse_config_options(updated.get("configOptions"))
+                        if updated_snapshot is not None:
+                            current_model = updated_snapshot.current_model_id or model
+                            current_effort = updated_snapshot.current_thought_level
+                            thought_levels = updated_snapshot.thought_levels
+                        else:
+                            current_model = model
+                elif model != current_model:
+                    rpc.call(
+                        "session/set_model",
+                        {"sessionId": self.session_id, "modelId": model},
+                    )
+                    normalized, effort_from_slug = resolve_flat_model_variant(model, models)
+                    current_model = normalized or model
+                    if effort_from_slug is not None:
+                        current_effort = effort_from_slug
+            if reasoning_effort is not None:
+                if config_model_ids and (
+                    not thought_levels or reasoning_effort not in thought_levels
+                ):
+                    raise AcpRejectedError(
+                        f"Unsupported Antigravity reasoning effort: {reasoning_effort}",
+                        -32602,
+                    )
+                if current_effort != reasoning_effort:
+                    updated = rpc.call(
+                        "session/set_config_option",
+                        {
+                            "sessionId": self.session_id,
+                            "configId": "thought_level",
+                            "value": reasoning_effort,
+                        },
+                    )
+                    updated_snapshot = parse_config_options(updated.get("configOptions"))
+                    if updated_snapshot is not None:
+                        current_effort = updated_snapshot.current_thought_level or reasoning_effort
+                        thought_levels = updated_snapshot.thought_levels
+                    else:
+                        current_effort = reasoning_effort
         except BaseException:
             rpc.close()
             raise
@@ -179,7 +262,10 @@ class ManagedAcpSession:
         with self._lock:
             self._rpc = rpc
             self._current_model_id = current_model
+            self._current_reasoning_effort = current_effort
             self._available_models = models
+            self._config_model_ids = config_model_ids
+            self._current_thought_levels = thought_levels
         return self.snapshot()
 
     def submit_prompt(self, blocks: list[dict[str, Any]]) -> str:
@@ -219,14 +305,65 @@ class ManagedAcpSession:
                 raise exc
         return f"acp-{req_id}"
 
-    def set_model(self, model_id: str) -> None:
+    def set_model(self, model_id: str, *, reasoning_effort: str | None = None) -> None:
         with self._lock:
             rpc = self._rpc
+            config_model_ids = self._config_model_ids
+            models = self._available_models
+            current_model = self._current_model_id
+            current_effort = self._current_reasoning_effort
+            thought_levels = self._current_thought_levels
             if rpc is None or not rpc.is_alive:
                 raise AcpDisconnectedError("Managed Antigravity ACP session is not running")
-        rpc.call("session/set_model", {"sessionId": self.session_id, "modelId": model_id})
-        with self._lock:
-            self._current_model_id = model_id
+        if model_id != current_model:
+            if config_model_ids and model_id in config_model_ids:
+                updated = rpc.call(
+                    "session/set_config_option",
+                    {"sessionId": self.session_id, "configId": "model", "value": model_id},
+                )
+                snapshot = parse_config_options(updated.get("configOptions"))
+                current_model = (
+                    snapshot.current_model_id
+                    if snapshot is not None and snapshot.current_model_id is not None
+                    else model_id
+                )
+                if snapshot is not None:
+                    current_effort = snapshot.current_thought_level
+                    thought_levels = snapshot.thought_levels
+            else:
+                rpc.call("session/set_model", {"sessionId": self.session_id, "modelId": model_id})
+                normalized, effort_from_slug = resolve_flat_model_variant(model_id, models)
+                current_model = normalized or model_id
+                if effort_from_slug is not None:
+                    current_effort = effort_from_slug
+            with self._lock:
+                self._current_model_id = current_model
+                self._current_reasoning_effort = current_effort
+                self._current_thought_levels = thought_levels
+        if reasoning_effort is not None:
+            if config_model_ids and (not thought_levels or reasoning_effort not in thought_levels):
+                raise AcpRejectedError(
+                    f"Unsupported Antigravity reasoning effort: {reasoning_effort}",
+                    -32602,
+                )
+            if current_effort != reasoning_effort:
+                updated = rpc.call(
+                    "session/set_config_option",
+                    {
+                        "sessionId": self.session_id,
+                        "configId": "thought_level",
+                        "value": reasoning_effort,
+                    },
+                )
+                snapshot = parse_config_options(updated.get("configOptions"))
+                if snapshot is not None:
+                    current_effort = snapshot.current_thought_level or reasoning_effort
+                    thought_levels = snapshot.thought_levels
+                else:
+                    current_effort = reasoning_effort
+                with self._lock:
+                    self._current_reasoning_effort = current_effort
+                    self._current_thought_levels = thought_levels
 
     def cancel(self, *, timeout: float | None = None) -> MemberInterruptResult:
         with self._lock:

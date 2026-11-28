@@ -159,9 +159,16 @@ class RuntimeRouter:
         return result
 
     def create_session(
-        self, working_path: str, model: str, *, runtime: AgentRuntime | None = None
+        self,
+        working_path: str,
+        model: str,
+        *,
+        runtime: AgentRuntime | None = None,
+        reasoning_effort: str | None = None,
     ) -> SessionInfo:
-        info = self.adapter(runtime).create_session(working_path, model)
+        info = self.adapter(runtime).create_session(
+            working_path, model, reasoning_effort=reasoning_effort
+        )
         self.register(info.id, info.runtime)
         return info
 

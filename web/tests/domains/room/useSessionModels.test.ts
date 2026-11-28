@@ -5,9 +5,13 @@ import { createPinia, setActivePinia } from "pinia";
 
 import {
   createModelFilterStorage,
+  createNewSessionSelectionStorage,
+  currentModelEfforts,
   filterSessionModels,
   modelPreview,
   modelTarget,
+  resolveReasoningEffort,
+  resolveSessionModel,
   selectionIsInMore,
   useSessionModels,
 } from "@/domains/room/useSessionModels";
@@ -132,6 +136,72 @@ describe("session model selection", () => {
     expect(createModelFilterStorage(broken).load()).toBe("");
     expect(() => createModelFilterStorage(broken).save("gpt")).not.toThrow();
     expect(() => createModelFilterStorage(broken).save("")).not.toThrow();
+  });
+
+  it("persists runtime, model, and reasoning effort under one unified app cache key", () => {
+    const values = new Map<string, string>();
+    const storage: JSONStorage = {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+      removeItem: (key) => void values.delete(key),
+    };
+    const key = appCacheKey("member-new-session");
+    expect(key).toBe("conflua:app:member-new-session");
+
+    const selectionStorage = createNewSessionSelectionStorage(storage);
+    expect(selectionStorage.load()).toEqual({});
+
+    selectionStorage.save({
+      runtime: "antigravity",
+      runtimes: {
+        codex: { model: "gpt-6.2-sol", reasoningEffort: "high" },
+        antigravity: { model: "gemini-4-neon", reasoningEffort: "xhigh" },
+      },
+    });
+    expect(values.size).toBe(1);
+    expect(createNewSessionSelectionStorage(storage).load()).toEqual({
+      runtime: "antigravity",
+      runtimes: {
+        codex: { model: "gpt-6.2-sol", reasoningEffort: "high" },
+        antigravity: { model: "gemini-4-neon", reasoningEffort: "xhigh" },
+      },
+    });
+
+    values.set(key, JSON.stringify({ runtime: "unknown", runtimes: { codex: { model: "  " } } }));
+    expect(createNewSessionSelectionStorage(storage).load()).toEqual({});
+
+    selectionStorage.save({});
+    expect(values.has(key)).toBe(false);
+    expect(createNewSessionSelectionStorage(null).load()).toEqual({});
+  });
+
+  it("resolves preferred model and reasoning effort with model defaults as fallback", () => {
+    const models = [
+      {
+        id: "gemini-4-neon",
+        model: "gemini-4-neon",
+        displayName: "Gemini 4 Neon",
+        description: "",
+        defaultReasoningEffort: "high",
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+      },
+      {
+        id: "orchestrator",
+        model: "gemini-pro-orchestrator-neon",
+        displayName: "Orchestrator (Neon)",
+        description: "",
+        defaultReasoningEffort: null,
+        supportedReasoningEfforts: [],
+      },
+    ];
+
+    expect(resolveSessionModel(models, [models[1]], "gemini-4-neon")).toBe("gemini-4-neon");
+    expect(resolveSessionModel(models, [models[1]], "missing")).toBe(
+      "gemini-pro-orchestrator-neon",
+    );
+    expect(resolveReasoningEffort(models[0], "medium")).toBe("medium");
+    expect(resolveReasoningEffort(models[0], "ultra")).toBe("high");
+    expect(resolveReasoningEffort(models[1], "high")).toBe("");
   });
 
   it("only targets exactly one directly selected active agent binding", () => {
@@ -303,6 +373,45 @@ describe("session model selection", () => {
     expect(updateMemberModel).not.toHaveBeenCalled();
     await models.refresh();
     expect(models.catalog.value?.sessionId).toBe("session-frontend");
+  });
+
+  it("switches reasoning effort on the current model and confirms update", async () => {
+    const withEfforts: SessionModelCatalog = {
+      sessionId: "session-frontend",
+      currentModel: "old",
+      currentReasoningEffort: "high",
+      provider: "provider",
+      models: [
+        {
+          id: "old-id",
+          model: "old",
+          displayName: "Old",
+          description: "",
+          defaultReasoningEffort: "medium",
+          supportedReasoningEfforts: ["low", "medium", "high"],
+        },
+      ],
+    };
+    vi.mocked(fetchMemberModels).mockResolvedValueOnce(withEfforts);
+    vi.mocked(updateMemberModel).mockResolvedValueOnce({
+      ...withEfforts,
+      currentReasoningEffort: "low",
+    });
+
+    const { models } = setup();
+    await setImmediate();
+    expect(currentModelEfforts(models.catalog.value)).toEqual(["low", "medium", "high"]);
+
+    await models.selectReasoningEffort("high");
+    expect(updateMemberModel).not.toHaveBeenCalled();
+
+    await models.selectReasoningEffort("low");
+    expect(updateMemberModel).toHaveBeenCalledWith("room", "frontend-worker", "channel", {
+      sessionId: "session-frontend",
+      model: "old",
+      reasoningEffort: "low",
+    });
+    expect(models.catalog.value?.currentReasoningEffort).toBe("low");
   });
 
   it("does not start follow-up reads after disposal", async () => {

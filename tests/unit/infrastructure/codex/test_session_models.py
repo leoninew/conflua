@@ -161,6 +161,34 @@ def test_same_current_model_does_not_write(model_rpc: Mock) -> None:
     assert model_rpc.call.call_count == 2
 
 
+def test_update_reasoning_effort_on_same_model_writes_and_confirms(model_rpc: Mock) -> None:
+    selected = model(
+        name="old",
+        defaultReasoningEffort="medium",
+        supportedReasoningEfforts=[
+            {"reasoningEffort": "low"},
+            {"reasoningEffort": "medium"},
+            {"reasoningEffort": "high"},
+        ],
+    )
+    model_rpc.call.side_effect = [
+        metadata(model="old", reasoningEffort="high"),
+        {"data": [selected]},
+        {},
+        metadata(model="old", reasoningEffort="low"),
+    ]
+    result = CodexDriver(["unused"], 1).update_model(
+        "thread",
+        UpdateSessionModel(session_id="thread", model="old", reasoning_effort="low"),
+    )
+    assert result.current_model == "old"
+    assert result.current_reasoning_effort == "low"
+    assert model_rpc.call.call_args_list[2].args == (
+        "thread/settings/update",
+        {"threadId": "thread", "model": "old", "effort": "low"},
+    )
+
+
 def test_explicit_rejection_is_safe_and_not_retried(model_rpc: Mock) -> None:
     model_rpc.call.side_effect = [
         metadata(),

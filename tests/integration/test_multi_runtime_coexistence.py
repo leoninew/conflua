@@ -56,9 +56,19 @@ class FakeCodexAdapter:
     def connected_sessions(self, session_ids: frozenset[str]) -> list[SessionInfo]:
         return [info for sid, info in self.sessions.items() if sid in session_ids]
 
-    def create_session(self, working_path: str, model: str) -> SessionInfo:
+    def create_session(
+        self, working_path: str, model: str, *, reasoning_effort: str | None = None
+    ) -> SessionInfo:
         sid = f"00000000-0000-4000-8000-{len(self.sessions) + 1:012d}"
-        info = SessionInfo(sid, "codex", "Codex Peer", "idle", model=model, cwd=working_path)
+        info = SessionInfo(
+            sid,
+            "codex",
+            "Codex Peer",
+            "idle",
+            model=model,
+            reasoning_effort=reasoning_effort,
+            cwd=working_path,
+        )
         self.sessions[sid] = info
         self.models[sid] = model
         return info
@@ -173,7 +183,9 @@ class FakeAntigravityAdapter:
     def connected_sessions(self, session_ids: frozenset[str]) -> list[SessionInfo]:
         return [info for sid, info in self.sessions.items() if sid in session_ids]
 
-    def create_session(self, working_path: str, model: str) -> SessionInfo:
+    def create_session(
+        self, working_path: str, model: str, *, reasoning_effort: str | None = None
+    ) -> SessionInfo:
         sid = f"11111111-1111-4000-8000-{len(self.sessions) + 1:012d}"
         info = SessionInfo(
             sid,
@@ -181,6 +193,7 @@ class FakeAntigravityAdapter:
             "Agy Peer",
             "idle",
             model=model,
+            reasoning_effort=reasoning_effort,
             cwd=working_path,
             runtime="antigravity",
         )

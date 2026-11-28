@@ -189,6 +189,7 @@ class NewMemberSession(RoomModel):
     kind: Literal["new"]
     model: str = Field(min_length=1, max_length=200)
     runtime: AgentRuntime = "codex"
+    reasoning_effort: str | None = Field(default=None, max_length=64)
 
     @field_validator("model")
     @classmethod
@@ -196,6 +197,16 @@ class NewMemberSession(RoomModel):
         value = value.strip()
         if not value:
             raise ValueError("Model cannot be blank")
+        return value
+
+    @field_validator("reasoning_effort")
+    @classmethod
+    def strip_reasoning_effort(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Reasoning effort cannot be blank")
         return value
 
 
@@ -229,8 +240,9 @@ class CreateSessionRequest(RoomModel):
     model: str = Field(min_length=1, max_length=200)
     cwd: str = Field(min_length=1, max_length=500)
     runtime: AgentRuntime = "codex"
+    reasoning_effort: str | None = Field(default=None, max_length=64)
 
-    @field_validator("model", "cwd")
+    @field_validator("model", "cwd", "reasoning_effort")
     @classmethod
     def strip_optional_text(cls, value: str | None) -> str | None:
         if value is None:

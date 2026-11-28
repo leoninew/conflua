@@ -10,7 +10,12 @@ type ChannelResource =
   | "seen-seq";
 
 export function appCacheKey(
-  resource: "rooms-order" | "panels" | "message-dots-initialized" | "member-model-filter",
+  resource:
+    | "rooms-order"
+    | "panels"
+    | "message-dots-initialized"
+    | "member-model-filter"
+    | "member-new-session",
 ): string {
   return `conflua:app:${resource}`;
 }

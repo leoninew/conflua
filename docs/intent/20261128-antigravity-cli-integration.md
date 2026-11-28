@@ -66,6 +66,7 @@ Conflua 当前通过 `SessionDriver`、`DeliveryDriver`、`CapabilityDriver` 端
 - A07：**按运行时渐进加载的接口与 UI**：HTTP / CLI / MCP 在创建会话、添加成员、拉取模型和候选会话时支持显式 `runtime` 参数（接口缺省向后兼容 `codex`）；Web 添加成员弹窗要求先选 `Codex` 或 `Antigravity`，再按所选运行时加载模型与已有会话；其余日常操作界面与交互保持一致，通用文案去除多余的纯 Codex 限定。
 - A08：**能力引用优雅降级与插件安装**：Agy 成员支持从 ACP `available_commands_update` 映射基础 Skill 能力并在投递时转为可用提示文本，MCP 引用优雅降级不阻塞发送；`scripts/install.py` 与 `make install` 同步支持 `agy plugin` 安装检查与应用。
 - A09：**工程质量门禁**：后端 `make check`（mypy strict / ruff）与 `make test`、前端 typecheck / lint / format / unit tests 全部通过；具备针对 `AntigravityAcpDriver`（含 steering 活跃轮次交接计数）、组合驱动、配置存储及混编路由的单元测试。
+- A10：**新建会话推理强度与统一选择缓存**：Codex 与 Antigravity 均在模型目录中分离基础模型与 `defaultReasoningEffort` / `supportedReasoningEfforts`（消除 Antigravity 27 项平铺变体），并在新建会话接口及 Web 添加成员「新建会话」界面展示和下发推理强度；用户的运行时、模型与推理强度选择作为单一结构化缓存项持久化并沿用既有 `appCacheKey`（`conflua:app:<resource>`）设计。
 
 ## 工作量与拆分
 
@@ -145,3 +146,4 @@ Conflua 当前通过 `SessionDriver`、`DeliveryDriver`、`CapabilityDriver` 端
 - 2026-11-28（第 1 轮）：用户明确共存、仅添加成员选择运行时、接受托管、默认放行、设置页配置双 Agent 路径与权限，并要求按 SpecFlow 记录意图、独立任务以适度粒度推进。
 - 2026-11-28（第 2 轮）：用户确认 4 项边界——投递不暴露忙碌/steer 差异并要求核查反重力 `Alt+M` 插队机制；添加成员先选 `codex` / `antigravity` 再按所选加载模型与已有会话；采纳设置页权限档位与安装脚本范围。随后已核查官方 changelog 并实测验证 `agy acp` 原生支持忙碌时发送 `session/prompt` 无中断注入当前轮次（与 `Alt+M` / Codex `turn/steer` 等价），同步更新意图文档。
 - 2026-11-28（第 3 轮）：用户接受意图并提出两项 Plan 修订要求：（1）前置插入数据迁移合并压缩任务，将所有迁移压缩为单一基线，不考虑历史数据在线迁移（已有数据离线处理）；（2）以合理架构思路审视实现，合理抽象和复用，不允许 hack 与打补丁。已同步更新意图并升级总计划至修订 2。
+- 2026-11-28（第 4 轮）：用户要求将 Antigravity 与 Codex 的添加成员「新建会话」界面均展示并下发推理强度，将用户选择作为单一缓存部分沿用既有缓存 key 设计，并纳入当前任务文档。已追加验收 `A10` 并升级总计划至修订 3（新增 `T06`）。

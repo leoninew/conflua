@@ -38,12 +38,24 @@ def _codex_display(value: str | None) -> str:
     show_default=True,
     help="目标智能体运行时",
 )
+@click.option(
+    "--reasoning-effort",
+    help="推理强度，例如 low、medium、high、xhigh",
+)
 @click.pass_obj
-def codex_session_create(client: ConfluaClient, cwd: str, model: str, runtime: str) -> ApiResult:
+def codex_session_create(
+    client: ConfluaClient,
+    cwd: str,
+    model: str,
+    runtime: str,
+    reasoning_effort: str | None,
+) -> ApiResult:
     selected = cast(AgentRuntime, runtime)
-    if selected == "codex":
+    if selected == "codex" and reasoning_effort is None:
         return client.session_create(cwd, model)
-    return client.session_create(cwd, model, runtime=selected)
+    if reasoning_effort is None:
+        return client.session_create(cwd, model, runtime=selected)
+    return client.session_create(cwd, model, runtime=selected, reasoning_effort=reasoning_effort)
 
 
 @codex_session_commands.command("close", help="关闭共享 daemon 中的 Codex 会话并保留历史")

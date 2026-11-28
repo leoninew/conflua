@@ -344,6 +344,7 @@
   import { useRoomCapabilities } from "@/domains/room/useRoomCapabilities";
   import { draftSnapshot, useRoomDraft } from "@/domains/room/useRoomDraft";
   import { useRoomResourceOrder } from "@/domains/room/useRoomResourceOrder";
+  import { createNewSessionSelectionStorage } from "@/domains/room/useSessionModels";
   import { loadRoomEventUpdates } from "@/domains/room/roomEventUpdates";
   import { messageQueryKey, mergeRefreshedSnapshot } from "@/domains/room/roomMessageQuery";
   import {
@@ -1180,17 +1181,19 @@
     }
   }
 
-  const setupRuntime = ref<AgentRuntime>("codex");
+  const newSessionStorage = createNewSessionSelectionStorage();
+  const setupRuntime = ref<AgentRuntime>(newSessionStorage.load().runtime ?? "codex");
 
   function openMemberSetup(groupId?: string): void {
     setupError.value = null;
     editingMember.value = undefined;
     deleteTarget.value = undefined;
     newMemberGroupId.value = groupId;
-    setupRuntime.value = "codex";
+    const initialRuntime = newSessionStorage.load().runtime ?? "codex";
+    setupRuntime.value = initialRuntime;
     setupMode.value = "member";
     newMemberSessionId.value = undefined;
-    void loadSessions("codex");
+    void loadSessions(initialRuntime);
   }
 
   async function loadSessions(runtime: AgentRuntime = setupRuntime.value): Promise<void> {

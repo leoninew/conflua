@@ -39,13 +39,20 @@ class _FakeCodexAdapter:
     def connected_sessions(self, session_ids: frozenset[str]) -> list[SessionInfo]:
         return [info for sid, info in self.sessions.items() if sid in session_ids]
 
-    def create_session(self, working_path: str, model: str) -> SessionInfo:
+    def create_session(
+        self,
+        working_path: str,
+        model: str,
+        *,
+        reasoning_effort: str | None = None,
+    ) -> SessionInfo:
         info = SessionInfo(
             id="codex-1",
             provider="openai",
             name="Codex",
             status="idle",
             model=model,
+            reasoning_effort=reasoning_effort,
             cwd=working_path,
             runtime="codex",
         )
@@ -138,13 +145,20 @@ class _FakeAntigravityAdapter:
     def connected_sessions(self, session_ids: frozenset[str]) -> list[SessionInfo]:
         return [info for sid, info in self.sessions.items() if sid in session_ids]
 
-    def create_session(self, working_path: str, model: str) -> SessionInfo:
+    def create_session(
+        self,
+        working_path: str,
+        model: str,
+        *,
+        reasoning_effort: str | None = None,
+    ) -> SessionInfo:
         info = SessionInfo(
             id="agy-1",
             provider="antigravity",
             name="Agy",
             status="idle",
             model=model,
+            reasoning_effort=reasoning_effort,
             cwd=working_path,
             runtime="antigravity",
         )
@@ -213,9 +227,12 @@ def test_runtime_router_dispatches_sessions_delivery_and_external_queue_by_runti
     assert router.list_models()[0].model == "openai/gpt"
     assert router.list_models(runtime="antigravity")[0].model == "gemini-4-neon-high"
 
-    c_info = router.create_session("/ws", "openai/gpt", runtime="codex")
-    a_info = router.create_session("/ws", "gemini-4-neon-high", runtime="antigravity")
-    assert c_info.runtime == "codex" and a_info.runtime == "antigravity"
+    c_info = router.create_session("/ws", "openai/gpt", runtime="codex", reasoning_effort="high")
+    a_info = router.create_session(
+        "/ws", "gemini-4-neon", runtime="antigravity", reasoning_effort="medium"
+    )
+    assert c_info.runtime == "codex" and c_info.reasoning_effort == "high"
+    assert a_info.runtime == "antigravity" and a_info.reasoning_effort == "medium"
 
     assert isinstance(router.submit("codex-1", "cm-1", QueueRequest("hi", "/ws")), QueueReceipt)
     assert isinstance(router.submit("agy-1", "cm-2", QueueRequest("hi", "/ws")), DirectReceipt)

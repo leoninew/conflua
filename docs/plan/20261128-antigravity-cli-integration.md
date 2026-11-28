@@ -3,7 +3,7 @@
 
 ## 审查状态
 
-Accepted（修订 2；`T00` 已提交 `65e6c9f`，`T01`–`T05` 已完成实施与全量验证，等待用户审阅与提交授权）。
+Accepted（修订 3；`T00` 已提交 `65e6c9f`，`T01`–`T05` 已完成验收，新增 `T06` 纳入新建会话推理强度与统一选择缓存）。
 
 ## 意图依据
 
@@ -127,6 +127,7 @@ Accepted（修订 2；`T00` 已提交 `65e6c9f`，`T01`–`T05` 已完成实施�
 | T03 | [T03-interfaces-skill-and-install.md](../task/20261128-antigravity-cli-integration/T03-interfaces-skill-and-install.md) | T01 accepted | HTTP/Client/CLI/MCP `runtime` 参数对齐、CLI 统一环境身份解析、Skill 与 `agy plugin` 安装同步及单测 | A04（CLI/Skill）、A07（接口）、A08（安装） |
 | T04 | [T04-web-runtime-and-settings-ui.md](../task/20261128-antigravity-cli-integration/T04-web-runtime-and-settings-ui.md) | T01 accepted、T03 accepted | 添加成员先选运行时按需加载、数据驱动 `AgentSettingsCard`、文案泛化及前端单测 | A02（前端）、A07（Web） |
 | T05 | [T05-integration-and-verification.md](../task/20261128-antigravity-cli-integration/T05-integration-and-verification.md) | T02、T03、T04 accepted | 跨运行时（`agy↔agy` / `agy↔codex` / `codex↔agy`）通信闭环演练、`make check` / `make test` 全绿与整体验收 | A05、A09、整体场景回归 |
+| T06 | [T06-reasoning-effort-and-selection-cache.md](../task/20261128-antigravity-cli-integration/T06-reasoning-effort-and-selection-cache.md) | T02、T03、T04 accepted | 双运行时模型与推理强度分离下发（Codex `config.model_reasoning_effort`、Agy ACP `configOptions`）、Web 新建会话推理强度选择器及单一 `appCacheKey("member-new-session")` 选择缓存 | A10 |
 
 ### 执行登记表
 
@@ -138,6 +139,7 @@ Accepted（修订 2；`T00` 已提交 `65e6c9f`，`T01`–`T05` 已完成实施�
 | T03 | accepted | 主会话 | `T03-20261128-main-01` | 基线 `65e6c9f`；工作区未提交 | HTTP/Client/CLI/MCP `runtime` 参数、`ANTIGRAVITY_CONVERSATION_ID` 身份识别、Skill 与 `scripts/install_agy.py` 已验收 |
 | T04 | accepted | 主会话 | `T04-20261128-main-01` | 基线 `65e6c9f`；工作区未提交 | `AgentSettingsCard`、`RoomSetupDialog` 运行时切换按需加载、文案泛化与前端单测已验收 |
 | T05 | accepted | 主会话 | `T05-20261128-main-01` | 基线 `65e6c9f`；[verification](../verification/20261128-antigravity-cli-integration.md) | 全仓门禁全绿、跨运行时集成测试与真实隔离 `agy↔agy` / `agy→codex` 演练通过 |
+| T06 | accepted | 主会话 | `T06-20261128-main-01` | 基线 `65e6c9f`；[T06](../task/20261128-antigravity-cli-integration/T06-reasoning-effort-and-selection-cache.md) | 双运行时推理强度透传、Agy 模型分组、Web 推理强度选择器及单一 `member-new-session` 缓存已验收 |
 
 ### DAG 与集成
 
@@ -165,6 +167,7 @@ flowchart LR
 | 2026-11-28 14:16:00 | T00 | `T00-20261128-main-01` | 主会话 | 交付审查通过并标记 accepted，变更已暂存待用户提交。 |
 | 2026-11-28 14:20:00 | T00 | `T00-20261128-main-01` | 主会话 | 用户授权提交 `T00`（`65e6c9f`），进入 `T01`–`T05` 实施。 |
 | 2026-11-28 15:02:00 | T01–T05 | `T01..T05-20261128-main-01` | 主会话 | 按顺序完成 `T01`–`T05` 实施、全仓静态检查/单测/集成测试与隔离真实端到端演练，全部标记 accepted。 |
+| 2026-11-28 17:40:00 | T06 | `T06-20261128-main-01` | 主会话 | 升级计划至修订 3，新增 `T06` 覆盖双运行时新建会话推理强度展示/下发及统一 `appCacheKey("member-new-session")` 选择缓存。 |
 
 ## 检查与验证安排
 

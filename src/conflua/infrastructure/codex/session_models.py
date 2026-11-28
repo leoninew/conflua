@@ -46,6 +46,7 @@ def public_catalog(session: SessionInfo, models: list[CodexModel]) -> SessionMod
         session_id=session.id,
         provider=session.provider,
         current_model=session.model,
+        current_reasoning_effort=session.reasoning_effort,
         models=public_options(models),
     )
 
@@ -57,6 +58,10 @@ def public_options(models: list[CodexModel]) -> list[SessionModelOption]:
             model=model.model,
             display_name=model.display_name,
             description=model.description,
+            default_reasoning_effort=model.default_reasoning_effort,
+            supported_reasoning_efforts=[
+                option.reasoning_effort for option in model.supported_reasoning_efforts
+            ],
         )
         for model in models
     ]

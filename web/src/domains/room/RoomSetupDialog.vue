@@ -65,9 +65,11 @@
             :disabled="saving || newSessionCreated"
           >
             <RadioGroupItem value="codex" class="member-runtime-option">
+              <AppIcon name="codex" class="runtime-option-icon" />
               {{ t("setup.runtimeCodex") }}
             </RadioGroupItem>
             <RadioGroupItem value="antigravity" class="member-runtime-option">
+              <AppIcon name="antigravity" class="runtime-option-icon" />
               {{ t("setup.runtimeAntigravity") }}
             </RadioGroupItem>
           </RadioGroupRoot>
@@ -149,6 +151,40 @@
                   {{ t("setup.noMatchingModels") }}
                 </p>
               </RadioGroupRoot>
+              <div v-if="reasoningEfforts.length" class="setup-field">
+                <span id="setup-reasoning-effort-label">
+                  {{ t("models.reasoningEffort") }}
+                  <span class="required-mark" aria-hidden="true">*</span>
+                </span>
+                <RadioGroupRoot
+                  v-model="reasoningEffort"
+                  class="member-runtime-options reasoning-effort-options"
+                  orientation="horizontal"
+                  aria-labelledby="setup-reasoning-effort-label"
+                  aria-required="true"
+                  :aria-invalid="!!errors.reasoningEffort"
+                  :aria-describedby="
+                    errors.reasoningEffort ? 'setup-reasoning-effort-error' : undefined
+                  "
+                  :disabled="saving || newSessionCreated"
+                >
+                  <RadioGroupItem
+                    v-for="effort in reasoningEfforts"
+                    :key="effort"
+                    :value="effort"
+                    class="member-runtime-option"
+                  >
+                    {{ reasoningEffortLabel(effort) }}
+                  </RadioGroupItem>
+                </RadioGroupRoot>
+                <p
+                  v-if="errors.reasoningEffort"
+                  id="setup-reasoning-effort-error"
+                  class="field-error"
+                >
+                  {{ translateMessage(errors.reasoningEffort) }}
+                </p>
+              </div>
             </template>
             <p v-if="errors.model" id="setup-model-error" class="field-error">
               {{ translateMessage(errors.model) }}
@@ -293,7 +329,13 @@
   import AppLoading from "@/components/AppLoading.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import MemberGroupSelect from "@/domains/room/MemberGroupSelect.vue";
-  import { createModelFilterStorage, filterSessionModels } from "@/domains/room/useSessionModels";
+  import {
+    createModelFilterStorage,
+    createNewSessionSelectionStorage,
+    filterSessionModels,
+    resolveReasoningEffort,
+    resolveSessionModel,
+  } from "@/domains/room/useSessionModels";
   import { describeApiError } from "@/services/api";
   import { fetchSessionModels } from "@/services/roomApi";
   import type {
@@ -332,17 +374,26 @@
   }>();
 
   const modelFilterStorage = createModelFilterStorage();
+  const newSessionStorage = createNewSessionSelectionStorage();
   const name = ref("");
-  const runtime = ref<AgentRuntime>("codex");
+  const runtime = ref<AgentRuntime>(newSessionStorage.load().runtime ?? "codex");
   const model = ref("");
+  const reasoningEffort = ref("");
   const modelQuery = ref(modelFilterStorage.load());
   const modelCatalog = ref<SessionModelOption[]>();
   const models = computed(() => modelCatalog.value ?? []);
   const filteredModels = computed(() => filterSessionModels(models.value, modelQuery.value));
+  const selectedModelOption = computed(() =>
+    models.value.find((option) => option.model === model.value),
+  );
+  const reasoningEfforts = computed(
+    () => selectedModelOption.value?.supportedReasoningEfforts ?? [],
+  );
   const modelsLoading = ref(false);
   const modelsError = ref<MessageDescriptor | null>(null);
   let modelsController: AbortController | null = null;
   let modelsVersion = 0;
+  let syncingSelection = false;
   onScopeDispose(() => modelsController?.abort());
   const sessionSource = ref("new");
   const sessionId = ref("");
@@ -432,6 +483,53 @@
     );
   }
 
+  function reasoningEffortLabel(effort: string): string {
+    const key = `models.efforts.${effort}`;
+    return te(key) ? t(key) : effort;
+  }
+
+  function persistNewSessionSelection(
+    targetRuntime: AgentRuntime,
+    choice?: { model?: string; reasoningEffort?: string },
+  ): void {
+    const current = newSessionStorage.load();
+    const previousChoice = current.runtimes?.[targetRuntime];
+    const nextChoice = choice
+      ? {
+          model: choice.model ?? previousChoice?.model,
+          reasoningEffort:
+            choice.reasoningEffort !== undefined
+              ? choice.reasoningEffort
+              : previousChoice?.reasoningEffort,
+        }
+      : previousChoice;
+    newSessionStorage.save({
+      runtime: targetRuntime,
+      runtimes: {
+        ...current.runtimes,
+        ...(nextChoice ? { [targetRuntime]: nextChoice } : {}),
+      },
+    });
+  }
+
+  function applyResolvedSelection(targetRuntime: AgentRuntime, loaded: SessionModelOption[]): void {
+    const cachedChoice = newSessionStorage.load().runtimes?.[targetRuntime];
+    const nextModel = resolveSessionModel(
+      loaded,
+      filterSessionModels(loaded, modelQuery.value),
+      model.value || cachedChoice?.model,
+    );
+    const matched = loaded.find((option) => option.model === nextModel);
+    const nextEffort = resolveReasoningEffort(matched, cachedChoice?.reasoningEffort);
+    syncingSelection = true;
+    try {
+      model.value = nextModel;
+      reasoningEffort.value = nextEffort;
+    } finally {
+      syncingSelection = false;
+    }
+  }
+
   watch(
     [
       () => props.mode,
@@ -442,37 +540,57 @@
     ],
     () => {
       name.value = props.room?.name ?? "";
-      const runtimeChanged = runtime.value !== "codex";
-      runtime.value = "codex";
-      if (runtimeChanged) {
-        modelCatalog.value = undefined;
-        modelsError.value = null;
+      const cached = newSessionStorage.load();
+      const targetRuntime: AgentRuntime = cached.runtime ?? "codex";
+      const runtimeChanged = runtime.value !== targetRuntime;
+      syncingSelection = true;
+      try {
+        runtime.value = targetRuntime;
+        if (runtimeChanged) {
+          modelCatalog.value = undefined;
+          modelsError.value = null;
+        }
+        model.value = "";
+        reasoningEffort.value = "";
+        sessionSource.value = "new";
+        sessionId.value = "";
+        groupId.value = props.groupId ?? null;
+        unavailableOpen.value = false;
+        workspacePath.value = props.room?.rawWorkspacePath ?? "";
+        errors.value = {};
+      } finally {
+        syncingSelection = false;
       }
-      model.value = filteredModels.value[0]?.model ?? modelCatalog.value?.[0]?.model ?? "";
-      sessionSource.value = "new";
-      sessionId.value = "";
-      groupId.value = props.groupId ?? null;
-      unavailableOpen.value = false;
-      workspacePath.value = props.room?.rawWorkspacePath ?? "";
-      errors.value = {};
-      if (props.mode === "member" && modelCatalog.value === undefined) {
-        void loadModels();
+      if (props.mode === "member") {
+        if (modelCatalog.value === undefined) {
+          void loadModels();
+        } else {
+          applyResolvedSelection(targetRuntime, modelCatalog.value);
+        }
       }
     },
   );
 
   watch(runtime, (nextRuntime) => {
-    if (props.mode !== "member") {
+    if (syncingSelection || props.mode !== "member") {
       return;
     }
+    persistNewSessionSelection(nextRuntime);
     modelsController?.abort();
-    modelCatalog.value = undefined;
-    model.value = "";
-    modelsError.value = null;
-    sessionId.value = "";
-    unavailableOpen.value = false;
-    delete errors.value.model;
-    delete errors.value.session;
+    syncingSelection = true;
+    try {
+      modelCatalog.value = undefined;
+      model.value = "";
+      reasoningEffort.value = "";
+      modelsError.value = null;
+      sessionId.value = "";
+      unavailableOpen.value = false;
+      delete errors.value.model;
+      delete errors.value.reasoningEffort;
+      delete errors.value.session;
+    } finally {
+      syncingSelection = false;
+    }
     emit("reloadSessions", nextRuntime);
     if (choosingModel.value) {
       void loadModels();
@@ -489,8 +607,8 @@
         void loadModels();
         return;
       }
-      if (!model.value && modelCatalog.value?.[0]) {
-        model.value = filteredModels.value[0]?.model ?? modelCatalog.value[0].model;
+      if (!model.value && modelCatalog.value?.length) {
+        applyResolvedSelection(runtime.value, modelCatalog.value);
       }
     },
     { immediate: true },
@@ -504,6 +622,38 @@
     if (value) {
       delete errors.value.model;
     }
+    if (syncingSelection || props.mode !== "member" || !value) {
+      return;
+    }
+    const cachedEffort = newSessionStorage.load().runtimes?.[runtime.value]?.reasoningEffort;
+    const nextEffort = resolveReasoningEffort(
+      selectedModelOption.value,
+      reasoningEffort.value || cachedEffort,
+    );
+    syncingSelection = true;
+    try {
+      reasoningEffort.value = nextEffort;
+      delete errors.value.reasoningEffort;
+    } finally {
+      syncingSelection = false;
+    }
+    persistNewSessionSelection(runtime.value, {
+      model: value,
+      reasoningEffort: nextEffort || undefined,
+    });
+  });
+
+  watch(reasoningEffort, (value) => {
+    if (value) {
+      delete errors.value.reasoningEffort;
+    }
+    if (syncingSelection || props.mode !== "member" || !value) {
+      return;
+    }
+    persistNewSessionSelection(runtime.value, {
+      model: model.value || undefined,
+      reasoningEffort: value,
+    });
   });
 
   watch(sessionId, (selected, previous) => {
@@ -547,9 +697,7 @@
         return;
       }
       modelCatalog.value = loaded;
-      if (!model.value && loaded[0]) {
-        model.value = filteredModels.value[0]?.model ?? loaded[0].model;
-      }
+      applyResolvedSelection(targetRuntime, loaded);
     } catch (caught) {
       if (version === modelsVersion && !controller.signal.aborted) {
         modelsError.value = describeApiError(caught, "errors.session_model_unavailable");
@@ -579,6 +727,13 @@
     if (choosingModel.value && !models.value.some((option) => option.model === model.value)) {
       errors.value.model = { key: "validation.model" };
     }
+    if (
+      choosingModel.value &&
+      reasoningEfforts.value.length > 0 &&
+      !reasoningEfforts.value.includes(reasoningEffort.value)
+    ) {
+      errors.value.reasoningEffort = { key: "validation.reasoningEffort" };
+    }
     if (props.mode === "member" && !choosingModel.value && !sessionId.value) {
       errors.value.session = { key: "validation.session" };
     }
@@ -593,8 +748,19 @@
       emit("createRoom", { name: name.value.trim(), workspacePath: workspacePath.value });
     }
     if (props.mode === "member") {
+      if (choosingModel.value) {
+        persistNewSessionSelection(runtime.value, {
+          model: model.value,
+          reasoningEffort: reasoningEffort.value || undefined,
+        });
+      }
       const session = choosingModel.value
-        ? { kind: "new" as const, model: model.value, runtime: runtime.value }
+        ? {
+            kind: "new" as const,
+            model: model.value,
+            runtime: runtime.value,
+            ...(reasoningEffort.value ? { reasoningEffort: reasoningEffort.value } : {}),
+          }
         : { kind: "existing" as const, id: sessionId.value, runtime: runtime.value };
       emit("createMember", { name: name.value.trim(), session, groupId: groupId.value });
     }

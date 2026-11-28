@@ -53,3 +53,7 @@
 - **A07（Web 添加成员先选运行时与文案泛化）**：已通过 `RoomSetupDialog.vue`、`RoomPage.vue`、`MessageDetails.vue`、`roomApi.test.ts` 与 `i18n.test.ts` 验证。
 - **A08（Antigravity 插件校验与 `make install` 集成）**：已通过 `plugins/conflua/{plugin.json,mcp_config.json}`、`scripts/install_agy.py` 与 `agy plugin validate` 验证。
 - **A09（全仓质量门禁）**：前后端类型检查、lint、格式与全部单测/集成测试全绿。
+- **A10（`T06` 新建会话推理强度与统一选择缓存）**：
+  - 后端：`uv run --locked ruff format --check src tests migrations`、`uv run --locked ruff check .`、`uv run --locked mypy src tests migrations`（275 files, 0 errors）、`uv run --locked pytest`（585 passed）、`uv run --locked pytest -m integration tests/integration`（16 passed）。
+  - 前端：`vue-tsc --build`（0 errors）、`eslint .`（0 errors）、`prettier --check .`、`vitest run`（39 files / 272 passed，含 `createNewSessionSelectionStorage` 单一缓存键 `conflua:app:member-new-session` 及 `resolveSessionModel` / `resolveReasoningEffort` 覆盖）。
+  - 本机实测：`AntigravityRuntimeAdapter.list_models()` 将 27 项平铺变体准确收拢为与 ACP `configOptions` 一致的 11 个基础模型及各自 `default_reasoning_effort` / `supported_reasoning_efforts`；`CodexDriver.create_session` 通过 `thread/start` `config.model_reasoning_effort` 实测覆写默认强度并经 `thread/read` 确认生效。

@@ -257,6 +257,40 @@ def test_create_session_passes_the_complete_model_and_confirms_thread_metadata(
     )
 
 
+def test_create_session_passes_reasoning_effort_config_and_confirms_effort(
+    history_rpc: Mock,
+) -> None:
+    thread_id = "01a1ec8f-5e4b-7db1-a81b-ad4de5dad3bc"
+    history_rpc.call.return_value = {
+        "reasoningEffort": "high",
+        "thread": {
+            "id": thread_id,
+            "modelProvider": "openai",
+            "model": "gpt-6.2-sol",
+            "reasoningEffort": "high",
+            "cwd": "D:/Work/project",
+            "status": {"type": "idle"},
+        },
+    }
+
+    session = CodexDriver(["unused"], 1).create_session(
+        "D:/Work/project", "gpt-6.2-sol", reasoning_effort="high"
+    )
+
+    assert session.id == thread_id
+    assert session.reasoning_effort == "high"
+    history_rpc.call.assert_called_once_with(
+        "thread/start",
+        {
+            "cwd": "D:/Work/project",
+            "model": "gpt-6.2-sol",
+            "approvalPolicy": "never",
+            "sandbox": "danger-full-access",
+            "config": {"model_reasoning_effort": "high"},
+        },
+    )
+
+
 def test_create_session_does_not_retry_explicit_rejection(history_rpc: Mock) -> None:
     history_rpc.call.side_effect = RpcRejectedError("model unavailable", -32602)
 

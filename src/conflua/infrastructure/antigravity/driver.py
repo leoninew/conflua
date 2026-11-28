@@ -207,7 +207,12 @@ class AntigravityRuntimeAdapter:
             rpc.close()
 
     def _open_worker(
-        self, session_id: str, cwd: str, *, model: str | None = None
+        self,
+        session_id: str,
+        cwd: str,
+        *,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> ManagedAcpSession:
         config = self._active_config()
         command, acp_mode = self._launch_for_config(config)
@@ -224,7 +229,7 @@ class AntigravityRuntimeAdapter:
             rpc_factory=self._rpc_factory,
             on_activity_change=self._on_activity_change,
         )
-        worker.open(model=model)
+        worker.open(model=model, reasoning_effort=reasoning_effort)
         with self._lock:
             previous = self._workers.pop(session_id, None)
             self._workers[session_id] = worker
@@ -321,13 +326,21 @@ class AntigravityRuntimeAdapter:
                 result.append(worker.snapshot())
         return result
 
-    def create_session(self, working_path: str, model: str) -> SessionInfo:
+    def create_session(
+        self,
+        working_path: str,
+        model: str,
+        *,
+        reasoning_effort: str | None = None,
+    ) -> SessionInfo:
         session_id: str | None = None
         attempted = False
         try:
             attempted = True
             session_id = self._allocate_session(working_path)
-            worker = self._open_worker(session_id, working_path, model=model)
+            worker = self._open_worker(
+                session_id, working_path, model=model, reasoning_effort=reasoning_effort
+            )
             return worker.snapshot()
         except (SessionCreationRejectedError, SessionCreationUnknownError):
             raise
@@ -491,6 +504,8 @@ class AntigravityRuntimeAdapter:
                 model=model.model_id,
                 display_name=model.name,
                 description="",
+                default_reasoning_effort=model.default_reasoning_effort,
+                supported_reasoning_efforts=list(model.supported_reasoning_efforts),
             )
             for model in models
         ]
@@ -511,6 +526,7 @@ class AntigravityRuntimeAdapter:
                 session_id=session_id,
                 provider="antigravity",
                 current_model=worker.current_model_id,
+                current_reasoning_effort=worker.current_reasoning_effort,
                 models=self._model_options(models),
             )
         except (SessionModelRejectedError, SessionUnavailableError):
@@ -527,17 +543,33 @@ class AntigravityRuntimeAdapter:
         try:
             worker = self._ensure_worker(session_id)
             models = worker.available_models or self._load_models()
-            if models and not any(m.model_id == request.model for m in models):
+            selected = next((m for m in models if m.model_id == request.model), None)
+            if models and selected is None:
                 raise SessionModelRejectedError(
                     "模型已不可用，请刷新列表", code="session_model_not_available"
                 )
-            if worker.current_model_id != request.model:
+            if (
+                request.reasoning_effort is not None
+                and selected is not None
+                and selected.supported_reasoning_efforts
+                and request.reasoning_effort not in selected.supported_reasoning_efforts
+            ):
+                raise SessionModelRejectedError(
+                    "推理强度不受当前模型支持，请刷新列表", code="session_model_update_rejected"
+                )
+            needs_model = worker.current_model_id != request.model
+            needs_effort = (
+                request.reasoning_effort is not None
+                and worker.current_reasoning_effort != request.reasoning_effort
+            )
+            if needs_model or needs_effort:
                 attempted = True
-                worker.set_model(request.model)
+                worker.set_model(request.model, reasoning_effort=request.reasoning_effort)
             return SessionModelCatalog(
                 session_id=session_id,
                 provider="antigravity",
                 current_model=worker.current_model_id,
+                current_reasoning_effort=worker.current_reasoning_effort,
                 models=self._model_options(models),
             )
         except (SessionModelRejectedError, SessionUnavailableError):

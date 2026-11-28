@@ -118,12 +118,15 @@ def test_model_api_uses_channel_scope_and_camel_case(
         "sessionId": "thread",
         "provider": "provider",
         "currentModel": "gpt/model",
+        "currentReasoningEffort": None,
         "models": [
             {
                 "id": "catalog-id",
                 "model": "gpt/model",
                 "displayName": "GPT display",
                 "description": "Tip",
+                "defaultReasoningEffort": None,
+                "supportedReasoningEfforts": [],
             }
         ],
     }

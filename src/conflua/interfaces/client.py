@@ -479,11 +479,19 @@ class ConfluaClient:
             params={"confirm_contents": "true"} if confirm_contents else None,
         )
 
-    def session_create(self, cwd: str, model: str, runtime: AgentRuntime = "codex") -> ApiResult:
+    def session_create(
+        self,
+        cwd: str,
+        model: str,
+        runtime: AgentRuntime = "codex",
+        reasoning_effort: str | None = None,
+    ) -> ApiResult:
         """Create a session for the chosen runtime (codex or antigravity)."""
         body: dict[str, object] = {"cwd": cwd, "model": model}
         if runtime != "codex":
             body["runtime"] = runtime
+        if reasoning_effort is not None:
+            body["reasoningEffort"] = reasoning_effort
         try:
             return self.request("POST", "/api/session", body=body)
         except ConfluaClientError as exc:
@@ -555,7 +563,10 @@ class ConfluaClient:
         New sessions use the target channel directory and shared daemon. Existing sessions
         do not accept a model. Returns the member, its sessionId and channel metadata.
         """
-        body: dict[str, object] = {"name": name, "session": session.model_dump(by_alias=True)}
+        body: dict[str, object] = {
+            "name": name,
+            "session": session.model_dump(by_alias=True, exclude_none=True),
+        }
         if group_id is not None:
             body["groupId"] = group_id
         return self.request(
@@ -635,13 +646,21 @@ class ConfluaClient:
         return self.request("GET", f"{self._member_path(room_id, member_id)}/model")
 
     def member_model_update(
-        self, room_id: str | None, member_id: str, session_id: str, model: str
+        self,
+        room_id: str | None,
+        member_id: str,
+        session_id: str,
+        model: str,
+        reasoning_effort: str | None = None,
     ) -> ApiResult:
-        """Set the model for subsequent turns, bound to the expected session ID."""
+        """Set the model and optional reasoning effort for subsequent turns."""
+        body: dict[str, object] = {"sessionId": session_id, "model": model}
+        if reasoning_effort is not None:
+            body["reasoningEffort"] = reasoning_effort
         return self.request(
             "PATCH",
             f"{self._member_path(room_id, member_id)}/model",
-            body={"sessionId": session_id, "model": model},
+            body=body,
         )
 
     def member_catalog(self, room_id: str | None = None, member_id: str | None = None) -> ApiResult:

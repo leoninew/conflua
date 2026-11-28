@@ -28,12 +28,15 @@ export type SessionModelOption = {
   model: string;
   displayName: string;
   description: string;
+  defaultReasoningEffort?: string | null;
+  supportedReasoningEfforts?: string[];
 };
 
 export type SessionModelCatalog = {
   sessionId: string;
   provider: string;
   currentModel: string | null;
+  currentReasoningEffort?: string | null;
   models: SessionModelOption[];
 };
 
@@ -63,7 +66,7 @@ export async function updateMemberModel(
   roomId: string,
   memberId: string,
   channelId: string,
-  request: { sessionId: string; model: string },
+  request: { sessionId: string; model: string; reasoningEffort?: string },
 ): Promise<SessionModelCatalog> {
   const { data } = await apiClient.patch<SessionModelCatalog>(
     roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/model`),
@@ -275,7 +278,7 @@ export type UpdateMember = { name?: string; groupId?: string | null };
 export type NewMember = UpdateMember & {
   name: string;
   session:
-    | { kind: "new"; model: string; runtime?: AgentRuntime }
+    | { kind: "new"; model: string; runtime?: AgentRuntime; reasoningEffort?: string }
     | { kind: "existing"; id: string; runtime?: AgentRuntime };
 };
 export type Session = {

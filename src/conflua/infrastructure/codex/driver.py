@@ -375,7 +375,12 @@ class CodexDriver:
         return requested in {session.model, f"{session.provider}/{session.model}"}
 
     def create_session(
-        self, working_path: str, model: str, *, runtime: AgentRuntime | None = None
+        self,
+        working_path: str,
+        model: str,
+        *,
+        runtime: AgentRuntime | None = None,
+        reasoning_effort: str | None = None,
     ) -> SessionInfo:
         del runtime
         session_id: str | None = None
@@ -384,17 +389,17 @@ class CodexDriver:
             config = self._active_config()
             approval_policy, sandbox = _CODEX_PERMISSION_POLICIES[config.permission]
             with self._rpc(config) as rpc:
+                start_params: dict[str, Any] = {
+                    "cwd": working_path,
+                    "model": model,
+                    "approvalPolicy": approval_policy,
+                    "sandbox": sandbox,
+                }
+                if reasoning_effort is not None:
+                    start_params["config"] = {"model_reasoning_effort": reasoning_effort}
                 try:
                     attempted = True
-                    result = rpc.call(
-                        "thread/start",
-                        {
-                            "cwd": working_path,
-                            "model": model,
-                            "approvalPolicy": approval_policy,
-                            "sandbox": sandbox,
-                        },
-                    )
+                    result = rpc.call("thread/start", start_params)
                 except RpcRejectedError as exc:
                     raise SessionCreationRejectedError(
                         "Codex 拒绝创建会话", code="session_create_rejected"
@@ -403,6 +408,10 @@ class CodexDriver:
                 if isinstance(thread, dict) and isinstance(thread.get("id"), str):
                     session_id = thread["id"] or None
                 info = self._session(thread)
+                if info.reasoning_effort is None:
+                    raw_effort = result.get("reasoningEffort")
+                    if isinstance(raw_effort, str) and raw_effort.strip():
+                        info = replace(info, reasoning_effort=raw_effort.strip())
                 info = replace(info, id=str(UUID(info.id)))
                 if info.cwd is None:
                     raise RpcDisconnectedError("Created Codex session has no working directory")
@@ -412,6 +421,10 @@ class CodexDriver:
                     raise RpcDisconnectedError("Created Codex session directory does not match")
                 if not self._model_matches(model, info):
                     raise RpcDisconnectedError("Created Codex session model does not match")
+                if reasoning_effort is not None and info.reasoning_effort != reasoning_effort:
+                    raise RpcDisconnectedError(
+                        "Created Codex session reasoning effort does not match"
+                    )
                 if self._persistent:
                     self._mark_subscribed(info.id)
                 return info
@@ -758,16 +771,26 @@ class CodexDriver:
                     raise SessionModelRejectedError(
                         "模型已不可用，请刷新列表", code="session_model_not_available"
                     )
-                if session.model == request.model:
-                    return public_catalog(session, models)
                 efforts = {
                     option.reasoning_effort for option in selected.supported_reasoning_efforts
                 }
-                effort = (
-                    session.reasoning_effort
-                    if session.reasoning_effort in efforts
-                    else selected.default_reasoning_effort
-                )
+                if request.reasoning_effort is not None:
+                    if efforts and request.reasoning_effort not in efforts:
+                        raise SessionModelRejectedError(
+                            "推理强度不受当前模型支持，请刷新列表",
+                            code="session_model_update_rejected",
+                        )
+                    effort = request.reasoning_effort
+                else:
+                    effort = (
+                        session.reasoning_effort
+                        if session.reasoning_effort in efforts
+                        else selected.default_reasoning_effort
+                    )
+                if session.model == request.model and (
+                    request.reasoning_effort is None or session.reasoning_effort == effort
+                ):
+                    return public_catalog(session, models)
                 attempted = True
                 try:
                     rpc.call(

@@ -396,7 +396,10 @@ class MemberService:
             validate_member(state, request.name)
             working_path = state.working_path
         info = self._create_session_info(
-            working_path, request.session.model, runtime=request.session.runtime
+            working_path,
+            request.session.model,
+            runtime=request.session.runtime,
+            reasoning_effort=request.session.reasoning_effort,
         )
         try:
             with self.guard.session(info.id):
@@ -551,7 +554,12 @@ class MemberService:
 
     def create_session(self, request: CreateSessionRequest) -> CreatedSession:
         requested_path = normalize_workspace_path(request.cwd)
-        info = self._create_session_info(requested_path, request.model, runtime=request.runtime)
+        info = self._create_session_info(
+            requested_path,
+            request.model,
+            runtime=request.runtime,
+            reasoning_effort=request.reasoning_effort,
+        )
         return CreatedSession(
             id=info.id,
             provider=info.provider,
@@ -567,10 +575,19 @@ class MemberService:
         )
 
     def _create_session_info(
-        self, working_path: str, model: str, *, runtime: AgentRuntime = "codex"
+        self,
+        working_path: str,
+        model: str,
+        *,
+        runtime: AgentRuntime = "codex",
+        reasoning_effort: str | None = None,
     ) -> SessionInfo:
         try:
-            return self.driver.create_session(working_path, model, runtime=runtime)
+            if reasoning_effort is None:
+                return self.driver.create_session(working_path, model, runtime=runtime)
+            return self.driver.create_session(
+                working_path, model, runtime=runtime, reasoning_effort=reasoning_effort
+            )
         except SessionCreationRejectedError as exc:
             raise RoomConflictError(str(exc), code=exc.code) from exc
 
