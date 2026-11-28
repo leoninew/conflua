@@ -9,7 +9,7 @@
 | `macos-amd64` | Intel Mac |
 | `macos-arm64` | Apple Silicon Mac |
 
-解压后双击完整的 `Conflua.app`，也可以先将它拖入「应用程序」。不要只复制 `Contents/MacOS` 下的可执行文件。Conflua 使用系统 WKWebView，无需另装 Python、Node.js 或 WebView2；Codex 自身的依赖、认证与 daemon 另行准备，见[运行与排障](./troubleshooting.md)。发布构建运行在 macOS 15，较早系统未验证。
+解压后双击完整的 `Conflua.app`，也可以先将它拖入「应用程序」。不要只复制 `Contents/MacOS` 下的可执行文件。Conflua 使用系统 WKWebView，无需另装 Python、Node.js 或 WebView2；Codex 或 Antigravity（`agy`）自身的依赖、认证与运行环境另行准备，可在应用设置或 `conflua preferences` 中配置可执行路径与权限模式，见[运行与排障](./troubleshooting.md)。发布构建运行在 macOS 15，较早系统未验证。
 
 ## 配置与数据
 

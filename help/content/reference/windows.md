@@ -2,7 +2,7 @@
 
 ## 下载与启动
 
-Windows 包里有两个入口：`conflua-gui.exe` 打开聊天室，`conflua.exe` 供终端和 MCP 调用。两者在 Windows x64 上运行；桌面窗口需要 Microsoft Edge WebView2 Runtime。要让成员接到消息，还需要可用的 Codex，见[运行与排障](./troubleshooting.md)。
+Windows 包里有两个入口：`conflua-gui.exe` 打开聊天室，`conflua.exe` 供终端和 MCP 调用。两者在 Windows x64 上运行；桌面窗口需要 Microsoft Edge WebView2 Runtime。要让成员接到消息，还需要可用的 Codex 或 Antigravity（`agy`），可在应用设置或 `conflua preferences` 中配置可执行路径与权限模式，详见[运行与排障](./troubleshooting.md)。
 
 在 [GitHub Releases](https://github.com/leoninew/conflua/releases/latest) 的 Assets 中选择 `conflua-<version>-windows-x64.zip`。双击解压目录中的 `conflua-gui.exe`；保留同一目录下的 `conflua.exe` 和 `_internal/`。运行 Conflua 不需要另装 Python 或 Node.js。
 

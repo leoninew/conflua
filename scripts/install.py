@@ -21,9 +21,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-CLIENTS = ("claude", "codex", "grok")
+CLIENTS = ("claude", "codex", "grok", "agy")
 COMMAND_TIMEOUT_SECONDS = 120
-DEFAULT_HOME_SUFFIXES = {"claude": ".claude", "codex": ".codex", "grok": ".grok"}
+DEFAULT_HOME_SUFFIXES = {
+    "claude": ".claude",
+    "codex": ".codex",
+    "grok": ".grok",
+    "agy": ".gemini",
+}
 SAFE_SKILL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 
@@ -157,8 +162,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.print_help()
         return 0
     config = configured_release()
-    if args.strict and any((args.claude, args.codex, args.grok)):
-        parser.error("--strict 不能与显式客户端选择同时使用")
     if args.command in {"check", "list"} and args.dry_run:
         parser.error("--dry-run 只能用于 apply 或 remove")
 
@@ -182,6 +185,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         requested, explicit = requested_clients(args)
         targets, selection = select_targets(target_config, requested, explicit, args.strict)
         outcomes.extend(selection)
+        if not targets:
+            return 0
         if isinstance(target_config, PluginConfig):
             exit_code = manage_plugin(
                 config.plugins, args.command, targets, args.dry_run, outcomes
@@ -201,14 +206,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="管理本地 plugin 或独立 skill 到已安装的 Claude、Codex、Grok 客户端。"
+        description="管理本地 plugin 或独立 skill 到已安装的 Claude、Codex、Grok、Antigravity 客户端。"
     )
     parser.add_argument("asset", nargs="?", choices=("plugin", "skill"), help="要管理的资产类型")
     parser.add_argument("command", nargs="?", choices=("check", "list", "apply", "remove"))
     parser.add_argument("--claude", action="store_true", help="仅选择 Claude Code")
     parser.add_argument("--codex", action="store_true", help="仅选择 Codex")
     parser.add_argument("--grok", action="store_true", help="仅选择 Grok Build")
-    parser.add_argument("--strict", action="store_true", help="写入前要求三个客户端均可用")
+    parser.add_argument("--agy", action="store_true", help="仅选择 Antigravity CLI (agy)")
+    parser.add_argument("--strict", action="store_true", help="所选客户端任一缺失时直接报错，不跳过")
     parser.add_argument(
         "--dry-run", action="store_true", help="规划 apply 或 remove，不修改本机状态"
     )
@@ -225,19 +231,21 @@ def select_targets(
     requested: Sequence[str],
     explicit: bool,
     strict: bool,
-    find_command: Callable[[str], str | None] = shutil.which,
+    find_command: Callable[[str], str | None] | None = None,
 ) -> tuple[list[ClientTarget], list[Outcome]]:
+    del explicit
+    resolver = shutil.which if find_command is None else find_command
     missing: list[str] = []
     ready: list[ClientTarget] = []
     outcomes: list[Outcome] = []
+    asset = "plugin" if isinstance(config, PluginConfig) else "skill"
     for client in requested:
-        executable = find_command(config.executables[client])
+        executable = resolver(config.executables[client])
         if executable is None:
             detail = f"{config.executables[client]} command is not installed"
-            if explicit or strict:
+            if strict:
                 missing.append(f"{client}: {detail}")
             else:
-                asset = "plugin" if isinstance(config, PluginConfig) else "skill"
                 logging.warning(
                     "client=%s asset=%s action=skip reason=%s",
                     client,
@@ -253,7 +261,12 @@ def select_targets(
             "required client commands are unavailable: " + "; ".join(missing)
         )
     if not ready:
-        raise SyncError("no selected client command is installed")
+        if strict:
+            raise SyncError("no selected client command is installed")
+        logging.warning(
+            "asset=%s action=skip reason=no selected client command is installed",
+            asset,
+        )
     return ready, outcomes
 
 
@@ -398,6 +411,8 @@ def validate_plugin_sources(config: PluginConfig, clients: Iterable[str]) -> Non
             raise SyncError(
                 f"Codex manifest must declare skills as ./skills/: {manifest}"
             )
+    if "agy" in selected:
+        validate_manifest(config.package / "plugin.json", config.plugin_name, "Antigravity")
     if "claude" in selected:
         validate_marketplace(config, "claude")
     if "codex" in selected:
@@ -490,7 +505,24 @@ def plan_plugin(
         return plan_claude(config, target, runner)
     if target.name == "codex":
         return plan_codex(config, target, runner)
+    if target.name == "agy":
+        return plan_agy(config, target, runner)
     return plan_grok(config, target, runner)
+
+
+def plan_agy(
+    config: PluginConfig, target: ClientTarget, runner: CommandRunner
+) -> ClientPlan:
+    runner.change(target, ("plugin", "validate", str(config.package)))
+    commands = (
+        Command(
+            ("plugin", "install", str(config.package)),
+            f"install or refresh plugin {config.plugin_name}",
+        ),
+    )
+    return ClientPlan(
+        "agy", commands, ("plugin", "list", "--json"), config.plugin_name
+    )
 
 
 def plan_claude(
@@ -736,6 +768,21 @@ def plan_plugin_removal(
                 ),
             )
             if codex_has_plugin(installed, config, selector)
+            else ()
+        )
+    elif target.name == "agy":
+        selector = config.plugin_name
+        installed = records(
+            runner.inspect(target, ("plugin", "list", "--json")), "plugins"
+        )
+        commands = (
+            (
+                Command(
+                    ("plugin", "uninstall", selector),
+                    f"uninstall plugin {selector}",
+                ),
+            )
+            if has_field_value(installed, "name", selector)
             else ()
         )
     else:

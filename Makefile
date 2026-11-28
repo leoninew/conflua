@@ -30,12 +30,10 @@ deps:
 	cd web && $(PNPM) install --frozen-lockfile
 
 install:
-	uv run --locked python scripts/install.py plugin check --codex
-	uv run --locked python scripts/install_agy.py check
+	uv run --locked python scripts/install.py plugin check --codex --agy
 	uv tool install --editable . --force
 	conflua --help
-	uv run --locked python scripts/install.py plugin apply --codex
-	uv run --locked python scripts/install_agy.py apply
+	uv run --locked python scripts/install.py plugin apply --codex --agy
 	@printf "Restart Codex/Antigravity sessions to load the installed MCP and skill.\n"
 
 check:

@@ -23,9 +23,12 @@ uv run --locked --no-sync python scripts/version-calc.py --no-dry-run
 
 “关于”通过 `/api/app` 读取当前服务代码的 `__version__`。源码运行、wheel 安装和 WebView EXE 使用同一规则，版本随代码发布；本机另一个 tool 或虚拟环境的安装元数据不参与取值。`make binary` 会校验运行版本与项目版本、发布 tag 一致，ZIP 文件名沿用项目版本。
 
-## GitHub Release
+## GitHub Release 与持续构建
 
-[Build desktop](../../.github/workflows/build-desktop.yml) 支持 `v*` tag push 自动发布，或手动 `workflow_dispatch` 并填写已有版本 tag。工作流分别在 Windows x64、macOS Intel（`macos-15-intel`）和 macOS Apple Silicon（`macos-15`）runner 检出该 tag，执行 `make deps`、`make check`、`make test`、`make binary`。构建验证包含冻结 CLI 的 `--help`，macOS 还检查入口架构及 bundle 元数据。三个构建全部成功后，同一发布 job 将三个已验证 ZIP 上传到 GitHub Release 的 **Assets**；对应 run 的 **Artifacts** 也保留下载。
+[Build desktop](../../.github/workflows/build-desktop.yml) 支持三类触发：
+
+- `develop` 分支 `push`：在 Windows x64、macOS Intel（`macos-15-intel`）和 macOS Apple Silicon（`macos-15`）runner 上检出当前提交，依次执行 `make deps`、版本一致性校验、`make check`、`make test`、`make binary` 与平台产物核验，但不上传 Actions Artifacts、也不发布 GitHub Release（同一分支并发推送自动取消旧运行）。
+- `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全部三平台构建与验证后，将三个已验证 ZIP 上传为 Actions Artifacts 并由同一发布 job 挂到 GitHub Release 的 **Assets**。
 
 tag 必须等于 `pyproject.toml` 的版本前加 `v`。首次创建 Release，重跑时复用该 Release 并覆盖同名 ZIP。各平台 ZIP 在仓库页的 **Releases** 下载，**Packages** 用于独立的包仓库。
 
