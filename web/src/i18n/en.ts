@@ -563,8 +563,11 @@ export default {
     navigation: "Main navigation",
   },
   terminal: {
+    label: "Terminal",
+    view: "View",
     open: "View terminal",
     openMember: "View live output for {name}",
+    message: "Send message",
     title: "{name} · Live output",
     connecting: "Connecting to live output…",
     waiting: "Connected to live output. Waiting for agent activity…",

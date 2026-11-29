@@ -1,5 +1,5 @@
 # Task / 子任务 T03：前端极简只读 `xterm.js` 抽屉与全运行时成员入口
-最后修改时间: 2026-11-29 17:50:30
+最后修改时间: 2026-11-29 20:46:07
 
 ## Review status / 审查状态
 
@@ -47,9 +47,9 @@ Accepted
    - 二进制帧转 `Uint8Array` 回调 `onOutput(bytes)`，文本帧解析 `ready`（`{ runtime, sessionId, hasHistory }`）、`error`（`{ code, message }`）、`pong`；`close()` 幂等清理。
 2. **极简只读终端抽屉（`web/src/domains/room/MemberTerminalDrawer.vue` + `member-terminal.css`）**：
    - Props：`open: boolean`、`roomId: string`、`channelId: string`、`member?: Member`、`sessionName?: string`、`runtime?: AgentRuntime`、`interrupting?: boolean`；
-   - Emits：`close: []`、`interrupt: [member: Member]`；
+   - Emits：`close: []`、`interrupt: [member: Member]`、`message: [member: Member]`；
    - 布局：`reka-ui` `DialogRoot / DialogPortal / DialogOverlay / DialogContent` 右侧滑出，默认 `width: min(880px, 85vw)`，全屏 `100vw`，移动端（`<= 720px`）自动 `100vw`；**`Esc` 键直接自然关闭抽屉**；
-   - 顶栏：`MemberIdentity` + 实时状态标签 + 动作区（忙碌态「打断」、「清屏」、「重新连接」、「全屏/还原」、「关闭」）；
+   - 顶栏：`MemberIdentity` + 实时状态标签 + 动作区（按序：「发送消息」`chat`、「打断」忙碌态警告红 `stop`、「清屏」`eraser`、「全屏/还原」、「关闭」；顶栏不常驻「重新连接」图标，仅在断连/报错提示条中保留「重新连接」按钮）；点击「发送消息」后跳过关闭自动回焦、关闭抽屉、调用 `RoomComposer.focusMember(member.id)` 选中该成员并聚焦消息输入框；
    - 只读 `xterm.js` 实例：
      - `disableStdin: true`、`cursorBlink: false`、`cursorInactiveStyle: "none"`、`scrollback: 5000`、`fontSize: 13`、`fontFamily: "Cascadia Mono, Cascadia Code, Consolas, Liberation Mono, monospace"`、高对比度深色 16 色主题；
      - 串行 `writeQueue` + `terminal.write(chunk, cb)` 逐块排空（累计超 `4 MiB` 安全丢弃防卡死），队列排空时追加 `\x1b[?25l` 保持光标隐藏；
@@ -57,7 +57,7 @@ Accepted
      - 空态/加载态/错误态提示：连接中显示 `terminal.connecting`，收到 `ready` 且尚未收到字节显示轻提示 `terminal.waiting`（首块字节到达后自动消失），断开/错误展示清晰文案与「重新连接」按钮；
      - 切换 `member.id` / `member.sessionId` 时断开旧连接、清空待写队列、`terminal.reset()` 并重连；关闭或卸载彻底释放 Socket、`ResizeObserver` 与 `Terminal`。
 3. **全运行时成员入口与房间联动（`MemberPanel.vue`、`MessageDetails.vue`、`RoomPage.vue`）**：
-   - 左侧成员树（`MemberPanel.vue`）与右侧详情页（`MessageDetails.vue`）对所有 `kind === "agent" && !deletedAt && Boolean(sessionId)` 的成员展示「查看终端」入口（Codex 与 Antigravity 全部可用）；
+   - 对所有 `kind === "agent" && !deletedAt && Boolean(sessionId)` 的成员，左侧成员树（`MemberPanel.vue`）提供「查看终端」图标按钮，右侧详情页（`MessageDetails.vue`）在推理强度下方的「终端」行提供「查看」按钮。两个入口均支持 Codex 与 Antigravity；
    - `RoomPage.vue` 维护 `terminalMemberId`，`computed` 实时跟踪 `snapshot.members` 中对应成员状态；切房间/切频道或目标成员删除/解绑时自动清空关闭抽屉；移动端从左侧导航点击「查看终端」同步 `closeNavigation()`；透传 `interruptMember`。
 
 ## Implementation outline / 实施安排
@@ -99,6 +99,7 @@ Accepted
 | 2026-11-29 17:37:30 | `T03-20261129-dev3-01` / 开发3（`0SCG7650C00X0`） | 响应用户 `seq: 38` 反馈，将终端顶栏「打断」按钮由带边框文字胶囊统一改为 `AppIcon name="stop"`（`CircleStop`）的 `28x28` 极简图标按钮（柔和红色语义，与清屏/重连/全屏/关闭视觉一致）；前端 `typecheck`/`lint`/`format`/`test`/`build` 复验全绿。 | `web/src/components/AppIcon.vue`、`web/src/domains/room/MemberTerminalDrawer.vue`、`web/src/domains/room/member-terminal.css` |
 | 2026-11-29 17:44:00 | `T03-20261129-dev3-02` / 开发3（`0SCG7650C00X0`） | 核对方案修订 `2`（方案 A：抽屉外壳与 `xterm.js` 画布跟随 Conflua 明暗主题实时切换）与增量范围无误，正式接收并开工。 | `docs/task/20261129-member-session-terminal/T03-web-readonly-xterm-drawer-and-entry.md` |
 | 2026-11-29 17:50:30 | `T03-20261129-dev3-02` / 开发3（`0SCG7650C00X0`） | 完成方案修订 `2`（方案 A 明暗主题实时跟随）全部实现、单测补充与前端门禁验证（`typecheck`/`lint`/`format`/`test`/`build` 全绿、332 用例零告警），提交增量交付待架构审查。 | `docs/task/20261129-member-session-terminal/T03-web-readonly-xterm-drawer-and-entry.md` |
+| 2026-11-29 19:42:00 | 架构（`0SCED688400KC`） | 响应用户 `seq: 68`/`69`/`71`/`72`/`76` 后续微调：① 顶栏首位新增「发送消息」（`chat`）图标按钮（关闭抽屉、跳过自动回焦、勾选该成员并聚焦消息输入框）；② 移除顶栏常驻「重新连接」图标（仅在断连/报错提示条中保留重连按钮）；③ 顶栏动作按序定型为「发送消息 → 打断（忙碌态）→ 清屏 → 全屏 → 关闭」。 | `MemberTerminalDrawer.vue`、`RoomComposer.vue`、`RoomPage.vue`、`zh-CN.ts`、`en.ts` |
 
 ## Delivery and review / 交付与审查
 

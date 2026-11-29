@@ -540,8 +540,11 @@ export default {
     navigation: "主导航",
   },
   terminal: {
+    label: "终端",
+    view: "查看",
     open: "查看终端",
     openMember: "查看 {name} 的实时输出",
+    message: "发送消息",
     title: "{name} · 实时输出",
     connecting: "正在连接实时输出…",
     waiting: "已接入实时输出，等待智能体新活动…",

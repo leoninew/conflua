@@ -31,16 +31,6 @@
           class="detail-heading-actions"
         >
           <button
-            v-if="canOpenMemberTerminal(member)"
-            type="button"
-            class="detail-action-link"
-            :aria-label="t('terminal.openMember', { name: member.name })"
-            :title="t('terminal.openMember', { name: member.name })"
-            @click="$emit('openTerminal', member)"
-          >
-            {{ t("terminal.open") }}
-          </button>
-          <button
             type="button"
             class="detail-action-link"
             :disabled="busy"
@@ -179,6 +169,20 @@
               >
                 {{ memberReasoningEffortText }}
               </dd>
+              <template v-if="canOpenMemberTerminal(member)">
+                <dt>{{ t("terminal.label") }}</dt>
+                <dd>
+                  <button
+                    type="button"
+                    class="detail-action-link"
+                    :aria-label="t('terminal.openMember', { name: member.name })"
+                    :title="t('terminal.openMember', { name: member.name })"
+                    @click="$emit('openTerminal', member)"
+                  >
+                    {{ t("terminal.view") }}
+                  </button>
+                </dd>
+              </template>
             </template>
           </dl>
         </section>

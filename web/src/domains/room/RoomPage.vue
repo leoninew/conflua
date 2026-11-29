@@ -319,6 +319,7 @@
     :interrupting="Boolean(terminalMember && interruptingMemberIds.includes(terminalMember.id))"
     @close="closeMemberTerminal"
     @interrupt="interruptMember"
+    @message="messageTerminalMember"
   />
 </template>
 
@@ -1434,6 +1435,12 @@
 
   function closeMemberTerminal(): void {
     terminalMemberId.value = undefined;
+  }
+
+  async function messageTerminalMember(member: Member): Promise<void> {
+    closeMemberTerminal();
+    await nextTick();
+    await composer.value?.focusMember(member.id);
   }
 
   function openMemberGroup(group?: MemberGroup, parentGroupId: string | null = null): void {

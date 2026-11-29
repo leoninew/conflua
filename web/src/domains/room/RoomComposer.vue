@@ -670,7 +670,13 @@
     editor.value?.focus();
   }
 
-  defineExpose({ reset, quote, selectOnlyMember, selectMember, selectGroup });
+  async function focusMember(memberId: string): Promise<void> {
+    selectOnlyMember(memberId);
+    await nextTick();
+    editor.value?.focus();
+  }
+
+  defineExpose({ reset, quote, selectOnlyMember, selectMember, selectGroup, focusMember });
 </script>
 
 <style scoped>

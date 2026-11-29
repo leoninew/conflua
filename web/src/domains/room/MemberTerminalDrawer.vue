@@ -32,6 +32,16 @@
           </div>
           <div class="member-terminal-actions">
             <button
+              v-if="member && member.kind === 'agent' && !member.deletedAt"
+              type="button"
+              class="icon-button member-terminal-action-button"
+              :aria-label="t('terminal.message')"
+              :title="t('terminal.message')"
+              @click="handleMessageMember"
+            >
+              <AppIcon name="chat" />
+            </button>
+            <button
               v-if="member && member.presence === 'busy'"
               type="button"
               class="icon-button member-terminal-action-button member-terminal-interrupt-button"
@@ -50,15 +60,6 @@
               @click="clear"
             >
               <AppIcon name="eraser" />
-            </button>
-            <button
-              type="button"
-              class="icon-button member-terminal-action-button"
-              :aria-label="t('terminal.reconnect')"
-              :title="t('terminal.reconnect')"
-              @click="reconnect"
-            >
-              <AppIcon name="refresh" />
             </button>
             <button
               type="button"
@@ -157,11 +158,13 @@
   const emit = defineEmits<{
     close: [];
     interrupt: [member: Member];
+    message: [member: Member];
   }>();
 
   const { t } = useI18n();
   const terminalHost = ref<HTMLElement | null>(null);
   let previousFocus: HTMLElement | null = null;
+  let skipRestoreFocus = false;
 
   const {
     status,
@@ -196,11 +199,20 @@
     () => props.open,
     (open) => {
       if (open) {
+        skipRestoreFocus = false;
         previousFocus =
           document.activeElement instanceof HTMLElement ? document.activeElement : null;
       }
     },
   );
+
+  function handleMessageMember(): void {
+    if (!props.member || props.member.kind !== "agent" || props.member.deletedAt) {
+      return;
+    }
+    skipRestoreFocus = true;
+    emit("message", props.member);
+  }
 
   function handleOpenChange(nextOpen: boolean): void {
     if (!nextOpen) {
@@ -224,6 +236,11 @@
   }
 
   function restoreFocus(event: Event): void {
+    if (skipRestoreFocus) {
+      event.preventDefault();
+      skipRestoreFocus = false;
+      return;
+    }
     if (previousFocus?.isConnected) {
       event.preventDefault();
       previousFocus.focus({ preventScroll: true });

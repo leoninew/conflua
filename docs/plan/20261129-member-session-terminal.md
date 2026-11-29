@@ -1,5 +1,5 @@
 # 计划：成员实时终端输出抽屉查看能力（真身长连接只读 ANSI 流）
-最后修改时间: 2026-11-29 18:14:00
+最后修改时间: 2026-11-29 20:46:07
 
 ## 审查状态
 
@@ -100,12 +100,12 @@ Antigravity ACP   ──(ManagedAcpSession 回调)───▶ AcpAnsiFormatter 
   - 内置递增 `connectionGeneration` 严格隔离旧连接迟到回调；分发 `onOutput(bytes: Uint8Array)`、`onReady(info)`、`onError(code, message)`、`onClose()`；`close()` 幂等清理。
 - **只读终端抽屉（`web/src/domains/room/MemberTerminalDrawer.vue` + `member-terminal.css`）**：
   - 基于 `reka-ui` `DialogRoot / DialogPortal / DialogOverlay / DialogContent` 右侧滑出：默认 `width: min(880px, 85vw)`，全屏 `100vw`，移动端（`<= 720px`）自动 `100vw`；**`Esc` 键直接顺滑关闭抽屉**；
-  - 顶栏：`MemberIdentity` + 实时状态标签（`sidebar.${member.presence}`）+ 动作按钮组：
-    - 忙碌态快捷「打断」（仅 `member.presence === "busy"`，采用 `AppIcon name="stop"` 极简图标按钮，复用现有 `interruptMember`）
+  - 顶栏：`MemberIdentity` + 实时状态标签（`sidebar.${member.presence}`）+ 动作按钮组（按序排列）：
+    - 「发送消息」（`AppIcon name="chat"`，置于首位；点击后关闭终端抽屉并跳过默认回焦，自动在聊天室消息栏勾选该成员并聚焦输入框，避免在抽屉内重复绘制文本框）
+    - 忙碌态快捷「打断」（仅 `member.presence === "busy"`，采用 `AppIcon name="stop"` 极简警告红图标按钮，复用现有 `interruptMember`）
     - 「清屏」（`terminal.clear()` + 重新写入 `\x1b[?25l`）
-    - 「重新连接」
     - 「全屏 / 还原」
-    - 「关闭」
+    - 「关闭」（移除顶栏常驻「重新连接」图标，仅在画布断连/报错提示条内保留「重新连接」按钮，避免与底层会话恢复心智混淆）
   - 主题搭配（方案修订 `2`，`seq: 42` 用户拍板采用方案 A）：
     - **抽屉外壳全面复用 Conflua 主题变量**：顶栏（`--card`）、主画布容器（`--background`）、文字（`--foreground` / `--muted-foreground`）、边框（`--border`）、悬停底（`--muted`）、打断与错误语义（`--destructive`）、状态/提示弹层（`--popover`）均随 `:root` / `.dark` 自动切换；
     - **只读 `xterm.js` 画布提供明/暗双套高对比度 16 色 ANSI 调色板**（浅色底 `#f5f7fa` 对齐 `--background: hsl(216 33% 97%)`，配深石板正文 `#0f172a` 与深青/深琥珀/深翠绿/深紫红/深红/柔和灰思考；深色底 `#0f1115` 对齐 `.dark --background: hsl(220 18% 7%)`，配高对比亮色 16 色），并监听 `document.documentElement` 的 `data-theme`/`class` 变化实时更新 `terminal.options.theme`，无需重连且保留已渲染内容；
@@ -117,11 +117,14 @@ Antigravity ACP   ──(ManagedAcpSession 回调)───▶ AcpAnsiFormatter 
     - 切换 `member.id`/`member.sessionId` 时清理旧连接、清空队列、`terminal.reset()` 并重新建连；打开抽屉时通过 `@open-auto-focus` 聚焦抽屉自身避免误触成员 tooltip；关闭或卸载彻底释放 Socket、`ResizeObserver`、`MutationObserver` 与 `Terminal`。
 - **全运行时成员入口集成**：
   - `MemberPanel.vue`：所有 `kind === "agent" && !deletedAt && Boolean(sessionId)` 的成员行操作区增加紧凑「查看终端」图标按钮（`AppIcon name="terminal"`，`@click.stop="$emit('openTerminal', item.value.member)"`），不破坏点击筛选与拖拽排序；
-  - `MessageDetails.vue`：成员详情标题操作区左侧增加「查看终端」按钮（对上述同一条件显示）；
+  - `MessageDetails.vue`：成员详情在推理强度下方单独显示「终端」一行，点击该行的「查看」按钮打开抽屉（对上述同一条件显示）；
   - `RoomPage.vue`：维护 `terminalMemberId`，切换房间/频道或目标成员被删除/解绑时自动关闭抽屉，移动端从左侧导航点击「查看终端」顺带关闭导航抽屉，透传 `interruptMember`。
-- **冻结全部 15 项双语 i18n Key（写入 `web/src/i18n/{zh-CN,en}.ts`）**：
+- **双语终端文案（`web/src/i18n/{zh-CN,en}.ts`）**：
+  - `terminal.label`：「终端」 / 「Terminal」
+  - `terminal.view`：「查看」 / 「View」
   - `terminal.open`：「查看终端」 / 「View terminal」
   - `terminal.openMember`：「查看 {name} 的实时输出」 / 「View live output for {name}」
+  - `terminal.message`：「发送消息」 / 「Send message」
   - `terminal.title`：「{name} · 实时输出」 / 「{name} · Live output」
   - `terminal.connecting`：「正在连接实时输出…」 / 「Connecting to live output…」
   - `terminal.waiting`：「已接入实时输出，等待智能体新活动…」 / 「Connected to live output. Waiting for agent activity…」
@@ -237,6 +240,7 @@ flowchart LR
 | 2026-11-29 17:42:00 | T03 | `T03-20261129-dev3-02` | 开发3（`0SCG7650C00X0`） | 依据用户 `seq: 42` 批准方案 A（终端外壳与画布双跟随主题），方案升至修订 2，派发前端主题联动增量调整。 |
 | 2026-11-29 17:52:00 | T03 | `T03-20261129-dev3-02` | 架构 | 复审并通过 T03 修订 2（方案 A 主题联动）交付，45 文件 332 项 Vitest 与前端构建全绿，状态置为 `accepted`。 |
 | 2026-11-29 18:14:00 | T04 | `T04-20261129-qa-01` | 架构 | 终审并通过 T04 全仓门禁、双运行时端到端验收与修订 2 主题补验，验证报告转 `Accepted`，`T04` 状态置为 `accepted`，全部任务收官。 |
+| 2026-11-29 19:42:00 | T03 | 后续体验微调 | 架构 | 依据用户 `seq: 68`/`69`/`71`/`72`/`76` 确认，在终端抽屉顶栏首位新增「发送消息」图标（关闭抽屉并选人聚焦输入框），移除顶栏常驻「重新连接」图标（保留断连提示条重连入口），并同步更新总计划与 `T03` 文档。 |
 
 ## 检查与验证安排
 
