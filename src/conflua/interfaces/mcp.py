@@ -67,6 +67,7 @@ WRITE_TOOLS = frozenset(
         "member_group_update",
         "member_group_delete",
         "member_interrupt",
+        "member_resume",
         "member_model_update",
         "member_remove",
         "member_bind",
@@ -196,6 +197,7 @@ class ConfluaMCPServer(MCPServer[None]):
             "member_group_delete",
             "member_bind",
             "member_unbind",
+            "member_resume",
             "member_model_update",
             "member_remove",
             "session_create",
@@ -249,7 +251,8 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "handle session closure via session_get/session_close instead of repeating removal. "
             "member_group_delete and channel_archive also accept close_session=false. "
             "Use member_unbind and member_bind to rebind an existing member without changing its "
-            "ID, and member_interrupt / member_model / member_model_update for runtime control. "
+            "ID, and member_interrupt / member_resume / member_model / member_model_update "
+            "for runtime control. "
             "Use channel_skills(channel_id, runtime=...) and member_mcp(channel_id, member_id) "
             "to inspect available capabilities. Publish explicit messages with member or group "
             "IDs and optional capabilities (skill/mcp_server); ordinary model output is not "
@@ -387,12 +390,16 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                     "member_remove",
                     "session_close",
                 },
-                idempotent_hint=read_only or name in {"message_publish", "image_upload"},
+                idempotent_hint=read_only
+                or name in {"message_publish", "image_upload", "member_resume"},
                 open_world_hint=name
                 in {
+                    "channel_archive",
                     "message_publish",
                     "member_sessions",
                     "member_add",
+                    "member_group_delete",
+                    "member_resume",
                     "member_remove",
                     "member_bind",
                     "session_create",

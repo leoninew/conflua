@@ -474,6 +474,9 @@
       }
       return t("session.unavailable");
     }
+    if (session.presence === "offline") {
+      return t("sidebar.offline");
+    }
     return t(session.presence === "busy" ? "session.busy" : "session.idle");
   }
 

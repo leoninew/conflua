@@ -23,8 +23,10 @@ import {
   fetchRooms,
   fetchRoomSkills,
   fetchMemberModels,
+  fetchCodexSession,
   updateMemberModel,
   interruptRoomMember,
+  resumeRoomMember,
   postRoomMessage,
   removeRoomMember,
   saveRoomMemberGroup,
@@ -596,5 +598,49 @@ describe("room API", () => {
         params: { runtime: "antigravity" },
       }),
     );
+  });
+
+  it("posts to the member resume route and validates receipt and offline session lookup", async () => {
+    const snapshot = roomFixture();
+    const receipt = {
+      ...snapshot.members[0],
+      presence: "available" as const,
+      metadata: {
+        room: snapshot.room,
+        members: snapshot.members,
+        groups: snapshot.groups,
+        sessions: snapshot.sessions,
+        eventId: snapshot.eventId,
+        summary: snapshot.summary,
+      },
+    };
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: receipt,
+      headers: { "content-type": "application/json" },
+      status: 200,
+      statusText: "OK",
+    }));
+
+    await expect(resumeRoomMember("room-1", "frontend-worker", "ch-1")).resolves.toEqual(receipt);
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "post",
+        url: "/api/channel/ch-1/member/frontend-worker/resume",
+      }),
+    );
+
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: { id: "sess-offline", archived: false, status: "offline" },
+      headers: { "content-type": "application/json" },
+      status: 200,
+      statusText: "OK",
+    }));
+    await expect(fetchCodexSession("sess-offline")).resolves.toEqual({
+      id: "sess-offline",
+      archived: false,
+      status: "offline",
+    });
   });
 });

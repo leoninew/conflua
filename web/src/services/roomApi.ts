@@ -315,7 +315,7 @@ export type MemberRemovalResult = ChangedMember & {
 export type CodexSession = {
   id: string;
   archived: boolean;
-  status: "unavailable" | "idle" | "active" | "error";
+  status: "unavailable" | "offline" | "idle" | "active" | "error";
 };
 
 function sessionPath(sessionId: string): string {
@@ -327,7 +327,7 @@ export async function fetchCodexSession(sessionId: string): Promise<CodexSession
   if (
     data?.id !== sessionId ||
     typeof data.archived !== "boolean" ||
-    !["unavailable", "idle", "active", "error"].includes(data.status)
+    !["unavailable", "offline", "idle", "active", "error"].includes(data.status)
   ) {
     throw new ApiClientError("Invalid session status response.", "contract_mismatch");
   }
@@ -627,6 +627,20 @@ export async function interruptRoomMember(
   const { data } = await apiClient.post<MemberInterruptResult>(
     roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/interrupt`),
   );
+  return data;
+}
+
+export async function resumeRoomMember(
+  roomId: string,
+  memberId: string,
+  channelId: string,
+): Promise<ChangedMember> {
+  const { data } = await apiClient.post<ChangedMember>(
+    roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/resume`),
+  );
+  if (data?.id !== memberId || !data.metadata) {
+    throw new ApiClientError("Invalid member resume receipt.", "contract_mismatch");
+  }
   return data;
 }
 

@@ -36,7 +36,7 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 
 | 动作 | MCP | CLI（原子命令） |
 | --- | --- | --- |
-| 查新建会话模型与推理强度 | `session_models(runtime=RUNTIME)` | `conflua session models [--runtime codex\|antigravity]` |
+| 查新建会话模型与推理强度 | `session_models(runtime=RUNTIME, include_all=False)` | `conflua session models [--runtime codex\|antigravity] [--all]` |
 | 查频道成员与分组 | `member_tree(channel_id=CH)` / `member_catalog(channel_id=CH)` | `conflua member list/tree/catalog --channel-id CH` |
 | 查频道候选会话 | `member_sessions(channel_id=CH, runtime=RUNTIME)` | `conflua member sessions --channel-id CH [--runtime codex\|antigravity]` |
 | 添加成员（新建/已有/未绑定） | `member_add(channel_id=CH, name=NAME, session=..., group_id=G)` | `session create` + `member create` + `member bind` |
@@ -46,12 +46,15 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 | 本机运行时排障（不连服务） | `codex_queue_list(session_id)`（Codex 等待项） | `conflua codex models/session/queue`、`conflua agy models/session` |
 | 改成员名称或分组 | `member_update(channel_id=CH, member_id=M, name=..., group_id=..., clear_group=...)` | `conflua member update M --channel-id CH [--name ...] [--group-id ...] [--ungroup]` |
 | 中断当前轮次 | `member_interrupt(channel_id=CH, member_id=M)` | `conflua member interrupt M --channel-id CH` |
+| 恢复成员已绑定的会话 | `member_resume(channel_id=CH, member_id=M)` | `conflua member resume M --channel-id CH` |
 | 查/改模型与推理强度 | `member_model` / `member_model_update(channel_id=CH, member_id=M, session_id=S, model=..., reasoning_effort=...)` | `conflua member model M` / `member model-update M --session-id S -m MODEL [--reasoning-effort ...]` |
 | 移除成员 / 关闭孤儿会话 | `member_remove(channel_id=CH, member_id=M, close_session=True\|False)` / `session_close(session_id)` | `conflua member delete M --channel-id CH` / `conflua session close S` |
 
+- `session_models` 默认按全局偏好中的可用模型列表过滤。传 `include_all=True`（CLI `--all`）可查询运行时提供的全部模型。
 - 改绑先 `member_unbind` 再 `member_bind`（Antigravity 须传 `runtime="antigravity"`）；新绑定失败不恢复旧绑定；同频道不可重复绑定同一会话。
+- Antigravity 没有托管连接时显示 `offline`。`member_resume` 恢复原绑定会话，已在线或忙碌时直接返回并保留当前轮次。原会话已归档或失效时返回错误，恢复操作只适用于原会话。
 - `member_remove` 返回 `outcome: partial` 时成员已删，不要重复移除，仅按 `error.sessionClose` 处理原 `sessionId`；仍有其他绑定不会强关，`unknown` 先查 `session_get`，勿盲目重试 close。
-- 关闭语义：Codex 通过共享 daemon 归档并卸载；Antigravity 关闭托管 ACP worker；均保留历史，关闭前服务端会复核全部绑定（含归档频道），不支持强关或永久删除。
+- Codex 通过共享 daemon 归档并卸载，Antigravity 关闭托管 ACP worker。两者均保留历史。服务端在关闭前只复核活跃频道的绑定。
 - `member_add` 返回 `member_add_failed` 且 `outcome: partial` 时会话已建、成员回滚，改用 `session={"kind": "existing", "id": SESSION_ID, "runtime": RUNTIME}` 继续，勿重复建会话。结果未知时不要重试写操作：用 `session_get`（含 `runtime`、`model`、`reasoningEffort`）、`member_sessions` 或 `member_tree` 核对。
 - `queue_list` 是 Conflua 未完成投递；`codex_queue_list` 是本机 Codex daemon 等待项（无正文、无需 Conflua 上下文；不支持时返回 `codex_queue_unsupported`）。Antigravity 直连 ACP 投递，无外部等待队列。`member_interrupt` 只中断当前轮次；`member_model_update` 的 `session_id` 核对绑定，模型与 `reasoning_effort` 仅影响后续轮次。
 
@@ -61,10 +64,12 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 | --- | --- | --- |
 | 读全局偏好与 Agent 配置 | `preferences_get()` | `conflua preferences get` |
 | 改语言/主题/Agent 路径与权限 | `preferences_update(language=..., theme=..., codex_path=..., codex_permission=..., antigravity_path=..., antigravity_permission=...)` | `conflua preferences update [--language ...] [--theme ...] [--codex-path ...] [--codex-permission full-access\|workspace-write\|read-only] [--antigravity-path ...] [--antigravity-permission full-access\|sandbox-auto\|accept-edits\|plan]` |
+| 配置 Agent 可用模型 | `preferences_update(codex_models=..., antigravity_models=...)` | `conflua preferences update [--codex-models IDS] [--antigravity-models IDS]` |
 | 查频道技能目录 | `channel_skills(channel_id=CH, force_reload=False, runtime=RUNTIME)` | `conflua channel skills --channel-id CH [--force-reload] [--runtime codex\|antigravity]` |
 | 查成员 MCP 服务目录 | `member_mcp(channel_id=CH, member_id=M)` | `conflua member mcp M --channel-id CH` |
 
 - 更新 Codex/Antigravity 路径或权限后，新建或后续重连的托管会话按新偏好启动。
+- `codex_models` 和 `antigravity_models` 接受模型 ID 列表。CLI 接受逗号分隔的模型 ID。传 `[]`（CLI 空字符串）恢复对应运行时的全部模型，省略该字段则保留原设置。
 - 发布消息可通过 MCP `message_publish(..., capabilities=[{"type": "skill"|"mcp_server", "id": ID, "name": NAME}])` 或 CLI `--skill ID[=NAME]` / `--mcp-server ID[=NAME]` 附带能力引用。
 
 ## 管理分组与选择接收人
@@ -84,12 +89,17 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 
 ## 管理聊天室与频道
 
-通过 `channel_list(room_id)` 按 `isDefault: true` 找默认频道，用 `member_catalog(channel_id=CH)` 找 `kind: "human"` 的“用户”真实 ID。`channel_create`（MCP 与 CLI 均）自动领号并创建一次；结果未知时用 `error.channelId` 调 `channel_get` 核对，勿重复创建或自动清 Git 目录。`channel_archive` 只归档非默认频道并保留全部记录与目录。
+通过 `channel_list(room_id)` 按 `isDefault: true` 找默认频道，用 `member_catalog(channel_id=CH)` 找 `kind: "human"` 的“用户”真实 ID。`channel_create`（MCP 与 CLI 均）自动领号并创建一次；结果未知时用 `error.channelId` 调 `channel_get` 核对，勿重复创建或自动清 Git 目录。
+
+`channel_archive` 只归档非默认频道，保留记录与目录。默认 `close_session=True`，关闭已无活跃频道绑定的关联会话。传 `close_session=False`（CLI `--no-close-session`）可保留会话。
+
+返回 `channel_archive_partial` 且 `outcome: partial` 时，频道已归档。按 `sessionCloseFailures` 逐个排查，`unknown` 先用 `session_get` 核对原会话。保持频道归档状态，单独处理未关闭的会话。
 
 | 协作动作 | MCP | CLI |
 | --- | --- | --- |
 | 聊天室生命周期 | `room_list/create/update/delete` | `conflua room list/create/update/delete` |
-| 频道生命周期与清理 | `channel_list/get/create/update/archive/delete/clear` | `conflua channel list/create ROOM`，`get/update/archive/delete CH`，`clear/snapshot/metadata/activity/events --channel-id CH` |
+| 频道生命周期与清理 | `channel_list/get/create/update/delete/clear` | `conflua channel list/create ROOM`，`get/update/delete CH`，`clear/snapshot/metadata/activity/events --channel-id CH` |
+| 归档非默认频道 | `channel_archive(channel_id=CH, close_session=True\|False)` | `conflua channel archive CH [--no-close-session]` |
 | 同伴与自身可见上下文 | `member_catalog` / `member_context(message_id\|message_seq\|keyword\|before_seq\|after_seq)` | `conflua member catalog/context --channel-id CH` |
 | 查频道消息 / 单条与历史投递 | `message_list` / `message_get(message_id\|message_seq)`（含完整 `deliveries`） | `conflua message list/get [ID \| --message-seq SEQ]/updates --channel-id CH`、`delivery list/get` |
 | 队列查询 / 清空 / 删单条 | `queue_list` / `queue_clear(clear_codex=...)` / `queue_delete(message_id\|message_seq)` | `conflua queue list/clear [--clear-codex]/delete [ID \| --message-seq SEQ]` |

@@ -42,10 +42,12 @@
           :selected-member-id="selectedMemberId"
           :selected-group-id="selectedGroupId"
           :interrupting-member-ids="interruptingMemberIds"
+          :resuming-member-ids="resumingMemberIds"
           @reorder="treeOrder = $event"
           @move-member-group="moveMemberToGroup"
           @move-group="moveGroupToParent"
           @interrupt="interruptMember"
+          @resume="resumeMember"
           @edit-member="editMember"
           @delete-member="openDelete({ kind: 'member', node: $event })"
           @select="
@@ -348,6 +350,7 @@
   import RoomWorkbench from "@/domains/room/RoomWorkbench.vue";
   import { useMessageQueue } from "@/domains/room/useMessageQueue";
   import { useMemberInterrupt } from "@/domains/room/useMemberInterrupt";
+  import { useMemberResume } from "@/domains/room/useMemberResume";
   import { useRoomPanel } from "@/domains/room/useRoomPanel";
   import { useRoomCapabilities } from "@/domains/room/useRoomCapabilities";
   import { draftSnapshot, useRoomDraft } from "@/domains/room/useRoomDraft";
@@ -474,6 +477,18 @@
     () => currentChannelId.value,
     async (roomId, channelId) => {
       await fetchRoomSessions(roomId, undefined, channelId);
+      const metadata = await loadChannelMetadata(roomId, channelId, undefined, true);
+      roomsStore.syncMetadata(metadata, channelId);
+    },
+  );
+  const { resumingMemberIds, resumeMember } = useMemberResume(
+    () => (active.value ? currentRoomId.value : undefined),
+    () => currentChannelId.value,
+    async (roomId, channelId, resumed) => {
+      if (resumed) {
+        applyResourceChange(resumed.metadata, channelId);
+        return;
+      }
       const metadata = await loadChannelMetadata(roomId, channelId, undefined, true);
       roomsStore.syncMetadata(metadata, channelId);
     },

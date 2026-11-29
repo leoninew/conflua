@@ -40,6 +40,7 @@ from conflua.application.errors.members import (
     SessionCreationRejectedError,
     SessionInterruptRejectedError,
     SessionModelRejectedError,
+    SessionResumeRejectedError,
     SessionUnavailableError,
 )
 from conflua.application.members.groups import MemberGroupService, validate_member_group
@@ -227,10 +228,12 @@ class MemberService:
             return {
                 "idle": "Antigravity 会话空闲",
                 "active": "Antigravity 会话忙碌，消息可直接投递",
+                "offline": "Antigravity 会话离线，当前未建立托管连接；可恢复会话或发送消息自动接管",
             }[info.status]
         return {
             "idle": "共享 Codex 会话空闲",
             "active": "共享 Codex 会话忙碌，消息可排队",
+            "offline": "共享 Codex 会话离线",
         }[info.status]
 
     @staticmethod
@@ -375,6 +378,73 @@ class MemberService:
             return self.driver.interrupt(session_id)
         except SessionInterruptRejectedError as exc:
             raise RoomConflictError(str(exc), code=exc.code) from exc
+
+    def resume(self, room_id: str, member_id: str) -> ChangedMember:
+        with self.scope.read() as repos:
+            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            member = active_member(repos.members.list_members(room.id, channel.id), member_id)
+            if member.kind != "agent" or not member.session_id:
+                raise RoomConflictError("该成员不支持恢复会话", code="member_resume_unsupported")
+            resolved_room_id = room.id
+            resolved_channel_id = channel.id
+            session_id = member.session_id
+            working_path = repos.channels.working_path(
+                room.id, channel.id, workspace_path=room.workspace_path
+            )
+        with self.guard.session(session_id):
+            try:
+                info = self.driver.resume_session(session_id, cwd=working_path)
+            except SessionResumeRejectedError as exc:
+                raise RoomConflictError(str(exc), code=exc.code) from exc
+            observed_at = datetime.now(UTC)
+            cutoff = observation_cutoff(observed_at)
+            activity = self.activity(info)
+            with self.scope.write() as repos:
+                members = repos.members.list_members(resolved_room_id, resolved_channel_id)
+                current = next((item for item in members if item.id == member_id), None)
+                if (
+                    current is None
+                    or current.deleted_at is not None
+                    or current.kind != "agent"
+                    or not same_session_id(current.session_id, session_id)
+                ):
+                    raise RoomConflictError(
+                        "成员会话已变化，请刷新后重试", code="session_binding_changed"
+                    )
+                for (
+                    b_room_id,
+                    b_channel_id,
+                    b_member_id,
+                    _b_name,
+                    bound_session_id,
+                ) in self._active_bindings(repos):
+                    if same_session_id(bound_session_id, session_id):
+                        member_changed, session_changed = repos.members.save_observation(
+                            b_room_id,
+                            b_channel_id,
+                            b_member_id,
+                            bound_session_id,
+                            info.presence,
+                            activity,
+                            observed_at,
+                            info.name,
+                            session_model=info.model,
+                            refresh_cutoff=cutoff,
+                            activity_source=info.runtime,
+                        )
+                        if member_changed:
+                            repos.events.append(b_room_id, b_channel_id, "member", b_member_id)
+                        if session_changed:
+                            repos.events.append(
+                                b_room_id, b_channel_id, "session", bound_session_id
+                            )
+                refreshed = active_member(
+                    repos.members.list_members(resolved_room_id, resolved_channel_id), member_id
+                )
+                return ChangedMember(
+                    **refreshed.model_dump(),
+                    metadata=build_metadata(repos, resolved_room_id, resolved_channel_id),
+                )
 
     def _model_target(self, room_id: str, member_id: str) -> tuple[str, str, AgentRuntime]:
         with self.scope.read() as repos:

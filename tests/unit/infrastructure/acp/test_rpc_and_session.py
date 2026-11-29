@@ -288,18 +288,20 @@ def test_managed_acp_session_tracks_mid_turn_steering_until_all_prompts_finish()
     turn1 = session.submit_prompt([{"type": "text", "text": "Prompt 1"}])
     assert turn1 == "acp-1"
     assert session.snapshot().status == "active"
+    assert events == [session.session_id]
 
     turn2 = session.submit_prompt([{"type": "text", "text": "Prompt 2"}])
     assert turn2 == "acp-2"
     assert session.snapshot().status == "active"
+    assert events == [session.session_id]
 
     rpc.prompt_futures[0].set_result({"stopReason": "end_turn"})
     assert session.snapshot().status == "active"
-    assert events == []
+    assert events == [session.session_id]
 
     rpc.prompt_futures[1].set_result({"stopReason": "end_turn"})
     assert session.snapshot().status == "idle"
-    assert events == [session.session_id]
+    assert events == [session.session_id, session.session_id]
 
 
 def test_managed_acp_session_cancel_model_updates_and_permission_rejection() -> None:

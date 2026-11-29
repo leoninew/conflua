@@ -203,6 +203,11 @@ class RuntimeRouter:
     def interrupt(self, thread_id: str) -> MemberInterruptResult:
         return self._adapter_for_session(thread_id).interrupt(thread_id)
 
+    def resume_session(self, session_id: str, *, cwd: str | None = None) -> SessionInfo:
+        info = self._adapter_for_session(session_id).resume_session(session_id, cwd=cwd)
+        self.register(info.id, info.runtime)
+        return info
+
     def list_models(self, *, runtime: AgentRuntime | None = None) -> list[SessionModelOption]:
         return self.adapter(runtime).list_models()
 

@@ -6,7 +6,7 @@ from pydantic import ConfigDict, Field, field_validator
 from conflua.application.dto.rooms import RoomMetadata
 from conflua.domain.rooms.models import AgentRuntime, Member, RoomModel, Session
 
-type SessionStatus = Literal["unavailable", "idle", "active", "error"]
+type SessionStatus = Literal["unavailable", "offline", "idle", "active", "error"]
 
 
 @dataclass(frozen=True)
@@ -23,7 +23,7 @@ class SessionInfo:
 
     @property
     def usable(self) -> bool:
-        return not self.archived and self.status in {"idle", "active"}
+        return not self.archived and self.status in {"idle", "active", "offline"}
 
     @property
     def unavailable_reason(self) -> str | None:
@@ -54,6 +54,8 @@ class SessionInfo:
     def presence(self) -> Literal["available", "busy", "offline", "unknown"]:
         if not self.usable:
             return "unknown"
+        if self.status == "offline":
+            return "offline"
         return "available" if self.status == "idle" else "busy"
 
 

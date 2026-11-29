@@ -706,6 +706,10 @@ class ConfluaClient:
         """Interrupt a running member turn; the server reports when it was not running."""
         return self.request("POST", f"{self._member_path(member_id)}/interrupt")
 
+    def member_resume(self, member_id: str) -> ApiResult:
+        """Resume a bound agent member's existing session without creating a new session."""
+        return self.request("POST", f"{self._member_path(member_id)}/resume")
+
     def member_model(self, member_id: str) -> ApiResult:
         """Read the bound session's model catalog, current model and reasoning effort options."""
         return self.request("GET", f"{self._member_path(member_id)}/model")

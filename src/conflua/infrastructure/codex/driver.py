@@ -51,6 +51,7 @@ from conflua.application.errors.members import (
     SessionCreationUnknownError,
     SessionInterruptRejectedError,
     SessionModelRejectedError,
+    SessionResumeRejectedError,
     SessionUnavailableError,
 )
 from conflua.application.runtimes.ports import CodexRuntimeConfig, ExternalQueueSupport
@@ -853,6 +854,71 @@ class CodexDriver:
         except Exception as exc:
             raise SessionUnavailableError(
                 "无法读取 Codex 会话", code="session_metadata_unavailable"
+            ) from exc
+
+    def resume_session(self, thread_id: str, *, cwd: str | None = None) -> SessionInfo:
+        del cwd
+        try:
+            with self._rpc() as rpc:
+                try:
+                    info = self._read_thread_summary(rpc, thread_id)
+                except RpcRejectedError as exc:
+                    if self._has_thread_history(rpc, thread_id, archived=True):
+                        raise SessionResumeRejectedError(
+                            "会话已归档，无法恢复", code="session_archived"
+                        ) from exc
+                    if not self._has_thread_history(rpc, thread_id, archived=False):
+                        raise SessionResumeRejectedError(
+                            "Codex 中不存在该会话或会话已失效", code="session_not_found"
+                        ) from exc
+                    raise SessionResumeRejectedError(
+                        "Codex 拒绝恢复该会话", code="session_resume_rejected"
+                    ) from exc
+                if not same_session_id(info.id, thread_id):
+                    raise SessionUnavailableError(
+                        "无法核验会话身份", code="session_identity_mismatch"
+                    )
+                if self._has_thread_history(rpc, thread_id, archived=True):
+                    self._clear_subscribed(thread_id)
+                    raise SessionResumeRejectedError(
+                        "会话已归档，无法恢复", code="session_archived"
+                    )
+                if info.status == "error":
+                    self._clear_subscribed(thread_id)
+                    raise SessionResumeRejectedError("会话状态异常，无法恢复", code="session_error")
+                if info.status in {"idle", "active"}:
+                    return self._ensure_subscribed(rpc, thread_id, info, resume_unloaded=False)
+                try:
+                    resumed = rpc.call(
+                        "thread/resume", {"threadId": thread_id, "excludeTurns": True}
+                    )
+                except RpcRejectedError as exc:
+                    raise SessionResumeRejectedError(
+                        "Codex 拒绝恢复该会话", code="session_resume_rejected"
+                    ) from exc
+                updated = self._session_from_resume(resumed)
+                if (
+                    updated is None
+                    or not same_session_id(updated.id, thread_id)
+                    or updated.status not in {"idle", "active"}
+                ):
+                    self._clear_subscribed(thread_id)
+                    raise SessionResumeRejectedError(
+                        "Codex 拒绝恢复该会话", code="session_resume_rejected"
+                    )
+                if self._persistent:
+                    self._mark_subscribed(thread_id)
+                return replace(updated, id=thread_id)
+        except (SessionResumeRejectedError, SessionUnavailableError):
+            raise
+        except (ProxyConfigurationError, FileNotFoundError, PermissionError) as exc:
+            raise SessionUnavailableError(
+                "Codex 共享 daemon 启动配置不可用", code="codex_daemon_unavailable"
+            ) from exc
+        except Exception as exc:
+            raise SessionUnavailableError(
+                "无法恢复 Codex 会话，请检查共享 daemon 状态后重试",
+                code="session_resume_unavailable",
             ) from exc
 
     def _confirm_interrupt(

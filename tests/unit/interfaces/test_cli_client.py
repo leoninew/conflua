@@ -172,6 +172,28 @@ def test_channel_archive_posts_status_without_requiring_room_id(
     assert json.loads(capsys.readouterr().out)["data"]["status"] == "archived"
 
 
+def test_member_resume_posts_to_channel_member_resume_route(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls: list[Request] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        calls.append(request)
+        return BufferedResponse(200, {}, b'{"id":"worker-1","presence":"available"}')
+
+    assert (
+        main(
+            ["member", "resume", "worker-1", "--channel-id", "channel-api", "-o", "json"],
+            opener=open_request,
+        )
+        == 0
+    )
+    assert [(req.get_method(), urlsplit(req.full_url).path) for req in calls] == [
+        ("POST", "/api/channel/channel-api/member/worker-1/resume"),
+    ]
+    assert json.loads(capsys.readouterr().out)["data"]["presence"] == "available"
+
+
 def test_channel_archive_preserves_partial_session_close_details(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

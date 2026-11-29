@@ -128,6 +128,12 @@ class SessionInterruptRejectedError(RuntimeError):
         self.code = code
 
 
+class SessionResumeRejectedError(RuntimeError):
+    def __init__(self, message: str, *, code: str = "session_resume_rejected") -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class SessionModelRejectedError(RuntimeError):
     def __init__(self, message: str, *, code: str) -> None:
         super().__init__(message)

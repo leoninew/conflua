@@ -222,8 +222,9 @@ def test_acp_runtime_adapter_lifecycle_activity_callback_and_models(tmp_path: Pa
             QueueRequest(text="Hello ACP", workspace_path=str(tmp_path)),
         )
         assert isinstance(receipt, DirectReceipt)
-        launched[-1].futures[0].set_result({"stopReason": "end_turn"})
         assert events == [info.id]
+        launched[-1].futures[0].set_result({"stopReason": "end_turn"})
+        assert events == [info.id, info.id]
 
         # Update model via adapter
         updated = adapter.update_model(

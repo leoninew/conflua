@@ -163,6 +163,17 @@
                       {{ t("common.edit") }}
                     </button>
                     <button
+                      v-else-if="memberSidebarAction(item.value.member) === 'resume-delete'"
+                      type="button"
+                      class="sidebar-member-action-button sidebar-member-resume-button"
+                      :disabled="busy || resumingMemberIds.includes(item.value.member.id)"
+                      :aria-label="t('sidebar.resumeMember', { name: item.value.member.name })"
+                      :title="t('sidebar.resumeMember', { name: item.value.member.name })"
+                      @click.stop="$emit('resume', item.value.member)"
+                    >
+                      {{ t("sidebar.resume") }}
+                    </button>
+                    <button
                       type="button"
                       class="sidebar-member-action-button"
                       :disabled="busy"
@@ -223,6 +234,7 @@
     selectedMemberId?: string;
     selectedGroupId?: string | null;
     interruptingMemberIds: string[];
+    resumingMemberIds: string[];
   }>();
   const emit = defineEmits<{
     addMember: [];
@@ -234,6 +246,7 @@
     moveMemberGroup: [memberId: string, groupId: string | null];
     moveGroup: [groupId: string, parentGroupId: string | null];
     interrupt: [member: Member];
+    resume: [member: Member];
     editMember: [member: Member];
     deleteMember: [member: Member];
   }>();

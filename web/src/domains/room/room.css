@@ -1323,7 +1323,8 @@
   display: flex;
   gap: 8px;
 }
-.sidebar-member-edit-button {
+.sidebar-member-edit-button,
+.sidebar-member-resume-button {
   color: hsl(var(--primary));
 }
 .sidebar-member-actions,
@@ -1331,10 +1332,9 @@
   opacity: 0;
   pointer-events: none;
 }
-.sidebar-tree-item:hover
+.sidebar-tree-item:is(:hover, :focus-within)
   .sidebar-member-controls:has(.sidebar-member-actions)
-  .sidebar-member-status,
-.sidebar-member-controls:focus-within .sidebar-member-status {
+  .sidebar-member-status {
   visibility: hidden;
 }
 .sidebar-tree-item.is-folder:has(.sidebar-group-add-button):hover .sidebar-tree-row,
@@ -1342,7 +1342,7 @@
   padding-right: 28px;
 }
 .sidebar-tree-item:hover :is(.sidebar-member-actions, .sidebar-group-add-button),
-.sidebar-member-actions:focus-within,
+.sidebar-tree-item:focus-within .sidebar-member-actions,
 .sidebar-group-add-button:focus-visible {
   opacity: 1;
   pointer-events: auto;

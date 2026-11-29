@@ -189,7 +189,11 @@ class ManagedAcpSession:
             {"sessionId": self.session_id, "prompt": blocks},
         )
         with self._lock:
+            became_active = not self._pending_prompts
             self._pending_prompts[req_id] = future
+        if became_active and self._on_activity_change is not None:
+            with suppress(Exception):
+                self._on_activity_change(self.session_id)
 
         def _finish(completed: Future[dict[str, Any]]) -> None:
             became_idle = False

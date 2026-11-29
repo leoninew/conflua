@@ -31,6 +31,7 @@ from conflua.application.errors.members import (
     SessionCreationUnknownError,
     SessionInterruptRejectedError,
     SessionModelRejectedError,
+    SessionResumeRejectedError,
     SessionUnavailableError,
 )
 from conflua.application.runtimes.ports import SubmissionReceipt
@@ -244,7 +245,7 @@ class AcpRuntimeAdapter:
                     id=summary.session_id,
                     provider=self.runtime,
                     name=summary.title,
-                    status="idle",
+                    status="offline",
                     archived=False,
                     cwd=summary.cwd,
                     runtime=self.runtime,
@@ -275,7 +276,7 @@ class AcpRuntimeAdapter:
             id=session_id,
             provider=self.runtime,
             name=summary.title,
-            status="idle",
+            status="offline",
             archived=False,
             cwd=summary.cwd,
             runtime=self.runtime,
@@ -408,7 +409,7 @@ class AcpRuntimeAdapter:
                     id=sid,
                     provider=self.runtime,
                     name=summary.title,
-                    status="idle",
+                    status="offline",
                     archived=False,
                     cwd=summary.cwd,
                     runtime=self.runtime,
@@ -431,6 +432,44 @@ class AcpRuntimeAdapter:
             raise SessionUnavailableError(
                 f"无法确认 {self._dialect.display_name} 轮次已打断，请检查会话状态",
                 code="session_interrupt_unknown",
+            ) from exc
+
+    def resume_session(self, session_id: str, *, cwd: str | None = None) -> SessionInfo:
+        with self._lock:
+            worker = self._workers.get(session_id)
+        if worker is not None and worker.is_alive:
+            return worker.snapshot()
+        try:
+            summary = self._find_summary(session_id)
+            if summary is None:
+                raise SessionResumeRejectedError(
+                    f"{self._dialect.display_name} 中不存在该会话或会话已失效",
+                    code="session_not_found",
+                )
+            resolved_cwd = cwd or summary.cwd
+            if resolved_cwd is None:
+                raise SessionResumeRejectedError(
+                    f"无法定位 {self._dialect.display_name} 会话工作目录",
+                    code="session_not_found",
+                )
+            worker = self._open_worker(session_id, resolved_cwd)
+            return worker.snapshot()
+        except (SessionResumeRejectedError, SessionUnavailableError):
+            raise
+        except AcpRejectedError as exc:
+            raise SessionResumeRejectedError(
+                f"{self._dialect.display_name} 拒绝恢复会话：{exc}",
+                code="session_resume_rejected",
+            ) from exc
+        except (AcpConfigurationError, FileNotFoundError, PermissionError) as exc:
+            raise SessionUnavailableError(
+                f"{self._dialect.display_name} CLI 启动配置不可用",
+                code=self._dialect.unavailable_error_code,
+            ) from exc
+        except Exception as exc:
+            raise SessionUnavailableError(
+                f"无法恢复 {self._dialect.display_name} 会话，请检查运行时状态后重试",
+                code="session_resume_unavailable",
             ) from exc
 
     # -- AgentRuntimeAdapter: Models ---------------------------------------

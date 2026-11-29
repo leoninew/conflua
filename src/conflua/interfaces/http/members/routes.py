@@ -134,6 +134,15 @@ def interrupt_member(
     return service.interrupt(room_id, member_id)
 
 
+@router.post("/member/{member_id}/resume")
+def resume_member(
+    member_id: str,
+    room_id: IndependentRoomIdDependency,
+    service: MemberServiceDependency,
+) -> ChangedMember:
+    return service.resume(room_id, member_id)
+
+
 @router.get("/member/{member_id}/model")
 def get_member_models(
     member_id: str,

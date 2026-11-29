@@ -88,6 +88,10 @@ class FakeCodexAdapter:
         del session_id
         return MemberInterruptResult(status="interrupted", turn_id="codex-turn-1")
 
+    def resume_session(self, session_id: str, *, cwd: str | None = None) -> SessionInfo:
+        del cwd
+        return self.sessions[session_id]
+
     def list_models(self) -> list[SessionModelOption]:
         return [
             SessionModelOption(
@@ -212,6 +216,10 @@ class FakeAntigravityAdapter:
     def interrupt(self, session_id: str) -> MemberInterruptResult:
         del session_id
         return MemberInterruptResult(status="interrupted", turn_id="acp-1")
+
+    def resume_session(self, session_id: str, *, cwd: str | None = None) -> SessionInfo:
+        del cwd
+        return self.sessions[session_id]
 
     def list_models(self) -> list[SessionModelOption]:
         return [

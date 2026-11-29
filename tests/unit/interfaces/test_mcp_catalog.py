@@ -59,6 +59,7 @@ def test_tool_catalog_exposes_streamlined_orthogonal_tools() -> None:
         "member_unbind",
         "member_update",
         "member_interrupt",
+        "member_resume",
         "member_model",
         "member_model_update",
         "member_mcp",
@@ -76,7 +77,7 @@ def test_tool_catalog_exposes_streamlined_orthogonal_tools() -> None:
         "message_publication_get",
         "image_upload",
     }
-    assert len(expected_tools) == 44
+    assert len(expected_tools) == 45
     assert expected_tools == tools.keys()
 
     publish = tools["message_publish"]
@@ -129,6 +130,12 @@ def test_tool_catalog_exposes_streamlined_orthogonal_tools() -> None:
     assert "session" in add.input_schema["properties"]
 
     assert publish.annotations and publish.annotations.idempotent_hint
+    for name in ("channel_archive", "member_group_delete", "member_resume"):
+        annotations = tools[name].annotations
+        assert annotations and annotations.open_world_hint
+    resume = tools["member_resume"].annotations
+    assert resume and resume.idempotent_hint
+
     for name in ("member_context", "member_sessions"):
         annotations = tools[name].annotations
         assert annotations and not annotations.read_only_hint
@@ -210,6 +217,24 @@ def test_channel_archive_forwards_close_session_option() -> None:
             b'{"closeSession": false}',
         ),
     ]
+
+
+def test_member_resume_targets_channel_member_resume_route() -> None:
+    calls: list[tuple[str, str, Any]] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        calls.append((request.get_method(), request.full_url, request.data))
+        return _FakeResponse(200, {}, b'{"id":"worker-1","presence":"available"}')
+
+    server = create_mcp_server(
+        ConfluaClient("http://unused", 10, opener=open_request, session_id="session")
+    )
+    result = asyncio.run(
+        server.call_tool("member_resume", {"channel_id": "channel-api", "member_id": "worker-1"})
+    )
+
+    assert isinstance(result, CallToolResult) and not result.is_error
+    assert calls == [("POST", "http://unused/api/channel/channel-api/member/worker-1/resume", None)]
 
 
 def test_member_add_without_session_creates_unbound_member_and_channel_create_auto_issues_id() -> (

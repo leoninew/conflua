@@ -225,6 +225,8 @@ export default {
     moveNode: "Drag to reorder or move groups, or click the handle to edit",
     interruptMember: "Interrupt {name}",
     interrupt: "Interrupt",
+    resumeMember: "Resume {name}",
+    resume: "Resume",
     noMembers: "No members",
     reorder: "Drag to reorder, or use the up and down arrow keys",
     available: "Idle",
@@ -277,6 +279,7 @@ export default {
     memberUnbound: "Session unbound. The old session is kept.",
     memberInterrupted: "Interrupted {name}'s current turn.",
     memberNotRunning: "{name} has no running turn to interrupt.",
+    memberResumed: "Resumed {name}'s session.",
     published: "Message published.",
     copied: "Message copied.",
     copyFailed: "Could not copy the message. Try again or copy it manually.",
@@ -327,6 +330,11 @@ export default {
     session_interrupt_rejected: "The interrupt request was not accepted. Refresh session status.",
     session_interrupt_unknown:
       "Interruption is unconfirmed. Check the session status before trying again.",
+    memberResume: "Failed to resume member session.",
+    member_resume_unsupported: "This member does not support resuming a session.",
+    session_resume_rejected: "The resume request was not accepted. Refresh session status.",
+    session_resume_unavailable:
+      "Unable to resume the session. Check the runtime status and try again.",
     clear: "Could not clear the channel. Try again.",
     save: "Could not save. Try again.",
     remove: "Could not delete. Try again.",
@@ -460,6 +468,7 @@ export default {
     lookup: "Check session",
     lookupStatus: {
       unavailable: "Session is not loaded.",
+      offline: "Session is offline.",
       idle: "Session is idle.",
       active: "Session is active.",
       error: "Session has an error.",

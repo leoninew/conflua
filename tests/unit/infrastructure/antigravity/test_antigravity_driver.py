@@ -454,3 +454,68 @@ def test_create_session_applies_config_options_model_and_thought_level(tmp_path:
             )
     finally:
         adapter.close()
+
+
+def test_unhosted_antigravity_sessions_report_offline_and_resume_explicitly(tmp_path: Path) -> None:
+    from conflua.application.dto.members import SessionInfo
+    from conflua.application.errors.members import SessionResumeRejectedError
+
+    existing_id = "55555555-5555-5555-5555-555555555555"
+    missing_id = "66666666-6666-6666-6666-666666666666"
+    launched: list[ScriptedAcpRpc] = []
+
+    def factory(command: Sequence[str], timeout: float, **kwargs: Any) -> ScriptedAcpRpc:
+        client = ScriptedAcpRpc(
+            command,
+            timeout,
+            sessions_list=[
+                {
+                    "sessionId": existing_id,
+                    "title": "Dormant Agy",
+                    "cwd": str(tmp_path),
+                }
+            ],
+            **kwargs,
+        )
+        launched.append(client)
+        return client
+
+    adapter = AntigravityRuntimeAdapter(
+        ["agy"],
+        10.0,
+        rpc_factory=factory,  # type: ignore[arg-type]
+    )
+    try:
+        listed = adapter.list_sessions(str(tmp_path))
+        assert len(listed) == 1
+        assert listed[0].status == "offline"
+        assert listed[0].usable is True
+        assert listed[0].presence == "offline"
+
+        found = adapter.find_session(existing_id)
+        assert found is not None and found.status == "offline" and found.presence == "offline"
+
+        inspected = adapter.inspect_sessions([existing_id])
+        inspected_info = inspected[existing_id]
+        assert isinstance(inspected_info, SessionInfo)
+        assert inspected_info.status == "offline"
+        assert inspected_info.presence == "offline"
+
+        with pytest.raises(SessionResumeRejectedError) as missing_err:
+            adapter.resume_session(missing_id, cwd=str(tmp_path))
+        assert missing_err.value.code == "session_not_found"
+
+        resumed = adapter.resume_session(existing_id, cwd=str(tmp_path))
+        assert resumed.id == existing_id
+        assert resumed.status == "idle"
+        assert resumed.presence == "available"
+        assert resumed.model == "gemini-3-flash"
+        worker_count_after_first = len(launched)
+
+        # Idempotent resume on alive worker does not spawn a second worker
+        again = adapter.resume_session(existing_id, cwd=str(tmp_path))
+        assert again.id == existing_id
+        assert again.status == "idle"
+        assert len(launched) == worker_count_after_first
+    finally:
+        adapter.close()
