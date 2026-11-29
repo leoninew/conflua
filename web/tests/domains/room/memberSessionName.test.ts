@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   memberMarkerIcon,
+  memberSessionModel,
   memberSessionName,
   memberSessionRuntime,
 } from "@/domains/room/memberSessionName";
@@ -22,6 +23,27 @@ describe("member session names and runtime icons", () => {
 
     expect(
       memberSessionName({ id: "backend-worker" }, snapshot.members, snapshot.sessions),
+    ).toBeUndefined();
+  });
+
+  it("resolves the trimmed model from the member's bound session", () => {
+    const snapshot = roomFixture();
+    snapshot.sessions[0] = { ...snapshot.sessions[0], model: "  provider/model  " };
+
+    expect(memberSessionModel({ id: "frontend-worker" }, snapshot.members, snapshot.sessions)).toBe(
+      "provider/model",
+    );
+    expect(
+      memberSessionModel({ id: "backend-worker" }, snapshot.members, snapshot.sessions),
+    ).toBeUndefined();
+  });
+
+  it.each([undefined, null, "  "])("ignores an absent or blank session model (%s)", (model) => {
+    const snapshot = roomFixture();
+    snapshot.sessions[0] = { ...snapshot.sessions[0], model };
+
+    expect(
+      memberSessionModel({ id: "frontend-worker" }, snapshot.members, snapshot.sessions),
     ).toBeUndefined();
   });
 

@@ -111,7 +111,11 @@
             @compositionend="composing = false"
             @keydown="onKeydown"
           />
-          <div v-if="pickerOpen" class="capability-picker">
+          <div
+            v-if="pickerOpen"
+            class="capability-picker"
+            :class="{ 'member-picker': memberPicker }"
+          >
             <div class="capability-picker-heading">
               <span>{{ t(memberPicker ? "composer.selectMember" : "composer.selectSkill") }}</span>
               <button
@@ -150,8 +154,20 @@
                   class="capability-option-label"
                   :class="{ 'member-option-label': option.type === 'member' }"
                 >
-                  <span aria-hidden="true">{{ option.type === "member" ? "@" : "$" }}</span>
+                  <AppIcon
+                    v-if="option.type === 'member'"
+                    :name="option.icon"
+                    class="member-marker"
+                  />
+                  <span v-else aria-hidden="true">$</span>
                   <span class="capability-option-name">{{ option.label }}</span>
+                  <span
+                    v-if="option.type === 'member' && option.model"
+                    class="member-option-model"
+                    :title="option.model"
+                  >
+                    {{ option.model }}
+                  </span>
                 </span>
                 <span
                   v-if="option.type === 'skill' && option.description"
@@ -229,7 +245,12 @@
   import RoomModelPicker from "@/domains/room/RoomModelPicker.vue";
   import { modelTarget } from "@/domains/room/useSessionModels";
   import type { ComposerCatalog } from "@/domains/room/useRoomCapabilities";
-  import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
+  import {
+    memberMarkerIcon,
+    memberSessionModel,
+    memberSessionName,
+    memberSessionRuntime,
+  } from "@/domains/room/memberSessionName";
   import { memberDisplayName } from "@/domains/room/memberDisplayName";
   import {
     inlineSkills,
@@ -336,6 +357,11 @@
           type: "member" as const,
           id: member.id,
           label: member.name,
+          icon: memberMarkerIcon(
+            member,
+            memberSessionRuntime(member, props.members, props.sessions),
+          ),
+          model: memberSessionModel(member, props.members, props.sessions),
           index,
         }));
     }
@@ -668,6 +694,10 @@
     color: hsl(var(--popover-foreground));
     box-shadow: 0 6px 20px hsl(var(--foreground) / 0.1);
   }
+  .capability-picker.member-picker {
+    width: min(100%, 240px);
+    min-width: 0;
+  }
   .capability-picker-heading {
     display: flex;
     align-items: center;
@@ -687,6 +717,13 @@
   .capability-option[aria-selected="true"] {
     background: hsl(var(--accent));
     color: hsl(var(--accent-foreground));
+  }
+  .capability-option[aria-selected="true"] :deep(.member-marker) {
+    color: currentColor;
+  }
+  .capability-option[aria-selected="true"] .member-option-model {
+    color: currentColor;
+    opacity: 0.78;
   }
   .capability-option-label,
   .capability-option-description {
@@ -708,6 +745,25 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: inherit;
+  }
+  .member-option-label .capability-option-name {
+    flex: 0 0 auto;
+    max-width: 55%;
+  }
+  .member-option-model {
+    flex: 1 1 0;
+    min-width: 0;
+    margin-inline-start: auto;
+    overflow: hidden;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .member-option-label :deep(.member-marker) {
+    flex-shrink: 0;
   }
   .capability-option-description {
     overflow: hidden;

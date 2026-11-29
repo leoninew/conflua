@@ -113,15 +113,24 @@
               </button>
             </template>
             <template v-else>
-              <MemberIdentity
-                :member="item.value.member"
-                :session-name="
-                  memberSessionName(item.value.member, snapshot.members, snapshot.sessions)
-                "
-                :runtime="
-                  memberSessionRuntime(item.value.member, snapshot.members, snapshot.sessions)
-                "
-              />
+              <span class="sidebar-member-identity">
+                <MemberIdentity
+                  :member="item.value.member"
+                  :session-name="
+                    memberSessionName(item.value.member, snapshot.members, snapshot.sessions)
+                  "
+                  :runtime="
+                    memberSessionRuntime(item.value.member, snapshot.members, snapshot.sessions)
+                  "
+                />
+                <span
+                  v-if="memberModels.has(item.value.member.id)"
+                  class="sidebar-member-model"
+                  :title="memberModels.get(item.value.member.id)"
+                >
+                  {{ memberModels.get(item.value.member.id) }}
+                </span>
+              </span>
               <span v-if="item.value.member.kind === 'agent'" class="sidebar-member-controls">
                 <span
                   class="sidebar-item-meta sidebar-member-status"
@@ -182,7 +191,11 @@
   import AppIcon from "@/components/AppIcon.vue";
   import MemberIdentity from "@/domains/room/MemberIdentity.vue";
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
-  import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
+  import {
+    memberSessionModel,
+    memberSessionName,
+    memberSessionRuntime,
+  } from "@/domains/room/memberSessionName";
   import { memberSidebarAction } from "@/domains/room/memberSidebarAction";
   import {
     buildPanelTree,
@@ -233,6 +246,17 @@
       props.members ??
       props.snapshot.members.filter((member) => member.kind === "agent" && !member.deletedAt),
   );
+  const memberModels = computed(() => {
+    const { members, sessions } = props.snapshot;
+    const models = new Map<string, string>();
+    for (const member of activeMembers.value) {
+      const model = member.kind === "agent" ? memberSessionModel(member, members, sessions) : null;
+      if (model) {
+        models.set(member.id, model);
+      }
+    }
+    return models;
+  });
   const activeGroups = computed(() => props.groups ?? props.snapshot.groups ?? []);
   const panelTree = computed(() =>
     buildPanelTree(activeGroups.value, activeMembers.value, props.treeOrder ?? []),

@@ -24,13 +24,15 @@
     >
       <AppIcon :name="themeIcons[preferences.theme]" />
     </button>
-    <DropdownMenuRoot :modal="false">
+    <DropdownMenuRoot v-model:open="menuOpen" :modal="false">
       <DropdownMenuTrigger as-child>
         <button
           type="button"
           class="icon-button app-menu-trigger"
           :aria-label="t('appMenu.title')"
           :title="t('appMenu.title')"
+          @pointerenter="handleTriggerPointerEnter"
+          @pointerleave="handlePointerLeave"
         >
           <AppIcon name="settings" />
         </button>
@@ -43,6 +45,8 @@
           align="end"
           :side-offset="8"
           :collision-padding="12"
+          @pointerenter="cancelClose"
+          @pointerleave="handlePointerLeave"
         >
           <DropdownMenuItem class="room-menu-action" @select="openSettings">
             <AppIcon name="settings" />{{ t("settings.title") }}
@@ -53,6 +57,7 @@
               href="https://leoninew.github.io/conflua/"
               target="_blank"
               rel="noopener noreferrer"
+              @click="closeMenu"
             >
               <AppIcon name="book-open" />{{ t("appMenu.help") }}
             </a>
@@ -92,7 +97,7 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, ref } from "vue";
+  import { computed, onBeforeUnmount, ref } from "vue";
   import { useI18n } from "vue-i18n";
   import { useRoute, useRouter } from "vue-router";
 
@@ -108,7 +113,9 @@
   const router = useRouter();
   const preferences = usePreferencesStore();
   const toasts = useToastsStore();
+  const menuOpen = ref(false);
   const aboutOpen = ref(false);
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
   const version = ref<string | null>(null);
   const loadingVersion = ref(false);
   const brandIconUrl = `${import.meta.env.BASE_URL}conflua.png`;
@@ -128,7 +135,41 @@
     }
   }
 
+  function cancelClose(): void {
+    if (closeTimer !== undefined) {
+      clearTimeout(closeTimer);
+    }
+    closeTimer = undefined;
+  }
+
+  function closeMenu(): void {
+    cancelClose();
+    menuOpen.value = false;
+  }
+
+  function handleTriggerPointerEnter(event: PointerEvent): void {
+    if (event.pointerType === "touch") {
+      return;
+    }
+    cancelClose();
+    menuOpen.value = true;
+  }
+
+  function handlePointerLeave(event: PointerEvent): void {
+    if (event.pointerType === "touch") {
+      return;
+    }
+    cancelClose();
+    closeTimer = setTimeout(() => {
+      menuOpen.value = false;
+      closeTimer = undefined;
+    }, 160);
+  }
+
+  onBeforeUnmount(cancelClose);
+
   function openSettings(): void {
+    closeMenu();
     if (route.name === "preferences") {
       return;
     }
@@ -139,6 +180,7 @@
   }
 
   async function openAbout(): Promise<void> {
+    closeMenu();
     aboutOpen.value = true;
     loadingVersion.value = true;
     try {

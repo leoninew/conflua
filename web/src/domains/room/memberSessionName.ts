@@ -12,6 +12,15 @@ export function memberSessionName(
   return sessions.find((session) => session.id === sessionId)?.name;
 }
 
+export function memberSessionModel(
+  member: Pick<Member, "id">,
+  members: Member[],
+  sessions: Session[],
+): string | undefined {
+  const sessionId = members.find((candidate) => candidate.id === member.id)?.sessionId;
+  return sessions.find((session) => session.id === sessionId)?.model?.trim() || undefined;
+}
+
 export function memberSessionRuntime(
   member: Pick<Member, "id"> & Partial<Pick<Member, "sessionId" | "activitySource">>,
   members: Member[],
