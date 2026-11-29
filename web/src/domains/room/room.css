@@ -313,42 +313,13 @@
   min-width: 0;
   font: inherit;
 }
+.sidebar-tree-item.is-member .sidebar-tree-row > .member-identity {
+  flex: 1 1 auto;
+}
 .sidebar-tree-row .member-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.sidebar-member-identity {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.sidebar-member-identity .member-identity {
-  flex: 0 1 auto;
-  min-width: 0;
-}
-.sidebar-member-model {
-  display: none;
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: hidden;
-  color: hsl(var(--muted-foreground));
-  font-size: var(--font-size-caption);
-  font-weight: 400;
-  line-height: var(--line-height-caption);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sidebar-tree-item:hover .sidebar-member-identity .member-identity,
-.sidebar-tree-item:focus-within .sidebar-member-identity .member-identity {
-  flex: 0 0 auto;
-  max-width: 65%;
-}
-.sidebar-tree-item:hover .sidebar-member-model,
-.sidebar-tree-item:focus-within .sidebar-member-model {
-  display: block;
 }
 .sidebar-node {
   display: flex;
@@ -1286,14 +1257,12 @@
   white-space: nowrap;
 }
 .sidebar-member-controls {
-  display: grid;
+  position: relative;
+  display: flex;
   flex-shrink: 0;
   align-items: center;
-  justify-items: end;
+  justify-content: flex-end;
   margin-left: auto;
-}
-.sidebar-member-controls > * {
-  grid-area: 1 / 1;
 }
 .sidebar-member-status {
   color: hsl(var(--success));
@@ -1309,23 +1278,61 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 28px;
+  width: 22px;
+  min-width: 22px;
+  height: 24px;
   padding: 0;
-  color: hsl(var(--destructive));
+  border-radius: 4px;
+  color: hsl(var(--muted-foreground));
   background: transparent;
   font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
   font-weight: 400;
   white-space: nowrap;
 }
-.sidebar-member-actions {
-  display: flex;
-  gap: 8px;
+.sidebar-member-action-button svg {
+  width: 14px;
+  height: 14px;
 }
-.sidebar-member-edit-button,
-.sidebar-member-resume-button {
+.sidebar-member-action-button:hover:not(:disabled) {
+  background: hsl(var(--foreground) / 0.06);
+  color: hsl(var(--foreground));
+}
+.sidebar-member-action-button.is-primary {
   color: hsl(var(--primary));
+}
+.sidebar-member-action-button.is-primary:hover:not(:disabled) {
+  background: hsl(var(--primary) / 0.1);
+  color: hsl(var(--primary));
+}
+.sidebar-member-action-button.is-destructive {
+  color: hsl(var(--destructive));
+}
+.sidebar-member-action-button.is-destructive:hover:not(:disabled) {
+  background: hsl(var(--destructive) / 0.12);
+  color: hsl(var(--destructive));
+}
+.sidebar-member-actions {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  transform: translateY(-50%);
+}
+.sidebar-action-tooltip {
+  max-width: min(240px, calc(100vw - 24px));
+  padding: 4px 8px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+  font-weight: 400;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px hsl(222 30% 10% / 0.12);
 }
 .sidebar-member-actions,
 .sidebar-group-add-button {
@@ -1335,14 +1342,20 @@
 .sidebar-tree-item:is(:hover, :focus-within)
   .sidebar-member-controls:has(.sidebar-member-actions)
   .sidebar-member-status {
-  visibility: hidden;
+  display: none;
 }
 .sidebar-tree-item.is-folder:has(.sidebar-group-add-button):hover .sidebar-tree-row,
 .sidebar-tree-item.is-folder:has(.sidebar-group-add-button:focus-visible) .sidebar-tree-row {
   padding-right: 28px;
 }
-.sidebar-tree-item:hover :is(.sidebar-member-actions, .sidebar-group-add-button),
-.sidebar-tree-item:focus-within .sidebar-member-actions,
+.sidebar-tree-item:hover .sidebar-member-actions,
+.sidebar-tree-item:focus-within .sidebar-member-actions {
+  position: static;
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+}
+.sidebar-tree-item:hover .sidebar-group-add-button,
 .sidebar-group-add-button:focus-visible {
   opacity: 1;
   pointer-events: auto;

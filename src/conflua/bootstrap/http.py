@@ -10,13 +10,16 @@ from conflua.application.capabilities.ports import CapabilityDriver
 from conflua.application.delivery.ports import DeliveryDriver
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.preferences.service import PreferencesService
+from conflua.application.terminal.service import SessionTerminalService
 from conflua.bootstrap.config import load_settings
-from conflua.bootstrap.dependencies import create_http_dependencies
+from conflua.bootstrap.dependencies import create_http_dependencies, create_terminal_service
 from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.settings import Settings
 from conflua.domain.rooms.models import AgentRuntime
+from conflua.infrastructure.acp.adapter import AcpRuntimeAdapter
 from conflua.infrastructure.antigravity.dependencies import create_antigravity_adapter
 from conflua.infrastructure.codex.dependencies import create_codex_driver
+from conflua.infrastructure.codex.driver import CodexDriver
 from conflua.infrastructure.dispatch.dependencies import (
     create_delivery_runner,
     create_presence_runner,
@@ -58,6 +61,7 @@ def create_app(
     queue_driver: DeliveryDriver | None = None,
     capability_driver: CapabilityDriver | None = None,
     preferences_service: PreferencesService | None = None,
+    terminal_service: SessionTerminalService | None = None,
 ) -> FastAPI:
     configured = settings if settings is not None else load_settings()
     owned = database is None
@@ -75,6 +79,7 @@ def create_app(
             queue_driver=queue_driver,
             capability_driver=capability_driver,
             preferences_service=preferences_service,
+            terminal_service=terminal_service,
         )
     except BaseException:
         if owned:
@@ -93,6 +98,7 @@ def _configure_app(
     queue_driver: DeliveryDriver | None,
     capability_driver: CapabilityDriver | None,
     preferences_service: PreferencesService | None,
+    terminal_service: SessionTerminalService | None,
 ) -> FastAPI:
     preferences = (
         preferences_service
@@ -123,6 +129,14 @@ def _configure_app(
             conflua_url=_local_server_url(configured.server.host, configured.server.port),
             config_provider=preferences.antigravity_config,
         )
+        if (
+            terminal_service is None
+            and isinstance(codex_driver, CodexDriver)
+            and isinstance(antigravity_adapter, AcpRuntimeAdapter)
+        ):
+            terminal_service = create_terminal_service(
+                lookup_scope, codex_driver, antigravity_adapter
+            )
         runtime_router = RuntimeRouter(
             {"codex": codex_driver, "antigravity": antigravity_adapter},
             runtime_lookup=lookup_runtime,
@@ -159,11 +173,15 @@ def _configure_app(
                 await run_in_threadpool(delivery_runner.close)
         finally:
             try:
-                if runtime_router is not None:
-                    await run_in_threadpool(runtime_router.close)
+                if terminal_service is not None:
+                    await run_in_threadpool(terminal_service.close_all)
             finally:
-                if owned:
-                    await run_in_threadpool(database.close)
+                try:
+                    if runtime_router is not None:
+                        await run_in_threadpool(runtime_router.close)
+                finally:
+                    if owned:
+                        await run_in_threadpool(database.close)
 
     app = FastAPI(title="Conflua", lifespan=lifespan)
     app.state.logger = logger
@@ -177,6 +195,7 @@ def _configure_app(
         capabilities,
         configured.logging,
         allowed_models_provider=preferences.allowed_models,
+        terminal_service=terminal_service,
     )
     app.state.delivery_runner = delivery_runner
     app.state.presence_runner = presence_runner
@@ -199,6 +218,7 @@ def build_app(
     queue_driver: DeliveryDriver | None = None,
     capability_driver: CapabilityDriver | None = None,
     preferences_service: PreferencesService | None = None,
+    terminal_service: SessionTerminalService | None = None,
 ) -> FastAPI:
     return create_app(
         logging.getLogger("conflua.http"),
@@ -209,4 +229,5 @@ def build_app(
         queue_driver=queue_driver,
         capability_driver=capability_driver,
         preferences_service=preferences_service,
+        terminal_service=terminal_service,
     )

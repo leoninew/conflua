@@ -36,160 +36,159 @@
           <MemberIdentity :member="humanMember" />
         </span>
       </button>
-      <TreeRoot
-        v-slot="{ flattenItems }"
-        v-model:expanded="expandedKeys"
-        :model-value="selectedTreeNode"
-        :items="panelTree"
-        :get-key="(node) => node.key"
-        :get-children="getNodeChildren"
-        selection-behavior="replace"
-        class="sidebar-tree-root"
-        :aria-label="t('sidebar.roomMembers')"
-        @dragleave="handleTreeDragLeave"
-      >
-        <TreeItem
-          v-for="item in flattenItems"
-          :key="item._id"
-          v-slot="{ isExpanded, handleToggle }"
-          v-bind="item.bind"
-          :draggable="!busy && canDragPanelNode(item.value)"
-          class="sidebar-tree-item"
-          :class="{
-            'is-active': item._id === selectedKey,
-            'is-folder': item.value.kind !== 'member',
-            'is-member': item.value.kind === 'member',
-            'is-dragging': item._id === draggingKey,
-            'is-drop-target': dropTarget?.key === item._id && dropTarget.placement === 'inside',
-            'is-drop-before': dropTarget?.key === item._id && dropTarget.placement === 'before',
-            'is-drop-after': dropTarget?.key === item._id && dropTarget.placement === 'after',
-          }"
-          :aria-label="treeItemAriaLabel(item.value)"
-          @select.prevent="selectTreeNode(item.value)"
-          @toggle="handleTreeToggle"
-          @dragstart="handleDragStart($event, item.value)"
-          @dragover="handleDragOver($event, item.value)"
-          @dragleave="handleDragLeave($event, item.value)"
-          @drop="handleDrop($event, item.value)"
-          @dragend="clearDragState"
+      <TooltipProvider :delay-duration="200" :skip-delay-duration="0">
+        <TreeRoot
+          v-slot="{ flattenItems }"
+          v-model:expanded="expandedKeys"
+          :model-value="selectedTreeNode"
+          :items="panelTree"
+          :get-key="(node) => node.key"
+          :get-children="getNodeChildren"
+          selection-behavior="replace"
+          class="sidebar-tree-root"
+          :aria-label="t('sidebar.roomMembers')"
+          @dragleave="handleTreeDragLeave"
         >
-          <span
-            v-for="(segment, colIndex) in treeGuidesByKey.get(item._id) ?? []"
-            :key="colIndex"
-            class="sidebar-tree-guide"
-            :class="`is-${segment}`"
-            aria-hidden="true"
-          />
-          <span class="sidebar-tree-row" :class="{ 'has-stem': isExpanded && item.hasChildren }">
-            <template v-if="item.value.kind !== 'member'">
-              <span class="member-identity">
-                <button
-                  v-if="item.hasChildren"
-                  type="button"
-                  class="sidebar-tree-toggle"
-                  tabindex="-1"
-                  :aria-label="
-                    t(isExpanded ? 'sidebar.collapseGroup' : 'sidebar.expandGroup', {
-                      name: folderLabel(item.value),
-                    })
-                  "
-                  :aria-expanded="isExpanded"
-                  @click.stop="handleToggle"
-                >
-                  <AppIcon :name="isExpanded ? 'folder-open' : 'folder'" class="member-marker" />
-                </button>
-                <AppIcon v-else name="folder" class="member-marker" />
-                <span class="member-name">{{ folderLabel(item.value) }}</span>
-              </span>
-              <button
-                type="button"
-                class="sidebar-member-action-button sidebar-group-add-button"
-                :disabled="busy"
-                :aria-label="t('sidebar.addMemberToGroup', { name: folderLabel(item.value) })"
-                :title="t('sidebar.addMemberToGroup', { name: folderLabel(item.value) })"
-                @click.stop="addToFolder(item.value)"
-              >
-                <AppIcon name="plus" />
-              </button>
-            </template>
-            <template v-else>
-              <span class="sidebar-member-identity">
-                <MemberIdentity
-                  :member="item.value.member"
-                  :session-name="
-                    memberSessionName(item.value.member, snapshot.members, snapshot.sessions)
-                  "
-                  :runtime="
-                    memberSessionRuntime(item.value.member, snapshot.members, snapshot.sessions)
-                  "
-                />
-                <span
-                  v-if="memberModels.has(item.value.member.id)"
-                  class="sidebar-member-model"
-                  :title="memberModels.get(item.value.member.id)"
-                >
-                  {{ memberModels.get(item.value.member.id) }}
-                </span>
-              </span>
-              <span v-if="item.value.member.kind === 'agent'" class="sidebar-member-controls">
-                <span
-                  class="sidebar-item-meta sidebar-member-status"
-                  :data-presence="item.value.member.presence"
-                >
-                  {{ t(`sidebar.${item.value.member.presence}`) }}
-                </span>
-                <span v-if="memberSidebarAction(item.value.member)" class="sidebar-member-actions">
+          <TreeItem
+            v-for="item in flattenItems"
+            :key="item._id"
+            v-slot="{ isExpanded, handleToggle }"
+            v-bind="item.bind"
+            :draggable="!busy && canDragPanelNode(item.value)"
+            class="sidebar-tree-item"
+            :class="{
+              'is-active': item._id === selectedKey,
+              'is-folder': item.value.kind !== 'member',
+              'is-member': item.value.kind === 'member',
+              'is-dragging': item._id === draggingKey,
+              'is-drop-target': dropTarget?.key === item._id && dropTarget.placement === 'inside',
+              'is-drop-before': dropTarget?.key === item._id && dropTarget.placement === 'before',
+              'is-drop-after': dropTarget?.key === item._id && dropTarget.placement === 'after',
+            }"
+            :aria-label="treeItemAriaLabel(item.value)"
+            @select.prevent="selectTreeNode(item.value)"
+            @toggle="handleTreeToggle"
+            @dragstart="handleDragStart($event, item.value)"
+            @dragover="handleDragOver($event, item.value)"
+            @dragleave="handleDragLeave($event, item.value)"
+            @drop="handleDrop($event, item.value)"
+            @dragend="clearDragState"
+          >
+            <span
+              v-for="(segment, colIndex) in treeGuidesByKey.get(item._id) ?? []"
+              :key="colIndex"
+              class="sidebar-tree-guide"
+              :class="`is-${segment}`"
+              aria-hidden="true"
+            />
+            <span class="sidebar-tree-row" :class="{ 'has-stem': isExpanded && item.hasChildren }">
+              <template v-if="item.value.kind !== 'member'">
+                <span class="member-identity">
                   <button
-                    v-if="memberSidebarAction(item.value.member) === 'interrupt'"
+                    v-if="item.hasChildren"
                     type="button"
-                    class="sidebar-member-action-button"
-                    :disabled="busy || interruptingMemberIds.includes(item.value.member.id)"
-                    :aria-label="t('sidebar.interruptMember', { name: item.value.member.name })"
-                    :title="t('sidebar.interruptMember', { name: item.value.member.name })"
-                    @click.stop="$emit('interrupt', item.value.member)"
+                    class="sidebar-tree-toggle"
+                    tabindex="-1"
+                    :aria-label="
+                      t(isExpanded ? 'sidebar.collapseGroup' : 'sidebar.expandGroup', {
+                        name: folderLabel(item.value),
+                      })
+                    "
+                    :aria-expanded="isExpanded"
+                    @click.stop="handleToggle"
                   >
-                    {{ t("sidebar.interrupt") }}
+                    <AppIcon :name="isExpanded ? 'folder-open' : 'folder'" class="member-marker" />
                   </button>
-                  <template v-else>
-                    <button
-                      v-if="memberSidebarAction(item.value.member) === 'edit-delete'"
-                      type="button"
-                      class="sidebar-member-action-button sidebar-member-edit-button"
-                      :disabled="busy"
-                      :aria-label="t('details.editMember', { name: item.value.member.name })"
-                      :title="t('details.editMember', { name: item.value.member.name })"
-                      @click.stop="$emit('editMember', item.value.member)"
-                    >
-                      {{ t("common.edit") }}
-                    </button>
-                    <button
-                      v-else-if="memberSidebarAction(item.value.member) === 'resume-delete'"
-                      type="button"
-                      class="sidebar-member-action-button sidebar-member-resume-button"
-                      :disabled="busy || resumingMemberIds.includes(item.value.member.id)"
-                      :aria-label="t('sidebar.resumeMember', { name: item.value.member.name })"
-                      :title="t('sidebar.resumeMember', { name: item.value.member.name })"
-                      @click.stop="$emit('resume', item.value.member)"
-                    >
-                      {{ t("sidebar.resume") }}
-                    </button>
-                    <button
-                      type="button"
-                      class="sidebar-member-action-button"
-                      :disabled="busy"
-                      :aria-label="t('details.deleteMember', { name: item.value.member.name })"
-                      :title="t('details.deleteMember', { name: item.value.member.name })"
-                      @click.stop="$emit('deleteMember', item.value.member)"
-                    >
-                      {{ t("common.delete") }}
-                    </button>
-                  </template>
+                  <AppIcon v-else name="folder" class="member-marker" />
+                  <span class="member-name">{{ folderLabel(item.value) }}</span>
                 </span>
-              </span>
-            </template>
-          </span>
-        </TreeItem>
-      </TreeRoot>
+                <button
+                  type="button"
+                  class="sidebar-member-action-button sidebar-group-add-button"
+                  :disabled="busy"
+                  :aria-label="t('sidebar.addMemberToGroup', { name: folderLabel(item.value) })"
+                  :title="t('sidebar.addMemberToGroup', { name: folderLabel(item.value) })"
+                  @click.stop="addToFolder(item.value)"
+                >
+                  <AppIcon name="plus" />
+                </button>
+              </template>
+              <template v-else>
+                <TooltipRoot
+                  v-slot="{ open }"
+                  :disabled="Boolean(draggingKey)"
+                  ignore-non-keyboard-focus
+                >
+                  <TooltipTrigger as-child>
+                    <MemberIdentity
+                      :member="item.value.member"
+                      :show-session-tooltip="false"
+                      :runtime="
+                        memberSessionRuntime(item.value.member, snapshot.members, snapshot.sessions)
+                      "
+                    />
+                  </TooltipTrigger>
+                  <MemberTreeTooltip
+                    v-if="open && !draggingKey"
+                    :room-id="snapshot.room.id"
+                    :channel-id="channelId"
+                    :member="item.value.member"
+                    :snapshot-model="
+                      memberSessionModel(item.value.member, snapshot.members, snapshot.sessions)
+                    "
+                  />
+                </TooltipRoot>
+                <span v-if="item.value.member.kind === 'agent'" class="sidebar-member-controls">
+                  <span
+                    class="sidebar-item-meta sidebar-member-status"
+                    :data-presence="item.value.member.presence"
+                  >
+                    {{ t(`sidebar.${item.value.member.presence}`) }}
+                  </span>
+                  <span
+                    v-if="memberRowActions(item.value.member).length"
+                    class="sidebar-member-actions"
+                  >
+                    <TooltipRoot
+                      v-for="action in memberRowActions(item.value.member)"
+                      :key="action.key"
+                      :disabled="Boolean(draggingKey)"
+                      ignore-non-keyboard-focus
+                    >
+                      <TooltipTrigger as-child>
+                        <button
+                          type="button"
+                          class="sidebar-member-action-button"
+                          :class="[action.buttonClass, action.tone ? `is-${action.tone}` : '']"
+                          :disabled="action.disabled"
+                          :aria-label="action.ariaLabel"
+                          @click.stop="action.onClick"
+                        >
+                          <AppIcon :name="action.icon" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipPortal>
+                        <div class="app-tooltip-layer">
+                          <TooltipContent
+                            class="sidebar-action-tooltip"
+                            side="top"
+                            :side-offset="6"
+                            :collision-padding="12"
+                            :aria-label="action.label"
+                          >
+                            {{ action.label }}
+                            <TooltipArrow class="app-tooltip-arrow" />
+                          </TooltipContent>
+                        </div>
+                      </TooltipPortal>
+                    </TooltipRoot>
+                  </span>
+                </span>
+              </template>
+            </span>
+          </TreeItem>
+        </TreeRoot>
+      </TooltipProvider>
     </div>
   </RoomSidebarSection>
 </template>
@@ -197,17 +196,25 @@
 <script setup lang="ts">
   import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
-  import { TreeItem, TreeRoot, type TreeItemToggleEvent } from "reka-ui";
+  import {
+    TooltipArrow,
+    TooltipContent,
+    TooltipPortal,
+    TooltipProvider,
+    TooltipRoot,
+    TooltipTrigger,
+    TreeItem,
+    TreeRoot,
+    type TreeItemToggleEvent,
+  } from "reka-ui";
 
   import AppIcon from "@/components/AppIcon.vue";
   import MemberIdentity from "@/domains/room/MemberIdentity.vue";
+  import MemberTreeTooltip from "@/domains/room/MemberTreeTooltip.vue";
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
-  import {
-    memberSessionModel,
-    memberSessionName,
-    memberSessionRuntime,
-  } from "@/domains/room/memberSessionName";
+  import { memberSessionModel, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import { memberSidebarAction } from "@/domains/room/memberSidebarAction";
+  import { canOpenMemberTerminal } from "@/services/memberTerminal";
   import {
     buildPanelTree,
     canDragPanelNode,
@@ -227,6 +234,7 @@
   const { t } = useI18n();
   const props = defineProps<{
     snapshot: RoomSnapshot;
+    channelId?: string;
     members?: Member[];
     groups?: MemberGroup[];
     treeOrder?: string[];
@@ -247,6 +255,7 @@
     moveGroup: [groupId: string, parentGroupId: string | null];
     interrupt: [member: Member];
     resume: [member: Member];
+    openTerminal: [member: Member];
     editMember: [member: Member];
     deleteMember: [member: Member];
   }>();
@@ -259,17 +268,6 @@
       props.members ??
       props.snapshot.members.filter((member) => member.kind === "agent" && !member.deletedAt),
   );
-  const memberModels = computed(() => {
-    const { members, sessions } = props.snapshot;
-    const models = new Map<string, string>();
-    for (const member of activeMembers.value) {
-      const model = member.kind === "agent" ? memberSessionModel(member, members, sessions) : null;
-      if (model) {
-        models.set(member.id, model);
-      }
-    }
-    return models;
-  });
   const activeGroups = computed(() => props.groups ?? props.snapshot.groups ?? []);
   const panelTree = computed(() =>
     buildPanelTree(activeGroups.value, activeMembers.value, props.treeOrder ?? []),
@@ -343,6 +341,79 @@
       return;
     }
     emit("select", node.member.id);
+  }
+
+  type MemberRowAction = {
+    key: "terminal" | "interrupt" | "edit" | "resume" | "delete";
+    icon: "terminal" | "stop" | "edit" | "refresh" | "trash";
+    buttonClass: string;
+    tone?: "primary" | "destructive";
+    label: string;
+    ariaLabel: string;
+    disabled: boolean;
+    onClick: () => void;
+  };
+
+  function memberRowActions(member: Member): MemberRowAction[] {
+    const actions: MemberRowAction[] = [];
+    if (canOpenMemberTerminal(member)) {
+      actions.push({
+        key: "terminal",
+        icon: "terminal",
+        buttonClass: "sidebar-member-terminal-button",
+        label: t("terminal.open"),
+        ariaLabel: t("terminal.openMember", { name: member.name }),
+        disabled: false,
+        onClick: () => emit("openTerminal", member),
+      });
+    }
+    const sidebarAction = memberSidebarAction(member);
+    if (sidebarAction === "interrupt") {
+      actions.push({
+        key: "interrupt",
+        icon: "stop",
+        buttonClass: "sidebar-member-interrupt-button",
+        tone: "destructive",
+        label: t("sidebar.interrupt"),
+        ariaLabel: t("sidebar.interruptMember", { name: member.name }),
+        disabled: props.busy || props.interruptingMemberIds.includes(member.id),
+        onClick: () => emit("interrupt", member),
+      });
+    } else if (sidebarAction) {
+      if (sidebarAction === "edit-delete") {
+        actions.push({
+          key: "edit",
+          icon: "edit",
+          buttonClass: "sidebar-member-edit-button",
+          label: t("common.edit"),
+          ariaLabel: t("details.editMember", { name: member.name }),
+          disabled: props.busy,
+          onClick: () => emit("editMember", member),
+        });
+      } else if (sidebarAction === "resume-delete") {
+        actions.push({
+          key: "resume",
+          icon: "refresh",
+          buttonClass: "sidebar-member-resume-button",
+          tone: "primary",
+          label: t("sidebar.resume"),
+          ariaLabel: t("sidebar.resumeMember", { name: member.name }),
+          disabled: props.busy || props.resumingMemberIds.includes(member.id),
+          onClick: () => emit("resume", member),
+        });
+      }
+      actions.push({
+        key: "delete",
+        icon: "trash",
+        buttonClass: "sidebar-member-delete-button",
+        tone: "destructive",
+        label: t("common.delete"),
+        ariaLabel: t("details.deleteMember", { name: member.name }),
+        disabled: props.busy,
+        onClick: () => emit("deleteMember", member),
+      });
+    }
+    return actions;
   }
 
   function addToFolder(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): void {

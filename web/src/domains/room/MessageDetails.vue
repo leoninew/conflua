@@ -31,6 +31,16 @@
           class="detail-heading-actions"
         >
           <button
+            v-if="canOpenMemberTerminal(member)"
+            type="button"
+            class="detail-action-link"
+            :aria-label="t('terminal.openMember', { name: member.name })"
+            :title="t('terminal.openMember', { name: member.name })"
+            @click="$emit('openTerminal', member)"
+          >
+            {{ t("terminal.open") }}
+          </button>
+          <button
             type="button"
             class="detail-action-link"
             :disabled="busy"
@@ -261,6 +271,7 @@
     useSessionModels,
   } from "@/domains/room/useSessionModels";
   import type { Channel } from "@/services/channelApi";
+  import { canOpenMemberTerminal } from "@/services/memberTerminal";
   import type { Member, MemberGroup, RoomMessage, Session } from "@/services/roomApi";
   import { useToastsStore } from "@/stores/toasts";
   import { formatDateTime } from "@/utils/time";
@@ -331,6 +342,7 @@
     deleteChannel: [channel: Channel];
     editChannel: [channel: Channel];
     editMember: [member: Member];
+    openTerminal: [member: Member];
     editGroup: [group: MemberGroup];
     deleteGroup: [group: MemberGroup];
     selectMember: [memberId: string];

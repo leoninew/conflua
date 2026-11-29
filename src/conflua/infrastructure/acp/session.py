@@ -59,6 +59,7 @@ class ManagedAcpSession:
         system_prompt_append: str = CONFLUA_SYSTEM_PROMPT_APPEND,
         rpc_factory: Callable[..., AcpRpcClient] = AcpRpcClient,
         on_activity_change: Callable[[str], None] | None = None,
+        on_terminal_event: Callable[[str, str, dict[str, Any]], None] | None = None,
     ) -> None:
         self.session_id = session_id
         self.cwd = cwd
@@ -70,6 +71,7 @@ class ManagedAcpSession:
         self._system_prompt_append = system_prompt_append
         self._rpc_factory = rpc_factory
         self._on_activity_change = on_activity_change
+        self._on_terminal_event = on_terminal_event
 
         self._lock = Lock()
         self._rpc: AcpRpcClient | None = None
@@ -177,6 +179,12 @@ class ManagedAcpSession:
             self._state = state
         return self.snapshot()
 
+    def _emit_terminal_event(self, event: str, data: dict[str, Any]) -> None:
+        callback = self._on_terminal_event
+        if callback is not None:
+            with suppress(Exception):
+                callback(self.session_id, event, data)
+
     def submit_prompt(self, blocks: list[dict[str, Any]]) -> str:
         with self._lock:
             rpc = self._rpc
@@ -184,10 +192,17 @@ class ManagedAcpSession:
                 raise AcpDisconnectedError(
                     f"Managed {self._dialect.display_name} ACP session is not running"
                 )
-        req_id, future = rpc.send_request(
-            "session/prompt",
-            {"sessionId": self.session_id, "prompt": blocks},
-        )
+        self._emit_terminal_event("prompt_submitted", {"prompt": blocks})
+        try:
+            req_id, future = rpc.send_request(
+                "session/prompt",
+                {"sessionId": self.session_id, "prompt": blocks},
+            )
+        except Exception as send_error:
+            self._emit_terminal_event(
+                "prompt_finished", {"status": "error", "error": str(send_error)}
+            )
+            raise
         with self._lock:
             became_active = not self._pending_prompts
             self._pending_prompts[req_id] = future
@@ -200,15 +215,26 @@ class ManagedAcpSession:
             with self._lock:
                 self._pending_prompts.pop(req_id, None)
                 became_idle = not self._pending_prompts
-            if not completed.cancelled():
+            if completed.cancelled():
+                self._emit_terminal_event("prompt_finished", {"status": "cancelled"})
+            else:
                 exc = completed.exception()
                 if exc is not None:
+                    self._emit_terminal_event(
+                        "prompt_finished", {"status": "error", "error": str(exc)}
+                    )
                     logger.warning(
                         "%s prompt finished with error session=%s req_id=%s error=%s",
                         self._dialect.display_name,
                         self.session_id,
                         req_id,
                         exc,
+                    )
+                else:
+                    reason = completed.result().get("stopReason")
+                    status = "cancelled" if reason == "cancelled" else "completed"
+                    self._emit_terminal_event(
+                        "prompt_finished", {"status": status, "stopReason": reason}
                     )
             if became_idle and self._on_activity_change is not None:
                 with suppress(Exception):
@@ -302,6 +328,8 @@ class ManagedAcpSession:
         update = params.get("update")
         if not isinstance(update, dict):
             return
+        if params.get("sessionId", self.session_id) == self.session_id:
+            self._emit_terminal_event("session_update", update)
         kind = update.get("sessionUpdate")
         if kind == "available_commands_update":
             commands = parse_available_commands(update.get("availableCommands"))

@@ -562,6 +562,26 @@ export default {
     home: "Conflua home",
     navigation: "Main navigation",
   },
+  terminal: {
+    open: "View terminal",
+    openMember: "View live output for {name}",
+    title: "{name} · Live output",
+    connecting: "Connecting to live output…",
+    waiting: "Connected to live output. Waiting for agent activity…",
+    clear: "Clear",
+    reconnect: "Reconnect",
+    expand: "Expand full screen",
+    restore: "Exit full screen",
+    close: "Close terminal (agent session keeps running)",
+    errors: {
+      member_not_found: "Member not found or already removed.",
+      member_terminal_unsupported: "This member has no bound agent session to view.",
+      terminal_limit_reached:
+        "Maximum concurrent terminals reached. Close another terminal and try again.",
+      terminal_unavailable: "Unable to connect to live session output. Please retry.",
+      disconnected: "Live output connection closed.",
+    },
+  },
   appMenu: {
     title: "Application menu",
     githubRepository: "Conflua on GitHub (opens in a new tab)",

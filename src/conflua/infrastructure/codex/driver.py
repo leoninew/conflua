@@ -119,6 +119,7 @@ class CodexDriver:
         self._persistent = persistent
         self._persistent_rpc_factory = persistent_rpc_factory
         self._on_activity_change = on_activity_change
+        self._on_notification: Callable[[str, dict[str, Any]], None] | None = None
         self._persistent_lock = Lock()
         self._persistent_client: PersistentProxyRpc | None = None
         self._persistent_command: tuple[str, ...] | None = None
@@ -130,6 +131,14 @@ class CodexDriver:
             client = self._persistent_client
         if client is not None:
             client.set_activity_callback(callback)
+
+    def set_notification_callback(
+        self, callback: Callable[[str, dict[str, Any]], None] | None
+    ) -> None:
+        with self._persistent_lock:
+            self._on_notification = callback
+            if self._persistent_client is not None:
+                self._persistent_client.set_notification_callback(callback)
 
     def _active_config(self) -> CodexRuntimeConfig:
         if self._config_provider is not None:
@@ -172,6 +181,8 @@ class CodexDriver:
                 config.timeout,
                 on_activity_change=self._on_activity_change,
             )
+            if self._on_notification is not None:
+                client.set_notification_callback(self._on_notification)
             client.start()
             self._persistent_client = client
             self._persistent_command = desired_command
@@ -675,6 +686,35 @@ class CodexDriver:
     def _read_thread_summary(self, rpc: CodexRpc, thread_id: str) -> SessionInfo:
         result = rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False})
         return self._session(result.get("thread"))
+
+    def ensure_stream_ready(
+        self, session_id: str, *, backfill_turns: int = 3
+    ) -> list[dict[str, Any]]:
+        with self._persistent_lock:
+            rpc = self._persistent_client
+            if rpc is None or not rpc.is_alive:
+                return []
+            subscribed = session_id in self._subscribed_threads
+        if not subscribed:
+            summary = self._read_thread_summary(rpc, session_id)
+            if summary.id != session_id:
+                raise RpcDisconnectedError("Codex session identity mismatch")
+            self._ensure_subscribed(rpc, session_id, summary, resume_unloaded=False)
+        if backfill_turns <= 0:
+            return []
+        page = rpc.call(
+            "thread/turns/list",
+            {
+                "threadId": session_id,
+                "limit": backfill_turns,
+                "sortDirection": "desc",
+                "itemsView": "full",
+            },
+        )
+        data = page.get("data")
+        if not isinstance(data, list):
+            raise RpcDisconnectedError("Missing Codex terminal history page")
+        return [turn for turn in reversed(data[:backfill_turns]) if isinstance(turn, dict)]
 
     def inspect(
         self,

@@ -257,11 +257,13 @@ class PersistentProxyRpc:
         timeout: float,
         *,
         on_activity_change: Callable[[str], None] | None = None,
+        on_notification: Callable[[str, dict[str, Any]], None] | None = None,
         transport_factory: Callable[[Sequence[str], float], _ProxyTransport] = _ProxyTransport,
     ) -> None:
         self.command = tuple(command)
         self.timeout = timeout
         self._on_activity_change = on_activity_change
+        self._on_notification = on_notification
         self._transport_factory = transport_factory
 
         self._state_lock = Lock()
@@ -275,6 +277,11 @@ class PersistentProxyRpc:
 
     def set_activity_callback(self, callback: Callable[[str], None] | None) -> None:
         self._on_activity_change = callback
+
+    def set_notification_callback(
+        self, callback: Callable[[str, dict[str, Any]], None] | None
+    ) -> None:
+        self._on_notification = callback
 
     @property
     def is_alive(self) -> bool:
@@ -393,13 +400,19 @@ class PersistentProxyRpc:
             with suppress(Exception):
                 self._send_raw(_unsupported_request_reply(message["id"]))
             return
+        params = message.get("params")
+        if not isinstance(method, str) or not isinstance(params, dict):
+            return
         if method == "thread/status/changed":
-            params = message.get("params")
-            thread_id = params.get("threadId") if isinstance(params, dict) else None
+            thread_id = params.get("threadId")
             callback = self._on_activity_change
             if isinstance(thread_id, str) and thread_id and callback is not None:
                 with suppress(Exception):
                     callback(thread_id)
+        notification = self._on_notification
+        if notification is not None:
+            with suppress(Exception):
+                notification(method, params)
 
     def _mark_disconnected(self, reason: str) -> None:
         with self._state_lock:

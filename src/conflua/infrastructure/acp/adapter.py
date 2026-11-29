@@ -84,6 +84,7 @@ class AcpRuntimeAdapter:
         self._conflua_url = conflua_url.rstrip("/")
         self._rpc_factory = rpc_factory
         self._on_activity_change = on_activity_change
+        self._on_terminal_event: Callable[[str, str, dict[str, Any]], None] | None = None
 
         self._lock = Lock()
         self._workers: dict[str, ManagedAcpSession] = {}
@@ -93,6 +94,16 @@ class AcpRuntimeAdapter:
 
     def set_activity_callback(self, callback: Callable[[str], None] | None) -> None:
         self._on_activity_change = callback
+
+    def set_terminal_event_callback(
+        self, callback: Callable[[str, str, dict[str, Any]], None] | None
+    ) -> None:
+        self._on_terminal_event = callback
+
+    def _notify_terminal_event(self, session_id: str, event: str, data: dict[str, Any]) -> None:
+        callback = self._on_terminal_event
+        if callback is not None:
+            callback(session_id, event, data)
 
     def _notify_activity_change(self, session_id: str) -> None:
         callback = self._on_activity_change
@@ -195,6 +206,7 @@ class AcpRuntimeAdapter:
             initial_name=initial_name,
             rpc_factory=self._rpc_factory,
             on_activity_change=self._notify_activity_change,
+            on_terminal_event=self._notify_terminal_event,
         )
         worker.open(model=model, reasoning_effort=reasoning_effort)
         with self._lock:

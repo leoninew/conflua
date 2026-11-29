@@ -1,0 +1,555 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { effectScope, nextTick, ref } from "vue";
+
+import {
+  DARK_TERMINAL_THEME,
+  HIDE_CURSOR_SEQUENCE,
+  LIGHT_TERMINAL_THEME,
+  MAX_TERMINAL_PENDING_BYTES,
+  TERMINAL_RESIZE_DEBOUNCE_MS,
+  createReadonlyTerminalViewport,
+  useMemberTerminalDrawer,
+  type FitAddonLike,
+  type MemberTerminalCallbacks,
+  type MemberTerminalClient,
+  type MemberTerminalTarget,
+  type MutationObserverLike,
+  type ReadonlyTerminalLike,
+  type ReadonlyTerminalOptions,
+  type ResizeObserverLike,
+  type ThemeDocumentRoot,
+} from "@/services/memberTerminal";
+import type { AgentRuntime, Member } from "@/services/roomApi";
+import type { ResolvedTheme } from "@/theme";
+
+import { roomFixture } from "../../fixtures/room";
+
+class FakeTerminal implements ReadonlyTerminalLike {
+  loadedAddons: unknown[] = [];
+  openedElement: HTMLElement | null = null;
+  writes: Array<{ data: string | Uint8Array; cb?: () => void }> = [];
+  clearCalls = 0;
+  resetCalls = 0;
+  disposed = false;
+  autoFlush = true;
+
+  constructor(readonly options: ReadonlyTerminalOptions) {}
+
+  loadAddon(addon: unknown): void {
+    this.loadedAddons.push(addon);
+  }
+
+  open(element: HTMLElement): void {
+    this.openedElement = element;
+  }
+
+  write(data: string | Uint8Array, callback?: () => void): void {
+    const entry = { data, cb: callback };
+    this.writes.push(entry);
+    if (this.autoFlush && callback) {
+      callback();
+    }
+  }
+
+  flushNext(): void {
+    const pending = this.writes.find((entry) => entry.cb);
+    if (!pending?.cb) {
+      return;
+    }
+    const cb = pending.cb;
+    pending.cb = undefined;
+    cb();
+  }
+
+  clear(): void {
+    this.clearCalls += 1;
+  }
+
+  reset(): void {
+    this.resetCalls += 1;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+  }
+}
+
+class FakeFitAddon implements FitAddonLike {
+  fitCalls = 0;
+
+  fit(): void {
+    this.fitCalls += 1;
+  }
+}
+
+class FakeResizeObserver implements ResizeObserverLike {
+  observed: Element[] = [];
+  disconnected = false;
+
+  constructor(private readonly callback: () => void) {}
+
+  observe(target: Element): void {
+    this.observed.push(target);
+  }
+
+  disconnect(): void {
+    this.disconnected = true;
+  }
+
+  trigger(): void {
+    if (!this.disconnected) {
+      this.callback();
+    }
+  }
+}
+
+class FakeMutationObserver implements MutationObserverLike {
+  observed: Array<{ target: Node; options?: MutationObserverInit }> = [];
+  disconnected = false;
+
+  constructor(private readonly callback: () => void) {}
+
+  observe(target: Node, options?: MutationObserverInit): void {
+    this.observed.push({ target, options });
+  }
+
+  disconnect(): void {
+    this.disconnected = true;
+  }
+
+  trigger(): void {
+    if (!this.disconnected) {
+      this.callback();
+    }
+  }
+}
+
+function createFakeThemeRoot(initial: ResolvedTheme): ThemeDocumentRoot & {
+  setTheme: (theme: ResolvedTheme) => void;
+} {
+  const classes = new Set<string>(initial === "dark" ? ["dark"] : []);
+  const dataset: { theme?: string } = { theme: initial };
+  return {
+    dataset,
+    classList: {
+      contains: (name: string) => classes.has(name),
+    },
+    setTheme(theme: ResolvedTheme) {
+      dataset.theme = theme;
+      if (theme === "dark") {
+        classes.add("dark");
+      } else {
+        classes.delete("dark");
+      }
+    },
+  };
+}
+
+function fakeHostElement(): HTMLElement {
+  return {} as HTMLElement;
+}
+
+describe("readonly terminal viewport", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("configures readonly options, dark 16-color palette, fit debounce and fonts.ready refit", async () => {
+    let terminal!: FakeTerminal;
+    let fitAddon!: FakeFitAddon;
+    let observer!: FakeResizeObserver;
+    let resolveFonts!: () => void;
+    const fontsReady = new Promise<void>((resolve) => {
+      resolveFonts = resolve;
+    });
+
+    const viewport = createReadonlyTerminalViewport({
+      createTerminal: (options) => {
+        terminal = new FakeTerminal(options);
+        return terminal;
+      },
+      createFitAddon: () => {
+        fitAddon = new FakeFitAddon();
+        return fitAddon;
+      },
+      createResizeObserver: (cb) => {
+        observer = new FakeResizeObserver(cb);
+        return observer;
+      },
+      initialTheme: "dark",
+      fontsReady,
+    });
+
+    expect(terminal.options).toMatchObject({
+      disableStdin: true,
+      cursorBlink: false,
+      cursorInactiveStyle: "none",
+      scrollback: 5000,
+      fontSize: 13,
+      fontFamily: "Cascadia Mono, Cascadia Code, Consolas, Liberation Mono, monospace",
+      theme: DARK_TERMINAL_THEME,
+    });
+    expect(terminal.loadedAddons).toEqual([fitAddon]);
+
+    viewport.setTheme("light");
+    expect(terminal.options.theme).toEqual(LIGHT_TERMINAL_THEME);
+
+    const host = fakeHostElement();
+    viewport.open(host);
+    expect(terminal.openedElement).toBe(host);
+    expect(fitAddon.fitCalls).toBe(1);
+    expect(terminal.writes[0]?.data).toBe(HIDE_CURSOR_SEQUENCE);
+    expect(observer.observed).toEqual([host]);
+
+    // Debounces bursts of ResizeObserver triggers to a single fit after 80ms
+    observer.trigger();
+    observer.trigger();
+    vi.advanceTimersByTime(TERMINAL_RESIZE_DEBOUNCE_MS - 1);
+    expect(fitAddon.fitCalls).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(fitAddon.fitCalls).toBe(2);
+
+    // Re-fits once document.fonts.ready resolves
+    resolveFonts();
+    await Promise.resolve();
+    expect(fitAddon.fitCalls).toBe(3);
+
+    viewport.dispose();
+    expect(observer.disconnected).toBe(true);
+    expect(terminal.disposed).toBe(true);
+  });
+
+  it("drains writes serially, hides cursor after drain, and enforces 4 MiB backpressure", () => {
+    let terminal!: FakeTerminal;
+    const viewport = createReadonlyTerminalViewport({
+      createTerminal: (options) => {
+        terminal = new FakeTerminal(options);
+        terminal.autoFlush = false;
+        return terminal;
+      },
+      createFitAddon: () => new FakeFitAddon(),
+      createResizeObserver: () => undefined,
+      fontsReady: null,
+    });
+    viewport.open(fakeHostElement());
+    terminal.writes.length = 0;
+
+    const first = new Uint8Array([1, 2, 3]);
+    const second = new Uint8Array([4, 5]);
+    expect(viewport.write(first)).toBe(true);
+    expect(viewport.write(second)).toBe(true);
+    expect(viewport.pendingBytes()).toBe(5);
+    // Only the first chunk is passed to terminal.write until its callback runs
+    expect(terminal.writes).toHaveLength(1);
+    expect(Array.from(terminal.writes[0].data as Uint8Array)).toEqual([1, 2, 3]);
+
+    // Rejects a chunk that would exceed the 4 MiB pending cap
+    const huge = new Uint8Array(MAX_TERMINAL_PENDING_BYTES);
+    expect(viewport.write(huge)).toBe(false);
+    expect(viewport.pendingBytes()).toBe(5);
+
+    // Flushing first triggers second; flushing second drains queue and hides cursor
+    terminal.flushNext();
+    expect(viewport.pendingBytes()).toBe(2);
+    expect(terminal.writes).toHaveLength(2);
+    expect(Array.from(terminal.writes[1].data as Uint8Array)).toEqual([4, 5]);
+
+    terminal.flushNext();
+    expect(viewport.pendingBytes()).toBe(0);
+    expect(terminal.writes).toHaveLength(3);
+    expect(terminal.writes[2].data).toBe(HIDE_CURSOR_SEQUENCE);
+
+    // Clear re-emits hide cursor sequence
+    viewport.clear();
+    expect(terminal.clearCalls).toBe(1);
+    expect(terminal.writes.at(-1)?.data).toBe(HIDE_CURSOR_SEQUENCE);
+  });
+
+  it("resets safely while an async write is in flight without leaking queued chunks", () => {
+    let terminal!: FakeTerminal;
+    const viewport = createReadonlyTerminalViewport({
+      createTerminal: (options) => {
+        terminal = new FakeTerminal(options);
+        terminal.autoFlush = false;
+        return terminal;
+      },
+      createFitAddon: () => new FakeFitAddon(),
+      createResizeObserver: () => undefined,
+      fontsReady: null,
+    });
+    viewport.open(fakeHostElement());
+    terminal.writes.length = 0;
+
+    viewport.write(new Uint8Array([10, 11]));
+    viewport.write(new Uint8Array([12, 13]));
+    viewport.reset();
+    expect(viewport.pendingBytes()).toBe(0);
+    // Queued chunk from old stream is dropped; new chunk waits until reset completes
+    viewport.write(new Uint8Array([20]));
+
+    terminal.flushNext();
+    expect(terminal.resetCalls).toBe(1);
+    const nonCursorWrites = terminal.writes.filter((item) => item.data instanceof Uint8Array);
+    expect(nonCursorWrites.map((item) => Array.from(item.data as Uint8Array))).toEqual([
+      [10, 11],
+      [20],
+    ]);
+  });
+});
+
+describe("MemberTerminalDrawer controller", () => {
+  type RecordedConnection = {
+    target: MemberTerminalTarget;
+    callbacks: MemberTerminalCallbacks;
+    closeCalls: number;
+  };
+
+  function setupHarness(
+    initialMember: Member | undefined = roomFixture().members[0],
+    initialTheme: ResolvedTheme = "light",
+  ) {
+    const open = ref(false);
+    const roomId = ref("room-1");
+    const channelId = ref("ch-1");
+    const member = ref<Member | undefined>(initialMember);
+    const runtime = ref<AgentRuntime | undefined>("codex");
+    const hostElement = ref<HTMLElement | null>(null);
+    const themeRoot = createFakeThemeRoot(initialTheme);
+
+    const terminals: FakeTerminal[] = [];
+    const observers: FakeResizeObserver[] = [];
+    const themeObservers: FakeMutationObserver[] = [];
+    const connections: RecordedConnection[] = [];
+
+    const scope = effectScope();
+    const controller = scope.run(() =>
+      useMemberTerminalDrawer(
+        {
+          open: () => open.value,
+          roomId: () => roomId.value,
+          channelId: () => channelId.value,
+          member: () => member.value,
+          runtime: () => runtime.value,
+          hostElement,
+        },
+        {
+          createViewport: (resolvedTheme) =>
+            createReadonlyTerminalViewport({
+              createTerminal: (options) => {
+                const instance = new FakeTerminal(options);
+                terminals.push(instance);
+                return instance;
+              },
+              createFitAddon: () => new FakeFitAddon(),
+              createResizeObserver: (cb) => {
+                const observer = new FakeResizeObserver(cb);
+                observers.push(observer);
+                return observer;
+              },
+              initialTheme: resolvedTheme,
+              fontsReady: null,
+            }),
+          themeRoot,
+          createMutationObserver: (cb) => {
+            const observer = new FakeMutationObserver(cb);
+            themeObservers.push(observer);
+            return observer;
+          },
+          connect: (target, callbacks): MemberTerminalClient => {
+            const record: RecordedConnection = { target, callbacks, closeCalls: 0 };
+            connections.push(record);
+            return {
+              connect: vi.fn(),
+              ping: vi.fn().mockReturnValue(true),
+              close() {
+                record.closeCalls += 1;
+              },
+              generation: connections.length,
+            };
+          },
+        },
+      ),
+    )!;
+
+    return {
+      open,
+      roomId,
+      channelId,
+      member,
+      runtime,
+      hostElement,
+      themeRoot,
+      terminals,
+      observers,
+      themeObservers,
+      connections,
+      controller,
+      scope,
+    };
+  }
+
+  it("transitions connecting -> waiting -> streaming and handles error/disconnected/reconnect", async () => {
+    const harness = setupHarness();
+    harness.open.value = true;
+    harness.hostElement.value = fakeHostElement();
+    await nextTick();
+
+    expect(harness.connections).toHaveLength(1);
+    expect(harness.connections[0].target).toEqual({
+      roomId: "room-1",
+      channelId: "ch-1",
+      memberId: "frontend-worker",
+    });
+    expect(harness.controller.status.value).toBe("connecting");
+
+    // Ready without bytes enters waiting state
+    harness.connections[0].callbacks.onReady?.({
+      runtime: "antigravity",
+      sessionId: "session-frontend",
+      hasHistory: false,
+    });
+    expect(harness.controller.status.value).toBe("waiting");
+    expect(harness.controller.resolvedRuntime.value).toBe("antigravity");
+
+    // First output chunk transitions to streaming and writes to xterm
+    harness.connections[0].callbacks.onOutput?.(new Uint8Array([0x68, 0x69]));
+    expect(harness.controller.status.value).toBe("streaming");
+    expect(harness.controller.hasOutput.value).toBe(true);
+
+    // Unexpected close enters disconnected state with reconnect key
+    harness.connections[0].callbacks.onClose?.({
+      code: 1006,
+      reason: "",
+      wasClean: false,
+      hadError: false,
+    });
+    expect(harness.controller.status.value).toBe("disconnected");
+    expect(harness.controller.errorKey.value).toBe("terminal.errors.disconnected");
+
+    // Reconnect resets terminal and creates a new connection
+    harness.controller.reconnect();
+    expect(harness.connections).toHaveLength(2);
+    expect(harness.terminals[0].resetCalls).toBe(1);
+    expect(harness.controller.status.value).toBe("connecting");
+
+    // Structured backend error maps to frozen error key
+    harness.connections[1].callbacks.onError?.("terminal_limit_reached", "limit");
+    expect(harness.controller.status.value).toBe("error");
+    expect(harness.controller.errorKey.value).toBe("terminal.errors.terminal_limit_reached");
+
+    harness.scope.stop();
+  });
+
+  it("resets and reconnects when switching member or sessionId, and cleans up completely on close", async () => {
+    const fixture = roomFixture();
+    const harness = setupHarness(fixture.members[0]);
+    harness.open.value = true;
+    harness.hostElement.value = fakeHostElement();
+    await nextTick();
+
+    expect(harness.connections).toHaveLength(1);
+    const firstConnection = harness.connections[0];
+
+    // Switch to another member while drawer stays open
+    harness.member.value = fixture.members[1];
+    await nextTick();
+    expect(firstConnection.closeCalls).toBe(1);
+    expect(harness.terminals[0].resetCalls).toBe(1);
+    expect(harness.connections).toHaveLength(2);
+    expect(harness.connections[1].target.memberId).toBe("backend-worker");
+
+    // Stale output from closed first connection is ignored
+    firstConnection.callbacks.onOutput?.(new Uint8Array([65]));
+    expect(harness.controller.hasOutput.value).toBe(false);
+
+    // Session rebind for the same member also resets and reconnects
+    harness.member.value = { ...fixture.members[1], sessionId: "session-backend-new" };
+    await nextTick();
+    expect(harness.connections[1].closeCalls).toBe(1);
+    expect(harness.terminals[0].resetCalls).toBe(2);
+    expect(harness.connections).toHaveLength(3);
+
+    // Closing drawer disposes socket, ResizeObserver and Terminal
+    harness.open.value = false;
+    harness.hostElement.value = null;
+    await nextTick();
+    expect(harness.connections[2].closeCalls).toBe(1);
+    expect(harness.observers[0].disconnected).toBe(true);
+    expect(harness.terminals[0].disposed).toBe(true);
+    expect(harness.controller.status.value).toBe("idle");
+
+    harness.scope.stop();
+  });
+
+  it("releases active socket, ResizeObserver and Terminal when scope unmounts while open", async () => {
+    const harness = setupHarness();
+    harness.open.value = true;
+    harness.hostElement.value = fakeHostElement();
+    await nextTick();
+
+    expect(harness.connections).toHaveLength(1);
+    expect(harness.observers[0].disconnected).toBe(false);
+    expect(harness.terminals[0].disposed).toBe(false);
+
+    harness.scope.stop();
+    expect(harness.connections[0].closeCalls).toBe(1);
+    expect(harness.observers[0].disconnected).toBe(true);
+    expect(harness.themeObservers[0].disconnected).toBe(true);
+    expect(harness.terminals[0].disposed).toBe(true);
+  });
+
+  it("initializes with the active document theme and updates live without reconnecting", async () => {
+    const harness = setupHarness(roomFixture().members[0], "light");
+    harness.open.value = true;
+    harness.hostElement.value = fakeHostElement();
+    await nextTick();
+
+    expect(harness.connections).toHaveLength(1);
+    expect(harness.terminals[0].options.theme).toEqual(LIGHT_TERMINAL_THEME);
+    expect(harness.themeObservers).toHaveLength(1);
+    expect(harness.themeObservers[0].observed[0]?.options).toEqual({
+      attributes: true,
+      attributeFilter: ["data-theme", "class"],
+    });
+
+    // Stream some output before toggling themes
+    harness.connections[0].callbacks.onOutput?.(new Uint8Array([0x6f, 0x6b]));
+    expect(harness.controller.hasOutput.value).toBe(true);
+    expect(harness.terminals[0].resetCalls).toBe(0);
+
+    // Switch to dark theme while drawer is open -> updates theme live without reconnect or reset
+    harness.themeRoot.setTheme("dark");
+    harness.themeObservers[0].trigger();
+    expect(harness.terminals[0].options.theme).toEqual(DARK_TERMINAL_THEME);
+    expect(harness.connections).toHaveLength(1);
+    expect(harness.connections[0].closeCalls).toBe(0);
+    expect(harness.terminals[0].resetCalls).toBe(0);
+    expect(harness.controller.hasOutput.value).toBe(true);
+
+    // Switch back to light theme -> updates live again without reconnect
+    harness.themeRoot.setTheme("light");
+    harness.themeObservers[0].trigger();
+    expect(harness.terminals[0].options.theme).toEqual(LIGHT_TERMINAL_THEME);
+    expect(harness.connections).toHaveLength(1);
+
+    // Closing drawer disconnects the theme observer cleanly
+    harness.open.value = false;
+    harness.hostElement.value = null;
+    await nextTick();
+    expect(harness.themeObservers[0].disconnected).toBe(true);
+
+    // Reopening while document is dark initializes directly with the dark palette
+    harness.themeRoot.setTheme("dark");
+    harness.open.value = true;
+    harness.hostElement.value = fakeHostElement();
+    await nextTick();
+    expect(harness.terminals[1].options.theme).toEqual(DARK_TERMINAL_THEME);
+
+    harness.scope.stop();
+    expect(harness.themeObservers[1].disconnected).toBe(true);
+  });
+});

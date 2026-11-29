@@ -9,6 +9,7 @@ from conflua.application.delivery.ports import QueueDriver
 from conflua.application.images.ports import ImageStore
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import Repositories
+from conflua.application.terminal.service import SessionTerminalService
 from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.interfaces.http.transactions import RequestTransaction
@@ -36,6 +37,7 @@ class HttpDependencies:
     logging: HttpLogging
     image_store: ImageStore | None = None
     allowed_models_provider: Callable[[AgentRuntime], Sequence[str]] | None = None
+    terminal_service: SessionTerminalService | None = None
 
 
 class AppInfo(BaseModel):

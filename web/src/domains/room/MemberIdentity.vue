@@ -36,14 +36,21 @@
       runtime?: AgentRuntime;
       appearance?: "default" | "author" | "text";
       marker?: MemberMarkerIcon;
+      showSessionTooltip?: boolean;
     }>(),
-    { appearance: "default", sessionName: undefined, runtime: undefined, marker: undefined },
+    {
+      appearance: "default",
+      sessionName: undefined,
+      runtime: undefined,
+      marker: undefined,
+      showSessionTooltip: true,
+    },
   );
   const iconName = computed<MemberMarkerIcon>(
     () => props.marker ?? memberMarkerIcon(props.member, props.runtime),
   );
   const tooltipText = computed(() =>
-    props.member.kind === "human"
+    !props.showSessionTooltip || props.member.kind === "human"
       ? undefined
       : props.sessionName?.trim()
         ? t("member.session", { name: props.sessionName.trim() })

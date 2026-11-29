@@ -38,6 +38,7 @@
           :groups="orderedGroups"
           :tree-order="treeOrder"
           :snapshot="snapshot"
+          :channel-id="currentChannelId"
           :busy="sending || saving || clearing"
           :selected-member-id="selectedMemberId"
           :selected-group-id="selectedGroupId"
@@ -48,6 +49,10 @@
           @move-group="moveGroupToParent"
           @interrupt="interruptMember"
           @resume="resumeMember"
+          @open-terminal="
+            openMemberTerminal($event);
+            closeNavigation();
+          "
           @edit-member="editMember"
           @delete-member="openDelete({ kind: 'member', node: $event })"
           @select="
@@ -201,6 +206,7 @@
         @edit-channel="editChannel"
         @delete-channel="openDelete({ kind: 'channel', node: $event })"
         @edit-member="editMember"
+        @open-terminal="openMemberTerminal"
         @edit-group="openMemberGroup($event)"
         @delete-group="openDelete({ kind: 'group', node: $event })"
         @select-member="selectTimelineMember"
@@ -303,6 +309,17 @@
     @close="clearOpen = false"
     @confirm="clearCurrentRoom"
   />
+  <MemberTerminalDrawer
+    :open="Boolean(terminalMember && currentRoomId && currentChannelId)"
+    :room-id="currentRoomId ?? ''"
+    :channel-id="currentChannelId ?? ''"
+    :member="terminalMember"
+    :session-name="terminalSessionName"
+    :runtime="terminalRuntime"
+    :interrupting="Boolean(terminalMember && interruptingMemberIds.includes(terminalMember.id))"
+    @close="closeMemberTerminal"
+    @interrupt="interruptMember"
+  />
 </template>
 
 <script setup lang="ts">
@@ -338,6 +355,8 @@
   import MemberEditDialog from "@/domains/room/MemberEditDialog.vue";
   import MemberGroupDialog from "@/domains/room/MemberGroupDialog.vue";
   import MemberPanel from "@/domains/room/MemberPanel.vue";
+  import MemberTerminalDrawer from "@/domains/room/MemberTerminalDrawer.vue";
+  import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import MessageDetails from "@/domains/room/MessageDetails.vue";
   import MessageQueue from "@/domains/room/MessageQueue.vue";
   import MessageTimeline from "@/domains/room/MessageTimeline.vue";
@@ -393,6 +412,7 @@
     MemberGroup,
     SaveMemberGroup,
   } from "@/services/roomApi";
+  import { canOpenMemberTerminal } from "@/services/memberTerminal";
   import { subscribeRoomEvents } from "@/services/roomEvents";
   import { fetchChannel, type Channel, type UpdateChannel } from "@/services/channelApi";
   import { useRoomsStore } from "@/stores/rooms";
@@ -578,11 +598,39 @@
   );
   const setupMode = ref<"member">();
   const editingMember = ref<Member>();
+  const terminalMemberId = ref<string>();
+  const terminalMember = computed(() => {
+    const memberId = terminalMemberId.value;
+    if (!memberId) {
+      return undefined;
+    }
+    const candidate = snapshot.value?.members.find((member) => member.id === memberId);
+    return candidate && canOpenMemberTerminal(candidate) ? candidate : undefined;
+  });
+  const terminalSessionName = computed(() =>
+    terminalMember.value && snapshot.value
+      ? memberSessionName(terminalMember.value, snapshot.value.members, snapshot.value.sessions)
+      : undefined,
+  );
+  const terminalRuntime = computed(() =>
+    terminalMember.value && snapshot.value
+      ? memberSessionRuntime(terminalMember.value, snapshot.value.members, snapshot.value.sessions)
+      : undefined,
+  );
   const editingGroup = ref<MemberGroup>();
   const groupDialogOpen = ref(false);
   watch(requestScope, () => {
     groupDialogOpen.value = false;
+    terminalMemberId.value = undefined;
   });
+  watch(
+    () => [terminalMemberId.value, terminalMember.value, Boolean(snapshot.value)] as const,
+    ([memberId, member, hasSnapshot]) => {
+      if (memberId && hasSnapshot && !member) {
+        terminalMemberId.value = undefined;
+      }
+    },
+  );
   const editingChannel = ref<Channel>();
   const deleteTarget = ref<ResourceDeleteTarget>();
   const groupRemovalPartial = ref<GroupRemovalPartial>();
@@ -1375,6 +1423,17 @@
     deleteTarget.value = undefined;
     editingMember.value = member;
     setupMode.value = undefined;
+  }
+
+  function openMemberTerminal(member: Member): void {
+    if (!canOpenMemberTerminal(member)) {
+      return;
+    }
+    terminalMemberId.value = member.id;
+  }
+
+  function closeMemberTerminal(): void {
+    terminalMemberId.value = undefined;
   }
 
   function openMemberGroup(group?: MemberGroup, parentGroupId: string | null = null): void {
