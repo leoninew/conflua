@@ -107,6 +107,7 @@ class SessionRecord(Base):
     name: Mapped[str] = mapped_column(Text)
     provider: Mapped[str] = mapped_column(Text)
     runtime: Mapped[str] = mapped_column(Text, default="codex", server_default="codex")
+    model: Mapped[str | None] = mapped_column(Text)
     presence: Mapped[str] = mapped_column(Text)
     observed_at: Mapped[datetime | None] = mapped_column(ISODateTime)
 

@@ -38,8 +38,8 @@ def test_routes_use_injected_service() -> None:
         "resolvedLanguage": "zh-CN",
         "theme": "system",
         "agents": {
-            "codex": {"path": "codex", "permission": "full-access"},
-            "antigravity": {"path": "agy", "permission": "full-access"},
+            "codex": {"path": "codex", "permission": "full-access", "models": []},
+            "antigravity": {"path": "agy", "permission": "full-access", "models": []},
         },
     }
 
@@ -94,11 +94,21 @@ def test_update_rejects_invalid_request(value: dict[str, object]) -> None:
         {"language": "system", "theme": "light"},
         {"agents": {"codex": {"path": "codex", "permission": "workspace-write"}}},
         {"agents": {"antigravity": {"path": "agy", "permission": "sandbox-auto"}}},
+        {"agents": {"codex": {"models": []}, "antigravity": {"models": ["gemini-flash"]}}},
     ],
 )
 def test_update_accepts_partial_preferences(value: dict[str, object]) -> None:
     request = UpdatePreferences.model_validate(value)
     assert request.model_dump(exclude_none=True) == value
+
+
+@pytest.mark.parametrize("runtime", ["codex", "antigravity"])
+@pytest.mark.parametrize(
+    "models", [None, "model", [123], [" "], ["x" * 257], ["x"] * 201, ["a\x00b"], ["a\r"], ["\na"]]
+)
+def test_update_rejects_invalid_model_lists(runtime: str, models: object) -> None:
+    with pytest.raises(ValidationError):
+        UpdatePreferences.model_validate({"agents": {runtime: {"models": models}}})
 
 
 @pytest.mark.parametrize(

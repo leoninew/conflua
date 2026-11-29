@@ -10,6 +10,7 @@ CREATE TABLE sessions_new (
     observed_at TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now') || '000+00:00'),
     updated_at TEXT,
+    model TEXT,
     PRIMARY KEY(room_id, id)
 );
 

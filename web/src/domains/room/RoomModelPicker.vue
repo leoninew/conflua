@@ -14,40 +14,36 @@
         >
           <AppSpinner />
         </span>
-        <span v-if="catalog && !catalog.models.length" class="routing-choice">
+        <span
+          v-if="catalog && !catalog.currentModel && !modelOptions.length"
+          class="routing-choice"
+        >
           {{ t("models.empty") }}
         </span>
         <button
-          v-for="option in visibleModels"
-          :key="option.id"
+          v-if="catalog?.currentModel"
           type="button"
           class="routing-choice model-choice"
-          :title="option.displayName"
-          :aria-pressed="option.model === catalog?.currentModel"
+          :title="currentModelTitle"
+          aria-pressed="true"
           :disabled="disabled || loading || updating"
-          @click="select(option.model)"
         >
-          {{ option.model }}
+          {{ catalog.currentModel }}
         </button>
-        <PopoverRoot
-          v-if="catalog && catalog.models.length > MODEL_PREVIEW_LIMIT"
-          v-model:open="moreOpen"
-          :modal="false"
-        >
+        <PopoverRoot v-if="modelOptions.length > 0" v-model:open="modelMoreOpen" :modal="false">
           <PopoverTrigger as-child>
             <button
               type="button"
               class="routing-choice model-choice model-more"
               :aria-label="t('models.all')"
-              :aria-expanded="moreOpen"
-              :aria-pressed="selectedInMore"
+              :aria-expanded="modelMoreOpen"
               aria-haspopup="dialog"
               :disabled="disabled || loading || updating"
-              @pointerenter="openMore"
-              @pointerleave="scheduleClose"
-              @focus="openMore"
-              @blur="scheduleClose"
-              @click.stop.prevent="toggleMore"
+              @pointerenter="openModelMore"
+              @pointerleave="scheduleModelClose"
+              @focus="openModelMore"
+              @blur="scheduleModelClose"
+              @click.stop.prevent="toggleModelMore"
             >
               ...
             </button>
@@ -61,22 +57,22 @@
               align="start"
               :side-offset="6"
               :collision-padding="12"
-              @pointerenter="cancelClose"
-              @pointerleave="scheduleClose"
-              @focusin="cancelClose"
-              @focusout="scheduleClose"
+              @pointerenter="cancelModelClose"
+              @pointerleave="scheduleModelClose"
+              @focusin="cancelModelClose"
+              @focusout="scheduleModelClose"
               @open-auto-focus.prevent
               @close-auto-focus.prevent
             >
               <button
-                v-for="option in catalog.models"
+                v-for="option in modelOptions"
                 :key="option.id"
                 type="button"
                 class="routing-choice model-choice"
                 :title="option.displayName"
-                :aria-pressed="option.model === catalog.currentModel"
+                :aria-pressed="option.model === catalog?.currentModel"
                 :disabled="disabled || loading || updating"
-                @click="choose(option.model)"
+                @click="chooseModel(option.model)"
               >
                 {{ option.model }}
               </button>
@@ -96,23 +92,69 @@
         role="group"
         :aria-label="t('models.effortChoices', { name: member.name })"
       >
-        <template v-if="reasoningEfforts.length">
-          <button
-            v-for="effort in reasoningEfforts"
-            :key="effort"
-            type="button"
-            class="routing-choice model-choice"
-            :title="effort"
-            :aria-pressed="effort === catalog?.currentReasoningEffort"
-            :disabled="disabled || loading || updating"
-            @click="selectReasoningEffort(effort)"
-          >
-            {{ reasoningEffortLabel(effort) }}
-          </button>
-        </template>
-        <span v-else-if="catalog?.currentReasoningEffort" class="routing-choice">
+        <button
+          v-if="catalog?.currentReasoningEffort"
+          type="button"
+          class="routing-choice model-choice"
+          :title="catalog.currentReasoningEffort"
+          aria-pressed="true"
+          :disabled="disabled || loading || updating"
+        >
           {{ reasoningEffortLabel(catalog.currentReasoningEffort) }}
-        </span>
+        </button>
+        <PopoverRoot
+          v-if="reasoningEfforts.length > 0"
+          v-model:open="effortMoreOpen"
+          :modal="false"
+        >
+          <PopoverTrigger as-child>
+            <button
+              type="button"
+              class="routing-choice model-choice model-more"
+              :aria-label="t('models.allEfforts')"
+              :aria-expanded="effortMoreOpen"
+              aria-haspopup="dialog"
+              :disabled="disabled || loading || updating"
+              @pointerenter="openEffortMore"
+              @pointerleave="scheduleEffortClose"
+              @focus="openEffortMore"
+              @blur="scheduleEffortClose"
+              @click.stop.prevent="toggleEffortMore"
+            >
+              ...
+            </button>
+          </PopoverTrigger>
+          <PopoverPortal>
+            <PopoverContent
+              class="model-popover"
+              role="dialog"
+              :aria-label="t('models.effortChoices', { name: member.name })"
+              side="top"
+              align="start"
+              :side-offset="6"
+              :collision-padding="12"
+              @pointerenter="cancelEffortClose"
+              @pointerleave="scheduleEffortClose"
+              @focusin="cancelEffortClose"
+              @focusout="scheduleEffortClose"
+              @open-auto-focus.prevent
+              @close-auto-focus.prevent
+            >
+              <button
+                v-for="effort in reasoningEfforts"
+                :key="effort"
+                type="button"
+                class="routing-choice model-choice"
+                :title="effort"
+                :aria-pressed="effort === catalog?.currentReasoningEffort"
+                :disabled="disabled || loading || updating"
+                @click="chooseEffort(effort)"
+              >
+                {{ reasoningEffortLabel(effort) }}
+              </button>
+            </PopoverContent>
+          </PopoverPortal>
+        </PopoverRoot>
       </div>
     </div>
   </template>
@@ -124,13 +166,7 @@
   import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from "reka-ui";
 
   import AppSpinner from "@/components/AppSpinner.vue";
-  import {
-    MODEL_PREVIEW_LIMIT,
-    currentModelEfforts,
-    modelPreview,
-    selectionIsInMore,
-    useSessionModels,
-  } from "@/domains/room/useSessionModels";
+  import { currentModelEfforts, useSessionModels } from "@/domains/room/useSessionModels";
   import type { Member } from "@/services/roomApi";
 
   const props = defineProps<{
@@ -145,16 +181,52 @@
     () => props.channelId,
     () => props.member,
   );
-  const moreOpen = ref(false);
-  let closeTimer: ReturnType<typeof setTimeout> | undefined;
-  const visibleModels = computed(() => modelPreview(catalog.value?.models));
-  const selectedInMore = computed(() => selectionIsInMore(catalog.value));
+
+  const modelMoreOpen = ref(false);
+  const effortMoreOpen = ref(false);
+  let modelCloseTimer: ReturnType<typeof setTimeout> | undefined;
+  let effortCloseTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const currentModelTitle = computed(
+    () => catalog.value?.currentModelDisplayName || catalog.value?.currentModel || "",
+  );
+  const modelOptions = computed(() => catalog.value?.models ?? []);
   const reasoningEfforts = computed(() => currentModelEfforts(catalog.value));
 
   function reasoningEffortLabel(effort: string): string {
     const key = `models.efforts.${effort}`;
     return te(key) ? t(key) : effort;
   }
+
+  function cancelModelClose(): void {
+    if (modelCloseTimer !== undefined) {
+      clearTimeout(modelCloseTimer);
+    }
+    modelCloseTimer = undefined;
+  }
+
+  function cancelEffortClose(): void {
+    if (effortCloseTimer !== undefined) {
+      clearTimeout(effortCloseTimer);
+    }
+    effortCloseTimer = undefined;
+  }
+
+  function closeModelMore(): void {
+    cancelModelClose();
+    modelMoreOpen.value = false;
+  }
+
+  function closeEffortMore(): void {
+    cancelEffortClose();
+    effortMoreOpen.value = false;
+  }
+
+  function closeAllPopovers(): void {
+    closeModelMore();
+    closeEffortMore();
+  }
+
   watch(
     [
       () => props.roomId,
@@ -163,10 +235,7 @@
       () => props.member?.sessionId,
       () => props.disabled,
     ],
-    () => {
-      cancelClose();
-      moreOpen.value = false;
-    },
+    closeAllPopovers,
   );
 
   function retryRead(): void {
@@ -175,40 +244,62 @@
     }
   }
 
-  function cancelClose(): void {
-    if (closeTimer !== undefined) {
-      clearTimeout(closeTimer);
-    }
-    closeTimer = undefined;
+  function openModelMore(): void {
+    closeEffortMore();
+    cancelModelClose();
+    modelMoreOpen.value = true;
   }
 
-  function openMore(): void {
-    cancelClose();
-    moreOpen.value = true;
-  }
-
-  function scheduleClose(): void {
-    cancelClose();
-    closeTimer = setTimeout(() => {
-      moreOpen.value = false;
-      closeTimer = undefined;
+  function scheduleModelClose(): void {
+    cancelModelClose();
+    modelCloseTimer = setTimeout(() => {
+      modelMoreOpen.value = false;
+      modelCloseTimer = undefined;
     }, 160);
   }
 
-  function toggleMore(): void {
-    if (moreOpen.value) {
-      cancelClose();
-      moreOpen.value = false;
+  function toggleModelMore(): void {
+    if (modelMoreOpen.value) {
+      closeModelMore();
     } else {
-      openMore();
+      openModelMore();
     }
   }
 
-  function choose(model: string): void {
-    cancelClose();
-    moreOpen.value = false;
+  function chooseModel(model: string): void {
+    closeModelMore();
     void select(model);
   }
 
-  onUnmounted(cancelClose);
+  function openEffortMore(): void {
+    closeModelMore();
+    cancelEffortClose();
+    effortMoreOpen.value = true;
+  }
+
+  function scheduleEffortClose(): void {
+    cancelEffortClose();
+    effortCloseTimer = setTimeout(() => {
+      effortMoreOpen.value = false;
+      effortCloseTimer = undefined;
+    }, 160);
+  }
+
+  function toggleEffortMore(): void {
+    if (effortMoreOpen.value) {
+      closeEffortMore();
+    } else {
+      openEffortMore();
+    }
+  }
+
+  function chooseEffort(effort: string): void {
+    closeEffortMore();
+    void selectReasoningEffort(effort);
+  }
+
+  onUnmounted(() => {
+    cancelModelClose();
+    cancelEffortClose();
+  });
 </script>

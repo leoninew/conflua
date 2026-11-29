@@ -559,6 +559,36 @@ describe("room API", () => {
       status: 200,
       statusText: "OK",
     }));
+    await fetchSessionModels(controller.signal, "codex", { all: true });
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        url: "/api/session/models",
+        params: { all: true },
+      }),
+    );
+
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: [],
+      headers: { "content-type": "application/json" },
+      status: 200,
+      statusText: "OK",
+    }));
+    await fetchSessionModels(controller.signal, "antigravity", { all: true });
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        url: "/api/session/models",
+        params: { runtime: "antigravity", all: true },
+      }),
+    );
+
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: [],
+      headers: { "content-type": "application/json" },
+      status: 200,
+      statusText: "OK",
+    }));
     await fetchRoomSessions("room-1", controller.signal, "ch-1", "antigravity");
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({

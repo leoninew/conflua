@@ -1,6 +1,7 @@
-from typing import Literal, Self
+from collections.abc import Sequence
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 type LanguagePreference = Literal["system", "zh-CN", "en"]
 type ResolvedLanguage = Literal["zh-CN", "en"]
@@ -25,11 +26,29 @@ def _validate_agent_path(value: str) -> str:
     return stripped
 
 
+def _validate_agent_models(values: Sequence[str]) -> list[str]:
+    if len(values) > 200:
+        raise ValueError("At most 200 agent models are allowed")
+    models: list[str] = []
+    for value in values:
+        model = value.strip()
+        if not model or len(model) > 256:
+            raise ValueError("Agent model IDs must contain between 1 and 256 characters")
+        if any(char in value for char in ("\x00", "\r", "\n")):
+            raise ValueError("Agent model IDs contain invalid control characters")
+        models.append(model)
+    return list(dict.fromkeys(models))
+
+
+_AgentModels = Annotated[list[str], AfterValidator(_validate_agent_models)]
+
+
 class CodexAgentPreferences(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     path: str = DEFAULT_CODEX_PATH
     permission: CodexPermission = DEFAULT_CODEX_PERMISSION
+    models: _AgentModels = Field(default_factory=list)
 
     @field_validator("path")
     @classmethod
@@ -42,6 +61,7 @@ class AntigravityAgentPreferences(BaseModel):
 
     path: str = DEFAULT_ANTIGRAVITY_PATH
     permission: AntigravityPermission = DEFAULT_ANTIGRAVITY_PERMISSION
+    models: _AgentModels = Field(default_factory=list)
 
     @field_validator("path")
     @classmethod
@@ -70,6 +90,7 @@ class StoredCodexAgentPreferences(BaseModel):
 
     path: str | None = None
     permission: CodexPermission | None = None
+    models: _AgentModels | None = None
 
     @field_validator("path")
     @classmethod
@@ -82,6 +103,7 @@ class StoredAntigravityAgentPreferences(BaseModel):
 
     path: str | None = None
     permission: AntigravityPermission | None = None
+    models: _AgentModels | None = None
 
     @field_validator("path")
     @classmethod
@@ -109,6 +131,7 @@ class UpdateCodexAgentPreferences(BaseModel):
 
     path: str | None = None
     permission: CodexPermission | None = None
+    models: _AgentModels | None = None
 
     @field_validator("path")
     @classmethod
@@ -119,7 +142,7 @@ class UpdateCodexAgentPreferences(BaseModel):
     def require_update(self) -> Self:
         if any(getattr(self, field) is None for field in self.model_fields_set):
             raise ValueError("Codex preference values cannot be null")
-        if self.path is None and self.permission is None:
+        if not self.model_fields_set:
             raise ValueError("At least one Codex preference is required")
         return self
 
@@ -129,6 +152,7 @@ class UpdateAntigravityAgentPreferences(BaseModel):
 
     path: str | None = None
     permission: AntigravityPermission | None = None
+    models: _AgentModels | None = None
 
     @field_validator("path")
     @classmethod
@@ -139,7 +163,7 @@ class UpdateAntigravityAgentPreferences(BaseModel):
     def require_update(self) -> Self:
         if any(getattr(self, field) is None for field in self.model_fields_set):
             raise ValueError("Antigravity preference values cannot be null")
-        if self.path is None and self.permission is None:
+        if not self.model_fields_set:
             raise ValueError("At least one Antigravity preference is required")
         return self
 

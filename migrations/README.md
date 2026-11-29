@@ -17,11 +17,11 @@ $env:CONFLUA_PROFILE = 'dev'
 uv run --locked python -m conflua.migrate
 ```
 
-默认数据库为 `data/conflua.db`。服务启动和显式迁移命令都会执行当前 Alembic 链。`baseline_20261128` 数据库可直接升级，已在 `relax_session_runtime_20261129` 的数据库无需迁移。不要用 `alembic stamp` 绕过版本检查。
+默认数据库为 `data/conflua.db`。服务启动和显式迁移命令都会执行当前 Alembic 链。`baseline_20261128` 数据库可直接升级，已在 `relax_session_runtime_20261129` 且包含 `sessions.model` 列的数据库无需迁移。不要用 `alembic stamp` 绕过版本检查。
 
 ## 当前基线与历史数据
 
-空库先执行 `0001_baseline`（`baseline_20261128`），再执行 `0002_relax_session_runtime`（`relax_session_runtime_20261129`）。第二步在现有事务内延迟外键检查，重建 `sessions` 并校验外键完整性。新约束 `length(trim(runtime)) > 0` 保留运行时非空校验，支持的运行时仍由应用层决定。
+空库依次执行 `0001_baseline`（`baseline_20261128`）和 `0002_relax_session_runtime`（`relax_session_runtime_20261129`）。第二步在现有事务内延迟外键检查，重建 `sessions` 并校验外键完整性。新约束 `length(trim(runtime)) > 0` 保留运行时非空校验，支持的运行时由应用层决定。重建时新增可空 `model TEXT` 列，用于持久化会话当前模型，既有记录的初始值为 `NULL`。
 
 代码中不维护早期历史 revision 的在线升级路径：
 

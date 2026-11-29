@@ -10,11 +10,9 @@ import {
   describeMemberModel,
   filterSessionModels,
   isModelEligibleMember,
-  modelPreview,
   modelTarget,
   resolveReasoningEffort,
   resolveSessionModel,
-  selectionIsInMore,
   useSessionModels,
 } from "@/domains/room/useSessionModels";
 import { ApiClientError } from "@/services/api";
@@ -223,20 +221,28 @@ describe("session model selection", () => {
     expect(modelTarget([member], [member.id])).toBeUndefined();
   });
 
-  it("previews two model values and identifies a selected overflow item", () => {
-    const options = Array.from({ length: 7 }, (_, index) => ({
-      id: `option-${index}`,
-      model: `model-${index}`,
-      displayName: `Tip ${index}`,
-      description: "not rendered",
-    }));
-    const full = catalog();
-    full.models = options;
-    full.currentModel = "model-6";
-    expect(modelPreview(options)).toEqual(options.slice(0, 2));
-    expect(selectionIsInMore(full)).toBe(true);
-    full.currentModel = "model-1";
-    expect(selectionIsInMore(full)).toBe(false);
+  it("reads full currentModelReasoningEfforts directly even when currentModel is outside allowed models", () => {
+    const offWhitelist: SessionModelCatalog = {
+      sessionId: "s1",
+      provider: "antigravity",
+      currentModel: "legacy-model",
+      currentModelDisplayName: "Legacy Model",
+      currentReasoningEffort: "high",
+      currentModelReasoningEfforts: ["low", "medium", "high"],
+      models: [{ id: "m2", model: "model-2", displayName: "Model 2", description: "" }],
+    };
+    expect(currentModelEfforts(offWhitelist)).toEqual(["low", "medium", "high"]);
+
+    expect(
+      currentModelEfforts({
+        sessionId: "s1",
+        provider: "codex",
+        currentModel: null,
+        currentModelReasoningEfforts: ["low", "high"],
+        models: [],
+      }),
+    ).toEqual([]);
+    expect(currentModelEfforts(undefined)).toEqual([]);
   });
 
   it("reads real current model without treating a default recipient as the target", async () => {
@@ -381,7 +387,9 @@ describe("session model selection", () => {
     const withEfforts: SessionModelCatalog = {
       sessionId: "session-frontend",
       currentModel: "old",
+      currentModelDisplayName: "Old",
       currentReasoningEffort: "high",
+      currentModelReasoningEfforts: ["low", "medium", "high"],
       provider: "provider",
       models: [
         {
@@ -526,16 +534,10 @@ describe("session model selection", () => {
           sessionId: "s1",
           provider: "antigravity",
           currentModel: "gemini-4-neon",
+          currentModelDisplayName: "Gemini 4 Neon",
           currentReasoningEffort: "high",
-          models: [
-            {
-              id: "gemini-4-neon",
-              model: "gemini-4-neon",
-              displayName: "Gemini 4 Neon",
-              description: "",
-              supportedReasoningEfforts: ["low", "medium", "high"],
-            },
-          ],
+          currentModelReasoningEfforts: ["low", "medium", "high"],
+          models: [],
         },
       }),
     ).toEqual({
@@ -550,16 +552,10 @@ describe("session model selection", () => {
           sessionId: "s1",
           provider: "antigravity",
           currentModel: "orchestrator",
+          currentModelDisplayName: "Orchestrator",
           currentReasoningEffort: null,
-          models: [
-            {
-              id: "orchestrator",
-              model: "orchestrator",
-              displayName: "Orchestrator",
-              description: "",
-              supportedReasoningEfforts: [],
-            },
-          ],
+          currentModelReasoningEfforts: [],
+          models: [],
         },
       }),
     ).toEqual({
@@ -574,20 +570,14 @@ describe("session model selection", () => {
           sessionId: "s1",
           provider: "codex",
           currentModel: "gpt-5.4",
+          currentModelDisplayName: null,
           currentReasoningEffort: null,
-          models: [
-            {
-              id: "gpt-5.4",
-              model: "gpt-5.4",
-              displayName: "GPT-5.4",
-              description: "",
-              supportedReasoningEfforts: ["low", "high"],
-            },
-          ],
+          currentModelReasoningEfforts: ["low", "high"],
+          models: [],
         },
       }),
     ).toEqual({
-      model: { state: "value", value: "gpt-5.4", title: "GPT-5.4" },
+      model: { state: "value", value: "gpt-5.4", title: "gpt-5.4" },
       reasoningEffort: { state: "unknown" },
     });
   });

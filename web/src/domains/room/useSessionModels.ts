@@ -7,6 +7,7 @@ import type {
   SessionModelCatalog,
   SessionModelOption,
 } from "@/services/roomApi";
+import { AGENT_RUNTIMES, isAgentRuntime } from "@/services/runtimeRegistry";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import type { JSONStorage } from "@/services/storage";
 import {
@@ -32,20 +33,6 @@ export function modelTarget(members: Member[], selectedIds: string[]): Member | 
   }
   const candidate = members.find((member) => member.id === selectedIds[0]);
   return isModelEligibleMember(candidate) ? candidate : undefined;
-}
-
-export const MODEL_PREVIEW_LIMIT = 2;
-
-export function modelPreview(models: SessionModelCatalog["models"] | undefined) {
-  return models?.slice(0, MODEL_PREVIEW_LIMIT) ?? [];
-}
-
-export function selectionIsInMore(catalog: SessionModelCatalog | undefined): boolean {
-  return Boolean(
-    catalog?.models
-      .slice(MODEL_PREVIEW_LIMIT)
-      .some((option) => option.model === catalog.currentModel),
-  );
 }
 
 export function filterSessionModels(
@@ -104,10 +91,6 @@ export type CachedNewSessionSelection = {
   runtimes?: Partial<Record<AgentRuntime, CachedRuntimeSessionChoice>>;
 };
 
-function isAgentRuntime(value: unknown): value is AgentRuntime {
-  return value === "codex" || value === "antigravity";
-}
-
 function normalizeChoice(value: unknown): CachedRuntimeSessionChoice | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return undefined;
@@ -134,10 +117,10 @@ function normalizeSelection(value: unknown): CachedNewSessionSelection {
   const runtimes: Partial<Record<AgentRuntime, CachedRuntimeSessionChoice>> = {};
   if (record.runtimes && typeof record.runtimes === "object" && !Array.isArray(record.runtimes)) {
     const rawRuntimes = record.runtimes as Record<string, unknown>;
-    for (const candidate of ["codex", "antigravity"] as const) {
-      const choice = normalizeChoice(rawRuntimes[candidate]);
+    for (const descriptor of AGENT_RUNTIMES) {
+      const choice = normalizeChoice(rawRuntimes[descriptor.id]);
       if (choice) {
-        runtimes[candidate] = choice;
+        runtimes[descriptor.id] = choice;
       }
     }
   }
@@ -210,8 +193,7 @@ export function currentModelEfforts(catalog: SessionModelCatalog | undefined): s
   if (!catalog?.currentModel) {
     return [];
   }
-  const current = catalog.models.find((option) => option.model === catalog.currentModel);
-  return current?.supportedReasoningEfforts ?? [];
+  return catalog.currentModelReasoningEfforts ?? [];
 }
 
 export type MemberModelSummary = {
@@ -251,11 +233,12 @@ export function describeMemberModel(input: {
     };
   }
   const currentModel = input.catalog.currentModel;
-  const option = currentModel
-    ? input.catalog.models.find((candidate) => candidate.model === currentModel)
-    : undefined;
   const model: MemberModelSummary["model"] = currentModel
-    ? { state: "value", value: currentModel, title: option?.displayName || currentModel }
+    ? {
+        state: "value",
+        value: currentModel,
+        title: input.catalog.currentModelDisplayName || currentModel,
+      }
     : { state: "unknown" };
   const effort = input.catalog.currentReasoningEffort;
   const reasoningEffort: MemberModelSummary["reasoningEffort"] = effort

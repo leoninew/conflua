@@ -110,6 +110,11 @@ def _merge_agents(
                 if update.codex.permission is not None
                 else (existing_codex.permission if existing_codex is not None else None)
             ),
+            models=(
+                update.codex.models
+                if update.codex.models is not None
+                else (existing_codex.models if existing_codex is not None else None)
+            ),
         )
 
     antigravity = existing_agy
@@ -124,6 +129,11 @@ def _merge_agents(
                 update.antigravity.permission
                 if update.antigravity.permission is not None
                 else (existing_agy.permission if existing_agy is not None else None)
+            ),
+            models=(
+                update.antigravity.models
+                if update.antigravity.models is not None
+                else (existing_agy.models if existing_agy is not None else None)
             ),
         )
 

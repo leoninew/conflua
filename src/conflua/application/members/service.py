@@ -23,7 +23,11 @@ from conflua.application.dto.members import (
     SessionSnapshot,
     UpdateMember,
 )
-from conflua.application.dto.session_models import SessionModelCatalog, UpdateSessionModel
+from conflua.application.dto.session_models import (
+    SessionModelCatalog,
+    UpdateSessionModel,
+    apply_allowed_models_to_catalog,
+)
 from conflua.application.errors.members import (
     MemberAdditionFailedError,
     MemberGroupRemovalPartialError,
@@ -83,12 +87,14 @@ class MemberService:
         *,
         channel_id: str | None = None,
         logger: logging.Logger | None = None,
+        allowed_models_provider: Callable[[AgentRuntime], Sequence[str]] | None = None,
     ) -> None:
         self.scope = scope
         self.guard = guard
         self.driver = driver
         self.channel_id = channel_id
         self.logger = logger or logging.getLogger(__name__)
+        self.allowed_models_provider = allowed_models_provider
         self.unavailable_presence_sessions: set[str] = set()
 
     @staticmethod
@@ -145,6 +151,7 @@ class MemberService:
                     name=info.name,
                     provider=info.provider,
                     runtime=info.runtime,
+                    model=info.model,
                     presence=info.presence,
                     archived=info.archived,
                     observed_at=observed_at,
@@ -203,6 +210,7 @@ class MemberService:
                     activity,
                     observed_at,
                     info.name if info is not None else None,
+                    session_model=info.model if info is not None else None,
                     refresh_cutoff=cutoff,
                     activity_source=activity_source,
                 )
@@ -355,31 +363,60 @@ class MemberService:
         except SessionInterruptRejectedError as exc:
             raise RoomConflictError(str(exc), code=exc.code) from exc
 
-    def _model_target(self, room_id: str, member_id: str) -> str:
+    def _model_target(self, room_id: str, member_id: str) -> tuple[str, str, AgentRuntime]:
         with self.scope.read() as repos:
             room, channel = resolve_channel(repos, room_id, self.channel_id)
             member = active_member(repos.members.list_members(room.id, channel.id), member_id)
             if member.kind != "agent" or not member.session_id:
                 raise RoomConflictError("该成员不支持模型切换", code="member_model_unsupported")
-            return member.session_id
+            runtime = repos.members.session_runtime(member.session_id) or "codex"
+            return room.id, member.session_id, runtime
+
+    def _allowed_models(self, runtime: AgentRuntime) -> Sequence[str]:
+        provider = self.allowed_models_provider
+        return provider(runtime) if provider is not None else ()
+
+    def _sync_session_model(self, room_id: str, session_id: str, model: str | None) -> None:
+        normalized = model.strip() if isinstance(model, str) else ""
+        if not normalized:
+            return
+        with self.scope.write() as repos:
+            if not repos.members.update_session_model(room_id, session_id, normalized):
+                return
+            channels = {
+                ch_id
+                for bound_session_id, ch_id, _member_id in repos.members.active_bindings_in_room(
+                    room_id
+                )
+                if bound_session_id == session_id
+            }
+            for ch_id in sorted(channels):
+                repos.events.append(room_id, ch_id, "session", session_id)
 
     def model_catalog(self, room_id: str, member_id: str) -> SessionModelCatalog:
-        session_id = self._model_target(room_id, member_id)
+        resolved_room_id, session_id, runtime = self._model_target(room_id, member_id)
         try:
-            return self.driver.model_catalog(session_id)
+            catalog = self.driver.model_catalog(session_id)
         except SessionModelRejectedError as exc:
             raise RoomConflictError(str(exc), code=exc.code) from exc
+        if catalog.current_model:
+            self._sync_session_model(resolved_room_id, session_id, catalog.current_model)
+        return apply_allowed_models_to_catalog(catalog, self._allowed_models(runtime))
 
     def update_model(
         self, room_id: str, member_id: str, request: UpdateSessionModel
     ) -> SessionModelCatalog:
-        session_id = self._model_target(room_id, member_id)
+        resolved_room_id, session_id, runtime = self._model_target(room_id, member_id)
         if session_id != request.session_id:
             raise RoomConflictError("成员会话已变化，请重新选择", code="session_binding_changed")
+        allowed = self._allowed_models(runtime)
         try:
-            return self.driver.update_model(session_id, request)
+            catalog = self.driver.update_model(session_id, request)
         except SessionModelRejectedError as exc:
             raise RoomConflictError(str(exc), code=exc.code) from exc
+        if catalog.current_model:
+            self._sync_session_model(resolved_room_id, session_id, catalog.current_model)
+        return apply_allowed_models_to_catalog(catalog, allowed)
 
     def create_member(self, room_id: str, request: CreateMember) -> ChangedMember:
         return self._create_member(room_id, request)
@@ -429,6 +466,10 @@ class MemberService:
             state.members.append(member)
             if info is not None:
                 self._validate_session_directory(info, state.working_path)
+                existing_model = next(
+                    (item.model for item in state.sessions if item.id == info.id and item.model),
+                    None,
+                )
                 bind_member_session(
                     state,
                     member.id,
@@ -437,6 +478,7 @@ class MemberService:
                         name=info.name,
                         provider=info.provider,
                         runtime=info.runtime,
+                        model=info.model or existing_model,
                         presence=info.presence,
                         observed_at=now,
                     ),
@@ -470,6 +512,10 @@ class MemberService:
             original = deepcopy(state)
             self._validate_session_directory(info, state.working_path)
             now = datetime.now(UTC)
+            existing_model = next(
+                (item.model for item in state.sessions if item.id == info.id and item.model),
+                None,
+            )
             target = bind_member_session(
                 state,
                 member_id,
@@ -478,6 +524,7 @@ class MemberService:
                     name=info.name,
                     provider=info.provider,
                     runtime=info.runtime,
+                    model=info.model or existing_model,
                     presence=info.presence,
                     observed_at=now,
                 ),
@@ -686,6 +733,7 @@ class MemberService:
                         activity,
                         observed_at,
                         info.name,
+                        session_model=info.model,
                         refresh_cutoff=cutoff,
                         activity_source=info.runtime,
                     )

@@ -9,13 +9,14 @@ from conflua.application.dto.members import (
     SessionBinding,
     SessionSnapshot,
 )
-from conflua.application.dto.session_models import SessionModelOption
+from conflua.application.dto.session_models import SessionModelOption, filter_allowed_models
 from conflua.domain.rooms.errors import RoomInputError
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.interfaces.http.members.dependencies import (
     SessionDriverDependency,
     SessionServiceDependency,
 )
+from conflua.interfaces.http.preferences.dependencies import PreferencesDependency
 
 router = APIRouter(prefix="/session", tags=["session"])
 
@@ -31,9 +32,14 @@ def create_session(
 @router.get("/models")
 def list_session_models(
     driver: SessionDriverDependency,
+    preferences: PreferencesDependency,
     runtime: Annotated[AgentRuntime, Query()] = "codex",
+    all: Annotated[bool, Query()] = False,
 ) -> list[SessionModelOption]:
-    return driver.list_models(runtime=runtime)
+    models = driver.list_models(runtime=runtime)
+    if all:
+        return models
+    return filter_allowed_models(models, preferences.allowed_models(runtime))
 
 
 @router.get("/{session_id}")

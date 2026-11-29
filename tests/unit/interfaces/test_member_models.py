@@ -79,6 +79,7 @@ def model_api() -> tuple[FastAPI, Mock, Mock]:
                 model="gpt/model",
                 display_name="GPT display",
                 description="Tip",
+                supported_reasoning_efforts=["low", "high"],
             )
         ],
     )
@@ -119,7 +120,9 @@ def test_model_api_uses_channel_scope_and_camel_case(
         "sessionId": "thread",
         "provider": "provider",
         "currentModel": "gpt/model",
+        "currentModelDisplayName": "GPT display",
         "currentReasoningEffort": None,
+        "currentModelReasoningEfforts": ["low", "high"],
         "models": [
             {
                 "id": "catalog-id",
@@ -127,7 +130,7 @@ def test_model_api_uses_channel_scope_and_camel_case(
                 "displayName": "GPT display",
                 "description": "Tip",
                 "defaultReasoningEffort": None,
-                "supportedReasoningEfforts": [],
+                "supportedReasoningEfforts": ["low", "high"],
             }
         ],
     }
@@ -136,6 +139,33 @@ def test_model_api_uses_channel_scope_and_camel_case(
     assert request(app, "PATCH", body={"sessionId": "thread", "model": "model"}).status_code == 200
     driver.update_model.assert_called_once_with(
         "thread", UpdateSessionModel(session_id="thread", model="model")
+    )
+
+
+def test_member_model_filter_preserves_current_metadata_and_explicit_updates(
+    model_api: tuple[FastAPI, Mock, Mock],
+) -> None:
+    app, repos, driver = model_api
+    repos.members.session_runtime.return_value = "antigravity"
+    allowed_models = Mock(return_value=("retired-model",))
+    app.state.http_dependencies.allowed_models_provider = allowed_models
+
+    for method, body in (
+        ("GET", None),
+        ("PATCH", {"sessionId": "thread", "model": "gpt/model", "reasoningEffort": "high"}),
+    ):
+        response = request(app, method, body=body)
+        assert response.status_code == 200
+        catalog = response.json()
+        assert catalog["models"] == []
+        assert catalog["currentModel"] == "gpt/model"
+        assert catalog["currentModelDisplayName"] == "GPT display"
+        assert catalog["currentModelReasoningEfforts"] == ["low", "high"]
+
+    assert [call.args for call in allowed_models.call_args_list] == [("antigravity",)] * 2
+    driver.update_model.assert_called_once_with(
+        "thread",
+        UpdateSessionModel(session_id="thread", model="gpt/model", reasoning_effort="high"),
     )
 
 

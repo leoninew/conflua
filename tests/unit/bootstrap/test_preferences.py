@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from conflua.application.dto.preferences import StoredPreferences
+from conflua.application.dto.preferences import StoredPreferences, UpdatePreferences
 from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
 from conflua.application.preferences.service import PreferencesService
 from conflua.infrastructure.preferences.store import FilePreferencesStore
@@ -116,8 +116,8 @@ def test_legacy_language_file_keeps_theme_default(tmp_path: Path) -> None:
         "resolvedLanguage": "en",
         "theme": "system",
         "agents": {
-            "codex": {"path": "codex", "permission": "full-access"},
-            "antigravity": {"path": "agy", "permission": "full-access"},
+            "codex": {"path": "codex", "permission": "full-access", "models": []},
+            "antigravity": {"path": "agy", "permission": "full-access", "models": []},
         },
     }
     assert json.loads(path.read_text(encoding="utf-8")) == {"language": "en"}
@@ -186,3 +186,37 @@ def test_theme_update_does_not_persist_config_defaults(tmp_path: Path) -> None:
     service = PreferencesService("zh-CN", "dark", FilePreferencesStore(path), "en")
     assert service.update(theme="dark").language == "zh-CN"
     assert json.loads(path.read_text(encoding="utf-8")) == {"theme": "dark"}
+
+
+def test_allowed_models_persist_and_clear_per_runtime(tmp_path: Path) -> None:
+    path = tmp_path / "preferences.json"
+    path.write_text('{"agents":{"codex":{"path":"custom-codex"}}}', encoding="utf-8")
+    service = PreferencesService("en", "system", FilePreferencesStore(path), "en")
+    assert service.allowed_models("codex") == service.allowed_models("antigravity") == ()
+
+    update = UpdatePreferences.model_validate(
+        {
+            "agents": {
+                "codex": {"models": [" second ", "first", "second"]},
+                "antigravity": {"models": ["gemini-flash"]},
+            }
+        }
+    )
+    service.update(agents=update.agents)
+    unrelated = UpdatePreferences.model_validate(
+        {"agents": {"codex": {"permission": "workspace-write"}}}
+    )
+    service.update(agents=unrelated.agents)
+
+    rebuilt = PreferencesService("en", "system", FilePreferencesStore(path), "en")
+    assert rebuilt.allowed_models("codex") == ("second", "first")
+    assert rebuilt.allowed_models("antigravity") == ("gemini-flash",)
+    assert rebuilt.get().agents.codex.path == "custom-codex"
+    clear = UpdatePreferences.model_validate({"agents": {"codex": {"models": []}}})
+    rebuilt.update(agents=clear.agents)
+    assert service.allowed_models("codex") == ()
+    assert service.allowed_models("antigravity") == ("gemini-flash",)
+    assert json.loads(path.read_text(encoding="utf-8"))["agents"] == {
+        "codex": {"path": "custom-codex", "permission": "workspace-write", "models": []},
+        "antigravity": {"models": ["gemini-flash"]},
+    }

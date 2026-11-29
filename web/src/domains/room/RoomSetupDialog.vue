@@ -108,7 +108,9 @@
             <p v-else-if="modelsError" class="field-error" role="alert">
               {{ translateMessage(modelsError) }}
             </p>
-            <p v-else-if="!models.length" class="session-state">{{ t("setup.noModels") }}</p>
+            <p v-else-if="!models.length" class="session-state">
+              {{ t(hasAllowedModelFilter ? "setup.noAllowedModels" : "setup.noModels") }}
+            </p>
             <template v-else>
               <AppInput
                 id="setup-model-filter"
@@ -350,6 +352,7 @@
     UpdateRoom,
   } from "@/services/roomApi";
   import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
+  import { usePreferencesStore } from "@/stores/preferences";
 
   import "./member-session.css";
 
@@ -375,10 +378,14 @@
     reloadSessions: [runtime: AgentRuntime];
   }>();
 
+  const preferences = usePreferencesStore();
   const modelFilterStorage = createModelFilterStorage();
   const newSessionStorage = createNewSessionSelectionStorage();
   const name = ref("");
   const runtime = ref<AgentRuntime>(newSessionStorage.load().runtime ?? "codex");
+  const hasAllowedModelFilter = computed(
+    () => (preferences.agents[runtime.value].models?.length ?? 0) > 0,
+  );
   const model = ref("");
   const reasoningEffort = ref("");
   const modelQuery = ref(modelFilterStorage.load());
@@ -544,14 +551,12 @@
       name.value = props.room?.name ?? "";
       const cached = newSessionStorage.load();
       const targetRuntime: AgentRuntime = cached.runtime ?? "codex";
-      const runtimeChanged = runtime.value !== targetRuntime;
+      modelsController?.abort();
       syncingSelection = true;
       try {
         runtime.value = targetRuntime;
-        if (runtimeChanged) {
-          modelCatalog.value = undefined;
-          modelsError.value = null;
-        }
+        modelCatalog.value = undefined;
+        modelsError.value = null;
         model.value = "";
         reasoningEffort.value = "";
         sessionSource.value = "new";
@@ -564,11 +569,7 @@
         syncingSelection = false;
       }
       if (props.mode === "member") {
-        if (modelCatalog.value === undefined) {
-          void loadModels();
-        } else {
-          applyResolvedSelection(targetRuntime, modelCatalog.value);
-        }
+        void loadModels();
       }
     },
   );
@@ -600,12 +601,24 @@
   });
 
   watch(
+    () => (preferences.agents[runtime.value].models ?? []).join("\0"),
+    () => {
+      if (!choosingModel.value) {
+        return;
+      }
+      modelCatalog.value = undefined;
+      modelsError.value = null;
+      void loadModels();
+    },
+  );
+
+  watch(
     choosingModel,
     (enabled) => {
       if (!enabled) {
         return;
       }
-      if (modelCatalog.value === undefined && !modelsError.value) {
+      if (modelCatalog.value === undefined && !modelsLoading.value && !modelsError.value) {
         void loadModels();
         return;
       }

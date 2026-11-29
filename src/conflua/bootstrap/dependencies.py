@@ -1,3 +1,4 @@
+from collections.abc import Callable, Sequence
 from typing import cast
 
 from conflua.application.capabilities.ports import CapabilityDriver
@@ -7,6 +8,7 @@ from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import Repositories
 from conflua.application.transactions import RepositoryScope
 from conflua.bootstrap.settings import LoggingSettings
+from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.git.worktrees import GitWorktrees
 from conflua.infrastructure.images.files import FileImageStore
 from conflua.infrastructure.persistence.dependencies import (
@@ -25,6 +27,8 @@ def create_http_dependencies(
     queue: QueueDriver,
     capabilities: CapabilityDriver,
     logging: LoggingSettings,
+    *,
+    allowed_models_provider: Callable[[AgentRuntime], Sequence[str]],
 ) -> HttpDependencies:
     guard = create_operation_guard(database)
 
@@ -48,6 +52,7 @@ def create_http_dependencies(
         queue_driver=queue,
         capability_driver=capabilities,
         image_store=FileImageStore(database.path.parent / "rooms"),
+        allowed_models_provider=allowed_models_provider,
         logging=HttpLogging(
             body_limit=logging.body.limit,
             request_begin=logging.request.begin,

@@ -246,7 +246,12 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
         old_sessions = {item.id: item for item in original}
         for item in sessions:
             if old_sessions.get(item.id) != item:
-                self.merge(SessionRecord(room_id=room_id, **item.model_dump()), flush=True)
+                values = item.model_dump()
+                if values.get("model") is None:
+                    existing_record = self.get(SessionRecord, (room_id, item.id))
+                    if existing_record is not None and existing_record.model is not None:
+                        values["model"] = existing_record.model
+                self.merge(SessionRecord(room_id=room_id, **values), flush=True)
                 changed.append(item.id)
         return changed
 
@@ -263,6 +268,7 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
         *,
         refresh_cutoff: datetime,
         activity_source: str = "codex",
+        session_model: str | None = None,
     ) -> tuple[bool, bool]:
         member_updated = self.scalar_synchronized(
             update(MemberRecord)
@@ -294,6 +300,11 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
             if session_name is not None
             else false()
         )
+        model_changed = (
+            SessionRecord.model.is_distinct_from(session_model)
+            if session_model is not None
+            else false()
+        )
         session_updated = self.scalar_synchronized(
             update(SessionRecord)
             .where(
@@ -303,6 +314,7 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
                 or_(
                     SessionRecord.presence.is_distinct_from(presence),
                     name_changed,
+                    model_changed,
                     SessionRecord.observed_at.is_(None),
                     time_at_or_before(SessionRecord.observed_at, refresh_cutoff),
                 ),
@@ -311,11 +323,29 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
                 presence=presence,
                 observed_at=observed_at,
                 name=func.coalesce(session_name, SessionRecord.name),
+                model=func.coalesce(session_model, SessionRecord.model),
             )
             .returning(SessionRecord.id)
         )
         self.flush()
         return member_updated is not None, session_updated is not None
+
+    def update_session_model(self, room_id: str, session_id: str, model: str | None) -> bool:
+        normalized = model.strip() if isinstance(model, str) else ""
+        if not normalized:
+            return False
+        updated = self.scalar_synchronized(
+            update(SessionRecord)
+            .where(
+                SessionRecord.room_id == room_id,
+                SessionRecord.id == session_id,
+                SessionRecord.model.is_distinct_from(normalized),
+            )
+            .values(model=normalized)
+            .returning(SessionRecord.id)
+        )
+        self.flush()
+        return updated is not None
 
     def mark_agents_deleted(
         self, room_id: str, *, channel_id: str | None = None, deleted_at: datetime

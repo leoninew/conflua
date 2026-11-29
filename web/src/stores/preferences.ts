@@ -12,12 +12,17 @@ import type {
   PreferencesUpdate,
   ThemePreference,
 } from "@/services/preferencesApi";
+import { useSessionModelsStore } from "@/stores/sessionModels";
 
 function cloneDefaultAgents(): AgentPreferences {
   return {
-    codex: { path: "codex", permission: "full-access" },
-    antigravity: { path: "agy", permission: "full-access" },
+    codex: { path: "codex", permission: "full-access", models: [] },
+    antigravity: { path: "agy", permission: "full-access", models: [] },
   };
+}
+
+function sameStringList(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
 function agentsMatchUpdate(
@@ -34,7 +39,9 @@ function agentsMatchUpdate(
     if (
       (update.codex.path !== undefined && confirmed.codex.path !== update.codex.path) ||
       (update.codex.permission !== undefined &&
-        confirmed.codex.permission !== update.codex.permission)
+        confirmed.codex.permission !== update.codex.permission) ||
+      (update.codex.models !== undefined &&
+        !sameStringList(confirmed.codex.models ?? [], update.codex.models))
     ) {
       return false;
     }
@@ -44,7 +51,9 @@ function agentsMatchUpdate(
       (update.antigravity.path !== undefined &&
         confirmed.antigravity.path !== update.antigravity.path) ||
       (update.antigravity.permission !== undefined &&
-        confirmed.antigravity.permission !== update.antigravity.permission)
+        confirmed.antigravity.permission !== update.antigravity.permission) ||
+      (update.antigravity.models !== undefined &&
+        !sameStringList(confirmed.antigravity.models ?? [], update.antigravity.models))
     ) {
       return false;
     }
@@ -68,8 +77,14 @@ export const usePreferencesStore = defineStore("preferences", () => {
     theme.value = preferences.theme;
     if (preferences.agents) {
       agents.value = {
-        codex: { ...preferences.agents.codex },
-        antigravity: { ...preferences.agents.antigravity },
+        codex: {
+          ...preferences.agents.codex,
+          models: [...(preferences.agents.codex.models ?? [])],
+        },
+        antigravity: {
+          ...preferences.agents.antigravity,
+          models: [...(preferences.agents.antigravity.models ?? [])],
+        },
       };
     }
   }
@@ -159,8 +174,12 @@ export const usePreferencesStore = defineStore("preferences", () => {
     return saveUpdate({ theme: next });
   }
 
-  function saveAgents(next: AgentPreferencesUpdate): Promise<boolean> {
-    return saveUpdate({ agents: next });
+  async function saveAgents(next: AgentPreferencesUpdate): Promise<boolean> {
+    const saved = await saveUpdate({ agents: next });
+    if (saved && (next.codex?.models !== undefined || next.antigravity?.models !== undefined)) {
+      useSessionModelsStore().invalidateAll();
+    }
+    return saved;
   }
 
   return {

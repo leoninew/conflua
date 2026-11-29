@@ -3,11 +3,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClientError } from "@/services/api";
 import { fetchPreferences, updatePreferences } from "@/services/preferencesApi";
+import { fetchMemberModels, updateMemberModel } from "@/services/roomApi";
 import { usePreferencesStore } from "@/stores/preferences";
+import { useSessionModelsStore } from "@/stores/sessionModels";
 
 vi.mock("@/services/preferencesApi", () => ({
   fetchPreferences: vi.fn(),
   updatePreferences: vi.fn(),
+}));
+
+vi.mock("@/services/roomApi", () => ({
+  fetchMemberModels: vi.fn(),
+  updateMemberModel: vi.fn(),
 }));
 
 describe("preferences", () => {
@@ -105,56 +112,310 @@ describe("preferences", () => {
     expect(updatePreferences).toHaveBeenCalledTimes(1);
   });
 
-  it("loads and saves agent path and permission preferences", async () => {
+  it("loads and saves agent path, permission and allowed models preferences", async () => {
     vi.mocked(fetchPreferences).mockResolvedValue({
       language: "en",
       resolvedLanguage: "en",
       theme: "system",
       agents: {
-        codex: { path: "codex", permission: "full-access" },
-        antigravity: { path: "agy", permission: "full-access" },
+        codex: { path: "codex", permission: "full-access", models: [] },
+        antigravity: { path: "agy", permission: "full-access", models: ["gemini-3-pro"] },
       },
     });
     const store = usePreferencesStore();
     expect(await store.load()).toBe(true);
-    expect(store.agents.antigravity).toEqual({ path: "agy", permission: "full-access" });
+    expect(store.agents.antigravity).toEqual({
+      path: "agy",
+      permission: "full-access",
+      models: ["gemini-3-pro"],
+    });
 
     vi.mocked(updatePreferences).mockResolvedValue({
       language: "en",
       resolvedLanguage: "en",
       theme: "system",
       agents: {
-        codex: { path: "codex", permission: "workspace-write" },
-        antigravity: { path: "C:/bin/agy.exe", permission: "sandbox-auto" },
+        codex: { path: "codex", permission: "workspace-write", models: ["gpt-5.4"] },
+        antigravity: { path: "C:/bin/agy.exe", permission: "sandbox-auto", models: [] },
       },
     });
     expect(
       await store.saveAgents({
-        codex: { path: "codex", permission: "workspace-write" },
-        antigravity: { path: "C:/bin/agy.exe", permission: "sandbox-auto" },
+        codex: { path: "codex", permission: "workspace-write", models: ["gpt-5.4"] },
+        antigravity: { path: "C:/bin/agy.exe", permission: "sandbox-auto", models: [] },
       }),
     ).toBe(true);
-    expect(store.agents.codex.permission).toBe("workspace-write");
+    expect(store.agents.codex).toEqual({
+      path: "codex",
+      permission: "workspace-write",
+      models: ["gpt-5.4"],
+    });
     expect(store.agents.antigravity).toEqual({
       path: "C:/bin/agy.exe",
       permission: "sandbox-auto",
+      models: [],
     });
   });
 
-  it("confirms agent preference updates after a timeout without retrying patch", async () => {
+  it("confirms agent preference updates including models after a timeout without retrying patch", async () => {
     vi.mocked(updatePreferences).mockRejectedValue(new ApiClientError("timeout", "timeout"));
     vi.mocked(fetchPreferences).mockResolvedValue({
       language: "en",
       resolvedLanguage: "en",
       theme: "system",
       agents: {
-        codex: { path: "codex", permission: "full-access" },
-        antigravity: { path: "agy", permission: "plan" },
+        codex: { path: "codex", permission: "full-access", models: [] },
+        antigravity: { path: "agy", permission: "plan", models: ["gemini-3-pro"] },
       },
     });
     const store = usePreferencesStore();
-    expect(await store.saveAgents({ antigravity: { permission: "plan" } })).toBe(true);
+    expect(
+      await store.saveAgents({ antigravity: { permission: "plan", models: ["gemini-3-pro"] } }),
+    ).toBe(true);
     expect(store.agents.antigravity.permission).toBe("plan");
+    expect(store.agents.antigravity.models).toEqual(["gemini-3-pro"]);
     expect(updatePreferences).toHaveBeenCalledTimes(1);
+  });
+
+  it("invalidates active session model subscriptions when agent models are updated", async () => {
+    const target = { roomId: "r1", channelId: "c1", memberId: "m1", sessionId: "s1" };
+    vi.mocked(fetchMemberModels).mockResolvedValue({
+      sessionId: "s1",
+      provider: "codex",
+      currentModel: "gpt-5.4",
+      models: [{ id: "m1", model: "gpt-5.4", displayName: "GPT-5.4", description: "" }],
+    });
+    const sessionModels = useSessionModelsStore();
+    const key = sessionModels.subscribe(target);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchMemberModels).toHaveBeenCalledTimes(1);
+    expect(sessionModels.entries[key]?.catalog?.currentModel).toBe("gpt-5.4");
+
+    vi.mocked(updatePreferences).mockResolvedValue({
+      language: "en",
+      resolvedLanguage: "en",
+      theme: "system",
+      agents: {
+        codex: { path: "codex", permission: "workspace-write", models: [] },
+        antigravity: { path: "agy", permission: "full-access", models: [] },
+      },
+    });
+    const store = usePreferencesStore();
+    expect(await store.saveAgents({ codex: { permission: "workspace-write" } })).toBe(true);
+    expect(fetchMemberModels).toHaveBeenCalledTimes(1);
+
+    vi.mocked(updatePreferences).mockResolvedValue({
+      language: "en",
+      resolvedLanguage: "en",
+      theme: "system",
+      agents: {
+        codex: { path: "codex", permission: "workspace-write", models: ["gpt-5.4"] },
+        antigravity: { path: "agy", permission: "full-access", models: [] },
+      },
+    });
+    expect(await store.saveAgents({ codex: { models: ["gpt-5.4"] } })).toBe(true);
+    expect(fetchMemberModels).toHaveBeenCalledTimes(2);
+    sessionModels.unsubscribe(key);
+  });
+
+  it("allows changing reasoning effort on a current model excluded from allowed models", async () => {
+    const target = { roomId: "r1", channelId: "c1", memberId: "m1", sessionId: "s1" };
+    vi.mocked(fetchMemberModels).mockResolvedValue({
+      sessionId: "s1",
+      provider: "antigravity",
+      currentModel: "legacy-model",
+      currentModelDisplayName: "Legacy Model",
+      currentReasoningEffort: "low",
+      currentModelReasoningEfforts: ["low", "high"],
+      models: [{ id: "m2", model: "gemini-3-pro", displayName: "Gemini 3 Pro", description: "" }],
+    });
+    vi.mocked(updateMemberModel).mockResolvedValue({
+      sessionId: "s1",
+      provider: "antigravity",
+      currentModel: "legacy-model",
+      currentModelDisplayName: "Legacy Model",
+      currentReasoningEffort: "high",
+      currentModelReasoningEfforts: ["low", "high"],
+      models: [{ id: "m2", model: "gemini-3-pro", displayName: "Gemini 3 Pro", description: "" }],
+    });
+
+    const sessionModels = useSessionModelsStore();
+    const key = sessionModels.subscribe(target);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    await sessionModels.select(target, "legacy-model", "high");
+    expect(updateMemberModel).toHaveBeenCalledWith("r1", "m1", "c1", {
+      sessionId: "s1",
+      model: "legacy-model",
+      reasoningEffort: "high",
+    });
+    expect(sessionModels.entries[key]?.catalog?.currentReasoningEffort).toBe("high");
+    sessionModels.unsubscribe(key);
+  });
+
+  it("discards a stale in-flight member model PATCH and re-fetches after saveAgents updates allowed models", async () => {
+    const target = { roomId: "r1", channelId: "c1", memberId: "m1", sessionId: "s1" };
+    const alphaOption = { id: "m-alpha", model: "alpha", displayName: "Alpha", description: "" };
+    const betaOption = { id: "m-beta", model: "beta", displayName: "Beta", description: "" };
+
+    let resolvePatch!: (value: Awaited<ReturnType<typeof updateMemberModel>>) => void;
+    const patchPromise = new Promise<Awaited<ReturnType<typeof updateMemberModel>>>((resolve) => {
+      resolvePatch = resolve;
+    });
+
+    vi.mocked(fetchMemberModels)
+      .mockResolvedValueOnce({
+        sessionId: "s1",
+        provider: "codex",
+        currentModel: "alpha",
+        currentModelDisplayName: "Alpha",
+        models: [alphaOption, betaOption],
+      })
+      .mockResolvedValueOnce({
+        sessionId: "s1",
+        provider: "codex",
+        currentModel: "beta",
+        currentModelDisplayName: "Beta",
+        models: [betaOption],
+      });
+    vi.mocked(updateMemberModel).mockReturnValueOnce(patchPromise);
+    vi.mocked(updatePreferences).mockResolvedValueOnce({
+      language: "en",
+      resolvedLanguage: "en",
+      theme: "system",
+      agents: {
+        codex: { path: "codex", permission: "full-access", models: ["beta"] },
+        antigravity: { path: "agy", permission: "full-access", models: [] },
+      },
+    });
+
+    const sessionModels = useSessionModelsStore();
+    const key = sessionModels.subscribe(target);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchMemberModels).toHaveBeenCalledTimes(1);
+
+    const selectPromise = sessionModels.select(target, "beta");
+    expect(sessionModels.entries[key]?.updating).toBe(true);
+
+    const preferences = usePreferencesStore();
+    expect(await preferences.saveAgents({ codex: { models: ["beta"] } })).toBe(true);
+    // While PATCH is still updating, GET is deferred until PATCH settles.
+    expect(fetchMemberModels).toHaveBeenCalledTimes(1);
+
+    // Stale PATCH returns pre-change [alpha, beta] catalog.
+    resolvePatch({
+      sessionId: "s1",
+      provider: "codex",
+      currentModel: "beta",
+      currentModelDisplayName: "Beta",
+      models: [alphaOption, betaOption],
+    });
+    await selectPromise;
+
+    expect(fetchMemberModels).toHaveBeenCalledTimes(2);
+    expect(sessionModels.entries[key]?.updating).toBe(false);
+    expect(sessionModels.entries[key]?.catalog?.models.map((item) => item.model)).toEqual(["beta"]);
+    sessionModels.unsubscribe(key);
+  });
+
+  it("discards a stale in-flight GET when saveAgents invalidates session models", async () => {
+    const target = { roomId: "r1", channelId: "c1", memberId: "m1", sessionId: "s1" };
+    const alphaOption = { id: "m-alpha", model: "alpha", displayName: "Alpha", description: "" };
+    const betaOption = { id: "m-beta", model: "beta", displayName: "Beta", description: "" };
+
+    let resolveFirstGet!: (value: Awaited<ReturnType<typeof fetchMemberModels>>) => void;
+    const firstGet = new Promise<Awaited<ReturnType<typeof fetchMemberModels>>>((resolve) => {
+      resolveFirstGet = resolve;
+    });
+    let resolveSecondGet!: (value: Awaited<ReturnType<typeof fetchMemberModels>>) => void;
+    const secondGet = new Promise<Awaited<ReturnType<typeof fetchMemberModels>>>((resolve) => {
+      resolveSecondGet = resolve;
+    });
+
+    vi.mocked(fetchMemberModels).mockReturnValueOnce(firstGet).mockReturnValueOnce(secondGet);
+    vi.mocked(updatePreferences).mockResolvedValueOnce({
+      language: "en",
+      resolvedLanguage: "en",
+      theme: "system",
+      agents: {
+        codex: { path: "codex", permission: "full-access", models: ["beta"] },
+        antigravity: { path: "agy", permission: "full-access", models: [] },
+      },
+    });
+
+    const sessionModels = useSessionModelsStore();
+    const key = sessionModels.subscribe(target);
+    expect(fetchMemberModels).toHaveBeenCalledTimes(1);
+
+    const preferences = usePreferencesStore();
+    expect(await preferences.saveAgents({ codex: { models: ["beta"] } })).toBe(true);
+    expect(fetchMemberModels).toHaveBeenCalledTimes(2);
+
+    // Resolve fresh GET #2 first, then resolve stale GET #1 out of order.
+    resolveSecondGet({
+      sessionId: "s1",
+      provider: "codex",
+      currentModel: "beta",
+      currentModelDisplayName: "Beta",
+      models: [betaOption],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    resolveFirstGet({
+      sessionId: "s1",
+      provider: "codex",
+      currentModel: "alpha",
+      currentModelDisplayName: "Alpha",
+      models: [alphaOption, betaOption],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(sessionModels.entries[key]?.loading).toBe(false);
+    expect(sessionModels.entries[key]?.catalog?.models.map((item) => item.model)).toEqual(["beta"]);
+    sessionModels.unsubscribe(key);
+  });
+
+  it("clears stale catalog after an in-flight PATCH finishes with no active subscribers", async () => {
+    const target = { roomId: "r1", channelId: "c1", memberId: "m1", sessionId: "s1" };
+    const alphaOption = { id: "m-alpha", model: "alpha", displayName: "Alpha", description: "" };
+    const betaOption = { id: "m-beta", model: "beta", displayName: "Beta", description: "" };
+
+    let resolvePatch!: (value: Awaited<ReturnType<typeof updateMemberModel>>) => void;
+    const patchPromise = new Promise<Awaited<ReturnType<typeof updateMemberModel>>>((resolve) => {
+      resolvePatch = resolve;
+    });
+
+    vi.mocked(fetchMemberModels).mockResolvedValueOnce({
+      sessionId: "s1",
+      provider: "codex",
+      currentModel: "alpha",
+      models: [alphaOption, betaOption],
+    });
+    vi.mocked(updateMemberModel).mockReturnValueOnce(patchPromise);
+
+    const sessionModels = useSessionModelsStore();
+    const key = sessionModels.subscribe(target);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const selectPromise = sessionModels.select(target, "beta");
+    sessionModels.unsubscribe(key);
+
+    resolvePatch({
+      sessionId: "s1",
+      provider: "codex",
+      currentModel: "beta",
+      models: [alphaOption, betaOption],
+    });
+    await selectPromise;
+
+    expect(sessionModels.entries[key]?.updating).toBe(false);
+    expect(sessionModels.entries[key]?.catalog).toBeUndefined();
+    expect(fetchMemberModels).toHaveBeenCalledTimes(1);
   });
 });

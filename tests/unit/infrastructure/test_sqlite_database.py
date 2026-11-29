@@ -166,6 +166,17 @@ def test_orm_repository_governs_synchronized_dml_and_channel_events() -> None:
     session.flush.assert_called_once()
 
 
+def assert_migrated_columns(conn: sqlite3.Connection, *, has_session_model: bool) -> None:
+    for table_name, table_meta in Base.metadata.tables.items():
+        sql_columns = {
+            row[1] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+        }
+        expected_columns = set(table_meta.columns.keys())
+        if table_name == "sessions" and not has_session_model:
+            expected_columns.remove("model")
+        assert sql_columns == expected_columns, table_name
+
+
 @pytest.mark.parametrize("revision", ["head", "baseline_20261128"])
 def test_migration_initializes_or_upgrades_database_with_member_session_links(
     tmp_path: Path,
@@ -190,11 +201,7 @@ def test_migration_initializes_or_upgrades_database_with_member_session_links(
         }
         assert tables == set(Base.metadata.tables)
 
-        for table_name, table_meta in Base.metadata.tables.items():
-            sql_columns = {
-                row[1] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
-            }
-            assert sql_columns == set(table_meta.columns.keys()), table_name
+        assert_migrated_columns(conn, has_session_model=revision == "head")
 
         conn.execute(
             "INSERT INTO rooms "
@@ -265,8 +272,12 @@ def test_migration_initializes_or_upgrades_database_with_member_session_links(
             MIGRATION_HEAD,
         )
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert_migrated_columns(conn, has_session_model=True)
         for name, rows in rows_before.items():
-            assert conn.execute(f"SELECT * FROM {name} ORDER BY rowid").fetchall() == rows
+            expected_rows = rows
+            if name == "sessions" and revision == "baseline_20261128":
+                expected_rows = [(*row, None) for row in rows]
+            assert conn.execute(f"SELECT * FROM {name} ORDER BY rowid").fetchall() == expected_rows
         with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
             conn.execute("DELETE FROM sessions WHERE id = 'sess-agy'")
 

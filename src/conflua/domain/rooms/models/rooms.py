@@ -69,6 +69,7 @@ class Session(RoomModel):
     name: str
     provider: str
     runtime: AgentRuntime = "codex"
+    model: str | None = None
     presence: Literal["available", "busy", "offline", "unknown"]
     observed_at: datetime | None = None
 

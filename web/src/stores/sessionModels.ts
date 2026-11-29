@@ -155,22 +155,23 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
       return;
     }
     const option = entry.catalog?.models.find((candidate) => candidate.model === model);
-    if (!option) {
+    const isCurrentModel = entry.catalog?.currentModel === model;
+    if (!option && !(isCurrentModel && reasoningEffort !== undefined)) {
       return;
     }
     if (reasoningEffort === undefined) {
-      if (entry.catalog?.currentModel === model) {
+      if (isCurrentModel) {
         return;
       }
     } else {
-      const supported = option.supportedReasoningEfforts ?? [];
+      const supported =
+        isCurrentModel && entry.catalog?.currentModelReasoningEfforts?.length
+          ? entry.catalog.currentModelReasoningEfforts
+          : (option?.supportedReasoningEfforts ?? []);
       if (supported.length > 0 && !supported.includes(reasoningEffort)) {
         return;
       }
-      if (
-        entry.catalog?.currentModel === model &&
-        entry.catalog?.currentReasoningEffort === reasoningEffort
-      ) {
+      if (isCurrentModel && entry.catalog?.currentReasoningEffort === reasoningEffort) {
         return;
       }
     }
@@ -215,6 +216,8 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
       entry.updating = false;
       if ((subscribers.get(key) ?? 0) > 0 && ((generations.get(key) ?? 0) !== version || failed)) {
         await refresh(target);
+      } else if ((subscribers.get(key) ?? 0) <= 0) {
+        entry.catalog = undefined;
       }
     }
   }
@@ -231,6 +234,21 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
     }
   }
 
+  function invalidateAll(): void {
+    for (const key of new Set([...Object.keys(entries.value), ...targets.keys()])) {
+      generations.set(key, (generations.get(key) ?? 0) + 1);
+      const entry = entries.value[key];
+      if (entry && !entry.updating) {
+        entry.catalog = undefined;
+      }
+    }
+    for (const [key, target] of targets.entries()) {
+      if ((subscribers.get(key) ?? 0) > 0) {
+        void refresh(target);
+      }
+    }
+  }
+
   return {
     entries,
     subscribe,
@@ -238,5 +256,6 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
     refresh,
     select,
     refreshChannel,
+    invalidateAll,
   };
 });

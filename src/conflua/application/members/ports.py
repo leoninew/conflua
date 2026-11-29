@@ -58,7 +58,9 @@ class MemberRepository(Protocol):
         *,
         refresh_cutoff: datetime,
         activity_source: str = "codex",
+        session_model: str | None = None,
     ) -> tuple[bool, bool]: ...
+    def update_session_model(self, room_id: str, session_id: str, model: str | None) -> bool: ...
     def mark_agents_deleted(
         self, room_id: str, *, channel_id: str | None = None, deleted_at: datetime
     ) -> None: ...

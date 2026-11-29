@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from pydantic import BaseModel
@@ -10,6 +10,7 @@ from conflua.application.images.ports import ImageStore
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import Repositories
 from conflua.application.transactions import OperationGuard, RepositoryScope
+from conflua.domain.rooms.models import AgentRuntime
 from conflua.interfaces.http.transactions import RequestTransaction
 
 
@@ -34,6 +35,7 @@ class HttpDependencies:
     capability_driver: CapabilityDriver
     logging: HttpLogging
     image_store: ImageStore | None = None
+    allowed_models_provider: Callable[[AgentRuntime], Sequence[str]] | None = None
 
 
 class AppInfo(BaseModel):

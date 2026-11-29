@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from pydantic import ConfigDict, Field, field_validator
 
 from conflua.domain.rooms.models import RoomModel
@@ -16,8 +18,42 @@ class SessionModelCatalog(RoomModel):
     session_id: str
     provider: str
     current_model: str | None
+    current_model_display_name: str | None = None
     current_reasoning_effort: str | None = None
+    current_model_reasoning_efforts: list[str] = Field(default_factory=list)
     models: list[SessionModelOption]
+
+
+def filter_allowed_models(
+    options: Sequence[SessionModelOption], allowed: Sequence[str]
+) -> list[SessionModelOption]:
+    if not allowed:
+        return list(options)
+    options_by_model = {option.model: option for option in options}
+    return [options_by_model[model] for model in allowed if model in options_by_model]
+
+
+def apply_allowed_models_to_catalog(
+    catalog: SessionModelCatalog, allowed: Sequence[str]
+) -> SessionModelCatalog:
+    current_option = next(
+        (option for option in catalog.models if option.model == catalog.current_model), None
+    )
+    return catalog.model_copy(
+        update={
+            "current_model_display_name": (
+                current_option.display_name
+                if current_option
+                else catalog.current_model_display_name
+            ),
+            "current_model_reasoning_efforts": list(
+                current_option.supported_reasoning_efforts
+                if current_option
+                else catalog.current_model_reasoning_efforts
+            ),
+            "models": filter_allowed_models(catalog.models, allowed),
+        }
+    )
 
 
 class UpdateSessionModel(RoomModel):

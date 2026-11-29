@@ -18,6 +18,8 @@ from conflua.application.dto.capabilities import SkillCatalog
 from conflua.application.dto.members import SessionCandidate, SessionInfo, SessionSnapshot
 from conflua.application.dto.session_models import SessionModelOption
 from conflua.application.members.service import MemberService
+from conflua.application.preferences.service import PreferencesService
+from conflua.infrastructure.preferences.store import FilePreferencesStore
 from conflua.interfaces.cli import _default_session_id, main
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.dto import ApiResult
@@ -31,6 +33,7 @@ from conflua.interfaces.http.members.dependencies import (
 )
 from conflua.interfaces.http.members.routes import router as members_router
 from conflua.interfaces.http.persistence import get_independent_room_id
+from conflua.interfaces.http.preferences.routes import router as preferences_router
 from conflua.interfaces.http.sessions.routes import router as sessions_router
 from conflua.interfaces.mcp import create_mcp_server
 from conflua.interfaces.transport import HttpResponse
@@ -95,6 +98,8 @@ def test_http_session_and_room_routes_forward_runtime_query() -> None:
 
     app = FastAPI()
     app.state.logger = logging.getLogger("tests.runtime-http")
+    app.state.preferences = Mock()
+    app.state.preferences.allowed_models.return_value = ()
     for router in (sessions_router, members_router, capabilities_router):
         app.include_router(router, prefix="/api")
     app.dependency_overrides[get_session_driver] = lambda: session_driver
@@ -108,6 +113,7 @@ def test_http_session_and_room_routes_forward_runtime_query() -> None:
         models_resp = client.get("/api/session/models", params={"runtime": "antigravity"})
         assert models_resp.status_code == 200
         session_driver.list_models.assert_called_once_with(runtime="antigravity")
+        app.state.preferences.allowed_models.assert_called_once_with("antigravity")
 
         status_resp = client.get(f"/api/session/{session_id}", params={"runtime": "antigravity"})
         assert status_resp.status_code == 200
@@ -132,6 +138,51 @@ def test_http_session_and_room_routes_forward_runtime_query() -> None:
         capability_service.skills.assert_called_once_with(
             room_id, force_reload=True, runtime="antigravity"
         )
+
+
+def test_http_session_models_filter_and_full_catalog(tmp_path: Path) -> None:
+    driver = Mock()
+    driver.list_models.return_value = [
+        SessionModelOption(id=model, model=model, display_name=model, description="")
+        for model in ("first", "second", "third")
+    ]
+    app = FastAPI()
+    app.state.preferences = PreferencesService(
+        "en", "system", FilePreferencesStore(tmp_path / "preferences.json"), "en"
+    )
+    app.dependency_overrides[get_session_driver] = lambda: driver
+    app.include_router(sessions_router, prefix="/api")
+    app.include_router(preferences_router, prefix="/api")
+    register_exception_handlers(app)
+
+    with TestClient(app) as client:
+        updated = client.patch(
+            "/api/preferences",
+            json={
+                "agents": {
+                    "codex": {"models": ["third", "retired", "first"]},
+                    "antigravity": {"models": ["retired"]},
+                }
+            },
+        )
+        assert updated.status_code == 200
+        assert updated.json()["agents"]["codex"]["models"] == ["third", "retired", "first"]
+
+        default = client.get("/api/session/models")
+        full = client.get("/api/session/models", params={"all": "true"})
+        agy = client.get("/api/session/models", params={"runtime": "antigravity"})
+        assert default.status_code == full.status_code == agy.status_code == 200
+        assert [option["model"] for option in default.json()] == ["third", "first"]
+        assert [option["model"] for option in full.json()] == ["first", "second", "third"]
+        assert agy.json() == []
+
+        invalid = client.get("/api/session/models", params={"all": "invalid"})
+        assert invalid.status_code == 422
+        assert invalid.json()["code"] == "validation_error"
+
+        cleared = client.patch("/api/preferences", json={"agents": {"codex": {"models": []}}})
+        assert cleared.status_code == 200
+        assert client.get("/api/session/models").json() == full.json()
 
 
 def test_cli_runtime_flags_forward_to_client(
@@ -205,7 +256,7 @@ def test_cli_runtime_flags_forward_to_client(
     _ = capsys.readouterr()
 
     assert calls == [
-        ("session_models", (), {"runtime": "antigravity"}),
+        ("session_models", (), {"runtime": "antigravity", "include_all": False}),
         ("session_create", ("d:/proj", "gemini-3-flash"), {"runtime": "antigravity"}),
         ("member_sessions", (), {"runtime": "antigravity"}),
         (
@@ -250,7 +301,9 @@ def test_mcp_accepts_runtime_parameters_for_antigravity() -> None:
     server = create_mcp_server(client)
 
     async def exercise() -> None:
-        r1 = await server.call_tool("session_models", {"runtime": "antigravity"})
+        r1 = await server.call_tool(
+            "session_models", {"runtime": "antigravity", "include_all": True}
+        )
         r2 = await server.call_tool(
             "member_sessions", {"channel_id": "ch-1", "runtime": "antigravity"}
         )
@@ -271,7 +324,7 @@ def test_mcp_accepts_runtime_parameters_for_antigravity() -> None:
 
     assert (
         "GET",
-        "http://127.0.0.1:9081/api/session/models?runtime=antigravity",
+        "http://127.0.0.1:9081/api/session/models?runtime=antigravity&all=true",
         None,
     ) in recorded
     assert (
@@ -397,6 +450,8 @@ def test_mcp_covers_preferences_capabilities_group_preserve_and_antigravity_env(
                     "antigravity_path": "agy",
                     "antigravity_permission": "sandbox-auto",
                     "codex_permission": "workspace-write",
+                    "codex_models": ["codex-model"],
+                    "antigravity_models": [],
                 },
             ),
             await server.call_tool(
@@ -449,8 +504,8 @@ def test_mcp_covers_preferences_capabilities_group_preserve_and_antigravity_env(
     )
     assert patch_pref == {
         "agents": {
-            "codex": {"permission": "workspace-write"},
-            "antigravity": {"path": "agy", "permission": "sandbox-auto"},
+            "codex": {"permission": "workspace-write", "models": ["codex-model"]},
+            "antigravity": {"path": "agy", "permission": "sandbox-auto", "models": []},
         }
     }
     assert any(
@@ -517,7 +572,7 @@ def test_cli_atomic_session_preferences_capabilities_and_seq_commands(
         monkeypatch.setattr(ConfluaClient, method, make_stub(method))
 
     sid = "11111111-1111-1111-1111-111111111111"
-    assert main(["session", "models", "--runtime", "antigravity", "-o", "json"]) == 0
+    assert main(["session", "models", "--runtime", "antigravity", "--all", "-o", "json"]) == 0
     assert (
         main(
             [
@@ -550,6 +605,9 @@ def test_cli_atomic_session_preferences_capabilities_and_seq_commands(
                 "agy",
                 "--antigravity-permission",
                 "plan",
+                "--codex-models",
+                "first,second",
+                "--antigravity-models=",
             ]
         )
         == 0
@@ -615,7 +673,7 @@ def test_cli_atomic_session_preferences_capabilities_and_seq_commands(
     assert main(["--channel-id", "ch-1", "member", "remove", "m-1"]) == 2
     _ = capsys.readouterr()
 
-    assert calls[0] == ("session_models", (), {"runtime": "antigravity"})
+    assert calls[0] == ("session_models", (), {"runtime": "antigravity", "include_all": True})
     assert calls[1] == (
         "session_create",
         ("d:/proj", "gemini-3-flash"),
@@ -635,6 +693,8 @@ def test_cli_atomic_session_preferences_capabilities_and_seq_commands(
             "codex_permission": None,
             "antigravity_path": "agy",
             "antigravity_permission": "plan",
+            "codex_models": ["first", "second"],
+            "antigravity_models": [],
         },
     )
     assert calls[7] == (

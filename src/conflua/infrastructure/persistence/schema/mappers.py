@@ -56,6 +56,7 @@ def session_from_model(record: SessionRecord) -> Session:
             "name": record.name,
             "provider": record.provider,
             "runtime": record.runtime,
+            "model": record.model,
             "presence": record.presence,
             "observed_at": record.observed_at,
         }

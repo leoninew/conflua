@@ -1,37 +1,112 @@
 <template>
   <SettingsCard :title="sectionTitle" :section-id="sectionId">
     <div class="agent-settings-fields" :aria-busy="preferences.saving">
-      <div class="setup-field">
-        <label :for="pathInputId">
-          {{ t("settings.agentPath") }} <span class="required-mark">*</span>
-        </label>
-        <AppInput
-          :id="pathInputId"
-          v-model="agentPath"
-          :maxlength="500"
+      <div class="agent-settings-basics">
+        <div class="setup-field">
+          <label :for="pathInputId">
+            {{ t("settings.agentPath") }} <span class="required-mark">*</span>
+          </label>
+          <AppInput
+            :id="pathInputId"
+            v-model="agentPath"
+            :maxlength="500"
+            :disabled="controlsDisabled"
+            :invalid="!!pathError"
+            :clear-label="t('settings.clearAgentPath')"
+            :aria-describedby="pathError ? pathErrorId : undefined"
+            autocomplete="off"
+            @change="commitPath"
+            @blur="commitPath"
+            @keydown.enter.prevent="commitPath"
+          />
+          <p v-if="pathError" :id="pathErrorId" class="field-error">
+            {{ translateMessage(pathError) }}
+          </p>
+        </div>
+
+        <AppSelect
+          :id="permissionInputId"
+          :model-value="currentConfig.permission"
+          :label="t('settings.agentPermission')"
+          :placeholder="t('settings.agentPermission')"
+          :options="permissionOptions"
           :disabled="controlsDisabled"
-          :invalid="!!pathError"
-          :clear-label="t('settings.clearAgentPath')"
-          :aria-describedby="pathError ? pathErrorId : undefined"
-          autocomplete="off"
-          @change="commitPath"
-          @blur="commitPath"
-          @keydown.enter.prevent="commitPath"
+          @update:model-value="selectPermission"
         />
-        <p v-if="pathError" :id="pathErrorId" class="field-error">
-          {{ translateMessage(pathError) }}
-        </p>
       </div>
 
-      <AppSelect
-        :id="permissionInputId"
-        :model-value="currentConfig.permission"
-        :label="t('settings.agentPermission')"
-        :placeholder="t('settings.agentPermission')"
-        :options="permissionOptions"
-        :disabled="controlsDisabled"
-        @update:model-value="selectPermission"
-      />
+      <div class="setup-field agent-models-field">
+        <div class="agent-models-header">
+          <div class="agent-models-title-row">
+            <span :id="modelsLabelId" class="agent-models-label">
+              {{ t("settings.agentModels") }}
+            </span>
+            <span class="agent-models-summary">{{ modelsSummary }}</span>
+          </div>
+          <div
+            v-if="!modelsLoading && !modelsError && modelItems.length > 0"
+            class="agent-models-search"
+          >
+            <AppInput
+              :id="modelsSearchId"
+              v-model="modelSearch"
+              :maxlength="120"
+              :placeholder="t('settings.agentModelsSearchPlaceholder')"
+              :aria-label="t('settings.agentModelsSearchPlaceholder')"
+              :clear-label="t('settings.agentModelsClearSearch')"
+              autocomplete="off"
+            />
+          </div>
+        </div>
+
+        <AppLoading v-if="modelsLoading" class="agent-models-state">
+          {{ t("models.loading") }}
+        </AppLoading>
+
+        <div v-else-if="modelsError" class="agent-models-error" role="alert">
+          <p class="field-error">{{ translateMessage(modelsError) }}</p>
+          <AppButton variant="plain" class="agent-models-action-btn" @click="loadAllModels">
+            {{ t("common.retry") }}
+          </AppButton>
+        </div>
+
+        <p v-else-if="modelItems.length === 0" class="agent-models-state">
+          {{ t("settings.agentModelsEmpty") }}
+        </p>
+
+        <template v-else>
+          <p v-if="filteredModelItems.length === 0" class="agent-models-state">
+            {{ t("setup.noMatchingModels") }}
+          </p>
+
+          <div v-else class="agent-models-list" role="group" :aria-labelledby="modelsLabelId">
+            <button
+              v-for="item in filteredModelItems"
+              :key="item.model"
+              type="button"
+              class="agent-model-option"
+              :aria-pressed="item.selected"
+              :disabled="controlsDisabled"
+              :title="
+                item.displayName === item.model ? item.model : `${item.displayName} (${item.model})`
+              "
+              @click="toggleModel(item.model, !item.selected)"
+            >
+              <span class="agent-model-option-body">
+                <span class="agent-model-option-heading">
+                  <span class="agent-model-option-name">{{ item.displayName }}</span>
+                  <span v-if="item.unavailable" class="agent-model-unavailable-tag">
+                    {{ t("settings.agentModelsUnavailableTag") }}
+                  </span>
+                </span>
+                <span v-if="item.displayName !== item.model" class="agent-model-option-id">
+                  {{ item.model }}
+                </span>
+              </span>
+            </button>
+          </div>
+        </template>
+      </div>
 
       <p v-if="saveError" class="field-error" role="alert">
         {{ translateMessage(saveError) }}
@@ -41,17 +116,26 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, ref, watch } from "vue";
+  import { computed, onBeforeUnmount, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
+  import AppButton from "@/components/AppButton.vue";
   import AppInput from "@/components/AppInput.vue";
+  import AppLoading from "@/components/AppLoading.vue";
   import AppSelect from "@/components/AppSelect.vue";
   import type { AppSelectOption } from "@/components/AppSelect.vue";
+  import {
+    buildAgentModelItems,
+    filterAgentModelItems,
+    toggleAgentModelSelection,
+  } from "@/domains/settings/agentModels";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import { translateMessage } from "@/i18n";
   import type { MessageDescriptor } from "@/i18n";
+  import { ApiClientError, describeApiError } from "@/services/api";
   import type { AgentPreferences } from "@/services/preferencesApi";
-  import type { AgentRuntime } from "@/services/roomApi";
+  import { fetchSessionModels } from "@/services/roomApi";
+  import type { AgentRuntime, SessionModelOption } from "@/services/roomApi";
   import { RUNTIME_REGISTRY } from "@/services/runtimeRegistry";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
@@ -64,14 +148,24 @@
 
   const descriptor = computed(() => RUNTIME_REGISTRY[props.runtime]);
   const currentConfig = computed(() => preferences.agents[props.runtime]);
+  const selectedModels = computed(() => currentConfig.value.models ?? []);
   const sectionTitle = computed(() => t(descriptor.value.settingsSectionKey));
   const pathInputId = computed(() => `settings-${props.runtime}-path`);
   const pathErrorId = computed(() => `settings-${props.runtime}-path-error`);
   const permissionInputId = computed(() => `settings-${props.runtime}-permission`);
+  const modelsLabelId = computed(() => `settings-${props.runtime}-models-label`);
+  const modelsSearchId = computed(() => `settings-${props.runtime}-models-search`);
 
   const agentPath = ref(currentConfig.value.path);
   const pathError = ref<MessageDescriptor | null>(null);
   const failedHere = ref(false);
+
+  const allModels = ref<SessionModelOption[]>([]);
+  const modelsLoading = ref(false);
+  const modelsError = ref<MessageDescriptor | null>(null);
+  const modelSearch = ref("");
+  let modelsAbort: AbortController | null = null;
+  let modelsRequestId = 0;
 
   const loadFailed = computed(() => preferences.error?.key === "settings.loadFailed");
   const controlsDisabled = computed(
@@ -85,6 +179,46 @@
     descriptor.value.permissions.map(({ value, labelKey }) => ({ value, label: t(labelKey) })),
   );
 
+  const modelsSummary = computed(() =>
+    selectedModels.value.length > 0
+      ? t("settings.agentModelsSelectedCount", { count: selectedModels.value.length })
+      : t("settings.agentModelsAllEnabled"),
+  );
+
+  const modelItems = computed(() => buildAgentModelItems(allModels.value, selectedModels.value));
+  const filteredModelItems = computed(() =>
+    filterAgentModelItems(modelItems.value, modelSearch.value),
+  );
+
+  async function loadAllModels(): Promise<void> {
+    modelsAbort?.abort();
+    const controller = new AbortController();
+    modelsAbort = controller;
+    const requestId = ++modelsRequestId;
+    modelsLoading.value = true;
+    modelsError.value = null;
+    try {
+      const result = await fetchSessionModels(controller.signal, props.runtime, { all: true });
+      if (controller.signal.aborted || requestId !== modelsRequestId) {
+        return;
+      }
+      allModels.value = result;
+    } catch (caught) {
+      if (
+        controller.signal.aborted ||
+        requestId !== modelsRequestId ||
+        (caught instanceof ApiClientError && caught.kind === "canceled")
+      ) {
+        return;
+      }
+      modelsError.value = describeApiError(caught, "settings.agentModelsLoadFailed");
+    } finally {
+      if (requestId === modelsRequestId) {
+        modelsLoading.value = false;
+      }
+    }
+  }
+
   watch(
     () => currentConfig.value.path,
     (nextPath) => {
@@ -93,10 +227,23 @@
     },
   );
 
+  watch(
+    () => [props.runtime, currentConfig.value.path] as const,
+    () => {
+      void loadAllModels();
+    },
+    { immediate: true },
+  );
+
   watch(agentPath, (value) => {
     if (value.trim()) {
       pathError.value = null;
     }
+  });
+
+  onBeforeUnmount(() => {
+    modelsAbort?.abort();
+    modelsAbort = null;
   });
 
   async function savePatch(patch: Partial<AgentPreferences[AgentRuntime]>): Promise<void> {
@@ -136,12 +283,177 @@
     }
     await savePatch({ permission: option.value });
   }
+
+  async function toggleModel(modelId: string, checked: boolean): Promise<void> {
+    if (controlsDisabled.value) {
+      return;
+    }
+    const nextModels = toggleAgentModelSelection(
+      selectedModels.value,
+      allModels.value,
+      modelId,
+      checked,
+    );
+    await savePatch({ models: nextModels });
+  }
 </script>
 
 <style scoped>
   .agent-settings-fields {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .agent-settings-basics {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 14px;
     max-width: 520px;
+  }
+
+  .agent-models-field {
+    display: grid;
+    gap: 8px;
+  }
+
+  .agent-models-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+  }
+
+  .agent-models-title-row {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .agent-models-label {
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 500;
+  }
+
+  .agent-models-summary {
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    color: hsl(var(--muted-foreground));
+  }
+
+  .agent-models-search {
+    width: min(100%, 210px);
+    margin-inline-start: auto;
+  }
+
+  .agent-models-action-btn {
+    padding: 0;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    color: hsl(var(--primary));
+  }
+
+  .agent-models-state {
+    margin: 0;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    color: hsl(var(--muted-foreground));
+  }
+
+  .agent-models-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius);
+    background: hsl(var(--muted) / 0.35);
+  }
+
+  .agent-models-error .field-error {
+    margin: 0;
+  }
+
+  .agent-models-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+    gap: 6px;
+  }
+
+  .agent-model-option {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    width: 100%;
+    min-width: 0;
+    min-height: 40px;
+    padding: 6px 8px;
+    border: 1px solid hsl(var(--border));
+    border-radius: calc(var(--radius) - 2px);
+    background: hsl(var(--card));
+    color: hsl(var(--foreground));
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .agent-model-option:hover:not(:disabled, [aria-pressed="true"]) {
+    background: hsl(var(--accent));
+  }
+
+  .agent-model-option[aria-pressed="true"] {
+    border-color: hsl(var(--primary) / 0.45);
+    background: hsl(var(--primary) / 0.1);
+  }
+
+  .agent-model-option:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+
+  .agent-model-option:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 1px;
+  }
+
+  .agent-model-option-body {
+    display: grid;
+    min-width: 0;
+  }
+
+  .agent-model-option-heading {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .agent-model-option-name,
+  .agent-model-option-id {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .agent-model-option-name {
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+  }
+
+  .agent-model-option-id {
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    color: hsl(var(--muted-foreground));
+  }
+
+  .agent-model-unavailable-tag {
+    flex: none;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    color: hsl(var(--warning));
   }
 </style>

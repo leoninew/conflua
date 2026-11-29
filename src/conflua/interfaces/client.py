@@ -289,8 +289,10 @@ class ConfluaClient:
         codex_permission: CodexPermission | None = None,
         antigravity_path: str | None = None,
         antigravity_permission: AntigravityPermission | None = None,
+        codex_models: list[str] | None = None,
+        antigravity_models: list[str] | None = None,
     ) -> ApiResult:
-        """Update global preferences and/or Codex and Antigravity path and permission settings."""
+        """Update global preferences or agent settings. Pass [] to allow all models again."""
         body: dict[str, object] = {}
         if language is not None:
             body["language"] = language
@@ -302,6 +304,8 @@ class ConfluaClient:
             codex["path"] = codex_path
         if codex_permission is not None:
             codex["permission"] = codex_permission
+        if codex_models is not None:
+            codex["models"] = codex_models
         if codex:
             agents["codex"] = codex
         antigravity: dict[str, object] = {}
@@ -309,6 +313,8 @@ class ConfluaClient:
             antigravity["path"] = antigravity_path
         if antigravity_permission is not None:
             antigravity["permission"] = antigravity_permission
+        if antigravity_models is not None:
+            antigravity["models"] = antigravity_models
         if antigravity:
             agents["antigravity"] = antigravity
         if agents:
@@ -552,12 +558,19 @@ class ConfluaClient:
             params={"runtime": runtime} if runtime is not None else None,
         )
 
-    def session_models(self, runtime: AgentRuntime = "codex") -> ApiResult:
-        """List models and supported reasoning efforts for new sessions of the chosen runtime."""
+    def session_models(
+        self, runtime: AgentRuntime = "codex", *, include_all: bool = False
+    ) -> ApiResult:
+        """List allowed models and their reasoning efforts. Set include_all for the full list."""
+        params: dict[str, str] = {}
+        if runtime != "codex":
+            params["runtime"] = runtime
+        if include_all:
+            params["all"] = "true"
         return self.request(
             "GET",
             "/api/session/models",
-            params={"runtime": runtime} if runtime != "codex" else None,
+            params=params or None,
         )
 
     def session_close(self, session_id: str) -> ApiResult:

@@ -20,6 +20,7 @@ from conflua.application.runtimes.ports import (
     AntigravityRuntimeConfig,
     CodexRuntimeConfig,
 )
+from conflua.domain.rooms.models import AgentRuntime
 
 
 class PreferencesService:
@@ -60,6 +61,11 @@ class PreferencesService:
     def get(self) -> Preferences:
         stored = self.store.load()
         return self._resolve(stored)
+
+    def allowed_models(self, runtime: AgentRuntime) -> tuple[str, ...]:
+        agents = self.get().agents
+        agent = agents.codex if runtime == "codex" else agents.antigravity
+        return tuple(agent.models)
 
     def update(
         self,
@@ -104,6 +110,7 @@ class PreferencesService:
                     if stored_codex is not None and stored_codex.permission is not None
                     else self.default_agents.codex.permission
                 ),
+                models=(stored_codex.models or []) if stored_codex is not None else [],
             ),
             antigravity=AntigravityAgentPreferences(
                 path=(
@@ -116,6 +123,7 @@ class PreferencesService:
                     if stored_agy is not None and stored_agy.permission is not None
                     else self.default_agents.antigravity.permission
                 ),
+                models=(stored_agy.models or []) if stored_agy is not None else [],
             ),
         )
         return Preferences(

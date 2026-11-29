@@ -36,16 +36,26 @@ export type SessionModelCatalog = {
   sessionId: string;
   provider: string;
   currentModel: string | null;
+  currentModelDisplayName?: string | null;
   currentReasoningEffort?: string | null;
+  currentModelReasoningEfforts?: string[];
   models: SessionModelOption[];
 };
 
 export async function fetchSessionModels(
   signal: AbortSignal,
   runtime: AgentRuntime = "codex",
+  options?: { all?: boolean },
 ): Promise<SessionModelOption[]> {
+  const params: { runtime?: AgentRuntime; all?: boolean } = {};
+  if (runtime !== "codex") {
+    params.runtime = runtime;
+  }
+  if (options?.all) {
+    params.all = true;
+  }
   const { data } = await apiClient.get<SessionModelOption[]>("/api/session/models", {
-    params: runtime !== "codex" ? { runtime } : undefined,
+    params: Object.keys(params).length > 0 ? params : undefined,
     signal,
   });
   return data;
@@ -286,6 +296,7 @@ export type Session = {
   name: string;
   provider: string;
   runtime?: AgentRuntime;
+  model?: string | null;
   presence: Member["presence"];
   observedAt: string | null;
 };

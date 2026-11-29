@@ -102,7 +102,7 @@
   .settings-page {
     display: grid;
     gap: 16px;
-    width: min(100%, 1120px);
+    width: min(100%, 1440px);
     margin: 0 auto;
     padding: 16px 24px 40px;
   }

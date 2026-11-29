@@ -9,11 +9,13 @@ export type AntigravityPermission = "full-access" | "sandbox-auto" | "accept-edi
 export type CodexAgentPreferences = {
   path: string;
   permission: CodexPermission;
+  models: string[];
 };
 
 export type AntigravityAgentPreferences = {
   path: string;
   permission: AntigravityPermission;
+  models: string[];
 };
 
 export type AgentPreferences = {
@@ -40,8 +42,8 @@ export type PreferencesUpdate = {
 };
 
 export const DEFAULT_AGENT_PREFERENCES: AgentPreferences = {
-  codex: { path: "codex", permission: "full-access" },
-  antigravity: { path: "agy", permission: "full-access" },
+  codex: { path: "codex", permission: "full-access", models: [] },
+  antigravity: { path: "agy", permission: "full-access", models: [] },
 };
 
 const timeout = 5000;

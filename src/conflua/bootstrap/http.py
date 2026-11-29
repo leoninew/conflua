@@ -171,7 +171,12 @@ def _configure_app(
     app.state.preferences = preferences
     app.state.runtime_router = runtime_router
     app.state.http_dependencies = create_http_dependencies(
-        database, sessions, queue, capabilities, configured.logging
+        database,
+        sessions,
+        queue,
+        capabilities,
+        configured.logging,
+        allowed_models_provider=preferences.allowed_models,
     )
     app.state.delivery_runner = delivery_runner
     app.state.presence_runner = presence_runner

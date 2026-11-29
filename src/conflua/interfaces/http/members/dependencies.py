@@ -24,12 +24,21 @@ SessionDriverDependency = Annotated[SessionDriver, Depends(get_session_driver)]
 
 
 def get_member_service(
+    connection: HTTPConnection,
     scope: IndependentScopeDependency,
     guard: OperationGuardDependency,
     driver: SessionDriverDependency,
     channel_id: ChannelIdDependency,
 ) -> MemberService:
-    return MemberService(scope, guard, driver, channel_id=channel_id)
+    return MemberService(
+        scope,
+        guard,
+        driver,
+        channel_id=channel_id,
+        allowed_models_provider=getattr(
+            get_http_dependencies(connection), "allowed_models_provider", None
+        ),
+    )
 
 
 MemberServiceDependency = Annotated[MemberService, Depends(get_member_service)]

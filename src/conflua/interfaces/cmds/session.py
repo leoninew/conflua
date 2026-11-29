@@ -58,9 +58,10 @@ def session_create(
     show_default=True,
     help="目标智能体运行时",
 )
+@click.option("--all", "include_all", is_flag=True, help="列出该运行时的全量模型")
 @click.pass_obj
-def session_models(client: ConfluaClient, runtime: str) -> ApiResult:
-    return client.session_models(runtime=cast(AgentRuntime, runtime))
+def session_models(client: ConfluaClient, runtime: str, include_all: bool) -> ApiResult:
+    return client.session_models(runtime=cast(AgentRuntime, runtime), include_all=include_all)
 
 
 @session_commands.command("get", help="向 Conflua 服务查询单个会话的状态、运行时、模型与推理强度")
