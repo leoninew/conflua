@@ -78,6 +78,14 @@ def session_get(client: ConfluaClient, session_id: UUID, runtime: str | None) ->
     return client.session_get(str(session_id), runtime=cast(AgentRuntime, runtime))
 
 
+@session_commands.command("rename", help="修改支持改名的服务端会话名称")
+@click.argument("session_id", type=click.UUID)
+@click.option("--name", required=True, help="新的会话名称")
+@click.pass_obj
+def session_rename(client: ConfluaClient, session_id: UUID, name: str) -> ApiResult:
+    return client.session_rename(str(session_id), name)
+
+
 @session_commands.command("close", help="关闭未绑定的服务端智能体会话并保留历史")
 @click.argument("session_id", type=click.UUID)
 @click.pass_obj

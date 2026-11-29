@@ -31,6 +31,7 @@ from conflua.application.errors.members import (
     SessionCreationUnknownError,
     SessionInterruptRejectedError,
     SessionModelRejectedError,
+    SessionRenameUnsupportedError,
     SessionResumeRejectedError,
     SessionUnavailableError,
 )
@@ -344,6 +345,9 @@ class AcpRuntimeAdapter:
                 f"{self._dialect.display_name} 会话创建结果待确认，请先查询会话，不要重复创建",
                 session_id=session_id,
             ) from exc
+
+    def rename_session(self, session_id: str, name: str) -> SessionInfo:
+        raise SessionRenameUnsupportedError()
 
     def close_session(self, session_id: str) -> ClosedSession:
         with self._lock:

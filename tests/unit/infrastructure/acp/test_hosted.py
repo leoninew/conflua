@@ -44,3 +44,5 @@ def test_build_conflua_mcp_server_strips_trailing_slash() -> None:
         {"name": "CONFLUA_URL", "value": "http://127.0.0.1:9081"},
     ]
     assert "message_publish" in CONFLUA_SYSTEM_PROMPT_APPEND
+    assert "正文末尾" in CONFLUA_SYSTEM_PROMPT_APPEND
+    assert "key:value" in CONFLUA_SYSTEM_PROMPT_APPEND

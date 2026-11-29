@@ -60,7 +60,6 @@ def create_package(root: Path, system: str) -> Path:
     for relative in (
         f"resources/assets/{icon}",
         "resources/config/conflua.yaml",
-        "resources/config/config.yaml",
         "resources/web/dist/index.html",
         "resources/web/dist/conflua.png",
         "resources/alembic.ini",

@@ -1,4 +1,5 @@
 from conflua.application.dto.members import ChangedMember, SessionBinding
+from conflua.domain.rooms.errors import RoomNotFoundError
 from conflua.domain.rooms.models import Channel
 
 
@@ -6,6 +7,37 @@ class SessionUnavailableError(RuntimeError):
     def __init__(self, message: str, *, code: str = "service_unavailable") -> None:
         super().__init__(message)
         self.code = code
+
+
+class CodexUnavailableError(SessionUnavailableError):
+    def __init__(self, message: str = "无法连接 Codex 共享 daemon，请稍后重试") -> None:
+        super().__init__(message, code="codex_daemon_unavailable")
+
+
+class SessionNotFoundError(RoomNotFoundError):
+    def __init__(self, message: str = "会话不存在或无法查询") -> None:
+        super().__init__(message, code="session_not_found")
+
+
+class SessionRenameUnsupportedError(RuntimeError):
+    def __init__(self, message: str = "当前智能体运行时不支持修改会话名称") -> None:
+        super().__init__(message)
+        self.code = "session_rename_unsupported"
+
+
+class SessionRenameRejectedError(RuntimeError):
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.code = "session_rename_rejected"
+
+
+class MemberUpdatePartialError(RuntimeError):
+    def __init__(self, member: ChangedMember, cause: Exception) -> None:
+        super().__init__("成员信息已保存，但会话名称未能更新")
+        self.member = member
+        self.cause = cause
+        self.code = "member_update_partial"
+        self.outcome = "partial"
 
 
 class SessionCreationRejectedError(RuntimeError):

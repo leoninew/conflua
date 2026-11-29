@@ -32,6 +32,7 @@ from conflua.application.errors.members import (
     MemberAdditionFailedError,
     MemberGroupRemovalPartialError,
     MemberRemovalPartialError,
+    MemberUpdatePartialError,
     SessionBindingUnavailableError,
     SessionBoundElsewhereError,
     SessionCloseFailure,
@@ -40,11 +41,12 @@ from conflua.application.errors.members import (
     SessionCreationRejectedError,
     SessionInterruptRejectedError,
     SessionModelRejectedError,
+    SessionRenameUnsupportedError,
     SessionResumeRejectedError,
     SessionUnavailableError,
 )
 from conflua.application.members.groups import MemberGroupService, validate_member_group
-from conflua.application.members.sessions import SessionDriver
+from conflua.application.members.sessions import SessionDriver, normalize_session_name
 from conflua.application.persistence import (
     Repositories,
     build_metadata,
@@ -68,6 +70,7 @@ from conflua.domain.rooms.members import (
     validate_member_bindable,
 )
 from conflua.domain.rooms.models import AgentRuntime, Member, Session
+from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
 from conflua.domain.rooms.rules import (
     canonical_session_id,
     normalize_workspace_identity,
@@ -89,6 +92,7 @@ class MemberService:
         channel_id: str | None = None,
         logger: logging.Logger | None = None,
         allowed_models_provider: Callable[[AgentRuntime], Sequence[str]] | None = None,
+        session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH,
     ) -> None:
         self.scope = scope
         self.guard = guard
@@ -96,6 +100,7 @@ class MemberService:
         self.channel_id = channel_id
         self.logger = logger or logging.getLogger(__name__)
         self.allowed_models_provider = allowed_models_provider
+        self._session_name_max_length = session_name_max_length
         self.unavailable_presence_sessions: set[str] = set()
 
     @staticmethod
@@ -161,6 +166,7 @@ class MemberService:
                     usable=info.usable,
                     unavailable_reason=info.unavailable_reason,
                     unavailable_reason_code=info.unavailable_reason_code,
+                    can_rename=info.can_rename,
                 )
             )
         return result
@@ -248,7 +254,14 @@ class MemberService:
             )
 
     def update_member(self, room_id: str, member_id: str, request: UpdateMember) -> ChangedMember:
-        with self.scope.write() as repos:
+        session_name = (
+            normalize_session_name(request.session_name, self._session_name_max_length)
+            if request.session_name is not None
+            else None
+        )
+        update_group = "group_id" in request.model_fields_set
+        scope = self.scope.write if request.name is not None or update_group else self.scope.read
+        with scope() as repos:
             state = load_room_state(repos, room_id, self.channel_id)
             original = deepcopy(state)
             member = (
@@ -256,13 +269,28 @@ class MemberService:
                 if request.name is None
                 else rename_member(state, member_id, request.name)
             )
-            if "group_id" in request.model_fields_set:
+            if update_group:
                 validate_member_group(repos, state.room.id, state.channel_id, request.group_id)
                 member.group_id = request.group_id
-            save_room_state(repos, state, original)
-            return ChangedMember(
+            member_updated = state.members != original.members
+            if member_updated:
+                save_room_state(repos, state, original)
+            changed = ChangedMember(
                 **member.model_dump(), metadata=build_metadata(repos, room_id, state.channel_id)
             )
+        if session_name is None:
+            return changed
+        try:
+            if member.session_id is None:
+                raise SessionRenameUnsupportedError("该成员未绑定可修改名称的会话")
+            self.rename_session(member.session_id, session_name)
+        except Exception as exc:
+            if member_updated:
+                raise MemberUpdatePartialError(changed, exc) from exc
+            raise
+        with self.scope.read() as repos:
+            changed.metadata = build_metadata(repos, room_id, state.channel_id)
+        return changed
 
     def delete_member(
         self, room_id: str, member_id: str, *, expected_session_id: str | None = None
@@ -657,6 +685,23 @@ class MemberService:
                 )
             return self.driver.close_session(session_id)
 
+    def rename_session(self, session_id: str, name: str) -> SessionSnapshot:
+        session_id = canonical_session_id(session_id)
+        normalized = normalize_session_name(name, self._session_name_max_length)
+        with self.guard.session(session_id):
+            info = self.driver.rename_session(session_id, normalized)
+            with self.scope.write() as repos:
+                updated_rooms = set(repos.members.update_session_name(session_id, info.name))
+                if updated_rooms:
+                    channels = {
+                        (room_id, channel_id)
+                        for room_id, channel_id, _, _, bound_id in self._active_bindings(repos)
+                        if room_id in updated_rooms and bound_id == session_id
+                    }
+                    for room_id, channel_id in sorted(channels):
+                        repos.events.append(room_id, channel_id, "session", session_id)
+            return self._session_snapshot(info)
+
     @staticmethod
     def _active_bindings(repos: Repositories) -> list[tuple[str, str, str, str, str]]:
         active_rooms = {room.id for room in repos.rooms.rooms()}
@@ -702,6 +747,7 @@ class MemberService:
             cwd=info.cwd,
             requested_model=request.model,
             usable=None,
+            can_rename=info.can_rename,
         )
 
     def _create_session_info(
@@ -728,6 +774,10 @@ class MemberService:
         info = self._metadata(lambda: self.driver.find_session(session_id, runtime=runtime))
         if info is None:
             raise RoomNotFoundError("会话不存在或无法查询", code="session_not_found")
+        return self._session_snapshot(info)
+
+    @staticmethod
+    def _session_snapshot(info: SessionInfo) -> SessionSnapshot:
         return SessionSnapshot(
             id=info.id,
             provider=info.provider,
@@ -739,6 +789,7 @@ class MemberService:
             reasoning_effort=info.reasoning_effort,
             cwd=info.cwd,
             usable=info.usable,
+            can_rename=info.can_rename,
         )
 
     def _record_presence_result(

@@ -1,7 +1,7 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from conflua.application.capabilities.ports import CapabilityDriver
 from conflua.application.channels.service import ChannelService
@@ -12,6 +12,7 @@ from conflua.application.persistence import Repositories
 from conflua.application.terminal.service import SessionTerminalService
 from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.rooms.models import AgentRuntime
+from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
 from conflua.interfaces.http.transactions import RequestTransaction
 
 
@@ -38,7 +39,11 @@ class HttpDependencies:
     image_store: ImageStore | None = None
     allowed_models_provider: Callable[[AgentRuntime], Sequence[str]] | None = None
     terminal_service: SessionTerminalService | None = None
+    session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH
 
 
 class AppInfo(BaseModel):
     version: str
+    session_name_max_length: int = Field(
+        default=DEFAULT_SESSION_NAME_MAX_LENGTH, serialization_alias="sessionNameMaxLength"
+    )

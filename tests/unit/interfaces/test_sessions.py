@@ -5,8 +5,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from conflua.application.dto.members import CreatedSession, CreateSessionRequest
-from conflua.application.errors.members import SessionCloseRejectedError
+from conflua.application.dto.members import CreatedSession, CreateSessionRequest, SessionSnapshot
+from conflua.application.errors.members import (
+    CodexUnavailableError,
+    SessionCloseRejectedError,
+    SessionNotFoundError,
+    SessionRenameRejectedError,
+    SessionRenameUnsupportedError,
+)
 from conflua.application.members.service import MemberService
 from conflua.interfaces.http.exception_handlers import register_exception_handlers
 from conflua.interfaces.http.members.dependencies import get_session_service
@@ -70,3 +76,46 @@ def test_direct_close_reports_missing_session(session_api: tuple[TestClient, Moc
     assert response.status_code == 409
     assert response.json()["code"] == "session_not_found"
     service.close_session.assert_called_once_with(SESSION_ID)
+
+
+def test_rename_session_returns_snapshot(session_api: tuple[TestClient, Mock]) -> None:
+    client, service = session_api
+    snapshot = SessionSnapshot(
+        id=SESSION_ID,
+        provider="codex",
+        name="New title",
+        status="idle",
+        archived=False,
+        cwd="D:/project",
+        usable=True,
+    )
+    service.rename_session.return_value = snapshot
+    response = client.patch(f"/api/session/{SESSION_ID}", json={"name": snapshot.name})
+
+    assert response.status_code == 200
+    assert response.json() == snapshot.model_dump(mode="json", by_alias=True)
+    assert response.json()["canRename"] is True
+    service.rename_session.assert_called_once_with(SESSION_ID, "New title")
+
+
+@pytest.mark.parametrize(
+    ("failure", "status", "code"),
+    [
+        (SessionRenameUnsupportedError(), 400, "session_rename_unsupported"),
+        (SessionRenameRejectedError("会话已归档，无法修改名称"), 409, "session_rename_rejected"),
+        (SessionNotFoundError(), 404, "session_not_found"),
+        (CodexUnavailableError(), 503, "codex_daemon_unavailable"),
+    ],
+)
+def test_rename_session_keeps_error_code_and_request_id(
+    session_api: tuple[TestClient, Mock], failure: Exception, status: int, code: str
+) -> None:
+    client, service = session_api
+    service.rename_session.side_effect = failure
+    response = client.patch(
+        f"/api/session/{SESSION_ID}", json={"name": "New title"}, headers={"X-Request-Id": "rename"}
+    )
+
+    assert response.status_code == status
+    assert response.json()["code"] == code
+    assert response.json()["requestId"] == response.headers["X-Request-Id"] == "rename"

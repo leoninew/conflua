@@ -176,6 +176,9 @@ class RuntimeRouter:
     def close_session(self, thread_id: str) -> ClosedSession:
         return self._adapter_for_session(thread_id).close_session(thread_id)
 
+    def rename_session(self, session_id: str, name: str) -> SessionInfo:
+        return self._adapter_for_session(session_id).rename_session(session_id, name)
+
     def inspect(self, thread_id: str, *, runtime: AgentRuntime | None = None) -> SessionInfo:
         info = self._adapter_for_session(thread_id, explicit=runtime).inspect(thread_id)
         self.register(info.id, info.runtime)

@@ -10,6 +10,7 @@ from conflua.application.dto.preferences import (
     LanguagePreference,
     ThemePreference,
 )
+from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
 
 
 class PreferencesSettings(BaseModel):
@@ -76,6 +77,11 @@ class BodyLoggingSettings(BaseModel):
     limit: int = Field(ge=0)
 
 
+class SessionSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    name_max_length: int = Field(default=DEFAULT_SESSION_NAME_MAX_LENGTH, ge=1, le=500)
+
+
 class ServerSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     host: str = Field(min_length=1)
@@ -106,5 +112,6 @@ class Settings(BaseModel):
     database: DatabaseSettings
     codex: CodexSettings
     antigravity: AntigravitySettings = Field(default_factory=AntigravitySettings)
+    session: SessionSettings = Field(default_factory=SessionSettings)
     logging: LoggingSettings
     preferences: PreferencesSettings = Field(default_factory=PreferencesSettings)

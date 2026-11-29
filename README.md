@@ -55,7 +55,7 @@ make install
 
 ## 配置与数据
 
-`make web`、`make webapi` 和 `make migrate` 默认使用 `dev` profile，可通过 `profile=<名称>` 覆盖。配置位于 `config/config.yaml` 和 `.env.<profile>`，环境变量优先。开发数据库默认为 `data/conflua.db`；迁移方式见[迁移指南](migrations/README.md)。
+`make web`、`make webapi` 和 `make migrate` 默认使用 `dev` profile，可通过 `profile=<名称>` 覆盖。配置位于 `config/conflua.yaml` 和 `.env.<profile>`，环境变量优先。开发数据库默认为 `data/conflua.db`，迁移方式见[迁移指南](migrations/README.md)。
 
 ## 开发与贡献
 

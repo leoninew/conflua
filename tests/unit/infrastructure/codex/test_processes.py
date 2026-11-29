@@ -37,7 +37,7 @@ def test_resumed_session_ids_require_resume_process_in_requested_directory(
 
 
 def test_session_metadata_preserves_working_directory() -> None:
-    session = CodexDriver._session(
+    session = CodexDriver(["unused"], 1)._session(
         {
             "id": "original-id",
             "modelProvider": "codex",

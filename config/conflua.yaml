@@ -23,6 +23,13 @@ codex:
   rpc_timeout: 30
   queue_concurrency: 4
 
+antigravity:
+  command: [agy, acp, --stdio]
+  rpc_timeout: 30
+
+session:
+  name_max_length: 40
+
 logging:
   body:
     limit: 4096

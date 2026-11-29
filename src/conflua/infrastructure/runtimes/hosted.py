@@ -5,8 +5,9 @@ import sys
 from typing import Any
 
 CONFLUA_SYSTEM_PROMPT_APPEND = (
-    "你正在 Conflua 协作聊天室中作为成员工作。收到聊天室投递消息时，正文开头会包含 "
-    "channelId、messageSeq、sender 与 recipient（引用消息时包含 referMessageSeq）。"
+    "你正在 Conflua 协作聊天室中作为成员工作。收到聊天室投递消息时，元数据在正文末尾的空行之后，"
+    "以空格分隔的 key:value 形式占一行，包含 channelId、messageSeq、sender 与 recipient，"
+    "引用消息时还包含 referMessageSeq。正文为空时只有元数据行。"
     "需要了解同伴或聊天室背景时请调用 conflua MCP 的 member_catalog 或 member_context；"
     "任何需要让同伴或人类成员（用户）看到的答复、认领、进度或交接，必须显式调用 conflua MCP "
     "的 message_publish（携带 channel_id、唯一 publication_id、content 与 mentioned_member_ids/"

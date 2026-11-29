@@ -6,7 +6,7 @@ from pytest import MonkeyPatch
 
 from conflua.bootstrap.config import load_settings
 
-CONFIG_FILE = Path(__file__).parents[3] / "config" / "config.yaml"
+CONFIG_FILE = Path(__file__).parents[3] / "config" / "conflua.yaml"
 
 
 def test_settings_loads_dotenv_with_environment_override(
@@ -16,7 +16,7 @@ def test_settings_loads_dotenv_with_environment_override(
     env_file = tmp_path / ".env.prod"
     config_dir = tmp_path / "config"
     config_dir.mkdir()
-    copyfile(CONFIG_FILE, config_dir / "config.yaml")
+    copyfile(CONFIG_FILE, config_dir / CONFIG_FILE.name)
     env_file.write_text(
         "CONFLUA_SERVER__HOST=localhost\nCONFLUA_STATIC__DIRECTORY=./assets\n",
         encoding="utf-8",
@@ -73,7 +73,7 @@ def test_unknown_configuration_fields_fail_at_startup(
 ) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()
-    copyfile(CONFIG_FILE, config_dir / "config.yaml")
+    copyfile(CONFIG_FILE, config_dir / CONFIG_FILE.name)
     monkeypatch.setenv(f"CONFLUA_{field}", "9000")
 
     with pytest.raises(ValueError, match="Extra inputs are not permitted"):
@@ -101,4 +101,18 @@ def test_theme_configuration(monkeypatch: MonkeyPatch, theme: str) -> None:
 def test_invalid_theme_configuration(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("CONFLUA_PREFERENCES__THEME", "auto")
     with pytest.raises(ValueError, match="preferences.theme"):
+        load_settings()
+
+
+def test_session_name_limit_defaults_and_environment_override(monkeypatch: MonkeyPatch) -> None:
+    assert load_settings().session.name_max_length == 40
+    monkeypatch.setenv("CONFLUA_SESSION__NAME_MAX_LENGTH", "100")
+    load_settings.cache_clear()
+    assert load_settings().session.name_max_length == 100
+
+
+@pytest.mark.parametrize("value", ["0", "501", "invalid"])
+def test_invalid_session_name_limit(monkeypatch: MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("CONFLUA_SESSION__NAME_MAX_LENGTH", value)
+    with pytest.raises(ValueError, match="session.name_max_length"):
         load_settings()

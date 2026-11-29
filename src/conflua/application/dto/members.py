@@ -5,6 +5,7 @@ from pydantic import ConfigDict, Field, field_validator
 
 from conflua.application.dto.rooms import RoomMetadata
 from conflua.domain.rooms.models import AgentRuntime, Member, RoomModel, Session
+from conflua.domain.rooms.names import validate_member_name
 
 type SessionStatus = Literal["unavailable", "offline", "idle", "active", "error"]
 
@@ -20,6 +21,10 @@ class SessionInfo:
     reasoning_effort: str | None = None
     cwd: str | None = None
     runtime: AgentRuntime = "codex"
+
+    @property
+    def can_rename(self) -> bool:
+        return self.runtime == "codex"
 
     @property
     def usable(self) -> bool:
@@ -88,6 +93,7 @@ class CreatedSession(RoomModel):
     cwd: str | None = None
     requested_model: str
     usable: bool | None = None
+    can_rename: bool = Field(default_factory=lambda data: data["runtime"] == "codex")
 
 
 class SessionSnapshot(RoomModel):
@@ -101,6 +107,7 @@ class SessionSnapshot(RoomModel):
     reasoning_effort: str | None = None
     cwd: str | None
     usable: bool
+    can_rename: bool = Field(default_factory=lambda data: data["runtime"] == "codex")
 
 
 class SessionCandidate(Session):
@@ -151,24 +158,28 @@ class MemberGroupInput(RoomModel):
 class CreateMember(MemberGroupInput):
     name: str = Field(min_length=1, max_length=80)
 
-    @field_validator("name")
+    @field_validator("name", mode="before")
     @classmethod
-    def strip_required(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Field cannot be blank")
-        return value
+    def validate_name(cls, value: object) -> object:
+        return validate_member_name(value) if isinstance(value, str) else value
 
 
 class UpdateMember(MemberGroupInput):
     name: str | None = Field(default=None, min_length=1, max_length=80)
+    session_name: str | None = None
 
-    @field_validator("name")
+    @field_validator("name", mode="before")
     @classmethod
-    def strip_name(cls, value: str | None) -> str:
+    def validate_name(cls, value: object) -> object:
         if value is None:
             raise ValueError("Member name cannot be null")
-        return CreateMember.strip_required(value)
+        return CreateMember.validate_name(value)
+
+
+class RenameSessionRequest(RoomModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
 
 
 class ExistingMemberSession(RoomModel):

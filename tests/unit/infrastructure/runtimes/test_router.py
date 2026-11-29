@@ -1,4 +1,5 @@
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from unittest.mock import Mock, call
 
 import pytest
@@ -18,6 +19,7 @@ from conflua.application.dto.session_models import (
     SessionModelOption,
     UpdateSessionModel,
 )
+from conflua.application.errors.members import SessionRenameUnsupportedError
 from conflua.application.runtimes.ports import SubmissionReceipt
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.runtimes.router import RuntimeRouter
@@ -61,6 +63,11 @@ class _FakeCodexAdapter:
 
     def close_session(self, session_id: str) -> ClosedSession:
         return ClosedSession(session_id=session_id, status="closed")
+
+    def rename_session(self, session_id: str, name: str) -> SessionInfo:
+        info = replace(self.sessions[session_id], name=name)
+        self.sessions[session_id] = info
+        return info
 
     def inspect(self, session_id: str) -> SessionInfo:
         return self.sessions[session_id]
@@ -172,6 +179,9 @@ class _FakeAntigravityAdapter:
     def close_session(self, session_id: str) -> ClosedSession:
         return ClosedSession(session_id=session_id, status="closed")
 
+    def rename_session(self, session_id: str, name: str) -> SessionInfo:
+        raise SessionRenameUnsupportedError()
+
     def inspect(self, session_id: str) -> SessionInfo:
         return self.sessions[session_id]
 
@@ -279,6 +289,11 @@ def test_runtime_router_dispatches_sessions_delivery_and_external_queue_by_runti
     inspected = router.inspect_sessions(["codex-1", "agy-1"])
     assert inspected["codex-1"] == c_info
     assert inspected["agy-1"] == a_info
+    assert router.rename_session("codex-1", "New name").can_rename
+    assert codex.sessions["codex-1"].name == "New name"
+    assert not a_info.can_rename
+    with pytest.raises(SessionRenameUnsupportedError):
+        router.rename_session("agy-1", "New name")
 
     router.close()
     assert codex.closed and agy.closed

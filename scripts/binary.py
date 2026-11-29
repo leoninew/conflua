@@ -47,7 +47,6 @@ def validate_package(package: Path, system: str, architecture: str, version: str
     for relative in (
         f"resources/assets/{icon}",
         "resources/config/conflua.yaml",
-        "resources/config/config.yaml",
         "resources/web/dist/index.html",
         "resources/web/dist/conflua.png",
         "resources/alembic.ini",

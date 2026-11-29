@@ -37,6 +37,7 @@ from conflua.domain.rooms.delivery import (
 )
 from conflua.domain.rooms.inline_skills import message_text
 from conflua.domain.rooms.models import Channel, Member, Room, SubmissionFailure
+from conflua.domain.rooms.names import DEFAULT_NAME_MAX_LENGTH, format_member_reference
 
 RETRY_BASE_SECONDS = 1
 RETRY_MAX_SECONDS = 30
@@ -51,12 +52,14 @@ class DeliveryService(DeliveryCoordinator):
         images: ImageStore | None = None,
         *,
         request_presence: Callable[[str], None] | None = None,
+        name_max_length: int = DEFAULT_NAME_MAX_LENGTH,
     ) -> None:
         self.scope = scope
         self.driver = driver
         self.logger = logger
         self.images = images
         self.request_presence = request_presence
+        self.name_max_length = name_max_length
         self.history_cursors: dict[str, str | None] = {}
         self.unavailable_history_sessions: set[str] = set()
         self.queue_cursors: dict[str, str | None] = {}
@@ -224,12 +227,15 @@ class DeliveryService(DeliveryCoordinator):
         return self.complete(self._submit(work, request))
 
     def _request(self, work: ClaimedDelivery) -> QueueRequest:
-        sender = f"{work.message.sender_name}（{work.message.sender_id}）"
-        recipient = f"{work.target_member_name}（{work.delivery.target_member_id}）"
-        refer_to = (
-            f"referMessageSeq: {work.reply_to_message_seq}\n"
-            if work.reply_to_message_seq is not None
-            else ""
+        sender = format_member_reference(
+            work.message.sender_name,
+            work.message.sender_id,
+            max_length=self.name_max_length,
+        )
+        recipient = format_member_reference(
+            work.target_member_name,
+            work.delivery.target_member_id,
+            max_length=self.name_max_length,
         )
         text_output = ImageMessageText(
             self.images.for_channel(work.channel_id) if self.images else None, work.channel_id
@@ -238,14 +244,13 @@ class DeliveryService(DeliveryCoordinator):
             work.room_id, message_text(work.message.content, work.message.capabilities)
         )
         images = text_output.delivery_images(work.room_id, work.message.content)
-        text = (
-            f"channelId: {work.channel_id}\n"
-            f"messageSeq: {work.message.seq}\n"
-            f"sender: {sender}\n"
-            f"recipient: {recipient}\n"
-            f"{refer_to}\n"
-            f"{content}"
+        metadata_line = (
+            f"channelId:{work.channel_id} messageSeq:{work.message.seq} "
+            f"sender:{sender} recipient:{recipient}"
         )
+        if work.reply_to_message_seq is not None:
+            metadata_line += f" referMessageSeq:{work.reply_to_message_seq}"
+        text = f"{content}\n\n{metadata_line}" if content else metadata_line
         return QueueRequest(text, work.working_path, work.message.capabilities, images)
 
     def _submit(self, work: ClaimedDelivery, request: QueueRequest) -> DeliveryOutcome:

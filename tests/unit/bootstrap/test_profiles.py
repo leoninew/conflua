@@ -11,7 +11,7 @@ PROJECT_ROOT = Path(__file__).parents[3]
 
 def prepare_config(root: Path) -> None:
     (root / "config").mkdir(parents=True)
-    copyfile(PROJECT_ROOT / "config/config.yaml", root / "config/config.yaml")
+    copyfile(PROJECT_ROOT / "config/conflua.yaml", root / "config/conflua.yaml")
 
 
 def test_profile_switch_does_not_pollute_process_environment(

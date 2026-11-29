@@ -11,11 +11,14 @@ from conflua.application.errors.members import (
     MemberAdditionFailedError,
     MemberGroupRemovalPartialError,
     MemberRemovalPartialError,
+    MemberUpdatePartialError,
     SessionBindingUnavailableError,
     SessionBoundElsewhereError,
     SessionCloseRejectedError,
     SessionCloseUnknownError,
     SessionCreationUnknownError,
+    SessionRenameRejectedError,
+    SessionRenameUnsupportedError,
     SessionUnavailableError,
 )
 from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
@@ -35,12 +38,15 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.exception_handler(SessionCreationUnknownError)(session_creation_unknown_handler)
     app.exception_handler(MemberAdditionFailedError)(member_addition_failed_handler)
     app.exception_handler(MemberRemovalPartialError)(member_removal_partial_handler)
+    app.exception_handler(MemberUpdatePartialError)(member_update_partial_handler)
     app.exception_handler(MemberGroupRemovalPartialError)(member_group_removal_partial_handler)
     app.exception_handler(ChannelArchivePartialError)(channel_archive_partial_handler)
     app.exception_handler(SessionCloseRejectedError)(session_close_rejected_handler)
     app.exception_handler(SessionCloseUnknownError)(session_close_unknown_handler)
     app.exception_handler(SessionBoundElsewhereError)(session_bound_elsewhere_handler)
     app.exception_handler(SessionBindingUnavailableError)(session_binding_unavailable_handler)
+    app.exception_handler(SessionRenameUnsupportedError)(session_rename_exception_handler)
+    app.exception_handler(SessionRenameRejectedError)(session_rename_exception_handler)
     app.exception_handler(SessionUnavailableError)(session_unavailable_handler)
     app.exception_handler(CapabilityUnavailableError)(session_unavailable_handler)
     app.exception_handler(StarletteHTTPException)(http_exception_handler)
@@ -111,6 +117,53 @@ async def session_unavailable_handler(
     get_logger(request).error(
         "Codex metadata unavailable request_id=%s", response.headers["X-Request-Id"], exc_info=exc
     )
+    return response
+
+
+async def session_rename_exception_handler(
+    request: Request, exc: SessionRenameUnsupportedError | SessionRenameRejectedError
+) -> JSONResponse:
+    status_code = 400 if isinstance(exc, SessionRenameUnsupportedError) else 409
+    return error_json_response(request, status_code, str(exc), code=exc.code)
+
+
+async def member_update_partial_handler(
+    request: Request, exc: MemberUpdatePartialError
+) -> JSONResponse:
+    cause = exc.cause
+    if isinstance(
+        cause,
+        SessionRenameUnsupportedError
+        | SessionRenameRejectedError
+        | RoomNotFoundError
+        | RoomInputError,
+    ):
+        rename_error = {"code": cause.code, "error": str(cause)}
+    elif isinstance(cause, SessionUnavailableError):
+        rename_error = {"code": cause.code, "error": "会话服务暂不可用，请稍后重试"}
+    else:
+        rename_error = {"code": "internal_error", "error": "无法修改会话名称"}
+
+    response = error_json_response(
+        request,
+        409,
+        str(exc),
+        code=exc.code,
+        extra={
+            "outcome": exc.outcome,
+            "details": {
+                "member": exc.member.model_dump(mode="json", by_alias=True),
+                "sessionRenameError": rename_error,
+            },
+        },
+    )
+    if rename_error["code"] == "internal_error" or isinstance(cause, SessionUnavailableError):
+        get_logger(request).error(
+            "Session rename failed after member update request_id=%s member=%s",
+            response.headers["X-Request-Id"],
+            exc.member.id,
+            exc_info=cause,
+        )
     return response
 
 

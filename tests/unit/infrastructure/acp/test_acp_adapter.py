@@ -10,7 +10,10 @@ import pytest
 
 from conflua.application.dto.delivery import DirectReceipt, QueueRequest
 from conflua.application.dto.session_models import UpdateSessionModel
-from conflua.application.errors.members import SessionCreationRejectedError
+from conflua.application.errors.members import (
+    SessionCreationRejectedError,
+    SessionRenameUnsupportedError,
+)
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.acp.adapter import AcpLaunchConfig, AcpRuntimeAdapter
 from conflua.infrastructure.acp.dialect import AcpOpenState, apply_config_option_mode
@@ -213,6 +216,10 @@ def test_acp_runtime_adapter_lifecycle_activity_callback_and_models(tmp_path: Pa
         assert info.model == "model-a"
         assert info.reasoning_effort == "low"
         assert launched[-1].command == ["demo-cli", "acp", "--worker"]
+        assert not info.can_rename
+        with pytest.raises(SessionRenameUnsupportedError) as caught:
+            adapter.rename_session(info.id, "New name")
+        assert caught.value.code == "session_rename_unsupported"
 
         # Register activity callback AFTER worker opened; dynamic forwarding still fires it
         adapter.set_activity_callback(events.append)

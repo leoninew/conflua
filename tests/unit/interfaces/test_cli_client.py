@@ -194,6 +194,23 @@ def test_member_resume_posts_to_channel_member_resume_route(
     assert json.loads(capsys.readouterr().out)["data"]["presence"] == "available"
 
 
+def test_session_rename_uses_atomic_endpoint(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("CONFLUA_CHANNEL_ID")
+    session_id = "00000000-0000-4000-8000-000000000001"
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        assert request.get_method() == "PATCH"
+        assert urlsplit(request.full_url).path == f"/api/session/{session_id}"
+        assert json.loads(request_body(request)) == {"name": "New title"}
+        return BufferedResponse(200, {}, b'{"name":"New title","canRename":true}')
+
+    args = ["session", "rename", session_id, "--name", "New title", "-o", "json"]
+    assert main(args, opener=open_request) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["name"] == "New title"
+
+
 def test_channel_archive_preserves_partial_session_close_details(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

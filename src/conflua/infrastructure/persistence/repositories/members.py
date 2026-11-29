@@ -246,7 +246,7 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
         old_sessions = {item.id: item for item in original}
         for item in sessions:
             if old_sessions.get(item.id) != item:
-                values = item.model_dump()
+                values = item.model_dump(exclude={"can_rename"})
                 if values.get("model") is None:
                     existing_record = self.get(SessionRecord, (room_id, item.id))
                     if existing_record is not None and existing_record.model is not None:
@@ -346,6 +346,16 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
         )
         self.flush()
         return updated is not None
+
+    def update_session_name(self, session_id: str, name: str) -> list[str]:
+        updated_rooms = self.scalars_synchronized(
+            update(SessionRecord)
+            .where(SessionRecord.id == session_id, SessionRecord.name.is_distinct_from(name))
+            .values(name=name)
+            .returning(SessionRecord.room_id)
+        )
+        self.flush()
+        return updated_rooms
 
     def mark_agents_deleted(
         self, room_id: str, *, channel_id: str | None = None, deleted_at: datetime

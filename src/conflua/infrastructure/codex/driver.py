@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
@@ -45,17 +46,22 @@ from conflua.application.errors.delivery import (
     TargetSessionUnavailableError,
 )
 from conflua.application.errors.members import (
+    CodexUnavailableError,
     SessionCloseRejectedError,
     SessionCloseUnknownError,
     SessionCreationRejectedError,
     SessionCreationUnknownError,
     SessionInterruptRejectedError,
     SessionModelRejectedError,
+    SessionNotFoundError,
+    SessionRenameRejectedError,
     SessionResumeRejectedError,
     SessionUnavailableError,
 )
+from conflua.application.members.sessions import normalize_session_name
 from conflua.application.runtimes.ports import CodexRuntimeConfig, ExternalQueueSupport
 from conflua.domain.rooms.models import AgentRuntime, SubmissionMethod
+from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH, truncate_name
 from conflua.domain.rooms.rules import (
     normalize_workspace_identity,
     normalize_workspace_path,
@@ -97,6 +103,25 @@ _CODEX_PERMISSION_POLICIES: dict[CodexPermission, tuple[str, str]] = {
     "read-only": ("on-request", "read-only"),
 }
 
+_DELIVERY_FOOTER = re.compile(
+    r"channelId:\S+ messageSeq:[0-9]+ sender:\S+ recipient:\S+(?: referMessageSeq:[0-9]+)?"
+)
+_LEGACY_DELIVERY_FIELDS = ("channelId: ", "messageSeq: ", "sender: ", "recipient: ")
+
+
+def _preview_title(preview: str, max_length: int) -> str:
+    lines = preview.strip().splitlines()
+    if lines and _DELIVERY_FOOTER.fullmatch(lines[-1].strip()):
+        lines.pop()
+    if len(lines) >= len(_LEGACY_DELIVERY_FIELDS) and all(
+        line.startswith(field) for line, field in zip(lines, _LEGACY_DELIVERY_FIELDS, strict=False)
+    ):
+        lines = lines[len(_LEGACY_DELIVERY_FIELDS) :]
+        if lines and lines[0].startswith("referMessageSeq: "):
+            lines = lines[1:]
+    first_line = next((line for line in lines if line.strip()), "")
+    return truncate_name(" ".join(first_line.split()), max_length)
+
 
 class CodexDriver:
     runtime: AgentRuntime = "codex"
@@ -111,6 +136,7 @@ class CodexDriver:
         persistent: bool = False,
         persistent_rpc_factory: Callable[..., PersistentProxyRpc] = PersistentProxyRpc,
         on_activity_change: Callable[[str], None] | None = None,
+        session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH,
     ) -> None:
         self.command = command
         self.timeout = timeout
@@ -119,6 +145,7 @@ class CodexDriver:
         self._persistent = persistent
         self._persistent_rpc_factory = persistent_rpc_factory
         self._on_activity_change = on_activity_change
+        self._session_name_max_length = session_name_max_length
         self._on_notification: Callable[[str, dict[str, Any]], None] | None = None
         self._persistent_lock = Lock()
         self._persistent_client: PersistentProxyRpc | None = None
@@ -285,8 +312,7 @@ class CodexDriver:
                 info = replace(info, reasoning_effort=raw_effort.strip())
         return info
 
-    @staticmethod
-    def _session(thread: Any, *, archived: bool = False) -> SessionInfo:
+    def _session(self, thread: Any, *, archived: bool = False) -> SessionInfo:
         if not isinstance(thread, dict):
             raise RpcDisconnectedError("Missing Codex thread metadata")
         values = [thread.get(key) for key in ("id", "modelProvider")]
@@ -302,7 +328,7 @@ class CodexDriver:
         name = (name or "").strip()
         preview = thread.get("preview")
         if not name and isinstance(preview, str):
-            name = " ".join(preview.split())
+            name = _preview_title(preview, self._session_name_max_length)
         cwd = thread.get("cwd")
         if cwd is not None and (not isinstance(cwd, str) or not cwd.strip()):
             raise RpcDisconnectedError("Invalid Codex session directory")
@@ -468,6 +494,38 @@ class CodexDriver:
             raise SessionCreationUnknownError(
                 "Codex 会话创建结果待确认，请先查询会话，不要重复创建", session_id=session_id
             ) from exc
+
+    def rename_session(self, session_id: str, name: str) -> SessionInfo:
+        normalized = normalize_session_name(name, self._session_name_max_length)
+        try:
+            with self._rpc() as rpc:
+                if self._has_thread_history(rpc, session_id, archived=True):
+                    raise SessionRenameRejectedError("会话已归档，无法修改名称")
+                try:
+                    rpc.call("thread/name/set", {"threadId": session_id, "name": normalized})
+                    info = self._read_thread_summary(rpc, session_id)
+                except RpcRejectedError as exc:
+                    detail = str(exc).lower()
+                    if exc.code != -32601 and any(
+                        token in detail
+                        for token in (
+                            "not found",
+                            "no rollout found",
+                            "unknown thread",
+                            "does not exist",
+                        )
+                    ):
+                        raise SessionNotFoundError() from exc
+                    raise SessionRenameRejectedError("Codex 拒绝修改会话名称") from exc
+                if not same_session_id(info.id, session_id):
+                    raise RpcDisconnectedError("Codex session identity mismatch")
+                if info.name != normalized:
+                    raise SessionRenameRejectedError("Codex 未确认会话的新名称")
+                return info
+        except (ConnectionClosed, OSError, RpcDisconnectedError) as exc:
+            raise CodexUnavailableError() from exc
+        except RpcRejectedError as exc:
+            raise SessionRenameRejectedError("无法核验 Codex 会话的归档状态") from exc
 
     def close_session(self, thread_id: str) -> ClosedSession:
         try:

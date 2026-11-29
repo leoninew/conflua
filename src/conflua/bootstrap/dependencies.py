@@ -10,6 +10,7 @@ from conflua.application.terminal.service import SessionTerminalService
 from conflua.application.transactions import RepositoryScope
 from conflua.bootstrap.settings import LoggingSettings
 from conflua.domain.rooms.models import AgentRuntime
+from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
 from conflua.infrastructure.acp.adapter import AcpRuntimeAdapter
 from conflua.infrastructure.acp.terminal import AcpAnsiFormatter
 from conflua.infrastructure.codex.driver import CodexDriver
@@ -48,6 +49,7 @@ def create_http_dependencies(
     *,
     allowed_models_provider: Callable[[AgentRuntime], Sequence[str]],
     terminal_service: SessionTerminalService | None = None,
+    session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH,
 ) -> HttpDependencies:
     guard = create_operation_guard(database)
 
@@ -73,6 +75,7 @@ def create_http_dependencies(
         image_store=FileImageStore(database.path.parent / "rooms"),
         allowed_models_provider=allowed_models_provider,
         terminal_service=terminal_service,
+        session_name_max_length=session_name_max_length,
         logging=HttpLogging(
             body_limit=logging.body.limit,
             request_begin=logging.request.begin,

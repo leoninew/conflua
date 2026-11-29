@@ -27,7 +27,7 @@ def load_settings(
     root = (project_root or Path.cwd()).resolve()
     selected_profile = profile or os.environ.get("CONFLUA_PROFILE", "prod")
     config_file = (
-        default_config.resolve() if default_config is not None else root / "config" / "config.yaml"
+        default_config.resolve() if default_config is not None else root / "config" / "conflua.yaml"
     )
     if not config_file.is_file():
         raise FileNotFoundError(f"Required config file not found: {config_file}")

@@ -11,7 +11,17 @@ from conflua.application.dto.session_models import (
     SessionModelOption,
     UpdateSessionModel,
 )
+from conflua.domain.rooms.errors import RoomInputError
 from conflua.domain.rooms.models import AgentRuntime
+
+
+def normalize_session_name(name: str, max_length: int) -> str:
+    normalized = name.strip()
+    if not normalized:
+        raise RoomInputError("会话名称不能为空")
+    if len(normalized) > max_length:
+        raise RoomInputError(f"会话名称不能超过 {max_length} 个字符", code="session_name_too_long")
+    return normalized
 
 
 class SessionDriver(Protocol):
@@ -30,6 +40,7 @@ class SessionDriver(Protocol):
         runtime: AgentRuntime | None = None,
         reasoning_effort: str | None = None,
     ) -> SessionInfo: ...
+    def rename_session(self, session_id: str, name: str) -> SessionInfo: ...
     def close_session(self, thread_id: str) -> ClosedSession: ...
     def inspect(self, thread_id: str, *, runtime: AgentRuntime | None = None) -> SessionInfo: ...
     def inspect_sessions(

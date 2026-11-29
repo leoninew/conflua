@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -23,12 +24,17 @@ from conflua.application.dto.session_models import (
     SessionModelOption,
     UpdateSessionModel,
 )
+from conflua.application.errors.members import SessionRenameUnsupportedError
+from conflua.application.members.service import MemberService
 from conflua.application.runtimes.ports import SubmissionReceipt
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.http import create_app
 from conflua.bootstrap.preferences import create_preferences_service
 from conflua.domain.rooms.models import AgentRuntime
-from conflua.infrastructure.persistence.dependencies import create_repository_scope
+from conflua.infrastructure.persistence.dependencies import (
+    create_operation_guard,
+    create_repository_scope,
+)
 from conflua.infrastructure.persistence.orm.database import Database
 from conflua.infrastructure.runtimes.router import RuntimeRouter
 
@@ -74,6 +80,11 @@ class FakeCodexAdapter:
     def close_session(self, session_id: str) -> ClosedSession:
         self.sessions.pop(session_id, None)
         return ClosedSession(session_id=session_id, status="closed")
+
+    def rename_session(self, session_id: str, name: str) -> SessionInfo:
+        info = replace(self.sessions[session_id], name=name)
+        self.sessions[session_id] = info
+        return info
 
     def inspect(self, session_id: str) -> SessionInfo:
         return self.sessions[session_id]
@@ -204,6 +215,9 @@ class FakeAntigravityAdapter:
         self.sessions.pop(session_id, None)
         return ClosedSession(session_id=session_id, status="closed")
 
+    def rename_session(self, session_id: str, name: str) -> SessionInfo:
+        raise SessionRenameUnsupportedError()
+
     def inspect(self, session_id: str) -> SessionInfo:
         return self.sessions[session_id]
 
@@ -328,14 +342,14 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
         codex_member = client.post(
             f"/api/channel/{ch_id}/member/add",
             json={
-                "name": "Codex Worker",
+                "name": "CodexWorker",
                 "session": {"kind": "new", "model": "gpt-5-codex", "runtime": "codex"},
             },
         ).json()
         agy_member = client.post(
             f"/api/channel/{ch_id}/member/add",
             json={
-                "name": "Agy Worker",
+                "name": "AgyWorker",
                 "session": {"kind": "new", "model": "gemini-3-flash", "runtime": "antigravity"},
             },
         ).json()
@@ -413,3 +427,18 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
         _wait_for_deliveries(
             client, ch_id, msg_c2a["id"], {agy_member["id"]: ("received", "prompt")}
         )
+
+        members = MemberService(scope, create_operation_guard(database), router)
+        codex_id = codex_member["sessionId"]
+        with scope.read() as repos:
+            before = {item.id: item for item in repos.members.list_sessions(room_id, ch_id)}
+        snapshot = members.rename_session(codex_id, "Renamed Codex")
+        assert snapshot.name == "Renamed Codex" and snapshot.can_rename
+        with pytest.raises(SessionRenameUnsupportedError):
+            members.rename_session(agy_member["sessionId"], "Renamed Agy")
+        with scope.read() as repos:
+            cached = {item.id: item for item in repos.members.list_sessions(room_id, ch_id)}
+        assert cached[codex_id].name == "Renamed Codex"
+        assert cached[codex_id].presence == before[codex_id].presence
+        assert cached[codex_id].model == before[codex_id].model
+        assert not cached[agy_member["sessionId"]].can_rename

@@ -41,7 +41,7 @@ def test_publication_persists_tsids_and_paginates_by_sequence(
         cwd=str(tmp_path),
     )
     members = MemberService(scope, guard, driver)
-    member = members.create_member(room.id, CreateMember(name="Test agent"))
+    member = members.create_member(room.id, CreateMember(name="TestAgent"))
     members.bind(room.id, member.id, BindMember(session_id=driver.inspect.return_value.id))
 
     service = MessageService(scope)

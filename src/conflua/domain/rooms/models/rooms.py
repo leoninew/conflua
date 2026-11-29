@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from conflua.domain.rooms.models.base import RoomModel
 
@@ -72,6 +72,7 @@ class Session(RoomModel):
     model: str | None = None
     presence: Literal["available", "busy", "offline", "unknown"]
     observed_at: datetime | None = None
+    can_rename: bool = Field(default_factory=lambda data: data["runtime"] == "codex")
 
 
 @dataclass

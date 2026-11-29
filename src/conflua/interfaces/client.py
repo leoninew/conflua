@@ -276,6 +276,9 @@ class ConfluaClient:
             value = error.get(key)
             if isinstance(value, dict):
                 failure.error[key] = value
+        details = error.get("details")
+        if api_code == "member_update_partial" and isinstance(details, dict):
+            failure.error["details"] = details
         raise failure
 
     def preferences_get(self) -> ApiResult:
@@ -581,6 +584,10 @@ class ConfluaClient:
             params=params or None,
         )
 
+    def session_rename(self, session_id: str, name: str) -> ApiResult:
+        """Rename a session through its runtime and return the confirmed session snapshot."""
+        return self.request("PATCH", f"/api/session/{_segment(session_id)}", body={"name": name})
+
     def session_close(self, session_id: str) -> ApiResult:
         """Close one unbound agent session (Codex or Antigravity). Do not retry unknown."""
         try:
@@ -669,13 +676,23 @@ class ConfluaClient:
         name: str | None = None,
         group_id: str | None = None,
         clear_group: bool = False,
+        session_name: str | None = None,
     ) -> ApiResult:
-        """Rename or move a member without changing its session. clear_group removes its group."""
-        return self.request(
-            "PATCH",
-            self._member_path(member_id),
-            body=_group_patch(name, "groupId", group_id, clear_group),
+        """Update a member's name or group, and optionally rename its bound Codex session.
+
+        Member names cannot contain whitespace. clear_group removes the group. Omit
+        session_name to keep the current session name. Antigravity session names are read-only.
+        On member_update_partial, member changes were saved. Check details.sessionRenameError
+        to handle the session rename separately.
+        """
+        body = _group_patch(
+            name,
+            "groupId",
+            group_id,
+            clear_group,
+            extra={"sessionName": session_name} if session_name is not None else None,
         )
+        return self.request("PATCH", self._member_path(member_id), body=body)
 
     def member_delete(self, member_id: str) -> ApiResult:
         """Remove a member from new routing without modifying its original agent session."""
@@ -1034,11 +1051,16 @@ class ConfluaClient:
 
 
 def _group_patch(
-    name: str | None, field: str, group_id: str | None, clear: bool
+    name: str | None,
+    field: str,
+    group_id: str | None,
+    clear: bool,
+    *,
+    extra: dict[str, object] | None = None,
 ) -> dict[str, object]:
     if group_id is not None and clear:
         raise ConfluaClientError(2, "conflicting_group_options", "不能同时选择分组和清空分组")
-    body: dict[str, object] = {}
+    body = dict(extra or {})
     if name is not None:
         body["name"] = name
     if group_id is not None or clear:

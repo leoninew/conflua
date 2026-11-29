@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -128,6 +129,9 @@ def test_tool_catalog_exposes_streamlined_orthogonal_tools() -> None:
     add = tools["member_add"]
     assert set(add.input_schema["required"]) == {"channel_id", "name"}
     assert "session" in add.input_schema["properties"]
+    update = tools["member_update"]
+    assert set(update.input_schema["required"]) == {"channel_id", "member_id"}
+    assert "session_name" in update.input_schema["properties"]
 
     assert publish.annotations and publish.annotations.idempotent_hint
     for name in ("channel_archive", "member_group_delete", "member_resume"):
@@ -190,6 +194,46 @@ def test_member_group_delete_confirms_contents_by_default() -> None:
     )
 
     assert isinstance(result, CallToolResult) and not result.is_error
+
+
+def test_member_update_forwards_session_name_and_preserves_partial_outcome() -> None:
+    calls: list[dict[str, object]] = []
+    details = {
+        "member": {"id": "member", "name": "Renamed"},
+        "sessionRenameError": {"code": "session_rename_rejected", "error": "Rename rejected"},
+    }
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        assert request.get_method() == "PATCH"
+        assert request.full_url == "http://unused/api/channel/channel/member/member"
+        assert isinstance(request.data, bytes)
+        body = json.loads(request.data)
+        calls.append(body)
+        if "name" not in body:
+            return _FakeResponse(200, {}, b'{"id":"member"}')
+        payload = {
+            "code": "member_update_partial",
+            "error": "Member saved, rename rejected",
+            "requestId": "req-rename",
+            "outcome": "partial",
+            "details": details,
+        }
+        return _FakeResponse(409, {"X-Request-Id": "req-rename"}, json.dumps(payload).encode())
+
+    server = create_mcp_server(
+        ConfluaClient("http://unused", 10, opener=open_request, session_id="session")
+    )
+    params = {"channel_id": "channel", "member_id": "member", "session_name": "New title"}
+    success = asyncio.run(server.call_tool("member_update", params))
+    partial = asyncio.run(server.call_tool("member_update", {**params, "name": "Renamed"}))
+
+    assert calls == [{"sessionName": "New title"}, {"name": "Renamed", "sessionName": "New title"}]
+    assert isinstance(success, CallToolResult) and not success.is_error
+    assert isinstance(partial, CallToolResult) and partial.is_error
+    assert partial.structured_content is not None
+    error = partial.structured_content["error"]
+    assert error["code"] == "member_update_partial"
+    assert error["outcome"] == "partial" and error["details"] == details
 
 
 def test_channel_archive_forwards_close_session_option() -> None:

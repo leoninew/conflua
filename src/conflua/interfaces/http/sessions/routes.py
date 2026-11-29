@@ -6,6 +6,7 @@ from conflua.application.dto.members import (
     ClosedSession,
     CreatedSession,
     CreateSessionRequest,
+    RenameSessionRequest,
     SessionBinding,
     SessionSnapshot,
 )
@@ -49,6 +50,13 @@ def get_session(
     runtime: Annotated[AgentRuntime | None, Query()] = None,
 ) -> SessionSnapshot:
     return service.session_status(session_id, runtime=runtime)
+
+
+@router.patch("/{session_id}")
+def rename_session(
+    session_id: str, request: RenameSessionRequest, service: SessionServiceDependency
+) -> SessionSnapshot:
+    return service.rename_session(session_id, request.name)
 
 
 @router.get("/{session_id}/bindings")

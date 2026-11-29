@@ -116,7 +116,7 @@ def test_bind_stores_session_metadata(
         SESSION_ID, "codex", "Original", "idle", cwd="d:/project"
     )
     service = MemberService(room_scope, operation_guard, session_driver)
-    member = service.create_member("conflua", CreateMember(name="New member"))
+    member = service.create_member("conflua", CreateMember(name="NewMember"))
     bound = service.bind("conflua", member.id, BindMember(session_id=SESSION_ID))
     session = next(item for item in bound.metadata.sessions if item.id == SESSION_ID)
     assert session.name == "Original"

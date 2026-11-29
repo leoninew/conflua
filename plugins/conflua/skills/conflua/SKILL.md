@@ -9,7 +9,17 @@ Conflua 将聊天室消息路由到当前智能体会话（Codex 或 Antigravity
 
 ## 了解当前聊天室
 
-投递正文前包含 `channelId`、`messageSeq`（频道内从 1 递增序号）、`sender: <name>（<id>）` 和 `recipient: <name>（<id>）`；同一消息投递给多个会话时，每个会话只显示自己的接收人。引用其他消息时，`recipient` 后另有 `referMessageSeq: <序号>`，可用 `message_get(channel_id=..., message_seq=...)` 或 `member_context(channel_id=..., message_seq=...)` 读原文。用 `member_catalog(channel_id=CHANNEL)` 获取 `roomId`、说明、频道工作目录、自身成员身份和活跃同伴；用 `member_tree(channel_id=CHANNEL)` 查完整分组与成员列表。所有频道作用域工具和 CLI 命令直接按 `channel_id`（CLI `--channel-id` 或 `CONFLUA_CHANNEL_ID`）定位，不需要传 `room_id`；省略频道返回 `channel_required`，不要猜频道。MCP 与 CLI 自动识别当前会话身份（Codex：`threadId`/`CODEX_THREAD_ID`；Antigravity：`conversationId`/`CONFLUA_SESSION_ID`/`ANTIGRAVITY_CONVERSATION_ID`）。
+投递正文后空一行，接一行以空格分隔的 `key:value` 元数据。正文为空时只发送元数据行。
+
+```text
+<正文>
+
+channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient:<name>（<recipient_id>）
+```
+
+`messageSeq` 是频道内从 1 递增的序号。引用消息时行尾追加 ` referMessageSeq:<序号>`，可用 `message_get(channel_id=..., message_seq=...)` 或 `member_context(channel_id=..., message_seq=...)` 查原文。每个会话只看到自己的 `recipient`。投递元数据中的成员引用先移除历史成员名中的空白，超长时按服务端配置（默认 40 字符）截断并加 `…`，最后附上完整 `（<id>）`。常规界面展示成员名时也按同一配置阈值截断，只有投递元数据在名称后附加 ID。
+
+用 `member_catalog(channel_id=CHANNEL)` 获取 `roomId`、说明、频道工作目录、自身成员身份和活跃同伴，用 `member_tree(channel_id=CHANNEL)` 查完整分组与成员列表。所有频道作用域工具和 CLI 命令直接按 `channel_id`（CLI `--channel-id` 或 `CONFLUA_CHANNEL_ID`）定位，省略频道返回 `channel_required`。MCP 与 CLI 自动识别当前会话身份（Codex：`threadId`/`CODEX_THREAD_ID`，Antigravity：`conversationId`/`CONFLUA_SESSION_ID`/`ANTIGRAVITY_CONVERSATION_ID`）。
 
 优先使用已连接的 Conflua MCP，也可使用 `conflua` CLI。CLI 默认输出文本，需机器读取 `{requestId, data|error}` 时显式加 `-o json`（可放命令路径前或末尾）。Skill 不注册额外工具，目录以 `tools/list` 为准；更新插件后重开会话生效。
 
@@ -44,13 +54,15 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 | 绑定 / 解绑已有会话 | `member_bind` / `member_unbind` | `conflua member bind M --channel-id CH --session-id S [--runtime ...]` / `unbind` |
 | 查服务端会话与跨频道绑定 | `session_get(session_id, runtime=...)` / `session_bindings(session_id)` | `conflua session get/bindings SESSION_ID` |
 | 本机运行时排障（不连服务） | `codex_queue_list(session_id)`（Codex 等待项） | `conflua codex models/session/queue`、`conflua agy models/session` |
-| 改成员名称或分组 | `member_update(channel_id=CH, member_id=M, name=..., group_id=..., clear_group=...)` | `conflua member update M --channel-id CH [--name ...] [--group-id ...] [--ungroup]` |
+| 改成员名称、分组或绑定会话名 | `member_update(channel_id=CH, member_id=M, name=..., group_id=..., clear_group=..., session_name=...)` | `conflua member update M --channel-id CH [--name ...] [--group-id ...] [--ungroup]` / `conflua session rename SESSION_ID --name NAME` |
 | 中断当前轮次 | `member_interrupt(channel_id=CH, member_id=M)` | `conflua member interrupt M --channel-id CH` |
 | 恢复成员已绑定的会话 | `member_resume(channel_id=CH, member_id=M)` | `conflua member resume M --channel-id CH` |
 | 查/改模型与推理强度 | `member_model` / `member_model_update(channel_id=CH, member_id=M, session_id=S, model=..., reasoning_effort=...)` | `conflua member model M` / `member model-update M --session-id S -m MODEL [--reasoning-effort ...]` |
 | 移除成员 / 关闭孤儿会话 | `member_remove(channel_id=CH, member_id=M, close_session=True\|False)` / `session_close(session_id)` | `conflua member delete M --channel-id CH` / `conflua session close S` |
 
 - `session_models` 默认按全局偏好中的可用模型列表过滤。传 `include_all=True`（CLI `--all`）可查询运行时提供的全部模型。
+- 创建或修改成员时，名称去除首尾空白后须为 1–80 字符，且不能含空格、制表符或其他空白字符。展示与投递引用截断阈值同服务端配置（默认 40 字符）。
+- `member_update` 的 `session_name` 用于修改该成员绑定的 Codex 会话名。省略时保持原名，Antigravity 会话名为只读。直接改指定会话可用 `conflua session rename SESSION_ID --name NAME`。会话名上限由服务端配置（默认 40 字符），可通过 `GET /api/app` 的 `sessionNameMaxLength` 查询。收到 `member_update_partial` 时，成员资料已经保存，按 `error.details.sessionRenameError` 单独处理改名失败。
 - 改绑先 `member_unbind` 再 `member_bind`（Antigravity 须传 `runtime="antigravity"`）；新绑定失败不恢复旧绑定；同频道不可重复绑定同一会话。
 - Antigravity 没有托管连接时显示 `offline`。`member_resume` 恢复原绑定会话，已在线或忙碌时直接返回并保留当前轮次。原会话已归档或失效时返回错误，恢复操作只适用于原会话。
 - `member_remove` 返回 `outcome: partial` 时成员已删，不要重复移除，仅按 `error.sessionClose` 处理原 `sessionId`；仍有其他绑定不会强关，`unknown` 先查 `session_get`，勿盲目重试 close。

@@ -20,7 +20,6 @@ runtime_imports = [
 ]
 resources = [
     (str(app_icon), "resources/assets"),
-    (str(root / "config" / "config.yaml"), "resources/config"),
     (str(root / "config" / "conflua.yaml"), "resources/config"),
     (str(root / "alembic.ini"), "resources"),
     (str(root / "migrations" / "sqlite"), "resources/migrations/sqlite"),

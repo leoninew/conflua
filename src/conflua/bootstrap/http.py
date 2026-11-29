@@ -122,6 +122,7 @@ def _configure_app(
             configured.codex.rpc_timeout,
             config_provider=preferences.codex_config,
             persistent=True,
+            session_name_max_length=configured.session.name_max_length,
         )
         antigravity_adapter = create_antigravity_adapter(
             configured.antigravity.command,
@@ -157,6 +158,7 @@ def _configure_app(
         logger,
         configured.codex.queue_concurrency,
         presence_runner.request_refresh,
+        name_max_length=configured.session.name_max_length,
     )
 
     @asynccontextmanager
@@ -196,6 +198,7 @@ def _configure_app(
         configured.logging,
         allowed_models_provider=preferences.allowed_models,
         terminal_service=terminal_service,
+        session_name_max_length=configured.session.name_max_length,
     )
     app.state.delivery_runner = delivery_runner
     app.state.presence_runner = presence_runner

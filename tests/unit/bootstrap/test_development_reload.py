@@ -21,7 +21,7 @@ def reloader(root: Path, pattern: str) -> DevelopmentReload:
     [
         ("src/conflua/server.py", "src/conflua/**/*.py"),
         ("src/conflua/routers/room.py", "src/conflua/**/*.py"),
-        ("config/config.yaml", "config/*.yaml"),
+        ("config/conflua.yaml", "config/*.yaml"),
         (".env.qa", ".env.qa"),
         ("src/conflua/logging.yaml", "src/conflua"),
     ],
@@ -40,7 +40,7 @@ def test_reloads_when_a_configured_file_is_saved(
     assert reload.should_restart() == [path]
 
 
-@pytest.mark.parametrize("relative", [".env.qa", "config/config.yaml"])
+@pytest.mark.parametrize("relative", [".env.qa", "config/conflua.yaml"])
 def test_reloads_after_atomic_save(tmp_path: Path, relative: str) -> None:
     path = tmp_path / relative
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -9,10 +9,14 @@ from conflua.application.dto.delivery import InputPage, ReceivedInput
 from conflua.application.dto.members import ClosedSession, SessionInfo
 from conflua.application.errors.delivery import InputHistoryUnavailableError
 from conflua.application.errors.members import (
+    CodexUnavailableError,
     SessionCloseRejectedError,
     SessionCreationRejectedError,
     SessionCreationUnknownError,
+    SessionNotFoundError,
+    SessionRenameRejectedError,
 )
+from conflua.domain.rooms.errors import RoomInputError
 from conflua.infrastructure.codex.driver import CodexDriver
 from conflua.infrastructure.codex.errors import RpcDisconnectedError, RpcRejectedError
 from conflua.infrastructure.codex.rpc import ProxyRpc, _launch_command
@@ -82,16 +86,31 @@ def test_arbitrary_shell_wrapper_is_not_executed(monkeypatch: MonkeyPatch) -> No
     ("name", "preview", "expected"),
     [
         ("会话名称", "首条消息", "会话名称"),
-        (None, "  首条消息\n的预览  ", "首条消息 的预览"),
+        (None, "  首条消息\n的预览  ", "首条消息"),
         ("  ", "首条消息", "首条消息"),
         ("", "", "未命名会话"),
         (None, None, "未命名会话"),
+        (
+            None,
+            "联系\t前端\n\nchannelId:ch messageSeq:2 sender:甲（a） recipient:乙（b）",
+            "联系 前端",
+        ),
+        (None, "channelId:ch messageSeq:2 sender:甲（a） recipient:乙（b）", "未命名会话"),
+        (
+            None,
+            "channelId: ch\r\nmessageSeq: 2\r\nsender: 甲甲（a）\r\nrecipient: 乙（b）\r\n"
+            "referMessageSeq: 1\r\n\r\n旧投递正文\r\n第二行",
+            "旧投递正文",
+        ),
+        (None, "🧪" * 41, "🧪" * 40 + "…"),
+        ("  " + "长" * 61 + "  ", "预览", "长" * 61),
+        (None, "channelId: 示例\n正文继续", "channelId: 示例"),
     ],
 )
 def test_session_display_name_uses_preview_before_an_unnamed_label(
     name: str | None, preview: str | None, expected: str
 ) -> None:
-    info = CodexDriver._session(
+    info = CodexDriver(["unused"], 1)._session(
         {
             "id": "original-id",
             "modelProvider": "test-provider",
@@ -102,6 +121,7 @@ def test_session_display_name_uses_preview_before_an_unnamed_label(
     )
     assert info.name == expected
     assert info.id == "original-id"
+    assert info.can_rename
 
 
 def test_rpc_rejection_retains_code_and_data_for_safe_fallback_classification() -> None:
@@ -536,6 +556,66 @@ def test_invalid_history_cursor_is_never_forwarded(history_rpc: Mock, cursor: st
     with pytest.raises(RpcDisconnectedError, match="cursor"):
         CodexDriver(["unused"], 1).read_input_page("original", cursor)
     history_rpc.call.assert_not_called()
+
+
+def test_rename_session_confirms_latest_name_using_shared_rpc(history_rpc: Mock) -> None:
+    history_rpc.call.side_effect = [
+        {"data": []},
+        {},
+        {
+            "thread": {
+                "id": "live",
+                "modelProvider": "codex",
+                "status": {"type": "idle"},
+                "name": "新名称",
+            }
+        },
+    ]
+
+    info = CodexDriver(["unused"], 1).rename_session("live", "  新名称  ")
+
+    assert info.name == "新名称" and info.can_rename
+    assert history_rpc.call.call_args_list[0].args[1]["archived"] is True
+    assert history_rpc.call.call_args_list[1:] == [
+        call("thread/name/set", {"threadId": "live", "name": "新名称"}),
+        call("thread/read", {"threadId": "live", "includeTurns": False}),
+    ]
+
+
+def test_invalid_rename_does_not_contact_daemon(history_rpc: Mock) -> None:
+    driver = CodexDriver(["unused"], 1, session_name_max_length=3)
+    with pytest.raises(RoomInputError) as caught:
+        driver.rename_session("live", "🧪" * 4)
+    assert caught.value.code == "session_name_too_long"
+    history_rpc.call.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RpcRejectedError("no rollout found for thread id missing", -32600), SessionNotFoundError),
+        (RpcRejectedError("Method not found", -32601), SessionRenameRejectedError),
+        (RpcDisconnectedError("closed"), CodexUnavailableError),
+    ],
+)
+def test_rename_session_reports_rpc_failures(
+    history_rpc: Mock, error: Exception, expected: type[Exception]
+) -> None:
+    history_rpc.call.side_effect = [{"data": []}, error]
+    with pytest.raises(expected):
+        CodexDriver(["unused"], 1).rename_session("live", "New name")
+    assert history_rpc.call.call_count == 2
+
+
+def test_rename_session_rejects_archived_session_before_mutation(history_rpc: Mock) -> None:
+    history_rpc.call.return_value = {
+        "data": [{"id": "archived", "modelProvider": "codex", "status": {"type": "notLoaded"}}]
+    }
+
+    with pytest.raises(SessionRenameRejectedError, match="已归档"):
+        CodexDriver(["unused"], 1).rename_session("archived", "New name")
+
+    assert [request.args[0] for request in history_rpc.call.call_args_list] == ["thread/list"]
 
 
 def test_close_session_classifies_missing_session_after_archive_rejection(

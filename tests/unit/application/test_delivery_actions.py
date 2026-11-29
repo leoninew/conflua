@@ -234,11 +234,10 @@ def test_submission_includes_stable_message_lookup_facts_and_capabilities(
     assert client_id == work.delivery.client_message_id
     assert request.capabilities == references and request.workspace_path == work.room.workspace_path
     assert request.text == (
-        f"channelId: {work.channel_id}\n"
-        f"messageSeq: {work.message.seq}\n"
-        f"sender: {work.message.sender_name}（{work.message.sender_id}）\n"
-        f"recipient: 接收成员（{work.delivery.target_member_id}）\n\n"
-        f"{work.message.content}"
+        f"{work.message.content}\n\n"
+        f"channelId:{work.channel_id} messageSeq:{work.message.seq} "
+        f"sender:{work.message.sender_name}（{work.message.sender_id}） "
+        f"recipient:接收成员（{work.delivery.target_member_id}）"
     )
 
 
@@ -255,12 +254,12 @@ def test_submission_converts_inline_references_without_changing_saved_content(
     )
     DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
     request = queue_driver.submit.call_args.args[2]
-    assert request.text.endswith("请用 $dev-check 检查")
+    assert request.text.startswith("请用 $dev-check 检查\n\nchannelId:")
     assert request.capabilities == references
     assert work.message.content == content
 
 
-def test_submission_adds_reference_line_when_message_replies_to_another(
+def test_submission_appends_reference_to_metadata_when_message_replies_to_another(
     work: ClaimedDelivery,
     delivery_scope: MagicMock,
     queue_driver: Mock,
@@ -273,12 +272,50 @@ def test_submission_adds_reference_line_when_message_replies_to_another(
     DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
     request = queue_driver.submit.call_args.args[2]
     assert request.text == (
-        f"channelId: {work.channel_id}\n"
-        f"messageSeq: {work.message.seq}\n"
-        f"sender: {work.message.sender_name}（{work.message.sender_id}）\n"
-        f"recipient: 接收成员（{work.delivery.target_member_id}）\n"
-        "referMessageSeq: 278\n\n"
-        f"{work.message.content}"
+        f"{work.message.content}\n\n"
+        f"channelId:{work.channel_id} messageSeq:{work.message.seq} "
+        f"sender:{work.message.sender_name}（{work.message.sender_id}） "
+        f"recipient:接收成员（{work.delivery.target_member_id}） referMessageSeq:278"
+    )
+
+
+def test_empty_submission_is_a_single_metadata_line_with_truncated_references(
+    work: ClaimedDelivery, delivery_scope: MagicMock, queue_driver: Mock
+) -> None:
+    work = replace(
+        work,
+        message=work.message.model_copy(update={"content": "", "sender_name": "开 发\n者"}),
+        target_member_name="🧪" * 41,
+    )
+    DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
+    request = queue_driver.submit.call_args.args[2]
+    assert request.text == (
+        f"channelId:{work.channel_id} messageSeq:{work.message.seq} "
+        f"sender:开发者（{work.message.sender_id}） "
+        f"recipient:{'🧪' * 40}…（{work.delivery.target_member_id}）"
+    )
+
+
+def test_delivery_reference_truncation_uses_configured_name_max_length(
+    work: ClaimedDelivery, delivery_scope: MagicMock, queue_driver: Mock
+) -> None:
+    work = replace(
+        work,
+        message=work.message.model_copy(update={"content": "正文", "sender_name": "发件人长名称"}),
+        target_member_name="收件人长名称",
+    )
+    DeliveryService(
+        delivery_scope,
+        queue_driver,
+        logging.getLogger("tests.delivery"),
+        name_max_length=3,
+    ).submit(work)
+    request = queue_driver.submit.call_args.args[2]
+    assert request.text == (
+        "正文\n\n"
+        f"channelId:{work.channel_id} messageSeq:{work.message.seq} "
+        f"sender:发件人…（{work.message.sender_id}） "
+        f"recipient:收件人…（{work.delivery.target_member_id}）"
     )
 
 

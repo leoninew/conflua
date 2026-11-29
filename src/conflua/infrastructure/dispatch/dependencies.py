@@ -5,6 +5,7 @@ from conflua.application.delivery.ports import DeliveryDriver
 from conflua.application.delivery.service import DeliveryService
 from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
+from conflua.domain.rooms.names import DEFAULT_NAME_MAX_LENGTH
 from conflua.infrastructure.dispatch.delivery import DeliveryRunner
 from conflua.infrastructure.dispatch.lock import SubmitterLock
 from conflua.infrastructure.dispatch.presence import MemberPresenceRunner
@@ -22,6 +23,8 @@ def create_delivery_runner(
     logger: logging.Logger,
     concurrency: int,
     request_presence: Callable[[str], None],
+    *,
+    name_max_length: int = DEFAULT_NAME_MAX_LENGTH,
 ) -> DeliveryRunner:
     service = DeliveryService(
         create_repository_scope(database),
@@ -29,6 +32,7 @@ def create_delivery_runner(
         logger,
         FileImageStore(database.path.parent / "rooms"),
         request_presence=request_presence,
+        name_max_length=name_max_length,
     )
     return DeliveryRunner(
         service,
