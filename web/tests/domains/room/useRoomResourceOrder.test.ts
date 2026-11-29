@@ -53,6 +53,28 @@ describe("room resource order", () => {
     expect(snapshot.value.members[0].id).toBe("frontend-worker");
   });
 
+  it("lists active members in sidebar tree order across groups and the root", () => {
+    const snapshot = roomFixture();
+    snapshot.groups = [
+      { id: "backend", name: "后端", parentGroupId: null },
+      { id: "frontend", name: "前端", parentGroupId: null },
+    ];
+    snapshot.members[0].groupId = "frontend";
+    snapshot.members[1].groupId = "backend";
+    const order = scope.run(() =>
+      useRoomResourceOrder(
+        () => snapshot,
+        () => "default",
+      ),
+    )!;
+    const memberIds = () => order.members.value.map(({ id }) => id);
+
+    expect(memberIds()).toEqual(["user", "backend-worker", "frontend-worker", "test-worker"]);
+
+    order.treeOrder.value = ["member:test-worker", "group:frontend", "group:backend"];
+    expect(memberIds()).toEqual(["user", "test-worker", "frontend-worker", "backend-worker"]);
+  });
+
   it("restores saved room and channel orders without leaking changes between channels", () => {
     saved.set(channelCacheKey("conflua", "channel-a", "members-order"), '["backend-worker"]');
     const channel = ref("channel-a");

@@ -45,7 +45,7 @@ describe("member session names and runtime icons", () => {
   });
 
   it("maps member kind and runtime to the appropriate icon marker", () => {
-    expect(memberMarkerIcon({ kind: "human" }, "codex")).toBe("at");
+    expect(memberMarkerIcon({ kind: "human" }, "codex")).toBe("user");
     expect(memberMarkerIcon({ kind: "agent" }, "codex")).toBe("codex");
     expect(memberMarkerIcon({ kind: "agent" }, "antigravity")).toBe("antigravity");
     expect(memberMarkerIcon({ kind: "agent" }, undefined)).toBe("bot");

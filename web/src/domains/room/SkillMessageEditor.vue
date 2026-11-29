@@ -655,7 +655,12 @@
     (skills) => {
       remember(skills);
       const active = editor.value;
-      if (active && !props.disabled && !composing) {
+      if (
+        active &&
+        !props.disabled &&
+        !composing &&
+        props.modelValue === nodeSource(active.state.doc)
+      ) {
         const tr = reconcileReferences(
           active.state.tr,
           knownSkills(),

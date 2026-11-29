@@ -227,4 +227,44 @@ describe("room panel", () => {
     panel.closeDetails();
     expect(panel.selectedGroupId.value).toBeUndefined();
   });
+
+  it("advances selection to newly arrived messages when the previous latest message was selected", () => {
+    const [older, previousLatest] = roomFixture().messages;
+    const newest = {
+      ...previousLatest,
+      id: "msg-newest",
+      seq: previousLatest.seq + 1,
+      content: "新回复",
+    };
+    const messages = ref([older, previousLatest]);
+    const panel = useRoomPanel(() => messages.value);
+
+    // Selecting the previous latest message follows subsequent new messages
+    panel.selectMessage(previousLatest);
+    messages.value = [older, previousLatest, newest];
+    panel.followLatestMessage(newest, previousLatest.id);
+    expect(panel.message.value?.id).toBe(newest.id);
+    expect(panel.drawerOpen.value).toBe(false);
+
+    // Selecting an older message stays pinned when another newer message arrives
+    const evenNewer = { ...newest, id: "msg-even-newer", seq: newest.seq + 1 };
+    panel.selectMessage(older);
+    messages.value = [older, previousLatest, newest, evenNewer];
+    panel.followLatestMessage(evenNewer, newest.id);
+    expect(panel.message.value?.id).toBe(older.id);
+  });
+
+  it("shows member details without changing the timeline member filter or drawer state", () => {
+    const messages = roomFixture().messages;
+    const panel = useRoomPanel(() => messages);
+    panel.selectMessage(messages[0]);
+
+    panel.inspectMember("backend-worker");
+
+    expect(panel.target.value).toEqual({ kind: "member", id: "backend-worker" });
+    expect(panel.queueScope.value).toEqual({ memberId: "backend-worker" });
+    expect(panel.message.value).toBeUndefined();
+    expect(panel.selectedMemberId.value).toBeUndefined();
+    expect(panel.drawerOpen.value).toBe(false);
+  });
 });

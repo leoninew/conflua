@@ -13,6 +13,8 @@ export type PanelTreeNode =
 
 export type TreeGuideSegment = "line" | "tee" | "elbow" | "blank";
 
+export type PanelDropPlacement = "before" | "inside" | "after";
+
 export function groupNodeKey(groupId: string): string {
   return `group:${groupId}`;
 }
@@ -272,25 +274,180 @@ export function targetGroupIdForPanelNode(
   return node.kind === "root" ? null : node.group.id;
 }
 
+function normalizeGroupId(
+  groupIds: ReadonlySet<string>,
+  groupId: string | null | undefined,
+): string | null {
+  return groupId && groupIds.has(groupId) ? groupId : null;
+}
+
+export function dropTargetGroupId(
+  groups: readonly MemberGroup[],
+  targetNode: PanelTreeNode,
+  placement: PanelDropPlacement = "inside",
+): string | null {
+  if (placement === "inside") {
+    return targetNode.kind === "group" ? targetNode.group.id : null;
+  }
+  const groupIds = new Set(groups.map(({ id }) => id));
+  if (targetNode.kind === "member") {
+    return normalizeGroupId(groupIds, targetNode.member.groupId);
+  }
+  if (targetNode.kind === "group") {
+    return normalizeGroupId(groupIds, targetNode.group.parentGroupId);
+  }
+  return null;
+}
+
+function findSiblingBranch(
+  nodes: readonly PanelTreeNode[],
+  targetKey: string,
+): readonly PanelTreeNode[] | undefined {
+  for (const node of nodes) {
+    if (node.key === targetKey) {
+      return nodes;
+    }
+    if (node.kind !== "member") {
+      const match = findSiblingBranch(node.children, targetKey);
+      if (match) {
+        return match;
+      }
+    }
+  }
+  return undefined;
+}
+
 export function canDropPanelNode(
   groups: readonly MemberGroup[],
   draggingNode: PanelTreeNode | undefined,
   targetNode: PanelTreeNode | undefined,
+  placement: PanelDropPlacement = "inside",
+  tree?: readonly PanelTreeNode[],
 ): boolean {
   if (!draggingNode || !targetNode || draggingNode.kind === "root") {
     return false;
   }
-  if (targetNode.kind === "member") {
+  if (draggingNode.key === targetNode.key) {
     return false;
   }
-  const targetGroupId = targetGroupIdForPanelNode(targetNode);
-  if (draggingNode.kind === "member") {
-    return (draggingNode.member.groupId ?? null) !== targetGroupId;
+  const groupIds = new Set(groups.map(({ id }) => id));
+  const sourceGroupId =
+    draggingNode.kind === "member"
+      ? normalizeGroupId(groupIds, draggingNode.member.groupId)
+      : normalizeGroupId(groupIds, draggingNode.group.parentGroupId);
+
+  if (placement === "inside") {
+    if (targetNode.kind === "member") {
+      return false;
+    }
+    const targetGroupId = targetGroupIdForPanelNode(targetNode);
+    if (sourceGroupId === targetGroupId) {
+      return false;
+    }
+    if (draggingNode.kind === "member") {
+      return true;
+    }
+    return (
+      targetGroupId === null || !blockedGroupIds(groups, draggingNode.group.id).has(targetGroupId)
+    );
   }
-  if ((draggingNode.group.parentGroupId ?? null) === targetGroupId) {
+
+  if (targetNode.kind === "root") {
     return false;
   }
-  return (
-    targetGroupId === null || !blockedGroupIds(groups, draggingNode.group.id).has(targetGroupId)
+  const targetGroupId = dropTargetGroupId(groups, targetNode, placement);
+  if (
+    draggingNode.kind === "group" &&
+    targetGroupId !== null &&
+    blockedGroupIds(groups, draggingNode.group.id).has(targetGroupId)
+  ) {
+    return false;
+  }
+  if (tree && sourceGroupId === targetGroupId) {
+    const siblings = findSiblingBranch(tree, targetNode.key);
+    if (siblings) {
+      const sourceIndex = siblings.findIndex((node) => node.key === draggingNode.key);
+      const targetIndex = siblings.findIndex((node) => node.key === targetNode.key);
+      if (
+        sourceIndex !== -1 &&
+        ((placement === "before" && sourceIndex === targetIndex - 1) ||
+          (placement === "after" && sourceIndex === targetIndex + 1))
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function cloneTreeBranch(nodes: readonly MemberTreeNode[]): MemberTreeNode[] {
+  return nodes.map((node) =>
+    node.kind === "group" ? { ...node, children: cloneTreeBranch(node.children) } : { ...node },
   );
+}
+
+function detachTreeNode(nodes: MemberTreeNode[], key: string): MemberTreeNode | undefined {
+  for (let index = 0; index < nodes.length; index++) {
+    const node = nodes[index];
+    if (node.key === key) {
+      nodes.splice(index, 1);
+      return node;
+    }
+    if (node.kind === "group") {
+      const detached = detachTreeNode(node.children, key);
+      if (detached) {
+        return detached;
+      }
+    }
+  }
+  return undefined;
+}
+
+function insertTreeNode(
+  nodes: MemberTreeNode[],
+  sourceNode: MemberTreeNode,
+  targetKey: string,
+  placement: PanelDropPlacement,
+): boolean {
+  if (placement === "inside" && targetKey === "root") {
+    nodes.push(sourceNode);
+    return true;
+  }
+  for (let index = 0; index < nodes.length; index++) {
+    const node = nodes[index];
+    if (node.key === targetKey) {
+      if (placement === "inside") {
+        if (node.kind !== "group") {
+          return false;
+        }
+        node.children.push(sourceNode);
+        return true;
+      }
+      nodes.splice(placement === "before" ? index : index + 1, 0, sourceNode);
+      return true;
+    }
+    if (node.kind === "group" && insertTreeNode(node.children, sourceNode, targetKey, placement)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function reorderPanelTreeOrder(
+  groups: readonly MemberGroup[],
+  members: readonly Member[],
+  treeOrder: readonly string[],
+  sourceKey: string,
+  targetKey: string,
+  placement: PanelDropPlacement,
+): string[] | undefined {
+  const tree = cloneTreeBranch(buildMemberTree(groups, members, treeOrder));
+  const sourceNode = detachTreeNode(tree, sourceKey);
+  if (!sourceNode) {
+    return undefined;
+  }
+  if (!insertTreeNode(tree, sourceNode, targetKey, placement)) {
+    return undefined;
+  }
+  return flattenMemberTree(tree).treeOrder;
 }

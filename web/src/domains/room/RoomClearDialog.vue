@@ -1,12 +1,12 @@
 <template>
   <AppDialog
-    :open="room !== undefined"
+    :open="channel !== undefined"
     :title="t('room.clearTitle')"
     :busy="saving"
     @close="$emit('close')"
   >
     <div class="setup-form">
-      <p>{{ t("room.clearConfirm", { name: room?.name ?? "" }) }}</p>
+      <p>{{ t("room.clearConfirm", { name: channelName }) }}</p>
       <p class="delete-description">
         {{ t("room.clearWarning") }}
       </p>
@@ -29,15 +29,23 @@
 </template>
 
 <script setup lang="ts">
+  import { computed } from "vue";
   import { useI18n } from "vue-i18n";
   import { translateMessage } from "@/i18n";
   import type { MessageDescriptor } from "@/i18n";
 
-  const { t } = useI18n();
   import AppButton from "@/components/AppButton.vue";
   import AppDialog from "@/components/AppDialog.vue";
-  import type { Room } from "@/services/roomApi";
+  import type { Channel } from "@/services/channelApi";
 
-  defineProps<{ room?: Room; saving: boolean; error: MessageDescriptor | null }>();
+  const { t } = useI18n();
+  const props = defineProps<{
+    channel?: Channel;
+    saving: boolean;
+    error: MessageDescriptor | null;
+  }>();
+  const channelName = computed(() =>
+    props.channel?.isDefault ? t("channel.default") : (props.channel?.name ?? ""),
+  );
   defineEmits<{ close: []; confirm: [] }>();
 </script>

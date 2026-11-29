@@ -322,7 +322,7 @@ export default {
     session_interrupt_rejected: "The interrupt request was not accepted. Refresh session status.",
     session_interrupt_unknown:
       "Interruption is unconfirmed. Check the session status before trying again.",
-    clear: "Could not clear the room. Try again.",
+    clear: "Could not clear the channel. Try again.",
     save: "Could not save. Try again.",
     remove: "Could not delete. Try again.",
     reference: "Could not load the referenced message.",
@@ -489,10 +489,10 @@ export default {
     loadingShort: "Loading...",
     clear: "Clear",
     clearing: "Clearing...",
-    clearTitle: "Clear room",
-    clearConfirm: "Clear room “{name}”?",
+    clearTitle: "Clear channel",
+    clearConfirm: "Clear channel “{name}”?",
     clearWarning:
-      "All messages and delivery records in this room will be cleared, and disconnected members removed. This cannot be undone in the interface.",
+      "All messages and delivery records in this channel will be cleared, and disconnected members removed. This cannot be undone in the interface.",
     clearAction: "Confirm clear",
   },
   settings: {

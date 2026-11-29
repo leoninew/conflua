@@ -7,12 +7,17 @@ import { roomFixture } from "../../fixtures/room";
 describe("member sidebar actions", () => {
   it.each([
     ["busy", "interrupt"],
-    ["available", undefined],
+    ["available", "edit-delete"],
     ["offline", "delete"],
     ["unknown", "delete"],
   ] as const)("maps %s presence to %s", (presence, expected) => {
     const member = { ...roomFixture().members[0], presence };
     expect(memberSidebarAction(member)).toBe(expected);
+  });
+
+  it("only offers deletion for an available member without a session", () => {
+    const member = { ...roomFixture().members[1], sessionId: null };
+    expect(memberSidebarAction(member)).toBe("delete");
   });
 
   it("does not offer actions for human or deleted members", () => {

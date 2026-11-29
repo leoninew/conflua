@@ -223,6 +223,7 @@
     type ComposerDraft,
     type MemberMentionRange,
   } from "@/domains/room/composerMemberMention";
+  import { createComposerHistory, humanHistoryMessages } from "@/domains/room/composerHistory";
   import type { ComposerQuery } from "@/domains/room/composerQuery";
   import { createComposerRouting } from "@/domains/room/composerRecipients";
   import RoomModelPicker from "@/domains/room/RoomModelPicker.vue";
@@ -252,6 +253,7 @@
       channelId: string;
       members: Member[];
       groups?: MemberGroup[];
+      messages?: RoomMessage[];
       sessions: Session[];
       replyTo?: RoomMessage;
       sending: boolean;
@@ -262,6 +264,7 @@
     {
       replyTo: undefined,
       groups: () => [],
+      messages: () => [],
       catalog: undefined,
       ready: true,
       skillDescriptions: () => new Map(),
@@ -315,6 +318,8 @@
   const insertionTooLong = ref(false);
   let capabilityRoomId = props.roomId;
   const knownSkills = new Map<string, SkillReference>();
+  const history = createComposerHistory();
+  const historyMessages = computed(() => humanHistoryMessages(props.messages, props.members));
   const editor = ref<InstanceType<typeof SkillMessageEditor>>();
   const composing = ref(false);
   const uploading = ref(false);
@@ -358,6 +363,12 @@
       insertionTooLong.value = false;
     },
   );
+  watch(
+    () => [props.roomId, props.channelId],
+    () => {
+      history.reset();
+    },
+  );
 
   function capabilitiesForContent(
     content: string,
@@ -388,6 +399,7 @@
     if (!props.ready || props.sending) {
       return;
     }
+    history.reset();
     insertionTooLong.value = false;
     draft.value = updateComposerContent(
       draft.value,
@@ -396,6 +408,16 @@
       memberMentions,
       addedMemberIds,
     );
+  }
+
+  function applyHistoryContent(nextContent: string, skills: SkillReference[] = []): void {
+    insertionTooLong.value = false;
+    draft.value = {
+      ...draft.value,
+      content: nextContent,
+      capabilities: capabilitiesForContent(nextContent, skills),
+      memberMentions: undefined,
+    };
   }
 
   function selectOption(option: (typeof options.value)[number]): void {
@@ -583,6 +605,31 @@
         return;
       }
     }
+    if (
+      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey
+    ) {
+      if (!props.ready || props.sending || uploading.value) {
+        return;
+      }
+      const result = history.step(
+        event.key === "ArrowUp" ? "up" : "down",
+        content.value,
+        historyMessages.value,
+      );
+      if (!result.handled) {
+        return;
+      }
+      event.preventDefault();
+      if (result.action === "fill") {
+        applyHistoryContent(result.entry.content, result.skills);
+      } else if (result.action === "clear") {
+        applyHistoryContent("");
+      }
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       submit();
@@ -590,6 +637,7 @@
   }
 
   function reset(): void {
+    history.reset();
     query.value = undefined;
     attempted.value = false;
     insertionTooLong.value = false;

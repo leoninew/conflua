@@ -9,11 +9,13 @@ import {
   canDropPanelNode,
   collectPanelFolderKeys,
   computePanelTreeGuides,
+  dropTargetGroupId,
   findPanelTreeNode,
   flattenMemberTree,
   groupNodeKey,
   memberNodeKey,
   memberTreeRows,
+  reorderPanelTreeOrder,
 } from "@/domains/room/memberTree";
 import type { Member, MemberGroup } from "@/services/roomApi";
 
@@ -142,5 +144,105 @@ describe("memberTree", () => {
     expect(canDropPanelNode(groups, g1a, root)).toBe(true);
     expect(canDropPanelNode(groups, g1a, g2)).toBe(true);
     expect(canDropPanelNode(groups, g1a, m2)).toBe(false);
+  });
+
+  it("supports before/after sibling reordering and cross-group positioned drops while rejecting no-ops and cycles", () => {
+    const groups = [makeGroup("g1"), makeGroup("g1a", "g1"), makeGroup("g2")];
+    const members = [
+      makeMember("m1", "g1"),
+      makeMember("m2", "g1"),
+      makeMember("m3"),
+      makeMember("m4"),
+    ];
+    const tree = buildPanelTree(groups, members);
+    const root = findPanelTreeNode(tree, "root")!;
+    const g1 = findPanelTreeNode(tree, "group:g1")!;
+    const g1a = findPanelTreeNode(tree, "group:g1a")!;
+    const g2 = findPanelTreeNode(tree, "group:g2")!;
+    const m1 = findPanelTreeNode(tree, "member:m1")!;
+    const m2 = findPanelTreeNode(tree, "member:m2")!;
+    const m3 = findPanelTreeNode(tree, "member:m3")!;
+    const m4 = findPanelTreeNode(tree, "member:m4")!;
+
+    // Root cannot accept before/after placements
+    expect(canDropPanelNode(groups, m3, root, "before", tree)).toBe(false);
+    expect(canDropPanelNode(groups, m3, root, "after", tree)).toBe(false);
+
+    // Adjacent no-ops are rejected, while meaningful reorders are allowed
+    expect(canDropPanelNode(groups, m1, m2, "before", tree)).toBe(false);
+    expect(canDropPanelNode(groups, m2, m1, "after", tree)).toBe(false);
+    expect(canDropPanelNode(groups, m1, m2, "after", tree)).toBe(true);
+    expect(canDropPanelNode(groups, m2, m1, "before", tree)).toBe(true);
+    expect(canDropPanelNode(groups, m4, m3, "before", tree)).toBe(true);
+    expect(canDropPanelNode(groups, m3, m3, "before", tree)).toBe(false);
+
+    // Group cannot drop before/after a member or subgroup inside its own subtree
+    expect(canDropPanelNode(groups, g1, m1, "before", tree)).toBe(false);
+    expect(canDropPanelNode(groups, g1, g1a, "after", tree)).toBe(false);
+    expect(canDropPanelNode(groups, g1, m3, "after", tree)).toBe(true);
+    expect(canDropPanelNode(groups, g1a, g1, "before", tree)).toBe(true);
+
+    // Cross-group target parent resolution
+    expect(dropTargetGroupId(groups, m1, "before")).toBe("g1");
+    expect(dropTargetGroupId(groups, m3, "after")).toBeNull();
+    expect(dropTargetGroupId(groups, g1a, "before")).toBe("g1");
+    expect(dropTargetGroupId(groups, g2, "inside")).toBe("g2");
+
+    // Same-group member reorder
+    const reorderedInGroup = reorderPanelTreeOrder(
+      groups,
+      members,
+      [],
+      memberNodeKey("m2"),
+      memberNodeKey("m1"),
+      "before",
+    );
+    expect(reorderedInGroup).toEqual([
+      "group:g1",
+      "group:g1a",
+      "member:m2",
+      "member:m1",
+      "group:g2",
+      "member:m3",
+      "member:m4",
+    ]);
+
+    // Same-level root reorder (member before group)
+    const memberBeforeGroup = reorderPanelTreeOrder(
+      groups,
+      members,
+      reorderedInGroup!,
+      memberNodeKey("m4"),
+      groupNodeKey("g1"),
+      "before",
+    );
+    expect(memberBeforeGroup).toEqual([
+      "member:m4",
+      "group:g1",
+      "group:g1a",
+      "member:m2",
+      "member:m1",
+      "group:g2",
+      "member:m3",
+    ]);
+
+    // Cross-group positioned drop (m3 dropped before m1 inside g1)
+    const movedAcrossGroups = reorderPanelTreeOrder(
+      groups,
+      members,
+      memberBeforeGroup!,
+      memberNodeKey("m3"),
+      memberNodeKey("m1"),
+      "before",
+    );
+    expect(movedAcrossGroups).toEqual([
+      "member:m4",
+      "group:g1",
+      "group:g1a",
+      "member:m2",
+      "member:m3",
+      "member:m1",
+      "group:g2",
+    ]);
   });
 });

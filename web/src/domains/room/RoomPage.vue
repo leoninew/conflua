@@ -42,9 +42,11 @@
           :selected-member-id="selectedMemberId"
           :selected-group-id="selectedGroupId"
           :interrupting-member-ids="interruptingMemberIds"
+          @reorder="treeOrder = $event"
           @move-member-group="moveMemberToGroup"
           @move-group="moveGroupToParent"
           @interrupt="interruptMember"
+          @edit-member="editMember"
           @delete-member="openDelete({ kind: 'member', node: $event })"
           @select="
             selectMember($event);
@@ -156,7 +158,7 @@
           @reference="showReference"
           @select="selectMessage"
           @view-details="viewMessageDetails"
-          @select-member="composer?.selectOnlyMember($event)"
+          @select-member="selectTimelineMember"
         />
       </div>
       <RoomComposer
@@ -167,6 +169,7 @@
         :room-id="snapshot.room.id"
         :members="orderedMembers"
         :groups="orderedGroups"
+        :messages="messagesCurrent ? visibleMessages : []"
         :sessions="snapshot.sessions"
         :reply-to="replyTo"
         :sending="sending || clearing"
@@ -198,7 +201,7 @@
         @edit-member="editMember"
         @edit-group="openMemberGroup($event)"
         @delete-group="openDelete({ kind: 'group', node: $event })"
-        @select-member="composer?.selectOnlyMember($event)"
+        @select-member="selectTimelineMember"
         @delete-member="openDelete({ kind: 'member', node: $event })"
       >
         <template #queue>
@@ -291,7 +294,7 @@
     @confirm="deleteNode"
   />
   <RoomClearDialog
-    :room="clearOpen ? snapshot?.room : undefined"
+    :channel="clearOpen ? currentChannel : undefined"
     :saving="clearing"
     :error="clearError"
     @close="clearOpen = false"
@@ -416,6 +419,11 @@
   const { defaultChannel, sortableChannels, availableChannels, moveChannel } = useChannelOrder(
     () => currentRoomId.value,
     () => (currentRoomId.value ? channelsStore.activeChannels(currentRoomId.value) : []),
+  );
+  const currentChannel = computed(() =>
+    currentRoomId.value && currentChannelId.value
+      ? channelsStore.channel(currentRoomId.value, currentChannelId.value)
+      : undefined,
   );
   const composerScope = computed(() =>
     currentRoomId.value && currentChannelId.value
@@ -608,7 +616,6 @@
   let queryController: AbortController | undefined;
   let sessionsController: AbortController | undefined;
   let refreshController: AbortController | undefined;
-  let searchTimer: ReturnType<typeof setTimeout> | undefined;
   const metadataLoader = createRoomMetadataLoader(fetchRoomMetadata);
 
   function filters(): MessageQuery {
@@ -619,26 +626,11 @@
   }
 
   function resetSearch(): void {
-    clearTimeout(searchTimer);
     searchText.value = "";
     keyword.value = "";
   }
 
-  async function applySearch(): Promise<void> {
-    clearTimeout(searchTimer);
-    if (!active.value) {
-      return;
-    }
-    const nextKeyword = searchText.value.trim();
-    if (nextKeyword === keyword.value) {
-      return;
-    }
-    keyword.value = nextKeyword;
-    await loadLatest();
-  }
-
   async function submitSearch(): Promise<void> {
-    clearTimeout(searchTimer);
     if (loading.value || refreshingSessions.value || sending.value || clearing.value) {
       return;
     }
@@ -732,7 +724,8 @@
           return;
         }
         const wasAtEnd = timeline.value?.isAtEnd();
-        const previousSeq = current.messages.at(-1)?.seq ?? 0;
+        const previousLast = current.messages.at(-1);
+        const previousSeq = previousLast?.seq ?? 0;
         roomsStore.applyMessages(roomId, messages, filters(), channelId);
         roomPanel.syncMessages(messages);
         const updatedReply = messages.find((message) => message.id === replyTo.value?.id);
@@ -741,10 +734,13 @@
         }
         current.eventId = page.nextEventId;
         const newest = current.messages.at(-1);
-        if (wasAtEnd && newest && newest.seq > previousSeq) {
-          await nextTick();
-          if (version === loadVersion) {
-            timeline.value?.scrollToEnd();
+        if (newest && newest.seq > previousSeq) {
+          roomPanel.followLatestMessage(newest, previousLast?.id);
+          if (wasAtEnd) {
+            await nextTick();
+            if (version === loadVersion) {
+              timeline.value?.scrollToEnd();
+            }
           }
         }
       },
@@ -1150,6 +1146,13 @@
     await loadLatest();
   }
 
+  function selectTimelineMember(memberId: string): void {
+    composer.value?.selectOnlyMember(memberId);
+    if (activeMembers.value.some((member) => member.id === memberId)) {
+      roomPanel.inspectMember(memberId);
+    }
+  }
+
   async function selectGroup(group: MemberGroup | null): Promise<void> {
     const memberChanged = roomPanel.selectGroup(group);
     composer.value?.selectGroup(group?.id ?? null);
@@ -1217,6 +1220,10 @@
       roomPanel.selectMessage(sentMessage);
       selectedMemberId.value = undefined;
       await loadRoom({ preservePosition: false });
+      const latest = visibleMessages.value.at(-1);
+      if (current() && latest && latest.seq > sentMessage.seq) {
+        roomPanel.followLatestMessage(latest, sentMessage.id);
+      }
     } finally {
       sending.value = false;
     }
@@ -1832,7 +1839,6 @@
 
   function pauseReads(): void {
     initializationVersion++;
-    clearTimeout(searchTimer);
     cancelQueries();
     messageQueue.cancel();
     sessionsVersion++;
@@ -1856,7 +1862,6 @@
     queueCursor.reset();
     capabilities.resume();
     if (currentRoomId.value && currentChannelId.value) {
-      keyword.value = searchText.value.trim();
       void loadRoom();
       if (setupMode.value === "member") {
         void loadSessions();
@@ -1868,11 +1873,9 @@
   onBeforeUnmount(pauseReads);
 
   watch(searchText, (value) => {
-    clearTimeout(searchTimer);
-    if (!value.trim()) {
-      void applySearch();
-    } else {
-      searchTimer = setTimeout(() => void applySearch(), 300);
+    if (active.value && !value.trim() && keyword.value) {
+      keyword.value = "";
+      void loadLatest();
     }
   });
 

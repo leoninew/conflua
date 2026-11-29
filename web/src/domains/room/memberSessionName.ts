@@ -1,6 +1,6 @@
 import type { AgentRuntime, Member, Session } from "@/services/roomApi";
 
-export type MemberMarkerIcon = "at" | "bot" | "codex" | "antigravity";
+export type MemberMarkerIcon = "user" | "bot" | "codex" | "antigravity";
 
 export function memberSessionName(
   member: Pick<Member, "id">,
@@ -34,7 +34,7 @@ export function memberMarkerIcon(
   runtime?: AgentRuntime,
 ): MemberMarkerIcon {
   if (member.kind === "human") {
-    return "at";
+    return "user";
   }
   if (runtime === "codex" || runtime === "antigravity") {
     return runtime;

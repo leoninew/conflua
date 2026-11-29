@@ -65,6 +65,7 @@
                     class="message-mentions"
                     :aria-label="t('timeline.mentions')"
                   >
+                    <AppIcon name="arrow" class="message-route-arrow" />
                     <MemberRecipientButton
                       v-for="memberId in recipientIds(message)"
                       :key="memberId"

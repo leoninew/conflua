@@ -37,6 +37,10 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
     return changed;
   }
 
+  function inspectMember(memberId: string): void {
+    target.value = { kind: "member", id: memberId };
+  }
+
   function selectGroup(group: MemberGroup | null): boolean {
     const memberCleared = selectedMemberId.value !== undefined;
     selectedMemberId.value = undefined;
@@ -76,6 +80,17 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
     }
   }
 
+  function followLatestMessage(latest: RoomMessage, previousLatestId?: string): void {
+    const current = target.value;
+    if (
+      current?.kind === "message" &&
+      previousLatestId !== undefined &&
+      current.message.id === previousLatestId
+    ) {
+      target.value = { kind: "message", message: latest };
+    }
+  }
+
   function reset(): void {
     selectedMemberId.value = undefined;
     target.value = undefined;
@@ -90,6 +105,7 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
     message,
     queueScope,
     selectMember,
+    inspectMember,
     selectGroup,
     selectMessage,
     selectChannel,
@@ -97,6 +113,7 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
     openDrawer,
     closeDetails,
     syncMessages,
+    followLatestMessage,
     reset,
   };
 }

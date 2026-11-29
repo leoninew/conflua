@@ -44,6 +44,7 @@
     Sparkles,
     Sun,
     Trash2,
+    UserRound,
     Waypoints,
     X,
   } from "@lucide/vue";
@@ -91,5 +92,6 @@
     skill: Sparkles,
     sun: Sun,
     trash: Trash2,
+    user: UserRound,
   };
 </script>
