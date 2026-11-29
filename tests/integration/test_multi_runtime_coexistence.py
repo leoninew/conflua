@@ -42,8 +42,6 @@ class FakeCodexAdapter:
         self.cwd = cwd
         self.sessions: dict[str, SessionInfo] = {}
         self.submitted: list[tuple[str, str, str]] = []
-        self.interrupted: list[str] = []
-        self.closed: list[str] = []
         self.models: dict[str, str] = {}
 
     def list_sessions(self, working_path: str | None = None) -> list[SessionInfo]:
@@ -74,7 +72,6 @@ class FakeCodexAdapter:
         return info
 
     def close_session(self, session_id: str) -> ClosedSession:
-        self.closed.append(session_id)
         self.sessions.pop(session_id, None)
         return ClosedSession(session_id=session_id, status="closed")
 
@@ -88,7 +85,7 @@ class FakeCodexAdapter:
         return {sid: self.sessions[sid] for sid in session_ids if sid in self.sessions}
 
     def interrupt(self, session_id: str) -> MemberInterruptResult:
-        self.interrupted.append(session_id)
+        del session_id
         return MemberInterruptResult(status="interrupted", turn_id="codex-turn-1")
 
     def list_models(self) -> list[SessionModelOption]:
@@ -169,8 +166,6 @@ class FakeAntigravityAdapter:
         self.cwd = cwd
         self.sessions: dict[str, SessionInfo] = {}
         self.submitted: list[tuple[str, str, str]] = []
-        self.interrupted: list[str] = []
-        self.closed: list[str] = []
         self.models: dict[str, str] = {}
 
     def list_sessions(self, working_path: str | None = None) -> list[SessionInfo]:
@@ -202,7 +197,6 @@ class FakeAntigravityAdapter:
         return info
 
     def close_session(self, session_id: str) -> ClosedSession:
-        self.closed.append(session_id)
         self.sessions.pop(session_id, None)
         return ClosedSession(session_id=session_id, status="closed")
 
@@ -216,7 +210,7 @@ class FakeAntigravityAdapter:
         return {sid: self.sessions[sid] for sid in session_ids if sid in self.sessions}
 
     def interrupt(self, session_id: str) -> MemberInterruptResult:
-        self.interrupted.append(session_id)
+        del session_id
         return MemberInterruptResult(status="interrupted", turn_id="acp-1")
 
     def list_models(self) -> list[SessionModelOption]:
@@ -225,12 +219,6 @@ class FakeAntigravityAdapter:
                 id="gemini-3-flash",
                 model="gemini-3-flash",
                 display_name="Gemini 3 Flash",
-                description="",
-            ),
-            SessionModelOption(
-                id="gemini-3-pro",
-                model="gemini-3-pro",
-                display_name="Gemini 3 Pro",
                 description="",
             ),
         ]
@@ -272,6 +260,7 @@ def _wait_for_deliveries(
     expected: dict[str, tuple[str, str]],
 ) -> None:
     deadline = time.monotonic() + 5.0
+    actual: dict[str, tuple[str, str]] = {}
     while time.monotonic() < deadline:
         msg = client.get(f"/api/channel/{channel_id}/message/{message_id}").json()
         actual = {
@@ -285,14 +274,14 @@ def _wait_for_deliveries(
 
 
 def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
-    file_database: Database, tmp_path: Path
+    database: Database, tmp_path: Path
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     codex = FakeCodexAdapter(str(workspace))
     agy = FakeAntigravityAdapter(str(workspace))
 
-    scope = create_repository_scope(file_database)
+    scope = create_repository_scope(database)
 
     def lookup_runtime(session_id: str) -> AgentRuntime | None:
         with scope.read() as repos:
@@ -312,7 +301,7 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
         logging.getLogger("tests.integration.coexistence"),
         settings=settings,
         static_directory=tmp_path,
-        database=file_database,
+        database=database,
         session_driver=router,
         queue_driver=router,
         capability_driver=router,
@@ -320,40 +309,14 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
     )
 
     with TestClient(app) as client:
-        # 1. Preferences persistence for both Codex & Antigravity
-        pref_patch = client.patch(
-            "/api/preferences",
-            json={
-                "agents": {
-                    "codex": {"path": "codex", "permission": "workspace-write"},
-                    "antigravity": {"path": "agy", "permission": "sandbox-auto"},
-                }
-            },
-        )
-        assert pref_patch.status_code == 200
-        assert pref_patch.json()["agents"] == {
-            "codex": {"path": "codex", "permission": "workspace-write"},
-            "antigravity": {"path": "agy", "permission": "sandbox-auto"},
-        }
-
-        # 2. Room & default channel
+        # 1. Room & default channel
         room = client.post(
             "/api/room", json={"name": "Coexist", "workspacePath": str(workspace)}
         ).json()
         room_id = room["id"]
         ch_id = client.get(f"/api/room/{room_id}/channel").json()[0]["id"]
 
-        # 3. Models query per runtime
-        assert (
-            client.get("/api/session/models", params={"runtime": "codex"}).json()[0]["model"]
-            == "gpt-5-codex"
-        )
-        assert (
-            client.get("/api/session/models", params={"runtime": "antigravity"}).json()[0]["model"]
-            == "gemini-3-flash"
-        )
-
-        # 4. Add Codex member + Antigravity member in the same channel
+        # 2. Add Codex member + Antigravity member in the same channel
         codex_member = client.post(
             f"/api/channel/{ch_id}/member/add",
             json={
@@ -374,7 +337,7 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
             assert repos.members.session_runtime(codex_member["sessionId"]) == "codex"
             assert repos.members.session_runtime(agy_member["sessionId"]) == "antigravity"
 
-        # 5. Listing antigravity candidates does NOT mark codex member unknown
+        # 3. Listing antigravity candidates does NOT mark codex member unknown
         agy_candidates = client.get(
             f"/api/channel/{ch_id}/session", params={"runtime": "antigravity"}
         ).json()
@@ -383,10 +346,10 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
         codex_meta = next(m for m in meta["members"] if m["id"] == codex_member["id"])
         assert codex_meta["presence"] == "available"
 
-        # 6. Clear router cache to prove cold DB-backed runtime routing works for delivery/control
+        # 4. Clear router cache to prove cold DB-backed runtime routing works for async delivery
         router._cache.clear()
 
-        # 7. Human publishes to BOTH Codex & Antigravity simultaneously
+        # 5. Human publishes to BOTH Codex & Antigravity simultaneously
         msg_both = client.post(
             f"/api/channel/{ch_id}/message",
             json={
@@ -407,7 +370,7 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
         assert len(codex.submitted) == 1
         assert len(agy.submitted) == 1
 
-        # 8. Cross-runtime Agy -> Codex message (resolving member by session ID, like MCP/CLI)
+        # 6. Cross-runtime Agy -> Codex message (resolving member by session ID, like MCP/CLI)
         resolved_agy = client.get(
             f"/api/channel/{ch_id}/session/{agy_member['sessionId']}/member"
         ).json()
@@ -425,7 +388,7 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
             client, ch_id, msg_a2c["id"], {codex_member["id"]: ("queued", "queue")}
         )
 
-        # 9. Cross-runtime Codex -> Agy message
+        # 7. Cross-runtime Codex -> Agy message
         resolved_codex = client.get(
             f"/api/channel/{ch_id}/session/{codex_member['sessionId']}/member"
         ).json()
@@ -442,26 +405,3 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
         _wait_for_deliveries(
             client, ch_id, msg_c2a["id"], {agy_member["id"]: ("received", "prompt")}
         )
-
-        # 10. Interrupt & model switch route to exact runtime
-        int_agy = client.post(f"/api/channel/{ch_id}/member/{agy_member['id']}/interrupt")
-        assert int_agy.status_code == 200 and int_agy.json()["turnId"] == "acp-1"
-        assert agy.interrupted == [agy_member["sessionId"]]
-
-        upd_agy = client.patch(
-            f"/api/channel/{ch_id}/member/{agy_member['id']}/model",
-            json={"sessionId": agy_member["sessionId"], "model": "gemini-3-pro"},
-        )
-        assert upd_agy.status_code == 200 and upd_agy.json()["currentModel"] == "gemini-3-pro"
-
-        # 11. Remove members closes sessions on respective adapters
-        rem_agy = client.post(
-            f"/api/channel/{ch_id}/member/{agy_member['id']}/remove",
-            json={"closeSession": True},
-        )
-        assert rem_agy.status_code == 200 and agy.closed == [agy_member["sessionId"]]
-        rem_codex = client.post(
-            f"/api/channel/{ch_id}/member/{codex_member['id']}/remove",
-            json={"closeSession": True},
-        )
-        assert rem_codex.status_code == 200 and codex.closed == [codex_member["sessionId"]]

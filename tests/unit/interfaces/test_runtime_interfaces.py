@@ -3,21 +3,35 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import logging
 import subprocess
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from conflua.application.dto.members import SessionInfo
+from conflua.application.capabilities.service import CapabilityService
+from conflua.application.dto.capabilities import SkillCatalog
+from conflua.application.dto.members import SessionCandidate, SessionInfo, SessionSnapshot
 from conflua.application.dto.session_models import SessionModelOption
-from conflua.bootstrap.http import create_app
-from conflua.infrastructure.persistence.dependencies import create_database
+from conflua.application.members.service import MemberService
 from conflua.interfaces.cli import _default_session_id, main
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.dto import ApiResult
+from conflua.interfaces.http.capabilities.dependencies import get_capability_service
+from conflua.interfaces.http.capabilities.routes import router as capabilities_router
+from conflua.interfaces.http.exception_handlers import register_exception_handlers
+from conflua.interfaces.http.members.dependencies import (
+    get_member_service,
+    get_session_driver,
+    get_session_service,
+)
+from conflua.interfaces.http.members.routes import router as members_router
+from conflua.interfaces.http.persistence import get_independent_room_id
+from conflua.interfaces.http.sessions.routes import router as sessions_router
 from conflua.interfaces.mcp import create_mcp_server
 from conflua.interfaces.transport import HttpResponse
 
@@ -36,10 +50,11 @@ def test_default_session_id_prefers_codex_then_antigravity() -> None:
     )
 
 
-def test_http_session_and_room_routes_forward_runtime_query(tmp_path: Path) -> None:
-    import logging
+def test_http_session_and_room_routes_forward_runtime_query() -> None:
+    room_id = "0000000000123"
+    channel_id = "0000000000124"
+    session_id = "11111111-1111-1111-1111-111111111111"
 
-    db = create_database(tmp_path / "conflua.db")
     session_driver = Mock()
     session_driver.list_models.return_value = [
         SessionModelOption(
@@ -49,80 +64,74 @@ def test_http_session_and_room_routes_forward_runtime_query(tmp_path: Path) -> N
             description="Antigravity model",
         )
     ]
-    session_driver.find_session.return_value = SessionInfo(
-        id="11111111-1111-1111-1111-111111111111",
+    session_service = Mock(spec=MemberService)
+    session_service.session_status.return_value = SessionSnapshot(
+        id=session_id,
         provider="antigravity",
+        runtime="antigravity",
         name="Agy",
         status="idle",
+        archived=False,
         model="gemini-3-flash",
         reasoning_effort="medium",
-        cwd=str(tmp_path),
-        runtime="antigravity",
+        cwd="/project",
+        usable=True,
     )
-    session_driver.list_sessions.return_value = [
-        SessionInfo(
-            id="11111111-1111-1111-1111-111111111111",
+    member_service = Mock(spec=MemberService)
+    member_service.candidates.return_value = [
+        SessionCandidate(
+            id=session_id,
             provider="antigravity",
-            name="Agy",
-            status="idle",
-            cwd=str(tmp_path),
             runtime="antigravity",
+            name="Agy",
+            presence="available",
+            archived=False,
+            usable=True,
+            unavailable_reason=None,
         )
     ]
+    capability_service = Mock(spec=CapabilityService)
+    capability_service.skills.return_value = SkillCatalog(skills=[], errors=[])
 
-    capability_driver = Mock()
-    capability_driver.list_skills.return_value = {"skills": [], "errors": []}
-    app = create_app(
-        logging.getLogger("tests.runtime-http"),
-        static_directory=tmp_path,
-        database=db,
-        session_driver=session_driver,
-        queue_driver=Mock(),
-        capability_driver=capability_driver,
-    )
-    try:
-        with TestClient(app) as client:
-            models_resp = client.get("/api/session/models", params={"runtime": "antigravity"})
-            assert models_resp.status_code == 200
-            session_driver.list_models.assert_called_once_with(runtime="antigravity")
+    app = FastAPI()
+    app.state.logger = logging.getLogger("tests.runtime-http")
+    for router in (sessions_router, members_router, capabilities_router):
+        app.include_router(router, prefix="/api")
+    app.dependency_overrides[get_session_driver] = lambda: session_driver
+    app.dependency_overrides[get_session_service] = lambda: session_service
+    app.dependency_overrides[get_member_service] = lambda: member_service
+    app.dependency_overrides[get_capability_service] = lambda: capability_service
+    app.dependency_overrides[get_independent_room_id] = lambda: room_id
+    register_exception_handlers(app)
 
-            status_resp = client.get(
-                "/api/session/11111111-1111-1111-1111-111111111111",
-                params={"runtime": "antigravity"},
-            )
-            assert status_resp.status_code == 200
-            assert status_resp.json()["runtime"] == "antigravity"
-            assert status_resp.json()["model"] == "gemini-3-flash"
-            assert status_resp.json()["reasoningEffort"] == "medium"
-            session_driver.find_session.assert_called_once_with(
-                "11111111-1111-1111-1111-111111111111", runtime="antigravity"
-            )
+    with TestClient(app) as client:
+        models_resp = client.get("/api/session/models", params={"runtime": "antigravity"})
+        assert models_resp.status_code == 200
+        session_driver.list_models.assert_called_once_with(runtime="antigravity")
 
-            room = client.post(
-                "/api/room", json={"name": "Demo", "workspacePath": str(tmp_path)}
-            ).json()
-            channels = client.get(f"/api/room/{room['id']}/channel").json()
-            default_ch = channels[0]["id"]
+        status_resp = client.get(f"/api/session/{session_id}", params={"runtime": "antigravity"})
+        assert status_resp.status_code == 200
+        assert status_resp.json()["runtime"] == "antigravity"
+        assert status_resp.json()["model"] == "gemini-3-flash"
+        assert status_resp.json()["reasoningEffort"] == "medium"
+        session_service.session_status.assert_called_once_with(session_id, runtime="antigravity")
 
-            sessions_resp = client.get(
-                f"/api/channel/{default_ch}/session",
-                params={"runtime": "antigravity"},
-            )
-            assert sessions_resp.status_code == 200
-            assert sessions_resp.json()[0]["runtime"] == "antigravity"
-            assert session_driver.list_sessions.call_args.kwargs["runtime"] == "antigravity"
+        sessions_resp = client.get(
+            f"/api/channel/{channel_id}/session",
+            params={"runtime": "antigravity"},
+        )
+        assert sessions_resp.status_code == 200
+        assert sessions_resp.json()[0]["runtime"] == "antigravity"
+        member_service.candidates.assert_called_once_with(room_id, runtime="antigravity")
 
-            skills_resp = client.get(
-                f"/api/channel/{default_ch}/skills",
-                params={"runtime": "antigravity", "force_reload": "true"},
-            )
-            assert skills_resp.status_code == 200
-            assert capability_driver.list_skills.call_args.kwargs == {
-                "force_reload": True,
-                "runtime": "antigravity",
-            }
-    finally:
-        db.close()
+        skills_resp = client.get(
+            f"/api/channel/{channel_id}/skills",
+            params={"runtime": "antigravity", "force_reload": "true"},
+        )
+        assert skills_resp.status_code == 200
+        capability_service.skills.assert_called_once_with(
+            room_id, force_reload=True, runtime="antigravity"
+        )
 
 
 def test_cli_runtime_flags_forward_to_client(

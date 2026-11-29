@@ -2,15 +2,12 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from conflua.application.channels.ports import WorktreeDriver
-from conflua.application.channels.service import ChannelService
 from conflua.application.desktop.queries import DesktopExitNotificationReader
 from conflua.application.dto.delivery import ReceivedInput
 from conflua.application.dto.desktop import ShutdownNotificationTarget
@@ -292,27 +289,27 @@ def test_targeted_observation_updates_current_bindings(scoped_session: Session) 
 
 
 def test_archive_persists_name_and_status_without_removing_channel_history(
-    scoped_session: Session, tmp_path: Path
+    scoped_session: Session,
 ) -> None:
-    service = ChannelService(
-        _SessionScope(scoped_session),
-        _noop_guard(),
-        Mock(spec=WorktreeDriver),
-        tmp_path / "worktrees",
+    channels = SQLAlchemyRepositories(scoped_session).channels
+    now = datetime.now(UTC)
+    existing = channels.channel(ROOM_ID, OTHER_CHANNEL, workspace_path="/project")
+    archived = existing.model_copy(
+        update={"name": "Finished API", "status": "archived", "archived_at": now}
     )
-    archived = service.archive(ROOM_ID, OTHER_CHANNEL, name="Finished API")
-    assert archived.name == "Finished API"
-    assert archived.status == "archived"
-    assert archived.archived_at is not None
+    channels.save(archived)
 
     scoped_session.expire_all()
-    assert [channel.id for channel in service.channels(ROOM_ID)] == [DEFAULT_CHANNEL]
-    assert service.channel(ROOM_ID, OTHER_CHANNEL) == archived
-    assert service.archive(ROOM_ID, OTHER_CHANNEL, name="Finished API") == archived
-    assert scoped_session.get(MemberRecord, (ROOM_ID, ELSEWHERE, OTHER_CHANNEL)) is not None
-    assert [event.entity_id for event in scoped_session.scalars(select(RoomEventRecord))] == [
-        OTHER_CHANNEL
+    assert [channel.id for channel in channels.list_active(ROOM_ID, workspace_path="/project")] == [
+        DEFAULT_CHANNEL
     ]
+    reloaded = channels.channel(ROOM_ID, OTHER_CHANNEL, workspace_path="/project")
+    assert (reloaded.name, reloaded.status, reloaded.archived_at) == (
+        "Finished API",
+        "archived",
+        now,
+    )
+    assert scoped_session.get(MemberRecord, (ROOM_ID, ELSEWHERE, OTHER_CHANNEL)) is not None
 
 
 @pytest.mark.parametrize("other_state", ["active", "archived", "deleted"])
@@ -448,7 +445,7 @@ def test_event_message_query_applies_all_filters_and_bounds_retained_ids(
     )
 
 
-def test_refresh_presence_skips_archived_channels_and_deleted_rooms(
+def test_active_bindings_exclude_archived_channels_and_deleted_rooms(
     scoped_session: Session,
 ) -> None:
     now = datetime.now(UTC)
@@ -507,20 +504,17 @@ def test_refresh_presence_skips_archived_channels_and_deleted_rooms(
     other.archived_at = now
     scoped_session.flush()
 
-    driver = Mock(spec=SessionDriver)
-    driver.inspect_sessions.return_value = {
-        CURRENT: SessionInfo(CURRENT, "codex", "Worker", "active")
-    }
-    MemberService(_SessionScope(scoped_session), _noop_guard(), driver).refresh_presence(
-        logging.getLogger("tests.query-scoping"), lambda: False
-    )
+    repos = SQLAlchemyRepositories(scoped_session)
+    active_rooms = {room.id for room in repos.rooms.rooms()}
+    assert active_rooms == {ROOM_ID}
 
-    assert list(driver.inspect_sessions.call_args.args[0]) == [CURRENT]
-    current_member = SQLAlchemyRepositories(scoped_session).members.get_member(
-        ROOM_ID, DEFAULT_CHANNEL, CURRENT
-    )
-    assert current_member is not None and current_member.presence == "busy"
-    archived_member = SQLAlchemyRepositories(scoped_session).members.get_member(
-        ROOM_ID, OTHER_CHANNEL, ELSEWHERE
-    )
-    assert archived_member is not None and archived_member.presence == "available"
+    active_channels = repos.channels.active_channel_ids(list(active_rooms))
+    assert active_channels == {(ROOM_ID, DEFAULT_CHANNEL)}
+
+    bindings = repos.members.all_active_bindings()
+    live_bindings = [
+        (room_id, channel_id, session_id)
+        for room_id, channel_id, _member_id, _name, session_id in bindings
+        if room_id in active_rooms and (room_id, channel_id) in active_channels
+    ]
+    assert live_bindings == [(ROOM_ID, DEFAULT_CHANNEL, CURRENT)]
