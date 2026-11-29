@@ -200,8 +200,13 @@
     (open) => {
       if (open) {
         skipRestoreFocus = false;
+        const active = document.activeElement;
         previousFocus =
-          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          active instanceof HTMLElement &&
+          (!active.matches(".sidebar-member-actions .sidebar-member-action-button") ||
+            active.matches(":focus-visible"))
+            ? active
+            : null;
       }
     },
   );
@@ -236,13 +241,12 @@
   }
 
   function restoreFocus(event: Event): void {
+    event.preventDefault();
     if (skipRestoreFocus) {
-      event.preventDefault();
       skipRestoreFocus = false;
       return;
     }
     if (previousFocus?.isConnected) {
-      event.preventDefault();
       previousFocus.focus({ preventScroll: true });
     }
   }

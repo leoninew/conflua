@@ -179,6 +179,9 @@ export default {
   forms: {
     editMember: "编辑成员",
     linkedSession: "关联会话",
+    sessionName: "会话名称",
+    clearSessionName: "清空会话名称",
+    sessionNameReadonly: "当前智能体不支持修改会话名称",
     noSessionName: "会话名称不可用",
     unboundSession: "未绑定会话",
     bindSession: "绑定会话",
@@ -221,8 +224,12 @@ export default {
     moveNode: "拖动排序或调整分组，点击手柄可编辑",
     interruptMember: "打断 {name}",
     interrupt: "打断",
+    interrupting: "打断中…",
+    interruptingMember: "正在打断 {name}",
     resumeMember: "恢复 {name}",
     resume: "恢复",
+    resuming: "恢复中…",
+    resumingMember: "正在恢复 {name}",
     noMembers: "暂无成员",
     reorder: "拖动排序，也可使用上下方向键",
     available: "空闲",
@@ -246,6 +253,9 @@ export default {
   },
   validation: {
     name: "请输入名称",
+    memberNameNoWhitespace: "成员名称不能包含空格",
+    sessionName: "请输入会话名称",
+    sessionNameTooLong: "会话名称不能超过 {max} 个字符",
     path: "请输入工作目录",
     absolutePath: "请输入工作目录的绝对路径",
     session: "请选择要绑定的会话",
@@ -325,6 +335,10 @@ export default {
     member_resume_unsupported: "该成员不支持恢复会话。",
     session_resume_rejected: "恢复会话请求未被接受，请刷新会话状态。",
     session_resume_unavailable: "无法恢复会话，请检查运行时状态后重试。",
+    session_rename_unsupported: "当前智能体运行时不支持修改会话名称。",
+    session_rename_rejected: "无法修改会话名称，请确认会话仍处于可用状态后重试。",
+    session_name_too_long: "会话名称超过允许长度。",
+    member_update_partial: "成员信息已保存，但会话名称未能更新。",
     clear: "清空频道失败，请稍后重试。",
     save: "保存失败，请稍后重试。",
     remove: "删除失败，请稍后重试。",
@@ -463,6 +477,9 @@ export default {
     session_error: "会话状态异常；请在原 Codex 会话处理后刷新",
     session_not_connected:
       "共享 daemon 未加载此会话，无法判断它是否在运行。请通过共享 daemon 打开此会话后刷新。",
+    antigravityOffline: "此 Antigravity 会话当前离线，未在当前服务中托管运行。",
+    antigravityNotConnected:
+      "此 Antigravity 托管会话当前不可用，请检查 Antigravity CLI 配置后刷新。",
   },
   room: {
     connecting: "正在连接协作空间",

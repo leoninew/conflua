@@ -20,7 +20,7 @@
             :disabled="saving"
             :invalid="!!errors.name"
             :clear-label="t('forms.clearName')"
-            aria-describedby="edit-member-name-error"
+            :aria-describedby="errors.name ? 'edit-member-name-error' : undefined"
             autocomplete="off"
           />
           <p v-if="errors.name" id="edit-member-name-error" class="field-error">
@@ -35,17 +35,28 @@
           :disabled="saving"
         />
         <div v-if="member?.sessionId" class="setup-field">
-          <p id="edit-member-session-label">{{ t("forms.linkedSession") }}</p>
-          <ul class="session-candidate-list" aria-labelledby="edit-member-session-label">
-            <li class="session-candidate">
-              <span class="session-candidate-name" :title="linkedSession?.name">
-                {{ linkedSession?.name ?? t("forms.noSessionName") }}
-              </span>
-              <span class="session-candidate-meta session-candidate-text" :title="member.sessionId">
-                {{ member.sessionId }}
-              </span>
-            </li>
-          </ul>
+          <label for="edit-session-name">
+            {{ t("forms.sessionName") }}
+            <span v-if="canEditSessionName && originalSessionName" class="required-mark">*</span>
+          </label>
+          <AppTooltip :text="!canEditSessionName ? t('forms.sessionNameReadonly') : undefined">
+            <div>
+              <AppInput
+                id="edit-session-name"
+                v-model="sessionNameInput"
+                :maxlength="canEditSessionName ? effectiveSessionNameMaxLength : undefined"
+                :disabled="saving"
+                :readonly="!canEditSessionName"
+                :invalid="!!errors.sessionName"
+                :clear-label="t('forms.clearSessionName')"
+                :aria-describedby="errors.sessionName ? 'edit-session-name-error' : undefined"
+                autocomplete="off"
+              />
+            </div>
+          </AppTooltip>
+          <p v-if="errors.sessionName" id="edit-session-name-error" class="field-error">
+            {{ translateMessage(errors.sessionName) }}
+          </p>
         </div>
         <p v-if="error" class="field-error" role="alert">{{ translateMessage(error) }}</p>
       </div>
@@ -62,16 +73,25 @@
 </template>
 
 <script setup lang="ts">
-  import { translateMessage } from "@/i18n";
-  import type { MessageDescriptor } from "@/i18n";
-  import { ref, watch } from "vue";
+  import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
   import AppDialog from "@/components/AppDialog.vue";
   import AppInput from "@/components/AppInput.vue";
+  import AppTooltip from "@/components/AppTooltip.vue";
   import MemberGroupSelect from "@/domains/room/MemberGroupSelect.vue";
-  import type { Member, MemberGroup, Session, UpdateMember } from "@/services/roomApi";
+  import {
+    canEditMemberSessionName,
+    validateMemberEditSubmission,
+    validateMemberName,
+    validateMemberSessionName,
+    type LinkedMemberSession,
+  } from "@/domains/room/memberDisplayName";
+  import { translateMessage } from "@/i18n";
+  import type { MessageDescriptor } from "@/i18n";
+  import { normalizeSessionNameMaxLength } from "@/services/appInfoApi";
+  import type { Member, MemberGroup, UpdateMember } from "@/services/roomApi";
 
   import "./member-session.css";
 
@@ -79,7 +99,8 @@
   const props = defineProps<{
     member?: Member;
     groups?: MemberGroup[];
-    linkedSession?: Pick<Session, "id" | "name">;
+    linkedSession?: LinkedMemberSession;
+    sessionNameMaxLength?: number;
     saving: boolean;
     error: MessageDescriptor | null;
   }>();
@@ -87,24 +108,90 @@
     close: [];
     save: [memberId: string, request: UpdateMember];
   }>();
+
   const name = ref("");
   const groupId = ref<string | null>(null);
   const originalGroupId = ref<string | null>(null);
+  const sessionName = ref("");
+  const originalSessionName = ref("");
   const errors = ref<Record<string, MessageDescriptor>>({});
 
+  const effectiveSessionNameMaxLength = computed(() =>
+    normalizeSessionNameMaxLength(props.sessionNameMaxLength),
+  );
+  const canEditSessionName = computed(() =>
+    canEditMemberSessionName(props.member, props.linkedSession),
+  );
+  const readonlySessionName = computed(
+    () => props.linkedSession?.name?.trim() || t("forms.noSessionName"),
+  );
+  const sessionNameInput = computed({
+    get: () => (canEditSessionName.value ? sessionName.value : readonlySessionName.value),
+    set: (value: string) => {
+      if (canEditSessionName.value) {
+        sessionName.value = value;
+      }
+    },
+  });
+
   watch(
-    () => props.member?.id,
+    () => [props.member?.id, props.member?.sessionId] as const,
     () => {
       name.value = props.member?.name ?? "";
       originalGroupId.value = props.member?.groupId ?? null;
       groupId.value = originalGroupId.value;
+      originalSessionName.value = (props.linkedSession?.name ?? "").trim();
+      sessionName.value = originalSessionName.value;
       errors.value = {};
     },
     { immediate: true },
   );
+
+  watch(
+    () => [props.member?.name, props.member?.groupId] as const,
+    ([nextName, nextGroupId], [prevName, prevGroupId]) => {
+      if (!props.member || (nextName === prevName && nextGroupId === prevGroupId)) {
+        return;
+      }
+      if (nextName !== undefined && name.value.trim() === (prevName ?? "").trim()) {
+        name.value = nextName;
+      }
+      if (nextGroupId !== prevGroupId) {
+        originalGroupId.value = nextGroupId ?? null;
+        if (groupId.value === (prevGroupId ?? null)) {
+          groupId.value = originalGroupId.value;
+        }
+      }
+    },
+  );
+
+  watch(
+    () => props.linkedSession?.name,
+    (nextSessionName) => {
+      const normalized = (nextSessionName ?? "").trim();
+      if (sessionName.value.trim() === originalSessionName.value) {
+        sessionName.value = normalized;
+      }
+      originalSessionName.value = normalized;
+    },
+  );
+
   watch(name, (value) => {
-    if (value.trim()) {
+    if (!validateMemberName(value)) {
       delete errors.value.name;
+    }
+  });
+
+  watch(sessionName, (value) => {
+    if (
+      !validateMemberSessionName(
+        value,
+        originalSessionName.value,
+        canEditSessionName.value,
+        effectiveSessionNameMaxLength.value,
+      )
+    ) {
+      delete errors.value.sessionName;
     }
   });
 
@@ -112,19 +199,20 @@
     if (!props.member || props.saving) {
       return;
     }
-    errors.value = {};
-    if (!name.value.trim()) {
-      errors.value.name = { key: "validation.name" };
-    }
-    const groupChanged = groupId.value !== originalGroupId.value;
-    const invalidGroup =
-      groupId.value !== null && !props.groups?.some(({ id }) => id === groupId.value);
-    if (Object.keys(errors.value).length || (groupChanged && invalidGroup)) {
+    const result = validateMemberEditSubmission({
+      name: name.value,
+      groupId: groupId.value,
+      originalGroupId: originalGroupId.value,
+      groups: props.groups,
+      sessionName: sessionName.value,
+      originalSessionName: originalSessionName.value,
+      canEditSessionName: canEditSessionName.value,
+      sessionNameMaxLength: effectiveSessionNameMaxLength.value,
+    });
+    errors.value = result.errors;
+    if (!result.request) {
       return;
     }
-    emit("save", props.member.id, {
-      name: name.value.trim(),
-      ...(groupChanged ? { groupId: groupId.value } : {}),
-    });
+    emit("save", props.member.id, result.request);
   }
 </script>

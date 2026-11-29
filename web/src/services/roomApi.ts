@@ -284,9 +284,10 @@ export type CreateRoom = { name: string; workspacePath: string };
 export type UpdateRoom = { name: string; workspacePath?: string };
 export type MemberGroup = { id: string; name: string; parentGroupId: string | null };
 export type SaveMemberGroup = { name: string; parentGroupId?: string | null };
-export type UpdateMember = { name?: string; groupId?: string | null };
-export type NewMember = UpdateMember & {
+export type UpdateMember = { name?: string; groupId?: string | null; sessionName?: string };
+export type NewMember = {
   name: string;
+  groupId?: string | null;
   session:
     | { kind: "new"; model: string; runtime?: AgentRuntime; reasoningEffort?: string }
     | { kind: "existing"; id: string; runtime?: AgentRuntime };
@@ -296,6 +297,7 @@ export type Session = {
   name: string;
   provider: string;
   runtime?: AgentRuntime;
+  canRename?: boolean;
   model?: string | null;
   presence: Member["presence"];
   observedAt: string | null;

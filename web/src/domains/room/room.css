@@ -313,9 +313,6 @@
   min-width: 0;
   font: inherit;
 }
-.sidebar-tree-item.is-member .sidebar-tree-row > .member-identity {
-  flex: 1 1 auto;
-}
 .sidebar-tree-row .member-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1262,10 +1259,15 @@
   flex-shrink: 0;
   align-items: center;
   justify-content: flex-end;
+  gap: 4px;
   margin-left: auto;
 }
 .sidebar-member-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: hsl(var(--success));
+  white-space: nowrap;
 }
 .sidebar-member-status[data-presence="busy"] {
   color: hsl(var(--warning));
@@ -1273,6 +1275,17 @@
 .sidebar-member-status[data-presence="offline"],
 .sidebar-member-status[data-presence="unknown"] {
   color: hsl(var(--muted-foreground));
+}
+.sidebar-member-status[data-presence="resuming"] {
+  color: hsl(var(--primary));
+}
+.sidebar-member-status[data-presence="interrupting"] {
+  color: hsl(var(--destructive));
+}
+.sidebar-member-status .sidebar-member-status-spinner {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
 }
 .sidebar-member-action-button {
   display: inline-flex;
@@ -1290,9 +1303,13 @@
   font-weight: 400;
   white-space: nowrap;
 }
-.sidebar-member-action-button svg {
+.sidebar-member-action-button svg,
+.sidebar-member-action-button .app-spinner {
   width: 14px;
   height: 14px;
+}
+.sidebar-member-action-button:disabled[aria-busy="true"] {
+  opacity: 1;
 }
 .sidebar-member-action-button:hover:not(:disabled) {
   background: hsl(var(--foreground) / 0.06);
@@ -1339,17 +1356,17 @@
   opacity: 0;
   pointer-events: none;
 }
-.sidebar-tree-item:is(:hover, :focus-within)
+.sidebar-tree-item:is(:hover, :has(.sidebar-member-action-button:focus-visible))
   .sidebar-member-controls:has(.sidebar-member-actions)
-  .sidebar-member-status {
+  .sidebar-member-status:not([aria-busy="true"]) {
   display: none;
 }
 .sidebar-tree-item.is-folder:has(.sidebar-group-add-button):hover .sidebar-tree-row,
 .sidebar-tree-item.is-folder:has(.sidebar-group-add-button:focus-visible) .sidebar-tree-row {
   padding-right: 28px;
 }
-.sidebar-tree-item:hover .sidebar-member-actions,
-.sidebar-tree-item:focus-within .sidebar-member-actions {
+.sidebar-tree-item:is(:hover, :has(.sidebar-member-action-button:focus-visible))
+  .sidebar-member-actions {
   position: static;
   transform: none;
   opacity: 1;

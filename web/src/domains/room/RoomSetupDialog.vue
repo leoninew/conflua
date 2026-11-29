@@ -21,7 +21,7 @@
             :disabled="saving"
             :invalid="!!errors.name"
             :clear-label="t('forms.clearName')"
-            aria-describedby="setup-name-error"
+            :aria-describedby="errors.name ? 'setup-name-error' : undefined"
             autocomplete="off"
           />
           <p v-if="errors.name" id="setup-name-error" class="field-error">
@@ -81,12 +81,23 @@
           activation-mode="manual"
           class="setup-field"
         >
-          <TabsList class="member-session-tabs" :aria-label="t('setup.sessionSource')">
-            <TabsTrigger value="new" :disabled="saving">{{ t("setup.newSession") }}</TabsTrigger>
-            <TabsTrigger value="existing" :disabled="saving">{{
-              t("setup.existingSession")
-            }}</TabsTrigger>
-          </TabsList>
+          <div class="member-session-tabs-bar">
+            <TabsList class="member-session-tabs" :aria-label="t('setup.sessionSource')">
+              <TabsTrigger value="new" :disabled="saving">{{ t("setup.newSession") }}</TabsTrigger>
+              <TabsTrigger value="existing" :disabled="saving">{{
+                t("setup.existingSession")
+              }}</TabsTrigger>
+            </TabsList>
+            <AppButton
+              v-if="sessionSource === 'existing' && !sessionsLoading"
+              variant="plain"
+              class="session-reload"
+              :disabled="saving"
+              @click="$emit('reloadSessions', runtime)"
+            >
+              {{ t("setup.refreshSessions") }}
+            </AppButton>
+          </div>
           <TabsContent value="new" class="setup-field">
             <div class="setup-field-heading">
               <span id="setup-model-label">
@@ -194,15 +205,6 @@
             </p>
           </TabsContent>
           <TabsContent value="existing" class="setup-field">
-            <AppButton
-              v-if="!sessionsLoading"
-              variant="plain"
-              class="session-reload justify-self-end"
-              :disabled="saving"
-              @click="$emit('reloadSessions', runtime)"
-            >
-              {{ t("setup.refreshSessions") }}
-            </AppButton>
             <AppLoading v-if="sessionsLoading" class="session-state">{{
               t("setup.loadingSessions")
             }}</AppLoading>
@@ -230,7 +232,9 @@
                   <span class="session-candidate-name" :title="session.name">{{
                     session.name
                   }}</span>
-                  <span class="session-candidate-meta">{{ sessionStatus(session) }}</span>
+                  <span class="session-candidate-meta session-candidate-state">{{
+                    sessionStatus(session)
+                  }}</span>
                 </span>
                 <span
                   class="session-candidate-meta session-candidate-text"
@@ -332,6 +336,12 @@
   import AppLoading from "@/components/AppLoading.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import MemberGroupSelect from "@/domains/room/MemberGroupSelect.vue";
+  import { validateMemberName } from "@/domains/room/memberDisplayName";
+  import {
+    existingSessionStatusKey,
+    existingSessionUnavailableReasonKey,
+    partitionExistingSessions,
+  } from "@/domains/room/sessionCandidates";
   import {
     createModelFilterStorage,
     createNewSessionSelectionStorage,
@@ -416,12 +426,11 @@
       .filter((session) => !session.memberId)
       .sort((left, right) => right.id.localeCompare(left.id)),
   );
-  const availableSessions = computed(() =>
-    sortedSessions.value.filter((session) => session.usable),
+  const partitionedSessions = computed(() =>
+    partitionExistingSessions(sortedSessions.value, runtime.value),
   );
-  const unavailableSessions = computed(() =>
-    sortedSessions.value.filter((session) => !session.usable),
-  );
+  const availableSessions = computed(() => partitionedSessions.value.available);
+  const unavailableSessions = computed(() => partitionedSessions.value.unavailable);
   const choosingModel = computed(() => props.mode === "member" && sessionSource.value === "new");
   const sessionSelectionUnavailable = computed(
     () =>
@@ -462,30 +471,11 @@
   });
 
   function sessionStatus(session: SessionCandidate): string {
-    if (session.archived) {
-      return t("session.archived");
-    }
-    if (!session.usable) {
-      if (session.unavailableReasonCode === "session_not_connected") {
-        return t("session.notConnected");
-      }
-      if (session.unavailableReasonCode === "session_error") {
-        return t("session.error");
-      }
-      return t("session.unavailable");
-    }
-    if (session.presence === "offline") {
-      return t("sidebar.offline");
-    }
-    return t(session.presence === "busy" ? "session.busy" : "session.idle");
+    return t(existingSessionStatusKey(session, runtime.value));
   }
 
   function unavailableReason(session: SessionCandidate): string {
-    const key = `session.${session.unavailableReasonCode}`;
-    if (session.unavailableReasonCode && te(key)) {
-      return t(key);
-    }
-    return t("session.unavailableReason");
+    return t(existingSessionUnavailableReasonKey(session, runtime.value, te));
   }
 
   function joinedChannels(session: SessionCandidate): string {
@@ -688,7 +678,11 @@
     }
   });
   watch(name, (value) => {
-    if (value.trim()) {
+    if (props.mode === "member") {
+      if (!validateMemberName(value)) {
+        delete errors.value.name;
+      }
+    } else if (value.trim()) {
       delete errors.value.name;
     }
   });
@@ -732,7 +726,12 @@
       return;
     }
     errors.value = {};
-    if (!name.value.trim()) {
+    if (props.mode === "member") {
+      const nameError = validateMemberName(name.value);
+      if (nameError) {
+        errors.value.name = nameError;
+      }
+    } else if (!name.value.trim()) {
       errors.value.name = { key: "validation.name" };
     }
     if (props.mode === "room") {

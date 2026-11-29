@@ -38,10 +38,22 @@
   font-weight: 400;
 }
 
+.member-session-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid hsl(var(--border));
+}
+
+.member-session-tabs-bar .session-reload {
+  flex-shrink: 0;
+}
+
 .member-session-tabs {
   display: flex;
   gap: 12px;
-  border-bottom: 1px solid hsl(var(--border));
+  margin-bottom: -1px;
 }
 
 .member-runtime-options {
@@ -182,8 +194,13 @@
   line-height: var(--line-height-caption);
 }
 
+.session-candidate-state,
 .session-candidate-status {
   flex: none;
+  white-space: nowrap;
+}
+
+.session-candidate-status {
   padding: 0;
   border: 0;
   background: transparent;

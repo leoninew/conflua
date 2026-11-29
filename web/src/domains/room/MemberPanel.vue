@@ -114,36 +114,66 @@
                 </button>
               </template>
               <template v-else>
-                <TooltipRoot
-                  v-slot="{ open }"
-                  :disabled="Boolean(draggingKey)"
-                  ignore-non-keyboard-focus
-                >
-                  <TooltipTrigger as-child>
-                    <MemberIdentity
+                <span class="member-identity">
+                  <AppIcon
+                    :name="
+                      memberMarkerIcon(
+                        item.value.member,
+                        memberSessionRuntime(
+                          item.value.member,
+                          snapshot.members,
+                          snapshot.sessions,
+                        ),
+                      )
+                    "
+                    class="member-marker"
+                  />
+                  <TooltipRoot
+                    v-slot="{ open }"
+                    :disabled="Boolean(draggingKey)"
+                    disable-hoverable-content
+                    ignore-non-keyboard-focus
+                  >
+                    <TooltipTrigger as-child>
+                      <span class="member-name">
+                        {{
+                          memberDisplayName(
+                            item.value.member,
+                            item.value.member.id,
+                            t("member.you"),
+                          )
+                        }}
+                      </span>
+                    </TooltipTrigger>
+                    <MemberTreeTooltip
+                      v-if="open && !draggingKey"
+                      :room-id="snapshot.room.id"
+                      :channel-id="channelId"
                       :member="item.value.member"
-                      :show-session-tooltip="false"
                       :runtime="
                         memberSessionRuntime(item.value.member, snapshot.members, snapshot.sessions)
                       "
+                      :session-name="
+                        memberSessionName(item.value.member, snapshot.members, snapshot.sessions)
+                      "
+                      :snapshot-model="
+                        memberSessionModel(item.value.member, snapshot.members, snapshot.sessions)
+                      "
+                      :name-max-length="nameMaxLength"
                     />
-                  </TooltipTrigger>
-                  <MemberTreeTooltip
-                    v-if="open && !draggingKey"
-                    :room-id="snapshot.room.id"
-                    :channel-id="channelId"
-                    :member="item.value.member"
-                    :snapshot-model="
-                      memberSessionModel(item.value.member, snapshot.members, snapshot.sessions)
-                    "
-                  />
-                </TooltipRoot>
+                  </TooltipRoot>
+                </span>
                 <span v-if="item.value.member.kind === 'agent'" class="sidebar-member-controls">
                   <span
                     class="sidebar-item-meta sidebar-member-status"
-                    :data-presence="item.value.member.presence"
+                    :data-presence="memberStatus(item.value.member).presence"
+                    :aria-busy="memberStatus(item.value.member).pending || undefined"
                   >
-                    {{ t(`sidebar.${item.value.member.presence}`) }}
+                    <AppSpinner
+                      v-if="memberStatus(item.value.member).pending"
+                      class="sidebar-member-status-spinner"
+                    />
+                    {{ t(memberStatus(item.value.member).labelKey) }}
                   </span>
                   <span
                     v-if="memberRowActions(item.value.member).length"
@@ -162,9 +192,11 @@
                           :class="[action.buttonClass, action.tone ? `is-${action.tone}` : '']"
                           :disabled="action.disabled"
                           :aria-label="action.ariaLabel"
+                          :aria-busy="action.loading || undefined"
                           @click.stop="action.onClick"
                         >
-                          <AppIcon :name="action.icon" />
+                          <AppSpinner v-if="action.loading" />
+                          <AppIcon v-else :name="action.icon" />
                         </button>
                       </TooltipTrigger>
                       <TooltipPortal>
@@ -209,12 +241,23 @@
   } from "reka-ui";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import AppSpinner from "@/components/AppSpinner.vue";
   import MemberIdentity from "@/domains/room/MemberIdentity.vue";
   import MemberTreeTooltip from "@/domains/room/MemberTreeTooltip.vue";
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
-  import { memberSessionModel, memberSessionRuntime } from "@/domains/room/memberSessionName";
-  import { memberSidebarAction } from "@/domains/room/memberSidebarAction";
-  import { canOpenMemberTerminal } from "@/services/memberTerminal";
+  import { memberDisplayName } from "@/domains/room/memberDisplayName";
+  import {
+    memberMarkerIcon,
+    memberSessionModel,
+    memberSessionName,
+    memberSessionRuntime,
+  } from "@/domains/room/memberSessionName";
+  import {
+    buildMemberRowActions,
+    resolveMemberStatusView,
+    type MemberRowActionKey,
+    type MemberStatusView,
+  } from "@/domains/room/memberSidebarAction";
   import {
     buildPanelTree,
     canDragPanelNode,
@@ -243,6 +286,7 @@
     selectedGroupId?: string | null;
     interruptingMemberIds: string[];
     resumingMemberIds: string[];
+    nameMaxLength?: number;
   }>();
   const emit = defineEmits<{
     addMember: [];
@@ -344,76 +388,56 @@
   }
 
   type MemberRowAction = {
-    key: "terminal" | "interrupt" | "edit" | "resume" | "delete";
+    key: MemberRowActionKey;
     icon: "terminal" | "stop" | "edit" | "refresh" | "trash";
     buttonClass: string;
     tone?: "primary" | "destructive";
     label: string;
     ariaLabel: string;
     disabled: boolean;
+    loading?: boolean;
     onClick: () => void;
   };
 
+  function memberStatus(member: Member): MemberStatusView {
+    return resolveMemberStatusView(member, props.resumingMemberIds, props.interruptingMemberIds);
+  }
+
+  function triggerMemberRowAction(key: MemberRowActionKey, member: Member): void {
+    switch (key) {
+      case "terminal":
+        emit("openTerminal", member);
+        return;
+      case "interrupt":
+        emit("interrupt", member);
+        return;
+      case "edit":
+        emit("editMember", member);
+        return;
+      case "resume":
+        emit("resume", member);
+        return;
+      case "delete":
+        emit("deleteMember", member);
+    }
+  }
+
   function memberRowActions(member: Member): MemberRowAction[] {
-    const actions: MemberRowAction[] = [];
-    if (canOpenMemberTerminal(member)) {
-      actions.push({
-        key: "terminal",
-        icon: "terminal",
-        buttonClass: "sidebar-member-terminal-button",
-        label: t("terminal.open"),
-        ariaLabel: t("terminal.openMember", { name: member.name }),
-        disabled: false,
-        onClick: () => emit("openTerminal", member),
-      });
-    }
-    const sidebarAction = memberSidebarAction(member);
-    if (sidebarAction === "interrupt") {
-      actions.push({
-        key: "interrupt",
-        icon: "stop",
-        buttonClass: "sidebar-member-interrupt-button",
-        tone: "destructive",
-        label: t("sidebar.interrupt"),
-        ariaLabel: t("sidebar.interruptMember", { name: member.name }),
-        disabled: props.busy || props.interruptingMemberIds.includes(member.id),
-        onClick: () => emit("interrupt", member),
-      });
-    } else if (sidebarAction) {
-      if (sidebarAction === "edit-delete") {
-        actions.push({
-          key: "edit",
-          icon: "edit",
-          buttonClass: "sidebar-member-edit-button",
-          label: t("common.edit"),
-          ariaLabel: t("details.editMember", { name: member.name }),
-          disabled: props.busy,
-          onClick: () => emit("editMember", member),
-        });
-      } else if (sidebarAction === "resume-delete") {
-        actions.push({
-          key: "resume",
-          icon: "refresh",
-          buttonClass: "sidebar-member-resume-button",
-          tone: "primary",
-          label: t("sidebar.resume"),
-          ariaLabel: t("sidebar.resumeMember", { name: member.name }),
-          disabled: props.busy || props.resumingMemberIds.includes(member.id),
-          onClick: () => emit("resume", member),
-        });
-      }
-      actions.push({
-        key: "delete",
-        icon: "trash",
-        buttonClass: "sidebar-member-delete-button",
-        tone: "destructive",
-        label: t("common.delete"),
-        ariaLabel: t("details.deleteMember", { name: member.name }),
-        disabled: props.busy,
-        onClick: () => emit("deleteMember", member),
-      });
-    }
-    return actions;
+    return buildMemberRowActions(member, {
+      busy: props.busy,
+      resumingMemberIds: props.resumingMemberIds,
+      interruptingMemberIds: props.interruptingMemberIds,
+    }).map((action) => ({
+      key: action.key,
+      icon: action.icon,
+      buttonClass: action.buttonClass,
+      tone: action.tone,
+      label: t(action.labelKey),
+      ariaLabel: t(action.ariaLabelKey, { name: member.name }),
+      disabled: action.disabled,
+      loading: action.loading,
+      onClick: () => triggerMemberRowAction(action.key, member),
+    }));
   }
 
   function addToFolder(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): void {

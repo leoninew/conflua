@@ -128,24 +128,7 @@
         <section v-if="member.kind === 'agent'" class="message-detail-section">
           <h3>{{ memberRuntimeHeading(member) }}</h3>
           <dl class="detail-message-meta">
-            <template v-if="member.sessionId">
-              <dt>{{ t("details.codexSessionId") }}</dt>
-              <dd class="detail-copyable-id">
-                <AppTooltip :text="member.sessionId">
-                  <span tabindex="0">{{ member.sessionId }}</span>
-                </AppTooltip>
-                <button
-                  type="button"
-                  class="icon-button"
-                  :aria-label="t('details.copyCodexId')"
-                  :title="t('details.copyCodexId')"
-                  @click="copyCodexId(member.sessionId)"
-                >
-                  <AppIcon name="copy" />
-                </button>
-              </dd>
-            </template>
-            <dt>{{ t("details.codexSessionName") }}</dt>
+            <dt>{{ t("details.codex") }}</dt>
             <dd
               class="detail-session-name"
               :title="sessionName(member) ?? t('member.sessionUnavailable')"
@@ -168,6 +151,21 @@
                 :title="memberModelSummary.reasoningEffort.title"
               >
                 {{ memberReasoningEffortText }}
+              </dd>
+              <dt>{{ t("details.codexSessionId") }}</dt>
+              <dd class="detail-copyable-id">
+                <AppTooltip :text="member.sessionId">
+                  <span tabindex="0">{{ member.sessionId }}</span>
+                </AppTooltip>
+                <button
+                  type="button"
+                  class="icon-button"
+                  :aria-label="t('details.copyCodexId')"
+                  :title="t('details.copyCodexId')"
+                  @click="copyCodexId(member.sessionId)"
+                >
+                  <AppIcon name="copy" />
+                </button>
               </dd>
               <template v-if="canOpenMemberTerminal(member)">
                 <dt>{{ t("terminal.label") }}</dt>

@@ -2,7 +2,12 @@
   <div
     ref="root"
     class="app-input"
-    :class="{ 'is-multiline': multiline, 'is-invalid': invalid, 'is-disabled': disabled }"
+    :class="{
+      'is-multiline': multiline,
+      'is-invalid': invalid,
+      'is-disabled': disabled,
+      'is-readonly': readonly,
+    }"
   >
     <Primitive
       v-bind="$attrs"
@@ -84,7 +89,7 @@
   );
 
   function updateValue(event: Event): void {
-    if (!composing.value) {
+    if (!composing.value && !props.readonly) {
       model.value = (event.target as HTMLInputElement | HTMLTextAreaElement).value;
     }
   }
@@ -131,3 +136,15 @@
 
   defineExpose({ focus, selection, setSelection });
 </script>
+
+<style>
+  .app-input.is-readonly {
+    background: hsl(var(--muted) / 0.5);
+  }
+
+  .app-input.is-readonly .app-input-control {
+    padding-right: 10px;
+    color: hsl(var(--muted-foreground));
+    cursor: default;
+  }
+</style>

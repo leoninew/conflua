@@ -9,7 +9,6 @@
         hide-when-detached
         :aria-label="description"
       >
-        <p class="member-tree-tooltip-name">{{ name }}</p>
         <dl class="member-tree-tooltip-fields">
           <template v-for="field in fields" :key="field.label">
             <dt>{{ field.label }}</dt>
@@ -26,18 +25,23 @@
   import { computed } from "vue";
   import { useI18n } from "vue-i18n";
 
+  import { truncateMemberName } from "@/domains/room/memberDisplayName";
   import {
     describeMemberModel,
     isModelEligibleMember,
     useSessionModels,
   } from "@/domains/room/useSessionModels";
-  import type { Member } from "@/services/roomApi";
+  import type { AgentRuntime, Member } from "@/services/roomApi";
+  import { isAgentRuntime, RUNTIME_REGISTRY } from "@/services/runtimeRegistry";
 
   const props = defineProps<{
     roomId: string;
     channelId?: string;
     member: Member;
+    runtime?: AgentRuntime;
+    sessionName?: string;
     snapshotModel?: string;
+    nameMaxLength?: number;
   }>();
   const { t, te } = useI18n();
   const modelMember = computed(() =>
@@ -49,10 +53,18 @@
     () => modelMember.value,
     { notifyOnReadError: false },
   );
-  const name = computed(() => {
-    const characters = Array.from(props.member.name);
-    return characters.length > 60 ? `${characters.slice(0, 60).join("")}…` : props.member.name;
+  const resolvedRuntime = computed<AgentRuntime | undefined>(() => {
+    if (props.runtime) {
+      return props.runtime;
+    }
+    return isAgentRuntime(props.member.activitySource) ? props.member.activitySource : undefined;
   });
+  const runtimeText = computed(() =>
+    resolvedRuntime.value
+      ? t(RUNTIME_REGISTRY[resolvedRuntime.value].labelKey)
+      : t("models.unknown"),
+  );
+  const sessionText = computed(() => props.sessionName?.trim() || t("member.sessionUnavailable"));
   const summary = computed(() =>
     describeMemberModel({
       eligible: Boolean(modelMember.value),
@@ -72,6 +84,11 @@
     return effort.state === "loading" ? t("common.loading") : t("models.unknown");
   });
   const fields = computed(() => [
+    { label: t("setup.agentRuntime"), value: runtimeText.value },
+    {
+      label: t("details.codex"),
+      value: truncateMemberName(sessionText.value, props.nameMaxLength),
+    },
     {
       label: t("models.label"),
       value:
@@ -82,7 +99,7 @@
     { label: t("models.reasoningEffort"), value: effortText.value },
   ]);
   const description = computed(() =>
-    [name.value, ...fields.value.map(({ label, value }) => `${label}: ${value}`)].join(". "),
+    fields.value.map(({ label, value }) => `${label}: ${value}`).join(". "),
   );
 </script>
 
@@ -93,6 +110,7 @@
   }
 
   :global(.member-tree-tooltip) {
+    pointer-events: none;
     min-width: min(220px, calc(100vw - 24px));
     max-width: min(320px, calc(100vw - 24px));
     padding: 10px 12px;
@@ -104,11 +122,6 @@
     line-height: var(--line-height-body);
     overflow-wrap: anywhere;
     box-shadow: 0 4px 16px hsl(222 30% 10% / 0.12);
-  }
-
-  .member-tree-tooltip-name {
-    margin: 0 0 8px;
-    font-weight: 600;
   }
 
   .member-tree-tooltip-fields {

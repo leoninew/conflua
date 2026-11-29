@@ -181,6 +181,9 @@ export default {
   forms: {
     editMember: "Edit member",
     linkedSession: "Linked session",
+    sessionName: "Session name",
+    clearSessionName: "Clear session name",
+    sessionNameReadonly: "This agent does not support renaming sessions",
     noSessionName: "Session name unavailable",
     unboundSession: "No session bound",
     bindSession: "Bind session",
@@ -225,8 +228,12 @@ export default {
     moveNode: "Drag to reorder or move groups, or click the handle to edit",
     interruptMember: "Interrupt {name}",
     interrupt: "Interrupt",
+    interrupting: "Interrupting...",
+    interruptingMember: "Interrupting {name}",
     resumeMember: "Resume {name}",
     resume: "Resume",
+    resuming: "Resuming...",
+    resumingMember: "Resuming {name}",
     noMembers: "No members",
     reorder: "Drag to reorder, or use the up and down arrow keys",
     available: "Idle",
@@ -250,6 +257,9 @@ export default {
   },
   validation: {
     name: "Enter a name.",
+    memberNameNoWhitespace: "Member name cannot contain spaces",
+    sessionName: "Enter a session name",
+    sessionNameTooLong: "Session name cannot exceed {max} characters",
     path: "Enter a workspace path.",
     absolutePath: "Enter an absolute workspace path.",
     session: "Choose a session to bind.",
@@ -335,6 +345,10 @@ export default {
     session_resume_rejected: "The resume request was not accepted. Refresh session status.",
     session_resume_unavailable:
       "Unable to resume the session. Check the runtime status and try again.",
+    session_rename_unsupported: "This agent runtime does not support renaming sessions.",
+    session_rename_rejected: "Could not rename the session. Confirm it is available and try again.",
+    session_name_too_long: "Session name exceeds the maximum length.",
+    member_update_partial: "Member changes were saved, but the session name could not be updated.",
     clear: "Could not clear the channel. Try again.",
     save: "Could not save. Try again.",
     remove: "Could not delete. Try again.",
@@ -486,6 +500,10 @@ export default {
     session_error: "This session has an error. Resolve it in Codex and refresh.",
     session_not_connected:
       "The shared daemon has not loaded this session, so its running state is unknown. Open it through the shared daemon, then refresh.",
+    antigravityOffline:
+      "This Antigravity session is offline and not currently hosted by this server.",
+    antigravityNotConnected:
+      "This hosted Antigravity session is currently unavailable. Check Antigravity CLI configuration and refresh.",
   },
   room: {
     connecting: "Connecting to workspace",

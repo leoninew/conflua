@@ -1,6 +1,19 @@
 import { apiClient } from "@/services/api";
 
-export async function fetchAppInfo(): Promise<{ version: string | null }> {
-  const { data } = await apiClient.get<{ version: string | null }>("/api/app", { timeout: 5000 });
+export type AppInfo = {
+  version: string | null;
+  sessionNameMaxLength?: number;
+};
+
+export const DEFAULT_SESSION_NAME_MAX_LENGTH = 40;
+
+export function normalizeSessionNameMaxLength(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 500
+    ? value
+    : DEFAULT_SESSION_NAME_MAX_LENGTH;
+}
+
+export async function fetchAppInfo(): Promise<AppInfo> {
+  const { data } = await apiClient.get<AppInfo>("/api/app", { timeout: 5000 });
   return data;
 }

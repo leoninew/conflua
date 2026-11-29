@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { memberSidebarAction } from "@/domains/room/memberSidebarAction";
+import {
+  buildMemberRowActions,
+  memberSidebarAction,
+  resolveMemberStatusView,
+} from "@/domains/room/memberSidebarAction";
+import { createAppI18n, type ResolvedLanguage } from "@/i18n";
 import { canOpenMemberTerminal } from "@/services/memberTerminal";
 import type { Member } from "@/services/roomApi";
 
@@ -48,5 +53,73 @@ describe("member sidebar actions", () => {
     expect(canOpenMemberTerminal({ ...members[0], sessionId: null })).toBe(false);
     expect(canOpenMemberTerminal({ ...members[0], deletedAt: "2026-11-29T00:00:00Z" })).toBe(false);
     expect(canOpenMemberTerminal(members[3])).toBe(false);
+  });
+
+  it.each([
+    {
+      action: "resume",
+      presence: "offline",
+      pending: "resuming",
+      locale: "zh-CN",
+      pendingLabel: "恢复中…",
+      pendingAriaLabel: "正在恢复 Agent",
+      idleLabel: "离线",
+    },
+    {
+      action: "interrupt",
+      presence: "busy",
+      pending: "interrupting",
+      locale: "en",
+      pendingLabel: "Interrupting...",
+      pendingAriaLabel: "Interrupting Agent",
+      idleLabel: "Busy",
+    },
+  ] as const)("computes pending and cleared $action row status and actions", (scenario) => {
+    const member: Member = {
+      ...roomFixture().members[0],
+      name: "Agent",
+      presence: scenario.presence,
+    };
+    const i18n = createAppI18n(scenario.locale satisfies ResolvedLanguage);
+    const t = i18n.global.t;
+    const pendingOptions = {
+      resumingMemberIds: scenario.action === "resume" ? [member.id] : [],
+      interruptingMemberIds: scenario.action === "interrupt" ? [member.id] : [],
+    };
+
+    const pendingStatus = resolveMemberStatusView(
+      member,
+      pendingOptions.resumingMemberIds,
+      pendingOptions.interruptingMemberIds,
+    );
+    expect(pendingStatus.presence).toBe(scenario.pending);
+    expect(pendingStatus.pending).toBe(true);
+    expect(t(pendingStatus.labelKey)).toBe(scenario.pendingLabel);
+
+    const pendingActions = buildMemberRowActions(member, pendingOptions);
+    const primaryAction = pendingActions.find((item) => item.key === scenario.action);
+    expect(primaryAction).toBeDefined();
+    expect(primaryAction?.disabled).toBe(true);
+    expect(primaryAction?.loading).toBe(true);
+    expect(t(primaryAction!.labelKey)).toBe(scenario.pendingLabel);
+    expect(t(primaryAction!.ariaLabelKey, { name: member.name })).toBe(scenario.pendingAriaLabel);
+
+    if (scenario.action === "resume") {
+      const deleteAction = pendingActions.find((item) => item.key === "delete");
+      expect(deleteAction?.disabled).toBe(true);
+    }
+
+    const clearedStatus = resolveMemberStatusView(member);
+    expect(clearedStatus.presence).toBe(scenario.presence);
+    expect(clearedStatus.pending).toBe(false);
+    expect(t(clearedStatus.labelKey)).toBe(scenario.idleLabel);
+
+    const clearedActions = buildMemberRowActions(member);
+    const clearedPrimary = clearedActions.find((item) => item.key === scenario.action);
+    expect(clearedPrimary?.disabled).toBe(false);
+    expect(clearedPrimary?.loading).toBe(false);
+    expect(t(clearedPrimary!.ariaLabelKey, { name: member.name })).not.toBe(
+      scenario.pendingAriaLabel,
+    );
   });
 });

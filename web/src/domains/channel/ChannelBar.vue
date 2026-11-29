@@ -9,10 +9,7 @@
       <div v-if="defaultChannel" class="sidebar-node sidebar-node-fixed">
         <RouterLink
           v-slot="{ href }"
-          :to="{
-            name: 'channel',
-            params: { roomId: defaultChannel.roomId, channelId: defaultChannel.id },
-          }"
+          :to="{ name: 'channel', params: { channelId: defaultChannel.id } }"
           custom
         >
           <a
@@ -61,7 +58,7 @@
           </button>
           <RouterLink
             v-slot="{ href }"
-            :to="{ name: 'channel', params: { roomId: item.roomId, channelId: item.id } }"
+            :to="{ name: 'channel', params: { channelId: item.id } }"
             custom
           >
             <a

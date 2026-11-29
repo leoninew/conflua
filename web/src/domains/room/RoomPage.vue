@@ -44,6 +44,7 @@
           :selected-group-id="selectedGroupId"
           :interrupting-member-ids="interruptingMemberIds"
           :resuming-member-ids="resumingMemberIds"
+          :name-max-length="sessionNameMaxLength"
           @reorder="treeOrder = $event"
           @move-member-group="moveMemberToGroup"
           @move-group="moveGroupToParent"
@@ -270,7 +271,8 @@
   />
   <MemberEditDialog
     :member="editingMember"
-    :linked-session="snapshot?.sessions.find((session) => session.id === editingMember?.sessionId)"
+    :linked-session="editingLinkedSession"
+    :session-name-max-length="sessionNameMaxLength"
     :groups="orderedGroups"
     :saving="saving"
     :error="setupError"
@@ -385,6 +387,11 @@
   import { useDelayedSkeleton } from "@/domains/room/useDelayedSkeleton";
   import { ApiClientError, describeApiError, isUnknownWrite } from "@/services/api";
   import type { GroupRemovalPartial, SessionBinding } from "@/services/api";
+  import {
+    DEFAULT_SESSION_NAME_MAX_LENGTH,
+    fetchAppInfo,
+    normalizeSessionNameMaxLength,
+  } from "@/services/appInfoApi";
   import { roomCacheKey } from "@/services/cacheKeys";
   import {
     addRoomMember,
@@ -599,6 +606,24 @@
   );
   const setupMode = ref<"member">();
   const editingMember = ref<Member>();
+  const sessionNameMaxLength = ref(DEFAULT_SESSION_NAME_MAX_LENGTH);
+  const editingLinkedSession = computed(() => {
+    const member = editingMember.value;
+    const currentSnapshot = snapshot.value;
+    if (!member?.sessionId || !currentSnapshot) {
+      return undefined;
+    }
+    const matched = currentSnapshot.sessions.find((session) => session.id === member.sessionId);
+    if (!matched) {
+      return undefined;
+    }
+    return {
+      ...matched,
+      runtime:
+        matched.runtime ??
+        memberSessionRuntime(member, currentSnapshot.members, currentSnapshot.sessions),
+    };
+  });
   const terminalMemberId = ref<string>();
   const terminalMember = computed(() => {
     const memberId = terminalMemberId.value;
@@ -1737,8 +1762,19 @@
     const roomId = currentRoomId.value;
     const channelId = currentChannelId.value;
     await saveSetup(async () => {
-      const result = await updateRoomMember(roomId, memberId, request, channelId);
-      applyResourceChange(result.metadata, channelId);
+      try {
+        const result = await updateRoomMember(roomId, memberId, request, channelId);
+        applyResourceChange(result.metadata, channelId);
+      } catch (caught) {
+        if (caught instanceof ApiClientError && caught.code === "member_update_partial") {
+          await refreshMemberTreeMetadata(roomId, channelId);
+          const updated = snapshot.value?.members.find((candidate) => candidate.id === memberId);
+          if (updated && editingMember.value?.id === memberId) {
+            editingMember.value = updated;
+          }
+        }
+        throw caught;
+      }
     }, "notice.memberSaved");
   }
 
@@ -2015,5 +2051,17 @@
     }
   });
 
-  onMounted(initialize);
+  async function loadAppConfig(): Promise<void> {
+    try {
+      const info = await fetchAppInfo();
+      sessionNameMaxLength.value = normalizeSessionNameMaxLength(info.sessionNameMaxLength);
+    } catch {
+      sessionNameMaxLength.value = DEFAULT_SESSION_NAME_MAX_LENGTH;
+    }
+  }
+
+  onMounted(() => {
+    void loadAppConfig();
+    void initialize();
+  });
 </script>

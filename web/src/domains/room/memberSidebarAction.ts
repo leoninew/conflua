@@ -1,7 +1,35 @@
+import { canOpenMemberTerminal } from "@/services/memberTerminal";
 import type { Member } from "@/services/roomApi";
 
 export type MemberSidebarAction =
   "interrupt" | "edit-delete" | "resume-delete" | "delete" | undefined;
+
+export type MemberPendingPresence = "resuming" | "interrupting";
+
+export type MemberStatusView = {
+  presence: Member["presence"] | MemberPendingPresence;
+  pending: boolean;
+  labelKey: string;
+};
+
+export type MemberRowActionKey = "terminal" | "interrupt" | "edit" | "resume" | "delete";
+
+export type MemberRowActionDescriptor = {
+  key: MemberRowActionKey;
+  icon: "terminal" | "stop" | "edit" | "refresh" | "trash";
+  buttonClass: string;
+  tone?: "primary" | "destructive";
+  labelKey: string;
+  ariaLabelKey: string;
+  disabled: boolean;
+  loading?: boolean;
+};
+
+export type MemberRowActionOptions = {
+  busy?: boolean;
+  resumingMemberIds?: readonly string[];
+  interruptingMemberIds?: readonly string[];
+};
 
 export function memberSidebarAction(member: Member): MemberSidebarAction {
   if (member.kind !== "agent" || member.deletedAt) {
@@ -20,4 +48,104 @@ export function memberSidebarAction(member: Member): MemberSidebarAction {
     return "edit-delete";
   }
   return undefined;
+}
+
+export function resolveMemberPendingPresence(
+  memberId: string,
+  resumingMemberIds: readonly string[] = [],
+  interruptingMemberIds: readonly string[] = [],
+): MemberPendingPresence | undefined {
+  if (resumingMemberIds.includes(memberId)) {
+    return "resuming";
+  }
+  if (interruptingMemberIds.includes(memberId)) {
+    return "interrupting";
+  }
+  return undefined;
+}
+
+export function resolveMemberStatusView(
+  member: Pick<Member, "id" | "presence">,
+  resumingMemberIds: readonly string[] = [],
+  interruptingMemberIds: readonly string[] = [],
+): MemberStatusView {
+  const pending = resolveMemberPendingPresence(member.id, resumingMemberIds, interruptingMemberIds);
+  const presence = pending ?? member.presence;
+  return {
+    presence,
+    pending: Boolean(pending),
+    labelKey: `sidebar.${presence}`,
+  };
+}
+
+export function buildMemberRowActions(
+  member: Member,
+  options: MemberRowActionOptions = {},
+): MemberRowActionDescriptor[] {
+  const busy = Boolean(options.busy);
+  const isResuming = options.resumingMemberIds?.includes(member.id) ?? false;
+  const isInterrupting = options.interruptingMemberIds?.includes(member.id) ?? false;
+  const actions: MemberRowActionDescriptor[] = [];
+
+  if (canOpenMemberTerminal(member)) {
+    actions.push({
+      key: "terminal",
+      icon: "terminal",
+      buttonClass: "sidebar-member-terminal-button",
+      labelKey: "terminal.open",
+      ariaLabelKey: "terminal.openMember",
+      disabled: false,
+    });
+  }
+
+  const sidebarAction = memberSidebarAction(member);
+  if (sidebarAction === "interrupt") {
+    actions.push({
+      key: "interrupt",
+      icon: "stop",
+      buttonClass: "sidebar-member-interrupt-button",
+      tone: "destructive",
+      labelKey: isInterrupting ? "sidebar.interrupting" : "sidebar.interrupt",
+      ariaLabelKey: isInterrupting ? "sidebar.interruptingMember" : "sidebar.interruptMember",
+      disabled: busy || isInterrupting,
+      loading: isInterrupting,
+    });
+    return actions;
+  }
+
+  if (sidebarAction === "edit-delete") {
+    actions.push({
+      key: "edit",
+      icon: "edit",
+      buttonClass: "sidebar-member-edit-button",
+      labelKey: "common.edit",
+      ariaLabelKey: "details.editMember",
+      disabled: busy,
+    });
+  } else if (sidebarAction === "resume-delete") {
+    actions.push({
+      key: "resume",
+      icon: "refresh",
+      buttonClass: "sidebar-member-resume-button",
+      tone: "primary",
+      labelKey: isResuming ? "sidebar.resuming" : "sidebar.resume",
+      ariaLabelKey: isResuming ? "sidebar.resumingMember" : "sidebar.resumeMember",
+      disabled: busy || isResuming,
+      loading: isResuming,
+    });
+  }
+
+  if (sidebarAction) {
+    actions.push({
+      key: "delete",
+      icon: "trash",
+      buttonClass: "sidebar-member-delete-button",
+      tone: "destructive",
+      labelKey: "common.delete",
+      ariaLabelKey: "details.deleteMember",
+      disabled: busy || isResuming,
+    });
+  }
+
+  return actions;
 }
