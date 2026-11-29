@@ -44,6 +44,11 @@ class AgentRuntimeConfigProvider(Protocol):
 
 
 @runtime_checkable
+class ActivityCallbackSupport(Protocol):
+    def set_activity_callback(self, callback: Callable[[str], None] | None) -> None: ...
+
+
+@runtime_checkable
 class ExternalQueueSupport(Protocol):
     def enqueue(
         self, thread_id: str, client_message_id: str, request: QueueRequest

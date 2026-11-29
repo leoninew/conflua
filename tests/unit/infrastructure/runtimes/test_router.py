@@ -1,5 +1,5 @@
 from collections.abc import Callable, Sequence
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -216,6 +216,34 @@ class _FakeAntigravityAdapter:
 
     def close(self) -> None:
         self.closed = True
+
+
+class _CallbackCodexAdapter(_FakeCodexAdapter):
+    def __init__(self) -> None:
+        super().__init__()
+        self.set_activity_callback = Mock()
+
+
+class _CallbackAntigravityAdapter(_FakeAntigravityAdapter):
+    def __init__(self) -> None:
+        super().__init__()
+        self.set_activity_callback = Mock()
+
+
+@pytest.mark.parametrize("agy_supports_callback", [True, False])
+def test_runtime_router_sets_and_clears_activity_callback_on_supporting_adapters(
+    agy_supports_callback: bool,
+) -> None:
+    codex = _CallbackCodexAdapter()
+    agy = _CallbackAntigravityAdapter() if agy_supports_callback else _FakeAntigravityAdapter()
+    router = RuntimeRouter({"codex": codex, "antigravity": agy})
+    callback = Mock()
+
+    router.set_activity_callback(callback)
+    router.set_activity_callback(None)
+    assert codex.set_activity_callback.call_args_list == [call(callback), call(None)]
+    if isinstance(agy, _CallbackAntigravityAdapter):
+        assert agy.set_activity_callback.call_args_list == [call(callback), call(None)]
 
 
 def test_runtime_router_dispatches_sessions_delivery_and_external_queue_by_runtime() -> None:

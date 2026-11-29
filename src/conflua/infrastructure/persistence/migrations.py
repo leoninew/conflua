@@ -9,8 +9,8 @@ from sqlalchemy.engine import Connection
 
 from conflua.resources import resource_root
 
-MIGRATION_HEAD = "baseline_20261128"
-UPGRADEABLE_REVISIONS: set[str] = set()
+MIGRATION_HEAD = "relax_session_runtime_20261129"
+UPGRADEABLE_REVISIONS = {"baseline_20261128"}
 
 
 def check_database_revision(connection: Connection, *, for_migration: bool = False) -> None:

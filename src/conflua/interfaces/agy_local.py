@@ -43,7 +43,7 @@ def _directory_matches(session: SessionInfo, working_path: str) -> bool:
 
 def list_models() -> list[dict[str, object]]:
     from conflua.application.errors.members import SessionUnavailableError
-    from conflua.infrastructure.antigravity.errors import (
+    from conflua.infrastructure.acp.errors import (
         AcpConfigurationError,
         AcpDisconnectedError,
         AcpRejectedError,
@@ -68,7 +68,7 @@ def list_models() -> list[dict[str, object]]:
 def list_sessions(cwd: str = ".") -> list[dict[str, str | None]]:
     from conflua.application.errors.members import SessionUnavailableError
     from conflua.domain.rooms.rules import normalize_workspace_path
-    from conflua.infrastructure.antigravity.errors import (
+    from conflua.infrastructure.acp.errors import (
         AcpConfigurationError,
         AcpDisconnectedError,
         AcpRejectedError,
@@ -105,7 +105,7 @@ def list_sessions(cwd: str = ".") -> list[dict[str, str | None]]:
 
 def get_session(session_id: UUID, cwd: str | None = None) -> dict[str, str | None]:
     from conflua.application.errors.members import SessionUnavailableError
-    from conflua.infrastructure.antigravity.errors import (
+    from conflua.infrastructure.acp.errors import (
         AcpConfigurationError,
         AcpDisconnectedError,
         AcpRejectedError,

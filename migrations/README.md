@@ -17,15 +17,15 @@ $env:CONFLUA_PROFILE = 'dev'
 uv run --locked python -m conflua.migrate
 ```
 
-默认数据库为 `data/conflua.db`。服务启动和显式迁移命令都会执行当前 Alembic 链；已在当前基线版本（`baseline_20261128`）的数据库不执行变更。不要用 `alembic stamp` 绕过版本检查。
+默认数据库为 `data/conflua.db`。服务启动和显式迁移命令都会执行当前 Alembic 链。`baseline_20261128` 数据库可直接升级，已在 `relax_session_runtime_20261129` 的数据库无需迁移。不要用 `alembic stamp` 绕过版本检查。
 
 ## 当前基线与历史数据
 
-当前仓库仅维护合并压缩后的单一基线 `0001_baseline`（`baseline_20261128`），直接创建全部 13 张正式业务表及约束（包含多运行时字段 `sessions.runtime` 与 `deliveries.submission_method` 的 `prompt` 取值）。
+空库先执行 `0001_baseline`（`baseline_20261128`），再执行 `0002_relax_session_runtime`（`relax_session_runtime_20261129`）。第二步在现有事务内延迟外键检查，重建 `sessions` 并校验外键完整性。新约束 `length(trim(runtime)) > 0` 保留运行时非空校验，支持的运行时仍由应用层决定。
 
 代码中不维护早期历史 revision 的在线升级路径：
 
-- **新环境 / 清空重建**：备份旧文件后指向新的空数据库与图片目录，服务启动或 `make migrate` 会自动按 `0001_baseline` 初始化。
+- **新环境 / 清空重建**：备份旧文件后指向新的空数据库与图片目录，服务启动或 `make migrate` 会执行完整迁移链。
 - **保留历史数据**：停机备份现有 `conflua.db`（确保无伴随 `-wal`/`-shm`/`-journal`）与同级 `rooms/` 图片目录后，按当前基线 DDL 进行离线转换，再切换至新版本。
 
 ## 修改结构

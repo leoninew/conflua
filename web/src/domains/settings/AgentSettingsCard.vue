@@ -50,22 +50,21 @@
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import { translateMessage } from "@/i18n";
   import type { MessageDescriptor } from "@/i18n";
-  import type { AntigravityPermission, CodexPermission } from "@/services/preferencesApi";
+  import type { AgentPreferences } from "@/services/preferencesApi";
+  import type { AgentRuntime } from "@/services/roomApi";
+  import { RUNTIME_REGISTRY } from "@/services/runtimeRegistry";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
 
-  const props = defineProps<{ runtime: "codex" | "antigravity"; sectionId: string }>();
+  const props = defineProps<{ runtime: AgentRuntime; sectionId: string }>();
 
   const { t } = useI18n();
   const preferences = usePreferencesStore();
   const toasts = useToastsStore();
 
-  const currentConfig = computed(() =>
-    props.runtime === "codex" ? preferences.agents.codex : preferences.agents.antigravity,
-  );
-  const sectionTitle = computed(() =>
-    props.runtime === "codex" ? t("settings.codexSection") : t("settings.antigravitySection"),
-  );
+  const descriptor = computed(() => RUNTIME_REGISTRY[props.runtime]);
+  const currentConfig = computed(() => preferences.agents[props.runtime]);
+  const sectionTitle = computed(() => t(descriptor.value.settingsSectionKey));
   const pathInputId = computed(() => `settings-${props.runtime}-path`);
   const pathErrorId = computed(() => `settings-${props.runtime}-path-error`);
   const permissionInputId = computed(() => `settings-${props.runtime}-permission`);
@@ -83,18 +82,7 @@
   );
 
   const permissionOptions = computed<AppSelectOption[]>(() =>
-    props.runtime === "codex"
-      ? [
-          { value: "full-access", label: t("settings.permissions.codex.fullAccess") },
-          { value: "workspace-write", label: t("settings.permissions.codex.workspaceWrite") },
-          { value: "read-only", label: t("settings.permissions.codex.readOnly") },
-        ]
-      : [
-          { value: "full-access", label: t("settings.permissions.antigravity.fullAccess") },
-          { value: "sandbox-auto", label: t("settings.permissions.antigravity.sandboxAuto") },
-          { value: "accept-edits", label: t("settings.permissions.antigravity.acceptEdits") },
-          { value: "plan", label: t("settings.permissions.antigravity.plan") },
-        ],
+    descriptor.value.permissions.map(({ value, labelKey }) => ({ value, label: t(labelKey) })),
   );
 
   watch(
@@ -111,19 +99,9 @@
     }
   });
 
-  async function savePatch(patch: {
-    path?: string;
-    permission?: CodexPermission | AntigravityPermission;
-  }): Promise<void> {
+  async function savePatch(patch: Partial<AgentPreferences[AgentRuntime]>): Promise<void> {
     failedHere.value = false;
-    const saved =
-      props.runtime === "codex"
-        ? await preferences.saveAgents({
-            codex: patch as { path?: string; permission?: CodexPermission },
-          })
-        : await preferences.saveAgents({
-            antigravity: patch as { path?: string; permission?: AntigravityPermission },
-          });
+    const saved = await preferences.saveAgents({ [props.runtime]: patch });
     if (saved) {
       toasts.success({ key: "settings.agentsSaved" });
     } else {
@@ -152,10 +130,11 @@
     if (controlsDisabled.value || value === currentConfig.value.permission) {
       return;
     }
-    if (!permissionOptions.value.some((option) => option.value === value)) {
+    const option = descriptor.value.permissions.find((entry) => entry.value === value);
+    if (!option) {
       return;
     }
-    await savePatch({ permission: value as CodexPermission | AntigravityPermission });
+    await savePatch({ permission: option.value });
   }
 </script>
 

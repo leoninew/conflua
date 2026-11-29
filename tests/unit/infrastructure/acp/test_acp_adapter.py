@@ -1,0 +1,281 @@
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from conflua.application.dto.delivery import DirectReceipt, QueueRequest
+from conflua.application.dto.session_models import UpdateSessionModel
+from conflua.application.errors.members import SessionCreationRejectedError
+from conflua.domain.rooms.models import AgentRuntime
+from conflua.infrastructure.acp.adapter import AcpLaunchConfig, AcpRuntimeAdapter
+from conflua.infrastructure.acp.dialect import AcpOpenState, apply_config_option_mode
+from conflua.infrastructure.acp.errors import AcpConfigurationError
+from conflua.infrastructure.acp.models import AcpModelOption
+from conflua.infrastructure.acp.rpc import AcpRpcClient
+
+
+class StubAdapterDialect:
+    runtime: AgentRuntime = "antigravity"
+    display_name: str = "DemoACP"
+    unavailable_error_code: str = "demo_acp_unavailable"
+
+    def __init__(self, cli_models: tuple[AcpModelOption, ...] = ()) -> None:
+        self._cli_models = cli_models
+        self.cli_calls = 0
+
+    def build_resume_params(
+        self,
+        session_id: str,
+        cwd: str,
+        mcp_server: dict[str, Any],
+        *,
+        system_prompt_append: str,
+    ) -> dict[str, Any]:
+        return {
+            "sessionId": session_id,
+            "cwd": cwd,
+            "mcpServers": [mcp_server],
+            "promptAppend": system_prompt_append,
+        }
+
+    def parse_open_state(
+        self,
+        init_result: dict[str, Any],
+        resume_result: dict[str, Any],
+    ) -> AcpOpenState:
+        del init_result
+        raw_models = resume_result.get("models")
+        if not isinstance(raw_models, dict):
+            return AcpOpenState()
+        current = raw_models.get("currentModelId")
+        items = raw_models.get("availableModels")
+        available = tuple(
+            AcpModelOption(
+                model_id=item["modelId"],
+                name=item["name"],
+                supported_reasoning_efforts=tuple(item.get("efforts", ())),
+            )
+            for item in (items if isinstance(items, list) else [])
+            if isinstance(item, dict)
+        )
+        return AcpOpenState(
+            current_model_id=current if isinstance(current, str) else None,
+            available_models=available,
+        )
+
+    def apply_mode(self, rpc: AcpRpcClient, session_id: str, mode: str) -> None:
+        apply_config_option_mode(rpc, session_id, mode)
+
+    def apply_model_and_effort(
+        self,
+        rpc: AcpRpcClient,
+        session_id: str,
+        state: AcpOpenState,
+        *,
+        model: str | None,
+        reasoning_effort: str | None,
+    ) -> AcpOpenState:
+        current_model = state.current_model_id
+        current_effort = state.current_reasoning_effort
+        if model is not None and model != current_model:
+            rpc.call("session/set_model", {"sessionId": session_id, "modelId": model})
+            current_model = model
+        if reasoning_effort is not None and reasoning_effort != current_effort:
+            rpc.call(
+                "session/set_config_option",
+                {"sessionId": session_id, "configId": "thought_level", "value": reasoning_effort},
+            )
+            current_effort = reasoning_effort
+        return replace(
+            state,
+            current_model_id=current_model,
+            current_reasoning_effort=current_effort,
+        )
+
+    def load_cli_models(self, command: Sequence[str], timeout: float) -> tuple[AcpModelOption, ...]:
+        del command, timeout
+        self.cli_calls += 1
+        return self._cli_models
+
+
+class ScriptedGenericRpc:
+    def __init__(
+        self,
+        command: Sequence[str],
+        timeout: float,
+        *,
+        env: Mapping[str, str] | None = None,
+        on_notification: Callable[[str, dict[str, Any]], None] | None = None,
+        on_request: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+        on_close: Callable[[], None] | None = None,
+        fail_start: Exception | None = None,
+        allocated_id: str = "44444444-4444-4444-4444-444444444444",
+    ) -> None:
+        self.command = list(command)
+        self.timeout = timeout
+        self.env = env
+        self.on_notification = on_notification
+        self.on_request = on_request
+        self.on_close = on_close
+        self.fail_start = fail_start
+        self.allocated_id = allocated_id
+        self.alive = False
+        self.counter = 0
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.futures: list[Future[dict[str, Any]]] = []
+
+    @property
+    def is_alive(self) -> bool:
+        return self.alive
+
+    def start(self) -> None:
+        if self.fail_start is not None:
+            raise self.fail_start
+        self.alive = True
+
+    def call(
+        self, method: str, params: dict[str, Any], *, timeout: float | None = None
+    ) -> dict[str, Any]:
+        del timeout
+        self.calls.append((method, dict(params)))
+        if method == "initialize":
+            return {"protocolVersion": 1}
+        if method == "session/new":
+            return {"sessionId": self.allocated_id}
+        if method == "session/resume":
+            return {
+                "sessionId": params["sessionId"],
+                "models": {
+                    "currentModelId": "model-a",
+                    "availableModels": [
+                        {"modelId": "model-a", "name": "Model A", "efforts": ["low", "high"]},
+                        {"modelId": "model-b", "name": "Model B", "efforts": ["medium"]},
+                    ],
+                },
+            }
+        if method == "session/list":
+            return {"sessions": []}
+        return {}
+
+    def send_request(
+        self, method: str, params: dict[str, Any]
+    ) -> tuple[int, Future[dict[str, Any]]]:
+        self.counter += 1
+        self.calls.append((method, dict(params)))
+        future: Future[dict[str, Any]] = Future()
+        self.futures.append(future)
+        return self.counter, future
+
+    def notify(self, method: str, params: dict[str, Any]) -> None:
+        self.calls.append((method, dict(params)))
+
+    def close(self) -> None:
+        self.alive = False
+
+
+def test_acp_runtime_adapter_lifecycle_activity_callback_and_models(tmp_path: Path) -> None:
+    launched: list[ScriptedGenericRpc] = []
+    dialect = StubAdapterDialect(
+        cli_models=(AcpModelOption(model_id="cli-model", name="CLI Model"),)
+    )
+
+    def factory(command: Sequence[str], timeout: float, **kwargs: Any) -> ScriptedGenericRpc:
+        rpc = ScriptedGenericRpc(command, timeout, **kwargs)
+        launched.append(rpc)
+        return rpc
+
+    adapter = AcpRuntimeAdapter(
+        dialect,
+        launch_provider=lambda: AcpLaunchConfig(
+            base_command=("demo-cli", "acp"),
+            worker_command=("demo-cli", "acp", "--worker"),
+            timeout=10.0,
+            acp_mode="auto",
+        ),
+        conflua_url="http://127.0.0.1:9081",
+        rpc_factory=factory,  # type: ignore[arg-type]
+    )
+    events: list[str] = []
+    try:
+        # CLI models fallback + cache before any worker opens
+        models = adapter.list_models()
+        assert [m.model for m in models] == ["cli-model"]
+        assert adapter.list_models() == models
+        assert dialect.cli_calls == 1
+
+        info = adapter.create_session(str(tmp_path), "model-a", reasoning_effort="low")
+        assert info.id == "44444444-4444-4444-4444-444444444444"
+        assert info.model == "model-a"
+        assert info.reasoning_effort == "low"
+        assert launched[-1].command == ["demo-cli", "acp", "--worker"]
+
+        # Register activity callback AFTER worker opened; dynamic forwarding still fires it
+        adapter.set_activity_callback(events.append)
+        receipt = adapter.submit(
+            info.id,
+            "msg-1",
+            QueueRequest(text="Hello ACP", workspace_path=str(tmp_path)),
+        )
+        assert isinstance(receipt, DirectReceipt)
+        launched[-1].futures[0].set_result({"stopReason": "end_turn"})
+        assert events == [info.id]
+
+        # Update model via adapter
+        updated = adapter.update_model(
+            info.id,
+            UpdateSessionModel(session_id=info.id, model="model-b", reasoning_effort="medium"),
+        )
+        assert updated.current_model == "model-b"
+        assert updated.current_reasoning_effort == "medium"
+
+        # Connected sessions & skill discovery
+        assert [s.id for s in adapter.connected_sessions(frozenset({info.id}))] == [info.id]
+        assert launched[-1].on_notification is not None
+        launched[-1].on_notification(
+            "session/update",
+            {
+                "sessionId": info.id,
+                "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [{"name": "lint", "description": "Run lint"}],
+                },
+            },
+        )
+        skills = adapter.list_skills(str(tmp_path))
+        assert [skill.name for skill in skills.skills] == ["lint"]
+    finally:
+        adapter.close()
+    assert not launched[-1].is_alive
+
+
+def test_acp_runtime_adapter_uses_dialect_unavailable_error_code(tmp_path: Path) -> None:
+    dialect = StubAdapterDialect()
+
+    def failing_factory(
+        command: Sequence[str], timeout: float, **kwargs: Any
+    ) -> ScriptedGenericRpc:
+        return ScriptedGenericRpc(
+            command,
+            timeout,
+            fail_start=AcpConfigurationError("bad binary"),
+            **kwargs,
+        )
+
+    adapter = AcpRuntimeAdapter(
+        dialect,
+        launch_provider=lambda: AcpLaunchConfig(
+            base_command=("demo-cli",),
+            worker_command=("demo-cli",),
+            timeout=5.0,
+        ),
+        rpc_factory=failing_factory,  # type: ignore[arg-type]
+    )
+    with pytest.raises(SessionCreationRejectedError) as exc_info:
+        adapter.create_session(str(tmp_path), "model-a")
+    assert exc_info.value.code == "demo_acp_unavailable"
+    assert "DemoACP" in str(exc_info.value)

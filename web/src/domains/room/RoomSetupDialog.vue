@@ -64,13 +64,14 @@
             aria-labelledby="setup-runtime-label"
             :disabled="saving || newSessionCreated"
           >
-            <RadioGroupItem value="codex" class="member-runtime-option">
-              <AppIcon name="codex" class="runtime-option-icon" />
-              {{ t("setup.runtimeCodex") }}
-            </RadioGroupItem>
-            <RadioGroupItem value="antigravity" class="member-runtime-option">
-              <AppIcon name="antigravity" class="runtime-option-icon" />
-              {{ t("setup.runtimeAntigravity") }}
+            <RadioGroupItem
+              v-for="item in AGENT_RUNTIMES"
+              :key="item.id"
+              :value="item.id"
+              class="member-runtime-option"
+            >
+              <AppIcon :name="item.icon" class="runtime-option-icon" />
+              {{ t(item.labelKey) }}
             </RadioGroupItem>
           </RadioGroupRoot>
         </div>
@@ -348,6 +349,7 @@
     SessionModelOption,
     UpdateRoom,
   } from "@/services/roomApi";
+  import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 
   import "./member-session.css";
 

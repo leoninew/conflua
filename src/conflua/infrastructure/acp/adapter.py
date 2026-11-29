@@ -1,0 +1,647 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from threading import Lock
+from time import monotonic
+from typing import Any
+from uuid import UUID
+
+from conflua.application.dto.capabilities import McpCatalog, SkillCatalog, SkillOption
+from conflua.application.dto.delivery import DirectReceipt, QueueRequest
+from conflua.application.dto.members import ClosedSession, MemberInterruptResult, SessionInfo
+from conflua.application.dto.session_models import (
+    SessionModelCatalog,
+    SessionModelOption,
+    UpdateSessionModel,
+)
+from conflua.application.errors.delivery import (
+    SubmissionDeferredError,
+    SubmissionRejectedError,
+    SubmissionUnknownError,
+)
+from conflua.application.errors.members import (
+    SessionCloseRejectedError,
+    SessionCloseUnknownError,
+    SessionCreationRejectedError,
+    SessionCreationUnknownError,
+    SessionInterruptRejectedError,
+    SessionModelRejectedError,
+    SessionUnavailableError,
+)
+from conflua.application.runtimes.ports import SubmissionReceipt
+from conflua.domain.rooms.models import AgentRuntime
+from conflua.domain.rooms.rules import normalize_workspace_identity, same_session_id
+from conflua.infrastructure.acp.dialect import AcpDialect
+from conflua.infrastructure.acp.errors import (
+    AcpConfigurationError,
+    AcpDisconnectedError,
+    AcpRejectedError,
+)
+from conflua.infrastructure.acp.models import (
+    AcpCommandOption,
+    AcpModelOption,
+    AcpSessionSummary,
+    parse_session_summary,
+)
+from conflua.infrastructure.acp.rpc import AcpRpcClient
+from conflua.infrastructure.acp.session import ManagedAcpSession
+from conflua.infrastructure.runtimes.hosted import build_conflua_mcp_server
+
+logger = logging.getLogger(__name__)
+
+MODEL_CACHE_TTL_SECONDS = 30.0
+
+
+@dataclass(frozen=True)
+class AcpLaunchConfig:
+    base_command: tuple[str, ...]
+    worker_command: tuple[str, ...]
+    timeout: float
+    acp_mode: str | None = None
+
+
+class AcpRuntimeAdapter:
+    """Protocol-generic AgentRuntimeAdapter backed by hosted ACP session workers."""
+
+    def __init__(
+        self,
+        dialect: AcpDialect,
+        *,
+        launch_provider: Callable[[], AcpLaunchConfig],
+        conflua_url: str = "http://127.0.0.1:9081",
+        rpc_factory: Callable[..., AcpRpcClient] = AcpRpcClient,
+        on_activity_change: Callable[[str], None] | None = None,
+    ) -> None:
+        self._dialect = dialect
+        self.runtime: AgentRuntime = dialect.runtime
+        self._launch_provider = launch_provider
+        self._conflua_url = conflua_url.rstrip("/")
+        self._rpc_factory = rpc_factory
+        self._on_activity_change = on_activity_change
+
+        self._lock = Lock()
+        self._workers: dict[str, ManagedAcpSession] = {}
+        self._known_cwds: dict[str, str] = {}
+        self._known_names: dict[str, str] = {}
+        self._models_cache: tuple[float, tuple[AcpModelOption, ...]] | None = None
+
+    def set_activity_callback(self, callback: Callable[[str], None] | None) -> None:
+        self._on_activity_change = callback
+
+    def _notify_activity_change(self, session_id: str) -> None:
+        callback = self._on_activity_change
+        if callback is not None:
+            callback(session_id)
+
+    def _mcp_server_spec(self, session_id: str) -> dict[str, Any]:
+        return build_conflua_mcp_server(session_id, self._conflua_url)
+
+    def _metadata_rpc(self) -> AcpRpcClient:
+        launch = self._launch_provider()
+        kwargs: dict[str, Any] = {}
+        if self._rpc_factory is AcpRpcClient:
+            kwargs["runtime_label"] = self._dialect.display_name
+        rpc = self._rpc_factory(list(launch.base_command), launch.timeout, **kwargs)
+        rpc.start()
+        try:
+            rpc.call(
+                "initialize",
+                {
+                    "protocolVersion": 1,
+                    "clientCapabilities": {},
+                    "clientInfo": {"name": "conflua", "version": "0.1.0"},
+                },
+            )
+            return rpc
+        except BaseException:
+            rpc.close()
+            raise
+
+    def _list_summaries(self, working_path: str | None = None) -> list[AcpSessionSummary]:
+        params: dict[str, Any] = {}
+        if working_path is not None:
+            params["cwd"] = working_path
+        rpc = self._metadata_rpc()
+        try:
+            result = rpc.call("session/list", params)
+        finally:
+            rpc.close()
+        raw_sessions = result.get("sessions")
+        if not isinstance(raw_sessions, list):
+            raise AcpDisconnectedError(f"Missing {self._dialect.display_name} session list")
+        summaries: list[AcpSessionSummary] = []
+        expected_cwd = (
+            normalize_workspace_identity(working_path) if working_path is not None else None
+        )
+        for row in raw_sessions:
+            summary = parse_session_summary(row)
+            if summary is None:
+                continue
+            if expected_cwd is not None:
+                if summary.cwd is None:
+                    continue
+                try:
+                    if normalize_workspace_identity(summary.cwd) != expected_cwd:
+                        continue
+                except ValueError:
+                    continue
+            with self._lock:
+                if summary.cwd is not None:
+                    self._known_cwds[summary.session_id] = summary.cwd
+                self._known_names[summary.session_id] = summary.title
+            summaries.append(summary)
+        return summaries
+
+    def _allocate_session(self, working_path: str) -> str:
+        rpc = self._metadata_rpc()
+        try:
+            created = rpc.call("session/new", {"cwd": working_path, "mcpServers": []})
+            raw_id = created.get("sessionId")
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                raise AcpDisconnectedError(
+                    f"{self._dialect.display_name} session/new did not return a sessionId"
+                )
+            session_id = str(UUID(raw_id.strip()))
+            rpc.call("session/close", {"sessionId": session_id})
+            return session_id
+        finally:
+            rpc.close()
+
+    def _open_worker(
+        self,
+        session_id: str,
+        cwd: str,
+        *,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
+    ) -> ManagedAcpSession:
+        launch = self._launch_provider()
+        with self._lock:
+            initial_name = self._known_names.get(session_id, "未命名会话")
+        worker = ManagedAcpSession(
+            session_id,
+            cwd,
+            launch.worker_command,
+            launch.timeout,
+            dialect=self._dialect,
+            mcp_server=self._mcp_server_spec(session_id),
+            acp_mode=launch.acp_mode,
+            initial_name=initial_name,
+            rpc_factory=self._rpc_factory,
+            on_activity_change=self._notify_activity_change,
+        )
+        worker.open(model=model, reasoning_effort=reasoning_effort)
+        with self._lock:
+            previous = self._workers.pop(session_id, None)
+            self._workers[session_id] = worker
+            self._known_cwds[session_id] = cwd
+            if worker.available_models:
+                self._models_cache = (monotonic(), worker.available_models)
+        if previous is not None:
+            previous.close(close_remote=False)
+        return worker
+
+    def _ensure_worker(self, session_id: str, cwd: str | None = None) -> ManagedAcpSession:
+        with self._lock:
+            existing = self._workers.get(session_id)
+            if existing is not None and existing.is_alive:
+                return existing
+            resolved_cwd = cwd or self._known_cwds.get(session_id)
+        if resolved_cwd is None:
+            summary = self._find_summary(session_id)
+            if summary is None or summary.cwd is None:
+                raise SessionUnavailableError(
+                    f"无法定位 {self._dialect.display_name} 会话工作目录",
+                    code="session_not_found",
+                )
+            resolved_cwd = summary.cwd
+        return self._open_worker(session_id, resolved_cwd)
+
+    def _find_summary(self, session_id: str) -> AcpSessionSummary | None:
+        for summary in self._list_summaries(None):
+            if same_session_id(summary.session_id, session_id):
+                return summary
+        return None
+
+    # -- AgentRuntimeAdapter: Sessions -------------------------------------
+
+    def list_sessions(self, working_path: str | None = None) -> list[SessionInfo]:
+        summaries = self._list_summaries(working_path)
+        result: dict[str, SessionInfo] = {}
+        with self._lock:
+            workers = dict(self._workers)
+        for summary in summaries:
+            worker = workers.get(summary.session_id)
+            if worker is not None and worker.is_alive:
+                result[summary.session_id] = worker.snapshot()
+            else:
+                result[summary.session_id] = SessionInfo(
+                    id=summary.session_id,
+                    provider=self.runtime,
+                    name=summary.title,
+                    status="idle",
+                    archived=False,
+                    cwd=summary.cwd,
+                    runtime=self.runtime,
+                )
+        expected_cwd = (
+            normalize_workspace_identity(working_path) if working_path is not None else None
+        )
+        for sid, worker in workers.items():
+            if sid in result or not worker.is_alive:
+                continue
+            info = worker.snapshot()
+            if expected_cwd is not None and (
+                info.cwd is None or normalize_workspace_identity(info.cwd) != expected_cwd
+            ):
+                continue
+            result[sid] = info
+        return list(result.values())
+
+    def find_session(self, session_id: str) -> SessionInfo | None:
+        with self._lock:
+            worker = self._workers.get(session_id)
+        if worker is not None and worker.is_alive:
+            return worker.snapshot()
+        summary = self._find_summary(session_id)
+        if summary is None:
+            return None
+        return SessionInfo(
+            id=session_id,
+            provider=self.runtime,
+            name=summary.title,
+            status="idle",
+            archived=False,
+            cwd=summary.cwd,
+            runtime=self.runtime,
+        )
+
+    def connected_sessions(self, session_ids: frozenset[str]) -> list[SessionInfo]:
+        if not session_ids:
+            return []
+        result: list[SessionInfo] = []
+        with self._lock:
+            workers = dict(self._workers)
+        for sid in sorted(session_ids):
+            worker = workers.get(sid)
+            if worker is not None and worker.is_alive:
+                result.append(worker.snapshot())
+        return result
+
+    def create_session(
+        self,
+        working_path: str,
+        model: str,
+        *,
+        reasoning_effort: str | None = None,
+    ) -> SessionInfo:
+        session_id: str | None = None
+        attempted = False
+        try:
+            attempted = True
+            session_id = self._allocate_session(working_path)
+            worker = self._open_worker(
+                session_id, working_path, model=model, reasoning_effort=reasoning_effort
+            )
+            return worker.snapshot()
+        except (SessionCreationRejectedError, SessionCreationUnknownError):
+            raise
+        except AcpRejectedError as exc:
+            raise SessionCreationRejectedError(
+                f"{self._dialect.display_name} 拒绝创建会话：{exc}",
+                code="session_create_rejected",
+            ) from exc
+        except (AcpConfigurationError, FileNotFoundError, PermissionError) as exc:
+            raise SessionCreationRejectedError(
+                f"{self._dialect.display_name} CLI 启动配置不可用",
+                code=self._dialect.unavailable_error_code,
+            ) from exc
+        except Exception as exc:
+            if not attempted:
+                raise SessionCreationRejectedError(
+                    f"{self._dialect.display_name} CLI 不可用",
+                    code=self._dialect.unavailable_error_code,
+                ) from exc
+            raise SessionCreationUnknownError(
+                f"{self._dialect.display_name} 会话创建结果待确认，请先查询会话，不要重复创建",
+                session_id=session_id,
+            ) from exc
+
+    def close_session(self, session_id: str) -> ClosedSession:
+        with self._lock:
+            worker = self._workers.pop(session_id, None)
+        try:
+            if worker is not None:
+                worker.close(close_remote=True)
+                return ClosedSession(session_id=session_id, status="closed")
+            summary = self._find_summary(session_id)
+            if summary is None:
+                raise SessionCloseRejectedError(
+                    f"{self._dialect.display_name} 中不存在该会话或会话已失效",
+                    session_id=session_id,
+                    code="session_not_found",
+                )
+            return ClosedSession(session_id=session_id, status="closed")
+        except (SessionCloseRejectedError, SessionCloseUnknownError):
+            raise
+        except (AcpConfigurationError, FileNotFoundError, PermissionError) as exc:
+            raise SessionCloseRejectedError(
+                f"{self._dialect.display_name} CLI 启动配置不可用",
+                session_id=session_id,
+                code=self._dialect.unavailable_error_code,
+            ) from exc
+        except Exception as exc:
+            raise SessionCloseUnknownError(
+                f"{self._dialect.display_name} 会话关闭结果待确认，请先查询原会话",
+                session_id=session_id,
+            ) from exc
+
+    def inspect(self, session_id: str) -> SessionInfo:
+        info = self.find_session(session_id)
+        if info is None:
+            raise SessionUnavailableError(
+                f"无法读取 {self._dialect.display_name} 会话，请刷新后重试",
+                code="session_metadata_unavailable",
+            )
+        return info
+
+    def inspect_sessions(
+        self,
+        session_ids: Sequence[str],
+        *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict[str, SessionInfo | Exception]:
+        unique_ids = list(dict.fromkeys(session_ids))
+        if not unique_ids or (cancelled is not None and cancelled()):
+            return {}
+        results: dict[str, SessionInfo | Exception] = {}
+        missing: list[str] = []
+        with self._lock:
+            workers = dict(self._workers)
+        for sid in unique_ids:
+            worker = workers.get(sid)
+            if worker is not None and worker.is_alive:
+                results[sid] = worker.snapshot()
+            else:
+                missing.append(sid)
+        if not missing or (cancelled is not None and cancelled()):
+            return results
+        try:
+            summaries = {s.session_id: s for s in self._list_summaries(None)}
+        except Exception as exc:
+            for sid in missing:
+                results[sid] = exc
+            return results
+        for sid in missing:
+            summary = summaries.get(sid)
+            if summary is None:
+                results[sid] = SessionUnavailableError(
+                    f"{self._dialect.display_name} 会话不存在", code="session_not_found"
+                )
+            else:
+                results[sid] = SessionInfo(
+                    id=sid,
+                    provider=self.runtime,
+                    name=summary.title,
+                    status="idle",
+                    archived=False,
+                    cwd=summary.cwd,
+                    runtime=self.runtime,
+                )
+        return results
+
+    def interrupt(self, session_id: str) -> MemberInterruptResult:
+        with self._lock:
+            worker = self._workers.get(session_id)
+        if worker is None or not worker.is_alive:
+            return MemberInterruptResult(status="not_running")
+        try:
+            return worker.cancel()
+        except AcpRejectedError as exc:
+            raise SessionInterruptRejectedError(
+                f"{self._dialect.display_name} 拒绝打断请求：{exc}",
+                code="session_interrupt_rejected",
+            ) from exc
+        except Exception as exc:
+            raise SessionUnavailableError(
+                f"无法确认 {self._dialect.display_name} 轮次已打断，请检查会话状态",
+                code="session_interrupt_unknown",
+            ) from exc
+
+    # -- AgentRuntimeAdapter: Models ---------------------------------------
+
+    def _load_models(self) -> tuple[AcpModelOption, ...]:
+        now = monotonic()
+        with self._lock:
+            for worker in self._workers.values():
+                if worker.is_alive and worker.available_models:
+                    self._models_cache = (now, worker.available_models)
+                    return worker.available_models
+            if (
+                self._models_cache is not None
+                and now - self._models_cache[0] < MODEL_CACHE_TTL_SECONDS
+            ):
+                return self._models_cache[1]
+        launch = self._launch_provider()
+        parsed = self._dialect.load_cli_models(launch.base_command, launch.timeout)
+        with self._lock:
+            self._models_cache = (monotonic(), parsed)
+        return parsed
+
+    @staticmethod
+    def _model_options(models: Sequence[AcpModelOption]) -> list[SessionModelOption]:
+        return [
+            SessionModelOption(
+                id=model.model_id,
+                model=model.model_id,
+                display_name=model.name,
+                description="",
+                default_reasoning_effort=model.default_reasoning_effort,
+                supported_reasoning_efforts=list(model.supported_reasoning_efforts),
+            )
+            for model in models
+        ]
+
+    def list_models(self) -> list[SessionModelOption]:
+        try:
+            return self._model_options(self._load_models())
+        except Exception as exc:
+            raise SessionUnavailableError(
+                f"无法读取 {self._dialect.display_name} 模型列表",
+                code="session_model_unavailable",
+            ) from exc
+
+    def model_catalog(self, session_id: str) -> SessionModelCatalog:
+        try:
+            worker = self._ensure_worker(session_id)
+            models = worker.available_models or self._load_models()
+            return SessionModelCatalog(
+                session_id=session_id,
+                provider=self.runtime,
+                current_model=worker.current_model_id,
+                current_reasoning_effort=worker.current_reasoning_effort,
+                models=self._model_options(models),
+            )
+        except (SessionModelRejectedError, SessionUnavailableError):
+            raise
+        except Exception as exc:
+            raise SessionUnavailableError(
+                f"无法读取 {self._dialect.display_name} 会话模型",
+                code="session_model_unavailable",
+            ) from exc
+
+    def update_model(self, session_id: str, request: UpdateSessionModel) -> SessionModelCatalog:
+        if request.session_id != session_id:
+            raise SessionModelRejectedError("成员会话已变化", code="session_binding_changed")
+        attempted = False
+        try:
+            worker = self._ensure_worker(session_id)
+            models = worker.available_models or self._load_models()
+            selected = next((m for m in models if m.model_id == request.model), None)
+            if models and selected is None:
+                raise SessionModelRejectedError(
+                    "模型已不可用，请刷新列表", code="session_model_not_available"
+                )
+            if (
+                request.reasoning_effort is not None
+                and selected is not None
+                and selected.supported_reasoning_efforts
+                and request.reasoning_effort not in selected.supported_reasoning_efforts
+            ):
+                raise SessionModelRejectedError(
+                    "推理强度不受当前模型支持，请刷新列表", code="session_model_update_rejected"
+                )
+            needs_model = worker.current_model_id != request.model
+            needs_effort = (
+                request.reasoning_effort is not None
+                and worker.current_reasoning_effort != request.reasoning_effort
+            )
+            if needs_model or needs_effort:
+                attempted = True
+                worker.set_model(request.model, reasoning_effort=request.reasoning_effort)
+            return SessionModelCatalog(
+                session_id=session_id,
+                provider=self.runtime,
+                current_model=worker.current_model_id,
+                current_reasoning_effort=worker.current_reasoning_effort,
+                models=self._model_options(models),
+            )
+        except (SessionModelRejectedError, SessionUnavailableError):
+            raise
+        except AcpRejectedError as exc:
+            raise SessionModelRejectedError(
+                "模型切换请求未被接受", code="session_model_update_rejected"
+            ) from exc
+        except Exception as exc:
+            raise SessionUnavailableError(
+                "模型切换结果待确认" if attempted else "无法读取会话模型",
+                code="session_model_update_unknown" if attempted else "session_model_unavailable",
+            ) from exc
+
+    # -- AgentRuntimeAdapter: Delivery -------------------------------------
+
+    @staticmethod
+    def _prompt_blocks(request: QueueRequest) -> list[dict[str, Any]]:
+        prefix_lines: list[str] = []
+        skill_names = [cap.name for cap in request.capabilities if cap.type == "skill"]
+        if skill_names:
+            prefix_lines.append("技能参考：" + " ".join(f"/{name}" for name in skill_names))
+        mcp_names = [cap.name for cap in request.capabilities if cap.type == "mcp_server"]
+        if mcp_names:
+            prefix_lines.append("MCP 参考：" + ", ".join(mcp_names))
+        body = "\n".join(prefix_lines) + "\n\n" + request.text if prefix_lines else request.text
+        blocks: list[dict[str, Any]] = [{"type": "text", "text": body}]
+        for image in request.images:
+            image_path = Path(image.path)
+            if not image_path.is_file():
+                continue
+            encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
+            blocks.append(
+                {
+                    "type": "image",
+                    "mimeType": image.media_type,
+                    "data": encoded,
+                }
+            )
+        return blocks
+
+    def submit(
+        self, session_id: str, client_message_id: str, request: QueueRequest
+    ) -> SubmissionReceipt:
+        sent = False
+        try:
+            worker = self._ensure_worker(session_id, cwd=request.workspace_path)
+            blocks = self._prompt_blocks(request)
+            sent = True
+            turn_id = worker.submit_prompt(blocks)
+            return DirectReceipt(item_id=client_message_id, turn_id=turn_id)
+        except (SubmissionDeferredError, SubmissionRejectedError, SubmissionUnknownError):
+            raise
+        except (AcpConfigurationError, FileNotFoundError, PermissionError) as exc:
+            if not sent:
+                raise SubmissionRejectedError(
+                    f"{self._dialect.display_name} 启动配置无效、文件缺失或没有执行权限",
+                    "prompt",
+                ) from exc
+            raise SubmissionUnknownError(
+                f"{self._dialect.display_name} submission result is uncertain", "prompt"
+            ) from exc
+        except AcpRejectedError as exc:
+            raise SubmissionRejectedError(str(exc), "prompt") from exc
+        except (AcpDisconnectedError, TimeoutError, ConnectionError, OSError) as exc:
+            if not sent:
+                raise SubmissionDeferredError(
+                    f"提交前 {self._dialect.display_name} 通道暂时不可用，稍后重试"
+                ) from exc
+            raise SubmissionUnknownError(
+                f"{self._dialect.display_name} submission result is uncertain", "prompt"
+            ) from exc
+        except Exception as exc:
+            if not sent:
+                raise SubmissionRejectedError(
+                    "Validation failed before submission", "prompt"
+                ) from exc
+            raise SubmissionUnknownError(
+                f"{self._dialect.display_name} submission result is uncertain", "prompt"
+            ) from exc
+
+    # -- AgentRuntimeAdapter: Capabilities & Lifecycle ---------------------
+
+    def list_skills(self, workspace_path: str, *, force_reload: bool = False) -> SkillCatalog:
+        del workspace_path, force_reload
+        commands: tuple[AcpCommandOption, ...] = ()
+        with self._lock:
+            for worker in self._workers.values():
+                if worker.is_alive and worker.available_commands:
+                    commands = worker.available_commands
+                    break
+        skills = [
+            SkillOption(
+                id="skill-" + hashlib.sha256(f"{self.runtime}:{cmd.name}".encode()).hexdigest(),
+                name=cmd.name,
+                display_name=cmd.name,
+                description=cmd.description,
+                scope="user",
+                source="user",
+                plugin_id=None,
+                enabled=True,
+            )
+            for cmd in commands
+        ]
+        return SkillCatalog(skills=skills, errors=[])
+
+    def list_mcp_servers(self, session_id: str) -> McpCatalog:
+        del session_id
+        return McpCatalog(servers=[])
+
+    def close(self) -> None:
+        with self._lock:
+            workers = list(self._workers.values())
+            self._workers.clear()
+        for worker in workers:
+            worker.close(close_remote=False)

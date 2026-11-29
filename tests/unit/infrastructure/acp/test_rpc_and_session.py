@@ -4,14 +4,100 @@ import sys
 import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
+from dataclasses import replace
 from threading import Event
 from typing import Any
 
 import pytest
 
-from conflua.infrastructure.antigravity.errors import AcpRejectedError
-from conflua.infrastructure.antigravity.rpc import AcpRpcClient
-from conflua.infrastructure.antigravity.session import ManagedAcpSession
+from conflua.domain.rooms.models import AgentRuntime
+from conflua.infrastructure.acp.dialect import AcpOpenState, apply_config_option_mode
+from conflua.infrastructure.acp.errors import AcpConfigurationError, AcpRejectedError
+from conflua.infrastructure.acp.models import AcpModelOption
+from conflua.infrastructure.acp.rpc import AcpRpcClient, resolve_acp_command
+from conflua.infrastructure.acp.session import ManagedAcpSession
+
+
+class StubDialect:
+    runtime: AgentRuntime = "antigravity"
+    display_name: str = "DemoACP"
+    unavailable_error_code: str = "demo_unavailable"
+
+    def build_resume_params(
+        self,
+        session_id: str,
+        cwd: str,
+        mcp_server: dict[str, Any],
+        *,
+        system_prompt_append: str,
+    ) -> dict[str, Any]:
+        return {
+            "sessionId": session_id,
+            "cwd": cwd,
+            "mcpServers": [mcp_server],
+            "systemPromptAppend": system_prompt_append,
+        }
+
+    def parse_open_state(
+        self,
+        init_result: dict[str, Any],
+        resume_result: dict[str, Any],
+    ) -> AcpOpenState:
+        del init_result
+        raw_models = resume_result.get("models")
+        if not isinstance(raw_models, dict):
+            return AcpOpenState()
+        current = raw_models.get("currentModelId")
+        items = raw_models.get("availableModels")
+        available = tuple(
+            AcpModelOption(model_id=item["modelId"], name=item["name"])
+            for item in (items if isinstance(items, list) else [])
+            if isinstance(item, dict)
+        )
+        return AcpOpenState(
+            current_model_id=current if isinstance(current, str) else None,
+            available_models=available,
+        )
+
+    def apply_mode(self, rpc: AcpRpcClient, session_id: str, mode: str) -> None:
+        apply_config_option_mode(rpc, session_id, mode)
+
+    def apply_model_and_effort(
+        self,
+        rpc: AcpRpcClient,
+        session_id: str,
+        state: AcpOpenState,
+        *,
+        model: str | None,
+        reasoning_effort: str | None,
+    ) -> AcpOpenState:
+        current_model = state.current_model_id
+        current_effort = state.current_reasoning_effort
+        if model is not None and model != current_model:
+            rpc.call("session/set_model", {"sessionId": session_id, "modelId": model})
+            current_model = model
+        if reasoning_effort is not None and reasoning_effort != current_effort:
+            rpc.call(
+                "session/set_config_option",
+                {"sessionId": session_id, "configId": "thought_level", "value": reasoning_effort},
+            )
+            current_effort = reasoning_effort
+        return replace(
+            state,
+            current_model_id=current_model,
+            current_reasoning_effort=current_effort,
+        )
+
+    def load_cli_models(self, command: Sequence[str], timeout: float) -> tuple[AcpModelOption, ...]:
+        del command, timeout
+        return ()
+
+
+def test_resolve_acp_command_uses_runtime_label_for_errors() -> None:
+    with pytest.raises(AcpConfigurationError, match="DemoACP ACP command cannot be blank"):
+        resolve_acp_command([], runtime_label="DemoACP")
+    with pytest.raises(AcpConfigurationError, match="native DemoACP CLI"):
+        resolve_acp_command(["demo.ps1"], runtime_label="DemoACP")
 
 
 def test_acp_rpc_client_stdio_roundtrip_notifications_and_server_requests() -> None:
@@ -83,6 +169,7 @@ def test_acp_rpc_client_stdio_roundtrip_notifications_and_server_requests() -> N
         timeout=5.0,
         on_notification=on_notify,
         on_request=on_server_request,
+        runtime_label="DemoACP",
     ) as client:
         init = client.call("initialize", {"protocolVersion": 1})
         assert init == {"protocolVersion": 1}
@@ -139,10 +226,10 @@ class FakeAcpRpcClient:
             return {
                 "sessionId": params["sessionId"],
                 "models": {
-                    "currentModelId": "gemini-3-flash",
+                    "currentModelId": "demo-flash",
                     "availableModels": [
-                        {"modelId": "gemini-3-flash", "name": "Gemini 3 Flash"},
-                        {"modelId": "gemini-3-pro", "name": "Gemini 3 Pro"},
+                        {"modelId": "demo-flash", "name": "Demo Flash"},
+                        {"modelId": "demo-pro", "name": "Demo Pro"},
                     ],
                 },
             }
@@ -181,10 +268,11 @@ def _open_session(
     session = ManagedAcpSession(
         session_id="11111111-1111-1111-1111-111111111111",
         cwd="d:/project",
-        command=["agy", "acp", "--stdio"],
+        command=["demo-acp", "--stdio"],
         timeout=5.0,
+        dialect=StubDialect(),
         mcp_server={"name": "conflua", "command": "conflua", "args": ["mcp"], "env": []},
-        initial_name="Agy Worker",
+        initial_name="Demo Worker",
         rpc_factory=factory,  # type: ignore[arg-type]
         on_activity_change=events.append,
     )
@@ -201,17 +289,14 @@ def test_managed_acp_session_tracks_mid_turn_steering_until_all_prompts_finish()
     assert turn1 == "acp-1"
     assert session.snapshot().status == "active"
 
-    # Mid-turn steering: send Prompt 2 while Prompt 1 is still in flight.
     turn2 = session.submit_prompt([{"type": "text", "text": "Prompt 2"}])
     assert turn2 == "acp-2"
     assert session.snapshot().status == "active"
 
-    # Prompt 1 returns early when ACP hands RPC response ownership to Prompt 2.
     rpc.prompt_futures[0].set_result({"stopReason": "end_turn"})
     assert session.snapshot().status == "active"
     assert events == []
 
-    # Only when Prompt 2 completes should the session return to idle and notify.
     rpc.prompt_futures[1].set_result({"stopReason": "end_turn"})
     assert session.snapshot().status == "idle"
     assert events == [session.session_id]
@@ -221,12 +306,10 @@ def test_managed_acp_session_cancel_model_updates_and_permission_rejection() -> 
     events: list[str] = []
     session, rpc = _open_session(events)
 
-    # Cancel while idle returns not_running without sending RPC.
     idle_cancel = session.cancel()
     assert idle_cancel.status == "not_running"
     assert rpc.notifications == []
 
-    # Permission requests are non-interactively rejected/cancelled.
     assert rpc.on_request is not None
     perm_resp = rpc.on_request("session/request_permission", {"sessionId": session.session_id})
     assert perm_resp == {"outcome": {"outcome": "cancelled"}}
@@ -242,7 +325,6 @@ def test_managed_acp_session_cancel_model_updates_and_permission_rejection() -> 
     )
     assert perm_with_opts == {"outcome": {"outcome": "selected", "optionId": "reject"}}
 
-    # Notifications update title and commands.
     assert rpc.on_notification is not None
     rpc.on_notification(
         "session/update",
@@ -265,14 +347,13 @@ def test_managed_acp_session_cancel_model_updates_and_permission_rejection() -> 
     assert len(session.available_commands) == 1
     assert session.available_commands[0].name == "review"
 
-    # Model update calls session/set_model and updates current_model_id.
-    session.set_model("gemini-3-pro")
-    assert session.current_model_id == "gemini-3-pro"
-    assert ("session/set_model", {"sessionId": session.session_id, "modelId": "gemini-3-pro"}) in (
+    session.set_model("demo-pro", reasoning_effort="high")
+    assert session.current_model_id == "demo-pro"
+    assert session.current_reasoning_effort == "high"
+    assert ("session/set_model", {"sessionId": session.session_id, "modelId": "demo-pro"}) in (
         rpc.calls
     )
 
-    # Cancel while active sends session/cancel and settles cleanly.
     orig_notify = rpc.notify
 
     def resolving_notify(method: str, params: dict[str, Any]) -> None:

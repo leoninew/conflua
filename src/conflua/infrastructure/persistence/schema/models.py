@@ -112,7 +112,7 @@ class SessionRecord(Base):
 
     __table_args__ = (
         PrimaryKeyConstraint("room_id", "id"),
-        CheckConstraint("runtime IN ('codex', 'antigravity')"),
+        CheckConstraint("length(trim(runtime)) > 0"),
         CheckConstraint("presence IN ('available', 'busy', 'offline', 'unknown')"),
     )
 

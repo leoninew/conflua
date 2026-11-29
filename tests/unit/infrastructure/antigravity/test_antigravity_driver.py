@@ -19,7 +19,7 @@ from conflua.infrastructure.antigravity.driver import (
     permission_launch_options,
 )
 from conflua.infrastructure.antigravity.models import parse_cli_models_output
-from conflua.infrastructure.antigravity.session import CONFLUA_SYSTEM_PROMPT_APPEND
+from conflua.infrastructure.runtimes.hosted import CONFLUA_SYSTEM_PROMPT_APPEND
 
 
 @pytest.mark.parametrize(
@@ -276,10 +276,10 @@ def test_list_models_falls_back_to_cli_and_caches(monkeypatch: pytest.MonkeyPatc
         stderr="",
     )
     run_mock = Mock(return_value=completed)
-    monkeypatch.setattr("conflua.infrastructure.antigravity.driver.subprocess.run", run_mock)
+    monkeypatch.setattr("conflua.infrastructure.antigravity.dialect.subprocess.run", run_mock)
     monkeypatch.setattr(
-        "conflua.infrastructure.antigravity.driver.resolve_acp_command",
-        lambda command: [command[0], "acp", "--stdio"],
+        "conflua.infrastructure.antigravity.dialect.resolve_acp_command",
+        lambda command, **_kwargs: [command[0], "models"],
     )
 
     adapter = AntigravityRuntimeAdapter(["agy"], 10.0)

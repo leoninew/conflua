@@ -21,6 +21,7 @@ from conflua.application.dto.session_models import (
 from conflua.application.errors.delivery import InputHistoryUnavailableError, QueueRejectedError
 from conflua.application.errors.members import SessionUnavailableError
 from conflua.application.runtimes.ports import (
+    ActivityCallbackSupport,
     AgentRuntimeAdapter,
     ExternalQueueSupport,
     SubmissionReceipt,
@@ -274,6 +275,11 @@ class RuntimeRouter:
         return self._adapter_for_session(thread_id).list_mcp_servers(thread_id)
 
     # -- Lifecycle ---------------------------------------------------------
+
+    def set_activity_callback(self, callback: Callable[[str], None] | None) -> None:
+        for adapter in self._adapters.values():
+            if isinstance(adapter, ActivityCallbackSupport):
+                adapter.set_activity_callback(callback)
 
     def close(self) -> None:
         for adapter in self._adapters.values():

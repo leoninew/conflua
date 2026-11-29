@@ -1,8 +1,10 @@
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from conflua.infrastructure.persistence.migrations import (
     MIGRATION_HEAD,
@@ -164,16 +166,18 @@ def test_orm_repository_governs_synchronized_dml_and_channel_events() -> None:
     session.flush.assert_called_once()
 
 
-def test_squashed_baseline_migration_matches_orm_and_enforces_constraints(
+@pytest.mark.parametrize("revision", ["head", "baseline_20261128"])
+def test_migration_initializes_or_upgrades_database_with_member_session_links(
     tmp_path: Path,
+    revision: str,
 ) -> None:
     db_path = tmp_path / "baseline.sqlite3"
-    run_migrations(db_path, revision="head")
+    run_migrations(db_path, revision=revision)
 
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.execute("PRAGMA foreign_keys = ON")
         rev = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert rev == (MIGRATION_HEAD,)
+        assert rev == (MIGRATION_HEAD if revision == "head" else revision,)
         assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
@@ -214,12 +218,6 @@ def test_squashed_baseline_migration_matches_orm_and_enforces_constraints(
         runtimes = dict(conn.execute("SELECT id, runtime FROM sessions").fetchall())
         assert runtimes == {"sess-codex": "codex", "sess-agy": "antigravity"}
 
-        with pytest.raises(sqlite3.IntegrityError):
-            conn.execute(
-                "INSERT INTO sessions (id, room_id, name, provider, runtime, presence) "
-                "VALUES ('sess-bad', 'room-1', 'bad', 'other', 'invalid', 'available')"
-            )
-
         conn.execute(
             "INSERT INTO members "
             "(id, room_id, channel_id, session_id, kind, name, initials, presence, activity, "
@@ -254,6 +252,59 @@ def test_squashed_baseline_migration_matches_orm_and_enforces_constraints(
                 "VALUES ('del-2', 'room-1', 'ch-1', 'msg-1', 'm-human-1', 'sess-codex', 'cm-2', "
                 "'queued', 'unsupported')"
             )
+        rows_before = {
+            name: conn.execute(f"SELECT * FROM {name} ORDER BY rowid").fetchall()
+            for name in ("rooms", "channels", "sessions", "members", "messages", "deliveries")
+        }
+
+    run_migrations(db_path)
+
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == (
+            MIGRATION_HEAD,
+        )
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        for name, rows in rows_before.items():
+            assert conn.execute(f"SELECT * FROM {name} ORDER BY rowid").fetchall() == rows
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+            conn.execute("DELETE FROM sessions WHERE id = 'sess-agy'")
+
+        insert_runtime = (
+            "INSERT INTO sessions (id, room_id, name, provider, runtime, presence) "
+            "VALUES ('sess-custom', 'room-1', 'Custom', 'other', ?, 'available')"
+        )
+        for blank_runtime in ("", "   "):
+            with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+                conn.execute(insert_runtime, (blank_runtime,))
+        conn.execute(insert_runtime, ("custom-runtime",))
+        assert conn.execute("SELECT runtime FROM sessions WHERE id = 'sess-custom'").fetchone() == (
+            "custom-runtime",
+        )
+
+
+def test_session_runtime_migration_rolls_back_on_invalid_foreign_keys(tmp_path: Path) -> None:
+    db_path = tmp_path / "invalid-baseline.sqlite3"
+    run_migrations(db_path, revision="baseline_20261128")
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute(
+            "INSERT INTO sessions (id, room_id, name, provider, presence) "
+            "VALUES ('orphan', 'missing-room', 'Orphan', 'openai', 'available')"
+        )
+
+    with pytest.raises(IntegrityError, match="session_runtime_preserves_foreign_keys"):
+        run_migrations(db_path)
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == (
+            "baseline_20261128",
+        )
+        assert conn.execute("SELECT id, runtime FROM sessions").fetchall() == [("orphan", "codex")]
+        assert (
+            conn.execute("SELECT name FROM sqlite_schema WHERE name = 'sessions_new'").fetchall()
+            == []
+        )
 
 
 def test_check_database_revision_rejects_retired_revisions() -> None:

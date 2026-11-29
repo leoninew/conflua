@@ -13,7 +13,7 @@ from pathlib import Path
 from threading import Lock, Thread
 from typing import Any, cast
 
-from conflua.infrastructure.antigravity.errors import (
+from conflua.infrastructure.acp.errors import (
     AcpConfigurationError,
     AcpDisconnectedError,
     AcpRejectedError,
@@ -25,20 +25,20 @@ type NotificationHandler = Callable[[str, dict[str, Any]], None]
 type ServerRequestHandler = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
-def resolve_acp_command(command: Sequence[str]) -> list[str]:
+def resolve_acp_command(command: Sequence[str], *, runtime_label: str = "ACP") -> list[str]:
     if not command or not command[0].strip():
-        raise AcpConfigurationError("Antigravity ACP command cannot be blank")
+        raise AcpConfigurationError(f"{runtime_label} ACP command cannot be blank")
     executable = shutil.which(command[0]) or command[0]
     path = Path(executable)
     if path.suffix.lower() in {".ps1"}:
         raise AcpConfigurationError(
-            "Expected a native Antigravity CLI executable rather than a PowerShell script"
+            f"Expected a native {runtime_label} CLI executable rather than a PowerShell script"
         )
     return [executable, *command[1:]]
 
 
 class AcpRpcClient:
-    """Protocol-only stdio JSON-RPC 2.0 client for `agy acp --stdio`."""
+    """Protocol-only stdio JSON-RPC 2.0 client for hosted ACP servers."""
 
     def __init__(
         self,
@@ -49,6 +49,7 @@ class AcpRpcClient:
         on_notification: NotificationHandler | None = None,
         on_request: ServerRequestHandler | None = None,
         on_close: Callable[[], None] | None = None,
+        runtime_label: str = "ACP",
     ) -> None:
         self._command = list(command)
         self.timeout = timeout
@@ -56,6 +57,7 @@ class AcpRpcClient:
         self._on_notification = on_notification
         self._on_request = on_request
         self._on_close = on_close
+        self._runtime_label = runtime_label
 
         self._process: subprocess.Popen[str] | None = None
         self._reader: Thread | None = None
@@ -71,7 +73,7 @@ class AcpRpcClient:
             return not self._closed and self._process is not None and self._process.poll() is None
 
     def start(self) -> None:
-        launch = resolve_acp_command(self._command)
+        launch = resolve_acp_command(self._command, runtime_label=self._runtime_label)
         process_env = None
         if self._env is not None:
             process_env = os.environ.copy()
@@ -113,7 +115,7 @@ class AcpRpcClient:
         future: Future[dict[str, Any]] = Future()
         with self._state_lock:
             if self._closed or self._process is None or self._process.stdin is None:
-                raise AcpDisconnectedError("Antigravity ACP transport is not connected")
+                raise AcpDisconnectedError(f"{self._runtime_label} ACP transport is not connected")
             self._counter += 1
             request_id = self._counter
             self._pending[request_id] = future
@@ -129,7 +131,9 @@ class AcpRpcClient:
         except OSError as exc:
             with self._state_lock:
                 self._pending.pop(request_id, None)
-            raise AcpDisconnectedError("Failed to write to Antigravity ACP stdin") from exc
+            raise AcpDisconnectedError(
+                f"Failed to write to {self._runtime_label} ACP stdin"
+            ) from exc
         return request_id, future
 
     def call(
@@ -147,7 +151,7 @@ class AcpRpcClient:
     def notify(self, method: str, params: dict[str, Any]) -> None:
         with self._state_lock:
             if self._closed or self._process is None or self._process.stdin is None:
-                raise AcpDisconnectedError("Antigravity ACP transport is not connected")
+                raise AcpDisconnectedError(f"{self._runtime_label} ACP transport is not connected")
             stdin = self._process.stdin
         payload = json.dumps(
             {"jsonrpc": "2.0", "method": method, "params": params},
@@ -158,7 +162,9 @@ class AcpRpcClient:
                 stdin.write(payload + "\n")
                 stdin.flush()
         except OSError as exc:
-            raise AcpDisconnectedError("Failed to write notification to Antigravity ACP") from exc
+            raise AcpDisconnectedError(
+                f"Failed to write notification to {self._runtime_label} ACP"
+            ) from exc
 
     def _write_raw(self, payload: dict[str, Any]) -> None:
         with self._state_lock:
@@ -181,7 +187,7 @@ class AcpRpcClient:
                 try:
                     message = json.loads(line)
                 except ValueError:
-                    logger.debug("Ignoring non-JSON line from Antigravity ACP stdout")
+                    logger.debug("Ignoring non-JSON line from %s ACP stdout", self._runtime_label)
                     continue
                 if not isinstance(message, dict):
                     continue
@@ -189,7 +195,7 @@ class AcpRpcClient:
         except OSError:
             pass
         finally:
-            self._fail_pending(AcpDisconnectedError("Antigravity ACP transport closed"))
+            self._fail_pending(AcpDisconnectedError(f"{self._runtime_label} ACP transport closed"))
             if self._on_close is not None:
                 with suppress(Exception):
                     self._on_close()
@@ -226,11 +232,15 @@ class AcpRpcClient:
                     AcpRejectedError(error["message"], error["code"], error.get("data"))
                 )
             else:
-                future.set_exception(AcpDisconnectedError("Invalid Antigravity ACP error payload"))
+                future.set_exception(
+                    AcpDisconnectedError(f"Invalid {self._runtime_label} ACP error payload")
+                )
             return
         result = message.get("result")
         if not isinstance(result, dict):
-            future.set_exception(AcpDisconnectedError("Invalid Antigravity ACP result payload"))
+            future.set_exception(
+                AcpDisconnectedError(f"Invalid {self._runtime_label} ACP result payload")
+            )
             return
         future.set_result(cast(dict[str, Any], result))
 
@@ -291,4 +301,4 @@ class AcpRpcClient:
                     process.stdout.close()
         if self._reader is not None and self._reader.is_alive():
             self._reader.join(timeout=3)
-        self._fail_pending(AcpDisconnectedError("Antigravity ACP transport closed"))
+        self._fail_pending(AcpDisconnectedError(f"{self._runtime_label} ACP transport closed"))

@@ -24,8 +24,12 @@
       </nav>
       <div class="settings-content">
         <LanguageSettingsCard section-id="settings-language" />
-        <AgentSettingsCard runtime="codex" section-id="settings-codex" />
-        <AgentSettingsCard runtime="antigravity" section-id="settings-antigravity" />
+        <AgentSettingsCard
+          v-for="runtime in AGENT_RUNTIMES"
+          :key="runtime.id"
+          :runtime="runtime.id"
+          :section-id="`settings-${runtime.id}`"
+        />
       </div>
     </div>
   </div>
@@ -41,14 +45,18 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AgentSettingsCard from "@/domains/settings/AgentSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
+  import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 
   const { t } = useI18n();
   const route = useRoute();
   const router = useRouter();
   const sections = [
     { id: "language", icon: "language", label: "settings.language" },
-    { id: "codex", icon: "codex", label: "settings.codexSection" },
-    { id: "antigravity", icon: "antigravity", label: "settings.antigravitySection" },
+    ...AGENT_RUNTIMES.map(({ id, icon, settingsSectionKey }) => ({
+      id,
+      icon,
+      label: settingsSectionKey,
+    })),
   ] as const;
   type SectionId = (typeof sections)[number]["id"];
   const activeSection = ref<SectionId>("language");
