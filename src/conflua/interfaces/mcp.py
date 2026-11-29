@@ -186,6 +186,7 @@ class ConfluaMCPServer(MCPServer[None]):
         strict_tools = {
             "preferences_update",
             "queue_clear",
+            "channel_archive",
             "channel_skills",
             "member_mcp",
             "member_add",
@@ -246,7 +247,7 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "To remove a member, call member_remove(channel_id, member_id). It closes the bound "
             "session by default; pass close_session=false to preserve it. On partial failure, "
             "handle session closure via session_get/session_close instead of repeating removal. "
-            "member_group_delete also accepts close_session=false. "
+            "member_group_delete and channel_archive also accept close_session=false. "
             "Use member_unbind and member_bind to rebind an existing member without changing its "
             "ID, and member_interrupt / member_model / member_model_update for runtime control. "
             "Use channel_skills(channel_id, runtime=...) and member_mcp(channel_id, member_id) "

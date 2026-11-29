@@ -89,10 +89,17 @@ def delete_channel(channel_id: ChannelId, service: ChannelServiceDependency) -> 
 def archive_channel(
     channel_id: ChannelId,
     service: ChannelServiceDependency,
+    driver: SessionDriverDependency,
     request: ArchiveChannel | None = None,
 ) -> Channel:
     room_id = service.resolve_room_id(channel_id)
-    return service.archive(room_id, channel_id, name=request.name if request else None)
+    return service.archive(
+        room_id,
+        channel_id,
+        name=request.name if request else None,
+        close_session=request.close_session if request else True,
+        driver=driver,
+    )
 
 
 @router.get("/channel/{channel_id}/snapshot")

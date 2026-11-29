@@ -240,6 +240,7 @@
     :channel="archiveTarget"
     :busy="archiving"
     :error="archiveError"
+    :partial-result="archivePartial"
     @close="closeArchive"
     @confirm="archiveChannel"
   />
@@ -323,7 +324,9 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
   import ChannelBar from "@/domains/channel/ChannelBar.vue";
-  import ChannelArchiveDialog from "@/domains/channel/ChannelArchiveDialog.vue";
+  import ChannelArchiveDialog, {
+    type ChannelArchiveConfirm,
+  } from "@/domains/channel/ChannelArchiveDialog.vue";
   import ChannelCreateDialog from "@/domains/channel/ChannelCreateDialog.vue";
   import ChannelEditDialog from "@/domains/channel/ChannelEditDialog.vue";
   import { draftScope } from "@/domains/channel/channelRoutes";
@@ -575,6 +578,7 @@
     target: archiveTarget,
     busy: archiving,
     error: archiveError,
+    partialResult: archivePartial,
     open: openArchive,
     close: closeArchive,
     confirm: confirmArchive,
@@ -1335,8 +1339,8 @@
     editingChannel.value = channel;
   }
 
-  async function archiveChannel(name: string): Promise<void> {
-    if (await confirmArchive(name)) {
+  async function archiveChannel({ name, closeSession }: ChannelArchiveConfirm): Promise<void> {
+    if (await confirmArchive(name, closeSession)) {
       toasts.success({ key: "notice.channelArchived" });
     }
   }

@@ -134,6 +134,9 @@ export default {
     archiveNamed: "Archive channel: {name}",
     archiveTitle: "Archive channel",
     archiveConfirm: "The channel will be hidden from the list. Its contents will be kept.",
+    archiveCloseSessions: "Close sessions not bound to other active channels",
+    archivedPartial:
+      "Channel archived, but some linked sessions could not be closed. Check their status below.",
     archiving: "Archiving...",
     default: "Default",
     create: "New channel",
@@ -347,6 +350,8 @@ export default {
     default_channel_read_only: "The default channel cannot be edited.",
     default_channel_archive_forbidden: "The default channel cannot be archived.",
     channelArchive: "Could not archive the channel. Try again.",
+    channel_archive_partial:
+      "Channel archived. Some linked sessions were not closed or their status is unconfirmed.",
     worktree_git_failed: "Git operation failed. Check the repository.",
     worktree_git_unavailable: "Unable to complete the Git operation.",
     worktree_path_exists: "The worktree directory already exists.",

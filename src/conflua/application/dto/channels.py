@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from pydantic import AfterValidator, ConfigDict, Field
+from pydantic import AfterValidator, ConfigDict, Field, field_validator
 
 from conflua.application.dto.messages import MessagePage
 from conflua.application.dto.rooms import RoomMetadata
@@ -33,7 +33,15 @@ class UpdateChannel(RoomModel):
 class ArchiveChannel(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: ChannelName
+    name: ChannelName | None = None
+    close_session: bool = True
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _reject_explicit_null_name(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Channel name cannot be null")
+        return value
 
 
 class CreateChannel(UpdateChannel):

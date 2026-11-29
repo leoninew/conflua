@@ -41,9 +41,15 @@ def channel_get(client: ConfluaClient, channel_id: str) -> ApiResult:
 
 @channel_commands.command("archive", help="归档非默认频道")
 @click.argument("channel_id")
+@click.option(
+    "--close-session/--no-close-session",
+    default=True,
+    show_default=True,
+    help="归档频道时是否关闭不再有其他活跃频道绑定的会话",
+)
 @click.pass_obj
-def channel_archive(client: ConfluaClient, channel_id: str) -> ApiResult:
-    return client.channel_archive(channel_id)
+def channel_archive(client: ConfluaClient, channel_id: str, close_session: bool) -> ApiResult:
+    return client.channel_archive(channel_id, close_session=close_session)
 
 
 @channel_commands.command("update", help="修改频道名称和描述")

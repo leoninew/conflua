@@ -89,6 +89,9 @@ def test_tool_catalog_exposes_streamlined_orthogonal_tools() -> None:
     assert "reply_to_message_seq" in publish.input_schema["properties"]
     assert "capabilities" in publish.input_schema["properties"]
     assert "close_session" in tools["member_group_delete"].input_schema["properties"]
+    archive_schema = tools["channel_archive"].input_schema["properties"]["close_session"]
+    assert archive_schema["type"] == "boolean" and archive_schema["default"] is True
+    assert "archived channels" not in (tools["session_bindings"].description or "")
 
     unscoped = {
         "preferences_get",
@@ -180,6 +183,33 @@ def test_member_group_delete_confirms_contents_by_default() -> None:
     )
 
     assert isinstance(result, CallToolResult) and not result.is_error
+
+
+def test_channel_archive_forwards_close_session_option() -> None:
+    calls: list[tuple[str, str, Any]] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        calls.append((request.get_method(), request.full_url, request.data))
+        return _FakeResponse(200, {}, b'{"id":"channel-api","status":"archived"}')
+
+    server = create_mcp_server(
+        ConfluaClient("http://unused", 10, opener=open_request, session_id="session")
+    )
+    default_result = asyncio.run(server.call_tool("channel_archive", {"channel_id": "channel-api"}))
+    keep_result = asyncio.run(
+        server.call_tool("channel_archive", {"channel_id": "channel-api", "close_session": False})
+    )
+
+    assert isinstance(default_result, CallToolResult) and not default_result.is_error
+    assert isinstance(keep_result, CallToolResult) and not keep_result.is_error
+    assert calls == [
+        ("POST", "http://unused/api/channel/channel-api/archive", None),
+        (
+            "POST",
+            "http://unused/api/channel/channel-api/archive",
+            b'{"closeSession": false}',
+        ),
+    ]
 
 
 def test_member_add_without_session_creates_unbound_member_and_channel_create_auto_issues_id() -> (

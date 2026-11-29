@@ -1,6 +1,7 @@
 import axios from "axios";
 import type { RawAxiosHeaders } from "axios";
 import type { MessageDescriptor } from "@/i18n";
+import type { Channel } from "@/services/channelApi";
 import type { ChangedMember } from "@/services/roomApi";
 import en from "@/i18n/en";
 
@@ -17,6 +18,7 @@ export type ApiClientErrorOptions = {
   bindings?: SessionBinding[];
   removedMember?: ChangedMember;
   groupRemovalPartial?: GroupRemovalPartial;
+  channelArchivePartial?: ChannelArchivePartial;
 };
 
 export type SessionBinding = {
@@ -26,14 +28,22 @@ export type SessionBinding = {
   memberName: string;
 };
 
+export type SessionCloseFailure = {
+  sessionId: string;
+  code: string;
+  status: "rejected" | "unknown";
+  bindings: SessionBinding[];
+};
+
 export type GroupRemovalPartial = {
   groupId: string;
-  sessionCloseFailures: {
-    sessionId: string;
-    code: string;
-    status: "rejected" | "unknown";
-    bindings: SessionBinding[];
-  }[];
+  sessionCloseFailures: SessionCloseFailure[];
+};
+
+export type ChannelArchivePartial = {
+  channelId: string;
+  channel?: Channel;
+  sessionCloseFailures: SessionCloseFailure[];
 };
 
 type ApiErrorBody = {
@@ -45,6 +55,8 @@ type ApiErrorBody = {
   bindings?: unknown;
   member?: unknown;
   groupId?: unknown;
+  channelId?: unknown;
+  channel?: unknown;
   sessionCloseFailures?: unknown;
 };
 
@@ -59,6 +71,7 @@ export class ApiClientError extends Error {
   readonly bindings: SessionBinding[] | undefined;
   readonly removedMember: ChangedMember | undefined;
   readonly groupRemovalPartial: GroupRemovalPartial | undefined;
+  readonly channelArchivePartial: ChannelArchivePartial | undefined;
 
   constructor(message: string, kind: ApiClientErrorKind, options: ApiClientErrorOptions = {}) {
     super(message);
@@ -73,6 +86,7 @@ export class ApiClientError extends Error {
     this.bindings = options.bindings;
     this.removedMember = options.removedMember;
     this.groupRemovalPartial = options.groupRemovalPartial;
+    this.channelArchivePartial = options.channelArchivePartial;
   }
 }
 
@@ -174,11 +188,37 @@ function normalizeApiError(caught: unknown): ApiClientError {
       typeof data.groupId === "string" &&
       Array.isArray(data.sessionCloseFailures) &&
       data.sessionCloseFailures.length > 0 &&
-      data.sessionCloseFailures.every(isGroupSessionCloseFailure)
+      data.sessionCloseFailures.every(isSessionCloseFailure)
         ? { groupId: data.groupId, sessionCloseFailures: data.sessionCloseFailures }
+        : undefined,
+    channelArchivePartial:
+      data.code === "channel_archive_partial" &&
+      data.outcome === "partial" &&
+      typeof data.channelId === "string" &&
+      Array.isArray(data.sessionCloseFailures) &&
+      data.sessionCloseFailures.length > 0 &&
+      data.sessionCloseFailures.every(isSessionCloseFailure)
+        ? {
+            channelId: data.channelId,
+            ...(isArchivedChannel(data.channel) ? { channel: data.channel } : {}),
+            sessionCloseFailures: data.sessionCloseFailures,
+          }
         : undefined,
     ...options,
   });
+}
+
+function isArchivedChannel(value: unknown): value is Channel {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const channel = value as Record<string, unknown>;
+  return (
+    typeof channel.id === "string" &&
+    typeof channel.roomId === "string" &&
+    typeof channel.name === "string" &&
+    channel.status === "archived"
+  );
 }
 
 function isRemovedMember(value: unknown): value is ChangedMember {
@@ -206,9 +246,7 @@ function isSessionBinding(value: unknown): value is SessionBinding {
   );
 }
 
-function isGroupSessionCloseFailure(
-  value: unknown,
-): value is GroupRemovalPartial["sessionCloseFailures"][number] {
+function isSessionCloseFailure(value: unknown): value is SessionCloseFailure {
   if (!value || typeof value !== "object") {
     return false;
   }

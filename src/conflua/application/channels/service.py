@@ -3,6 +3,9 @@ from pathlib import Path
 
 from conflua.application.channels.ports import ChannelQueries, WorktreeDriver
 from conflua.application.dto.channels import CreateChannel, IssuedChannelId, UpdateChannel
+from conflua.application.errors.members import ChannelArchivePartialError
+from conflua.application.members.service import MemberService
+from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import Repositories, save_room_state
 from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.identifiers import new_tsid
@@ -142,7 +145,16 @@ class ChannelService(ChannelQueries):
             repos.members.mark_agents_deleted(room_id, channel_id=channel_id, deleted_at=now)
             repos.deliveries.soft_delete_pending(room_id, channel_id=channel_id, deleted_at=now)
 
-    def archive(self, room_id: str, channel_id: str, *, name: str | None = None) -> Channel:
+    def archive(
+        self,
+        room_id: str,
+        channel_id: str,
+        *,
+        name: str | None = None,
+        close_session: bool = True,
+        driver: SessionDriver | None = None,
+    ) -> Channel:
+        session_ids: list[str] = []
         with self.guard.room(room_id), self.scope.write() as repos:
             room = repos.rooms.room(room_id)
             existing = repos.channels.channel(
@@ -153,6 +165,19 @@ class ChannelService(ChannelQueries):
                 existing, name=name, at=datetime.now(UTC), existing_names=existing_names
             )
             if archived != existing:
+                if existing.status != "archived":
+                    session_ids = list(
+                        dict.fromkeys(
+                            member.session_id
+                            for member in repos.members.list_members(room.id, channel_id)
+                            if member.kind == "agent" and member.session_id
+                        )
+                    )
                 repos.channels.save(archived)
                 repos.events.append(room_id, channel_id, "room", channel_id)
-            return archived
+        if close_session and session_ids and driver is not None:
+            members = MemberService(self.scope, self.guard, driver, channel_id=channel_id)
+            failures = members.close_unreferenced_sessions(room_id, session_ids)
+            if failures:
+                raise ChannelArchivePartialError(archived, failures)
+        return archived

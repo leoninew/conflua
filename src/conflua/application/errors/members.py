@@ -1,4 +1,5 @@
 from conflua.application.dto.members import ChangedMember, SessionBinding
+from conflua.domain.rooms.models import Channel
 
 
 class SessionUnavailableError(RuntimeError):
@@ -96,6 +97,14 @@ class MemberGroupRemovalPartialError(RuntimeError):
         self.group_id = group_id
         self.failures = failures
         self.code = "member_group_removal_partial"
+
+
+class ChannelArchivePartialError(RuntimeError):
+    def __init__(self, channel: Channel, failures: dict[str, SessionCloseFailure]) -> None:
+        super().__init__("频道已归档，但部分关联会话未能确认关闭")
+        self.channel = channel
+        self.failures = failures
+        self.code = "channel_archive_partial"
 
 
 class SessionBindingUnavailableError(RuntimeError):

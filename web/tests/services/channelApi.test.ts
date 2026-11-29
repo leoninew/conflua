@@ -80,7 +80,7 @@ describe("channel API", () => {
     );
   });
 
-  it("sends the final name in the archive POST", async () => {
+  it("sends the final name and optional closeSession in the archive POST", async () => {
     const name = "Finished API";
     const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
       config,
@@ -101,6 +101,21 @@ describe("channel API", () => {
         method: "post",
         url: "/api/channel/channel%2Fapi/archive",
         data: JSON.stringify({ name }),
+      }),
+    );
+
+    await expect(
+      archiveChannel("room/one", "channel/api", name, { closeSession: false }),
+    ).resolves.toMatchObject({
+      id: "channel/api",
+      name,
+      status: "archived",
+    });
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "post",
+        url: "/api/channel/channel%2Fapi/archive",
+        data: JSON.stringify({ name, closeSession: false }),
       }),
     );
   });

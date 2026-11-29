@@ -158,7 +158,52 @@ def test_channel_archive_posts_status_without_requiring_room_id(
     assert [(req.get_method(), urlsplit(req.full_url).path) for req in calls] == [
         ("POST", "/api/channel/channel-api/archive"),
     ]
+    assert calls[0].data is None
     assert json.loads(capsys.readouterr().out)["data"]["status"] == "archived"
+
+    assert (
+        main(
+            ["channel", "archive", "channel-api", "--no-close-session", "-o", "json"],
+            opener=open_request,
+        )
+        == 0
+    )
+    assert json.loads(request_body(calls[1])) == {"closeSession": False}
+    assert json.loads(capsys.readouterr().out)["data"]["status"] == "archived"
+
+
+def test_channel_archive_preserves_partial_session_close_details(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    payload = {
+        "code": "channel_archive_partial",
+        "error": "频道已归档，但部分关联会话未能确认关闭",
+        "requestId": "req-archive-partial",
+        "outcome": "partial",
+        "channelId": "channel-api",
+        "channel": {"id": "channel-api", "status": "archived"},
+        "sessionCloseFailures": [
+            {
+                "sessionId": "session-1",
+                "code": "session_close_unknown",
+                "status": "unknown",
+                "bindings": [],
+            }
+        ],
+    }
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        return BufferedResponse(
+            503, {"X-Request-Id": "req-archive-partial"}, json.dumps(payload).encode()
+        )
+
+    assert main(["channel", "archive", "channel-api", "-o", "json"], opener=open_request) == 4
+    result = json.loads(capsys.readouterr().err)
+    assert result["requestId"] == "req-archive-partial"
+    assert result["error"]["outcome"] == "partial"
+    assert result["error"]["channelId"] == "channel-api"
+    assert result["error"]["channel"] == {"id": "channel-api", "status": "archived"}
+    assert result["error"]["sessionCloseFailures"] == payload["sessionCloseFailures"]
 
 
 @pytest.mark.parametrize(

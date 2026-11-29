@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiClientError } from "@/services/api";
 import type { Channel } from "@/services/channelApi";
 import {
   archiveChannel,
@@ -249,5 +250,47 @@ describe("channel state", () => {
 
     expect(store.resolveChannelId("room-1", target.id)).toBe(target.id);
     expect(store.channel("room-1", target.id)).toEqual(target);
+  });
+
+  it("forwards closeSession option and marks channel archived on partial close failure", async () => {
+    const store = useChannelsStore();
+    const target = channel({ id: "channel-api", isDefault: false });
+    const archived: Channel = { ...target, name: "Finished API", status: "archived" };
+    store.byRoom[roomCacheKey("room-1", "channels")] = [channel(), target];
+    store.remember("room-1", target.id);
+    vi.mocked(archiveChannel).mockResolvedValueOnce(archived);
+
+    await store.archive("room-1", target.id, archived.name, { closeSession: false });
+    expect(archiveChannel).toHaveBeenCalledWith("room-1", target.id, archived.name, {
+      closeSession: false,
+    });
+
+    store.byRoom[roomCacheKey("room-1", "channels")] = [channel(), target];
+    store.remember("room-1", target.id);
+    const partialError = new ApiClientError("Partial archive", "http_error", {
+      code: "channel_archive_partial",
+      outcome: "partial",
+      status: 503,
+      channelArchivePartial: {
+        channelId: target.id,
+        channel: archived,
+        sessionCloseFailures: [
+          {
+            sessionId: "sess-1",
+            code: "session_close_unknown",
+            status: "unknown",
+            bindings: [],
+          },
+        ],
+      },
+    });
+    vi.mocked(archiveChannel).mockRejectedValueOnce(partialError);
+
+    await expect(
+      store.archive("room-1", target.id, archived.name, { closeSession: true }),
+    ).rejects.toBe(partialError);
+    expect(store.channel("room-1", target.id)).toEqual(archived);
+    expect(store.resolveChannelId("room-1", target.id)).toBeUndefined();
+    expect(store.preferredChannel("room-1")).toBeUndefined();
   });
 });

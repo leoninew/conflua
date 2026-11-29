@@ -1,6 +1,6 @@
 import logging
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import TypeVar
@@ -318,16 +318,29 @@ class MemberService:
             for member in removed_members
             if member.session_id is not None
         }
+        failures = self.close_unreferenced_sessions(
+            room_id, session_members.keys(), member_ids=session_members
+        )
+        if failures:
+            raise MemberGroupRemovalPartialError(group_id, failures)
+
+    def close_unreferenced_sessions(
+        self,
+        room_id: str,
+        session_ids: Sequence[str] | Iterable[str],
+        *,
+        member_ids: Mapping[str, str] | None = None,
+    ) -> dict[str, SessionCloseFailure]:
         failures: dict[str, SessionCloseFailure] = {}
-        for session_id, member_id in session_members.items():
+        for session_id in dict.fromkeys(session_ids):
+            member_id = member_ids.get(session_id, "") if member_ids else ""
             try:
                 self._close_after_removal(room_id, member_id, session_id)
             except SessionBoundElsewhereError:
                 continue
             except (SessionCloseRejectedError, SessionCloseUnknownError) as exc:
                 failures[session_id] = exc
-        if failures:
-            raise MemberGroupRemovalPartialError(group_id, failures)
+        return failures
 
     def _close_after_removal(self, room_id: str, member_id: str, session_id: str) -> ClosedSession:
         try:

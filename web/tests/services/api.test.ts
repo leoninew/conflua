@@ -243,4 +243,66 @@ describe("apiClient", () => {
       status: 200,
     } satisfies Partial<ApiClientError>);
   });
+
+  it("parses channel_archive_partial payloads with channel snapshot and close failures", async () => {
+    const channel = {
+      id: "channel-api",
+      roomId: "room-1",
+      name: "Finished API",
+      description: "",
+      workingPath: "D:/project",
+      isDefault: false,
+      status: "archived",
+      workspaceKind: "existing",
+      createdAt: null,
+    };
+    const sessionCloseFailures = [
+      {
+        sessionId: "sess-1",
+        code: "session_close_unknown",
+        status: "unknown",
+        bindings: [],
+      },
+    ];
+    const response = mockResponse(
+      {
+        code: "channel_archive_partial",
+        error: "Channel archived, session closure unconfirmed.",
+        requestId: "req_archive_partial",
+        outcome: "partial",
+        channelId: "channel-api",
+        channel,
+        sessionCloseFailures,
+      },
+      503,
+      {
+        "content-type": "application/json",
+        "X-Request-Id": "req_archive_partial",
+      },
+    );
+    adapterMock.mockRejectedValue(
+      new axios.AxiosError("Unavailable", undefined, response.config, undefined, response),
+    );
+
+    await expect(apiClient.post("/api/channel/channel-api/archive", {})).rejects.toMatchObject({
+      code: "channel_archive_partial",
+      outcome: "partial",
+      status: 503,
+      channelArchivePartial: {
+        channelId: "channel-api",
+        channel,
+        sessionCloseFailures,
+      },
+    });
+    expect(
+      describeApiError(
+        new ApiClientError("private", "http_error", {
+          code: "channel_archive_partial",
+          requestId: "req_archive_partial",
+          status: 503,
+        }),
+        "errors.channelArchive",
+      ),
+    ).toEqual({ key: "errors.channel_archive_partial", requestId: "req_archive_partial" });
+  });
 });

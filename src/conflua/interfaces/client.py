@@ -264,14 +264,15 @@ class ConfluaClient:
             if is_write
             else None,
         )
-        for key in ("sessionId", "recovery"):
+        for key in ("sessionId", "recovery", "channelId", "groupId"):
             value = _string(error.get(key))
             if value is not None:
                 failure.error[key] = value
-        bindings = error.get("bindings")
-        if isinstance(bindings, list):
-            failure.error["bindings"] = bindings
-        for key in ("member", "sessionClose"):
+        for key in ("bindings", "sessionCloseFailures"):
+            value = error.get(key)
+            if isinstance(value, list):
+                failure.error[key] = value
+        for key in ("member", "sessionClose", "channel"):
             value = error.get(key)
             if isinstance(value, dict):
                 failure.error[key] = value
@@ -395,9 +396,16 @@ class ConfluaClient:
             exc.error["channelId"] = resolved_id
             raise
 
-    def channel_archive(self, channel_id: str) -> ApiResult:
-        """Hide a non-default channel by status, preserving all resources and deliveries."""
-        return self.request("POST", f"/api/channel/{_segment(channel_id)}/archive")
+    def channel_archive(self, channel_id: str, close_session: bool = True) -> ApiResult:
+        """Archive a non-default channel and close unreferenced sessions by default.
+
+        Set close_session=false to preserve bound sessions.
+        """
+        return self.request(
+            "POST",
+            f"/api/channel/{_segment(channel_id)}/archive",
+            body={"closeSession": False} if not close_session else None,
+        )
 
     def channel_update(self, channel_id: str, name: str, description: str = "") -> ApiResult:
         """Update channel display metadata without changing its working directory."""
@@ -597,7 +605,7 @@ class ConfluaClient:
             raise
 
     def session_bindings(self, session_id: str) -> ApiResult:
-        """List all live member bindings, including those in archived channels."""
+        """List all live member bindings across active channels."""
         return self.request("GET", f"/api/session/{_segment(session_id)}/bindings")
 
     def member_create(self, name: str, group_id: str | None = None) -> ApiResult:

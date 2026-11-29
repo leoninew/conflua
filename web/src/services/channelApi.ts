@@ -96,13 +96,19 @@ export async function deleteChannel(_roomId: string, channelId: string): Promise
   await apiClient.delete(channelPath(channelId));
 }
 
+export type ArchiveChannelOptions = {
+  closeSession?: boolean;
+};
+
 export async function archiveChannel(
   _roomId: string,
   channelId: string,
   name: string,
+  options: ArchiveChannelOptions = {},
 ): Promise<Channel> {
   const { data } = await apiClient.post<Channel>(`${channelPath(channelId)}/archive`, {
     name,
+    ...(options.closeSession !== undefined ? { closeSession: options.closeSession } : {}),
   });
   return data;
 }

@@ -3,7 +3,7 @@ import { ref } from "vue";
 
 import { createChannelSelectionStorage } from "@/domains/channel/channelSelection";
 import { roomCacheKey } from "@/services/cacheKeys";
-import { describeApiError } from "@/services/api";
+import { ApiClientError, describeApiError } from "@/services/api";
 import type { MessageDescriptor } from "@/i18n";
 import {
   archiveChannel,
@@ -13,7 +13,12 @@ import {
   fetchChannels,
   updateChannel,
 } from "@/services/channelApi";
-import type { Channel, CreateChannel, UpdateChannel } from "@/services/channelApi";
+import type {
+  ArchiveChannelOptions,
+  Channel,
+  CreateChannel,
+  UpdateChannel,
+} from "@/services/channelApi";
 
 export const useChannelsStore = defineStore("channels", () => {
   const selectionStorage = createChannelSelectionStorage();
@@ -150,14 +155,36 @@ export const useChannelsStore = defineStore("channels", () => {
     }
   }
 
-  async function archive(roomId: string, channelId: string, name: string): Promise<void> {
-    const updated = await archiveChannel(roomId, channelId, name);
+  function applyArchived(roomId: string, channelId: string, updated?: Channel): void {
     byRoom.value[roomCacheKey(roomId, "channels")] = channels(roomId).map((candidate) =>
-      candidate.id === channelId ? updated : candidate,
+      candidate.id === channelId ? (updated ?? { ...candidate, status: "archived" }) : candidate,
     );
     if (preferredChannel(roomId) === channelId) {
       delete recent.value[roomCacheKey(roomId, "selected-channel")];
       selectionStorage.remove(roomId);
+    }
+  }
+
+  async function archive(
+    roomId: string,
+    channelId: string,
+    name: string,
+    options?: ArchiveChannelOptions,
+  ): Promise<void> {
+    try {
+      const updated =
+        options === undefined
+          ? await archiveChannel(roomId, channelId, name)
+          : await archiveChannel(roomId, channelId, name, options);
+      applyArchived(roomId, channelId, updated);
+    } catch (caught) {
+      if (
+        caught instanceof ApiClientError &&
+        caught.channelArchivePartial?.channelId === channelId
+      ) {
+        applyArchived(roomId, channelId, caught.channelArchivePartial.channel);
+      }
+      throw caught;
     }
   }
 

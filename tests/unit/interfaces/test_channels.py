@@ -7,7 +7,18 @@ import pytest
 from fastapi import FastAPI
 from pydantic import ValidationError
 
-from conflua.application.dto.channels import Channel, CreateChannel, IssuedChannelId, UpdateChannel
+from conflua.application.dto.channels import (
+    ArchiveChannel,
+    Channel,
+    CreateChannel,
+    IssuedChannelId,
+    UpdateChannel,
+)
+from conflua.application.errors.members import (
+    ChannelArchivePartialError,
+    SessionCloseRejectedError,
+    SessionCloseUnknownError,
+)
 from conflua.interfaces.http.channels.dependencies import get_channel_service
 from conflua.interfaces.http.channels.routes import (
     create_channel,
@@ -17,6 +28,7 @@ from conflua.interfaces.http.channels.routes import (
     update_channel,
 )
 from conflua.interfaces.http.exception_handlers import register_exception_handlers
+from conflua.interfaces.http.members.dependencies import get_session_driver
 
 ROOM_ID = "0000000000123"
 CHANNEL_ID = "0000000000124"
@@ -43,18 +55,26 @@ def test_channel_routes_issue_and_recover_the_same_id() -> None:
 
 
 @pytest.mark.parametrize(
-    ("body", "name", "status"),
+    ("body", "name", "close_session", "status"),
     [
-        (None, None, 200),
-        ({"name": " Finished API "}, "Finished API", 200),
-        ({"name": "  "}, None, 422),
-        ({"name": "x" * 41}, None, 422),
+        (None, None, True, 200),
+        ({}, None, True, 200),
+        ({"closeSession": False}, None, False, 200),
+        ({"name": " Finished API "}, "Finished API", True, 200),
+        ({"name": " Finished API ", "closeSession": False}, "Finished API", False, 200),
+        ({"name": None}, None, True, 422),
+        ({"name": "  "}, None, True, 422),
+        ({"name": "x" * 41}, None, True, 422),
     ],
 )
 def test_channel_archive_accepts_an_optional_validated_name(
-    body: dict[str, str] | None, name: str | None, status: int
+    body: dict[str, object] | None,
+    name: str | None,
+    close_session: bool,
+    status: int,
 ) -> None:
     service = Mock()
+    driver = Mock()
     service.resolve_room_id.return_value = ROOM_ID
     service.archive.return_value = Channel(
         id=CHANNEL_ID,
@@ -68,6 +88,7 @@ def test_channel_archive_accepts_an_optional_validated_name(
     app.state.logger = logging.getLogger(__name__)
     app.include_router(router, prefix="/api")
     app.dependency_overrides[get_channel_service] = lambda: service
+    app.dependency_overrides[get_session_driver] = lambda: driver
     register_exception_handlers(app)
 
     async def post() -> httpx2.Response:
@@ -82,10 +103,77 @@ def test_channel_archive_accepts_an_optional_validated_name(
     if status == 200:
         assert response.json()["name"] == (name or "API")
         assert response.json()["status"] == "archived"
-        service.archive.assert_called_once_with(ROOM_ID, CHANNEL_ID, name=name)
+        service.archive.assert_called_once_with(
+            ROOM_ID,
+            CHANNEL_ID,
+            name=name,
+            close_session=close_session,
+            driver=driver,
+        )
     else:
         assert response.json()["code"] == "validation_error"
         service.archive.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_status", "expected_close_status"),
+    [
+        (SessionCloseRejectedError("rejected", session_id="sess-1"), 409, "rejected"),
+        (SessionCloseUnknownError("unknown", session_id="sess-1"), 503, "unknown"),
+    ],
+)
+def test_channel_archive_partial_error_returns_structured_recovery_contract(
+    failure: SessionCloseRejectedError | SessionCloseUnknownError,
+    expected_status: int,
+    expected_close_status: str,
+) -> None:
+    archived = Channel(
+        id=CHANNEL_ID,
+        room_id=ROOM_ID,
+        name="Finished API",
+        working_path="/project",
+        is_default=False,
+        status="archived",
+    )
+    service = Mock()
+    driver = Mock()
+    service.resolve_room_id.return_value = ROOM_ID
+    service.archive.side_effect = ChannelArchivePartialError(archived, {"sess-1": failure})
+    app = FastAPI()
+    app.state.logger = logging.getLogger(__name__)
+    app.include_router(router, prefix="/api")
+    app.dependency_overrides[get_channel_service] = lambda: service
+    app.dependency_overrides[get_session_driver] = lambda: driver
+    register_exception_handlers(app)
+
+    async def post() -> httpx2.Response:
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            return await client.post(
+                f"/api/channel/{CHANNEL_ID}/archive",
+                json={"name": "Finished API", "closeSession": True},
+                headers={"X-Request-Id": "req-archive-partial"},
+            )
+
+    response = asyncio.run(post())
+    assert response.status_code == expected_status
+    body = response.json()
+    assert body["code"] == "channel_archive_partial"
+    assert body["outcome"] == "partial"
+    assert body["requestId"] == "req-archive-partial"
+    assert body["channelId"] == CHANNEL_ID
+    assert body["channel"]["id"] == CHANNEL_ID
+    assert body["channel"]["status"] == "archived"
+    assert body["sessionCloseFailures"] == [
+        {
+            "sessionId": "sess-1",
+            "code": failure.code,
+            "status": expected_close_status,
+            "bindings": [],
+        }
+    ]
+    assert ArchiveChannel().close_session is True
 
 
 def test_worktree_request_normalizes_channel_name() -> None:

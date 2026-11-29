@@ -4,6 +4,7 @@ import type { EffectScope } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { canArchiveChannel, useChannelArchive } from "@/domains/channel/useChannelArchive";
+import { ApiClientError } from "@/services/api";
 import { archiveChannel } from "@/services/channelApi";
 import type { Channel } from "@/services/channelApi";
 import { useChannelsStore } from "@/stores/channels";
@@ -107,14 +108,70 @@ describe("channel archive confirmation", () => {
 
     expect(await result).toBe(true);
     expect(archiveChannel).toHaveBeenCalledOnce();
-    expect(archiveChannel).toHaveBeenCalledWith("room", "channel-api", "Finished API");
+    expect(archiveChannel).toHaveBeenCalledWith("room", "channel-api", "Finished API", {
+      closeSession: true,
+    });
     expect(archive.busy.value).toBe(false);
     expect(archive.target.value).toBeUndefined();
+    expect(archive.partialResult.value).toBeNull();
     expect(
       useChannelsStore()
         .activeChannels("room")
         .map((item) => item.id),
     ).toEqual([DEFAULT_CHANNEL_ID]);
+  });
+
+  it("allows archiving without closing bound sessions", async () => {
+    vi.mocked(archiveChannel).mockResolvedValue(channel({ status: "archived" }));
+    const { archive } = controller();
+    archive.open(channel());
+
+    expect(await archive.confirm("API", false)).toBe(true);
+    expect(archiveChannel).toHaveBeenCalledWith("room", "channel-api", "API", {
+      closeSession: false,
+    });
+  });
+
+  it("retains the dialog with partialResult and marks channel archived when session close fails", async () => {
+    const archived = channel({ name: "Finished API", status: "archived" });
+    const partial = {
+      channelId: "channel-api",
+      channel: archived,
+      sessionCloseFailures: [
+        {
+          sessionId: "sess-1",
+          code: "session_close_rejected",
+          status: "rejected" as const,
+          bindings: [],
+        },
+      ],
+    };
+    vi.mocked(archiveChannel).mockRejectedValueOnce(
+      new ApiClientError("Partial archive", "http_error", {
+        code: "channel_archive_partial",
+        outcome: "partial",
+        status: 409,
+        channelArchivePartial: partial,
+      }),
+    );
+    const { archive } = controller();
+    archive.open(channel());
+
+    expect(await archive.confirm("Finished API", true)).toBe(false);
+    expect(archive.target.value?.id).toBe("channel-api");
+    expect(archive.partialResult.value).toEqual(partial);
+    expect(archive.error.value?.key).toBe("errors.channel_archive_partial");
+    expect(
+      useChannelsStore()
+        .activeChannels("room")
+        .map((item) => item.id),
+    ).toEqual([DEFAULT_CHANNEL_ID]);
+    expect(await archive.confirm("Finished API", true)).toBe(false);
+    expect(archiveChannel).toHaveBeenCalledTimes(1);
+
+    archive.close();
+    expect(archive.target.value).toBeUndefined();
+    expect(archive.partialResult.value).toBeNull();
   });
 
   it("retains the target after failure and allows retry", async () => {
