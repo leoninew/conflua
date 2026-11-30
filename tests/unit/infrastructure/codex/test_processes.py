@@ -19,6 +19,10 @@ from conflua.infrastructure.codex.rpc import (
     restart_codex_daemon,
     start_codex_daemon,
 )
+from conflua.infrastructure.timeouts import (
+    codex_daemon_restart_timeout,
+    codex_daemon_start_timeout,
+)
 
 
 def test_restart_codex_daemon_with_proxy_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -35,8 +39,36 @@ def test_restart_codex_daemon_with_proxy_environment(monkeypatch: pytest.MonkeyP
     command = run.call_args.args[0]
     env = run.call_args.kwargs["env"]
     assert command == ["codex", "app-server", "daemon", "restart"]
+    assert run.call_args.kwargs["timeout"] == codex_daemon_restart_timeout(5) == 30.0
     assert env["HTTPS_PROXY"] == env["https_proxy"] == proxy
     assert env["NO_PROXY"] == "localhost"
+
+
+@pytest.mark.parametrize(
+    ("rpc_timeout", "expected_start_timeout", "expected_restart_timeout"),
+    [
+        (5.0, 10.0, 30.0),
+        (25.0, 25.0, 37.5),
+        (30.0, 30.0, 45.0),
+        (60.0, 30.0, 55.0),
+    ],
+)
+def test_codex_daemon_commands_forward_derived_timeouts(
+    monkeypatch: pytest.MonkeyPatch,
+    rpc_timeout: float,
+    expected_start_timeout: float,
+    expected_restart_timeout: float,
+) -> None:
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, b"", b""))
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc._launch_command", list)
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc.subprocess.run", run)
+    config = CodexRuntimeConfig(("codex", "app-server", "proxy"), rpc_timeout)
+
+    assert start_codex_daemon(config) is True
+    assert run.call_args.kwargs["timeout"] == expected_start_timeout
+
+    restart_codex_daemon(config)
+    assert run.call_args.kwargs["timeout"] == expected_restart_timeout
 
 
 def test_proxy_transport_and_codex_driver_forward_proxy_env(
@@ -178,6 +210,7 @@ def test_start_codex_daemon_runs_start_command_and_handles_failures(
         is True
     )
     assert ok_run.call_args.args[0] == ["codex", "app-server", "daemon", "start"]
+    assert ok_run.call_args.kwargs["timeout"] == codex_daemon_start_timeout(5) == 10.0
     assert ok_run.call_args.kwargs["env"]["HTTPS_PROXY"] == proxy
 
     fail_run = Mock(

@@ -1,11 +1,14 @@
 import type { AxiosAdapter, InternalAxiosRequestConfig } from "axios";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { apiClient } from "@/services/api";
+import { HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 import {
   archiveChannel,
+  createChannel,
   deleteChannel,
+  fetchChannel,
   fetchChannelMessageHeadsSummary,
+  fetchChannels,
   issueChannelId,
   updateChannel,
 } from "@/services/channelApi";
@@ -138,5 +141,76 @@ describe("channel API", () => {
       heads: [{ roomId: "r1", channelId: "c1", latestSeq: 2 }],
       hasActiveAgents: false,
     });
+  });
+
+  it("applies fast, runtime, and batchRuntime timeout profiles across channel endpoints", async () => {
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: config.method === "delete" ? "" : [],
+      headers: config.method === "delete" ? {} : { "content-type": "application/json" },
+      status: config.method === "delete" ? 204 : 200,
+      statusText: "OK",
+    }));
+    apiClient.defaults.adapter = adapter as AxiosAdapter;
+
+    await fetchChannels("room-1");
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    await fetchChannel("room-1", "ch-1");
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    await issueChannelId("room-1").catch(() => {});
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    await updateChannel("room-1", "ch-1", { name: "API", description: "" });
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    await deleteChannel("room-1", "ch-1");
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    await createChannel("room-1", {
+      name: "Plain",
+      description: "",
+      channelId: "ch-2",
+      useWorktree: false,
+    });
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    await createChannel("room-1", {
+      name: "Worktree",
+      description: "",
+      channelId: "ch-3",
+      useWorktree: true,
+    });
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    await archiveChannel("room-1", "ch-1", "API");
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.batchRuntime }),
+    );
+
+    await archiveChannel("room-1", "ch-1", "API", { closeSession: true });
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.batchRuntime }),
+    );
+
+    await archiveChannel("room-1", "ch-1", "API", { closeSession: false });
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
   });
 });

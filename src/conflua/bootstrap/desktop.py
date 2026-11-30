@@ -470,6 +470,7 @@ def run_desktop(
                 resizable=True,
                 hidden=True,
                 background_color=_initial_background_color(preferences, configured),
+                text_select=True,
                 js_api=exit_bridge,
             )
             if window is None:

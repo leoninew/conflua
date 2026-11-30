@@ -1,7 +1,7 @@
 import type { AxiosAdapter, InternalAxiosRequestConfig } from "axios";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { apiClient } from "@/services/api";
+import { HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 import {
   DEFAULT_SESSION_NAME_MAX_LENGTH,
   fetchAppInfo,
@@ -29,7 +29,7 @@ describe("application information", () => {
       sessionNameMaxLength: 80,
     });
     expect(adapter).toHaveBeenCalledWith(
-      expect.objectContaining({ method: "get", url: "/api/app", timeout: 5000 }),
+      expect.objectContaining({ method: "get", url: "/api/app", timeout: HTTP_TIMEOUT_MS.fast }),
     );
   });
 

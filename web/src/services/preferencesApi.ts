@@ -1,5 +1,5 @@
 import type { ResolvedLanguage } from "@/i18n";
-import { apiClient } from "@/services/api";
+import { HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 
 export type LanguagePreference = "system" | ResolvedLanguage;
 export type ThemePreference = "system" | "light" | "dark";
@@ -48,15 +48,13 @@ export const DEFAULT_AGENT_PREFERENCES: AgentPreferences = {
   antigravity: { path: "agy", permission: "full-access", models: [] },
 };
 
-const timeout = 5000;
-
 export async function fetchPreferences(): Promise<Preferences> {
-  const { data } = await apiClient.get<Preferences>("/api/preferences", { timeout });
+  const { data } = await apiClient.get<Preferences>("/api/preferences");
   return data;
 }
 
 export async function updatePreferences(update: PreferencesUpdate): Promise<Preferences> {
-  const { data } = await apiClient.patch<Preferences>("/api/preferences", update, { timeout });
+  const { data } = await apiClient.patch<Preferences>("/api/preferences", update);
   return data;
 }
 
@@ -64,6 +62,6 @@ export async function applyCodexProxy(): Promise<void> {
   await apiClient.post(
     "/api/preferences/codex-proxy/apply",
     { confirmed: true },
-    { timeout: 65000 },
+    { timeout: HTTP_TIMEOUT_MS.runtime },
   );
 }

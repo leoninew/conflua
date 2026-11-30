@@ -2,11 +2,13 @@ import { AxiosError } from "axios";
 import type { AxiosAdapter, InternalAxiosRequestConfig } from "axios";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { apiClient } from "@/services/api";
+import { HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 import type { CreateMessage, SessionCandidate } from "@/services/roomApi";
 import {
+  addRoomMember,
   bindRoomMember,
   clearRoom,
+  createRoom,
   deleteQueueMessage,
   deleteRoom,
   deleteRoomMemberGroup,
@@ -19,6 +21,7 @@ import {
   fetchRoomActivity,
   fetchMessageQueue,
   fetchRoomSessions,
+  fetchSessionBindings,
   fetchSessionModels,
   fetchRooms,
   fetchRoomSkills,
@@ -30,7 +33,10 @@ import {
   postRoomMessage,
   removeRoomMember,
   saveRoomMemberGroup,
+  unbindRoomMember,
   updateRoom,
+  updateRoomMember,
+  updateRoomMemberGroup,
   uploadRoomImage,
 } from "@/services/roomApi";
 
@@ -663,5 +669,198 @@ describe("room API", () => {
       archived: false,
       status: "offline",
     });
+  });
+
+  it("applies fast, runtime, and batchRuntime timeout profiles across room endpoints", async () => {
+    const metadata = roomFixture();
+    const member = metadata.members[1];
+    const controller = new AbortController();
+
+    const respondWith = (data: unknown, status = 200) => {
+      adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
+        config,
+        data,
+        headers: status === 204 ? {} : { "content-type": "application/json" },
+        status,
+        statusText: "OK",
+      }));
+    };
+
+    respondWith([]);
+    await fetchSessionBindings("sess-1", controller.signal);
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    respondWith([metadata.room]);
+    await fetchRooms();
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    respondWith(metadata.room, 201);
+    await createRoom({ name: "Conflua", workspacePath: "D:/work/conflua" });
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    respondWith(metadata.room);
+    await updateRoom("room-1", { name: "Updated" });
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    respondWith("", 204);
+    await deleteRoom("room-1", { closeSession: false });
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    respondWith("", 204);
+    await deleteRoom("room-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.batchRuntime }),
+    );
+
+    respondWith("", 204);
+    await deleteRoom("room-1", { closeSession: true });
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.batchRuntime }),
+    );
+
+    respondWith({ ...member, sessionId: null, metadata });
+    await unbindRoomMember("room-1", member.id, "ch-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    respondWith({ id: "grp-1", name: "Group", parentGroupId: null });
+    await updateRoomMemberGroup("room-1", "ch-1", "grp-1", { name: "Renamed" });
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    respondWith("", 204);
+    await deleteRoomMemberGroup("room-1", "ch-1", "grp-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.batchRuntime }),
+    );
+
+    respondWith({ ...member, metadata });
+    await updateRoomMember("room-1", member.id, { name: "Renamed" }, "ch-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    respondWith({ ...member, metadata });
+    await updateRoomMember("room-1", member.id, { sessionName: "Session" }, "ch-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    respondWith({
+      ...member,
+      deletedAt: "2026-11-30T10:00:00Z",
+      metadata,
+      sessionClose: null,
+    });
+    await removeRoomMember("room-1", member.id, { closeSession: false }, "ch-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+    );
+
+    respondWith({
+      ...member,
+      deletedAt: "2026-11-30T10:00:00Z",
+      metadata,
+      sessionClose: { sessionId: member.sessionId, status: "closed" },
+    });
+    await removeRoomMember(
+      "room-1",
+      member.id,
+      { closeSession: true, expectedSessionId: member.sessionId },
+      "ch-1",
+    );
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    respondWith([]);
+    await fetchSessionModels(controller.signal);
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    respondWith({ sessionId: "s1", provider: "codex", currentModel: null, models: [] });
+    await fetchMemberModels("room-1", member.id, "ch-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    respondWith({ sessionId: "s1", provider: "codex", currentModel: "m1", models: [] });
+    await updateMemberModel("room-1", member.id, "ch-1", { sessionId: "s1", model: "m1" });
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    respondWith({
+      id: "img-1",
+      url: "/api/channel/ch-1/image/img-1",
+      markdown: "![a](/api/channel/ch-1/image/img-1)",
+      mediaType: "image/png",
+      size: 1,
+    });
+    await uploadRoomImage("room-1", new File(["a"], "a.png"), controller.signal, "ch-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    respondWith({ skills: [], errors: [] });
+    await fetchRoomSkills("room-1", false, controller.signal, "ch-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    respondWith({ id: "sess-1", archived: false, status: "idle" });
+    await fetchCodexSession("sess-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    respondWith({ removedMessages: 0, removedMembers: 0, metadata });
+    await clearRoom("room-1", "ch-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    respondWith({ ...member, id: "new-m", sessionId: "sess-1", metadata }, 201);
+    await addRoomMember("room-1", { name: "Agent", session: { kind: "new", model: "m1" } }, "ch-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    respondWith({ ...member, sessionId: "sess-1", metadata });
+    await bindRoomMember("room-1", member.id, "sess-1", "ch-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    respondWith([]);
+    await fetchRoomSessions("room-1", controller.signal, "ch-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    respondWith({ status: "interrupted", turnId: "t1" });
+    await interruptRoomMember("room-1", member.id, "ch-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
+
+    respondWith({ ...member, metadata });
+    await resumeRoomMember("room-1", member.id, "ch-1");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
+    );
   });
 });

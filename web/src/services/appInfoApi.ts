@@ -14,6 +14,6 @@ export function normalizeSessionNameMaxLength(value: unknown): number {
 }
 
 export async function fetchAppInfo(): Promise<AppInfo> {
-  const { data } = await apiClient.get<AppInfo>("/api/app", { timeout: 5000 });
+  const { data } = await apiClient.get<AppInfo>("/api/app");
   return data;
 }

@@ -1,5 +1,5 @@
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.error import URLError
@@ -8,8 +8,12 @@ from urllib.request import Request
 
 import pytest
 
+from conflua.application.dto.members import ExistingMemberSession, NewMemberSession
 from conflua.interfaces.cli import main
 from conflua.interfaces.client import ConfluaClient
+from conflua.interfaces.dto import ApiResult
+from conflua.interfaces.errors import ConfluaClientError
+from conflua.interfaces.timeouts import HttpTimeoutProfile
 from conflua.interfaces.transport import HttpResponse
 
 ROOM = "conflua"
@@ -27,6 +31,7 @@ def operator_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
     monkeypatch.delenv("CONFLUA_SESSION_ID", raising=False)
+    monkeypatch.delenv("CONFLUA_HTTP_TIMEOUT", raising=False)
     monkeypatch.setenv("CONFLUA_CHANNEL_ID", "channel-default")
 
 
@@ -48,6 +53,8 @@ def test_no_arguments_displays_top_level_help(capsys: pytest.CaptureFixture[str]
     help_text = capsys.readouterr().out
     assert "Usage: conflua" in help_text
     assert "Commands:" in help_text
+    assert "15s/60s/120s" in help_text
+    assert "CONFLUA_HTTP_TIMEOUT" in help_text
 
     assert main([]) == 2
     output = capsys.readouterr()
@@ -87,7 +94,7 @@ def test_queue_clear_unknown_transport_result_is_not_retried(
     def fail_request(request: Request, *, timeout: float) -> HttpResponse:
         nonlocal calls
         calls += 1
-        assert timeout == 10 and request.get_method() == "DELETE"
+        assert timeout == 15.0 and request.get_method() == "DELETE"
         raise URLError("connection lost")
 
     assert (
@@ -491,6 +498,261 @@ def test_cli_address_and_timeout_configuration_precedence(
         == 0
     )
     assert calls[-1][0].full_url == "http://testserver/api/room" and calls[-1][1] == 7
+
+
+@pytest.mark.parametrize(
+    ("command", "default_timeout"),
+    [
+        (["room", "list"], 15.0),
+        (["preferences", "apply-codex-proxy", "--confirm"], 60.0),
+        (["room", "delete", ROOM], 120.0),
+    ],
+)
+def test_cli_uses_operation_profiles_unless_timeout_is_set(
+    monkeypatch: pytest.MonkeyPatch, command: list[str], default_timeout: float
+) -> None:
+    timeouts: list[float] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        timeouts.append(timeout)
+        return BufferedResponse(200, {}, b"{}")
+
+    assert main(command, opener=open_request) == 0
+    monkeypatch.setenv("CONFLUA_HTTP_TIMEOUT", "3.5")
+    assert main(command, opener=open_request) == 0
+    assert main(["--timeout", "180", *command], opener=open_request) == 0
+
+    assert timeouts == [default_timeout, 3.5, 180.0]
+
+
+@pytest.mark.parametrize("override", [None, 3.5, 180.0])
+@pytest.mark.parametrize(
+    ("operation", "defaults"),
+    [
+        pytest.param(ConfluaClient.preferences_get, [15.0], id="preferences-get"),
+        pytest.param(
+            lambda client: client.preferences_update(language="en"),
+            [15.0],
+            id="preferences-update",
+        ),
+        pytest.param(
+            lambda client: client.preferences_apply_codex_proxy(confirmed=True),
+            [60.0],
+            id="preferences-apply-codex-proxy",
+        ),
+        pytest.param(ConfluaClient.room_list, [15.0], id="room-list"),
+        pytest.param(lambda client: client.room_create(ROOM, "/path"), [15.0], id="room-create"),
+        pytest.param(lambda client: client.room_update(ROOM, "name"), [15.0], id="room-update"),
+        pytest.param(lambda client: client.room_delete(ROOM), [120.0], id="room-delete-close"),
+        pytest.param(
+            lambda client: client.room_delete(ROOM, close_session=False),
+            [15.0],
+            id="room-delete-preserve",
+        ),
+        pytest.param(lambda client: client.channel_list(ROOM), [15.0], id="channel-list"),
+        pytest.param(lambda client: client.channel_get("channel"), [15.0], id="channel-get"),
+        pytest.param(
+            lambda client: client.channel_create(ROOM, "name"),
+            [15.0, 15.0],
+            id="channel-create",
+        ),
+        pytest.param(
+            lambda client: client.channel_create(ROOM, "name", use_worktree=True),
+            [15.0, 60.0],
+            id="channel-create-worktree",
+        ),
+        pytest.param(
+            lambda client: client.channel_archive("channel"), [120.0], id="channel-archive-close"
+        ),
+        pytest.param(
+            lambda client: client.channel_archive("channel", close_session=False),
+            [15.0],
+            id="channel-archive-preserve",
+        ),
+        pytest.param(
+            lambda client: client.channel_update("channel", "name"),
+            [15.0],
+            id="channel-update",
+        ),
+        pytest.param(lambda client: client.channel_delete("channel"), [15.0], id="channel-delete"),
+        pytest.param(ConfluaClient.channel_clear, [60.0], id="channel-clear"),
+        pytest.param(ConfluaClient.channel_snapshot, [15.0], id="channel-snapshot"),
+        pytest.param(ConfluaClient.channel_metadata, [15.0], id="channel-metadata"),
+        pytest.param(ConfluaClient.channel_activity, [15.0], id="channel-activity"),
+        pytest.param(ConfluaClient.channel_events, [15.0], id="channel-events"),
+        pytest.param(ConfluaClient.channel_skills, [60.0], id="channel-skills"),
+        pytest.param(ConfluaClient.member_list, [15.0], id="member-list"),
+        pytest.param(ConfluaClient.member_sessions, [60.0], id="member-sessions"),
+        pytest.param(ConfluaClient.member_tree, [15.0], id="member-tree"),
+        pytest.param(
+            lambda client: client.member_group_create("name"), [15.0], id="member-group-create"
+        ),
+        pytest.param(
+            lambda client: client.member_group_update("group", name="name"),
+            [15.0],
+            id="member-group-update",
+        ),
+        pytest.param(
+            lambda client: client.member_group_delete("group"),
+            [120.0],
+            id="member-group-delete-close",
+        ),
+        pytest.param(
+            lambda client: client.member_group_delete("group", close_session=False),
+            [15.0],
+            id="member-group-delete-preserve",
+        ),
+        pytest.param(
+            lambda client: client.session_create("/path", "model"), [60.0], id="session-create"
+        ),
+        pytest.param(lambda client: client.session_get("session"), [60.0], id="session-get"),
+        pytest.param(ConfluaClient.session_models, [60.0], id="session-models"),
+        pytest.param(
+            lambda client: client.session_rename("session", "name"), [60.0], id="session-rename"
+        ),
+        pytest.param(lambda client: client.session_close("session"), [60.0], id="session-close"),
+        pytest.param(
+            lambda client: client.session_bindings("session"), [15.0], id="session-bindings"
+        ),
+        pytest.param(lambda client: client.member_create("name"), [15.0], id="member-create"),
+        pytest.param(lambda client: client.member_add("name"), [15.0], id="member-add-unbound"),
+        pytest.param(
+            lambda client: client.member_add("name", NewMemberSession(kind="new", model="model")),
+            [60.0],
+            id="member-add-new-session",
+        ),
+        pytest.param(
+            lambda client: client.member_add(
+                "name", ExistingMemberSession(kind="existing", id="session")
+            ),
+            [60.0],
+            id="member-add-existing-session",
+        ),
+        pytest.param(
+            lambda client: client.member_bind("member", "session"), [60.0], id="member-bind"
+        ),
+        pytest.param(lambda client: client.member_unbind("member"), [15.0], id="member-unbind"),
+        pytest.param(
+            lambda client: client.member_update("member", name="name"), [15.0], id="member-update"
+        ),
+        pytest.param(
+            lambda client: client.member_update("member", session_name="name"),
+            [60.0],
+            id="member-update-session-name",
+        ),
+        pytest.param(lambda client: client.member_delete("member"), [15.0], id="member-delete"),
+        pytest.param(
+            lambda client: client.member_remove("member"), [60.0], id="member-remove-close"
+        ),
+        pytest.param(
+            lambda client: client.member_remove("member", close_session=False),
+            [15.0],
+            id="member-remove-preserve",
+        ),
+        pytest.param(
+            lambda client: client.member_interrupt("member"), [60.0], id="member-interrupt"
+        ),
+        pytest.param(lambda client: client.member_resume("member"), [60.0], id="member-resume"),
+        pytest.param(lambda client: client.member_model("member"), [60.0], id="member-model"),
+        pytest.param(
+            lambda client: client.member_model_update("member", "session", "model"),
+            [60.0],
+            id="member-model-update",
+        ),
+        pytest.param(lambda client: client.member_mcp("member"), [60.0], id="member-mcp"),
+        pytest.param(ConfluaClient.member_catalog, [15.0, 15.0], id="member-catalog"),
+        pytest.param(ConfluaClient.member_context, [15.0, 15.0], id="member-context"),
+        pytest.param(ConfluaClient.message_list, [15.0], id="message-list"),
+        pytest.param(
+            lambda client: client.message_updates(["message"]), [15.0], id="message-updates"
+        ),
+        pytest.param(lambda client: client.message_get("message"), [15.0], id="message-get"),
+        pytest.param(
+            lambda client: client.message_get(message_seq=1), [15.0], id="message-get-by-seq"
+        ),
+        pytest.param(
+            lambda client: client.message_publish("publication", "content", ["recipient"]),
+            [15.0, 15.0],
+            id="message-publish",
+        ),
+        pytest.param(
+            lambda client: client.message_publication_get("publication"),
+            [15.0, 15.0],
+            id="message-publication-get",
+        ),
+        pytest.param(ConfluaClient.queue_list, [15.0], id="queue-list"),
+        pytest.param(ConfluaClient.queue_clear, [15.0], id="queue-clear"),
+        pytest.param(
+            lambda client: client.queue_clear(clear_codex=True), [60.0], id="queue-clear-codex"
+        ),
+        pytest.param(
+            lambda client: client.queue_delete(message_seq=1), [15.0, 15.0], id="queue-delete"
+        ),
+        pytest.param(lambda client: client.delivery_list("message"), [15.0], id="delivery-list"),
+        pytest.param(
+            lambda client: client.delivery_get("message", "delivery"), [15.0], id="delivery-get"
+        ),
+        pytest.param(lambda client: client.image_read("image"), [], id="image-read-url"),
+        pytest.param(lambda client: client.request("GET", "/api/app"), [15.0], id="request"),
+    ],
+)
+def test_client_operation_timeout_profiles(
+    operation: Callable[[ConfluaClient], ApiResult], defaults: list[float], override: float | None
+) -> None:
+    timeouts: list[float] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        timeouts.append(timeout)
+        return BufferedResponse(
+            200,
+            {},
+            b'{"id":"record","channelId":"channel","sessionId":"session","status":"closed",'
+            b'"members":[],"codexQueue":{},"deliveries":[{"id":"delivery"}]}',
+        )
+
+    client = ConfluaClient("http://testserver", override, opener=open_request)
+    operation(client.for_session("session").for_channel("channel"))
+
+    assert timeouts == (defaults if override is None else [override] * len(defaults))
+
+
+@pytest.mark.parametrize("override", [None, 3.5, 180.0])
+def test_client_upload_timeout_profile(tmp_path: Path, override: float | None) -> None:
+    timeouts: list[float] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        timeouts.append(timeout)
+        content_type = request.get_header("Content-type")
+        assert content_type is not None and content_type.startswith("multipart/form-data;")
+        return BufferedResponse(200, {}, b"{}")
+
+    image_path = tmp_path / "image.png"
+    image_path.write_bytes(b"image")
+    client = ConfluaClient("http://testserver", override, opener=open_request, channel_id="channel")
+    client.image_upload(str(image_path))
+
+    assert timeouts == [60.0 if override is None else override]
+
+
+def test_client_preserves_explicit_per_request_timeout() -> None:
+    timeouts: list[float] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        timeouts.append(timeout)
+        return BufferedResponse(200, {}, b"{}")
+
+    client = ConfluaClient("http://testserver", 180.0, opener=open_request)
+    client.request("GET", "/api/app", timeout_profile=HttpTimeoutProfile.RUNTIME, timeout=3.5)
+
+    assert timeouts == [3.5]
+
+
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("inf"), float("nan")])
+def test_client_rejects_invalid_timeout_overrides(timeout: float) -> None:
+    with pytest.raises(ConfluaClientError) as exc:
+        ConfluaClient("http://testserver", timeout)
+
+    assert exc.value.error["code"] == "invalid_timeout"
 
 
 def test_client_encodes_base_path_and_query_values() -> None:

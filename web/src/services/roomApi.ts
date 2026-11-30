@@ -1,4 +1,4 @@
-import { ApiClientError, apiClient } from "@/services/api";
+import { ApiClientError, HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 import type { SessionBinding } from "@/services/api";
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
 
@@ -57,6 +57,7 @@ export async function fetchSessionModels(
   const { data } = await apiClient.get<SessionModelOption[]>("/api/session/models", {
     params: Object.keys(params).length > 0 ? params : undefined,
     signal,
+    timeout: HTTP_TIMEOUT_MS.runtime,
   });
   return data;
 }
@@ -68,6 +69,7 @@ export async function fetchMemberModels(
 ): Promise<SessionModelCatalog> {
   const { data } = await apiClient.get<SessionModelCatalog>(
     roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/model`),
+    { timeout: HTTP_TIMEOUT_MS.runtime },
   );
   return data;
 }
@@ -81,6 +83,7 @@ export async function updateMemberModel(
   const { data } = await apiClient.patch<SessionModelCatalog>(
     roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/model`),
     request,
+    { timeout: HTTP_TIMEOUT_MS.runtime },
   );
   return data;
 }
@@ -131,7 +134,7 @@ export async function uploadRoomImage(
   const { data } = await apiClient.post<UploadedImage>(
     roomResourcePath(roomId, channelId, "/image"),
     form,
-    { signal },
+    { signal, timeout: HTTP_TIMEOUT_MS.runtime },
   );
   return data;
 }
@@ -163,7 +166,7 @@ export async function fetchRoomSkills(
 ): Promise<SkillCatalog> {
   const { data } = await apiClient.get<SkillCatalog>(
     roomResourcePath(roomId, channelId, "/skills"),
-    { params: { force_reload: forceReload }, signal },
+    { params: { force_reload: forceReload }, signal, timeout: HTTP_TIMEOUT_MS.runtime },
   );
   return data;
 }
@@ -325,7 +328,9 @@ function sessionPath(sessionId: string): string {
 }
 
 export async function fetchCodexSession(sessionId: string): Promise<CodexSession> {
-  const { data } = await apiClient.get<CodexSession>(sessionPath(sessionId));
+  const { data } = await apiClient.get<CodexSession>(sessionPath(sessionId), {
+    timeout: HTTP_TIMEOUT_MS.runtime,
+  });
   if (
     data?.id !== sessionId ||
     typeof data.archived !== "boolean" ||
@@ -369,13 +374,19 @@ export type DeleteRoomOptions = {
 };
 
 export async function deleteRoom(roomId: string, options: DeleteRoomOptions = {}): Promise<void> {
+  const closeSession = options.closeSession ?? true;
   await apiClient.delete(`/api/room/${encodeURIComponent(roomId)}`, {
-    params: { close_session: options.closeSession ?? true },
+    params: { close_session: closeSession },
+    ...(closeSession ? { timeout: HTTP_TIMEOUT_MS.batchRuntime } : {}),
   });
 }
 
 export async function clearRoom(roomId: string, channelId: string): Promise<ClearedRoom> {
-  const { data } = await apiClient.post<ClearedRoom>(roomResourcePath(roomId, channelId, "/clear"));
+  const { data } = await apiClient.post<ClearedRoom>(
+    roomResourcePath(roomId, channelId, "/clear"),
+    undefined,
+    { timeout: HTTP_TIMEOUT_MS.runtime },
+  );
   return data;
 }
 
@@ -529,6 +540,7 @@ export async function addRoomMember(
   const { data } = await apiClient.post<ChangedMember>(
     roomResourcePath(roomId, channelId, "/member/add"),
     request,
+    { timeout: HTTP_TIMEOUT_MS.runtime },
   );
   if (
     !data?.id ||
@@ -550,6 +562,7 @@ export async function bindRoomMember(
   const { data } = await apiClient.post<ChangedMember>(
     roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/bind`),
     { sessionId },
+    { timeout: HTTP_TIMEOUT_MS.runtime },
   );
   if (data?.id !== memberId || data.sessionId !== sessionId || !data.metadata) {
     throw new ApiClientError("Invalid member binding receipt.", "contract_mismatch");
@@ -607,7 +620,7 @@ export async function deleteRoomMemberGroup(
 ): Promise<void> {
   await apiClient.delete(
     roomResourcePath(roomId, channelId, `/member/group/${encodeURIComponent(groupId)}`),
-    { params: { confirm_contents: true } },
+    { params: { confirm_contents: true }, timeout: HTTP_TIMEOUT_MS.batchRuntime },
   );
 }
 
@@ -622,6 +635,7 @@ export async function fetchRoomSessions(
     {
       params: runtime !== "codex" ? { runtime } : undefined,
       signal,
+      timeout: HTTP_TIMEOUT_MS.runtime,
     },
   );
   return data;
@@ -634,6 +648,8 @@ export async function interruptRoomMember(
 ): Promise<MemberInterruptResult> {
   const { data } = await apiClient.post<MemberInterruptResult>(
     roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/interrupt`),
+    undefined,
+    { timeout: HTTP_TIMEOUT_MS.runtime },
   );
   return data;
 }
@@ -645,6 +661,8 @@ export async function resumeRoomMember(
 ): Promise<ChangedMember> {
   const { data } = await apiClient.post<ChangedMember>(
     roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/resume`),
+    undefined,
+    { timeout: HTTP_TIMEOUT_MS.runtime },
   );
   if (data?.id !== memberId || !data.metadata) {
     throw new ApiClientError("Invalid member resume receipt.", "contract_mismatch");
@@ -661,6 +679,7 @@ export async function updateRoomMember(
   const { data } = await apiClient.patch<ChangedMember>(
     roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}`),
     request,
+    request.sessionName !== undefined ? { timeout: HTTP_TIMEOUT_MS.runtime } : undefined,
   );
   return data;
 }
@@ -674,6 +693,7 @@ export async function removeRoomMember(
   const { data } = await apiClient.post<MemberRemovalResult>(
     roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/remove`),
     request,
+    request.closeSession !== false ? { timeout: HTTP_TIMEOUT_MS.runtime } : undefined,
   );
   if (
     data?.id !== memberId ||

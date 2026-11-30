@@ -538,7 +538,7 @@ def test_mcp_covers_preferences_capabilities_group_preserve_and_antigravity_env(
         m == "POST"
         and url == "http://127.0.0.1:9081/api/preferences/codex-proxy/apply"
         and body == {"confirmed": True}
-        and timeout >= 65.0
+        and timeout == 5.0
         for m, url, body, _s, timeout in recorded
     )
     assert any(
@@ -571,6 +571,20 @@ def test_mcp_covers_preferences_capabilities_group_preserve_and_antigravity_env(
         {"type": "skill", "id": "skill-1", "name": "dev-check"},
         {"type": "mcp_server", "id": "conflua", "name": "Conflua"},
     ]
+
+
+def test_mcp_preferences_apply_codex_proxy_uses_default_runtime_timeout() -> None:
+    response = Mock(spec=HttpResponse, status=204, headers={})
+    response.read.return_value = b""
+    opener = Mock(return_value=response)
+    client = ConfluaClient("http://127.0.0.1:9081", opener=opener, session_id="test-session")
+    server = create_mcp_server(client)
+
+    result = asyncio.run(server.call_tool("preferences_apply_codex_proxy", {"confirmed": True}))
+
+    assert isinstance(result, CallToolResult) and not result.is_error
+    opener.assert_called_once()
+    assert opener.call_args.kwargs["timeout"] == 60.0
 
 
 def test_cli_atomic_session_preferences_capabilities_and_seq_commands(

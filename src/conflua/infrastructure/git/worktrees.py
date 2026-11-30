@@ -3,6 +3,7 @@ from pathlib import Path
 
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
 from conflua.domain.rooms.rules import normalize_workspace_identity
+from conflua.infrastructure.timeouts import GIT_WORKTREE_TIMEOUT_SECONDS
 
 
 class GitWorktrees:
@@ -15,7 +16,7 @@ class GitWorktrees:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=30,
+                timeout=GIT_WORKTREE_TIMEOUT_SECONDS,
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:

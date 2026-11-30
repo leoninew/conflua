@@ -120,11 +120,11 @@ def _resolve_base_url(base_url: str | None) -> str:
 @click.option(
     "--timeout",
     type=click.FloatRange(min=0, min_open=True),
-    default=10.0,
+    default=None,
     envvar="CONFLUA_HTTP_TIMEOUT",
-    show_default=True,
+    show_default=False,
     show_envvar=True,
-    help="单次 HTTP 请求超时秒数",
+    help="单次 HTTP 请求超时秒数。默认按操作类型自动分档（15s/60s/120s），显式设置覆盖所有请求。",
 )
 @click.option(
     "-o",
@@ -138,7 +138,7 @@ def _resolve_base_url(base_url: str | None) -> str:
 def cli(
     context: click.Context,
     base_url: str | None,
-    timeout: float,
+    timeout: float | None,
     session_id: str | None,
     channel_id: str | None,
     output: str,

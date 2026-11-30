@@ -23,6 +23,7 @@ from conflua.application.dto.preferences import (
 from conflua.domain.rooms.models import AgentRuntime, CapabilityReference
 from conflua.interfaces.dto import ApiResult
 from conflua.interfaces.errors import ConfluaClientError
+from conflua.interfaces.timeouts import HttpTimeoutProfile, resolve_http_timeout
 from conflua.interfaces.transport import HttpResponse, NoRedirectHandler, RequestOpener
 
 
@@ -51,14 +52,14 @@ class ConfluaClient:
     def __init__(
         self,
         base_url: str,
-        timeout: float,
+        timeout: float | None = None,
         *,
         opener: RequestOpener | None = None,
         session_id: str | None = None,
         channel_id: str | None = None,
         validate_url: bool = True,
     ) -> None:
-        if not math.isfinite(timeout) or timeout <= 0:
+        if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
             raise ConfluaClientError(2, "invalid_timeout", "HTTP 超时必须为大于 0 的有限数值")
         self.base_url = _validate_base_url(base_url) if validate_url else base_url.rstrip("/")
         self.timeout = timeout
@@ -123,13 +124,20 @@ class ConfluaClient:
         *,
         params: Mapping[str, str | int | None] | None = None,
         body: Mapping[str, object] | None = None,
+        timeout_profile: HttpTimeoutProfile = HttpTimeoutProfile.FAST,
         timeout: float | None = None,
     ) -> ApiResult:
         encoded_body = (
             json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
         )
         return self._request_encoded(
-            method, path, params, encoded_body, "application/json", timeout=timeout
+            method,
+            path,
+            params,
+            encoded_body,
+            "application/json",
+            timeout_profile=timeout_profile,
+            timeout=timeout,
         )
 
     def _request_encoded(
@@ -140,6 +148,7 @@ class ConfluaClient:
         body: bytes | None,
         content_type: str | None,
         *,
+        timeout_profile: HttpTimeoutProfile,
         timeout: float | None = None,
     ) -> ApiResult:
         query = urlencode(
@@ -157,7 +166,9 @@ class ConfluaClient:
         request = Request(url, data=body, headers=headers, method=method)
         is_write = method.upper() not in {"GET", "HEAD", "OPTIONS"}
         request_id = None
-        effective_timeout = self.timeout if timeout is None else timeout
+        effective_timeout = resolve_http_timeout(
+            timeout_profile, self.timeout if timeout is None else timeout
+        )
 
         try:
             try:
@@ -213,6 +224,7 @@ class ConfluaClient:
         filename: str,
         content: bytes,
         media_type: str | None = None,
+        timeout_profile: HttpTimeoutProfile = HttpTimeoutProfile.RUNTIME,
     ) -> ApiResult:
         """Send one local file as multipart/form-data and decode its JSON response."""
         boundary = "----conflua-" + format(id(content), "x")
@@ -235,6 +247,7 @@ class ConfluaClient:
             None,
             body,
             f"multipart/form-data; boundary={boundary}",
+            timeout_profile=timeout_profile,
         )
 
     @staticmethod
@@ -358,7 +371,7 @@ class ConfluaClient:
             "POST",
             "/api/preferences/codex-proxy/apply",
             body={"confirmed": True},
-            timeout=max(self.timeout, 65.0),
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
         )
 
     def channel_skills(
@@ -376,11 +389,14 @@ class ConfluaClient:
             "GET",
             f"{self._channel_path()}/skills",
             params=params or None,
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
         )
 
     def member_mcp(self, member_id: str) -> ApiResult:
         """List MCP servers exposed to the bound agent member."""
-        return self.request("GET", f"{self._member_path(member_id)}/mcp")
+        return self.request(
+            "GET", f"{self._member_path(member_id)}/mcp", timeout_profile=HttpTimeoutProfile.RUNTIME
+        )
 
     def room_list(self) -> ApiResult:
         """List the available chatrooms."""
@@ -428,6 +444,9 @@ class ConfluaClient:
                     "useWorktree": use_worktree,
                     "channelId": resolved_id,
                 },
+                timeout_profile=HttpTimeoutProfile.RUNTIME
+                if use_worktree
+                else HttpTimeoutProfile.FAST,
             )
         except ConfluaClientError as exc:
             exc.error["channelId"] = resolved_id
@@ -442,6 +461,9 @@ class ConfluaClient:
             "POST",
             f"/api/channel/{_segment(channel_id)}/archive",
             body={"closeSession": False} if not close_session else None,
+            timeout_profile=HttpTimeoutProfile.BATCH_RUNTIME
+            if close_session
+            else HttpTimeoutProfile.FAST,
         )
 
     def channel_update(self, channel_id: str, name: str, description: str = "") -> ApiResult:
@@ -481,11 +503,16 @@ class ConfluaClient:
             "DELETE",
             f"{_room_path(room_id)}",
             params={"close_session": "false"} if not close_session else None,
+            timeout_profile=HttpTimeoutProfile.BATCH_RUNTIME
+            if close_session
+            else HttpTimeoutProfile.FAST,
         )
 
     def channel_clear(self) -> ApiResult:
         """Clear the selected channel's messages and unavailable members."""
-        return self.request("POST", f"{self._channel_path()}/clear")
+        return self.request(
+            "POST", f"{self._channel_path()}/clear", timeout_profile=HttpTimeoutProfile.RUNTIME
+        )
 
     def channel_snapshot(
         self,
@@ -537,6 +564,7 @@ class ConfluaClient:
             "GET",
             f"{self._channel_path()}/session",
             params={"runtime": runtime} if runtime != "codex" else None,
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
         )
 
     def member_tree(self) -> ApiResult:
@@ -582,6 +610,9 @@ class ConfluaClient:
             "DELETE",
             f"{self._channel_path()}/member/group/{_segment(group_id)}",
             params=params or None,
+            timeout_profile=HttpTimeoutProfile.BATCH_RUNTIME
+            if close_session
+            else HttpTimeoutProfile.FAST,
         )
 
     def session_create(
@@ -598,7 +629,9 @@ class ConfluaClient:
         if reasoning_effort is not None:
             body["reasoningEffort"] = reasoning_effort
         try:
-            return self.request("POST", "/api/session", body=body)
+            return self.request(
+                "POST", "/api/session", body=body, timeout_profile=HttpTimeoutProfile.RUNTIME
+            )
         except ConfluaClientError as exc:
             if exc.error.get("outcome") == "unknown":
                 exc.error.setdefault("recovery", "list_sessions")
@@ -610,6 +643,7 @@ class ConfluaClient:
             "GET",
             f"/api/session/{_segment(session_id)}",
             params={"runtime": runtime} if runtime is not None else None,
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
         )
 
     def session_models(
@@ -625,16 +659,26 @@ class ConfluaClient:
             "GET",
             "/api/session/models",
             params=params or None,
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
         )
 
     def session_rename(self, session_id: str, name: str) -> ApiResult:
         """Rename a session through its runtime and return the confirmed session snapshot."""
-        return self.request("PATCH", f"/api/session/{_segment(session_id)}", body={"name": name})
+        return self.request(
+            "PATCH",
+            f"/api/session/{_segment(session_id)}",
+            body={"name": name},
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
+        )
 
     def session_close(self, session_id: str) -> ApiResult:
         """Close one unbound agent session (Codex or Antigravity). Do not retry unknown."""
         try:
-            result = self.request("POST", f"/api/session/{_segment(session_id)}/close")
+            result = self.request(
+                "POST",
+                f"/api/session/{_segment(session_id)}/close",
+                timeout_profile=HttpTimeoutProfile.RUNTIME,
+            )
             if (
                 not isinstance(result.data, dict)
                 or result.data.get("sessionId") != session_id
@@ -691,6 +735,7 @@ class ConfluaClient:
             "POST",
             f"{self._channel_path()}/member/add",
             body=body,
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
         )
 
     def member_bind(
@@ -707,6 +752,7 @@ class ConfluaClient:
             "POST",
             f"{self._member_path(member_id)}/bind",
             body=body,
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
         )
 
     def member_unbind(self, member_id: str) -> ApiResult:
@@ -735,7 +781,14 @@ class ConfluaClient:
             clear_group,
             extra={"sessionName": session_name} if session_name is not None else None,
         )
-        return self.request("PATCH", self._member_path(member_id), body=body)
+        return self.request(
+            "PATCH",
+            self._member_path(member_id),
+            body=body,
+            timeout_profile=HttpTimeoutProfile.RUNTIME
+            if session_name is not None
+            else HttpTimeoutProfile.FAST,
+        )
 
     def member_delete(self, member_id: str) -> ApiResult:
         """Remove a member from new routing without modifying its original agent session."""
@@ -760,19 +813,34 @@ class ConfluaClient:
             "POST",
             f"{self._member_path(member_id)}/remove",
             body=body,
+            timeout_profile=HttpTimeoutProfile.RUNTIME
+            if close_session
+            else HttpTimeoutProfile.FAST,
         )
 
     def member_interrupt(self, member_id: str) -> ApiResult:
         """Interrupt a running member turn; the server reports when it was not running."""
-        return self.request("POST", f"{self._member_path(member_id)}/interrupt")
+        return self.request(
+            "POST",
+            f"{self._member_path(member_id)}/interrupt",
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
+        )
 
     def member_resume(self, member_id: str) -> ApiResult:
         """Resume a bound agent member's existing session without creating a new session."""
-        return self.request("POST", f"{self._member_path(member_id)}/resume")
+        return self.request(
+            "POST",
+            f"{self._member_path(member_id)}/resume",
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
+        )
 
     def member_model(self, member_id: str) -> ApiResult:
         """Read the bound session's model catalog, current model and reasoning effort options."""
-        return self.request("GET", f"{self._member_path(member_id)}/model")
+        return self.request(
+            "GET",
+            f"{self._member_path(member_id)}/model",
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
+        )
 
     def member_model_update(
         self,
@@ -789,6 +857,7 @@ class ConfluaClient:
             "PATCH",
             f"{self._member_path(member_id)}/model",
             body=body,
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
         )
 
     def member_catalog(self, member_id: str | None = None) -> ApiResult:
@@ -887,6 +956,7 @@ class ConfluaClient:
                 "member_id": member_id,
                 "clear_codex": "true" if clear_codex else None,
             },
+            timeout_profile=HttpTimeoutProfile.RUNTIME if clear_codex else HttpTimeoutProfile.FAST,
         )
         if clear_codex and (
             not isinstance(result.data, dict) or not isinstance(result.data.get("codexQueue"), dict)
@@ -1064,6 +1134,7 @@ class ConfluaClient:
             field_name="file",
             filename=path.name,
             content=content,
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
         )
 
     def image_read(self, image_id: str) -> ApiResult:

@@ -1,4 +1,4 @@
-import { ApiClientError, apiClient } from "@/services/api";
+import { ApiClientError, HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 import type { RoomSnapshot } from "@/services/roomApi";
 
 export type ChannelWorkspaceKind = "existing" | "worktree";
@@ -71,7 +71,11 @@ export async function fetchChannels(roomId: string, signal?: AbortSignal): Promi
 }
 
 export async function createChannel(roomId: string, request: CreateChannel): Promise<Channel> {
-  const { data } = await apiClient.post<Channel>(channelBase(roomId), request);
+  const { data } = await apiClient.post<Channel>(
+    channelBase(roomId),
+    request,
+    request.useWorktree ? { timeout: HTTP_TIMEOUT_MS.runtime } : undefined,
+  );
   return data;
 }
 
@@ -106,10 +110,14 @@ export async function archiveChannel(
   name: string,
   options: ArchiveChannelOptions = {},
 ): Promise<Channel> {
-  const { data } = await apiClient.post<Channel>(`${channelPath(channelId)}/archive`, {
-    name,
-    ...(options.closeSession !== undefined ? { closeSession: options.closeSession } : {}),
-  });
+  const { data } = await apiClient.post<Channel>(
+    `${channelPath(channelId)}/archive`,
+    {
+      name,
+      ...(options.closeSession !== undefined ? { closeSession: options.closeSession } : {}),
+    },
+    (options.closeSession ?? true) ? { timeout: HTTP_TIMEOUT_MS.batchRuntime } : undefined,
+  );
   return data;
 }
 

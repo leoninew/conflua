@@ -29,6 +29,11 @@ from conflua.infrastructure.codex.errors import (
     RpcRejectedError,
 )
 from conflua.infrastructure.runtimes.network import child_environment, https_proxy_overrides
+from conflua.infrastructure.timeouts import (
+    CODEX_CONFIG_COMMAND_TIMEOUT_SECONDS,
+    codex_daemon_restart_timeout,
+    codex_daemon_start_timeout,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +79,7 @@ def write_codex_config(
     value: str | bool,
     *,
     env: Mapping[str, str] | None = None,
-    timeout: Callable[[], float] | float = 8.0,
+    timeout: Callable[[], float] | float = CODEX_CONFIG_COMMAND_TIMEOUT_SECONDS,
 ) -> None:
     """Persist a single Codex configuration key via the stdio app-server RPC."""
     next_timeout = timeout if callable(timeout) else (lambda: timeout)
@@ -139,7 +144,7 @@ def start_codex_daemon(config: CodexRuntimeConfig) -> bool:
     if config.command[1:] != ("app-server", "proxy"):
         return False
     command = (config.command[0], "app-server", "daemon", "start")
-    timeout = min(max(config.timeout, 10.0), 30.0)
+    timeout = codex_daemon_start_timeout(config.timeout)
     try:
         completed = subprocess.run(
             _launch_command(command),
@@ -176,7 +181,7 @@ def restart_codex_daemon(config: CodexRuntimeConfig) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             env=child_environment(https_proxy_overrides(config.https_proxy)),
-            timeout=60,
+            timeout=codex_daemon_restart_timeout(config.timeout),
             check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

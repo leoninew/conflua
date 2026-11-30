@@ -2,7 +2,7 @@ import axios from "axios";
 import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from "axios";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiClientError, apiClient, describeApiError } from "@/services/api";
+import { ApiClientError, HTTP_TIMEOUT_MS, apiClient, describeApiError } from "@/services/api";
 
 const adapterMock = vi.fn();
 let originalAdapter: typeof apiClient.defaults.adapter;
@@ -74,7 +74,13 @@ describe("apiClient", () => {
     apiClient.defaults.adapter = originalAdapter;
   });
 
-  it("returns Axios-parsed JSON response data", async () => {
+  it("returns Axios-parsed JSON response data with the fast default timeout", async () => {
+    expect(HTTP_TIMEOUT_MS).toEqual({
+      fast: 15_000,
+      runtime: 60_000,
+      batchRuntime: 120_000,
+    });
+    expect(apiClient.defaults.timeout).toBe(HTTP_TIMEOUT_MS.fast);
     adapterMock.mockResolvedValue(mockResponse([{ id: "room-1", name: "Room" }]));
 
     await expect(apiClient.get<{ id: string; name: string }[]>("/api/room")).resolves.toMatchObject(
@@ -83,7 +89,9 @@ describe("apiClient", () => {
       },
     );
 
-    expect(adapterMock).toHaveBeenCalledWith(expect.objectContaining({ url: "/api/room" }));
+    expect(adapterMock).toHaveBeenCalledWith(
+      expect.objectContaining({ url: "/api/room", timeout: HTTP_TIMEOUT_MS.fast }),
+    );
   });
 
   it("rejects malformed JSON success responses with their request context", async () => {

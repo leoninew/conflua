@@ -19,6 +19,10 @@ from conflua.infrastructure.acp.models import (
 )
 from conflua.infrastructure.acp.rpc import AcpRpcClient
 from conflua.infrastructure.runtimes.hosted import CONFLUA_SYSTEM_PROMPT_APPEND
+from conflua.infrastructure.timeouts import (
+    ACP_CANCEL_MAX_TIMEOUT_SECONDS,
+    ACP_CLOSE_TIMEOUT_SECONDS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -293,7 +297,10 @@ class ManagedAcpSession:
         last_req_id = active[-1][0]
         futures = [future for _req_id, future in active]
         rpc.notify("session/cancel", {"sessionId": self.session_id})
-        deadline = min(self._timeout if timeout is None else timeout, 5.0)
+        deadline = min(
+            self._timeout if timeout is None else timeout,
+            ACP_CANCEL_MAX_TIMEOUT_SECONDS,
+        )
         done, not_done = wait_futures(futures, timeout=max(0.1, deadline))
         if not_done:
             raise TimeoutError(
@@ -322,7 +329,11 @@ class ManagedAcpSession:
         try:
             if close_remote and rpc.is_alive:
                 with suppress(Exception):
-                    rpc.call("session/close", {"sessionId": self.session_id}, timeout=5.0)
+                    rpc.call(
+                        "session/close",
+                        {"sessionId": self.session_id},
+                        timeout=ACP_CLOSE_TIMEOUT_SECONDS,
+                    )
         finally:
             rpc.close()
 

@@ -302,6 +302,7 @@ def test_desktop_creates_hidden_window_and_reveals_once_on_loaded(
 
     assert webview_api.create_window.call_args.kwargs["hidden"] is True
     assert webview_api.create_window.call_args.kwargs["background_color"] == expected_bg
+    assert webview_api.create_window.call_args.kwargs["text_select"] is True
     window.show.assert_called_once_with()
     window.evaluate_js.assert_called_once()
 

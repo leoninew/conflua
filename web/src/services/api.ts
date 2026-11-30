@@ -117,7 +117,14 @@ export function describeApiError(caught: unknown, fallback: string): MessageDesc
   return { key: fallback };
 }
 
+export const HTTP_TIMEOUT_MS = {
+  fast: 15_000,
+  runtime: 60_000,
+  batchRuntime: 120_000,
+} as const;
+
 export const apiClient = axios.create({
+  timeout: HTTP_TIMEOUT_MS.fast,
   responseType: "json",
   transitional: { silentJSONParsing: false },
 });
