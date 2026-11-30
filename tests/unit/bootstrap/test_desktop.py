@@ -1,7 +1,11 @@
+import ctypes
+import errno
+import io
 import sys
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -11,6 +15,7 @@ from pytest import MonkeyPatch
 from conflua.bootstrap import desktop
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.desktop import LocalApiServer
+from conflua.bootstrap.desktop_runtime import DesktopInstanceAlreadyRunningError
 from conflua.bootstrap.settings import Settings
 
 
@@ -28,15 +33,19 @@ def test_desktop_starts_plugin_sync_only_when_frozen(
     )
     preferences = Mock()
     start_sync = Mock()
+    api_server = MagicMock()
+    api_server.return_value.__enter__.return_value.url = "http://127.0.0.1:9081"
     monkeypatch.setattr(sys, "frozen", frozen, raising=False)
     monkeypatch.setattr(desktop, "configure_logging", Mock())
     monkeypatch.setattr(desktop, "create_preferences_service", Mock(return_value=preferences))
-    monkeypatch.setattr(desktop, "LocalApiServer", MagicMock())
+    monkeypatch.setattr(desktop, "LocalApiServer", api_server)
     monkeypatch.setattr(desktop, "start_plugin_sync", start_sync)
 
     desktop.run_desktop(
         settings=settings, resources=tmp_path, user_root=tmp_path, webview_api=MagicMock()
     )
+
+    assert not (tmp_path / "runtime.json").exists()
 
     if frozen:
         start_sync.assert_called_once_with(preferences, tmp_path, tmp_path)
@@ -167,3 +176,80 @@ def test_desktop_language_falls_back_to_config(monkeypatch: MonkeyPatch) -> None
     preferences = Mock()
     preferences.get.side_effect = OSError("unreadable")
     assert desktop._desktop_language(preferences, settings) == "zh-CN"
+
+
+def test_local_api_server_falls_back_when_preferred_port_is_in_use_and_passes_actual_port(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    first_listener = Mock()
+    first_listener.bind.side_effect = OSError(errno.EADDRINUSE, "in use")
+    second_listener = Mock()
+    second_listener.getsockname.return_value = ("127.0.0.1", 9082)
+    listeners = iter([first_listener, second_listener])
+    uvicorn_server = Mock(started=True)
+    thread = Mock()
+    monkeypatch.setattr("conflua.bootstrap.desktop.socket.socket", lambda *_: next(listeners))
+    monkeypatch.setattr("conflua.bootstrap.desktop.uvicorn.Server", lambda _: uvicorn_server)
+    monkeypatch.setattr("conflua.bootstrap.desktop.threading.Thread", lambda **_: thread)
+    seen_ports: list[int] = []
+
+    def app_factory(*, settings: Settings, static_directory: Path, **_kwargs: object) -> FastAPI:
+        seen_ports.append(settings.server.port)
+        return FastAPI()
+
+    settings = load_settings().model_copy(
+        update={"server": load_settings().server.model_copy(update={"port": 9081})}
+    )
+    server = LocalApiServer(settings, Path("static"), app_factory=app_factory)
+
+    with server:
+        assert server.url == "http://127.0.0.1:9082"
+
+    first_listener.close.assert_called_once()
+    assert seen_ports == [9082]
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_show_startup_error_displays_dialog_when_frozen_even_with_stderr(
+    tmp_path: Path, monkeypatch: MonkeyPatch, frozen: bool
+) -> None:
+    message_box = Mock()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        SimpleNamespace(user32=SimpleNamespace(MessageBoxW=message_box)),
+        raising=False,
+    )
+
+    desktop._show_startup_error("boom", "zh-CN", active_user_root=tmp_path)
+
+    if frozen:
+        message_box.assert_called_once()
+    else:
+        message_box.assert_not_called()
+
+
+def test_main_formats_already_running_notice_with_url(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    show = Mock()
+    monkeypatch.setattr(desktop, "user_data_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        desktop,
+        "run_desktop",
+        Mock(side_effect=DesktopInstanceAlreadyRunningError("http://127.0.0.1:9082")),
+    )
+    monkeypatch.setattr(desktop, "_startup_language", lambda _root: "zh-CN")
+    monkeypatch.setattr(desktop, "_show_startup_error", show)
+
+    with pytest.raises(SystemExit) as exit_info:
+        desktop.main()
+
+    assert exit_info.value.code == 1
+    show.assert_called_once()
+    assert "http://127.0.0.1:9082/static/" in show.call_args.args[0]
+    assert show.call_args.kwargs["include_header"] is False
+    assert show.call_args.kwargs["is_info"] is True

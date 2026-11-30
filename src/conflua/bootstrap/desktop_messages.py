@@ -5,6 +5,11 @@ _MESSAGES: dict[ResolvedLanguage, dict[str, str]] = {
         "exitTitle": "退出 Conflua",
         "exitBody": "确定要关闭管理端吗？",
         "startupFailed": "Conflua 启动失败。",
+        "alreadyRunning": "Conflua 已在运行中，无需重复启动。\n\n访问地址: {url}",
+        "alreadyRunningNoUrl": (
+            "检测到同一用户目录已有 Conflua 实例正在运行，请切换至已打开窗口或检查日志文件。"
+        ),
+        "portBindFailed": "无法在本地端口 {port} 上启动 Conflua 服务。\n\n详情: {detail}",
         "logFile": "日志文件",
         "offline": "管理端已离线。",
     },
@@ -12,6 +17,11 @@ _MESSAGES: dict[ResolvedLanguage, dict[str, str]] = {
         "exitTitle": "Exit Conflua",
         "exitBody": "Close the management app?",
         "startupFailed": "Conflua failed to start.",
+        "alreadyRunning": "Conflua is already running.\n\nURL: {url}",
+        "alreadyRunningNoUrl": "Another Conflua instance is already using this data directory.",
+        "portBindFailed": (
+            "Could not start the local Conflua service on port {port}.\n\nDetails: {detail}"
+        ),
         "logFile": "Log file",
         "offline": "The management app is offline.",
     },

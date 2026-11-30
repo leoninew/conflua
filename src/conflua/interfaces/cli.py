@@ -4,6 +4,7 @@ import json
 import os
 import sys
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import cast
 
 import click
@@ -54,6 +55,9 @@ class OutputGroup(click.Group):
         return super().parse_args(context, output_args + remaining)
 
 
+DEFAULT_BASE_URL = "http://127.0.0.1:9081"
+
+
 def _default_session_id(environ: Mapping[str, str] | None = None) -> str | None:
     env = os.environ if environ is None else environ
     for key in ("CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"):
@@ -61,6 +65,18 @@ def _default_session_id(environ: Mapping[str, str] | None = None) -> str | None:
         if value and value.strip():
             return value.strip()
     return None
+
+
+def _resolve_base_url(base_url: str | None) -> str:
+    if base_url is not None:
+        return base_url
+    if getattr(sys, "frozen", False):
+        from conflua.bootstrap.desktop_runtime import read_runtime_endpoint
+
+        discovered = read_runtime_endpoint((Path.home() / ".conflua").resolve())
+        if discovered is not None:
+            return discovered
+    return DEFAULT_BASE_URL
 
 
 @click.group(
@@ -95,9 +111,9 @@ def _default_session_id(environ: Mapping[str, str] | None = None) -> str | None:
 )
 @click.option(
     "--base-url",
-    default="http://127.0.0.1:9081",
+    default=None,
     envvar="CONFLUA_URL",
-    show_default=True,
+    show_default=DEFAULT_BASE_URL,
     show_envvar=True,
     help="Conflua 服务地址",
 )
@@ -121,7 +137,7 @@ def _default_session_id(environ: Mapping[str, str] | None = None) -> str | None:
 @click.pass_context
 def cli(
     context: click.Context,
-    base_url: str,
+    base_url: str | None,
     timeout: float,
     session_id: str | None,
     channel_id: str | None,
@@ -132,7 +148,7 @@ def cli(
     if session_id is None and context.invoked_subcommand != "mcp":
         session_id = _default_session_id()
     context.obj = ConfluaClient(
-        base_url,
+        _resolve_base_url(base_url),
         timeout,
         opener=cast(RequestOpener | None, context.obj),
         session_id=session_id,

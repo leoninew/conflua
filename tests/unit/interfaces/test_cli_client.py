@@ -768,3 +768,38 @@ def test_client_methods_target_channel_routes_without_room_id() -> None:
         ("PATCH", "/api/channel/channel-other"),
         ("DELETE", "/api/channel/channel-other"),
     ]
+
+
+def test_cli_uses_runtime_endpoint_only_when_frozen_and_unconfigured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import os
+    import sys
+
+    from conflua.bootstrap.desktop_runtime import write_runtime_endpoint
+
+    calls: list[str] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        calls.append(request.full_url)
+        return BufferedResponse(200, {}, b"[]")
+
+    write_runtime_endpoint(tmp_path / ".conflua", "http://127.0.0.1:9089", pid=os.getpid())
+    monkeypatch.delenv("CONFLUA_URL", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    assert main(["room", "list"], opener=open_request) == 0
+    assert calls[-1] == "http://127.0.0.1:9081/api/room"
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert main(["room", "list"], opener=open_request) == 0
+    assert calls[-1] == "http://127.0.0.1:9089/api/room"
+
+    monkeypatch.setenv("CONFLUA_URL", "http://configured-conflua")
+    assert main(["room", "list"], opener=open_request) == 0
+    assert calls[-1] == "http://configured-conflua/api/room"
+
+    assert main(["--base-url", "http://explicit-conflua", "room", "list"], opener=open_request) == 0
+    assert calls[-1] == "http://explicit-conflua/api/room"
+    capsys.readouterr()

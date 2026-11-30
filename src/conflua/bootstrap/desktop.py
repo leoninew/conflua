@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import importlib
 import logging
 import socket
@@ -22,6 +23,12 @@ from conflua.application.messages.service import MessageService
 from conflua.application.preferences.service import PreferencesService
 from conflua.application.rooms.queries import RoomReader
 from conflua.bootstrap.desktop_messages import native_message
+from conflua.bootstrap.desktop_runtime import (
+    DesktopInstanceAlreadyRunningError,
+    DesktopInstanceLock,
+    clear_runtime_endpoint,
+    write_runtime_endpoint,
+)
 from conflua.bootstrap.http import build_app
 from conflua.bootstrap.logging import configure_logging
 from conflua.bootstrap.paths import load_app_settings, resource_root, user_data_root
@@ -36,6 +43,50 @@ logger = logging.getLogger("conflua.desktop")
 AppFactory = Callable[..., FastAPI]
 STARTUP_TIMEOUT_SECONDS = 15
 EXIT_NOTIFICATION_SUBMISSION_TIMEOUT_SECONDS = 5
+PORT_FALLBACK_SPAN = 20
+
+
+class PortBindError(RuntimeError):
+    """Raised when the local desktop API server fails to bind a listening port."""
+
+    def __init__(self, port: int, detail: OSError | str) -> None:
+        self.port = port
+        self.detail = str(detail)
+        super().__init__(f"Could not bind the local API to port {port}: {detail}")
+
+
+def _is_port_in_use(exc: OSError) -> bool:
+    return exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) in (10048, 10013)
+
+
+def _bind_local_listener(preferred_port: int) -> tuple[socket.socket, int]:
+    candidates = (
+        [*range(preferred_port, min(preferred_port + PORT_FALLBACK_SPAN + 1, 65536)), 0]
+        if preferred_port > 0
+        else [0]
+    )
+    last_error: OSError | None = None
+    for index, candidate in enumerate(candidates):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            listener.bind(("127.0.0.1", candidate))
+            listener.listen(socket.SOMAXCONN)
+            listener.setblocking(False)
+            bound_port = int(listener.getsockname()[1])
+            if index > 0:
+                logger.warning(
+                    "Preferred port %s was unavailable; using fallback port %s",
+                    preferred_port,
+                    bound_port,
+                )
+            return listener, bound_port
+        except OSError as exc:
+            listener.close()
+            last_error = exc
+            if preferred_port <= 0 or not _is_port_in_use(exc):
+                raise PortBindError(candidate, exc) from exc
+    assert last_error is not None
+    raise PortBindError(preferred_port, last_error) from last_error
 
 
 class LocalApiServer:
@@ -63,22 +114,19 @@ class LocalApiServer:
         return self._app
 
     def start(self) -> str:
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener, port = _bind_local_listener(self.settings.server.port)
         self._listener = listener
         try:
-            try:
-                listener.bind(("127.0.0.1", self.settings.server.port))
-            except OSError as exc:
-                raise RuntimeError(
-                    f"Could not bind the local API to port {self.settings.server.port}: {exc}"
-                ) from exc
-            listener.listen(socket.SOMAXCONN)
-            listener.setblocking(False)
-            port = int(listener.getsockname()[1])
             self.url = f"http://127.0.0.1:{port}"
-
+            runtime_settings = (
+                self.settings
+                if port == self.settings.server.port
+                else self.settings.model_copy(
+                    update={"server": self.settings.server.model_copy(update={"port": port})}
+                )
+            )
             self._app = self.app_factory(
-                settings=self.settings,
+                settings=runtime_settings,
                 static_directory=self.static_directory,
                 **(
                     {"preferences_service": self.preferences_service}
@@ -190,66 +238,75 @@ def run_desktop(
     logger.info("Starting the desktop application")
     started_at = datetime.now(UTC)
     run_id = uuid4().hex
-    with LocalApiServer(
-        configured,
-        static_directory,
-        app_factory=app_factory,
-        preferences_service=preferences,
-    ) as api_server:
-        window = webview_api.create_window(
-            title="Conflua",
-            url=f"{api_server.url}/static/",
-            width=1200,
-            height=800,
-            min_size=(900, 600),
-            resizable=True,
-        )
-        if window is None:
-            raise RuntimeError("PyWebView did not create the desktop window")
-        if getattr(sys, "frozen", False):
-            start_plugin_sync(preferences, active_resources, active_user_root)
+    with (
+        DesktopInstanceLock(active_user_root),
+        LocalApiServer(
+            configured,
+            static_directory,
+            app_factory=app_factory,
+            preferences_service=preferences,
+        ) as api_server,
+    ):
+        write_runtime_endpoint(active_user_root, api_server.url)
+        try:
+            window = webview_api.create_window(
+                title="Conflua",
+                url=f"{api_server.url}/static/",
+                width=1200,
+                height=800,
+                min_size=(900, 600),
+                resizable=True,
+            )
+            if window is None:
+                raise RuntimeError("PyWebView did not create the desktop window")
+            if getattr(sys, "frozen", False):
+                start_plugin_sync(preferences, active_resources, active_user_root)
 
-        close_confirmed = False
+            close_confirmed = False
 
-        def on_closing() -> bool:
-            nonlocal close_confirmed
-            if close_confirmed:
-                return True
-            language = _desktop_language(preferences, configured)
-            if not window.create_confirmation_dialog(
-                native_message(language, "exitTitle"),
-                native_message(language, "exitBody"),
-            ):
-                return False
-            close_confirmed = True
-            if api_server.app is not None:
-                database = getattr(api_server.app.state, "database", None)
-                if database is not None:
+            def on_closing() -> bool:
+                nonlocal close_confirmed
+                if close_confirmed:
+                    return True
+                language = _desktop_language(preferences, configured)
+                if not window.create_confirmation_dialog(
+                    native_message(language, "exitTitle"),
+                    native_message(language, "exitBody"),
+                ):
+                    return False
+                close_confirmed = True
+                if api_server.app is not None:
+                    database = getattr(api_server.app.state, "database", None)
+                    if database is not None:
+                        try:
+                            _publish_exit_notifications(
+                                database,
+                                started_at,
+                                run_id,
+                                native_message(language, "offline"),
+                            )
+                        except Exception:
+                            logger.exception("Unable to finish desktop exit notifications")
+                if on_confirmed_close is not None:
                     try:
-                        _publish_exit_notifications(
-                            database,
-                            started_at,
-                            run_id,
-                            native_message(language, "offline"),
-                        )
+                        on_confirmed_close()
                     except Exception:
-                        logger.exception("Unable to finish desktop exit notifications")
-            if on_confirmed_close is not None:
-                try:
-                    on_confirmed_close()
-                except Exception:
-                    logger.exception("Desktop close callback failed; continuing shutdown")
-            return True
+                        logger.exception("Desktop close callback failed; continuing shutdown")
+                return True
 
-        window.events.closing += on_closing
-        is_macos = sys.platform == "darwin"
-        webview_api.start(
-            gui="cocoa" if is_macos else "edgechromium",
-            debug=False,
-            private_mode=False,
-            storage_path=str(storage_path),
-            icon=str(active_resources / "assets" / ("conflua.png" if is_macos else "conflua.ico")),
-        )
+            window.events.closing += on_closing
+            is_macos = sys.platform == "darwin"
+            webview_api.start(
+                gui="cocoa" if is_macos else "edgechromium",
+                debug=False,
+                private_mode=False,
+                storage_path=str(storage_path),
+                icon=str(
+                    active_resources / "assets" / ("conflua.png" if is_macos else "conflua.ico")
+                ),
+            )
+        finally:
+            clear_runtime_endpoint(active_user_root)
     logger.info("Desktop window closed")
 
 
@@ -319,27 +376,41 @@ def _startup_language(active_user_root: Path) -> ResolvedLanguage:
         return detect_system_language()
 
 
+def _format_startup_notice(exc: Exception, language: ResolvedLanguage) -> tuple[str, bool]:
+    if isinstance(exc, DesktopInstanceAlreadyRunningError):
+        if exc.url:
+            return native_message(language, "alreadyRunning").format(url=f"{exc.url}/static/"), True
+        return native_message(language, "alreadyRunningNoUrl"), True
+    if isinstance(exc, PortBindError):
+        detail = native_message(language, "portBindFailed").format(port=exc.port, detail=exc.detail)
+    else:
+        detail = str(exc)
+    return f"{native_message(language, 'startupFailed')}\n\n{detail}", False
+
+
 def _show_startup_error(
     message: str,
     language: ResolvedLanguage,
     *,
     active_user_root: Path | None = None,
+    include_header: bool = True,
+    is_info: bool = False,
 ) -> None:
     log_path = (active_user_root or user_data_root()) / "logs" / "conflua.log"
-    text = (
-        f"{native_message(language, 'startupFailed')}\n\n{message}"
-        f"\n\n{native_message(language, 'logFile')}: {log_path}"
+    body = (
+        f"{native_message(language, 'startupFailed')}\n\n{message}" if include_header else message
     )
+    text = f"{body}\n\n{native_message(language, 'logFile')}: {log_path}"
     if sys.stderr is not None:
         print(text, file=sys.stderr)
-        if not (sys.platform == "darwin" and getattr(sys, "frozen", False)):
+        if not getattr(sys, "frozen", False):
             return
     if sys.platform == "win32":
         import ctypes
 
         windll = getattr(ctypes, "windll", None)
         if windll is not None:
-            windll.user32.MessageBoxW(None, text, "Conflua", 0x10)
+            windll.user32.MessageBoxW(None, text, "Conflua", 0x40 if is_info else 0x10)
     elif sys.platform == "darwin":
         try:
             appkit = importlib.import_module("AppKit")
@@ -359,11 +430,17 @@ def main() -> None:
     try:
         run_desktop()
     except Exception as exc:
-        logger.exception("Desktop application startup failed")
+        if isinstance(exc, DesktopInstanceAlreadyRunningError):
+            logger.info("%s", exc)
+        else:
+            logger.exception("Desktop application startup failed")
         language = _startup_language(active_user_root)
+        notice, is_info = _format_startup_notice(exc, language)
         _show_startup_error(
-            str(exc),
+            notice,
             language,
             active_user_root=active_user_root,
+            include_header=False,
+            is_info=is_info,
         )
         raise SystemExit(1) from None
