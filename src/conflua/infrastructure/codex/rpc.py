@@ -15,6 +15,7 @@ from threading import Lock, Thread, current_thread
 from time import monotonic
 from typing import Any, Protocol, cast
 
+from websockets.exceptions import InvalidMessage, WebSocketException
 from websockets.sync.client import ClientConnection, connect
 
 from conflua import __version__
@@ -22,6 +23,7 @@ from conflua.application.errors.members import CodexUnavailableError
 from conflua.application.runtimes.ports import CodexRuntimeConfig
 from conflua.infrastructure.acp.rpc import AcpRpcClient
 from conflua.infrastructure.codex.errors import (
+    CodexDaemonNotRunningError,
     ProxyConfigurationError,
     RpcDisconnectedError,
     RpcRejectedError,
@@ -97,6 +99,72 @@ def write_codex_config(
             raise RuntimeError(f"Codex settings write was overridden for {key}")
 
 
+_STDERR_CAPTURE_LIMIT = 4096
+_STDERR_SUMMARY_LIMIT = 300
+_DAEMON_UNAVAILABLE_TOKENS = (
+    "app-server-control.sock",
+    "failed to connect to socket",
+    "os error 10061",
+    "connection refused",
+    "no connection could be made",
+    "no such file or directory",
+    "daemon is not running",
+)
+
+
+def _summarize_stderr(data: bytes) -> str:
+    text = data.decode("utf-8", errors="replace")
+    lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    summary = " | ".join(lines[:3])
+    if len(summary) > _STDERR_SUMMARY_LIMIT:
+        return summary[: _STDERR_SUMMARY_LIMIT - 3] + "..."
+    return summary
+
+
+def _is_daemon_not_running(exc: BaseException, stderr_summary: str, returncode: int | None) -> bool:
+    lowered = stderr_summary.lower()
+    if any(token in lowered for token in _DAEMON_UNAVAILABLE_TOKENS):
+        return True
+    if isinstance(exc, InvalidMessage) and (
+        isinstance(exc.__cause__, EOFError) or returncode not in (None, 0)
+    ):
+        return True
+    return isinstance(exc, EOFError)
+
+
+def start_codex_daemon(config: CodexRuntimeConfig) -> bool:
+    """Best-effort start of the shared Codex app-server daemon for default proxy commands."""
+    if config.command[1:] != ("app-server", "proxy"):
+        return False
+    command = (config.command[0], "app-server", "daemon", "start")
+    timeout = min(max(config.timeout, 10.0), 30.0)
+    try:
+        completed = subprocess.run(
+            _launch_command(command),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            env=child_environment(https_proxy_overrides(config.https_proxy)),
+            timeout=timeout,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError, ProxyConfigurationError) as exc:
+        logger.warning("Unable to start shared Codex app-server daemon: %s", exc)
+        return False
+    if completed.returncode == 0:
+        logger.info("Started shared Codex app-server daemon")
+        return True
+    detail = _summarize_stderr(completed.stderr) or _summarize_stderr(completed.stdout)
+    logger.warning(
+        "Codex app-server daemon start exited with code %s%s",
+        completed.returncode,
+        f": {detail}" if detail else "",
+    )
+    return False
+
+
 def restart_codex_daemon(config: CodexRuntimeConfig) -> None:
     if config.command[1:] != ("app-server", "proxy"):
         raise CodexUnavailableError("Codex proxy application requires the default daemon socket")
@@ -160,6 +228,7 @@ class _ProxyTransport:
         self.ws: ClientConnection | None = None
         self.sockets: list[socket.socket] = []
         self.bridges: list[Thread] = []
+        self._stderr_buffer = bytearray()
         self._connections = ExitStack()
         self._closed = False
 
@@ -172,12 +241,13 @@ class _ProxyTransport:
         )
 
     def open(self) -> ClientConnection:
+        process: subprocess.Popen[bytes] | None = None
         try:
             process = subprocess.Popen(
                 _launch_command(self.command),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 env=child_environment(self.env),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
@@ -208,9 +278,20 @@ class _ProxyTransport:
                     with suppress(OSError):
                         bridge.shutdown(socket.SHUT_WR)
 
+            def from_proxy_err() -> None:
+                assert process.stderr is not None
+                try:
+                    while data := os.read(process.stderr.fileno(), 4096):
+                        if len(self._stderr_buffer) < _STDERR_CAPTURE_LIMIT:
+                            remaining = _STDERR_CAPTURE_LIMIT - len(self._stderr_buffer)
+                            self._stderr_buffer.extend(data[:remaining])
+                except OSError:
+                    pass
+
             self.bridges = [
                 Thread(target=to_proxy, name="conflua-proxy-write", daemon=True),
                 Thread(target=from_proxy, name="conflua-proxy-read", daemon=True),
+                Thread(target=from_proxy_err, name="conflua-proxy-err", daemon=True),
             ]
             for thread in self.bridges:
                 thread.start()
@@ -226,7 +307,31 @@ class _ProxyTransport:
                 )
             )
             return self.ws
-        except BaseException:
+        except BaseException as exc:
+            if (
+                process is not None
+                and isinstance(exc, (WebSocketException, EOFError, OSError, TimeoutError))
+                and not isinstance(
+                    exc, (ProxyConfigurationError, FileNotFoundError, PermissionError)
+                )
+            ):
+                if isinstance(exc, (WebSocketException, EOFError)) and process.poll() is None:
+                    with suppress(subprocess.TimeoutExpired):
+                        process.wait(timeout=0.5)
+                self.close()
+                returncode = process.returncode
+                detail = _summarize_stderr(bytes(self._stderr_buffer))
+                if _is_daemon_not_running(exc, detail, returncode):
+                    reason = (
+                        f"Codex 共享 daemon 未运行或不可达 ({detail})"
+                        if detail
+                        else "Codex 共享 daemon 未运行或未就绪"
+                    )
+                    raise CodexDaemonNotRunningError(reason) from None
+                reason = (
+                    f"无法连接 Codex proxy ({detail})" if detail else f"无法连接 Codex proxy: {exc}"
+                )
+                raise RpcDisconnectedError(reason) from exc
             self.close()
             raise
 
@@ -256,7 +361,7 @@ class _ProxyTransport:
                 if thread is not current_thread():
                     thread.join(timeout=3)
             self.bridges.clear()
-            for pipe in (self.process.stdin, self.process.stdout):
+            for pipe in (self.process.stdin, self.process.stdout, self.process.stderr):
                 if pipe is not None:
                     pipe.close()
             self.process = None

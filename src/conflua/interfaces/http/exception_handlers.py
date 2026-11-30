@@ -4,6 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from websockets.exceptions import WebSocketException
 
 from conflua.application.errors.capabilities import CapabilityUnavailableError
 from conflua.application.errors.members import (
@@ -27,9 +28,49 @@ from conflua.domain.rooms.errors import (
     RoomInputError,
     RoomNotFoundError,
 )
+from conflua.infrastructure.acp.errors import AcpConfigurationError, AcpDisconnectedError
+from conflua.infrastructure.codex.errors import ProxyConfigurationError, RpcDisconnectedError
 from conflua.interfaces.http.dependencies import get_http_dependencies, get_logger
 from conflua.interfaces.http.errors import error_json_response
 from conflua.interfaces.http.middleware import log_request_failure
+
+_EXPECTED_UNAVAILABLE_CAUSES = (
+    SessionUnavailableError,
+    ProxyConfigurationError,
+    RpcDisconnectedError,
+    AcpConfigurationError,
+    AcpDisconnectedError,
+    OSError,
+    TimeoutError,
+    EOFError,
+    WebSocketException,
+)
+
+
+def _is_expected_unavailable(exc: BaseException) -> bool:
+    cause = exc.__cause__
+    if cause is None:
+        return True
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if not isinstance(cause, _EXPECTED_UNAVAILABLE_CAUSES):
+            return False
+        cause = cause.__cause__
+    return True
+
+
+def _unavailable_reason(exc: BaseException) -> str:
+    reason = str(exc)
+    cause = exc.__cause__
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        text = str(cause).strip()
+        if text:
+            reason = text
+        cause = cause.__cause__
+    return reason
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -114,9 +155,22 @@ async def session_unavailable_handler(
     request: Request, exc: SessionUnavailableError | CapabilityUnavailableError
 ) -> JSONResponse:
     response = error_json_response(request, 503, code=exc.code)
-    get_logger(request).error(
-        "Codex metadata unavailable request_id=%s", response.headers["X-Request-Id"], exc_info=exc
-    )
+    request_id = response.headers["X-Request-Id"]
+    logger = get_logger(request)
+    if _is_expected_unavailable(exc):
+        logger.warning(
+            "Runtime metadata unavailable request_id=%s code=%s reason=%s",
+            request_id,
+            exc.code,
+            _unavailable_reason(exc),
+        )
+    else:
+        logger.error(
+            "Codex metadata unavailable request_id=%s code=%s",
+            request_id,
+            exc.code,
+            exc_info=exc,
+        )
     return response
 
 
@@ -157,7 +211,15 @@ async def member_update_partial_handler(
             },
         },
     )
-    if rename_error["code"] == "internal_error" or isinstance(cause, SessionUnavailableError):
+    if isinstance(cause, SessionUnavailableError) and _is_expected_unavailable(cause):
+        get_logger(request).warning(
+            "Session rename skipped after member update request_id=%s member=%s code=%s reason=%s",
+            response.headers["X-Request-Id"],
+            exc.member.id,
+            cause.code,
+            _unavailable_reason(cause),
+        )
+    elif rename_error["code"] == "internal_error" or isinstance(cause, SessionUnavailableError):
         get_logger(request).error(
             "Session rename failed after member update request_id=%s member=%s",
             response.headers["X-Request-Id"],

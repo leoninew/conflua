@@ -69,12 +69,18 @@ from conflua.domain.rooms.rules import (
 )
 from conflua.infrastructure.codex.catalog import decode_skills, server_option
 from conflua.infrastructure.codex.errors import (
+    CodexDaemonNotRunningError,
     ProxyConfigurationError,
     RpcDisconnectedError,
     RpcRejectedError,
 )
 from conflua.infrastructure.codex.models import McpPage, SkillBinding, SkillDiscovery
-from conflua.infrastructure.codex.rpc import CodexRpc, PersistentProxyRpc, ProxyRpc
+from conflua.infrastructure.codex.rpc import (
+    CodexRpc,
+    PersistentProxyRpc,
+    ProxyRpc,
+    start_codex_daemon,
+)
 from conflua.infrastructure.codex.session_models import (
     public_catalog,
     public_options,
@@ -124,6 +130,10 @@ def _preview_title(preview: str, max_length: int) -> str:
     return truncate_name(" ".join(first_line.split()), max_length)
 
 
+_DAEMON_START_FAILURE_COOLDOWN_SECONDS = 60.0
+_DAEMON_START_CONCURRENT_GRACE_SECONDS = 1.0
+
+
 class CodexDriver:
     runtime: AgentRuntime = "codex"
 
@@ -136,6 +146,7 @@ class CodexDriver:
         config_provider: Callable[[], CodexRuntimeConfig] | None = None,
         persistent: bool = False,
         persistent_rpc_factory: Callable[..., PersistentProxyRpc] = PersistentProxyRpc,
+        daemon_starter: Callable[[CodexRuntimeConfig], bool] = start_codex_daemon,
         on_activity_change: Callable[[str], None] | None = None,
         session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH,
     ) -> None:
@@ -145,6 +156,7 @@ class CodexDriver:
         self._config_provider = config_provider
         self._persistent = persistent
         self._persistent_rpc_factory = persistent_rpc_factory
+        self._daemon_starter = daemon_starter
         self._on_activity_change = on_activity_change
         self._session_name_max_length = session_name_max_length
         self._on_notification: Callable[[str, dict[str, Any]], None] | None = None
@@ -152,6 +164,9 @@ class CodexDriver:
         self._persistent_client: PersistentProxyRpc | None = None
         self._persistent_command: tuple[str, ...] | None = None
         self._subscribed_threads: set[str] = set()
+        self._daemon_start_lock = Lock()
+        self._daemon_start_cooldown_until: dict[tuple[tuple[str, ...], str], float] = {}
+        self._daemon_started_at: dict[tuple[tuple[str, ...], str], float] = {}
 
     def set_activity_callback(self, callback: Callable[[str], None] | None) -> None:
         self._on_activity_change = callback
@@ -176,6 +191,30 @@ class CodexDriver:
             timeout=self.timeout,
             permission=self.permission,
         )
+
+    def _try_start_daemon(self, config: CodexRuntimeConfig) -> bool:
+        if tuple(config.command[1:]) != ("app-server", "proxy"):
+            return False
+        key = (tuple(config.command), config.https_proxy)
+        failed_at = monotonic()
+        with self._daemon_start_lock:
+            started_at = self._daemon_started_at.get(key)
+            if (
+                started_at is not None
+                and started_at > failed_at - _DAEMON_START_CONCURRENT_GRACE_SECONDS
+            ):
+                return True
+            cooldown_until = self._daemon_start_cooldown_until.get(key)
+            if cooldown_until is not None and monotonic() < cooldown_until:
+                return False
+            if self._daemon_starter(config):
+                self._daemon_started_at[key] = monotonic()
+                self._daemon_start_cooldown_until.pop(key, None)
+                return True
+            self._daemon_start_cooldown_until[key] = (
+                monotonic() + _DAEMON_START_FAILURE_COOLDOWN_SECONDS
+            )
+            return False
 
     def _ensure_persistent(self, config: CodexRuntimeConfig) -> PersistentProxyRpc:
         desired_command = tuple(config.command)
@@ -208,14 +247,24 @@ class CodexDriver:
             client_kwargs: dict[str, Any] = {"on_activity_change": self._on_activity_change}
             if env:
                 client_kwargs["env"] = env
-            client = self._persistent_rpc_factory(
-                desired_command,
-                config.timeout,
-                **client_kwargs,
-            )
-            if self._on_notification is not None:
-                client.set_notification_callback(self._on_notification)
-            client.start()
+            client: PersistentProxyRpc | None = None
+            for attempt in range(2):
+                candidate = self._persistent_rpc_factory(
+                    desired_command,
+                    config.timeout,
+                    **client_kwargs,
+                )
+                if self._on_notification is not None:
+                    candidate.set_notification_callback(self._on_notification)
+                try:
+                    candidate.start()
+                    client = candidate
+                    break
+                except CodexDaemonNotRunningError:
+                    if attempt == 0 and self._try_start_daemon(config):
+                        continue
+                    raise
+            assert client is not None
             self._persistent_client = client
             self._persistent_command = desired_command
             self._subscribed_threads.clear()
@@ -227,8 +276,22 @@ class CodexDriver:
         if not self._persistent:
             env = https_proxy_overrides(active.https_proxy)
             rpc_kwargs: dict[str, Any] = {"env": env} if env else {}
-            with ProxyRpc(list(active.command), active.timeout, **rpc_kwargs) as rpc:
-                yield rpc
+            for attempt in range(2):
+                context = ProxyRpc(list(active.command), active.timeout, **rpc_kwargs)
+                try:
+                    entered = context.__enter__()
+                except CodexDaemonNotRunningError:
+                    if attempt == 0 and self._try_start_daemon(active):
+                        continue
+                    raise
+                try:
+                    yield entered
+                except BaseException as exc:
+                    context.__exit__(type(exc), exc, exc.__traceback__)
+                    raise
+                else:
+                    context.__exit__(None, None, None)
+                return
             return
         yield self._ensure_persistent(active)
 

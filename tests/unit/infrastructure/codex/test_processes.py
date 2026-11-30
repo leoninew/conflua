@@ -1,10 +1,14 @@
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
+from conflua.application.errors.members import SessionUnavailableError
 from conflua.application.runtimes.ports import CodexRuntimeConfig
 from conflua.infrastructure.codex.driver import CodexDriver
+from conflua.infrastructure.codex.errors import CodexDaemonNotRunningError
 from conflua.infrastructure.codex.processes import (
     resumed_session_id,
     resumed_session_ids_in_directory,
@@ -13,6 +17,7 @@ from conflua.infrastructure.codex.rpc import (
     PersistentProxyRpc,
     _ProxyTransport,
     restart_codex_daemon,
+    start_codex_daemon,
 )
 
 
@@ -151,3 +156,145 @@ def test_session_metadata_preserves_working_directory() -> None:
     )
 
     assert session.cwd == "D:/SourceCodes/mywork/conflua"
+
+
+def test_start_codex_daemon_runs_start_command_and_handles_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proxy = "http://127.0.0.1:7890"
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc._launch_command", list)
+    custom_run = Mock()
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc.subprocess.run", custom_run)
+
+    assert start_codex_daemon(CodexRuntimeConfig(("codex", "acp"), 5)) is False
+    custom_run.assert_not_called()
+
+    ok_run = Mock(return_value=subprocess.CompletedProcess([], 0, b"", b""))
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc.subprocess.run", ok_run)
+    assert (
+        start_codex_daemon(
+            CodexRuntimeConfig(("codex", "app-server", "proxy"), 5, https_proxy=proxy)
+        )
+        is True
+    )
+    assert ok_run.call_args.args[0] == ["codex", "app-server", "daemon", "start"]
+    assert ok_run.call_args.kwargs["env"]["HTTPS_PROXY"] == proxy
+
+    fail_run = Mock(
+        return_value=subprocess.CompletedProcess([], 1, b"", b"unknown subcommand 'daemon'")
+    )
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc.subprocess.run", fail_run)
+    assert start_codex_daemon(CodexRuntimeConfig(("codex", "app-server", "proxy"), 5)) is False
+
+
+def test_proxy_transport_classifies_daemon_socket_failure_with_stderr_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc._launch_command", list)
+    transport = _ProxyTransport(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "sys.stderr.write('Error: failed to connect to socket\\n"
+                "Caused by:\\n    No connection could be made (os error 10061)\\n'); "
+                "sys.exit(1)"
+            ),
+        ],
+        5,
+    )
+
+    with pytest.raises(CodexDaemonNotRunningError, match="os error 10061") as caught:
+        transport.open()
+    assert caught.value.__cause__ is None
+    assert transport.process is None
+
+
+def test_codex_driver_lazy_starts_daemon_and_applies_failure_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts = 0
+    fake_rpc = Mock()
+    fake_rpc.call.return_value = {"data": [], "nextCursor": None}
+
+    class FakeProxyRpc:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> Mock:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise CodexDaemonNotRunningError("Codex 共享 daemon 未运行")
+            return fake_rpc
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr("conflua.infrastructure.codex.driver.ProxyRpc", FakeProxyRpc)
+    starter = Mock(return_value=True)
+    driver = CodexDriver(
+        ["codex", "app-server", "proxy"],
+        5,
+        daemon_starter=starter,
+    )
+
+    assert driver.list_models() == []
+    assert attempts == 2
+    starter.assert_called_once()
+
+    persistent_attempts = 0
+    persistent_client = Mock(spec=PersistentProxyRpc, is_alive=True)
+    persistent_client.call.return_value = {"data": [], "nextCursor": None}
+
+    def start_or_fail() -> Mock:
+        nonlocal persistent_attempts
+        persistent_attempts += 1
+        if persistent_attempts == 1:
+            raise CodexDaemonNotRunningError("Codex 共享 daemon 未运行")
+        return persistent_client
+
+    persistent_client.start.side_effect = start_or_fail
+    persistent_starter = Mock(return_value=True)
+    persistent_driver = CodexDriver(
+        ["codex", "app-server", "proxy"],
+        5,
+        persistent=True,
+        persistent_rpc_factory=lambda *_args, **_kwargs: persistent_client,
+        daemon_starter=persistent_starter,
+    )
+
+    assert persistent_driver.list_models() == []
+    assert persistent_attempts == 2
+    persistent_starter.assert_called_once()
+
+    failing_starter = Mock(return_value=False)
+
+    class AlwaysDownProxyRpc:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> Mock:
+            raise CodexDaemonNotRunningError("Codex 共享 daemon 未运行")
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr("conflua.infrastructure.codex.driver.ProxyRpc", AlwaysDownProxyRpc)
+    cooldown_driver = CodexDriver(
+        ["codex", "app-server", "proxy"],
+        5,
+        daemon_starter=failing_starter,
+    )
+    with pytest.raises(SessionUnavailableError):
+        cooldown_driver.list_models()
+    with pytest.raises(SessionUnavailableError):
+        cooldown_driver.list_models()
+    failing_starter.assert_called_once()
+
+    custom_starter = Mock(return_value=True)
+    custom_driver = CodexDriver(["unused"], 5, daemon_starter=custom_starter)
+    with pytest.raises(SessionUnavailableError):
+        custom_driver.list_models()
+    custom_starter.assert_not_called()

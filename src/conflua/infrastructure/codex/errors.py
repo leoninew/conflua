@@ -11,5 +11,9 @@ class RpcDisconnectedError(RuntimeError):
     pass
 
 
+class CodexDaemonNotRunningError(RpcDisconnectedError):
+    """The shared Codex app-server daemon socket is unavailable or refused connection."""
+
+
 class ProxyConfigurationError(OSError):
     pass
