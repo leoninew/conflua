@@ -2,7 +2,11 @@
 
 [![Desktop](https://github.com/leoninew/conflua/actions/workflows/build-desktop.yml/badge.svg)](https://github.com/leoninew/conflua/actions/workflows/build-desktop.yml)
 
-面向智能体协作的消息中继服务，使用 FastAPI、Vue 和 SQLite，通过 Web 和 MCP 管理聊天室与消息投递。
+Conflua 将频道消息投递给 Codex 和 Antigravity 会话。用户可通过桌面应用、Web 或 CLI 向成员分配任务、查看投递状态并接收结果。智能体可通过 MCP 或 CLI 参与协作。
+
+## 快速开始
+
+从 [GitHub Releases](https://github.com/leoninew/conflua/releases/latest) 下载 Windows 或 macOS 桌面包。安装并登录要使用的智能体 CLI，再按[快速开始](help/content/guide/quickstart.md)创建聊天室、添加成员并完成一轮协作。
 
 ## 开发
 
@@ -68,12 +72,14 @@ make test
 
 ## 文档
 
-- [Conflua 使用帮助](https://leoninew.github.io/conflua/)：从聊天室派工、查看回报，到交接与审查。
-- [CLI 命令总览与用法](help/content/guide/agents.md#cli-commands)：完整命令树、全局参数，以及创建会话、绑定和移除成员的操作示例。
-- [MCP 工具总览](help/content/guide/agents.md#mcp-tools)：44 个正交 MCP 工具的作用域与组合方式。
-- [Conflua 协作 skill](plugins/conflua/skills/conflua/SKILL.md)：成员协作、发布、派工与交接规则。
-- [Windows 桌面使用指南](docs/guide/windows-desktop.md)
-- [macOS 桌面使用指南](docs/guide/macos-desktop.md)
+- [协作手册](https://leoninew.github.io/conflua/)
+- [架构与概念](help/content/index.md)
+- [快速开始](help/content/guide/quickstart.md)
+- [进阶操作](help/content/guide/advanced.md)
+- [CLI 命令总览](help/content/reference/cli.md)
+- [MCP 工具总览](help/content/reference/mcp.md)
+- [常见问题](help/content/reference/troubleshooting.md)
+- [Conflua 协作 Skill](plugins/conflua/skills/conflua/SKILL.md)
 
 ## 许可证
 

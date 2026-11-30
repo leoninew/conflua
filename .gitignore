@@ -13,6 +13,7 @@ __pycache__/
 **/.yarn/cache/
 **/.yarn/unplugged/
 web/coverage/
+help/.vitepress/cache/
 
 # Build and coverage outputs
 .coverage
