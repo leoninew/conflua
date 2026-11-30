@@ -38,9 +38,9 @@ describe("member sidebar actions", () => {
     ).toBeUndefined();
   });
 
-  it("enables terminal entry for all active bound agent runtimes and presences", () => {
+  it("hides terminal entry for offline members while keeping it for other active bound agents", () => {
     const members = roomFixture().members;
-    for (const presence of ["available", "busy", "offline", "unknown"] as const) {
+    for (const presence of ["available", "busy", "unknown"] as const) {
       const codexMember: Member = { ...members[0], activitySource: "codex", presence };
       const antigravityMember: Member = {
         ...members[0],
@@ -49,7 +49,24 @@ describe("member sidebar actions", () => {
       };
       expect(canOpenMemberTerminal(codexMember)).toBe(true);
       expect(canOpenMemberTerminal(antigravityMember)).toBe(true);
+      expect(buildMemberRowActions(codexMember).some((item) => item.key === "terminal")).toBe(true);
     }
+    const offlineCodex: Member = { ...members[0], activitySource: "codex", presence: "offline" };
+    const offlineAntigravity: Member = {
+      ...members[0],
+      activitySource: "antigravity",
+      presence: "offline",
+    };
+    expect(canOpenMemberTerminal(offlineCodex)).toBe(false);
+    expect(canOpenMemberTerminal(offlineAntigravity)).toBe(false);
+    expect(buildMemberRowActions(offlineCodex).map((item) => item.key)).toEqual([
+      "resume",
+      "delete",
+    ]);
+    expect(buildMemberRowActions(offlineAntigravity).map((item) => item.key)).toEqual([
+      "resume",
+      "delete",
+    ]);
     expect(canOpenMemberTerminal({ ...members[0], sessionId: null })).toBe(false);
     expect(canOpenMemberTerminal({ ...members[0], deletedAt: "2026-11-29T00:00:00Z" })).toBe(false);
     expect(canOpenMemberTerminal(members[3])).toBe(false);

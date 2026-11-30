@@ -64,22 +64,49 @@ describe("memberTerminal service", () => {
     ).toBe("wss://conflua.example/api/channel/ch-2/member/member-2/terminal/stream");
   });
 
-  it("checks terminal eligibility for all active bound agent members regardless of runtime", () => {
+  it("checks terminal eligibility for active non-offline bound agent members", () => {
+    for (const presence of ["available", "busy", "unknown"] as const) {
+      expect(
+        canOpenMemberTerminal({
+          kind: "agent",
+          deletedAt: null,
+          sessionId: "session-codex",
+          presence,
+        }),
+      ).toBe(true);
+    }
     expect(
-      canOpenMemberTerminal({ kind: "agent", deletedAt: null, sessionId: "session-codex" }),
-    ).toBe(true);
+      canOpenMemberTerminal({
+        kind: "agent",
+        deletedAt: null,
+        sessionId: "session-acp",
+        presence: "offline",
+      }),
+    ).toBe(false);
     expect(
-      canOpenMemberTerminal({ kind: "agent", deletedAt: null, sessionId: "session-acp" }),
-    ).toBe(true);
-    expect(canOpenMemberTerminal({ kind: "agent", deletedAt: null, sessionId: null })).toBe(false);
+      canOpenMemberTerminal({
+        kind: "agent",
+        deletedAt: null,
+        sessionId: null,
+        presence: "available",
+      }),
+    ).toBe(false);
     expect(
       canOpenMemberTerminal({
         kind: "agent",
         deletedAt: "2026-11-29T00:00:00Z",
         sessionId: "session-1",
+        presence: "available",
       }),
     ).toBe(false);
-    expect(canOpenMemberTerminal({ kind: "human", deletedAt: null, sessionId: null })).toBe(false);
+    expect(
+      canOpenMemberTerminal({
+        kind: "human",
+        deletedAt: null,
+        sessionId: null,
+        presence: "available",
+      }),
+    ).toBe(false);
     expect(canOpenMemberTerminal(undefined)).toBe(false);
   });
 

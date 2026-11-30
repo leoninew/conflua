@@ -239,9 +239,15 @@ const KNOWN_TERMINAL_ERROR_CODES = new Set([
 ]);
 
 export function canOpenMemberTerminal(
-  member: Pick<Member, "kind" | "deletedAt" | "sessionId"> | null | undefined,
+  member: Pick<Member, "kind" | "deletedAt" | "sessionId" | "presence"> | null | undefined,
 ): boolean {
-  return Boolean(member && member.kind === "agent" && !member.deletedAt && member.sessionId);
+  return Boolean(
+    member &&
+    member.kind === "agent" &&
+    !member.deletedAt &&
+    member.sessionId &&
+    member.presence !== "offline",
+  );
 }
 
 export function memberTerminalErrorKey(code?: string | null): string {
