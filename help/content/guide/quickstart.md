@@ -71,7 +71,13 @@ Conflua 同时支持 Codex CLI 和 Antigravity CLI。
 
 ![架构师发回的总结节选，列出示例提交、工作区变更和审查结论](../illustrations/desktop-review-summary.png)
 
-## 遇到问题
+## 小结
+
+整体交互时序图示如下
+
+![conflua-flow](../illustrations/conflua-flow.png)
+
+可能遇到以下问题
 
 - **无法创建成员或会话**：查看界面中的错误信息，确认对应的 CLI 已安装、已登录，Conflua 能找到它的可执行文件，并且有可选模型。Codex 可用 `codex login status` 检查登录；Antigravity 可打开 `agy` 检查登录状态。如果无法创建其他成员，也可以查看终端输出或错误日志。
 - **成员显示「未接入」或「离线」**：Codex 会话需要在 Conflua 连接的共享 daemon 中打开，且工作目录与当前频道一致；检查后刷新会话。Antigravity 显示离线时，可尝试恢复已绑定的会话。
