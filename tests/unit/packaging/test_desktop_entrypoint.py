@@ -88,3 +88,27 @@ def test_attach_parent_console_binds_only_missing_streams(
     assert sys.stdout is not None
     assert sys.stderr is not None
     assert opened == [("CONOUT$", "w"), ("CONOUT$", "w")]
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected_exit"),
+    [
+        (BrokenPipeError("pipe closed"), 0),
+        (KeyboardInterrupt(), 130),
+        (ExceptionGroup("task error", [RuntimeError("boom")]), 1),
+    ],
+)
+def test_desktop_entrypoint_prevents_uncaught_cli_popups(
+    monkeypatch: pytest.MonkeyPatch, raised: BaseException, expected_exit: int
+) -> None:
+    stderr = io.StringIO()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setattr(desktop, "_attach_parent_console", Mock())
+    monkeypatch.setattr("conflua.bootstrap.logging.configure_console_encoding", Mock())
+    monkeypatch.setattr("conflua.interfaces.cli.main", Mock(side_effect=raised))
+
+    assert desktop.main(["mcp"]) == expected_exit
+    if expected_exit == 1:
+        assert "RuntimeError: boom" in stderr.getvalue()

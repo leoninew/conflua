@@ -1,12 +1,16 @@
 import asyncio
+import errno
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+from unittest.mock import Mock
 from urllib.request import Request
 
+import pytest
 from mcp.types import CallToolResult
 
+from conflua.interfaces.cli import main as cli_main
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.mcp import create_mcp_server
 from conflua.interfaces.transport import HttpResponse
@@ -379,3 +383,32 @@ def test_scoped_mcp_tools_target_channel_routes_and_support_seq() -> None:
     ]
     assert isinstance(calls[1][2], bytes)
     assert b'"replyToMessageSeq": 2' in calls[1][2]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ExceptionGroup("stdio", [BrokenPipeError("closed")]),
+        ExceptionGroup("stdio", [OSError(errno.EPIPE, "broken pipe")]),
+        OSError(errno.EINVAL, "invalid descriptor"),
+    ],
+)
+def test_mcp_command_exits_cleanly_when_stdio_pipe_closes(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    server = Mock()
+    server.run.side_effect = error
+    monkeypatch.setattr("conflua.interfaces.mcp.create_mcp_server", lambda _client: server)
+
+    assert cli_main(["--base-url", "http://unused", "mcp"]) == 0
+
+
+def test_mcp_command_still_propagates_non_stdio_task_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = Mock()
+    server.run.side_effect = ExceptionGroup("task", [RuntimeError("unexpected failure")])
+    monkeypatch.setattr("conflua.interfaces.mcp.create_mcp_server", lambda _client: server)
+
+    with pytest.raises(ExceptionGroup, match="task"):
+        cli_main(["--base-url", "http://unused", "mcp"])

@@ -39,7 +39,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             from conflua.interfaces.cli import main as cli_main
 
             configure_console_encoding()
-            return cli_main(arguments)
+            try:
+                return cli_main(arguments)
+            except BrokenPipeError:
+                return 0
+            except KeyboardInterrupt:
+                return 130
+            except Exception:
+                if sys.stderr is not None:
+                    with suppress(OSError):
+                        import traceback
+
+                        traceback.print_exc(file=sys.stderr)
+                return 1
 
     from conflua.bootstrap.desktop import main as desktop_main
 
