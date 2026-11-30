@@ -97,6 +97,8 @@ def create_package(root: Path, system: str, version: str = "0.48.2") -> Path:
     executable = executables / ("conflua" if is_macos else "conflua.exe")
     executable.touch()
     executable.chmod(0o755)
+    if not is_macos:
+        (executables / "conflua.com").touch()
     if is_macos:
         resources = package / "Contents" / "Resources"
         resources.mkdir()
@@ -137,16 +139,33 @@ def test_validate_package(
     assert inspect_arch.call_count == (1 if system == "macos" else 0)
 
 
-@pytest.mark.parametrize("system", ["macos", "windows"])
-def test_validate_package_rejects_second_executable(
-    binary: ModuleType, tmp_path: Path, system: str
+@pytest.mark.parametrize("extra", ["conflua-gui.exe", "extra.com"])
+def test_validate_package_rejects_unexpected_windows_binaries(
+    binary: ModuleType, tmp_path: Path, extra: str
 ) -> None:
-    package = create_package(tmp_path, system)
-    legacy = "Contents/MacOS/conflua-gui" if system == "macos" else "conflua-gui.exe"
-    (package / legacy).touch()
+    package = create_package(tmp_path, "windows")
+    (package / extra).touch()
 
     with pytest.raises(ValueError, match="Unexpected desktop executables"):
-        binary.validate_package(package, system, "amd64" if system == "macos" else "x64", "0.48.2")
+        binary.validate_package(package, "windows", "x64", "0.48.2")
+
+
+def test_validate_package_requires_windows_cli_shim(binary: ModuleType, tmp_path: Path) -> None:
+    package = create_package(tmp_path, "windows")
+    (package / "conflua.com").unlink()
+
+    with pytest.raises(FileNotFoundError, match=r"conflua\.com"):
+        binary.validate_package(package, "windows", "x64", "0.48.2")
+
+
+def test_validate_package_rejects_second_macos_executable(
+    binary: ModuleType, tmp_path: Path
+) -> None:
+    package = create_package(tmp_path, "macos")
+    (package / "Contents/MacOS/conflua-gui").touch()
+
+    with pytest.raises(ValueError, match="Unexpected desktop executables"):
+        binary.validate_package(package, "macos", "amd64", "0.48.2")
 
 
 def test_validate_package_rejects_wrong_macos_architecture(
@@ -275,6 +294,7 @@ def test_windows_archive_keeps_directory_layout(binary: ModuleType, tmp_path: Pa
 
     with ZipFile(archive) as output:
         assert "conflua/conflua.exe" in output.namelist()
+        assert "conflua/conflua.com" in output.namelist()
         assert "conflua/_internal/resources/web/dist/index.html" in output.namelist()
         assert "conflua/_internal/resources/.agents/plugins/marketplace.json" in output.namelist()
         assert "conflua/_internal/resources/plugins/conflua/.codex-plugin/plugin.json" in (

@@ -3,6 +3,7 @@ import asyncio
 import os
 import platform
 import plistlib
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -20,6 +21,7 @@ from conflua.resources import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+SHIM_SOURCE = ROOT / "packaging" / "conflua_com.cs"
 PLUGIN_PATH = CONFLUA_PLUGIN_DIR
 PLUGIN_MANIFESTS = CONFLUA_PLUGIN_MANIFESTS
 
@@ -90,10 +92,13 @@ def validate_package(package: Path, system: str, architecture: str, version: str
     if is_macos:
         unexpected = [path for path in executables.iterdir() if path != executable]
     else:
+        shim = executables / "conflua.com"
+        if not shim.is_file():
+            raise FileNotFoundError(f"Incomplete desktop package: {shim}")
         unexpected = [
             path
             for path in executables.iterdir()
-            if path != executable and path.suffix.lower() == ".exe"
+            if path not in {executable, shim} and path.suffix.lower() in {".exe", ".com"}
         ]
     if unexpected:
         raise ValueError(f"Unexpected desktop executables: {unexpected}")
@@ -123,17 +128,54 @@ def validate_package(package: Path, system: str, architecture: str, version: str
     return executable
 
 
+def _windows_csc() -> Path:
+    system_root = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
+    for framework in ("Framework64", "Framework"):
+        candidate = system_root / "Microsoft.NET" / framework / "v4.0.30319" / "csc.exe"
+        if candidate.is_file():
+            return candidate
+    if found := shutil.which("csc.exe"):
+        return Path(found)
+    raise FileNotFoundError("Could not locate .NET Framework csc.exe to build conflua.com")
+
+
+def build_windows_cli_shim(package: Path) -> Path:
+    shim = package / "conflua.com"
+    subprocess.run(
+        [
+            str(_windows_csc()),
+            "/nologo",
+            "/target:exe",
+            "/platform:x64",
+            "/optimize+",
+            f"/out:{shim}",
+            str(SHIM_SOURCE),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return shim
+
+
 def smoke_cli(executable: Path, cwd: Path) -> None:
-    help_result = subprocess.run(
-        [str(executable), "--help"], cwd=cwd, capture_output=True, check=True, timeout=30
+    targets = (
+        (executable, executable.with_suffix(".com"))
+        if executable.suffix.lower() == ".exe"
+        else (executable,)
     )
-    if b"Usage: conflua" not in help_result.stdout:
-        raise ValueError("Packaged CLI did not print help to stdout")
-    failure = subprocess.run(
-        [str(executable), "--invalid-smoke-option"], cwd=cwd, capture_output=True, timeout=30
-    )
-    if failure.returncode != 2 or not failure.stderr.strip():
-        raise ValueError("Packaged CLI did not report an invalid option on stderr with exit code 2")
+    for target in targets:
+        help_result = subprocess.run(
+            [str(target), "--help"], cwd=cwd, capture_output=True, check=True, timeout=30
+        )
+        if b"Usage: conflua" not in help_result.stdout:
+            raise ValueError(f"Packaged CLI did not print help to stdout: {target}")
+        failure = subprocess.run(
+            [str(target), "--invalid-smoke-option"], cwd=cwd, capture_output=True, timeout=30
+        )
+        if failure.returncode != 2 or not failure.stderr.strip():
+            raise ValueError(f"Packaged CLI failed invalid-option stderr/exit check: {target}")
 
 
 async def smoke_mcp(executable: Path, cwd: Path) -> None:
@@ -226,6 +268,14 @@ def main() -> None:
 
     system, architecture = package_target()
     package = ROOT / "dist" / ("Conflua.app" if system == "macos" else "conflua")
+    if system == "windows":
+        shim = package / "conflua.com"
+        if (
+            not arguments.smoke
+            or not shim.is_file()
+            or shim.stat().st_mtime < SHIM_SOURCE.stat().st_mtime
+        ):
+            build_windows_cli_shim(package)
     executable = validate_package(package, system, architecture, version)
     smoke_cli(executable, package.parent)
     if arguments.smoke:

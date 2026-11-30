@@ -47,7 +47,7 @@ executable = EXE(
     [],
     exclude_binaries=True,
     name="conflua",
-    console=True,
+    console=False,
     icon=str(app_icon),
     target_arch=target_arch,
 )

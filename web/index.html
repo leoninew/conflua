@@ -9,9 +9,18 @@
       (() => {
         let dark = false;
         try {
-          dark =
-            typeof window.matchMedia === "function" &&
-            window.matchMedia("(prefers-color-scheme: dark)").matches === true;
+          const cached = JSON.parse(
+            window.localStorage.getItem("conflua:app:appearance") || "null",
+          );
+          if (cached && cached.theme === "dark") {
+            dark = true;
+          } else if (cached && cached.theme === "light") {
+            dark = false;
+          } else {
+            dark =
+              typeof window.matchMedia === "function" &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches === true;
+          }
         } catch (error) {
           dark = false;
         }

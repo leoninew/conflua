@@ -129,6 +129,11 @@
   text-decoration: none;
   white-space: nowrap;
 }
+.app-brand:focus-visible {
+  border-radius: 6px;
+  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+  outline-offset: 4px;
+}
 
 .brand-mark {
   display: block;

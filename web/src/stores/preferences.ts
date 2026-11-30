@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 
 import type { MessageDescriptor, ResolvedLanguage } from "@/i18n";
 import { ApiClientError } from "@/services/api";
+import { appCacheKey } from "@/services/cacheKeys";
 import { applyCodexProxy, fetchPreferences, updatePreferences } from "@/services/preferencesApi";
 import type {
   AgentPreferences,
@@ -12,7 +13,51 @@ import type {
   PreferencesUpdate,
   ThemePreference,
 } from "@/services/preferencesApi";
+import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import { useSessionModelsStore } from "@/stores/sessionModels";
+
+type CachedAppearance = {
+  theme?: unknown;
+  resolvedLanguage?: unknown;
+};
+
+function isThemePreference(value: unknown): value is ThemePreference {
+  return value === "system" || value === "light" || value === "dark";
+}
+
+function isResolvedLanguage(value: unknown): value is ResolvedLanguage {
+  return value === "zh-CN" || value === "en";
+}
+
+function readCachedAppearance(): { theme: ThemePreference; resolvedLanguage: ResolvedLanguage } {
+  try {
+    const storage = browserStorage();
+    if (!storage) {
+      return { theme: "system", resolvedLanguage: "en" };
+    }
+    const cached = readJSON<CachedAppearance>(storage, appCacheKey("appearance"), {});
+    return {
+      theme: isThemePreference(cached.theme) ? cached.theme : "system",
+      resolvedLanguage: isResolvedLanguage(cached.resolvedLanguage)
+        ? cached.resolvedLanguage
+        : "en",
+    };
+  } catch {
+    return { theme: "system", resolvedLanguage: "en" };
+  }
+}
+
+function writeCachedAppearance(theme: ThemePreference, resolvedLanguage: ResolvedLanguage): void {
+  try {
+    const storage = browserStorage();
+    if (!storage) {
+      return;
+    }
+    writeJSON(storage, appCacheKey("appearance"), { theme, resolvedLanguage });
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
 
 function cloneDefaultAgents(): AgentPreferences {
   return {
@@ -66,9 +111,10 @@ function agentsMatchUpdate(
 }
 
 export const usePreferencesStore = defineStore("preferences", () => {
+  const cachedAppearance = readCachedAppearance();
   const language = ref<LanguagePreference>("system");
-  const resolvedLanguage = ref<ResolvedLanguage>("en");
-  const theme = ref<ThemePreference>("system");
+  const resolvedLanguage = ref<ResolvedLanguage>(cachedAppearance.resolvedLanguage);
+  const theme = ref<ThemePreference>(cachedAppearance.theme);
   const agents = ref<AgentPreferences>(cloneDefaultAgents());
   const loading = ref(false);
   const saving = ref(false);
@@ -86,6 +132,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
     language.value = preferences.language;
     resolvedLanguage.value = preferences.resolvedLanguage;
     theme.value = preferences.theme;
+    writeCachedAppearance(preferences.theme, preferences.resolvedLanguage);
     if (preferences.agents) {
       agents.value = {
         codex: {

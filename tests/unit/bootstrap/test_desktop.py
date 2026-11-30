@@ -253,3 +253,51 @@ def test_main_formats_already_running_notice_with_url(
     assert "http://127.0.0.1:9082/static/" in show.call_args.args[0]
     assert show.call_args.kwargs["include_header"] is False
     assert show.call_args.kwargs["is_info"] is True
+
+
+@pytest.mark.parametrize(
+    ("theme", "expected_bg"),
+    [("dark", "#101216"), ("light", "#f5f7fa"), ("system", "#f5f7fa")],
+)
+def test_desktop_creates_hidden_window_and_reveals_once_on_loaded(
+    tmp_path: Path, monkeypatch: MonkeyPatch, theme: str, expected_bg: str
+) -> None:
+    (tmp_path / "index.html").touch()
+    settings = load_settings().model_copy(
+        update={"static": load_settings().static.model_copy(update={"directory": tmp_path})}
+    )
+    preferences = Mock()
+    preferences.get.return_value.theme = theme
+    api_server = MagicMock()
+    api_server.return_value.__enter__.return_value.url = "http://127.0.0.1:9081"
+    loaded_handlers: list[object] = []
+
+    class FakeEvent:
+        def __iadd__(self, handler: object) -> "FakeEvent":
+            loaded_handlers.append(handler)
+            return self
+
+    window = MagicMock()
+    window.events.loaded = FakeEvent()
+    webview_api = MagicMock()
+    webview_api.create_window.return_value = window
+
+    def trigger_loaded(**_kwargs: object) -> None:
+        for handler in loaded_handlers:
+            assert callable(handler)
+            handler()
+            handler()
+
+    webview_api.start.side_effect = trigger_loaded
+    monkeypatch.setattr(desktop, "configure_logging", Mock())
+    monkeypatch.setattr(desktop, "create_preferences_service", Mock(return_value=preferences))
+    monkeypatch.setattr(desktop, "LocalApiServer", api_server)
+
+    desktop.run_desktop(
+        settings=settings, resources=tmp_path, user_root=tmp_path, webview_api=webview_api
+    )
+
+    assert webview_api.create_window.call_args.kwargs["hidden"] is True
+    assert webview_api.create_window.call_args.kwargs["background_color"] == expected_bg
+    window.show.assert_called_once_with()
+    window.evaluate_js.assert_called_once()

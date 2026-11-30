@@ -11,6 +11,7 @@ type ChannelResource =
 
 export function appCacheKey(
   resource:
+    | "appearance"
     | "rooms-order"
     | "panels"
     | "message-dots-initialized"

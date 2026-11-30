@@ -25,10 +25,10 @@ watch(
   (theme) => themeRuntime.setPreference(theme),
   { immediate: true },
 );
-async function start(): Promise<void> {
+function start(): void {
   upgradeCacheStorage();
-  await preferences.load();
   createApp(App).use(pinia).use(i18n).use(router).mount("#app");
+  void preferences.load();
 }
 
-void start();
+start();

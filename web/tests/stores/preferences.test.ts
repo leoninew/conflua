@@ -487,4 +487,39 @@ describe("preferences", () => {
     expect(sessionModels.entries[key]?.catalog).toBeUndefined();
     expect(fetchMemberModels).toHaveBeenCalledTimes(1);
   });
+
+  it("restores and updates cached appearance from localStorage", async () => {
+    const entries = new Map<string, string>([
+      ["conflua:app:appearance", JSON.stringify({ theme: "dark", resolvedLanguage: "zh-CN" })],
+    ]);
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => entries.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          entries.set(key, value);
+        },
+        removeItem: (key: string) => {
+          entries.delete(key);
+        },
+      },
+    });
+    try {
+      const store = usePreferencesStore();
+      expect(store.theme).toBe("dark");
+      expect(store.resolvedLanguage).toBe("zh-CN");
+
+      vi.mocked(fetchPreferences).mockResolvedValue({
+        language: "zh-CN",
+        resolvedLanguage: "zh-CN",
+        theme: "light",
+      });
+      await store.load();
+      expect(JSON.parse(entries.get("conflua:app:appearance") ?? "{}")).toEqual({
+        theme: "light",
+        resolvedLanguage: "zh-CN",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

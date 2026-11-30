@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -43,7 +44,10 @@ logger = logging.getLogger("conflua.desktop")
 AppFactory = Callable[..., FastAPI]
 STARTUP_TIMEOUT_SECONDS = 15
 EXIT_NOTIFICATION_SUBMISSION_TIMEOUT_SECONDS = 5
+WINDOW_REVEAL_TIMEOUT_SECONDS = 3.0
 PORT_FALLBACK_SPAN = 20
+_LIGHT_BACKGROUND = "#f5f7fa"
+_DARK_BACKGROUND = "#101216"
 
 
 class PortBindError(RuntimeError):
@@ -256,11 +260,41 @@ def run_desktop(
                 height=800,
                 min_size=(900, 600),
                 resizable=True,
+                hidden=True,
+                background_color=_initial_background_color(preferences, configured),
             )
             if window is None:
                 raise RuntimeError("PyWebView did not create the desktop window")
             if getattr(sys, "frozen", False):
                 start_plugin_sync(preferences, active_resources, active_user_root)
+
+            window_revealed = False
+            reveal_lock = threading.Lock()
+            reveal_timer: threading.Timer | None = None
+
+            def reveal_window() -> None:
+                nonlocal window_revealed
+                with reveal_lock:
+                    if window_revealed:
+                        return
+                    window_revealed = True
+                if reveal_timer is not None:
+                    reveal_timer.cancel()
+                try:
+                    window.show()
+                    with suppress(Exception):
+                        window.evaluate_js(
+                            "if (document.activeElement instanceof HTMLElement && "
+                            "document.activeElement.classList.contains('app-brand')) "
+                            "document.activeElement.blur();"
+                        )
+                except Exception:
+                    logger.exception("Unable to show the desktop window")
+
+            reveal_timer = threading.Timer(WINDOW_REVEAL_TIMEOUT_SECONDS, reveal_window)
+            reveal_timer.daemon = True
+            window.events.loaded += reveal_window
+            reveal_timer.start()
 
             close_confirmed = False
 
@@ -306,8 +340,21 @@ def run_desktop(
                 ),
             )
         finally:
+            if reveal_timer is not None:
+                reveal_timer.cancel()
             clear_runtime_endpoint(active_user_root)
     logger.info("Desktop window closed")
+
+
+def _initial_background_color(preferences: PreferencesService, settings: Settings) -> str:
+    try:
+        theme = preferences.get().theme
+    except Exception:
+        logger.warning("Unable to read the initial desktop theme", exc_info=True)
+        theme = settings.preferences.theme
+    if theme == "dark":
+        return _DARK_BACKGROUND
+    return _LIGHT_BACKGROUND
 
 
 def _desktop_language(preferences: PreferencesService, settings: Settings) -> ResolvedLanguage:
