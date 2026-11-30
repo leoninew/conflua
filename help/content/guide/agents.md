@@ -116,8 +116,8 @@ conflua
 `conflua mcp` 启动 stdio MCP 服务。通过 `CONFLUA_URL` 配置 Conflua HTTP 地址，`CONFLUA_HTTP_TIMEOUT` 配置 HTTP 超时。Agent 插件同时提供协作 skill 和 MCP 配置；通过 `make install` 同步到本机已安装的 Codex / Antigravity 后，重新开启会话加载。skill 通过下列工具完成操作，包含添加成员、移除成员、改绑、切换模型与推理强度、偏好配置、能力目录、定向派工、回报和交接的用法；skill 本身不新增另一套接口。
 
 ```text
-Conflua MCP (44 个正交工具)
-├─ 全局偏好        preferences_get / preferences_update
+Conflua MCP (46 个工具)
+├─ 全局偏好        preferences_get / preferences_update / preferences_apply_codex_proxy
 ├─ 聊天室与频道    room_*、channel_*（自动领号创建、清理、技能目录）
 ├─ 成员与会话
 │  ├─ 成员管理     member_add（新建/已有/未绑定）/ member_remove / member_update / member_bind / member_unbind
@@ -130,7 +130,7 @@ Conflua MCP (44 个正交工具)
 
 | 用途 | MCP 工具 | 作用域与参数要点 |
 | --- | --- | --- |
-| 全局偏好与 Agent 配置 | `preferences_get`、`preferences_update` | 全局作用域；读写语言、主题及 Codex/Antigravity 可执行路径与权限模式。 |
+| 全局偏好与 Agent 配置 | `preferences_get`、`preferences_update`、`preferences_apply_codex_proxy` | 全局作用域；读写语言、主题及 Codex/Antigravity 可执行路径、权限模式、可用模型与 `HTTPS_PROXY`；确认重启共享 Codex daemon 需显式传 `confirmed=true`。 |
 | 聊天室管理 | `room_list`、`room_create`、`room_update`、`room_delete` | 创建指定 `name`、`workspace_path`；更新和删除指定 `room_id`。 |
 | 频道管理与能力 | `channel_list`、`channel_get`、`channel_create`、`channel_update`、`channel_archive`、`channel_delete`、`channel_clear`、`channel_skills` | `channel_list`、`channel_create` 指定 `room_id`（`channel_create` 省略 `channel_id` 时自动领号）；其余直接传 `channel_id`。 |
 | 成员发现与树 | `member_catalog`、`member_tree`、`member_sessions` | 传 `channel_id`；`member_sessions` 支持 `runtime`（`codex` / `antigravity`）。 |

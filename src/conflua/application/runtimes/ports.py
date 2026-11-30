@@ -29,6 +29,7 @@ class CodexRuntimeConfig:
     command: tuple[str, ...]
     timeout: float
     permission: CodexPermission = "full-access"
+    https_proxy: str = ""
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class AntigravityRuntimeConfig:
     command: tuple[str, ...]
     timeout: float
     permission: AntigravityPermission = "full-access"
+    https_proxy: str = ""
 
 
 class AgentRuntimeConfigProvider(Protocol):

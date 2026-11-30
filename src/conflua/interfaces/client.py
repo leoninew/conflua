@@ -123,11 +123,14 @@ class ConfluaClient:
         *,
         params: Mapping[str, str | int | None] | None = None,
         body: Mapping[str, object] | None = None,
+        timeout: float | None = None,
     ) -> ApiResult:
         encoded_body = (
             json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
         )
-        return self._request_encoded(method, path, params, encoded_body, "application/json")
+        return self._request_encoded(
+            method, path, params, encoded_body, "application/json", timeout=timeout
+        )
 
     def _request_encoded(
         self,
@@ -136,6 +139,8 @@ class ConfluaClient:
         params: Mapping[str, str | int | None] | None,
         body: bytes | None,
         content_type: str | None,
+        *,
+        timeout: float | None = None,
     ) -> ApiResult:
         query = urlencode(
             [(key, value) for key, value in (params or {}).items() if value is not None]
@@ -152,10 +157,11 @@ class ConfluaClient:
         request = Request(url, data=body, headers=headers, method=method)
         is_write = method.upper() not in {"GET", "HEAD", "OPTIONS"}
         request_id = None
+        effective_timeout = self.timeout if timeout is None else timeout
 
         try:
             try:
-                response = self.opener(request, timeout=self.timeout)
+                response = self.opener(request, timeout=effective_timeout)
             except HTTPError as exc:
                 response = cast(HttpResponse, exc)
             try:
@@ -282,7 +288,7 @@ class ConfluaClient:
         raise failure
 
     def preferences_get(self) -> ApiResult:
-        """Read global preferences, including Codex and Antigravity paths and permissions."""
+        """Read global preferences, including agent paths, permissions, models and HTTPS_PROXY."""
         return self.request("GET", "/api/preferences")
 
     def preferences_update(
@@ -295,8 +301,13 @@ class ConfluaClient:
         antigravity_permission: AntigravityPermission | None = None,
         codex_models: list[str] | None = None,
         antigravity_models: list[str] | None = None,
+        codex_https_proxy: str | None = None,
+        antigravity_https_proxy: str | None = None,
     ) -> ApiResult:
-        """Update global preferences or agent settings. Pass [] to allow all models again."""
+        """Update global preferences or agent settings.
+
+        Pass [] for models to allow all models again, or '' for HTTPS_PROXY to inherit server env.
+        """
         body: dict[str, object] = {}
         if language is not None:
             body["language"] = language
@@ -310,6 +321,8 @@ class ConfluaClient:
             codex["permission"] = codex_permission
         if codex_models is not None:
             codex["models"] = codex_models
+        if codex_https_proxy is not None:
+            codex["HTTPS_PROXY"] = codex_https_proxy
         if codex:
             agents["codex"] = codex
         antigravity: dict[str, object] = {}
@@ -319,6 +332,8 @@ class ConfluaClient:
             antigravity["permission"] = antigravity_permission
         if antigravity_models is not None:
             antigravity["models"] = antigravity_models
+        if antigravity_https_proxy is not None:
+            antigravity["HTTPS_PROXY"] = antigravity_https_proxy
         if antigravity:
             agents["antigravity"] = antigravity
         if agents:
@@ -326,6 +341,25 @@ class ConfluaClient:
         if not body:
             raise ConfluaClientError(2, "update_fields_required", "请指定要更新的偏好设置")
         return self.request("PATCH", "/api/preferences", body=body)
+
+    def preferences_apply_codex_proxy(self, confirmed: bool = False) -> ApiResult:
+        """Restart the default shared Codex daemon to apply the saved HTTPS_PROXY.
+
+        Only call with confirmed=True when explicitly authorized, as active Codex
+        sessions may be interrupted.
+        """
+        if not confirmed:
+            raise ConfluaClientError(
+                2,
+                "confirmation_required",
+                "重启共享 Codex daemon 可能中断运行中会话，请先向用户确认后再执行",
+            )
+        return self.request(
+            "POST",
+            "/api/preferences/codex-proxy/apply",
+            body={"confirmed": True},
+            timeout=max(self.timeout, 65.0),
+        )
 
     def channel_skills(
         self,

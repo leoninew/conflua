@@ -77,10 +77,13 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 | 读全局偏好与 Agent 配置 | `preferences_get()` | `conflua preferences get` |
 | 改语言/主题/Agent 路径与权限 | `preferences_update(language=..., theme=..., codex_path=..., codex_permission=..., antigravity_path=..., antigravity_permission=...)` | `conflua preferences update [--language ...] [--theme ...] [--codex-path ...] [--codex-permission full-access\|workspace-write\|read-only] [--antigravity-path ...] [--antigravity-permission full-access\|sandbox-auto\|accept-edits\|plan]` |
 | 配置 Agent 可用模型 | `preferences_update(codex_models=..., antigravity_models=...)` | `conflua preferences update [--codex-models IDS] [--antigravity-models IDS]` |
+| 配置 Agent `HTTPS_PROXY` | `preferences_update(codex_https_proxy=..., antigravity_https_proxy=...)` | `conflua preferences update [--codex-https-proxy URL] [--antigravity-https-proxy URL]` |
+| 应用已保存的 Codex 代理 | `preferences_apply_codex_proxy(confirmed=True)` | `conflua preferences apply-codex-proxy --confirm` |
 | 查频道技能目录 | `channel_skills(channel_id=CH, force_reload=False, runtime=RUNTIME)` | `conflua channel skills --channel-id CH [--force-reload] [--runtime codex\|antigravity]` |
 | 查成员 MCP 服务目录 | `member_mcp(channel_id=CH, member_id=M)` | `conflua member mcp M --channel-id CH` |
 
 - 更新 Codex/Antigravity 路径或权限后，新建或后续重连的托管会话按新偏好启动。
+- `codex_https_proxy` 和 `antigravity_https_proxy` 仅接受仅含主机与可选端口的 `http://` 或 `https://` 地址（不含凭据、路径或查询串）；传 `""` 清空并继承 Conflua 服务进程环境，省略则保留原设置。Antigravity 在下一次启动受管进程或查询模型时生效；Codex 保存后不会自动重启共享 daemon，仅在用户明确授权时调用 `preferences_apply_codex_proxy(confirmed=True)`（CLI `--confirm`）重启默认套接字对应的共享 Codex daemon（可能中断运行中的会话）。
 - `codex_models` 和 `antigravity_models` 接受模型 ID 列表。CLI 接受逗号分隔的模型 ID。传 `[]`（CLI 空字符串）恢复对应运行时的全部模型，省略该字段则保留原设置。
 - 发布消息可通过 MCP `message_publish(..., capabilities=[{"type": "skill"|"mcp_server", "id": ID, "name": NAME}])` 或 CLI `--skill ID[=NAME]` / `--mcp-server ID[=NAME]` 附带能力引用。
 

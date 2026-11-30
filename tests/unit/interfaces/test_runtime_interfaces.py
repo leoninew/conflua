@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from mcp.types import CallToolResult
 
 from conflua.application.capabilities.service import CapabilityService
 from conflua.application.dto.capabilities import SkillCatalog
@@ -420,10 +421,9 @@ def test_mcp_covers_preferences_capabilities_group_preserve_and_antigravity_env(
         def close(self) -> None:
             pass
 
-    recorded: list[tuple[str, str, dict[str, Any] | None, str | None]] = []
+    recorded: list[tuple[str, str, dict[str, Any] | None, str | None, float]] = []
 
     def fake_opener(request: Request, *, timeout: float) -> HttpResponse:
-        del timeout
         body = json.loads(request.data.decode("utf-8")) if isinstance(request.data, bytes) else None
         recorded.append(
             (
@@ -431,10 +431,13 @@ def test_mcp_covers_preferences_capabilities_group_preserve_and_antigravity_env(
                 request.full_url,
                 body,
                 request.headers.get("X-conflua-session-id"),
+                timeout,
             )
         )
         if "/session/agy-env-session/member" in request.full_url:
             return FakeResponse(200, {"X-Request-Id": "req-member"}, b'{"id":"member-self"}')
+        if request.full_url.endswith("/codex-proxy/apply"):
+            return FakeResponse(204, {"X-Request-Id": "req-apply"}, b"")
         return FakeResponse(200, {"X-Request-Id": "req-ok"}, b'{"ok":true}')
 
     monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "agy-env-session")
@@ -442,6 +445,11 @@ def test_mcp_covers_preferences_capabilities_group_preserve_and_antigravity_env(
     server = create_mcp_server(client)
 
     async def exercise() -> None:
+        unconfirmed = await server.call_tool("preferences_apply_codex_proxy", {})
+        assert isinstance(unconfirmed, CallToolResult) and unconfirmed.is_error
+        unconfirmed_payload = json.loads(unconfirmed.content[0].text)  # type: ignore[union-attr]
+        assert unconfirmed_payload["error"]["code"] == "confirmation_required"
+
         results = [
             await server.call_tool("preferences_get", {}),
             await server.call_tool(
@@ -452,8 +460,11 @@ def test_mcp_covers_preferences_capabilities_group_preserve_and_antigravity_env(
                     "codex_permission": "workspace-write",
                     "codex_models": ["codex-model"],
                     "antigravity_models": [],
+                    "codex_https_proxy": "http://127.0.0.1:7890",
+                    "antigravity_https_proxy": "",
                 },
             ),
+            await server.call_tool("preferences_apply_codex_proxy", {"confirmed": True}),
             await server.call_tool(
                 "channel_skills",
                 {"channel_id": "ch-1", "force_reload": True, "runtime": "antigravity"},
@@ -497,34 +508,56 @@ def test_mcp_covers_preferences_capabilities_group_preserve_and_antigravity_env(
 
     asyncio.run(exercise())
 
-    assert all(session_header == "agy-env-session" for *_rest, session_header in recorded)
-    assert ("GET", "http://127.0.0.1:9081/api/preferences", None, "agy-env-session") in recorded
+    assert all(session_header == "agy-env-session" for *_rest, session_header, _t in recorded)
+    assert (
+        "GET",
+        "http://127.0.0.1:9081/api/preferences",
+        None,
+        "agy-env-session",
+        5.0,
+    ) in recorded
     patch_pref = next(
-        body for m, url, body, _s in recorded if m == "PATCH" and "/preferences" in url
+        body for m, url, body, _s, _t in recorded if m == "PATCH" and "/preferences" in url
     )
     assert patch_pref == {
         "agents": {
-            "codex": {"permission": "workspace-write", "models": ["codex-model"]},
-            "antigravity": {"path": "agy", "permission": "sandbox-auto", "models": []},
+            "codex": {
+                "permission": "workspace-write",
+                "models": ["codex-model"],
+                "HTTPS_PROXY": "http://127.0.0.1:7890",
+            },
+            "antigravity": {
+                "path": "agy",
+                "permission": "sandbox-auto",
+                "models": [],
+                "HTTPS_PROXY": "",
+            },
         }
     }
+    assert any(
+        m == "POST"
+        and url == "http://127.0.0.1:9081/api/preferences/codex-proxy/apply"
+        and body == {"confirmed": True}
+        and timeout >= 65.0
+        for m, url, body, _s, timeout in recorded
+    )
     assert any(
         m == "GET"
         and url
         == "http://127.0.0.1:9081/api/channel/ch-1/skills?force_reload=true&runtime=antigravity"
-        for m, url, _b, _s in recorded
+        for m, url, _b, _s, _t in recorded
     )
     assert any(
         m == "GET" and url == "http://127.0.0.1:9081/api/channel/ch-1/member/m-1/mcp"
-        for m, url, _b, _s in recorded
+        for m, url, _b, _s, _t in recorded
     )
     assert any(
         m == "DELETE"
         and url
         == "http://127.0.0.1:9081/api/channel/ch-1/member/group/g-1?confirm_contents=true&close_session=false"
-        for m, url, _b, _s in recorded
+        for m, url, _b, _s, _t in recorded
     )
-    add_body = next(body for _m, url, body, _s in recorded if url.endswith("/member/add"))
+    add_body = next(body for _m, url, body, _s, _t in recorded if url.endswith("/member/add"))
     assert add_body is not None
     assert add_body["session"] == {
         "kind": "new",
@@ -532,7 +565,7 @@ def test_mcp_covers_preferences_capabilities_group_preserve_and_antigravity_env(
         "runtime": "antigravity",
         "reasoningEffort": "high",
     }
-    publish_body = next(body for _m, url, body, _s in recorded if url.endswith("/message"))
+    publish_body = next(body for _m, url, body, _s, _t in recorded if url.endswith("/message"))
     assert publish_body is not None
     assert publish_body["capabilities"] == [
         {"type": "skill", "id": "skill-1", "name": "dev-check"},
@@ -560,6 +593,7 @@ def test_cli_atomic_session_preferences_capabilities_and_seq_commands(
         "session_bindings",
         "preferences_get",
         "preferences_update",
+        "preferences_apply_codex_proxy",
         "channel_skills",
         "member_mcp",
         "member_group_delete",
@@ -608,10 +642,15 @@ def test_cli_atomic_session_preferences_capabilities_and_seq_commands(
                 "--codex-models",
                 "first,second",
                 "--antigravity-models=",
+                "--codex-https-proxy",
+                "http://127.0.0.1:7890",
+                "--antigravity-https-proxy=",
             ]
         )
         == 0
     )
+    assert main(["preferences", "apply-codex-proxy", "--confirm"]) == 0
+    assert main(["preferences", "apply-codex-proxy"]) == 0
     assert (
         main(
             [
@@ -695,31 +734,39 @@ def test_cli_atomic_session_preferences_capabilities_and_seq_commands(
             "antigravity_permission": "plan",
             "codex_models": ["first", "second"],
             "antigravity_models": [],
+            "codex_https_proxy": "http://127.0.0.1:7890",
+            "antigravity_https_proxy": "",
         },
     )
-    assert calls[7] == (
+    assert calls[7] == ("preferences_apply_codex_proxy", (), {"confirmed": True})
+    assert calls[8] == ("preferences_apply_codex_proxy", (), {"confirmed": False})
+    assert calls[9] == (
         "channel_skills",
         (),
         {"force_reload": True, "runtime": "antigravity"},
     )
-    assert calls[8] == ("member_mcp", ("m-1",), {})
-    assert calls[9] == (
+    assert calls[10] == ("member_mcp", ("m-1",), {})
+    assert calls[11] == (
         "member_group_delete",
         ("g-1",),
         {"confirm_contents": True, "close_session": False},
     )
-    assert calls[10] == ("message_get", (None,), {"message_seq": 5})
-    pub_call = calls[11]
+    assert calls[12] == ("message_get", (None,), {"message_seq": 5})
+    pub_call = calls[13]
     assert pub_call[0] == "message_publish"
     caps = pub_call[2]["capabilities"]
     assert [c.model_dump() for c in caps] == [
         {"id": "skill-1", "name": "dev-check", "type": "skill"},
         {"id": "conflua", "name": "conflua", "type": "mcp_server"},
     ]
-    assert calls[12] == ("queue_delete", (None,), {"message_seq": 5})
-    assert calls[13] == ("delivery_list", (None, None, None), {"message_seq": 5})
-    assert calls[14] == ("delivery_get", (None, "del-1"), {"message_seq": 5})
-    assert calls[15] == ("delivery_get", ("msg-1", "del-1"), {})
+    assert calls[14] == ("queue_delete", (None,), {"message_seq": 5})
+    assert calls[15] == ("delivery_list", (None, None, None), {"message_seq": 5})
+    assert calls[16] == ("delivery_get", (None, "del-1"), {"message_seq": 5})
+    assert calls[17] == ("delivery_get", ("msg-1", "del-1"), {})
+    monkeypatch.undo()
+    assert main(["preferences", "apply-codex-proxy", "-o", "json"]) == 2
+    apply_err = json.loads(capsys.readouterr().err)
+    assert apply_err["error"]["code"] == "confirmation_required"
 
 
 def test_cli_and_mcp_local_agy_diagnostics_work_without_server(

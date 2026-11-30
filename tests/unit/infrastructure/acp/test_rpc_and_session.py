@@ -88,8 +88,10 @@ class StubDialect:
             current_reasoning_effort=current_effort,
         )
 
-    def load_cli_models(self, command: Sequence[str], timeout: float) -> tuple[AcpModelOption, ...]:
-        del command, timeout
+    def load_cli_models(
+        self, command: Sequence[str], timeout: float, *, env: Mapping[str, str] | None = None
+    ) -> tuple[AcpModelOption, ...]:
+        del command, timeout, env
         return ()
 
 

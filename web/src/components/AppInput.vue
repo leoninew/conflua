@@ -46,6 +46,7 @@
     invalid?: boolean;
   }>();
   const model = defineModel<string>({ required: true });
+  const emit = defineEmits<{ clear: [] }>();
   const root = ref<HTMLElement>();
   const composing = ref(false);
 
@@ -130,6 +131,7 @@
       return;
     }
     model.value = "";
+    emit("clear");
     await nextTick();
     focus();
   }

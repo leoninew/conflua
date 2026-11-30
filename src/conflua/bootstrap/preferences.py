@@ -8,6 +8,7 @@ from conflua.application.dto.preferences import (
 from conflua.application.preferences.service import PreferencesService
 from conflua.bootstrap.paths import user_data_root
 from conflua.bootstrap.settings import Settings
+from conflua.infrastructure.codex.rpc import restart_codex_daemon
 from conflua.infrastructure.preferences.store import FilePreferencesStore
 from conflua.infrastructure.preferences.system_language import detect_system_language
 
@@ -33,6 +34,7 @@ def create_preferences_service(
         default_agents=default_agents,
         codex_command=settings.codex.command,
         codex_timeout=settings.codex.rpc_timeout,
+        restart_codex=restart_codex_daemon,
         antigravity_command=settings.antigravity.command,
         antigravity_timeout=settings.antigravity.rpc_timeout,
     )

@@ -13,6 +13,13 @@ Conflua 默认通过 `codex app-server proxy` 连接共享 daemon。没有运行
 
 Agent 要从会话里调用 Conflua，可用包内 CLI，或把同一个 CLI 配成 `mcp` 的 stdio 命令。命令找不到时，按平台指南使用 CLI 的绝对路径；更改服务端口后，CLI 与启动 MCP 的进程要使用对应的 `CONFLUA_URL`。
 
+## 智能体代理
+
+在「设置」的 Codex 或 Antigravity 卡片中填写 `HTTPS_PROXY`，例如 `http://127.0.0.1:7890`。地址可用 `http://` 或 `https://`，包含主机和可选端口。两种运行时分别保存地址，清空后继承 Conflua 服务进程的代理环境。
+
+- **Antigravity（agy）** 在下一次启动 agy 进程时应用设置。已运行的进程继续使用启动时的配置。
+- **Codex** 修改并保存后点击「重启并应用」。此操作重启默认套接字对应的共享 daemon，可能中断当前运行的会话。若 daemon 由其他方式启动，请在启动它的环境中设置 `HTTPS_PROXY` 并重新启动。
+
 ## 配置和日志在哪里
 
 桌面配置读 `~/.conflua/.env`，应用日志在 `~/.conflua/logs/conflua.log`，数据默认在 `~/.conflua/data/`。`~` 代表当前桌面用户的主目录。先看最近一次启动或该消息发送时间附近的日志；共享诊断前移除账号、路径、消息正文和凭据。

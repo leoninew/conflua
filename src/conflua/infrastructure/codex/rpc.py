@@ -6,7 +6,7 @@ import os
 import shutil
 import socket
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import ExitStack, suppress
@@ -17,11 +17,14 @@ from typing import Any, Protocol, cast
 
 from websockets.sync.client import ClientConnection, connect
 
+from conflua.application.errors.members import CodexUnavailableError
+from conflua.application.runtimes.ports import CodexRuntimeConfig
 from conflua.infrastructure.codex.errors import (
     ProxyConfigurationError,
     RpcDisconnectedError,
     RpcRejectedError,
 )
+from conflua.infrastructure.runtimes.network import child_environment, https_proxy_overrides
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,25 @@ def _launch_command(command: Sequence[str]) -> list[str]:
     return [str(node), str(entry), *command[1:]]
 
 
+def restart_codex_daemon(config: CodexRuntimeConfig) -> None:
+    if config.command[1:] != ("app-server", "proxy"):
+        raise CodexUnavailableError("Codex proxy application requires the default daemon socket")
+    command = (config.command[0], "app-server", "daemon", "restart")
+    try:
+        subprocess.run(
+            _launch_command(command),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=child_environment(https_proxy_overrides(config.https_proxy)),
+            timeout=60,
+            check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError, ProxyConfigurationError):
+        raise CodexUnavailableError("Unable to confirm Codex daemon restart") from None
+
+
 def _parse_rpc_result(message: dict[str, Any]) -> dict[str, Any]:
     if "error" in message:
         error = message["error"]
@@ -86,9 +108,16 @@ def _unsupported_request_reply(request_id: Any) -> str:
 class _ProxyTransport:
     """Shared process + socketpair + WebSocket lifecycle for `codex app-server proxy`."""
 
-    def __init__(self, command: Sequence[str], timeout: float) -> None:
+    def __init__(
+        self,
+        command: Sequence[str],
+        timeout: float,
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
         self.command = list(command)
         self.timeout = timeout
+        self.env = env
         self.process: subprocess.Popen[bytes] | None = None
         self.ws: ClientConnection | None = None
         self.sockets: list[socket.socket] = []
@@ -111,6 +140,7 @@ class _ProxyTransport:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                env=child_environment(self.env),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             self.process = process
@@ -197,10 +227,16 @@ class _ProxyTransport:
 class ProxyRpc:
     """A short-lived connection to the shared daemon, never its execution host."""
 
-    def __init__(self, command: list[str], timeout: float) -> None:
+    def __init__(
+        self,
+        command: list[str],
+        timeout: float,
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
         self.command = command
         self.timeout = timeout
-        self._transport = _ProxyTransport(command, timeout)
+        self._transport = _ProxyTransport(command, timeout, env=env)
         self.ws: ClientConnection | None = None
         self._counter = 0
 
@@ -256,12 +292,14 @@ class PersistentProxyRpc:
         command: Sequence[str],
         timeout: float,
         *,
+        env: Mapping[str, str] | None = None,
         on_activity_change: Callable[[str], None] | None = None,
         on_notification: Callable[[str, dict[str, Any]], None] | None = None,
-        transport_factory: Callable[[Sequence[str], float], _ProxyTransport] = _ProxyTransport,
+        transport_factory: Callable[..., _ProxyTransport] = _ProxyTransport,
     ) -> None:
         self.command = tuple(command)
         self.timeout = timeout
+        self._env = env
         self._on_activity_change = on_activity_change
         self._on_notification = on_notification
         self._transport_factory = transport_factory
@@ -294,7 +332,10 @@ class PersistentProxyRpc:
             )
 
     def start(self) -> PersistentProxyRpc:
-        transport = self._transport_factory(self.command, self.timeout)
+        transport_kwargs: dict[str, Any] = {}
+        if self._env:
+            transport_kwargs["env"] = self._env
+        transport = self._transport_factory(self.command, self.timeout, **transport_kwargs)
         try:
             ws = transport.open()
             with self._state_lock:

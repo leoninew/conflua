@@ -161,6 +161,7 @@ class ScriptedAcpRpc:
 
 def test_create_session_injects_mcp_env_system_prompt_mode_and_model(tmp_path: Path) -> None:
     launched: list[ScriptedAcpRpc] = []
+    proxy = "http://127.0.0.1:7890"
 
     def factory(command: Sequence[str], timeout: float, **kwargs: Any) -> ScriptedAcpRpc:
         client = ScriptedAcpRpc(command, timeout, **kwargs)
@@ -172,7 +173,7 @@ def test_create_session_injects_mcp_env_system_prompt_mode_and_model(tmp_path: P
         10.0,
         conflua_url="http://127.0.0.1:9081",
         config_provider=lambda: AntigravityRuntimeConfig(
-            command=("agy",), timeout=10.0, permission="sandbox-auto"
+            command=("agy",), timeout=10.0, permission="sandbox-auto", https_proxy=proxy
         ),
         rpc_factory=factory,  # type: ignore[arg-type]
     )
@@ -188,6 +189,7 @@ def test_create_session_injects_mcp_env_system_prompt_mode_and_model(tmp_path: P
         assert not alloc_rpc.is_alive
         assert worker_rpc.is_alive
         assert "--sandbox" in worker_rpc.command
+        assert alloc_rpc.env == worker_rpc.env == {"HTTPS_PROXY": proxy, "https_proxy": proxy}
 
         resume_calls = [params for method, params in worker_rpc.calls if method == "session/resume"]
         assert len(resume_calls) == 1

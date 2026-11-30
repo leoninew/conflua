@@ -71,7 +71,7 @@ class FilePreferencesStore:
             ) as handle:
                 temporary = Path(handle.name)
                 json.dump(
-                    preferences.model_dump(exclude_none=True),
+                    preferences.model_dump(by_alias=True, exclude_none=True),
                     handle,
                     ensure_ascii=False,
                 )
@@ -115,6 +115,11 @@ def _merge_agents(
                 if update.codex.models is not None
                 else (existing_codex.models if existing_codex is not None else None)
             ),
+            HTTPS_PROXY=(
+                update.codex.https_proxy
+                if update.codex.https_proxy is not None
+                else (existing_codex.https_proxy if existing_codex is not None else None)
+            ),
         )
 
     antigravity = existing_agy
@@ -134,6 +139,11 @@ def _merge_agents(
                 update.antigravity.models
                 if update.antigravity.models is not None
                 else (existing_agy.models if existing_agy is not None else None)
+            ),
+            HTTPS_PROXY=(
+                update.antigravity.https_proxy
+                if update.antigravity.https_proxy is not None
+                else (existing_agy.https_proxy if existing_agy is not None else None)
             ),
         )
 

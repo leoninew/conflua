@@ -156,3 +156,37 @@ def test_antigravity_dialect_load_cli_models_errors(monkeypatch: pytest.MonkeyPa
     )
     with pytest.raises(AcpDisconnectedError, match="cli boom"):
         dialect.load_cli_models(["agy", "acp", "--stdio"], 5.0)
+
+
+def test_antigravity_dialect_load_cli_models_forwards_proxy_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proxy = "http://127.0.0.1:7890"
+    monkeypatch.setenv("NO_PROXY", "localhost")
+    monkeypatch.setattr(
+        "conflua.infrastructure.antigravity.dialect.resolve_acp_command",
+        lambda command, **_kwargs: list(command),
+    )
+    run = Mock(
+        return_value=subprocess.CompletedProcess(
+            args=["agy", "models"],
+            returncode=0,
+            stdout=(
+                "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\n"
+            ),
+            stderr="",
+        )
+    )
+    monkeypatch.setattr("conflua.infrastructure.antigravity.dialect.subprocess.run", run)
+
+    models = AntigravityDialect().load_cli_models(
+        ["agy", "acp", "--stdio"],
+        5.0,
+        env={"HTTPS_PROXY": proxy, "https_proxy": proxy},
+    )
+
+    assert len(models) == 1
+    assert models[0].model_id == "gemini-4-neon"
+    env = run.call_args.kwargs["env"]
+    assert env["HTTPS_PROXY"] == env["https_proxy"] == proxy
+    assert env["NO_PROXY"] == "localhost"

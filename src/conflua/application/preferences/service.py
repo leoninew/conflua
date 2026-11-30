@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from conflua.application.dto.preferences import (
     DEFAULT_ANTIGRAVITY_PATH,
@@ -15,6 +15,7 @@ from conflua.application.dto.preferences import (
     ThemePreference,
     UpdateAgentPreferences,
 )
+from conflua.application.errors.members import CodexUnavailableError
 from conflua.application.preferences.ports import PreferencesStore
 from conflua.application.runtimes.ports import (
     AntigravityRuntimeConfig,
@@ -34,6 +35,7 @@ class PreferencesService:
         default_agents: AgentPreferences | None = None,
         codex_command: Sequence[str] = (DEFAULT_CODEX_PATH, "app-server", "proxy"),
         codex_timeout: float = 30.0,
+        restart_codex: Callable[[CodexRuntimeConfig], None] | None = None,
         antigravity_command: Sequence[str] = (DEFAULT_ANTIGRAVITY_PATH, "acp", "--stdio"),
         antigravity_timeout: float = 30.0,
     ) -> None:
@@ -53,6 +55,7 @@ class PreferencesService:
         )
         self._codex_tail = tuple(codex_command[1:]) if codex_command else ("app-server", "proxy")
         self._codex_timeout = codex_timeout
+        self._restart_codex = restart_codex
         self._antigravity_tail = (
             tuple(antigravity_command[1:]) if antigravity_command else ("acp", "--stdio")
         )
@@ -82,7 +85,13 @@ class PreferencesService:
             command=(codex.path, *self._codex_tail),
             timeout=self._codex_timeout,
             permission=codex.permission,
+            https_proxy=codex.https_proxy,
         )
+
+    def apply_codex_proxy(self) -> None:
+        if self._restart_codex is None:
+            raise CodexUnavailableError()
+        self._restart_codex(self.codex_config())
 
     def antigravity_config(self) -> AntigravityRuntimeConfig:
         antigravity = self.get().agents.antigravity
@@ -90,6 +99,7 @@ class PreferencesService:
             command=(antigravity.path, *self._antigravity_tail),
             timeout=self._antigravity_timeout,
             permission=antigravity.permission,
+            https_proxy=antigravity.https_proxy,
         )
 
     def _resolve(self, stored: StoredPreferences) -> Preferences:
@@ -111,6 +121,11 @@ class PreferencesService:
                     else self.default_agents.codex.permission
                 ),
                 models=(stored_codex.models or []) if stored_codex is not None else [],
+                HTTPS_PROXY=(
+                    stored_codex.https_proxy
+                    if stored_codex is not None and stored_codex.https_proxy is not None
+                    else self.default_agents.codex.https_proxy
+                ),
             ),
             antigravity=AntigravityAgentPreferences(
                 path=(
@@ -124,6 +139,11 @@ class PreferencesService:
                     else self.default_agents.antigravity.permission
                 ),
                 models=(stored_agy.models or []) if stored_agy is not None else [],
+                HTTPS_PROXY=(
+                    stored_agy.https_proxy
+                    if stored_agy is not None and stored_agy.https_proxy is not None
+                    else self.default_agents.antigravity.https_proxy
+                ),
             ),
         )
         return Preferences(

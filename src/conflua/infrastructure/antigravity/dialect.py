@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -24,6 +24,7 @@ from conflua.infrastructure.antigravity.models import (
     parse_models,
     resolve_flat_model_variant,
 )
+from conflua.infrastructure.runtimes.network import child_environment
 
 
 def permission_launch_options(permission: AntigravityPermission) -> tuple[list[str], str | None]:
@@ -174,7 +175,9 @@ class AntigravityDialect:
             thought_levels=thought_levels,
         )
 
-    def load_cli_models(self, command: Sequence[str], timeout: float) -> tuple[AcpModelOption, ...]:
+    def load_cli_models(
+        self, command: Sequence[str], timeout: float, *, env: Mapping[str, str] | None = None
+    ) -> tuple[AcpModelOption, ...]:
         if not command or not command[0].strip():
             raise AcpConfigurationError("Antigravity ACP command cannot be blank")
         launch = resolve_acp_command([command[0], "models"], runtime_label=self.display_name)
@@ -186,6 +189,7 @@ class AntigravityDialect:
             errors="replace",
             timeout=timeout,
             check=False,
+            env=child_environment(env),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if completed.returncode != 0:

@@ -116,8 +116,18 @@ def test_legacy_language_file_keeps_theme_default(tmp_path: Path) -> None:
         "resolvedLanguage": "en",
         "theme": "system",
         "agents": {
-            "codex": {"path": "codex", "permission": "full-access", "models": []},
-            "antigravity": {"path": "agy", "permission": "full-access", "models": []},
+            "codex": {
+                "path": "codex",
+                "permission": "full-access",
+                "models": [],
+                "HTTPS_PROXY": "",
+            },
+            "antigravity": {
+                "path": "agy",
+                "permission": "full-access",
+                "models": [],
+                "HTTPS_PROXY": "",
+            },
         },
     }
     assert json.loads(path.read_text(encoding="utf-8")) == {"language": "en"}
@@ -186,6 +196,40 @@ def test_theme_update_does_not_persist_config_defaults(tmp_path: Path) -> None:
     service = PreferencesService("zh-CN", "dark", FilePreferencesStore(path), "en")
     assert service.update(theme="dark").language == "zh-CN"
     assert json.loads(path.read_text(encoding="utf-8")) == {"theme": "dark"}
+
+
+def test_runtime_proxies_persist_and_apply_independently(tmp_path: Path) -> None:
+    path = tmp_path / "preferences.json"
+    restart = Mock()
+    service = PreferencesService(
+        "en", "system", FilePreferencesStore(path), "en", restart_codex=restart
+    )
+    codex_proxy = "http://127.0.0.1:7890"
+    agy_proxy = "https://proxy.example:8443"
+    update = UpdatePreferences.model_validate(
+        {
+            "agents": {
+                "codex": {"HTTPS_PROXY": f" {codex_proxy} "},
+                "antigravity": {"HTTPS_PROXY": agy_proxy},
+            }
+        }
+    )
+    service.update(agents=update.agents)
+    service.update(theme="dark")
+    assert json.loads(path.read_text(encoding="utf-8"))["agents"] == {
+        "codex": {"HTTPS_PROXY": codex_proxy},
+        "antigravity": {"HTTPS_PROXY": agy_proxy},
+    }
+    assert service.codex_config().https_proxy == codex_proxy
+    assert service.antigravity_config().https_proxy == agy_proxy
+    restart.assert_not_called()
+    service.apply_codex_proxy()
+    restart.assert_called_once_with(service.codex_config())
+
+    clear = UpdatePreferences.model_validate({"agents": {"codex": {"HTTPS_PROXY": ""}}})
+    service.update(agents=clear.agents)
+    assert service.codex_config().https_proxy == ""
+    assert service.antigravity_config().https_proxy == agy_proxy
 
 
 def test_allowed_models_persist_and_clear_per_runtime(tmp_path: Path) -> None:

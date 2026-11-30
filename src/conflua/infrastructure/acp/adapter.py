@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -65,6 +65,7 @@ class AcpLaunchConfig:
     worker_command: tuple[str, ...]
     timeout: float
     acp_mode: str | None = None
+    env: Mapping[str, str] | None = None
 
 
 class AcpRuntimeAdapter:
@@ -117,6 +118,8 @@ class AcpRuntimeAdapter:
     def _metadata_rpc(self) -> AcpRpcClient:
         launch = self._launch_provider()
         kwargs: dict[str, Any] = {}
+        if launch.env:
+            kwargs["env"] = launch.env
         if self._rpc_factory is AcpRpcClient:
             kwargs["runtime_label"] = self._dialect.display_name
         rpc = self._rpc_factory(list(launch.base_command), launch.timeout, **kwargs)
@@ -204,6 +207,7 @@ class AcpRuntimeAdapter:
             dialect=self._dialect,
             mcp_server=self._mcp_server_spec(session_id),
             acp_mode=launch.acp_mode,
+            env=launch.env,
             initial_name=initial_name,
             rpc_factory=self._rpc_factory,
             on_activity_change=self._notify_activity_change,
@@ -503,7 +507,7 @@ class AcpRuntimeAdapter:
             ):
                 return self._models_cache[1]
         launch = self._launch_provider()
-        parsed = self._dialect.load_cli_models(launch.base_command, launch.timeout)
+        parsed = self._dialect.load_cli_models(launch.base_command, launch.timeout, env=launch.env)
         with self._lock:
             self._models_cache = (monotonic(), parsed)
         return parsed

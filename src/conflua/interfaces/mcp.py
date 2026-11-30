@@ -50,6 +50,7 @@ READ_TOOLS = frozenset(
 WRITE_TOOLS = frozenset(
     {
         "preferences_update",
+        "preferences_apply_codex_proxy",
         "room_create",
         "room_update",
         "room_delete",
@@ -84,6 +85,7 @@ UNSCOPED_TOOLS = frozenset(
     {
         "preferences_get",
         "preferences_update",
+        "preferences_apply_codex_proxy",
         "room_list",
         "room_create",
         "room_update",
@@ -186,6 +188,7 @@ class ConfluaMCPServer(MCPServer[None]):
     ) -> CallToolResult | InputRequiredResult:
         strict_tools = {
             "preferences_update",
+            "preferences_apply_codex_proxy",
             "queue_clear",
             "channel_archive",
             "channel_skills",
@@ -238,8 +241,13 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "operations. channel_create issues a channel ID automatically when omitted; for an "
             "unknown outcome, inspect error.channelId with channel_get instead of creating again. "
             "Use preferences_get and preferences_update to read or configure language, theme, "
-            "and Codex/Antigravity executable paths, permission modes and allowed models. "
-            "Pass codex_models=[] or antigravity_models=[] to restore all models for that runtime. "
+            "and Codex/Antigravity executable paths, permission modes, allowed models and "
+            "HTTPS_PROXY. Pass codex_models=[] or antigravity_models=[] to restore all models "
+            "for that runtime, and codex_https_proxy='' or antigravity_https_proxy='' to inherit "
+            "the server environment. Antigravity reads HTTPS_PROXY on newly launched processes; "
+            "Codex requires preferences_apply_codex_proxy(confirmed=true) only when explicitly "
+            "authorized by the user, as restarting the shared Codex daemon may interrupt active "
+            "sessions. "
             "To add a member, call member_add with channel_id, name and optional session: "
             "{kind: new, model: MODEL, runtime: codex|antigravity, reasoningEffort: EFFORT?}, "
             "{kind: existing, id: SESSION_ID, runtime: codex|antigravity}, or omit session to "
@@ -389,6 +397,7 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                 destructive_hint=name.endswith(("_update", "_delete", "_activation"))
                 or name
                 in {
+                    "preferences_apply_codex_proxy",
                     "queue_clear",
                     "queue_delete",
                     "channel_clear",
@@ -400,6 +409,7 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                 or name in {"message_publish", "image_upload", "member_resume"},
                 open_world_hint=name
                 in {
+                    "preferences_apply_codex_proxy",
                     "channel_archive",
                     "message_publish",
                     "member_sessions",

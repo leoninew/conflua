@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.types import Message, Receive, Scope, Send
@@ -18,7 +20,7 @@ from conflua.interfaces.http.exception_handlers import preferences_exception_han
 from conflua.interfaces.http.middleware import RequestTransactionMiddleware
 from conflua.interfaces.http.preferences.dependencies import get_preferences
 from conflua.interfaces.http.preferences.routes import get_preferences as get_route
-from conflua.interfaces.http.preferences.routes import update_preferences
+from conflua.interfaces.http.preferences.routes import router, update_preferences
 
 
 def test_routes_use_injected_service() -> None:
@@ -38,8 +40,18 @@ def test_routes_use_injected_service() -> None:
         "resolvedLanguage": "zh-CN",
         "theme": "system",
         "agents": {
-            "codex": {"path": "codex", "permission": "full-access", "models": []},
-            "antigravity": {"path": "agy", "permission": "full-access", "models": []},
+            "codex": {
+                "path": "codex",
+                "permission": "full-access",
+                "models": [],
+                "HTTPS_PROXY": "",
+            },
+            "antigravity": {
+                "path": "agy",
+                "permission": "full-access",
+                "models": [],
+                "HTTPS_PROXY": "",
+            },
         },
     }
 
@@ -60,6 +72,17 @@ def test_app_preserves_injected_service(tmp_path: Path, monkeypatch: pytest.Monk
         preferences_service=service,
     )
     assert app.state.preferences is service
+
+
+def test_apply_saved_codex_proxy() -> None:
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    service = Mock()
+    app.state.preferences = service
+    with TestClient(app) as client:
+        response = client.post("/api/preferences/codex-proxy/apply", json={"confirmed": True})
+    assert response.status_code == 204
+    service.apply_codex_proxy.assert_called_once_with()
 
 
 @pytest.mark.parametrize(
@@ -95,11 +118,12 @@ def test_update_rejects_invalid_request(value: dict[str, object]) -> None:
         {"agents": {"codex": {"path": "codex", "permission": "workspace-write"}}},
         {"agents": {"antigravity": {"path": "agy", "permission": "sandbox-auto"}}},
         {"agents": {"codex": {"models": []}, "antigravity": {"models": ["gemini-flash"]}}},
+        {"agents": {"codex": {"HTTPS_PROXY": "http://127.0.0.1:7890"}}},
     ],
 )
 def test_update_accepts_partial_preferences(value: dict[str, object]) -> None:
     request = UpdatePreferences.model_validate(value)
-    assert request.model_dump(exclude_none=True) == value
+    assert request.model_dump(by_alias=True, exclude_none=True) == value
 
 
 @pytest.mark.parametrize("runtime", ["codex", "antigravity"])
@@ -135,7 +159,9 @@ def test_failure_contract(error: Exception, code: str) -> None:
     assert "secret path" not in str(body)
 
 
-@pytest.mark.parametrize("path", ["/api/preferences", "/api/app"])
+@pytest.mark.parametrize(
+    "path", ["/api/preferences", "/api/preferences/codex-proxy/apply", "/api/app"]
+)
 def test_preferences_skip_database_transaction(path: str) -> None:
     factory = Mock(side_effect=AssertionError("transaction created"))
 

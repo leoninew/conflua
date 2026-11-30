@@ -10,12 +10,14 @@ export type CodexAgentPreferences = {
   path: string;
   permission: CodexPermission;
   models: string[];
+  HTTPS_PROXY?: string;
 };
 
 export type AntigravityAgentPreferences = {
   path: string;
   permission: AntigravityPermission;
   models: string[];
+  HTTPS_PROXY?: string;
 };
 
 export type AgentPreferences = {
@@ -56,4 +58,12 @@ export async function fetchPreferences(): Promise<Preferences> {
 export async function updatePreferences(update: PreferencesUpdate): Promise<Preferences> {
   const { data } = await apiClient.patch<Preferences>("/api/preferences", update, { timeout });
   return data;
+}
+
+export async function applyCodexProxy(): Promise<void> {
+  await apiClient.post(
+    "/api/preferences/codex-proxy/apply",
+    { confirmed: true },
+    { timeout: 65000 },
+  );
 }

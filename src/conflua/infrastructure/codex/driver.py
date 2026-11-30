@@ -80,6 +80,7 @@ from conflua.infrastructure.codex.session_models import (
     public_options,
     read_models,
 )
+from conflua.infrastructure.runtimes.network import https_proxy_overrides
 
 logger = logging.getLogger(__name__)
 
@@ -203,10 +204,14 @@ class CodexDriver:
             ):
                 current.timeout = config.timeout
                 return current
+            env = https_proxy_overrides(config.https_proxy)
+            client_kwargs: dict[str, Any] = {"on_activity_change": self._on_activity_change}
+            if env:
+                client_kwargs["env"] = env
             client = self._persistent_rpc_factory(
                 desired_command,
                 config.timeout,
-                on_activity_change=self._on_activity_change,
+                **client_kwargs,
             )
             if self._on_notification is not None:
                 client.set_notification_callback(self._on_notification)
@@ -220,7 +225,9 @@ class CodexDriver:
     def _rpc(self, config: CodexRuntimeConfig | None = None) -> Iterator[CodexRpc]:
         active = config if config is not None else self._active_config()
         if not self._persistent:
-            with ProxyRpc(list(active.command), active.timeout) as rpc:
+            env = https_proxy_overrides(active.https_proxy)
+            rpc_kwargs: dict[str, Any] = {"env": env} if env else {}
+            with ProxyRpc(list(active.command), active.timeout, **rpc_kwargs) as rpc:
                 yield rpc
             return
         yield self._ensure_persistent(active)

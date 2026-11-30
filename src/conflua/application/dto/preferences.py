@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from typing import Annotated, Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -43,12 +44,40 @@ def _validate_agent_models(values: Sequence[str]) -> list[str]:
 _AgentModels = Annotated[list[str], AfterValidator(_validate_agent_models)]
 
 
+def _validate_https_proxy(value: str) -> str:
+    proxy = value.strip()
+    if not proxy:
+        return ""
+    message = "HTTPS proxy must be an HTTP(S) URL containing only a host and optional port"
+    if len(proxy) > 500 or any(char.isspace() or ord(char) < 32 for char in proxy):
+        raise ValueError(message)
+    if any(char in proxy for char in "@?#\\%"):
+        raise ValueError(message)
+    try:
+        url = urlsplit(proxy)
+        valid = (
+            url.scheme in {"http", "https"}
+            and url.hostname is not None
+            and url.port != 0
+            and url.path in {"", "/"}
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(message)
+    return proxy
+
+
+_HttpsProxy = Annotated[str, AfterValidator(_validate_https_proxy)]
+
+
 class CodexAgentPreferences(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     path: str = DEFAULT_CODEX_PATH
     permission: CodexPermission = DEFAULT_CODEX_PERMISSION
     models: _AgentModels = Field(default_factory=list)
+    https_proxy: _HttpsProxy = Field(default="", alias="HTTPS_PROXY")
 
     @field_validator("path")
     @classmethod
@@ -62,6 +91,7 @@ class AntigravityAgentPreferences(BaseModel):
     path: str = DEFAULT_ANTIGRAVITY_PATH
     permission: AntigravityPermission = DEFAULT_ANTIGRAVITY_PERMISSION
     models: _AgentModels = Field(default_factory=list)
+    https_proxy: _HttpsProxy = Field(default="", alias="HTTPS_PROXY")
 
     @field_validator("path")
     @classmethod
@@ -91,6 +121,7 @@ class StoredCodexAgentPreferences(BaseModel):
     path: str | None = None
     permission: CodexPermission | None = None
     models: _AgentModels | None = None
+    https_proxy: _HttpsProxy | None = Field(default=None, alias="HTTPS_PROXY")
 
     @field_validator("path")
     @classmethod
@@ -104,6 +135,7 @@ class StoredAntigravityAgentPreferences(BaseModel):
     path: str | None = None
     permission: AntigravityPermission | None = None
     models: _AgentModels | None = None
+    https_proxy: _HttpsProxy | None = Field(default=None, alias="HTTPS_PROXY")
 
     @field_validator("path")
     @classmethod
@@ -132,6 +164,7 @@ class UpdateCodexAgentPreferences(BaseModel):
     path: str | None = None
     permission: CodexPermission | None = None
     models: _AgentModels | None = None
+    https_proxy: _HttpsProxy | None = Field(default=None, alias="HTTPS_PROXY")
 
     @field_validator("path")
     @classmethod
@@ -153,6 +186,7 @@ class UpdateAntigravityAgentPreferences(BaseModel):
     path: str | None = None
     permission: AntigravityPermission | None = None
     models: _AgentModels | None = None
+    https_proxy: _HttpsProxy | None = Field(default=None, alias="HTTPS_PROXY")
 
     @field_validator("path")
     @classmethod

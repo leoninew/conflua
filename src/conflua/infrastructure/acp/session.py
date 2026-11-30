@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from concurrent.futures import wait as wait_futures
 from contextlib import suppress
@@ -55,6 +55,7 @@ class ManagedAcpSession:
         dialect: AcpDialect,
         mcp_server: dict[str, Any],
         acp_mode: str | None = None,
+        env: Mapping[str, str] | None = None,
         initial_name: str = "未命名会话",
         system_prompt_append: str = CONFLUA_SYSTEM_PROMPT_APPEND,
         rpc_factory: Callable[..., AcpRpcClient] = AcpRpcClient,
@@ -68,6 +69,7 @@ class ManagedAcpSession:
         self._dialect = dialect
         self._mcp_server = mcp_server
         self._acp_mode = acp_mode
+        self._env = env
         self._system_prompt_append = system_prompt_append
         self._rpc_factory = rpc_factory
         self._on_activity_change = on_activity_change
@@ -136,6 +138,8 @@ class ManagedAcpSession:
             "on_request": self._on_request,
             "on_close": self._on_rpc_closed,
         }
+        if self._env:
+            kwargs["env"] = self._env
         if self._rpc_factory is AcpRpcClient:
             kwargs["runtime_label"] = self._dialect.display_name
         return self._rpc_factory(self._command, self._timeout, **kwargs)

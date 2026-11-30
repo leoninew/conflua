@@ -2,12 +2,13 @@ import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClientError } from "@/services/api";
-import { fetchPreferences, updatePreferences } from "@/services/preferencesApi";
+import { applyCodexProxy, fetchPreferences, updatePreferences } from "@/services/preferencesApi";
 import { fetchMemberModels, updateMemberModel } from "@/services/roomApi";
 import { usePreferencesStore } from "@/stores/preferences";
 import { useSessionModelsStore } from "@/stores/sessionModels";
 
 vi.mock("@/services/preferencesApi", () => ({
+  applyCodexProxy: vi.fn(),
   fetchPreferences: vi.fn(),
   updatePreferences: vi.fn(),
 }));
@@ -157,7 +158,7 @@ describe("preferences", () => {
     });
   });
 
-  it("confirms agent preference updates including models after a timeout without retrying patch", async () => {
+  it("confirms agent preference updates including models and proxy after a timeout", async () => {
     vi.mocked(updatePreferences).mockRejectedValue(new ApiClientError("timeout", "timeout"));
     vi.mocked(fetchPreferences).mockResolvedValue({
       language: "en",
@@ -165,16 +166,84 @@ describe("preferences", () => {
       theme: "system",
       agents: {
         codex: { path: "codex", permission: "full-access", models: [] },
-        antigravity: { path: "agy", permission: "plan", models: ["gemini-3-pro"] },
+        antigravity: {
+          path: "agy",
+          permission: "plan",
+          models: ["gemini-3-pro"],
+          HTTPS_PROXY: "http://127.0.0.1:7890",
+        },
       },
     });
     const store = usePreferencesStore();
     expect(
-      await store.saveAgents({ antigravity: { permission: "plan", models: ["gemini-3-pro"] } }),
+      await store.saveAgents({
+        antigravity: {
+          permission: "plan",
+          models: ["gemini-3-pro"],
+          HTTPS_PROXY: "http://127.0.0.1:7890",
+        },
+      }),
     ).toBe(true);
     expect(store.agents.antigravity.permission).toBe("plan");
     expect(store.agents.antigravity.models).toEqual(["gemini-3-pro"]);
+    expect(store.agents.antigravity.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
     expect(updatePreferences).toHaveBeenCalledTimes(1);
+  });
+
+  it("enables Codex restart after a saved proxy change and resets after applying", async () => {
+    const store = usePreferencesStore();
+    const proxy = "http://127.0.0.1:7890";
+    const response = {
+      language: "en" as const,
+      resolvedLanguage: "en" as const,
+      theme: "system" as const,
+      agents: {
+        codex: {
+          path: "codex",
+          permission: "full-access" as const,
+          models: [],
+          HTTPS_PROXY: proxy,
+        },
+        antigravity: { path: "agy", permission: "full-access" as const, models: [] },
+      },
+    };
+    vi.mocked(updatePreferences).mockResolvedValue(response);
+    vi.mocked(applyCodexProxy).mockResolvedValue();
+
+    expect(store.codexProxyNeedsRestart).toBe(false);
+    expect(await store.saveAgents({ codex: { HTTPS_PROXY: proxy } })).toBe(true);
+    expect(store.codexProxyNeedsRestart).toBe(true);
+    await store.restartCodexForProxy();
+    expect(applyCodexProxy).toHaveBeenCalledOnce();
+    expect(store.codexProxyNeedsRestart).toBe(false);
+  });
+
+  it("does not enable Codex restart for agy changes or reverting to the previous proxy", async () => {
+    const store = usePreferencesStore();
+    const base = {
+      language: "en" as const,
+      resolvedLanguage: "en" as const,
+      theme: "system" as const,
+      agents: {
+        codex: { path: "codex", permission: "full-access" as const, models: [], HTTPS_PROXY: "" },
+        antigravity: { path: "agy", permission: "full-access" as const, models: [] },
+      },
+    };
+    vi.mocked(updatePreferences).mockResolvedValueOnce(base);
+    expect(await store.saveAgents({ antigravity: { HTTPS_PROXY: "http://proxy:8080" } })).toBe(
+      true,
+    );
+    expect(store.codexProxyNeedsRestart).toBe(false);
+
+    vi.mocked(updatePreferences).mockResolvedValueOnce({
+      ...base,
+      agents: { ...base.agents, codex: { ...base.agents.codex, HTTPS_PROXY: "http://proxy:8080" } },
+    });
+    expect(await store.saveAgents({ codex: { HTTPS_PROXY: "http://proxy:8080" } })).toBe(true);
+    expect(store.codexProxyNeedsRestart).toBe(true);
+    vi.mocked(updatePreferences).mockResolvedValueOnce(base);
+    expect(await store.saveAgents({ codex: { HTTPS_PROXY: "" } })).toBe(true);
+    expect(store.codexProxyNeedsRestart).toBe(false);
   });
 
   it("invalidates active session model subscriptions when agent models are updated", async () => {

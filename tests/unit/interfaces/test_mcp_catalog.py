@@ -34,6 +34,7 @@ def test_tool_catalog_exposes_streamlined_orthogonal_tools() -> None:
     expected_tools = {
         "preferences_get",
         "preferences_update",
+        "preferences_apply_codex_proxy",
         "room_list",
         "room_create",
         "room_update",
@@ -78,7 +79,7 @@ def test_tool_catalog_exposes_streamlined_orthogonal_tools() -> None:
         "message_publication_get",
         "image_upload",
     }
-    assert len(expected_tools) == 45
+    assert len(expected_tools) == 46
     assert expected_tools == tools.keys()
 
     publish = tools["message_publish"]
@@ -98,6 +99,7 @@ def test_tool_catalog_exposes_streamlined_orthogonal_tools() -> None:
     unscoped = {
         "preferences_get",
         "preferences_update",
+        "preferences_apply_codex_proxy",
         "room_list",
         "room_create",
         "room_update",
@@ -158,6 +160,19 @@ def test_tool_catalog_exposes_streamlined_orthogonal_tools() -> None:
     assert queue_clear.annotations.open_world_hint
     clear_schema = queue_clear.input_schema["properties"]["clear_codex"]
     assert clear_schema["type"] == "boolean" and clear_schema["default"] is False
+
+    prefs_props = tools["preferences_update"].input_schema["properties"]
+    assert "codex_https_proxy" in prefs_props
+    assert "antigravity_https_proxy" in prefs_props
+
+    apply_proxy = tools["preferences_apply_codex_proxy"]
+    assert apply_proxy.annotations
+    assert not apply_proxy.annotations.read_only_hint
+    assert not apply_proxy.annotations.idempotent_hint
+    assert apply_proxy.annotations.destructive_hint
+    assert apply_proxy.annotations.open_world_hint
+    confirm_schema = apply_proxy.input_schema["properties"]["confirmed"]
+    assert confirm_schema["type"] == "boolean" and confirm_schema["default"] is False
 
     def schema_objects(value: object) -> list[dict[str, object]]:
         if isinstance(value, dict):

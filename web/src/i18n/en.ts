@@ -539,6 +539,15 @@ export default {
     agentPath: "CLI path",
     clearAgentPath: "Clear CLI path",
     agentPathRequired: "Enter a CLI path.",
+    clearAgentProxy: "Clear proxy address",
+    agentProxyInvalid: "Enter an HTTP or HTTPS proxy URL with a host and optional port.",
+    applyCodexProxy: "Restart and apply",
+    applyCodexProxyConfirm:
+      "Applying the saved proxy address restarts the shared Codex daemon and may interrupt active sessions.",
+    applyingCodexProxy: "Restarting Codex…",
+    codexProxyApplied: "Codex restarted",
+    codexProxyApplyUnconfirmed:
+      "Could not confirm the restart. Check the shared Codex daemon's status first.",
     agentPermission: "Permission policy",
     agentModels: "Available models",
     agentModelsAllEnabled: "All models enabled by default",

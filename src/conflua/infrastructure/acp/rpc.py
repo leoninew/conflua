@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
@@ -18,6 +17,7 @@ from conflua.infrastructure.acp.errors import (
     AcpDisconnectedError,
     AcpRejectedError,
 )
+from conflua.infrastructure.runtimes.network import child_environment
 
 logger = logging.getLogger(__name__)
 
@@ -74,10 +74,6 @@ class AcpRpcClient:
 
     def start(self) -> None:
         launch = resolve_acp_command(self._command, runtime_label=self._runtime_label)
-        process_env = None
-        if self._env is not None:
-            process_env = os.environ.copy()
-            process_env.update(self._env)
         process = subprocess.Popen(
             launch,
             stdin=subprocess.PIPE,
@@ -87,7 +83,7 @@ class AcpRpcClient:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
-            env=process_env,
+            env=child_environment(self._env),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         self._process = process

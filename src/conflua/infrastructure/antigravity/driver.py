@@ -11,6 +11,7 @@ from conflua.infrastructure.antigravity.dialect import (
     AntigravityDialect,
     permission_launch_options,
 )
+from conflua.infrastructure.runtimes.network import https_proxy_overrides
 
 __all__ = ["AntigravityRuntimeAdapter", "permission_launch_options"]
 
@@ -68,4 +69,5 @@ class AntigravityRuntimeAdapter(AcpRuntimeAdapter):
             worker_command=tuple(worker_command),
             timeout=config.timeout,
             acp_mode=acp_mode,
+            env=https_proxy_overrides(config.https_proxy),
         )

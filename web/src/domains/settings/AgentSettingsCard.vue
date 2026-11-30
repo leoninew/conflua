@@ -33,6 +33,38 @@
           :disabled="controlsDisabled"
           @update:model-value="selectPermission"
         />
+
+        <div class="setup-field">
+          <label :for="proxyInputId">HTTPS_PROXY</label>
+          <div class="agent-proxy-row" :class="{ 'has-action': props.runtime === 'codex' }">
+            <AppInput
+              :id="proxyInputId"
+              v-model="proxyInput"
+              :maxlength="500"
+              :disabled="controlsDisabled"
+              :invalid="proxyInvalid"
+              :clear-label="t('settings.clearAgentProxy')"
+              :aria-describedby="proxyInvalid ? proxyErrorId : undefined"
+              autocomplete="off"
+              spellcheck="false"
+              @change="commitProxy"
+              @blur="commitProxy"
+              @clear="commitProxy"
+              @keydown.enter.prevent="commitProxy"
+            />
+            <AppButton
+              v-if="props.runtime === 'codex'"
+              variant="secondary"
+              :disabled="restartDisabled"
+              @click="openProxyDialog"
+            >
+              {{ t("settings.applyCodexProxy") }}
+            </AppButton>
+          </div>
+          <p v-if="proxyInvalid" :id="proxyErrorId" class="field-error" role="alert">
+            {{ t("settings.agentProxyInvalid") }}
+          </p>
+        </div>
       </div>
 
       <div class="setup-field agent-models-field">
@@ -113,6 +145,34 @@
       </p>
     </div>
   </SettingsCard>
+
+  <AppDialog
+    v-if="props.runtime === 'codex'"
+    :open="proxyDialogOpen"
+    :title="t('settings.applyCodexProxy')"
+    :busy="applyingProxy"
+    @close="proxyDialogOpen = false"
+  >
+    <div class="setup-form">
+      <p>{{ t("settings.applyCodexProxyConfirm") }}</p>
+      <p v-if="applyProxyError" class="field-error" role="alert">
+        {{ translateMessage(applyProxyError) }}
+      </p>
+      <footer class="dialog-actions">
+        <AppButton variant="secondary" :disabled="applyingProxy" @click="proxyDialogOpen = false">
+          {{ t("common.cancel") }}
+        </AppButton>
+        <AppButton
+          variant="warning"
+          :loading="applyingProxy"
+          :loading-label="t('settings.applyingCodexProxy')"
+          @click="restartForProxy"
+        >
+          {{ t("settings.applyCodexProxy") }}
+        </AppButton>
+      </footer>
+    </div>
+  </AppDialog>
 </template>
 
 <script setup lang="ts">
@@ -120,6 +180,7 @@
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
+  import AppDialog from "@/components/AppDialog.vue";
   import AppInput from "@/components/AppInput.vue";
   import AppLoading from "@/components/AppLoading.vue";
   import AppSelect from "@/components/AppSelect.vue";
@@ -153,11 +214,19 @@
   const pathInputId = computed(() => `settings-${props.runtime}-path`);
   const pathErrorId = computed(() => `settings-${props.runtime}-path-error`);
   const permissionInputId = computed(() => `settings-${props.runtime}-permission`);
+  const proxyInputId = computed(() => `settings-${props.runtime}-https-proxy`);
+  const proxyErrorId = computed(() => `${proxyInputId.value}-error`);
   const modelsLabelId = computed(() => `settings-${props.runtime}-models-label`);
   const modelsSearchId = computed(() => `settings-${props.runtime}-models-search`);
 
   const agentPath = ref(currentConfig.value.path);
   const pathError = ref<MessageDescriptor | null>(null);
+  const savedProxy = computed(() => currentConfig.value.HTTPS_PROXY ?? "");
+  const proxyInput = ref(savedProxy.value);
+  const proxyInvalid = ref(false);
+  const proxyDialogOpen = ref(false);
+  const applyingProxy = ref(false);
+  const applyProxyError = ref<MessageDescriptor | null>(null);
   const failedHere = ref(false);
 
   const allModels = ref<SessionModelOption[]>([]);
@@ -169,7 +238,13 @@
 
   const loadFailed = computed(() => preferences.error?.key === "settings.loadFailed");
   const controlsDisabled = computed(
-    () => preferences.loading || preferences.saving || loadFailed.value,
+    () => preferences.loading || preferences.saving || loadFailed.value || applyingProxy.value,
+  );
+  const restartDisabled = computed(
+    () =>
+      controlsDisabled.value ||
+      !preferences.codexProxyNeedsRestart ||
+      proxyInput.value.trim() !== savedProxy.value,
   );
   const saveError = computed(() =>
     failedHere.value && !loadFailed.value ? preferences.error : null,
@@ -241,6 +316,14 @@
     }
   });
 
+  watch(savedProxy, (value) => {
+    proxyInput.value = value;
+  });
+
+  watch(proxyInput, () => {
+    proxyInvalid.value = false;
+  });
+
   onBeforeUnmount(() => {
     modelsAbort?.abort();
     modelsAbort = null;
@@ -271,6 +354,63 @@
       return;
     }
     await savePatch({ path: trimmed });
+  }
+
+  function isValidProxy(value: string): boolean {
+    if (!value) {
+      return true;
+    }
+    if (value.length > 500 || !/^https?:\/\/[^\s@?#\\%/]+\/?$/i.test(value)) {
+      return false;
+    }
+    try {
+      const url = new URL(value);
+      return Boolean(url.hostname) && url.port !== "0";
+    } catch {
+      return false;
+    }
+  }
+
+  async function commitProxy(): Promise<void> {
+    if (controlsDisabled.value) {
+      return;
+    }
+    const trimmed = proxyInput.value.trim();
+    proxyInvalid.value = !isValidProxy(trimmed);
+    if (proxyInvalid.value) {
+      return;
+    }
+    if (trimmed === savedProxy.value) {
+      proxyInput.value = trimmed;
+      return;
+    }
+    await savePatch({ HTTPS_PROXY: trimmed });
+  }
+
+  function openProxyDialog(): void {
+    applyProxyError.value = null;
+    proxyDialogOpen.value = true;
+  }
+
+  async function restartForProxy(): Promise<void> {
+    if (restartDisabled.value) {
+      return;
+    }
+    applyingProxy.value = true;
+    applyProxyError.value = null;
+    try {
+      await preferences.restartCodexForProxy();
+      proxyDialogOpen.value = false;
+      toasts.success({ key: "settings.codexProxyApplied" });
+      void loadAllModels();
+    } catch (caught) {
+      applyProxyError.value = {
+        key: "settings.codexProxyApplyUnconfirmed",
+        requestId: caught instanceof ApiClientError ? caught.requestId : undefined,
+      };
+    } finally {
+      applyingProxy.value = false;
+    }
   }
 
   async function selectPermission(value: string): Promise<void> {
@@ -310,6 +450,17 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 14px;
     max-width: 520px;
+  }
+
+  .agent-proxy-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .agent-proxy-row.has-action {
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 8px;
   }
 
   .agent-models-field {
