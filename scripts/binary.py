@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import os
 import platform
 import plistlib
@@ -8,9 +9,19 @@ import tomllib
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from mcp import types
+
 from conflua import __version__
+from conflua.resources import (
+    CONFLUA_PLUGIN_DIR,
+    CONFLUA_PLUGIN_MANIFESTS,
+    validate_conflua_marketplace,
+    validate_conflua_plugin_versions,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
+PLUGIN_PATH = CONFLUA_PLUGIN_DIR
+PLUGIN_MANIFESTS = CONFLUA_PLUGIN_MANIFESTS
 
 
 def project_version() -> str:
@@ -21,12 +32,21 @@ def project_version() -> str:
             f"Runtime version {__version__!r} does not match project version {version!r}; "
             "run scripts/version-calc.py --no-dry-run"
         )
+    validate_plugin_versions(ROOT / PLUGIN_PATH, version)
     tag = os.environ.get("CI_COMMIT_TAG")
     if tag is None and os.environ.get("GITHUB_REF_TYPE") == "tag":
         tag = os.environ.get("GITHUB_REF_NAME")
     if tag is not None and tag != f"v{version}":
         raise ValueError(f"Tag {tag!r} does not match project version v{version}")
     return version
+
+
+def validate_plugin_versions(plugin_dir: Path, version: str) -> None:
+    validate_conflua_plugin_versions(plugin_dir, version)
+
+
+def validate_plugin_marketplace(resources: Path) -> None:
+    validate_conflua_marketplace(resources)
 
 
 def package_target() -> tuple[str, str]:
@@ -51,31 +71,46 @@ def validate_package(package: Path, system: str, architecture: str, version: str
         "resources/web/dist/conflua.png",
         "resources/alembic.ini",
         "resources/migrations/sqlite/env.py",
+        f"resources/{PLUGIN_PATH.as_posix()}/skills/conflua/SKILL.md",
+        f"resources/{PLUGIN_PATH.as_posix()}/.mcp.json",
+        f"resources/{PLUGIN_PATH.as_posix()}/mcp_config.json",
         "conflua/logging.yaml",
         "webview/js/api.js",
     ):
         if not (runtime / relative).is_file():
             raise FileNotFoundError(f"Incomplete desktop package: {relative}")
 
-    for name in ("conflua-gui", "conflua"):
-        executable = executables / f"{name}{suffix}"
-        if not executable.is_file():
-            raise FileNotFoundError(f"Incomplete desktop package: {executable}")
-        if is_macos:
-            if not os.access(executable, os.X_OK):
-                raise ValueError(f"Not executable: {executable}")
-            actual_arch = subprocess.check_output(
-                ["/usr/bin/lipo", "-archs", str(executable)], text=True
-            ).strip()
-            expected_arch = "x86_64" if architecture == "amd64" else "arm64"
-            if actual_arch != expected_arch:
-                raise ValueError(f"Expected {expected_arch}, got {actual_arch}: {executable}")
+    resources = runtime / "resources"
+    validate_plugin_versions(resources / PLUGIN_PATH, version)
+    validate_plugin_marketplace(resources)
+
+    executable = executables / f"conflua{suffix}"
+    if not executable.is_file():
+        raise FileNotFoundError(f"Incomplete desktop package: {executable}")
+    if is_macos:
+        unexpected = [path for path in executables.iterdir() if path != executable]
+    else:
+        unexpected = [
+            path
+            for path in executables.iterdir()
+            if path != executable and path.suffix.lower() == ".exe"
+        ]
+    if unexpected:
+        raise ValueError(f"Unexpected desktop executables: {unexpected}")
 
     if is_macos:
+        if not os.access(executable, os.X_OK):
+            raise ValueError(f"Not executable: {executable}")
+        actual_arch = subprocess.check_output(
+            ["/usr/bin/lipo", "-archs", str(executable)], text=True
+        ).strip()
+        expected_arch = "x86_64" if architecture == "amd64" else "arm64"
+        if actual_arch != expected_arch:
+            raise ValueError(f"Expected {expected_arch}, got {actual_arch}: {executable}")
         with (package / "Contents" / "Info.plist").open("rb") as source:
             info = plistlib.load(source)
         if (
-            info.get("CFBundleExecutable") != "conflua-gui"
+            info.get("CFBundleExecutable") != "conflua"
             or info.get("CFBundleShortVersionString") != version
             or info.get("CFBundleVersion") != version
             or info.get("LSBackgroundOnly", False)
@@ -85,7 +120,74 @@ def validate_package(package: Path, system: str, architecture: str, version: str
         if not icon_file.is_file():
             raise FileNotFoundError(f"Missing bundle icon: {icon_file}")
 
-    return executables / f"conflua{suffix}"
+    return executable
+
+
+def smoke_cli(executable: Path, cwd: Path) -> None:
+    help_result = subprocess.run(
+        [str(executable), "--help"], cwd=cwd, capture_output=True, check=True, timeout=30
+    )
+    if b"Usage: conflua" not in help_result.stdout:
+        raise ValueError("Packaged CLI did not print help to stdout")
+    failure = subprocess.run(
+        [str(executable), "--invalid-smoke-option"], cwd=cwd, capture_output=True, timeout=30
+    )
+    if failure.returncode != 2 or not failure.stderr.strip():
+        raise ValueError("Packaged CLI did not report an invalid option on stderr with exit code 2")
+
+
+async def smoke_mcp(executable: Path, cwd: Path) -> None:
+    process = await asyncio.create_subprocess_exec(
+        str(executable),
+        "--base-url",
+        "http://127.0.0.1:9081",
+        "mcp",
+        cwd=cwd,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    stdin, stdout = process.stdin, process.stdout
+    assert stdin is not None and stdout is not None
+
+    async def send(message: types.JSONRPCRequest | types.JSONRPCNotification) -> None:
+        stdin.write(message.model_dump_json(exclude_none=True).encode("utf-8") + b"\n")
+        await stdin.drain()
+
+    async def receive(request_id: int) -> dict[str, object]:
+        response = types.JSONRPCResponse.model_validate_json(await stdout.readline())
+        if response.id != request_id:
+            raise ValueError(f"Unexpected MCP response ID: {response.id!r}")
+        return response.result
+
+    try:
+        async with asyncio.timeout(30):
+            await send(
+                types.JSONRPCRequest(
+                    jsonrpc="2.0",
+                    id=1,
+                    method="initialize",
+                    params={
+                        "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+                        "capabilities": {},
+                        "clientInfo": {"name": "conflua-package-smoke", "version": "1"},
+                    },
+                )
+            )
+            types.InitializeResult.model_validate(await receive(1))
+            await send(types.JSONRPCNotification(jsonrpc="2.0", method="notifications/initialized"))
+            await send(types.JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list"))
+            tools = types.ListToolsResult.model_validate(await receive(2)).tools
+            if "member_catalog" not in {tool.name for tool in tools}:
+                raise ValueError("Packaged MCP server did not return the Conflua tool catalog")
+            stdin.close()
+            if trailing := await stdout.read():
+                raise ValueError(f"Unexpected MCP stdout after tools/list: {trailing[:200]!r}")
+            if await process.wait() != 0:
+                raise ValueError("Packaged MCP server did not exit cleanly after stdin closed")
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
 
 
 def archive_package(package: Path, archive: Path, system: str) -> None:
@@ -111,7 +213,11 @@ def archive_package(package: Path, archive: Path, system: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Validate and package native desktop binaries")
-    parser.add_argument("--check-version", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-version", action="store_true")
+    mode.add_argument(
+        "--smoke", action="store_true", help="Smoke-test the built CLI and stdio MCP server"
+    )
     arguments = parser.parse_args()
     version = project_version()
     if arguments.check_version:
@@ -121,7 +227,11 @@ def main() -> None:
     system, architecture = package_target()
     package = ROOT / "dist" / ("Conflua.app" if system == "macos" else "conflua")
     executable = validate_package(package, system, architecture, version)
-    subprocess.run([str(executable), "--help"], cwd=package.parent, check=True, timeout=30)
+    smoke_cli(executable, package.parent)
+    if arguments.smoke:
+        asyncio.run(smoke_mcp(executable, package.parent))
+        print("Packaged CLI and stdio MCP smoke checks passed")
+        return
     artifact_name = f"conflua-{version}-{system}-{architecture}"
     archive = package.parent / f"{artifact_name}.zip"
     archive_package(package, archive, system)

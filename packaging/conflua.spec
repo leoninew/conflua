@@ -24,6 +24,8 @@ resources = [
     (str(root / "alembic.ini"), "resources"),
     (str(root / "migrations" / "sqlite"), "resources/migrations/sqlite"),
     (str(root / "web" / "dist"), "resources/web/dist"),
+    (str(root / "plugins" / "conflua"), "resources/plugins/conflua"),
+    (str(root / ".agents" / "plugins" / "marketplace.json"), "resources/.agents/plugins"),
     (str(root / "src" / "conflua" / "logging.yaml"), "conflua"),
     *copy_metadata("conflua"),
 ]
@@ -39,25 +41,9 @@ desktop = Analysis(
     ],
     excludes=["tkinter", "PyQt5", "PyQt6", "PySide2", "PySide6"],
 )
-console = Analysis(
-    [str(root / "src" / "conflua" / "cli.py")],
-    pathex=[str(root / "src")],
-    datas=resources,
-)
-
-desktop_exe = EXE(
+executable = EXE(
     PYZ(desktop.pure),
     desktop.scripts,
-    [],
-    exclude_binaries=True,
-    name="conflua-gui",
-    console=False,
-    icon=str(app_icon),
-    target_arch=target_arch,
-)
-console_exe = EXE(
-    PYZ(console.pure),
-    console.scripts,
     [],
     exclude_binaries=True,
     name="conflua",
@@ -65,9 +51,7 @@ console_exe = EXE(
     icon=str(app_icon),
     target_arch=target_arch,
 )
-contents = (
-    desktop_exe, console_exe, desktop.binaries, desktop.datas, console.binaries, console.datas
-)
+contents = (executable, desktop.binaries, desktop.datas)
 if is_darwin:
     version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     BUNDLE(

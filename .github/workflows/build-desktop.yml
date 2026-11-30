@@ -114,6 +114,9 @@ jobs:
         id: binary
         run: make binary
 
+      - name: Smoke-test packaged CLI and stdio MCP
+        run: uv run --locked --no-sync python scripts/binary.py --smoke
+
       - name: Verify artifact platform
         env:
           ARTIFACT_NAME: ${{ steps.binary.outputs.artifact_name }}

@@ -1,3 +1,4 @@
+import json
 import plistlib
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -52,7 +53,23 @@ def test_package_target_rejects_unsupported_platforms(
         binary.package_target()
 
 
-def create_package(root: Path, system: str) -> Path:
+def create_plugin_manifests(plugin: Path, version: str) -> None:
+    for relative in ("plugin.json", ".codex-plugin/plugin.json"):
+        manifest = plugin / relative
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({"name": "conflua", "version": version}), encoding="utf-8")
+
+
+def create_marketplace(resources: Path, source: dict[str, str]) -> None:
+    marketplace = resources / ".agents" / "plugins" / "marketplace.json"
+    marketplace.parent.mkdir(parents=True, exist_ok=True)
+    marketplace.write_text(
+        json.dumps({"name": "conflua-local", "plugins": [{"name": "conflua", "source": source}]}),
+        encoding="utf-8",
+    )
+
+
+def create_package(root: Path, system: str, version: str = "0.48.2") -> Path:
     is_macos = system == "macos"
     package = root / ("Conflua.app" if is_macos else "conflua")
     runtime = package / "Contents" / "Frameworks" if is_macos else package / "_internal"
@@ -64,18 +81,22 @@ def create_package(root: Path, system: str) -> Path:
         "resources/web/dist/conflua.png",
         "resources/alembic.ini",
         "resources/migrations/sqlite/env.py",
+        "resources/plugins/conflua/skills/conflua/SKILL.md",
+        "resources/plugins/conflua/.mcp.json",
+        "resources/plugins/conflua/mcp_config.json",
         "conflua/logging.yaml",
         "webview/js/api.js",
     ):
         target = runtime / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.touch()
+    create_plugin_manifests(runtime / "resources/plugins/conflua", version)
+    create_marketplace(runtime / "resources", {"source": "local", "path": "./plugins/conflua"})
     executables = package / "Contents" / "MacOS" if is_macos else package
     executables.mkdir(parents=True, exist_ok=True)
-    for name in ("conflua-gui", "conflua"):
-        executable = executables / (name if is_macos else f"{name}.exe")
-        executable.touch()
-        executable.chmod(0o755)
+    executable = executables / ("conflua" if is_macos else "conflua.exe")
+    executable.touch()
+    executable.chmod(0o755)
     if is_macos:
         resources = package / "Contents" / "Resources"
         resources.mkdir()
@@ -83,9 +104,9 @@ def create_package(root: Path, system: str) -> Path:
         with (package / "Contents" / "Info.plist").open("wb") as output:
             plistlib.dump(
                 {
-                    "CFBundleExecutable": "conflua-gui",
-                    "CFBundleShortVersionString": "0.48.2",
-                    "CFBundleVersion": "0.48.2",
+                    "CFBundleExecutable": "conflua",
+                    "CFBundleShortVersionString": version,
+                    "CFBundleVersion": version,
                     "CFBundleIconFile": "conflua.icns",
                     "LSBackgroundOnly": False,
                 },
@@ -113,7 +134,19 @@ def test_validate_package(
     executable = binary.validate_package(package, system, architecture, "0.48.2")
 
     assert executable.name == ("conflua" if system == "macos" else "conflua.exe")
-    assert inspect_arch.call_count == (2 if system == "macos" else 0)
+    assert inspect_arch.call_count == (1 if system == "macos" else 0)
+
+
+@pytest.mark.parametrize("system", ["macos", "windows"])
+def test_validate_package_rejects_second_executable(
+    binary: ModuleType, tmp_path: Path, system: str
+) -> None:
+    package = create_package(tmp_path, system)
+    legacy = "Contents/MacOS/conflua-gui" if system == "macos" else "conflua-gui.exe"
+    (package / legacy).touch()
+
+    with pytest.raises(ValueError, match="Unexpected desktop executables"):
+        binary.validate_package(package, system, "amd64" if system == "macos" else "x64", "0.48.2")
 
 
 def test_validate_package_rejects_wrong_macos_architecture(
@@ -134,11 +167,77 @@ def test_validate_package_rejects_missing_resources(binary: ModuleType, tmp_path
         binary.validate_package(package, "windows", "x64", "0.48.2")
 
 
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "plugins/conflua/.mcp.json",
+        "plugins/conflua/mcp_config.json",
+        "plugins/conflua/skills/conflua/SKILL.md",
+        "plugins/conflua/plugin.json",
+        "plugins/conflua/.codex-plugin/plugin.json",
+        ".agents/plugins/marketplace.json",
+    ],
+)
+def test_validate_package_requires_plugin_resources(
+    binary: ModuleType, tmp_path: Path, relative: str
+) -> None:
+    package = create_package(tmp_path, "windows")
+    (package / "_internal/resources" / relative).unlink()
+
+    with pytest.raises(FileNotFoundError):
+        binary.validate_package(package, "windows", "x64", "0.48.2")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"source": "local", "path": "/plugins/conflua"},
+        {"source": "local", "path": "./plugins/other"},
+        {"source": "git", "path": "./plugins/conflua"},
+    ],
+)
+def test_validate_package_rejects_invalid_marketplace_source(
+    binary: ModuleType, tmp_path: Path, source: dict[str, str]
+) -> None:
+    package = create_package(tmp_path, "windows")
+    create_marketplace(package / "_internal/resources", source)
+
+    with pytest.raises(ValueError, match="Marketplace Conflua source must be"):
+        binary.validate_package(package, "windows", "x64", "0.48.2")
+
+
+def test_validate_package_rejects_stale_plugin_version(binary: ModuleType, tmp_path: Path) -> None:
+    package = create_package(tmp_path, "windows")
+    create_plugin_manifests(package / "_internal/resources/plugins/conflua", "0.1.0")
+
+    with pytest.raises(ValueError, match="Plugin version '0.1.0' does not match"):
+        binary.validate_package(package, "windows", "x64", "0.48.2")
+
+
+@pytest.mark.parametrize("relative", ["plugin.json", ".codex-plugin/plugin.json"])
+def test_project_version_requires_each_plugin_manifest_to_match(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch, relative: str
+) -> None:
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "0.48.2"\n', encoding="utf-8")
+    plugin = tmp_path / "plugins/conflua"
+    create_plugin_manifests(plugin, "0.48.2")
+    (plugin / relative).write_text('{"name": "conflua", "version": "0.1.0"}', encoding="utf-8")
+    monkeypatch.setattr(binary, "ROOT", tmp_path)
+    monkeypatch.setattr(binary, "__version__", "0.48.2")
+
+    with pytest.raises(ValueError, match="Plugin version '0.1.0' does not match"):
+        binary.project_version()
+
+
 def test_validate_package_rejects_wrong_bundle_version(
     binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    package = create_package(tmp_path, "macos")
+    package = create_package(tmp_path, "macos", version="0.48.3")
     monkeypatch.setattr(binary.subprocess, "check_output", Mock(return_value="arm64\n"))
+    info_path = package / "Contents/Info.plist"
+    info = plistlib.loads(info_path.read_bytes())
+    info["CFBundleVersion"] = "0.48.2"
+    info_path.write_bytes(plistlib.dumps(info))
 
     with pytest.raises(ValueError, match="Invalid desktop bundle metadata"):
         binary.validate_package(package, "macos", "arm64", "0.48.3")
@@ -177,3 +276,7 @@ def test_windows_archive_keeps_directory_layout(binary: ModuleType, tmp_path: Pa
     with ZipFile(archive) as output:
         assert "conflua/conflua.exe" in output.namelist()
         assert "conflua/_internal/resources/web/dist/index.html" in output.namelist()
+        assert "conflua/_internal/resources/.agents/plugins/marketplace.json" in output.namelist()
+        assert "conflua/_internal/resources/plugins/conflua/.codex-plugin/plugin.json" in (
+            output.namelist()
+        )

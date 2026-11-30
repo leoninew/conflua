@@ -25,6 +25,7 @@ from conflua.bootstrap.desktop_messages import native_message
 from conflua.bootstrap.http import build_app
 from conflua.bootstrap.logging import configure_logging
 from conflua.bootstrap.paths import load_app_settings, resource_root, user_data_root
+from conflua.bootstrap.plugin_sync import start_plugin_sync
 from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.settings import Settings
 from conflua.infrastructure.persistence.dependencies import create_repository_scope
@@ -205,6 +206,8 @@ def run_desktop(
         )
         if window is None:
             raise RuntimeError("PyWebView did not create the desktop window")
+        if getattr(sys, "frozen", False):
+            start_plugin_sync(preferences, active_resources, active_user_root)
 
         close_confirmed = False
 

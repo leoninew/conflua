@@ -2,7 +2,7 @@ import sys
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -16,6 +16,32 @@ from conflua.bootstrap.settings import Settings
 
 def create_test_app(*, settings: Settings, static_directory: Path) -> FastAPI:
     return FastAPI()
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_desktop_starts_plugin_sync_only_when_frozen(
+    frozen: bool, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    (tmp_path / "index.html").touch()
+    settings = load_settings().model_copy(
+        update={"static": load_settings().static.model_copy(update={"directory": tmp_path})}
+    )
+    preferences = Mock()
+    start_sync = Mock()
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    monkeypatch.setattr(desktop, "configure_logging", Mock())
+    monkeypatch.setattr(desktop, "create_preferences_service", Mock(return_value=preferences))
+    monkeypatch.setattr(desktop, "LocalApiServer", MagicMock())
+    monkeypatch.setattr(desktop, "start_plugin_sync", start_sync)
+
+    desktop.run_desktop(
+        settings=settings, resources=tmp_path, user_root=tmp_path, webview_api=MagicMock()
+    )
+
+    if frozen:
+        start_sync.assert_called_once_with(preferences, tmp_path, tmp_path)
+    else:
+        start_sync.assert_not_called()
 
 
 def test_local_api_server_prebinds_before_building_and_stops(monkeypatch: MonkeyPatch) -> None:

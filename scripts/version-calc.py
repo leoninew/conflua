@@ -6,9 +6,10 @@ Rules (x is fixed at 0):
   * a commit whose subject starts with "feat"  -> y += 1, z = 0
   * any other commit                           -> z += 1
 
-``--no-dry-run`` updates ``pyproject.toml`` and the static runtime version in
-``src/conflua/__init__.py``, then refreshes ``uv.lock``. The target defaults
-to this script's repository, independently of the current working directory.
+``--no-dry-run`` updates ``pyproject.toml``, the static runtime version in
+``src/conflua/__init__.py``, and both Conflua plugin manifests, then refreshes
+``uv.lock``. The target defaults to this script's repository, independently of
+the current working directory.
 The About dialog uses this runtime version in source and packaged applications.
 
 Usage:
@@ -20,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -29,6 +31,7 @@ from pathlib import Path
 DEFAULT_TARGET = Path(__file__).resolve().parents[1]
 PROJECT_VERSION_RE = re.compile(rb"^(\s*version\s*=\s*\")([^\"]+)(\")")
 PACKAGE_VERSION_RE = re.compile(rb"^(\s*__version__\s*=\s*\")([^\"]+)(\")", re.MULTILINE)
+PLUGIN_MANIFESTS = ("plugins/conflua/plugin.json", "plugins/conflua/.codex-plugin/plugin.json")
 COMMIT_FIELD_COUNT = 3
 
 
@@ -169,15 +172,30 @@ def prepare_package_version_update(
     return previous, original, updated
 
 
+def prepare_plugin_version_update(path: Path, version: str) -> tuple[str, bytes, bytes]:
+    original = path.read_bytes()
+    manifest = json.loads(original)
+    if not isinstance(manifest, dict) or manifest.get("name") != "conflua":
+        raise ValueError(f"invalid Conflua plugin manifest: {path}")
+    previous = manifest.get("version")
+    if not isinstance(previous, str) or not previous:
+        raise ValueError(f"expected a static plugin version in {path}")
+    if previous == version:
+        return previous, original, original
+    manifest["version"] = version
+    updated = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    return previous, original, updated
+
+
 def restore_version_files(
     repository: Path,
     pyproject: bytes,
-    package_versions: dict[Path, bytes],
+    version_files: dict[Path, bytes],
     lock: bytes,
 ) -> None:
     """Restore version metadata after an unsuccessful uv lock refresh."""
     (repository / "pyproject.toml").write_bytes(pyproject)
-    for path, content in package_versions.items():
+    for path, content in version_files.items():
         path.write_bytes(content)
     (repository / "uv.lock").write_bytes(lock)
 
@@ -189,6 +207,11 @@ def apply_version(repository: Path, version: str) -> None:
         path: prepare_package_version_update(path, repository, version)
         for path in package_version_files(repository)
     }
+    plugin_updates = {
+        path: prepare_plugin_version_update(path, version)
+        for path in (repository / relative for relative in PLUGIN_MANIFESTS)
+    }
+    version_updates = package_updates | plugin_updates
     project_path = repository / "pyproject.toml"
     lock_path = repository / "uv.lock"
     original_pyproject = project_path.read_bytes()
@@ -200,31 +223,26 @@ def apply_version(repository: Path, version: str) -> None:
     try:
         if updated_pyproject != original_pyproject:
             project_path.write_bytes(updated_pyproject)
-        for path, (_, original, updated) in package_updates.items():
+        for path, (_, original, updated) in version_updates.items():
             if updated != original:
                 path.write_bytes(updated)
         run_uv(repository, "lock")
     except (OSError, RuntimeError, subprocess.CalledProcessError):
-        original_package_versions = {
-            path: original for path, (_, original, _) in package_updates.items()
-        }
-        restore_version_files(
-            repository, original_pyproject, original_package_versions, original_lock
-        )
+        original_versions = {path: original for path, (_, original, _) in version_updates.items()}
+        restore_version_files(repository, original_pyproject, original_versions, original_lock)
         raise
 
     if previous == version:
         write_output(f"unchanged pyproject.toml -> project.version = {version!r}")
     else:
         write_output(f"updated pyproject.toml -> project.version {previous!r} -> {version!r}")
-    for path, (previous_package, _, _) in package_updates.items():
+    for path, (previous_version, _, _) in version_updates.items():
         relative_path = path.relative_to(repository).as_posix()
-        if previous_package == version:
-            write_output(f"unchanged {relative_path} -> __version__ = {version!r}")
+        field = "__version__" if path in package_updates else "version"
+        if previous_version == version:
+            write_output(f"unchanged {relative_path} -> {field} = {version!r}")
         else:
-            write_output(
-                f"updated {relative_path} -> __version__ {previous_package!r} -> {version!r}"
-            )
+            write_output(f"updated {relative_path} -> {field} {previous_version!r} -> {version!r}")
     write_output("refreshed uv.lock")
 
 
@@ -242,10 +260,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Conflua checkout to calculate (default: this script's repository)",
     )
     parser.add_argument(
-        "--no-dry-run",
-        dest="dry_run",
-        action="store_false",
-        help="write version metadata and refresh the target uv.lock",
+        "--dry-run",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="preview the version; use --no-dry-run to write metadata and refresh uv.lock",
     )
     return parser.parse_args(argv)
 

@@ -17,8 +17,10 @@ from typing import Any, Protocol, cast
 
 from websockets.sync.client import ClientConnection, connect
 
+from conflua import __version__
 from conflua.application.errors.members import CodexUnavailableError
 from conflua.application.runtimes.ports import CodexRuntimeConfig
+from conflua.infrastructure.acp.rpc import AcpRpcClient
 from conflua.infrastructure.codex.errors import (
     ProxyConfigurationError,
     RpcDisconnectedError,
@@ -57,6 +59,42 @@ def _launch_command(command: Sequence[str]) -> list[str]:
             raise FileNotFoundError("Node executable not found for the Codex npm entry point")
         node = Path(found)
     return [str(node), str(entry), *command[1:]]
+
+
+def resolve_codex_command(command: Sequence[str]) -> list[str]:
+    """Resolve a Codex CLI invocation across native binaries and npm Windows shims."""
+    return _launch_command(command)
+
+
+def write_codex_config(
+    executable: str,
+    key: str,
+    value: str | bool,
+    *,
+    env: Mapping[str, str] | None = None,
+    timeout: Callable[[], float] | float = 8.0,
+) -> None:
+    """Persist a single Codex configuration key via the stdio app-server RPC."""
+    next_timeout = timeout if callable(timeout) else (lambda: timeout)
+    with AcpRpcClient(
+        resolve_codex_command([executable, "app-server", "--listen", "stdio://"]),
+        timeout=next_timeout(),
+        env=env,
+        runtime_label="Codex plugin settings",
+    ) as rpc:
+        rpc.call(
+            "initialize",
+            {"clientInfo": {"name": "conflua", "version": __version__}},
+            timeout=next_timeout(),
+        )
+        rpc.notify("initialized", {})
+        result = rpc.call(
+            "config/batchWrite",
+            {"edits": [{"keyPath": key, "value": value, "mergeStrategy": "replace"}]},
+            timeout=next_timeout(),
+        )
+        if result.get("status") != "ok":
+            raise RuntimeError(f"Codex settings write was overridden for {key}")
 
 
 def restart_codex_daemon(config: CodexRuntimeConfig) -> None:

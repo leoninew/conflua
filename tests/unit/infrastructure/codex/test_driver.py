@@ -19,7 +19,7 @@ from conflua.application.errors.members import (
 from conflua.domain.rooms.errors import RoomInputError
 from conflua.infrastructure.codex.driver import CodexDriver
 from conflua.infrastructure.codex.errors import RpcDisconnectedError, RpcRejectedError
-from conflua.infrastructure.codex.rpc import ProxyRpc, _launch_command
+from conflua.infrastructure.codex.rpc import ProxyRpc, _launch_command, write_codex_config
 
 
 @pytest.mark.parametrize("suffix", [".cmd", ".ps1"])
@@ -80,6 +80,41 @@ def test_arbitrary_shell_wrapper_is_not_executed(monkeypatch: MonkeyPatch) -> No
     monkeypatch.setattr("conflua.infrastructure.codex.rpc.shutil.which", lambda _: "custom.cmd")
     with pytest.raises(OSError, match="official npm Codex shim"):
         _launch_command(["codex", "app-server", "proxy"])
+
+
+@pytest.mark.parametrize("status", ["ok", "overridden"])
+def test_write_codex_config_performs_handshake_and_checks_status(
+    monkeypatch: MonkeyPatch, status: str
+) -> None:
+    rpc = MagicMock()
+    rpc.__enter__.return_value = rpc
+    rpc.__exit__.return_value = None
+    rpc.call.side_effect = [{}, {"status": status}]
+    client_cls = Mock(return_value=rpc)
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc.AcpRpcClient", client_cls)
+    monkeypatch.setattr(
+        "conflua.infrastructure.codex.rpc.resolve_codex_command", lambda command: list(command)
+    )
+
+    if status == "ok":
+        write_codex_config("codex", "plugins.conflua@conflua-local.enabled", False, timeout=5.0)
+        rpc.notify.assert_called_once_with("initialized", {})
+        assert rpc.call.call_args_list[1] == call(
+            "config/batchWrite",
+            {
+                "edits": [
+                    {
+                        "keyPath": "plugins.conflua@conflua-local.enabled",
+                        "value": False,
+                        "mergeStrategy": "replace",
+                    }
+                ]
+            },
+            timeout=5.0,
+        )
+    else:
+        with pytest.raises(RuntimeError, match="overridden"):
+            write_codex_config("codex", "plugins.conflua@conflua-local.enabled", False)
 
 
 @pytest.mark.parametrize(

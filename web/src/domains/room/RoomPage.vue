@@ -151,7 +151,7 @@
           :has-newer="snapshot.hasNewer"
           :loading-older="loadingOlder"
           :unavailable="loadError !== null && !messagesCurrent"
-          :members="snapshot.members"
+          :members="orderedMembers"
           :sessions="snapshot.sessions"
           :skill-descriptions="skillDescriptions"
           :selected-message-id="detailMessage?.id"

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import shutil
 import sys
 from typing import Any
 
@@ -17,9 +16,6 @@ CONFLUA_SYSTEM_PROMPT_APPEND = (
 
 def resolve_conflua_mcp_command() -> tuple[str, list[str]]:
     if getattr(sys, "frozen", False):
-        found = shutil.which("conflua")
-        if found:
-            return found, ["mcp"]
         return sys.executable, ["mcp"]
     return sys.executable, ["-m", "conflua.cli", "mcp"]
 
