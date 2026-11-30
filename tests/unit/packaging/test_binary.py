@@ -1,9 +1,10 @@
+import asyncio
 import json
 import plistlib
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import ModuleType
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from zipfile import ZipFile
 
 import pytest
@@ -300,3 +301,30 @@ def test_windows_archive_keeps_directory_layout(binary: ModuleType, tmp_path: Pa
         assert "conflua/_internal/resources/plugins/conflua/.codex-plugin/plugin.json" in (
             output.namelist()
         )
+
+
+def test_smoke_mcp_surfaces_exit_code_and_stderr_on_early_eof(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    stdin = Mock()
+    stdin.drain = AsyncMock()
+    stdout = Mock()
+    stdout.readline = AsyncMock(return_value=b"")
+    stderr = Mock()
+    stderr.read = AsyncMock(return_value=b"ImportError: Symbol not found: _SSL_get0_group_name\n")
+    process = Mock(stdin=stdin, stdout=stdout, stderr=stderr, returncode=1)
+    process.wait = AsyncMock(return_value=1)
+    monkeypatch.setattr(
+        binary.asyncio,
+        "create_subprocess_exec",
+        AsyncMock(return_value=process),
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match=(
+            r"(?s)closed stdout before responding to request 1 "
+            r"\(exit code 1\).*_SSL_get0_group_name"
+        ),
+    ):
+        asyncio.run(binary.smoke_mcp(tmp_path / "conflua", tmp_path))

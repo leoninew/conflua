@@ -187,16 +187,32 @@ async def smoke_mcp(executable: Path, cwd: Path) -> None:
         cwd=cwd,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
     )
-    stdin, stdout = process.stdin, process.stdout
-    assert stdin is not None and stdout is not None
+    stdin, stdout, stderr = process.stdin, process.stdout, process.stderr
+    assert stdin is not None and stdout is not None and stderr is not None
+    stderr_task = asyncio.create_task(stderr.read())
+
+    async def read_stderr() -> str:
+        return (await stderr_task).decode("utf-8", errors="replace").strip()
 
     async def send(message: types.JSONRPCRequest | types.JSONRPCNotification) -> None:
         stdin.write(message.model_dump_json(exclude_none=True).encode("utf-8") + b"\n")
         await stdin.drain()
 
     async def receive(request_id: int) -> dict[str, object]:
-        response = types.JSONRPCResponse.model_validate_json(await stdout.readline())
+        line = await stdout.readline()
+        if not line:
+            returncode = await process.wait()
+            detail = await read_stderr()
+            message = (
+                f"Packaged MCP server closed stdout before responding to request {request_id} "
+                f"(exit code {returncode})"
+            )
+            if detail:
+                message = f"{message}:\n{detail}"
+            raise RuntimeError(message)
+        response = types.JSONRPCResponse.model_validate_json(line)
         if response.id != request_id:
             raise ValueError(f"Unexpected MCP response ID: {response.id!r}")
         return response.result
@@ -224,12 +240,23 @@ async def smoke_mcp(executable: Path, cwd: Path) -> None:
             stdin.close()
             if trailing := await stdout.read():
                 raise ValueError(f"Unexpected MCP stdout after tools/list: {trailing[:200]!r}")
-            if await process.wait() != 0:
-                raise ValueError("Packaged MCP server did not exit cleanly after stdin closed")
+            returncode = await process.wait()
+            if returncode != 0:
+                detail = await read_stderr()
+                message = (
+                    f"Packaged MCP server did not exit cleanly after stdin closed "
+                    f"(exit code {returncode})"
+                )
+                if detail:
+                    message = f"{message}:\n{detail}"
+                raise ValueError(message)
     finally:
         if process.returncode is None:
             process.kill()
             await process.wait()
+        if not stderr_task.done():
+            stderr_task.cancel()
+        await asyncio.gather(stderr_task, return_exceptions=True)
 
 
 def archive_package(package: Path, archive: Path, system: str) -> None:

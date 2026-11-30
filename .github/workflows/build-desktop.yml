@@ -79,6 +79,22 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
+          cache-suffix: ${{ matrix.platform == 'macos' && matrix.architecture == 'amd64' && 'macos-amd64-openssl-static' || format('{0}-{1}', matrix.platform, matrix.architecture) }}
+
+      - name: Configure static OpenSSL for macOS amd64 builds
+        if: matrix.platform == 'macos' && matrix.architecture == 'amd64'
+        run: |
+          openssl_dir="$(brew --prefix openssl@3)"
+          if [[ ! -f "$openssl_dir/lib/libssl.a" || ! -f "$openssl_dir/lib/libcrypto.a" ]]; then
+            brew install openssl@3
+            openssl_dir="$(brew --prefix openssl@3)"
+          fi
+          test -f "$openssl_dir/lib/libssl.a"
+          test -f "$openssl_dir/lib/libcrypto.a"
+          {
+            printf 'OPENSSL_DIR=%s\n' "$openssl_dir"
+            printf 'OPENSSL_STATIC=1\n'
+          } >> "$GITHUB_ENV"
 
       - name: Set up GNU Make
         if: runner.os == 'Windows'
@@ -95,6 +111,16 @@ jobs:
 
       - name: Install locked dependencies
         run: make deps
+
+      - name: Verify static OpenSSL linkage on macOS amd64
+        if: matrix.platform == 'macos' && matrix.architecture == 'amd64'
+        run: |
+          rust_ext="$(uv run --locked --no-sync python -c 'import cryptography.hazmat.bindings._rust as mod; print(mod.__file__)')"
+          otool -L "$rust_ext"
+          if otool -L "$rust_ext" | grep -Eq 'lib(ssl|crypto)'; then
+            printf 'Expected statically linked OpenSSL in %s\n' "$rust_ext" >&2
+            exit 1
+          fi
 
       - name: Check version consistency
         run: |
