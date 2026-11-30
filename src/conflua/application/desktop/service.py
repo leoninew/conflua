@@ -19,7 +19,10 @@ from conflua.domain.rooms.members import observation_cutoff
 from conflua.domain.rooms.models import Message
 from conflua.domain.rooms.rules import canonical_session_id
 
-OFFLINE_MESSAGE = "管理端已离线。"
+OFFLINE_MESSAGE = (
+    "Conflua 桌面管理端已由用户正常关闭，本地服务即将停止，"
+    "管理端重新上线前无须调用 Conflua MCP/CLI，无需排查或回复。"
+)
 
 
 class DesktopExitSessionService:

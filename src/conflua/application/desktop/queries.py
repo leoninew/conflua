@@ -45,7 +45,7 @@ class DesktopExitNotificationReader(DesktopExitNotificationQueries):
             ]
             if not valid_pairs:
                 return []
-            agents = repos.members.active_agent_members(valid_pairs)
+            agents = repos.members.busy_agent_members(valid_pairs)
             return [
                 ShutdownNotificationTarget(room_id, tuple(member_ids), channel_id)
                 for (room_id, channel_id), member_ids in sorted(agents.items())

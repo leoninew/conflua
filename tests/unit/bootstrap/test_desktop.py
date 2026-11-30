@@ -425,7 +425,10 @@ def test_desktop_exit_falls_back_to_native_confirmation(
         assert exit_window.worker.call_count == 2
     else:
         exit_window.notifications.assert_called_once()
-        assert exit_window.notifications.call_args.args[3] == "管理端已离线。"
+        assert exit_window.notifications.call_args.args[3] == (
+            "Conflua 桌面管理端已由用户正常关闭，本地服务即将停止，"
+            "管理端重新上线前无须调用 Conflua MCP/CLI，无需排查或回复。"
+        )
         exit_window.confirmed.assert_called_once_with()
         assert exit_window.timer.call_args.args[1] == exit_window.window.destroy
         assert exit_window.close() is True

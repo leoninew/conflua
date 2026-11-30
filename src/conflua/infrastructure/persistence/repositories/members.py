@@ -103,7 +103,7 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
             for room_id, channel_id, member_id in self.tuples(statement)
         }
 
-    def active_agent_members(
+    def busy_agent_members(
         self, pairs: Sequence[tuple[str, str]]
     ) -> dict[tuple[str, str], list[str]]:
         if not pairs:
@@ -116,6 +116,7 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
                 MemberRecord.kind == "agent",
                 (MemberRecord.is_deleted == false()),
                 MemberRecord.session_id.is_not(None),
+                MemberRecord.presence == "busy",
             )
             .order_by(MemberRecord.room_id, MemberRecord.id)
         ):

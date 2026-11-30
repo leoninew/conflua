@@ -13,7 +13,10 @@ from conflua.application.desktop.ports import (
     DesktopActiveSessionQueries,
     DesktopExitNotificationQueries,
 )
-from conflua.application.desktop.queries import DesktopActiveSessionReader
+from conflua.application.desktop.queries import (
+    DesktopActiveSessionReader,
+    DesktopExitNotificationReader,
+)
 from conflua.application.desktop.service import (
     OFFLINE_MESSAGE,
     DesktopExitNotificationService,
@@ -25,10 +28,12 @@ from conflua.application.errors.members import SessionCloseRejectedError, Sessio
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.messages.service import MessageService
 from conflua.application.transactions import OperationGuard, RepositoryScope
+from conflua.bootstrap.desktop_messages import native_message
 from conflua.infrastructure.persistence.dependencies import create_database, create_repository_scope
 from conflua.infrastructure.persistence.schema.models import (
     ChannelRecord,
     MemberRecord,
+    MessageRecord,
     RoomRecord,
     SessionRecord,
 )
@@ -228,6 +233,7 @@ def test_exit_notifications_build_direct_requests_with_stable_publication_ids() 
     assert room_id == "conflua"
     assert published[0][1] is messages.post_message.return_value
     assert request.content == OFFLINE_MESSAGE
+    assert native_message("zh-CN", "offline") == OFFLINE_MESSAGE
     assert request.mentioned_member_ids == ["coordinator", "test-worker"]
     messages.for_channel.assert_called_once_with("channel-default")
     room_key = hashlib.sha256(b"conflua:channel-default").hexdigest()[:12]
@@ -269,11 +275,180 @@ def test_exit_notification_accepts_localized_content() -> None:
     messages = Mock(spec=MessageService)
     messages.for_channel.return_value = messages
     service = DesktopExitNotificationService(queries, messages, getLogger("tests.desktop-exit"))
+    localized = native_message("en", "offline")
 
     service.publish(
         started_at=datetime(2026, 11, 12, tzinfo=UTC),
         run_id="run-1",
-        content="The management app is offline.",
+        content=localized,
     )
 
-    assert messages.post_message.call_args.args[1].content == "The management app is offline."
+    assert messages.post_message.call_args.args[1].content == localized
+    assert "Do not call Conflua MCP/CLI" in localized
+
+
+def test_exit_notification_reader_targets_only_busy_bound_agents(tmp_path: Path) -> None:
+    database = create_database(tmp_path / "desktop-offline-targets.db")
+    room = "0000000000210"
+    active_channel = "0000000000211"
+    idle_channel = "0000000000212"
+    archived_channel = "0000000000213"
+    quiet_channel = "0000000000214"
+    started_at = datetime(2026, 11, 30, 15, 0, tzinfo=UTC)
+    before_start = datetime(2026, 11, 30, 14, 59, tzinfo=UTC)
+    after_start = datetime(2026, 11, 30, 15, 1, tzinfo=UTC)
+    busy_member = "0000000000301"
+    members = [
+        (active_channel, "0000000000300", None, "available", "human", False),
+        (
+            active_channel,
+            busy_member,
+            "00000000-0000-0000-0000-000000000101",
+            "busy",
+            "agent",
+            False,
+        ),
+        (
+            active_channel,
+            "0000000000302",
+            "00000000-0000-0000-0000-000000000102",
+            "available",
+            "agent",
+            False,
+        ),
+        (
+            active_channel,
+            "0000000000303",
+            "00000000-0000-0000-0000-000000000103",
+            "offline",
+            "agent",
+            False,
+        ),
+        (
+            active_channel,
+            "0000000000304",
+            "00000000-0000-0000-0000-000000000104",
+            "unknown",
+            "agent",
+            False,
+        ),
+        (active_channel, "0000000000305", None, "busy", "agent", False),
+        (
+            active_channel,
+            "0000000000306",
+            "00000000-0000-0000-0000-000000000105",
+            "busy",
+            "agent",
+            True,
+        ),
+        (idle_channel, "0000000000310", None, "available", "human", False),
+        (
+            idle_channel,
+            "0000000000311",
+            "00000000-0000-0000-0000-000000000106",
+            "available",
+            "agent",
+            False,
+        ),
+        (archived_channel, "0000000000320", None, "available", "human", False),
+        (
+            archived_channel,
+            "0000000000321",
+            "00000000-0000-0000-0000-000000000107",
+            "busy",
+            "agent",
+            False,
+        ),
+        (quiet_channel, "0000000000330", None, "available", "human", False),
+        (
+            quiet_channel,
+            "0000000000331",
+            "00000000-0000-0000-0000-000000000108",
+            "busy",
+            "agent",
+            False,
+        ),
+    ]
+    with database.write() as session:
+        session.add(
+            RoomRecord(
+                id=room,
+                workspace_path="/project/offline",
+                raw_workspace_path="/project/offline",
+                name="Offline",
+                description="",
+            )
+        )
+        session.flush()
+        for channel_id, is_default, status in (
+            (active_channel, True, "active"),
+            (idle_channel, False, "active"),
+            (archived_channel, False, "archived"),
+            (quiet_channel, False, "active"),
+        ):
+            session.add(
+                ChannelRecord(
+                    id=channel_id,
+                    room_id=room,
+                    name=channel_id,
+                    is_default=is_default,
+                    workspace_kind="existing",
+                    status=status,
+                )
+            )
+        for _, _, session_id, presence, _, _ in members:
+            if session_id is not None:
+                session.add(
+                    SessionRecord(
+                        id=session_id,
+                        room_id=room,
+                        name=session_id,
+                        provider="codex",
+                        presence=presence,
+                    )
+                )
+        session.flush()
+        for channel_id, member_id, session_id, presence, kind, deleted in members:
+            session.add(
+                MemberRecord(
+                    id=member_id,
+                    name=member_id,
+                    room_id=room,
+                    channel_id=channel_id,
+                    session_id=session_id,
+                    kind=kind,
+                    initials="M",
+                    presence=presence,
+                    activity="",
+                    activity_source="user" if kind == "human" else "codex",
+                    is_deleted=deleted,
+                    deleted_at=started_at if deleted else None,
+                )
+            )
+        session.flush()
+        for index, (channel_id, sender_id, created_at) in enumerate(
+            (
+                (active_channel, "0000000000300", after_start),
+                (idle_channel, "0000000000310", after_start),
+                (archived_channel, "0000000000320", after_start),
+                (quiet_channel, "0000000000330", before_start),
+            ),
+            start=1,
+        ):
+            session.add(
+                MessageRecord(
+                    id=f"000000000040{index}",
+                    room_id=room,
+                    channel_id=channel_id,
+                    seq=index,
+                    publisher_id=sender_id,
+                    content="hello",
+                    created_at=created_at,
+                )
+            )
+
+    reader = DesktopExitNotificationReader(create_repository_scope(database))
+    assert reader.notification_targets(started_at) == [
+        ShutdownNotificationTarget(room, (busy_member,), active_channel)
+    ]
+    database.close()

@@ -11,7 +11,10 @@ _MESSAGES: dict[ResolvedLanguage, dict[str, str]] = {
         ),
         "portBindFailed": "无法在本地端口 {port} 上启动 Conflua 服务。\n\n详情: {detail}",
         "logFile": "日志文件",
-        "offline": "管理端已离线。",
+        "offline": (
+            "Conflua 桌面管理端已由用户正常关闭，本地服务即将停止，"
+            "管理端重新上线前无须调用 Conflua MCP/CLI，无需排查或回复。"
+        ),
     },
     "en": {
         "exitTitle": "Exit Conflua",
@@ -23,7 +26,11 @@ _MESSAGES: dict[ResolvedLanguage, dict[str, str]] = {
             "Could not start the local Conflua service on port {port}.\n\nDetails: {detail}"
         ),
         "logFile": "Log file",
-        "offline": "The management app is offline.",
+        "offline": (
+            "The Conflua desktop app was closed normally by the user and the local service is "
+            "stopping. Do not call Conflua MCP/CLI until it is back online, and do not "
+            "investigate or reply."
+        ),
     },
 }
 

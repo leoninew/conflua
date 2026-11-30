@@ -222,6 +222,17 @@ def test_navigation_heads_only_include_live_incoming_messages_in_active_channels
         (ROOM_ID, DEFAULT_CHANNEL): 0,
         (SECOND_ROOM_ID, DEFAULT_CHANNEL): 8,
     }
+    assert desktop.notification_targets(now) == []
+    elsewhere_member = scoped_session.scalar(
+        select(MemberRecord).where(
+            MemberRecord.room_id == ROOM_ID,
+            MemberRecord.channel_id == OTHER_CHANNEL,
+            MemberRecord.id == ELSEWHERE,
+        )
+    )
+    assert elsewhere_member is not None
+    elsewhere_member.presence = "busy"
+    scoped_session.flush()
     assert desktop.notification_targets(now) == [
         ShutdownNotificationTarget(ROOM_ID, (ELSEWHERE,), OTHER_CHANNEL)
     ]
