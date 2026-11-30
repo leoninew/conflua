@@ -110,9 +110,14 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 
 返回 `channel_archive_partial` 且 `outcome: partial` 时，频道已归档。按 `sessionCloseFailures` 逐个排查，`unknown` 先用 `session_get` 核对原会话。保持频道归档状态，单独处理未关闭的会话。
 
+`room_delete` 软删除聊天室、活跃频道、Agent 成员和待投递记录。默认 `close_session=True`，关闭原活跃频道下已无其他活跃聊天室绑定的会话。传 `close_session=False`（CLI `--no-close-session`）可保留会话。
+
+返回 `room_delete_partial` 且 `outcome: partial` 时，聊天室已删除。按 `sessionCloseFailures` 逐个排查，`unknown` 先用 `session_get` 核对原会话，勿重复删除聊天室。
+
 | 协作动作 | MCP | CLI |
 | --- | --- | --- |
-| 聊天室生命周期 | `room_list/create/update/delete` | `conflua room list/create/update/delete` |
+| 列出、创建与更新聊天室 | `room_list/create/update` | `conflua room list/create/update` |
+| 删除聊天室 | `room_delete(room_id=ROOM, close_session=True\|False)` | `conflua room delete ROOM [--no-close-session]` |
 | 频道生命周期与清理 | `channel_list/get/create/update/delete/clear` | `conflua channel list/create ROOM`，`get/update/delete CH`，`clear/snapshot/metadata/activity/events --channel-id CH` |
 | 归档非默认频道 | `channel_archive(channel_id=CH, close_session=True\|False)` | `conflua channel archive CH [--no-close-session]` |
 | 同伴与自身可见上下文 | `member_catalog` / `member_context(message_id\|message_seq\|keyword\|before_seq\|after_seq)` | `conflua member catalog/context --channel-id CH` |

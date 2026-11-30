@@ -12,10 +12,12 @@ from conflua.application.images.message_text import ImageMessageText
 from conflua.application.rooms.ports import RoomQueries
 from conflua.interfaces.http.channels.routes import router as channel_router
 from conflua.interfaces.http.exception_handlers import register_exception_handlers
+from conflua.interfaces.http.members.dependencies import get_session_driver
 from conflua.interfaces.http.message_output import get_message_output
 from conflua.interfaces.http.messages.routes import router as message_router
 from conflua.interfaces.http.persistence import get_request_room_id
-from conflua.interfaces.http.rooms.dependencies import get_room_queries
+from conflua.interfaces.http.rooms.dependencies import get_room_delete_service, get_room_queries
+from conflua.interfaces.http.rooms.routes import router as room_router
 
 
 @pytest.fixture
@@ -85,3 +87,42 @@ def test_activity_response_excludes_full_resources(updates_api: tuple[FastAPI, M
     assert set(response.json()) == {"summary", "eventId"}
     queries.activity.assert_called_once_with("room")
     queries.metadata.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("query", "status", "close_session"),
+    [
+        ("", 204, True),
+        ("?close_session=true", 204, True),
+        ("?close_session=false", 204, False),
+        ("?close_session=invalid", 422, None),
+    ],
+)
+def test_room_delete_validates_and_forwards_close_session(
+    query: str, status: int, close_session: bool | None
+) -> None:
+    service = Mock()
+    driver = Mock()
+    app = FastAPI()
+    app.include_router(room_router, prefix="/api")
+    app.dependency_overrides[get_room_delete_service] = lambda: service
+    app.dependency_overrides[get_session_driver] = lambda: driver
+    register_exception_handlers(app)
+
+    async def delete() -> httpx2.Response:
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            return await client.delete(f"/api/room/room{query}")
+
+    response = asyncio.run(delete())
+
+    assert response.status_code == status
+    if close_session is None:
+        assert response.json()["code"] == "validation_error"
+        service.delete_room.assert_not_called()
+    else:
+        assert response.content == b""
+        service.delete_room.assert_called_once_with(
+            "room", close_session=close_session, driver=driver
+        )

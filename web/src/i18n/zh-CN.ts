@@ -202,7 +202,8 @@ export default {
     kindChannel: "频道",
     kindMember: "成员",
     kindGroup: "分组",
-    removeRoom: "删除后将永久移除此聊天室的成员、消息和投递记录，无法恢复。关联的会话不受影响。",
+    removeRoom: "删除后将永久移除此聊天室的频道、成员、消息和投递记录，无法恢复。",
+    removeRoomCloseSessions: "同时关闭未绑定其他聊天室的会话",
     removeChannel: "删除后频道将从列表移除，已有消息和投递记录会保留，工作目录与关联会话不受影响。",
     removeGroupConfirm:
       "「{name}」及其所有子分组和成员将一并删除，不再绑定其他成员的会话也将关闭。",
@@ -363,6 +364,7 @@ export default {
     default_channel_archive_forbidden: "默认频道不能归档。",
     channelArchive: "频道归档失败，请重试。",
     channel_archive_partial: "频道已归档。部分关联会话未关闭或关闭结果待确认。",
+    room_delete_partial: "聊天室已删除。部分关联会话未关闭或关闭结果待确认。",
     worktree_git_failed: "Git 操作失败，请核对仓库状态。",
     worktree_git_unavailable: "无法完成 Git 操作。",
     worktree_path_exists: "Worktree 目录已存在。",
@@ -595,5 +597,15 @@ export default {
     versionUnavailable: "版本不可用",
     themeSaved: "外观已更新",
     cycleTheme: "当前外观：{current}；切换到{next}",
+  },
+  desktopExit: {
+    title: "退出 Conflua",
+    confirm: "当前仍有 {count} 个活跃智能体会话正在运行，确定退出 Conflua 吗？",
+    closeSessions: "同时关闭所有活跃会话",
+    confirmAction: "退出",
+    exiting: "正在退出…",
+    partial: "部分活跃会话未能关闭，你可以检查以下会话状态，或选择仍要退出。",
+    exitFailed: "关闭会话或退出时发生错误，你可以取消或选择仍要退出。",
+    forceExit: "仍要退出",
   },
 };

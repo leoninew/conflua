@@ -305,4 +305,55 @@ describe("apiClient", () => {
       ),
     ).toEqual({ key: "errors.channel_archive_partial", requestId: "req_archive_partial" });
   });
+
+  it("parses room_delete_partial payloads with roomId and close failures", async () => {
+    const sessionCloseFailures = [
+      {
+        sessionId: "sess-room-1",
+        code: "session_close_rejected",
+        status: "rejected",
+        bindings: [],
+      },
+    ];
+    const response = mockResponse(
+      {
+        code: "room_delete_partial",
+        error: "Room deleted, some sessions failed to close.",
+        requestId: "req_room_delete_partial",
+        outcome: "partial",
+        roomId: "room-1",
+        sessionCloseFailures,
+      },
+      409,
+      {
+        "content-type": "application/json",
+        "X-Request-Id": "req_room_delete_partial",
+      },
+    );
+    adapterMock.mockRejectedValue(
+      new axios.AxiosError("Conflict", undefined, response.config, undefined, response),
+    );
+
+    await expect(
+      apiClient.delete("/api/room/room-1", { params: { close_session: true } }),
+    ).rejects.toMatchObject({
+      code: "room_delete_partial",
+      outcome: "partial",
+      status: 409,
+      roomDeletionPartial: {
+        roomId: "room-1",
+        sessionCloseFailures,
+      },
+    });
+    expect(
+      describeApiError(
+        new ApiClientError("private", "http_error", {
+          code: "room_delete_partial",
+          requestId: "req_room_delete_partial",
+          status: 409,
+        }),
+        "errors.remove",
+      ),
+    ).toEqual({ key: "errors.room_delete_partial", requestId: "req_room_delete_partial" });
+  });
 });

@@ -159,6 +159,17 @@ class RuntimeRouter:
             result.extend(self._adapters[runtime].connected_sessions(frozenset(ids)))
         return result
 
+    def active_managed_session_ids(self) -> list[str]:
+        active: dict[str, AgentRuntime] = {}
+        for runtime, adapter in self._adapters.items():
+            worker_ids = getattr(adapter, "active_worker_session_ids", None)
+            if callable(worker_ids):
+                for session_id in worker_ids():
+                    active.setdefault(session_id, runtime)
+        with self._lock:
+            self._cache.update(active)
+        return list(active)
+
     def create_session(
         self,
         working_path: str,

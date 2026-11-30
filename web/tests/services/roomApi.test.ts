@@ -423,7 +423,7 @@ describe("room API", () => {
     expect(adapterMock).toHaveBeenCalledTimes(1);
   });
 
-  it("deletes the selected room and accepts an empty successful response", async () => {
+  it("deletes the selected room with close_session query parameter", async () => {
     adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
       config,
       data: "",
@@ -434,7 +434,28 @@ describe("room API", () => {
 
     await expect(deleteRoom("room/one")).resolves.toBeUndefined();
     expect(adapterMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ method: "delete", url: "/api/room/room%2Fone" }),
+      expect.objectContaining({
+        method: "delete",
+        url: "/api/room/room%2Fone",
+        params: { close_session: true },
+      }),
+    );
+
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: "",
+      headers: {},
+      status: 204,
+      statusText: "No Content",
+    }));
+
+    await expect(deleteRoom("room/one", { closeSession: false })).resolves.toBeUndefined();
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "delete",
+        url: "/api/room/room%2Fone",
+        params: { close_session: false },
+      }),
     );
   });
 

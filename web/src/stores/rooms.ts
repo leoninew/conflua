@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 
+import { ApiClientError } from "@/services/api";
 import { useChannelsStore } from "@/stores/channels";
 import { snapshotScope } from "@/domains/channel/channelRoutes";
 import { roomCacheKey } from "@/services/cacheKeys";
@@ -10,6 +11,7 @@ import { clearRoom, createRoom, deleteRoom, fetchRooms, updateRoom } from "@/ser
 import type {
   ClearedRoom,
   CreateRoom,
+  DeleteRoomOptions,
   MessagePage,
   MessageQuery,
   Room,
@@ -50,8 +52,7 @@ export const useRoomsStore = defineStore("rooms", () => {
     return room;
   }
 
-  async function remove(roomId: string): Promise<void> {
-    await deleteRoom(roomId);
+  function evictRoom(roomId: string): void {
     for (const key of Object.keys(snapshots.value)) {
       if (key.startsWith(`${roomCacheKey(roomId)}:channel:`)) {
         delete snapshots.value[key];
@@ -73,6 +74,18 @@ export const useRoomsStore = defineStore("rooms", () => {
     if (recentRoomId.value === roomId) {
       recentRoomId.value = undefined;
     }
+  }
+
+  async function remove(roomId: string, options?: DeleteRoomOptions): Promise<void> {
+    try {
+      await (options !== undefined ? deleteRoom(roomId, options) : deleteRoom(roomId));
+    } catch (caught) {
+      if (caught instanceof ApiClientError && caught.roomDeletionPartial?.roomId === roomId) {
+        evictRoom(roomId);
+      }
+      throw caught;
+    }
+    evictRoom(roomId);
   }
 
   async function update(roomId: string, request: UpdateRoom): Promise<Room> {

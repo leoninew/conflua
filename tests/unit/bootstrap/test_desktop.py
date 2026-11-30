@@ -5,13 +5,16 @@ import sys
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
+from threading import Event, Lock, Thread
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, Mock
 
 import pytest
 from fastapi import FastAPI
 from pytest import MonkeyPatch
 
+from conflua.application.dto.desktop import DesktopExitSessionFailure
 from conflua.bootstrap import desktop
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.desktop import LocalApiServer
@@ -301,3 +304,271 @@ def test_desktop_creates_hidden_window_and_reveals_once_on_loaded(
     assert webview_api.create_window.call_args.kwargs["background_color"] == expected_bg
     window.show.assert_called_once_with()
     window.evaluate_js.assert_called_once()
+
+
+@pytest.fixture
+def exit_window(tmp_path: Path, monkeypatch: MonkeyPatch) -> SimpleNamespace:
+    (tmp_path / "index.html").touch()
+    settings = load_settings()
+    settings = settings.model_copy(
+        update={"static": settings.static.model_copy(update={"directory": tmp_path})}
+    )
+    app = FastAPI()
+    server = MagicMock()
+    server.return_value.__enter__.return_value = SimpleNamespace(
+        url="http://127.0.0.1:9081", app=app
+    )
+    preferences = Mock()
+    preferences.get.return_value.resolved_language = "zh-CN"
+    webview = MagicMock()
+    window = webview.create_window.return_value
+    loaded = window.events.loaded
+    closing = window.events.closing
+    confirmed = Mock()
+    worker = Mock()
+    timer = Mock()
+    notifications = Mock()
+    monkeypatch.setattr(desktop, "LocalApiServer", server)
+    monkeypatch.setattr(desktop, "configure_logging", Mock())
+    monkeypatch.setattr(desktop, "create_preferences_service", Mock(return_value=preferences))
+    monkeypatch.setattr(desktop, "_publish_exit_notifications", notifications)
+    monkeypatch.setattr(
+        desktop, "threading", SimpleNamespace(Lock=Lock, Timer=timer, Thread=worker)
+    )
+
+    desktop.run_desktop(
+        settings=settings,
+        resources=tmp_path,
+        user_root=tmp_path,
+        webview_api=webview,
+        on_confirmed_close=confirmed,
+    )
+    return SimpleNamespace(
+        app=app,
+        bridge=webview.create_window.call_args.kwargs["js_api"],
+        close=closing.__iadd__.call_args.args[0],
+        load=loaded.__iadd__.call_args.args[0],
+        window=window,
+        confirmed=confirmed,
+        worker=worker,
+        timer=timer,
+        notifications=notifications,
+    )
+
+
+def test_desktop_exit_without_active_sessions_closes_immediately(
+    exit_window: SimpleNamespace,
+) -> None:
+    assert exit_window.close() is True
+    assert exit_window.close() is True
+    exit_window.confirmed.assert_called_once_with()
+    exit_window.worker.assert_not_called()
+    exit_window.window.create_confirmation_dialog.assert_not_called()
+    exit_window.notifications.assert_not_called()
+
+
+def test_desktop_exit_requests_web_dialog_off_the_closing_handler(
+    exit_window: SimpleNamespace,
+) -> None:
+    exit_window.app.state.runtime_router = Mock()
+    exit_window.app.state.runtime_router.active_managed_session_ids.return_value = ["one", "two"]
+    exit_window.load()
+    exit_window.window.evaluate_js.reset_mock()
+    exit_window.window.evaluate_js.return_value = True
+
+    assert exit_window.close() is False
+    assert exit_window.close() is False
+    exit_window.window.evaluate_js.assert_not_called()
+    exit_window.worker.assert_called_once()
+    exit_window.worker.return_value.start.assert_called_once_with()
+    worker = exit_window.worker.call_args.kwargs
+    assert worker["daemon"] is True
+    worker["target"](*worker["args"])
+    exit_window.window.evaluate_js.assert_called_once_with(
+        "window.__confluaRequestDesktopExit ? "
+        "window.__confluaRequestDesktopExit({activeSessionCount: 2}) : false"
+    )
+    exit_window.window.create_confirmation_dialog.assert_not_called()
+
+    assert exit_window.bridge.cancel_exit() == {"status": "cancelled"}
+    assert exit_window.close() is False
+    assert exit_window.worker.call_count == 2
+
+
+@pytest.mark.parametrize("scenario", ["unloaded", "missing-handler", "script-error", "cancel"])
+def test_desktop_exit_falls_back_to_native_confirmation(
+    exit_window: SimpleNamespace, monkeypatch: MonkeyPatch, scenario: str
+) -> None:
+    monkeypatch.setattr(desktop, "_active_exit_session_ids", Mock(return_value=["one"]))
+    exit_window.app.state.database = Mock()
+    if scenario in ("missing-handler", "script-error"):
+        exit_window.load()
+    evaluate_js = exit_window.window.evaluate_js
+    evaluate_js.reset_mock()
+    evaluate_js.return_value = False
+    if scenario == "script-error":
+        evaluate_js.side_effect = RuntimeError("unavailable")
+    exit_window.window.create_confirmation_dialog.return_value = scenario != "cancel"
+
+    assert exit_window.close() is False
+    worker = exit_window.worker.call_args.kwargs
+    worker["target"](*worker["args"])
+    assert evaluate_js.call_count == int(scenario in ("missing-handler", "script-error"))
+    exit_window.window.create_confirmation_dialog.assert_called_once_with(
+        "退出 Conflua", "确定要关闭管理端吗？"
+    )
+    if scenario == "cancel":
+        exit_window.notifications.assert_not_called()
+        exit_window.confirmed.assert_not_called()
+        assert exit_window.close() is False
+        assert exit_window.worker.call_count == 2
+    else:
+        exit_window.notifications.assert_called_once()
+        assert exit_window.notifications.call_args.args[3] == "管理端已离线。"
+        exit_window.confirmed.assert_called_once_with()
+        assert exit_window.timer.call_args.args[1] == exit_window.window.destroy
+        assert exit_window.close() is True
+
+
+@pytest.mark.parametrize("action", ["close-sessions", "keep-sessions", "force"])
+def test_desktop_exit_bridge_closes_asynchronously(
+    exit_window: SimpleNamespace, monkeypatch: MonkeyPatch, action: str
+) -> None:
+    sessions = Mock()
+    sessions.close_active_sessions.return_value = []
+    create_service = Mock(return_value=sessions)
+    monkeypatch.setattr(desktop, "_desktop_exit_session_service", create_service)
+    exit_window.app.state.database = Mock()
+
+    if action == "force":
+        result = exit_window.bridge.force_exit()
+    elif action == "keep-sessions":
+        result = exit_window.bridge.confirm_exit(False)
+    else:
+        result = exit_window.bridge.confirm_exit()
+
+    assert result == {"status": "closing", "failures": []}
+    assert (
+        create_service.call_count
+        == sessions.close_active_sessions.call_count
+        == int(action == "close-sessions")
+    )
+    assert exit_window.notifications.call_count == int(action == "keep-sessions")
+    exit_window.confirmed.assert_called_once_with()
+    exit_window.window.destroy.assert_not_called()
+    interval, destroy = exit_window.timer.call_args.args
+    assert interval == desktop.EXIT_BRIDGE_REPLY_GRACE_SECONDS
+    assert exit_window.timer.return_value.daemon is True
+    destroy()
+    exit_window.window.destroy.assert_called_once_with()
+    assert exit_window.close() is True
+
+
+def test_desktop_exit_bridge_reports_partial_failure_and_allows_force_exit(
+    exit_window: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    sessions = Mock()
+    sessions.close_active_sessions.return_value = [
+        DesktopExitSessionFailure("first", "session_close_rejected", "rejected"),
+        DesktopExitSessionFailure("second", "session_close_unknown", "unknown"),
+    ]
+    monkeypatch.setattr(desktop, "_desktop_exit_session_service", Mock(return_value=sessions))
+
+    assert exit_window.bridge.confirm_exit(True) == {
+        "status": "partial",
+        "failures": [
+            {
+                "sessionId": "first",
+                "code": "session_close_rejected",
+                "status": "rejected",
+                "bindings": [],
+            },
+            {
+                "sessionId": "second",
+                "code": "session_close_unknown",
+                "status": "unknown",
+                "bindings": [],
+            },
+        ],
+    }
+    exit_window.confirmed.assert_not_called()
+    exit_window.window.destroy.assert_not_called()
+    assert exit_window.timer.call_count == 1
+    assert exit_window.bridge.force_exit() == {"status": "closing", "failures": []}
+    sessions.close_active_sessions.assert_called_once_with()
+    exit_window.notifications.assert_not_called()
+    exit_window.confirmed.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    ("close_sessions", "failures"),
+    [
+        (True, []),
+        (True, [DesktopExitSessionFailure("first", "session_close_unknown", "unknown")]),
+        (False, []),
+    ],
+)
+def test_desktop_exit_bridge_force_exit_proceeds_while_confirm_exit_is_blocked(
+    exit_window: SimpleNamespace,
+    monkeypatch: MonkeyPatch,
+    close_sessions: bool,
+    failures: list[DesktopExitSessionFailure],
+) -> None:
+    started = Event()
+    release = Event()
+
+    def block() -> None:
+        started.set()
+        assert release.wait(timeout=5)
+
+    if close_sessions:
+
+        def close_active_sessions() -> list[DesktopExitSessionFailure]:
+            block()
+            return failures
+
+        sessions = Mock()
+        sessions.close_active_sessions.side_effect = close_active_sessions
+        monkeypatch.setattr(desktop, "_desktop_exit_session_service", Mock(return_value=sessions))
+    else:
+
+        def notify_offline(*_args: object) -> None:
+            block()
+
+        exit_window.app.state.database = Mock()
+        exit_window.notifications.side_effect = notify_offline
+
+    results: list[dict[str, Any]] = []
+    errors: list[BaseException] = []
+
+    def run_confirm() -> None:
+        try:
+            results.append(exit_window.bridge.confirm_exit(close_sessions))
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+            errors.append(exc)
+
+    exit_window.timer.reset_mock()
+    thread = Thread(target=run_confirm, daemon=True)
+    thread.start()
+    try:
+        assert started.wait(timeout=5)
+        assert exit_window.bridge.force_exit() == {"status": "closing", "failures": []}
+        assert exit_window.close() is True
+        exit_window.confirmed.assert_called_once_with()
+        exit_window.timer.assert_called_once_with(
+            desktop.EXIT_BRIDGE_REPLY_GRACE_SECONDS,
+            exit_window.window.destroy,
+        )
+        exit_window.timer.return_value.start.assert_called_once_with()
+    finally:
+        release.set()
+        thread.join(timeout=5)
+
+    assert not thread.is_alive()
+    assert errors == []
+    assert results == [{"status": "closing", "failures": []}]
+    exit_window.confirmed.assert_called_once_with()
+    exit_window.timer.assert_called_once_with(
+        desktop.EXIT_BRIDGE_REPLY_GRACE_SECONDS,
+        exit_window.window.destroy,
+    )

@@ -25,6 +25,7 @@
       </RouterView>
     </main>
     <AppToasts />
+    <DesktopExitDialog />
   </div>
 </template>
 
@@ -36,6 +37,7 @@
 
   import AppMenu from "@/components/AppMenu.vue";
   import AppToasts from "@/components/AppToasts.vue";
+  import DesktopExitDialog from "@/components/DesktopExitDialog.vue";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
   import { translateMessage } from "@/i18n";
   import { usePreferencesStore } from "@/stores/preferences";

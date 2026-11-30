@@ -19,6 +19,7 @@ export type ApiClientErrorOptions = {
   removedMember?: ChangedMember;
   groupRemovalPartial?: GroupRemovalPartial;
   channelArchivePartial?: ChannelArchivePartial;
+  roomDeletionPartial?: RoomDeletionPartial;
 };
 
 export type SessionBinding = {
@@ -46,6 +47,11 @@ export type ChannelArchivePartial = {
   sessionCloseFailures: SessionCloseFailure[];
 };
 
+export type RoomDeletionPartial = {
+  roomId: string;
+  sessionCloseFailures: SessionCloseFailure[];
+};
+
 type ApiErrorBody = {
   code: string;
   error: string;
@@ -57,6 +63,7 @@ type ApiErrorBody = {
   groupId?: unknown;
   channelId?: unknown;
   channel?: unknown;
+  roomId?: unknown;
   sessionCloseFailures?: unknown;
 };
 
@@ -72,6 +79,7 @@ export class ApiClientError extends Error {
   readonly removedMember: ChangedMember | undefined;
   readonly groupRemovalPartial: GroupRemovalPartial | undefined;
   readonly channelArchivePartial: ChannelArchivePartial | undefined;
+  readonly roomDeletionPartial: RoomDeletionPartial | undefined;
 
   constructor(message: string, kind: ApiClientErrorKind, options: ApiClientErrorOptions = {}) {
     super(message);
@@ -87,6 +95,7 @@ export class ApiClientError extends Error {
     this.removedMember = options.removedMember;
     this.groupRemovalPartial = options.groupRemovalPartial;
     this.channelArchivePartial = options.channelArchivePartial;
+    this.roomDeletionPartial = options.roomDeletionPartial;
   }
 }
 
@@ -186,23 +195,26 @@ function normalizeApiError(caught: unknown): ApiClientError {
       data.code === "member_group_removal_partial" &&
       data.outcome === "partial" &&
       typeof data.groupId === "string" &&
-      Array.isArray(data.sessionCloseFailures) &&
-      data.sessionCloseFailures.length > 0 &&
-      data.sessionCloseFailures.every(isSessionCloseFailure)
+      isNonEmptySessionCloseFailures(data.sessionCloseFailures)
         ? { groupId: data.groupId, sessionCloseFailures: data.sessionCloseFailures }
         : undefined,
     channelArchivePartial:
       data.code === "channel_archive_partial" &&
       data.outcome === "partial" &&
       typeof data.channelId === "string" &&
-      Array.isArray(data.sessionCloseFailures) &&
-      data.sessionCloseFailures.length > 0 &&
-      data.sessionCloseFailures.every(isSessionCloseFailure)
+      isNonEmptySessionCloseFailures(data.sessionCloseFailures)
         ? {
             channelId: data.channelId,
             ...(isArchivedChannel(data.channel) ? { channel: data.channel } : {}),
             sessionCloseFailures: data.sessionCloseFailures,
           }
+        : undefined,
+    roomDeletionPartial:
+      data.code === "room_delete_partial" &&
+      data.outcome === "partial" &&
+      typeof data.roomId === "string" &&
+      isNonEmptySessionCloseFailures(data.sessionCloseFailures)
+        ? { roomId: data.roomId, sessionCloseFailures: data.sessionCloseFailures }
         : undefined,
     ...options,
   });
@@ -246,7 +258,7 @@ function isSessionBinding(value: unknown): value is SessionBinding {
   );
 }
 
-function isSessionCloseFailure(value: unknown): value is SessionCloseFailure {
+export function isSessionCloseFailure(value: unknown): value is SessionCloseFailure {
   if (!value || typeof value !== "object") {
     return false;
   }
@@ -258,6 +270,10 @@ function isSessionCloseFailure(value: unknown): value is SessionCloseFailure {
     Array.isArray(failure.bindings) &&
     failure.bindings.every(isSessionBinding)
   );
+}
+
+function isNonEmptySessionCloseFailures(value: unknown): value is SessionCloseFailure[] {
+  return Array.isArray(value) && value.length > 0 && value.every(isSessionCloseFailure);
 }
 
 function isJsonContentType(contentType: string | undefined): boolean {

@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import cast
 
-from sqlalchemy import false, func, or_, select, tuple_, update
+from sqlalchemy import Select, false, func, or_, select, tuple_, update
 
 from conflua.domain.rooms.errors import RoomConflictError
 from conflua.domain.rooms.models import AgentRuntime, Member, Session
@@ -125,19 +125,27 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
     def has_active_agent_sessions(self, pairs: Sequence[tuple[str, str]]) -> bool:
         if not pairs:
             return False
-        return (
-            self.scalar(
-                select(MemberRecord.id)
-                .where(
-                    tuple_(MemberRecord.room_id, MemberRecord.channel_id).in_(list(pairs)),
-                    MemberRecord.kind == "agent",
-                    (MemberRecord.is_deleted == false()),
-                    MemberRecord.session_id.is_not(None),
-                    MemberRecord.presence.in_(("available", "busy")),
-                )
-                .limit(1)
+        return self.scalar(self._active_agent_sessions(pairs).limit(1)) is not None
+
+    def active_agent_session_ids(self, pairs: Sequence[tuple[str, str]]) -> list[str]:
+        if not pairs:
+            return []
+        return [
+            session_id
+            for session_id in self.scalars(
+                self._active_agent_sessions(pairs).distinct().order_by(MemberRecord.session_id)
             )
-            is not None
+            if session_id is not None
+        ]
+
+    @staticmethod
+    def _active_agent_sessions(pairs: Sequence[tuple[str, str]]) -> Select[tuple[str | None]]:
+        return select(MemberRecord.session_id).where(
+            tuple_(MemberRecord.room_id, MemberRecord.channel_id).in_(list(pairs)),
+            MemberRecord.kind == "agent",
+            (MemberRecord.is_deleted == false()),
+            MemberRecord.session_id.is_not(None),
+            MemberRecord.presence.in_(("available", "busy")),
         )
 
     def active_bindings_in_room(self, room_id: str) -> list[tuple[str, str, str]]:

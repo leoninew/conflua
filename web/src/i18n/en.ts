@@ -205,7 +205,8 @@ export default {
     kindMember: "member",
     kindGroup: "group",
     removeRoom:
-      "This permanently removes this room's members, messages and delivery records. Linked sessions are unaffected.",
+      "This permanently removes this room's channels, members, messages and delivery records.",
+    removeRoomCloseSessions: "Close sessions not bound to other active rooms",
     removeChannel:
       "This removes the channel from the list. Existing messages and delivery records remain; its working directory and linked sessions are unaffected.",
     removeGroupConfirm:
@@ -374,6 +375,8 @@ export default {
     channelArchive: "Could not archive the channel. Try again.",
     channel_archive_partial:
       "Channel archived. Some linked sessions were not closed or their status is unconfirmed.",
+    room_delete_partial:
+      "Room deleted. Some linked sessions were not closed or their status is unconfirmed.",
     worktree_git_failed: "Git operation failed. Check the repository.",
     worktree_git_unavailable: "Unable to complete the Git operation.",
     worktree_path_exists: "The worktree directory already exists.",
@@ -621,5 +624,15 @@ export default {
     versionUnavailable: "Version unavailable",
     themeSaved: "Appearance updated",
     cycleTheme: "Appearance: {current}. Switch to {next}",
+  },
+  desktopExit: {
+    title: "Exit Conflua",
+    confirm: "There are {count} active agent sessions currently running. Exit Conflua?",
+    closeSessions: "Close all active sessions on exit",
+    confirmAction: "Exit",
+    exiting: "Exiting...",
+    partial: "Some active sessions could not be closed. Check their status below, or exit anyway.",
+    exitFailed: "Could not finish closing active sessions. You can cancel or exit anyway.",
+    forceExit: "Exit anyway",
   },
 };

@@ -19,6 +19,7 @@ from conflua.application.dto.rooms import (
     RoomMetadata,
 )
 from conflua.interfaces.http.channels.dependencies import (
+    ChannelArchiveServiceDependency,
     ChannelQueriesDependency,
     ChannelServiceDependency,
 )
@@ -88,7 +89,7 @@ def delete_channel(channel_id: ChannelId, service: ChannelServiceDependency) -> 
 @router.post("/channel/{channel_id}/archive")
 def archive_channel(
     channel_id: ChannelId,
-    service: ChannelServiceDependency,
+    service: ChannelArchiveServiceDependency,
     driver: SessionDriverDependency,
     request: ArchiveChannel | None = None,
 ) -> Channel:

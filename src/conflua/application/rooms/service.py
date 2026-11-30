@@ -6,7 +6,11 @@ from conflua.application.dto.rooms import (
     CreateRoom,
     UpdateRoom,
 )
-from conflua.application.errors.members import SessionUnavailableError
+from conflua.application.errors.members import (
+    RoomDeletionPartialError,
+    SessionUnavailableError,
+)
+from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import (
     Repositories,
@@ -77,16 +81,40 @@ class RoomService:
             save_room_state(repos, state, empty)
             return room.model_copy(deep=True)
 
-    def delete_room(self, room_id: str) -> None:
+    def delete_room(
+        self,
+        room_id: str,
+        *,
+        close_session: bool = True,
+        driver: SessionDriver | None = None,
+    ) -> None:
+        session_ids: list[str] = []
         with self.guard.room(room_id), self.scope.write() as repos:
             repos.rooms.room(room_id)
             if repos.deliveries.has_submitting(room_id):
                 raise RoomConflictError("聊天室操作正在进行", code="channel_operation_busy")
+            if close_session and driver is not None:
+                active_channels = repos.channels.active_channel_ids([room_id])
+                session_ids = list(
+                    dict.fromkeys(
+                        session_id
+                        for session_id, channel_id, _ in repos.members.active_bindings_in_room(
+                            room_id
+                        )
+                        if (room_id, channel_id) in active_channels
+                    )
+                )
             now = datetime.now(UTC)
             repos.rooms.mark_deleted(room_id, now)
             repos.channels.mark_room_deleted(room_id, now)
             repos.members.mark_agents_deleted(room_id, deleted_at=now)
             repos.deliveries.soft_delete_pending(room_id, channel_id=None, deleted_at=now)
+        if session_ids and driver is not None:
+            failures = MemberService(self.scope, self.guard, driver).close_unreferenced_sessions(
+                room_id, session_ids
+            )
+            if failures:
+                raise RoomDeletionPartialError(room_id, failures)
 
     def clear_room(self, room_id: str, driver: SessionDriver) -> ClearedRoom:
         with self.scope.read() as repos:

@@ -270,7 +270,7 @@ class ConfluaClient:
             if is_write
             else None,
         )
-        for key in ("sessionId", "recovery", "channelId", "groupId"):
+        for key in ("sessionId", "recovery", "roomId", "channelId", "groupId"):
             value = _string(error.get(key))
             if value is not None:
                 failure.error[key] = value
@@ -470,9 +470,18 @@ class ConfluaClient:
             body={"name": name, "workspacePath": workspace_path},
         )
 
-    def room_delete(self, room_id: str) -> ApiResult:
-        """Delete a chatroom and its persisted resources."""
-        return self.request("DELETE", f"{_room_path(room_id)}")
+    def room_delete(self, room_id: str, close_session: bool = True) -> ApiResult:
+        """Soft-delete a chatroom and close sessions with no other active room binding by default.
+
+        Set close_session=false to preserve bound sessions.
+        On room_delete_partial, the room was deleted. Use sessionCloseFailures to recover
+        each session separately, and check unknown outcomes with session_get.
+        """
+        return self.request(
+            "DELETE",
+            f"{_room_path(room_id)}",
+            params={"close_session": "false"} if not close_session else None,
+        )
 
     def channel_clear(self) -> ApiResult:
         """Clear the selected channel's messages and unavailable members."""

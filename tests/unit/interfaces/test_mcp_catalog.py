@@ -8,6 +8,7 @@ from unittest.mock import Mock
 from urllib.request import Request
 
 import pytest
+from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult
 
 from conflua.interfaces.cli import main as cli_main
@@ -98,6 +99,11 @@ def test_tool_catalog_exposes_streamlined_orthogonal_tools() -> None:
     assert "close_session" in tools["member_group_delete"].input_schema["properties"]
     archive_schema = tools["channel_archive"].input_schema["properties"]["close_session"]
     assert archive_schema["type"] == "boolean" and archive_schema["default"] is True
+    room_delete = tools["room_delete"]
+    assert room_delete.input_schema["required"] == ["room_id"]
+    close_schema = room_delete.input_schema["properties"]["close_session"]
+    assert close_schema["type"] == "boolean" and close_schema["default"] is True
+    assert room_delete.annotations and room_delete.annotations.destructive_hint
     assert "archived channels" not in (tools["session_bindings"].description or "")
 
     unscoped = {
@@ -140,7 +146,7 @@ def test_tool_catalog_exposes_streamlined_orthogonal_tools() -> None:
     assert "session_name" in update.input_schema["properties"]
 
     assert publish.annotations and publish.annotations.idempotent_hint
-    for name in ("channel_archive", "member_group_delete", "member_resume"):
+    for name in ("room_delete", "channel_archive", "member_group_delete", "member_resume"):
         annotations = tools[name].annotations
         assert annotations and annotations.open_world_hint
     resume = tools["member_resume"].annotations
@@ -279,6 +285,31 @@ def test_channel_archive_forwards_close_session_option() -> None:
             "http://unused/api/channel/channel-api/archive",
             b'{"closeSession": false}',
         ),
+    ]
+
+
+def test_room_delete_forwards_close_session_option_and_rejects_unknown_arguments() -> None:
+    calls: list[tuple[str, str]] = []
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        calls.append((request.get_method(), request.full_url))
+        return _FakeResponse(204, {}, b"")
+
+    server = create_mcp_server(
+        ConfluaClient("http://unused", 10, opener=open_request, session_id="session")
+    )
+    default_result = asyncio.run(server.call_tool("room_delete", {"room_id": "room"}))
+    keep_result = asyncio.run(
+        server.call_tool("room_delete", {"room_id": "room", "close_session": False})
+    )
+    with pytest.raises(MCPError, match="Unknown room_delete arguments"):
+        asyncio.run(server.call_tool("room_delete", {"room_id": "room", "closeSession": False}))
+
+    assert isinstance(default_result, CallToolResult) and not default_result.is_error
+    assert isinstance(keep_result, CallToolResult) and not keep_result.is_error
+    assert calls == [
+        ("DELETE", "http://unused/api/room/room"),
+        ("DELETE", "http://unused/api/room/room?close_session=false"),
     ]
 
 

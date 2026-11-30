@@ -1,9 +1,26 @@
 from datetime import datetime
 
-from conflua.application.desktop.ports import DesktopExitNotificationQueries
+from conflua.application.desktop.ports import (
+    DesktopActiveSessionQueries,
+    DesktopExitNotificationQueries,
+)
 from conflua.application.dto.desktop import ShutdownNotificationTarget
 from conflua.application.persistence import Repositories
 from conflua.application.transactions import RepositoryScope
+
+
+def active_room_channel_pairs(repos: Repositories) -> set[tuple[str, str]]:
+    room_ids = [room.id for room in repos.rooms.rooms()]
+    return repos.channels.active_channel_ids(room_ids)
+
+
+class DesktopActiveSessionReader(DesktopActiveSessionQueries):
+    def __init__(self, scope: RepositoryScope[Repositories]) -> None:
+        self.scope = scope
+
+    def active_session_ids(self) -> list[str]:
+        with self.scope.read() as repos:
+            return repos.members.active_agent_session_ids(sorted(active_room_channel_pairs(repos)))
 
 
 class DesktopExitNotificationReader(DesktopExitNotificationQueries):
@@ -20,12 +37,11 @@ class DesktopExitNotificationReader(DesktopExitNotificationQueries):
             )
             if not candidate_pairs:
                 return []
-            active_rooms = {room.id for room in repos.rooms.rooms()}
-            active_channels = repos.channels.active_channel_ids(list(active_rooms))
+            active_channels = active_room_channel_pairs(repos)
             valid_pairs = [
                 (room_id, channel_id)
                 for room_id, channel_id in candidate_pairs
-                if room_id in active_rooms and (room_id, channel_id) in active_channels
+                if (room_id, channel_id) in active_channels
             ]
             if not valid_pairs:
                 return []

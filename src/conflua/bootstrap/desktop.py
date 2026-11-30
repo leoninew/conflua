@@ -17,8 +17,14 @@ from uuid import uuid4
 import uvicorn
 from fastapi import FastAPI
 
-from conflua.application.desktop.queries import DesktopExitNotificationReader
-from conflua.application.desktop.service import DesktopExitNotificationService
+from conflua.application.desktop.queries import (
+    DesktopActiveSessionReader,
+    DesktopExitNotificationReader,
+)
+from conflua.application.desktop.service import (
+    DesktopExitNotificationService,
+    DesktopExitSessionService,
+)
 from conflua.application.dto.preferences import ResolvedLanguage
 from conflua.application.messages.service import MessageService
 from conflua.application.preferences.service import PreferencesService
@@ -44,6 +50,7 @@ logger = logging.getLogger("conflua.desktop")
 AppFactory = Callable[..., FastAPI]
 STARTUP_TIMEOUT_SECONDS = 15
 EXIT_NOTIFICATION_SUBMISSION_TIMEOUT_SECONDS = 5
+EXIT_BRIDGE_REPLY_GRACE_SECONDS = 0.1
 WINDOW_REVEAL_TIMEOUT_SECONDS = 3.0
 PORT_FALLBACK_SPAN = 20
 _LIGHT_BACKGROUND = "#f5f7fa"
@@ -210,6 +217,188 @@ class LocalApiServer:
         self.stop()
 
 
+class DesktopExitBridge:
+    def __init__(
+        self,
+        app: FastAPI | None,
+        language: Callable[[], ResolvedLanguage],
+        notify_offline: Callable[[ResolvedLanguage], None],
+        on_confirmed_close: Callable[[], None] | None,
+    ) -> None:
+        self._app = app
+        self._language = language
+        self._notify_offline = notify_offline
+        self._on_confirmed_close = on_confirmed_close
+        self._window: Any = None
+        self._lock = threading.Lock()
+        self._page_loaded = False
+        self._close_confirmed = False
+        self._exit_in_progress = False
+        self._exit_dialog_open = False
+
+    def confirm_exit(self, close_sessions: bool = True) -> dict[str, Any]:
+        if self._begin_exit():
+            try:
+                if close_sessions:
+                    failures = _desktop_exit_session_service(self._app).close_active_sessions()
+                    if self._is_close_confirmed():
+                        return {"status": "closing", "failures": []}
+                    if failures:
+                        return {
+                            "status": "partial",
+                            "failures": [
+                                {
+                                    "sessionId": failure.session_id,
+                                    "code": failure.code,
+                                    "status": failure.status,
+                                    "bindings": [],
+                                }
+                                for failure in failures
+                            ],
+                        }
+                else:
+                    self._notify_offline(self._language())
+                    if self._is_close_confirmed():
+                        return {"status": "closing", "failures": []}
+                self._finish_exit(destroy=True)
+            finally:
+                with self._lock:
+                    self._exit_in_progress = False
+        return {"status": "closing", "failures": []}
+
+    def force_exit(self) -> dict[str, Any]:
+        self._finish_exit(destroy=True)
+        return {"status": "closing", "failures": []}
+
+    def cancel_exit(self) -> dict[str, str]:
+        with self._lock:
+            if not self._exit_in_progress:
+                self._exit_dialog_open = False
+        return {"status": "cancelled"}
+
+    def _is_close_confirmed(self) -> bool:
+        with self._lock:
+            return self._close_confirmed
+
+    def _begin_exit(self) -> bool:
+        with self._lock:
+            if self._close_confirmed:
+                return False
+            if self._exit_in_progress:
+                raise RuntimeError("Desktop exit is already in progress")
+            self._exit_in_progress = True
+            return True
+
+    def _finish_exit(self, *, destroy: bool) -> None:
+        with self._lock:
+            if self._close_confirmed:
+                return
+            self._close_confirmed = True
+            self._exit_in_progress = False
+            self._exit_dialog_open = False
+        if self._on_confirmed_close is not None:
+            try:
+                self._on_confirmed_close()
+            except Exception:
+                logger.exception("Desktop close callback failed; continuing shutdown")
+        if destroy:
+            timer = threading.Timer(EXIT_BRIDGE_REPLY_GRACE_SECONDS, self._window.destroy)
+            timer.daemon = True
+            timer.start()
+
+    def _on_loaded(self) -> None:
+        with self._lock:
+            self._page_loaded = True
+
+    def _on_closing(self) -> bool:
+        with self._lock:
+            if self._close_confirmed:
+                return True
+            if self._exit_in_progress or self._exit_dialog_open:
+                return False
+            self._exit_dialog_open = True
+            page_loaded = self._page_loaded
+        active_count: int | None
+        try:
+            active_count = len(_active_exit_session_ids(self._app))
+        except Exception:
+            logger.exception("Unable to check active sessions for desktop exit")
+            active_count = None
+        if active_count == 0:
+            self._finish_exit(destroy=False)
+            return True
+        threading.Thread(
+            target=self._request_exit_confirmation,
+            args=(active_count if page_loaded else None,),
+            name="conflua-desktop-exit",
+            daemon=True,
+        ).start()
+        return False
+
+    def _request_exit_confirmation(self, active_count: int | None) -> None:
+        if active_count is not None:
+            try:
+                opened = self._window.evaluate_js(
+                    "window.__confluaRequestDesktopExit ? "
+                    f"window.__confluaRequestDesktopExit({{activeSessionCount: {active_count}}}) "
+                    ": false"
+                )
+                if opened is True:
+                    return
+            except Exception:
+                logger.warning("Unable to request the desktop exit dialog", exc_info=True)
+        with self._lock:
+            if self._close_confirmed or self._exit_in_progress or not self._exit_dialog_open:
+                return
+            self._exit_in_progress = True
+        try:
+            language = self._language()
+            if self._window.create_confirmation_dialog(
+                native_message(language, "exitTitle"), native_message(language, "exitBody")
+            ):
+                self._notify_offline(language)
+                self._finish_exit(destroy=True)
+        except Exception:
+            logger.exception("Unable to finish native desktop exit confirmation")
+        finally:
+            with self._lock:
+                self._exit_in_progress = False
+                self._exit_dialog_open = False
+
+
+def _active_exit_session_ids(app: FastAPI | None) -> list[str]:
+    state = getattr(app, "state", None)
+    database = getattr(state, "database", None)
+    router = getattr(state, "runtime_router", None)
+    bound_ids = (
+        DesktopActiveSessionReader(create_repository_scope(database)).active_session_ids()
+        if database is not None
+        else []
+    )
+    managed_ids = router.active_managed_session_ids() if router is not None else []
+    return list(dict.fromkeys([*bound_ids, *managed_ids]))
+
+
+def _desktop_exit_session_service(app: FastAPI | None) -> DesktopExitSessionService:
+    state = getattr(app, "state", None)
+    database = getattr(state, "database", None)
+    dependencies = getattr(state, "http_dependencies", None)
+    guard = getattr(dependencies, "guard", None)
+    driver = getattr(dependencies, "session_driver", None)
+    if database is None or guard is None or driver is None:
+        raise RuntimeError("Desktop exit session service is unavailable")
+    router = getattr(state, "runtime_router", None)
+    scope = create_repository_scope(database)
+    return DesktopExitSessionService(
+        DesktopActiveSessionReader(scope),
+        scope,
+        guard,
+        driver,
+        logger,
+        getattr(router, "active_managed_session_ids", None),
+    )
+
+
 def run_desktop(
     *,
     on_confirmed_close: Callable[[], None] | None = None,
@@ -252,7 +441,26 @@ def run_desktop(
         ) as api_server,
     ):
         write_runtime_endpoint(active_user_root, api_server.url)
+        reveal_timer: threading.Timer | None = None
         try:
+            app = api_server.app
+
+            def notify_offline(language: ResolvedLanguage) -> None:
+                database = getattr(getattr(app, "state", None), "database", None)
+                if database is not None:
+                    try:
+                        _publish_exit_notifications(
+                            database, started_at, run_id, native_message(language, "offline")
+                        )
+                    except Exception:
+                        logger.exception("Unable to finish desktop exit notifications")
+
+            exit_bridge = DesktopExitBridge(
+                app,
+                lambda: _desktop_language(preferences, configured),
+                notify_offline,
+                on_confirmed_close,
+            )
             window = webview_api.create_window(
                 title="Conflua",
                 url=f"{api_server.url}/static/",
@@ -262,15 +470,16 @@ def run_desktop(
                 resizable=True,
                 hidden=True,
                 background_color=_initial_background_color(preferences, configured),
+                js_api=exit_bridge,
             )
             if window is None:
                 raise RuntimeError("PyWebView did not create the desktop window")
+            exit_bridge._window = window
             if getattr(sys, "frozen", False):
                 start_plugin_sync(preferences, active_resources, active_user_root)
 
             window_revealed = False
             reveal_lock = threading.Lock()
-            reveal_timer: threading.Timer | None = None
 
             def reveal_window() -> None:
                 nonlocal window_revealed
@@ -291,44 +500,15 @@ def run_desktop(
                 except Exception:
                     logger.exception("Unable to show the desktop window")
 
+            def on_loaded() -> None:
+                exit_bridge._on_loaded()
+                reveal_window()
+
             reveal_timer = threading.Timer(WINDOW_REVEAL_TIMEOUT_SECONDS, reveal_window)
             reveal_timer.daemon = True
-            window.events.loaded += reveal_window
+            window.events.loaded += on_loaded
             reveal_timer.start()
-
-            close_confirmed = False
-
-            def on_closing() -> bool:
-                nonlocal close_confirmed
-                if close_confirmed:
-                    return True
-                language = _desktop_language(preferences, configured)
-                if not window.create_confirmation_dialog(
-                    native_message(language, "exitTitle"),
-                    native_message(language, "exitBody"),
-                ):
-                    return False
-                close_confirmed = True
-                if api_server.app is not None:
-                    database = getattr(api_server.app.state, "database", None)
-                    if database is not None:
-                        try:
-                            _publish_exit_notifications(
-                                database,
-                                started_at,
-                                run_id,
-                                native_message(language, "offline"),
-                            )
-                        except Exception:
-                            logger.exception("Unable to finish desktop exit notifications")
-                if on_confirmed_close is not None:
-                    try:
-                        on_confirmed_close()
-                    except Exception:
-                        logger.exception("Desktop close callback failed; continuing shutdown")
-                return True
-
-            window.events.closing += on_closing
+            window.events.closing += exit_bridge._on_closing
             is_macos = sys.platform == "darwin"
             webview_api.start(
                 gui="cocoa" if is_macos else "edgechromium",

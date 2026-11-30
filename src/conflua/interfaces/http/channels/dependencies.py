@@ -16,6 +16,13 @@ def get_channel_service(request: Request) -> ChannelService:
 ChannelServiceDependency = Annotated[ChannelService, Depends(get_channel_service)]
 
 
+def get_channel_archive_service(request: Request) -> ChannelService:
+    return get_http_dependencies(request).independent_channel_service()
+
+
+ChannelArchiveServiceDependency = Annotated[ChannelService, Depends(get_channel_archive_service)]
+
+
 def get_channel_queries(service: ChannelServiceDependency) -> ChannelQueries:
     return service
 

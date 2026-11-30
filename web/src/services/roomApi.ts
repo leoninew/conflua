@@ -364,8 +364,14 @@ export async function updateRoom(roomId: string, request: UpdateRoom): Promise<R
   return data;
 }
 
-export async function deleteRoom(roomId: string): Promise<void> {
-  await apiClient.delete(`/api/room/${encodeURIComponent(roomId)}`);
+export type DeleteRoomOptions = {
+  closeSession?: boolean;
+};
+
+export async function deleteRoom(roomId: string, options: DeleteRoomOptions = {}): Promise<void> {
+  await apiClient.delete(`/api/room/${encodeURIComponent(roomId)}`, {
+    params: { close_session: options.closeSession ?? true },
+  });
 }
 
 export async function clearRoom(roomId: string, channelId: string): Promise<ClearedRoom> {

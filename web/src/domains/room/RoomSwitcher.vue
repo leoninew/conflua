@@ -151,7 +151,9 @@
     :target="roomToDelete ? { kind: 'room', node: roomToDelete } : undefined"
     :saving="deleting"
     :error="deleteError"
-    @close="roomToDelete = undefined"
+    :locked="Boolean(roomDeletionPartial)"
+    :room-deletion-partial="roomDeletionPartial"
+    @close="closeDeleteDialog"
     @confirm="deleteRoom"
   />
 </template>
@@ -178,6 +180,7 @@
   import AppIcon from "@/components/AppIcon.vue";
   import { useStoredOrder } from "@/composables/useStoredOrder";
   import RoomDeleteDialog from "@/domains/room/RoomDeleteDialog.vue";
+  import { useRoomDeletion } from "@/domains/room/roomDeleteDialog";
   import RoomSetupDialog from "@/domains/room/RoomSetupDialog.vue";
   import { describeApiError } from "@/services/api";
   import type { CreateRoom, Room, UpdateRoom } from "@/services/roomApi";
@@ -215,9 +218,32 @@
   const editingRoom = ref<Room>();
   let pendingRoomEditId: string | undefined;
   const renameError = ref<MessageDescriptor | null>(null);
-  const roomToDelete = ref<Room>();
-  const deleting = ref(false);
-  const deleteError = ref<MessageDescriptor | null>(null);
+  const {
+    target: roomToDelete,
+    deleting,
+    error: deleteError,
+    partial: roomDeletionPartial,
+    open: openDeleteDialog,
+    close: closeDeleteDialog,
+    confirm: deleteRoom,
+  } = useRoomDeletion({
+    removeRoom: (roomId, options) => roomsStore.remove(roomId, options),
+    isActiveRoom: (roomId) => activeRoomId.value === roomId,
+    onAfterActiveRoomDeleted: async () => {
+      const nextRoom = rooms.value[0];
+      await router.replace(
+        nextRoom
+          ? {
+              name: "room-entry",
+              params: { roomId: nextRoom.id },
+            }
+          : { name: "room" },
+      );
+    },
+    onRoomDeleted: () => {
+      toasts.success({ key: "notice.roomDeleted" });
+    },
+  });
   const roomDialogMode = computed(() =>
     roomsStore.createOpen || editingRoom.value ? "room" : undefined,
   );
@@ -313,38 +339,7 @@
 
   async function startDelete(room: Room): Promise<void> {
     await nextTick();
-    deleteError.value = null;
-    roomToDelete.value = room;
-  }
-
-  async function deleteRoom(): Promise<void> {
-    const room = roomToDelete.value;
-    if (!room || deleting.value) {
-      return;
-    }
-    deleting.value = true;
-    deleteError.value = null;
-    try {
-      await roomsStore.remove(room.id);
-    } catch (caught) {
-      deleteError.value = describeApiError(caught, "errors.remove");
-      return;
-    } finally {
-      deleting.value = false;
-    }
-    roomToDelete.value = undefined;
-    toasts.success({ key: "notice.roomDeleted" });
-    if (activeRoomId.value === room.id) {
-      const nextRoom = rooms.value[0];
-      await router.replace(
-        nextRoom
-          ? {
-              name: "room-entry",
-              params: { roomId: nextRoom.id },
-            }
-          : { name: "room" },
-      );
-    }
+    openDeleteDialog(room);
   }
 
   onMounted(() => {

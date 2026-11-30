@@ -212,6 +212,7 @@ def test_acp_runtime_adapter_lifecycle_activity_callback_and_models(tmp_path: Pa
         assert [m.model for m in models] == ["cli-model"]
         assert adapter.list_models() == models
         assert dialect.cli_calls == 1
+        assert adapter.active_worker_session_ids() == []
 
         info = adapter.create_session(str(tmp_path), "model-a", reasoning_effort="low")
         assert info.id == "44444444-4444-4444-4444-444444444444"
@@ -258,6 +259,9 @@ def test_acp_runtime_adapter_lifecycle_activity_callback_and_models(tmp_path: Pa
         )
         skills = adapter.list_skills(str(tmp_path))
         assert [skill.name for skill in skills.skills] == ["lint"]
+        assert adapter.active_worker_session_ids() == [info.id]
+        launched[-1].alive = False
+        assert adapter.active_worker_session_ids() == []
     finally:
         adapter.close()
     assert not launched[-1].is_alive

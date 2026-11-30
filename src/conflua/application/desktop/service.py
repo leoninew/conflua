@@ -1,13 +1,114 @@
 import hashlib
 import logging
-from datetime import datetime
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 
-from conflua.application.desktop.ports import DesktopExitNotificationQueries
+from conflua.application.desktop.ports import (
+    DesktopActiveSessionQueries,
+    DesktopExitNotificationQueries,
+)
+from conflua.application.desktop.queries import active_room_channel_pairs
+from conflua.application.dto.desktop import DesktopExitSessionFailure
 from conflua.application.dto.messages import CreateMessage
+from conflua.application.errors.members import SessionCloseRejectedError, SessionCloseUnknownError
+from conflua.application.members.sessions import SessionDriver
 from conflua.application.messages.service import MessageService
+from conflua.application.persistence import Repositories
+from conflua.application.transactions import OperationGuard, RepositoryScope
+from conflua.domain.rooms.members import observation_cutoff
 from conflua.domain.rooms.models import Message
+from conflua.domain.rooms.rules import canonical_session_id
 
 OFFLINE_MESSAGE = "管理端已离线。"
+
+
+class DesktopExitSessionService:
+    def __init__(
+        self,
+        queries: DesktopActiveSessionQueries,
+        scope: RepositoryScope[Repositories],
+        guard: OperationGuard,
+        driver: SessionDriver,
+        logger: logging.Logger,
+        managed_session_ids_provider: Callable[[], Sequence[str]] | None = None,
+    ) -> None:
+        self.queries = queries
+        self.scope = scope
+        self.guard = guard
+        self.driver = driver
+        self.logger = logger
+        self.managed_session_ids_provider = managed_session_ids_provider
+
+    def active_session_ids(self) -> list[str]:
+        managed_ids = (
+            self.managed_session_ids_provider() if self.managed_session_ids_provider else ()
+        )
+        return list(dict.fromkeys([*self.queries.active_session_ids(), *managed_ids]))
+
+    def close_active_sessions(
+        self, session_ids: Sequence[str] | None = None
+    ) -> list[DesktopExitSessionFailure]:
+        if session_ids is None:
+            session_ids = self.active_session_ids()
+        closed: dict[str, datetime] = {}
+        failures: list[DesktopExitSessionFailure] = []
+        for session_id in dict.fromkeys(session_ids):
+            try:
+                with self.guard.session(canonical_session_id(session_id)):
+                    self.driver.close_session(session_id)
+            except SessionCloseRejectedError as exc:
+                if exc.code != "session_not_found":
+                    failures.append(DesktopExitSessionFailure(session_id, exc.code, "rejected"))
+                    continue
+                self.logger.warning("Desktop exit session already absent: %s", session_id)
+            except SessionCloseUnknownError as exc:
+                failures.append(DesktopExitSessionFailure(session_id, exc.code, "unknown"))
+                continue
+            except Exception:
+                self.logger.exception("Unable to close desktop exit session %s", session_id)
+                failures.append(
+                    DesktopExitSessionFailure(session_id, "session_close_unknown", "unknown")
+                )
+                continue
+            closed[session_id] = datetime.now(UTC)
+        if closed:
+            try:
+                self._mark_closed_sessions_offline(closed)
+            except Exception:
+                self.logger.exception("Unable to persist desktop exit sessions as offline")
+                failures.extend(
+                    DesktopExitSessionFailure(
+                        session_id, "session_offline_update_failed", "unknown"
+                    )
+                    for session_id in closed
+                )
+        return failures
+
+    def _mark_closed_sessions_offline(self, closed: dict[str, datetime]) -> None:
+        with self.scope.write() as repos:
+            active_pairs = active_room_channel_pairs(repos)
+            runtimes = repos.members.session_runtimes(list(closed))
+            bindings = repos.members.all_active_bindings()
+            for room_id, channel_id, member_id, _, session_id in bindings:
+                if (room_id, channel_id) not in active_pairs or session_id not in closed:
+                    continue
+                observed_at = closed[session_id]
+                member_changed, session_changed = repos.members.save_observation(
+                    room_id,
+                    channel_id,
+                    member_id,
+                    session_id,
+                    "offline",
+                    "会话已关闭",
+                    observed_at,
+                    None,
+                    refresh_cutoff=observation_cutoff(observed_at),
+                    activity_source=runtimes.get(session_id, "unknown"),
+                )
+                if member_changed:
+                    repos.events.append(room_id, channel_id, "member", member_id)
+                if session_changed:
+                    repos.events.append(room_id, channel_id, "session", session_id)
 
 
 class DesktopExitNotificationService:

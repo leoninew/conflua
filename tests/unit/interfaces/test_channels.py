@@ -19,7 +19,7 @@ from conflua.application.errors.members import (
     SessionCloseRejectedError,
     SessionCloseUnknownError,
 )
-from conflua.interfaces.http.channels.dependencies import get_channel_service
+from conflua.interfaces.http.channels.dependencies import get_channel_archive_service
 from conflua.interfaces.http.channels.routes import (
     create_channel,
     get_channel,
@@ -87,7 +87,7 @@ def test_channel_archive_accepts_an_optional_validated_name(
     app = FastAPI()
     app.state.logger = logging.getLogger(__name__)
     app.include_router(router, prefix="/api")
-    app.dependency_overrides[get_channel_service] = lambda: service
+    app.dependency_overrides[get_channel_archive_service] = lambda: service
     app.dependency_overrides[get_session_driver] = lambda: driver
     register_exception_handlers(app)
 
@@ -142,7 +142,7 @@ def test_channel_archive_partial_error_returns_structured_recovery_contract(
     app = FastAPI()
     app.state.logger = logging.getLogger(__name__)
     app.include_router(router, prefix="/api")
-    app.dependency_overrides[get_channel_service] = lambda: service
+    app.dependency_overrides[get_channel_archive_service] = lambda: service
     app.dependency_overrides[get_session_driver] = lambda: driver
     register_exception_handlers(app)
 

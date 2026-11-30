@@ -191,6 +191,7 @@ class ConfluaMCPServer(MCPServer[None]):
             "preferences_apply_codex_proxy",
             "queue_clear",
             "channel_archive",
+            "room_delete",
             "channel_skills",
             "member_mcp",
             "member_add",
@@ -261,7 +262,10 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "To remove a member, call member_remove(channel_id, member_id). It closes the bound "
             "session by default; pass close_session=false to preserve it. On partial failure, "
             "handle session closure via session_get/session_close instead of repeating removal. "
-            "member_group_delete and channel_archive also accept close_session=false. "
+            "member_group_delete, channel_archive and room_delete also accept close_session=false. "
+            "room_delete soft-deletes the room and its channels before closing sessions that are "
+            "no longer bound in another active room. On room_delete_partial, the room is already "
+            "deleted, so inspect sessionCloseFailures and recover each session separately. "
             "Use member_unbind and member_bind to rebind an existing member without changing its "
             "ID, and member_interrupt / member_resume / member_model / member_model_update "
             "for runtime control. "
@@ -411,6 +415,7 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
                 in {
                     "preferences_apply_codex_proxy",
                     "channel_archive",
+                    "room_delete",
                     "message_publish",
                     "member_sessions",
                     "member_add",

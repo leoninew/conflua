@@ -311,6 +311,10 @@ class AcpRuntimeAdapter:
                 result.append(worker.snapshot())
         return result
 
+    def active_worker_session_ids(self) -> list[str]:
+        with self._lock:
+            return [session_id for session_id, worker in self._workers.items() if worker.is_alive]
+
     def create_session(
         self,
         working_path: str,

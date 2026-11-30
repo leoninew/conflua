@@ -2,7 +2,9 @@ from fastapi import APIRouter
 
 from conflua.application.dto.rooms import CreateRoom, UpdateRoom
 from conflua.domain.rooms.models import Room
+from conflua.interfaces.http.members.dependencies import SessionDriverDependency
 from conflua.interfaces.http.rooms.dependencies import (
+    RoomDeleteServiceDependency,
     RoomQueriesDependency,
     RoomServiceDependency,
 )
@@ -26,5 +28,10 @@ def update_room(room_id: str, request: UpdateRoom, service: RoomServiceDependenc
 
 
 @router.delete("/{room_id}", status_code=204)
-def delete_room(room_id: str, service: RoomServiceDependency) -> None:
-    service.delete_room(room_id)
+def delete_room(
+    room_id: str,
+    service: RoomDeleteServiceDependency,
+    driver: SessionDriverDependency,
+    close_session: bool = True,
+) -> None:
+    service.delete_room(room_id, close_session=close_session, driver=driver)

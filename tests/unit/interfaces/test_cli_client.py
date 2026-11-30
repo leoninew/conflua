@@ -145,6 +145,59 @@ def test_member_group_delete_cli_requires_explicit_recursive_confirmation(
     assert main(args, opener=open_request) == 0
 
 
+@pytest.mark.parametrize(
+    ("option", "query"),
+    [(None, {}), ("--close-session", {}), ("--no-close-session", {"close_session": ["false"]})],
+)
+def test_room_delete_cli_forwards_close_session_option(
+    option: str | None, query: dict[str, list[str]]
+) -> None:
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        url = urlsplit(request.full_url)
+        assert request.get_method() == "DELETE" and url.path == f"/api/room/{ROOM}"
+        assert parse_qs(url.query) == query and request.data is None
+        return BufferedResponse(204, {}, b"")
+
+    args = ["room", "delete", ROOM]
+    if option is not None:
+        args.append(option)
+    assert main(args, opener=open_request) == 0
+
+
+def test_room_delete_cli_preserves_partial_session_close_details(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    failures = [
+        {
+            "sessionId": "sess-1",
+            "code": "session_close_unknown",
+            "status": "unknown",
+            "bindings": [],
+        }
+    ]
+    payload = {
+        "code": "room_delete_partial",
+        "error": "聊天室已删除，但部分关联会话未能确认关闭",
+        "requestId": "req-delete-partial",
+        "outcome": "partial",
+        "roomId": ROOM,
+        "sessionCloseFailures": failures,
+    }
+
+    def open_request(request: Request, *, timeout: float) -> HttpResponse:
+        return BufferedResponse(
+            503, {"X-Request-Id": "req-delete-partial"}, json.dumps(payload).encode()
+        )
+
+    assert main(["room", "delete", ROOM, "-o", "json"], opener=open_request) == 4
+    result = json.loads(capsys.readouterr().err)
+    assert result["requestId"] == "req-delete-partial"
+    assert result["error"]["code"] == "room_delete_partial"
+    assert result["error"]["outcome"] == "partial"
+    assert result["error"]["roomId"] == ROOM
+    assert result["error"]["sessionCloseFailures"] == failures
+
+
 def test_channel_archive_posts_status_without_requiring_room_id(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

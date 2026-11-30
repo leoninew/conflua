@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiClientError } from "@/services/api";
 import { clearRoom, deleteRoom, fetchRooms, updateRoom } from "@/services/roomApi";
 import { appCacheKey, channelCacheKey, roomCacheKey } from "@/services/cacheKeys";
 import { useChannelsStore } from "@/stores/channels";
@@ -153,6 +154,48 @@ describe("room state", () => {
     expect(store.snapshots[store.snapshotKey(snapshot.room.id, "channel-default")]).toEqual(
       snapshot,
     );
+  });
+
+  it("forwards closeSession option and evicts room on roomDeletionPartial", async () => {
+    const store = useRoomsStore();
+    const channels = useChannelsStore();
+    const snapshot = roomFixture();
+    const otherRoom = { ...snapshot.room, id: "other" };
+    store.rooms = [snapshot.room, otherRoom];
+    store.recentRoomId = snapshot.room.id;
+    store.sync(snapshot, "channel-default");
+    store.sync({ ...snapshot, room: otherRoom }, "channel-default");
+    channels.loadedRooms[roomCacheKey(snapshot.room.id, "channels")] = true;
+    const draftKey = channelCacheKey(snapshot.room.id, "unopened", "draft");
+    session.setItem(draftKey, "clear-me");
+
+    const partialError = new ApiClientError("Partial room delete", "http_error", {
+      code: "room_delete_partial",
+      outcome: "partial",
+      status: 409,
+      roomDeletionPartial: {
+        roomId: snapshot.room.id,
+        sessionCloseFailures: [
+          {
+            sessionId: "sess-1",
+            code: "session_close_rejected",
+            status: "rejected",
+            bindings: [],
+          },
+        ],
+      },
+    });
+    vi.mocked(deleteRoom).mockRejectedValueOnce(partialError);
+
+    await expect(store.remove(snapshot.room.id, { closeSession: false })).rejects.toBe(
+      partialError,
+    );
+    expect(deleteRoom).toHaveBeenCalledWith(snapshot.room.id, { closeSession: false });
+    expect(store.rooms).toEqual([otherRoom]);
+    expect(store.recentRoomId).toBeUndefined();
+    expect(store.snapshots[store.snapshotKey(snapshot.room.id, "channel-default")]).toBeUndefined();
+    expect(channels.loadedRooms[roomCacheKey(snapshot.room.id, "channels")]).toBeUndefined();
+    expect(session.getItem(draftKey)).toBeNull();
   });
 
   it("clears messages and pagination while applying member changes only to that room", async () => {

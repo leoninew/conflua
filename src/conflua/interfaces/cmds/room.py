@@ -36,6 +36,12 @@ def room_update(
 
 @room_commands.command("delete", help="删除聊天室及其持久资源")
 @click.argument("room_id")
+@click.option(
+    "--close-session/--no-close-session",
+    default=True,
+    show_default=True,
+    help="删除聊天室时是否关闭不再有其他活跃聊天室绑定的会话",
+)
 @click.pass_obj
-def room_delete(client: ConfluaClient, room_id: str) -> ApiResult:
-    return client.room_delete(room_id)
+def room_delete(client: ConfluaClient, room_id: str, close_session: bool) -> ApiResult:
+    return client.room_delete(room_id, close_session=close_session)

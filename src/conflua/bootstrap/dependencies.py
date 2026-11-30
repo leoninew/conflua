@@ -52,22 +52,24 @@ def create_http_dependencies(
     session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH,
 ) -> HttpDependencies:
     guard = create_operation_guard(database)
+    scope = create_repository_scope(database)
+    git = GitWorktrees()
+    worktree_root = database.path.parent / "worktrees"
 
     def request_scope(transaction: RequestTransaction) -> RepositoryScope[Repositories]:
         return create_repository_scope(database, cast(SQLAlchemyTransaction, transaction))
 
     def request_channel_service(transaction: RequestTransaction) -> ChannelService:
-        return ChannelService(
-            request_scope(transaction),
-            guard,
-            GitWorktrees(),
-            database.path.parent / "worktrees",
-        )
+        return ChannelService(request_scope(transaction), guard, git, worktree_root)
+
+    def independent_channel_service() -> ChannelService:
+        return ChannelService(scope, guard, git, worktree_root)
 
     return HttpDependencies(
         request_scope=request_scope,
         request_channel_service=request_channel_service,
-        scope=create_repository_scope(database),
+        independent_channel_service=independent_channel_service,
+        scope=scope,
         guard=guard,
         session_driver=sessions,
         queue_driver=queue,

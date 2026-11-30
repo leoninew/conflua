@@ -29,6 +29,16 @@ def get_room_service(
 RoomServiceDependency = Annotated[RoomService, Depends(get_room_service)]
 
 
+def get_room_delete_service(
+    scope: IndependentScopeDependency,
+    guard: OperationGuardDependency,
+) -> RoomService:
+    return RoomService(scope, guard)
+
+
+RoomDeleteServiceDependency = Annotated[RoomService, Depends(get_room_delete_service)]
+
+
 def get_room_clear_service(
     scope: IndependentScopeDependency,
     guard: OperationGuardDependency,

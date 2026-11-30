@@ -139,6 +139,14 @@ class ChannelArchivePartialError(RuntimeError):
         self.code = "channel_archive_partial"
 
 
+class RoomDeletionPartialError(RuntimeError):
+    def __init__(self, room_id: str, failures: dict[str, SessionCloseFailure]) -> None:
+        super().__init__("聊天室已删除，但部分关联会话未能确认关闭")
+        self.room_id = room_id
+        self.failures = failures
+        self.code = "room_delete_partial"
+
+
 class SessionBindingUnavailableError(RuntimeError):
     """The target session is not usable for a new binding."""
 

@@ -6,9 +6,10 @@
     @close="$emit('close')"
   >
     <div class="setup-form">
-      <p v-if="groupRemovalPartial" role="status">{{ t("groups.deleted") }}</p>
+      <p v-if="partialResult" role="status">{{ t(partialStatusKey) }}</p>
       <div
         v-else-if="
+          target?.kind === 'room' ||
           (target?.kind === 'group' && groupHasContents) ||
           (target?.kind === 'member' && !memberDeleted)
         "
@@ -19,6 +20,9 @@
         </p>
         <p v-else class="node-delete-details">
           {{ t("forms.removeConfirm", { kind, name: target.node.name }) }}
+          <template v-if="target.kind === 'room'">
+            {{ t("forms.removeRoom") }}
+          </template>
         </p>
         <AppCheckbox
           v-if="showGroupContentsCheck"
@@ -30,18 +34,26 @@
           {{ t("forms.confirmGroupContents") }}
         </AppCheckbox>
         <AppCheckbox
+          v-if="target.kind === 'room'"
+          v-model="closeSession"
+          class="node-delete-check"
+          :disabled="saving || dialogLocked"
+        >
+          {{ t("forms.removeRoomCloseSessions") }}
+        </AppCheckbox>
+        <AppCheckbox
           v-if="target.kind === 'member' && sessionId"
           v-model="closeSession"
           class="node-delete-check"
-          :disabled="saving || locked"
+          :disabled="saving || dialogLocked"
         >
           {{ t("forms.closeSession") }}
         </AppCheckbox>
       </div>
       <p v-else-if="!memberDeleted">
         {{ t("forms.removeConfirm", { kind, name: target?.node.name ?? "" }) }}
-        <template v-if="target?.kind === 'room' || target?.kind === 'channel'">
-          {{ t(`forms.remove${target.kind[0].toUpperCase()}${target.kind.slice(1)}`) }}
+        <template v-if="target?.kind === 'channel'">
+          {{ t("forms.removeChannel") }}
         </template>
       </p>
       <p v-else role="status">{{ t("notice.memberDeleted") }}</p>
@@ -66,8 +78,8 @@
         :key="recoverySessionId"
         :session-id="recoverySessionId"
       />
-      <ul v-if="groupRemovalPartial" class="grid max-h-48 gap-3 overflow-y-auto text-sm">
-        <li v-for="failure in groupRemovalPartial.sessionCloseFailures" :key="failure.sessionId">
+      <ul v-if="partialResult" class="grid max-h-48 gap-3 overflow-y-auto text-sm">
+        <li v-for="failure in partialResult.sessionCloseFailures" :key="failure.sessionId">
           <SessionLookup :session-id="failure.sessionId" />
           <p v-if="failure.bindings.length">{{ t("forms.sessionBindings") }}</p>
           <p v-else-if="failure.status === 'unknown'">{{ t("errors.sessionCloseUnknown") }}</p>
@@ -84,10 +96,10 @@
       </ul>
       <footer class="dialog-actions">
         <AppButton variant="secondary" :disabled="saving" @click="$emit('close')">{{
-          t(locked ? "common.close" : "common.cancel")
+          t(dialogLocked ? "common.close" : "common.cancel")
         }}</AppButton>
         <AppButton
-          v-if="!locked"
+          v-if="!dialogLocked"
           class="delete-confirm"
           :loading="saving"
           :loading-label="t('forms.deleting')"
@@ -111,19 +123,18 @@
   import AppCheckbox from "@/components/AppCheckbox.vue";
   import AppDialog from "@/components/AppDialog.vue";
   import SessionLookup from "@/domains/room/SessionLookup.vue";
+  import {
+    buildDeleteOptions,
+    isDeleteConfirmBlocked,
+    isDeleteDialogLocked,
+    resolveDeleteConfirmLabelKey,
+  } from "@/domains/room/roomDeleteDialog";
+  import type { DeleteOptions, DeleteTarget } from "@/domains/room/roomDeleteDialog";
   import { describeApiError } from "@/services/api";
-  import type { GroupRemovalPartial, SessionBinding } from "@/services/api";
-  import type { Channel } from "@/services/channelApi";
+  import type { GroupRemovalPartial, RoomDeletionPartial, SessionBinding } from "@/services/api";
   import { fetchSessionBindings } from "@/services/roomApi";
-  import type { Member, MemberGroup, Room } from "@/services/roomApi";
 
-  export type DeleteTarget =
-    | { kind: "room"; node: Room }
-    | { kind: "channel"; node: Channel }
-    | { kind: "member"; node: Member }
-    | { kind: "group"; node: MemberGroup };
-
-  export type DeleteOptions = { closeSession: boolean };
+  export type { DeleteOptions, DeleteTarget };
 
   const props = defineProps<{
     target?: DeleteTarget;
@@ -137,6 +148,7 @@
     recoverySessionId?: string;
     groupHasContents?: boolean;
     groupRemovalPartial?: GroupRemovalPartial;
+    roomDeletionPartial?: RoomDeletionPartial;
   }>();
   const emit = defineEmits<{ close: []; confirm: [options: DeleteOptions] }>();
   const { t } = useI18n();
@@ -199,27 +211,45 @@
       ? t(`forms.kind${props.target.kind[0].toUpperCase()}${props.target.kind.slice(1)}`)
       : "",
   );
+  const partialResult = computed(() => props.groupRemovalPartial ?? props.roomDeletionPartial);
+  const partialStatusKey = computed(() =>
+    props.roomDeletionPartial ? "notice.roomDeleted" : "groups.deleted",
+  );
+  const dialogLocked = computed(() =>
+    isDeleteDialogLocked({
+      locked: props.locked,
+      groupRemovalPartial: props.groupRemovalPartial,
+      roomDeletionPartial: props.roomDeletionPartial,
+    }),
+  );
   const showGroupContentsCheck = computed(
-    () => props.target?.kind === "group" && Boolean(props.groupHasContents) && !props.locked,
+    () => props.target?.kind === "group" && Boolean(props.groupHasContents) && !dialogLocked.value,
   );
   const confirmBlocked = computed(() =>
-    props.target?.kind === "group"
-      ? Boolean(props.groupHasContents) && !confirmContents.value
-      : !!sessionId.value &&
-        closeSession.value &&
-        (checking.value || !!checkError.value || !!blockingBindings.value.length),
+    isDeleteConfirmBlocked({
+      target: props.target,
+      locked: props.locked,
+      groupRemovalPartial: props.groupRemovalPartial,
+      roomDeletionPartial: props.roomDeletionPartial,
+      groupHasContents: props.groupHasContents,
+      confirmContents: confirmContents.value,
+      sessionId: sessionId.value,
+      closeSession: closeSession.value,
+      checking: checking.value,
+      checkError: checkError.value,
+      blockingBindings: blockingBindings.value,
+    }),
   );
-  const confirmLabel = computed(() =>
-    props.target?.kind === "group"
-      ? t("forms.removeTitle", { kind: kind.value })
-      : t(sessionId.value && closeSession.value ? "forms.deleteAndClose" : "forms.confirmDelete"),
-  );
+  const confirmLabel = computed(() => {
+    const key = resolveDeleteConfirmLabelKey(props.target, sessionId.value, closeSession.value);
+    return key === "forms.removeTitle" ? t(key, { kind: kind.value }) : t(key);
+  });
 
   function confirmDelete(): void {
     if (confirmBlocked.value) {
       return;
     }
-    emit("confirm", { closeSession: !!sessionId.value && closeSession.value });
+    emit("confirm", buildDeleteOptions(props.target, sessionId.value, closeSession.value));
   }
 </script>
 

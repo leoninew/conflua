@@ -1,9 +1,9 @@
 from dataclasses import replace
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
 
-from conflua.application.dto.members import SessionInfo
+from conflua.application.dto.members import ClosedSession, SessionInfo
 from conflua.application.dto.rooms import CreateRoom, UpdateRoom
 from conflua.application.errors.members import SessionUnavailableError
 from conflua.application.members.sessions import SessionDriver
@@ -140,6 +140,89 @@ def test_workspace_path_conflict_uses_normalized_identity_without_writing(
     repositories.rooms.workspace_paths.assert_called_once_with()
     repositories.rooms.insert.assert_not_called()
     repositories.members.save_members.assert_not_called()
+
+
+def test_room_delete_closes_only_unreferenced_active_channel_sessions_after_commit(
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+) -> None:
+    room_id = "conflua"
+    exclusive = "00000000-0000-4000-8000-000000000001"
+    shared = "00000000-0000-4000-8000-000000000002"
+    archived = "00000000-0000-4000-8000-000000000003"
+    other_exclusive = "00000000-0000-4000-8000-000000000004"
+    other_room = repositories.rooms.room.return_value.model_copy(update={"id": "other-room"})
+    repositories.rooms.rooms.return_value.append(other_room)
+    repositories.channels.active_channel_ids.return_value = {
+        (room_id, "channel-default"),
+        (room_id, "channel-active"),
+        (other_room.id, "channel-other"),
+    }
+    repositories.members.active_bindings_in_room.side_effect = None
+    repositories.members.active_bindings_in_room.return_value = [
+        (exclusive, "channel-default", "first"),
+        (shared, "channel-default", "second"),
+        (exclusive, "channel-active", "third"),
+        (archived, "channel-archived", "fourth"),
+        (other_exclusive, "channel-active", "fifth"),
+    ]
+    repositories.members.all_active_bindings.side_effect = None
+    repositories.members.all_active_bindings.return_value = [
+        (other_room.id, "channel-other", "sixth", "Shared", shared),
+        (other_room.id, "channel-archived", "seventh", "Archived", exclusive),
+    ]
+    driver = Mock(spec=SessionDriver)
+
+    def close_session(session_id: str) -> ClosedSession:
+        room_scope.write.return_value.__exit__.assert_called_once_with(None, None, None)
+        operation_guard.room.return_value.__exit__.assert_called_once_with(None, None, None)
+        return ClosedSession(session_id=session_id, status="closed")
+
+    driver.close_session.side_effect = close_session
+
+    RoomService(room_scope, operation_guard).delete_room(room_id, driver=driver)
+
+    assert driver.close_session.call_args_list == [call(exclusive), call(other_exclusive)]
+    repositories.members.active_bindings_in_room.assert_called_once_with(room_id)
+    (_, deleted_at) = repositories.rooms.mark_deleted.call_args.args
+    repositories.channels.mark_room_deleted.assert_called_once_with(room_id, deleted_at)
+    repositories.members.mark_agents_deleted.assert_called_once_with(room_id, deleted_at=deleted_at)
+    repositories.deliveries.soft_delete_pending.assert_called_once_with(
+        room_id, channel_id=None, deleted_at=deleted_at
+    )
+
+
+@pytest.mark.parametrize("close_session", [False, True])
+def test_room_delete_skips_session_discovery_when_closure_is_disabled_or_has_no_driver(
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    close_session: bool,
+) -> None:
+    driver = Mock(spec=SessionDriver)
+    RoomService(room_scope, operation_guard).delete_room(
+        "conflua", close_session=close_session, driver=None if close_session else driver
+    )
+
+    repositories.rooms.mark_deleted.assert_called_once()
+    repositories.members.active_bindings_in_room.assert_not_called()
+    assert driver.mock_calls == []
+
+
+def test_room_delete_rejects_in_progress_delivery_before_mutating_or_closing_sessions(
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+) -> None:
+    driver = Mock(spec=SessionDriver)
+    repositories.deliveries.has_submitting.return_value = True
+    with pytest.raises(RoomConflictError) as caught:
+        RoomService(room_scope, operation_guard).delete_room("conflua", driver=driver)
+
+    assert caught.value.code == "channel_operation_busy"
+    repositories.rooms.mark_deleted.assert_not_called()
+    assert driver.mock_calls == []
 
 
 @pytest.mark.parametrize("status", ["unavailable", "error", "archived", "missing"])

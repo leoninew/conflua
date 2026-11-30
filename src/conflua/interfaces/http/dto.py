@@ -30,6 +30,7 @@ class HttpLogging:
 class HttpDependencies:
     request_scope: Callable[[RequestTransaction], RepositoryScope[Repositories]]
     request_channel_service: Callable[[RequestTransaction], ChannelService]
+    independent_channel_service: Callable[[], ChannelService]
     scope: RepositoryScope[Repositories]
     guard: OperationGuard
     session_driver: SessionDriver

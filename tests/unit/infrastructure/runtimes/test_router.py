@@ -248,6 +248,25 @@ class _CallbackAntigravityAdapter(_FakeAntigravityAdapter):
         self.set_activity_callback = Mock()
 
 
+def test_runtime_router_discovers_and_routes_unbound_managed_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex = _FakeCodexAdapter()
+
+    class ManagedAdapter(_FakeAntigravityAdapter):
+        def active_worker_session_ids(self) -> list[str]:
+            return ["managed-1", "managed-2", "managed-1"]
+
+    managed = ManagedAdapter()
+    close_session = Mock(return_value=ClosedSession(session_id="managed-1", status="closed"))
+    monkeypatch.setattr(managed, "close_session", close_session)
+    router = RuntimeRouter({"codex": codex, "antigravity": managed})
+
+    assert router.active_managed_session_ids() == ["managed-1", "managed-2"]
+    router.close_session("managed-1")
+    close_session.assert_called_once_with("managed-1")
+
+
 @pytest.mark.parametrize("agy_supports_callback", [True, False])
 def test_runtime_router_sets_and_clears_activity_callback_on_supporting_adapters(
     agy_supports_callback: bool,
