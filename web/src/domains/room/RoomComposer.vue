@@ -159,7 +159,7 @@
                     :name="option.icon"
                     class="member-marker"
                   />
-                  <span v-else aria-hidden="true">$</span>
+                  <span v-else aria-hidden="true">/</span>
                   <span class="capability-option-name">{{ option.label }}</span>
                   <span
                     v-if="option.type === 'member' && option.model"

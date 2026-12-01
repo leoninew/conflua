@@ -8,15 +8,21 @@ export function isInlineTriggerPrefix(content: string, start: number): boolean {
 }
 
 export function skillQueryAt(content: string, position: number): SkillQuery | undefined {
-  const prefix = content.slice(0, position).match(/\$([\p{L}\p{N}_:./@-]*)$/u);
+  const prefix = content.slice(0, position).match(/\/([\p{L}\p{N}_:.@-]*)$/u);
   if (!prefix) {
     return undefined;
   }
   const start = position - prefix[1].length - 1;
-  if (!isInlineTriggerPrefix(content, start) || !isSourcePosition(content, start)) {
+  const before = content.slice(0, start);
+  if (
+    !isInlineTriggerPrefix(content, start) ||
+    before.endsWith("/") ||
+    /[A-Za-z]:$/.test(before) ||
+    !isSourcePosition(content, start)
+  ) {
     return undefined;
   }
-  const suffix = content.slice(position).match(/^[\p{L}\p{N}_:./@-]*/u)?.[0] ?? "";
+  const suffix = content.slice(position).match(/^[\p{L}\p{N}_:.@-]*/u)?.[0] ?? "";
   return {
     start,
     end: position + suffix.length,

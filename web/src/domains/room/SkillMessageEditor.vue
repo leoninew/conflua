@@ -182,7 +182,7 @@
     ],
     suggestion: {
       pluginKey: SuggestionPluginKey,
-      char: "$",
+      char: "/",
       allowedPrefixes: null,
       findSuggestionMatch: ({ $position }) => {
         const before = $position.nodeBefore;
@@ -600,7 +600,7 @@
       exitSuggestion(editor.value.view, SuggestionPluginKey);
     }
   }
-  function suggestionRange(active: Editor, trigger: "$" | "@") {
+  function suggestionRange(active: Editor, trigger: "/" | "@") {
     const suggestion = SuggestionPluginKey.getState(active.state) as
       { active: boolean; range: { from: number; to: number }; text: string | null } | undefined;
     return suggestion?.active && suggestion.text?.startsWith(trigger)
@@ -612,7 +612,7 @@
     if (!active || props.disabled || composing || disposed) {
       return;
     }
-    const range = suggestionRange(active, "$");
+    const range = suggestionRange(active, "/");
     if (!range) {
       return;
     }

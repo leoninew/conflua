@@ -17,7 +17,7 @@ describe("composer suggestions", () => {
   });
 
   it("keeps @ inside a skill query", () => {
-    const content = "$plugin@market";
+    const content = "/plugin@market";
     expect(composerQueryAt(content, content.length)).toEqual({
       kind: "skill",
       text: "plugin@market",
@@ -28,10 +28,19 @@ describe("composer suggestions", () => {
 
   it("does not activate inside inline code", () => {
     expect(composerQueryAt("`@member`", "`@member".length)).toBeUndefined();
+    expect(composerQueryAt("`/skill`", "`/skill".length)).toBeUndefined();
   });
 
-  it.each(["name@example", "\\@member", "```\n@member", "#topic"])(
-    "does not open a query for %s",
-    (content) => expect(composerQueryAt(content, content.length)).toBeUndefined(),
+  it.each([
+    "name@example",
+    "\\@member",
+    "\\/skill",
+    "```\n@member",
+    "```\n/skill",
+    "#topic",
+    "https://example.com",
+    "D:/work/repo",
+  ])("does not open a query for %s", (content) =>
+    expect(composerQueryAt(content, content.length)).toBeUndefined(),
   );
 });

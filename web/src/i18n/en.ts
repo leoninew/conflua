@@ -57,7 +57,7 @@ export default {
     routing: "Message routing",
     mentions: "Mention members",
     content: "Message content",
-    placeholder: "Write a message; enter $ to select a skill...",
+    placeholder: "Write a message; enter {'@'} for a member or / for a skill...",
     clearContent: "Clear message content",
     selectSkill: "Select skill",
     refreshSkills: "Refresh skills",
@@ -270,7 +270,7 @@ export default {
     reasoningEffort: "Choose a reasoning effort.",
     content: "Enter a message.",
     contentTooLong: "Message content and skill references must not exceed 6000 characters.",
-    skillReference: "Invalid skill reference. Select the skill again from the $ list.",
+    skillReference: "Invalid skill reference. Select the skill again from the / list.",
     recipients: "Choose at least one member or group.",
   },
   notice: {

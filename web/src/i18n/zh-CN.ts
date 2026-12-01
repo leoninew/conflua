@@ -57,7 +57,7 @@ export default {
     routing: "消息路由",
     mentions: "成员",
     content: "消息内容",
-    placeholder: "发送消息，输入 $ 选择 Skill…",
+    placeholder: "发送消息，输入 {'@'} 选择成员、/ 选择 Skill…",
     clearContent: "清空消息内容",
     selectSkill: "选择 Skill",
     refreshSkills: "刷新 Skill 目录",
@@ -266,7 +266,7 @@ export default {
     reasoningEffort: "请选择推理强度",
     content: "请输入消息内容",
     contentTooLong: "消息内容及 Skill 引用不能超过 6000 个字符",
-    skillReference: "Skill 引用无效，请通过 $ 列表重新选择",
+    skillReference: "Skill 引用无效，请通过 / 列表重新选择",
     recipients: "请选择至少一位成员或分组",
   },
   notice: {
