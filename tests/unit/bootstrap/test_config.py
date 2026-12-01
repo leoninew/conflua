@@ -39,6 +39,44 @@ def test_load_settings_caches_one_settings_instance(monkeypatch: MonkeyPatch) ->
     assert initial_settings.server.host == "127.0.0.2"
 
 
+def test_postgresql_environment_on_legacy_config(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    config = tmp_path / "legacy.yaml"
+    config.write_text(CONFIG_FILE.read_text().replace("  backend: sqlite\n", ""), encoding="utf-8")
+    monkeypatch.setenv("CONFLUA_DATABASE__BACKEND", "postgresql")
+    monkeypatch.setenv("CONFLUA_DATABASE__DSN", "postgresql://role:private%40value@host/db")
+    monkeypatch.setenv("CONFLUA_DATA__DIRECTORY", "./local")
+    settings = load_settings(tmp_path, default_config=config)
+    url = settings.database.postgresql_url()
+
+    assert (url.drivername, url.database) == ("postgresql+psycopg", "db")
+    assert url.password == "private@value"
+    assert settings.data.directory == Path("local")
+    assert "private" not in repr(settings) + settings.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("backend", "dsn"),
+    [
+        ("unknown", "postgresql://role:private@host/db"),
+        ("postgresql", None),
+        ("postgresql", "@format private"),
+        ("sqlite", "postgresql://role:private@host/db"),
+        ("postgresql", "postgresql://role:private@host:bad/db"),
+        ("postgresql", "postgresql://role:private@host/"),
+        ("postgresql", "postgresql+asyncpg://role:private@host/db"),
+    ],
+)
+def test_storage_configuration_errors_redact_input(
+    backend: str, dsn: str | None, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CONFLUA_DATABASE__BACKEND", backend)
+    if dsn is not None:
+        monkeypatch.setenv("CONFLUA_DATABASE__DSN", dsn)
+    with pytest.raises(ValueError, match="database") as failure:
+        load_settings()
+    assert "private" not in str(failure.value)
+
+
 @pytest.mark.parametrize("value", ["[]", '[""]', '["codex", ""]'])
 def test_empty_codex_commands_are_rejected(monkeypatch: MonkeyPatch, value: str) -> None:
     monkeypatch.setenv("CONFLUA_CODEX__COMMAND", value)

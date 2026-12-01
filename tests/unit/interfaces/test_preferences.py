@@ -66,7 +66,7 @@ def test_app_preserves_injected_service(tmp_path: Path, monkeypatch: pytest.Monk
         logging.getLogger(__name__),
         settings=load_settings(),
         static_directory=tmp_path,
-        database=Mock(),
+        database=Mock(path=tmp_path / "test.db"),
         session_driver=Mock(),
         queue_driver=Mock(),
         capability_driver=Mock(),

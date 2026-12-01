@@ -22,4 +22,6 @@ def create_repository_scope(
 
 
 def create_operation_guard(database: Database) -> OperationGuard:
-    return FileOperationGuard(database.path)
+    if database.path is None:
+        raise ValueError("A local lock directory is required for a remote database")
+    return FileOperationGuard(directory=database.path.parent / "locks")

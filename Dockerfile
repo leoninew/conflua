@@ -32,7 +32,7 @@ COPY migrations ./migrations
 
 RUN python -m pip install --no-cache-dir --upgrade pip \
     && python -m pip install --no-cache-dir uv==0.12.5 \
-    && uv sync --locked --no-dev --no-editable \
+    && uv sync --locked --no-dev --no-editable --extra postgres \
     && useradd --create-home --uid 10001 appuser \
     && install -d -o appuser -g appuser /app/logs /app/data
 

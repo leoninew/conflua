@@ -11,8 +11,7 @@ _held: ContextVar[frozenset[str]] = ContextVar("conflua_channel_guards", default
 
 
 @contextmanager
-def room_operation(database_path: Path, room_id: str) -> Generator[None, None, None]:
-    directory = database_path.parent / "locks"
+def room_operation(directory: Path, room_id: str) -> Generator[None, None, None]:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / sha256(room_id.encode()).hexdigest()
     key = str(path.resolve())
@@ -31,8 +30,7 @@ def room_operation(database_path: Path, room_id: str) -> Generator[None, None, N
 
 
 @contextmanager
-def session_operation(database_path: Path, session_id: str) -> Generator[None, None, None]:
-    directory = database_path.parent / "locks"
+def session_operation(directory: Path, session_id: str) -> Generator[None, None, None]:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / ("session-" + sha256(session_id.encode()).hexdigest())
     lock = SubmitterLock(path)
@@ -45,11 +43,11 @@ def session_operation(database_path: Path, session_id: str) -> Generator[None, N
 
 
 class FileOperationGuard:
-    def __init__(self, database_path: Path) -> None:
-        self.database_path = database_path
+    def __init__(self, *, directory: Path) -> None:
+        self.directory = directory
 
     def room(self, room_id: str) -> AbstractContextManager[None]:
-        return room_operation(self.database_path, room_id)
+        return room_operation(self.directory, room_id)
 
     def session(self, session_id: str) -> AbstractContextManager[None]:
-        return session_operation(self.database_path, session_id)
+        return session_operation(self.directory, session_id)

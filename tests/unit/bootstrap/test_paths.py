@@ -1,3 +1,4 @@
+from hashlib import sha256
 from pathlib import Path
 from shutil import copyfile
 from types import SimpleNamespace
@@ -6,6 +7,8 @@ import pytest
 from pytest import MonkeyPatch
 
 from conflua.bootstrap import paths
+from conflua.infrastructure.dispatch.lock import SubmitterLock
+from conflua.infrastructure.persistence.guards import FileOperationGuard
 
 APP_CONFIG = Path(__file__).parents[3] / "config" / "conflua.yaml"
 
@@ -63,3 +66,37 @@ def test_frozen_resources_are_resolved_from_extraction_root(
     )
 
     assert paths.resource_root() == (tmp_path / "resources").resolve()
+
+
+@pytest.mark.parametrize("database_name", ["conflua.db", "custom.sqlite3"])
+def test_sqlite_layout_keeps_existing_resources_and_lock_names(
+    tmp_path: Path, database_name: str
+) -> None:
+    layout = paths.LocalStoragePaths.resolve(sqlite_path=tmp_path / database_name, directory=None)
+    layout.prepare()
+    assert layout.rooms == tmp_path / "rooms"
+    assert layout.worktrees == tmp_path / "worktrees"
+    dispatch = SubmitterLock(layout.dispatch_target)
+    assert dispatch.path == tmp_path / f"{database_name}.dispatch.lock"
+    guard = FileOperationGuard(directory=layout.locks)
+    digest = sha256(b"identifier").hexdigest()
+    with guard.room("identifier"), guard.session("identifier"):
+        assert (tmp_path / "locks" / f"{digest}.dispatch.lock").is_file()
+        assert (tmp_path / "locks" / f"session-{digest}.dispatch.lock").is_file()
+
+
+def test_remote_storage_defaults_override_and_unwritable_directory(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    default = paths.LocalStoragePaths.resolve(sqlite_path=None, directory=None)
+    assert default.directory == tmp_path / "data"
+    lock = SubmitterLock(default.dispatch_target)
+    assert lock.path == default.directory / "conflua.dispatch.lock"
+    layout = paths.LocalStoragePaths.resolve(sqlite_path=None, directory=Path("custom"))
+    layout.prepare()
+    assert layout.rooms == tmp_path / "custom" / "rooms"
+    layout.rooms.rmdir()
+    layout.rooms.touch()
+    with pytest.raises(RuntimeError, match="not writable"):
+        layout.prepare()

@@ -30,7 +30,7 @@ make web    # 前端
 make webapi # 后端
 ```
 
-前端地址为 `http://localhost:9080`，后端地址为 `http://127.0.0.1:9081`。开发配置默认启用代码重载，服务启动时自动执行数据库迁移。
+前端地址为 `http://localhost:9080`，后端地址为 `http://127.0.0.1:9081`。开发配置默认启用代码重载，并在启动时自动迁移 SQLite。
 
 ### 桌面应用
 
@@ -64,6 +64,8 @@ make install
 ## 配置与数据
 
 `make web`、`make webapi` 和 `make migrate` 默认使用 `dev` profile，可通过 `profile=<名称>` 覆盖。配置位于 `config/conflua.yaml` 和 `.env.<profile>`，环境变量优先。开发数据库默认为 `data/conflua.db`，迁移方式见[迁移指南](migrations/README.md)。
+
+单实例服务端也支持 PostgreSQL。设置 `CONFLUA_DATABASE__BACKEND=postgresql`，通过 `CONFLUA_DATABASE__DSN` 指定专用数据库，配置持久化的 `CONFLUA_DATA__DIRECTORY` 存放图片、worktree 和锁。首次启动前运行 `uv run --locked --extra postgres python -m conflua.migrate`，再用同一配置运行 `uv run --locked --extra postgres python -m conflua.server`。镜像内直接使用 `python -m conflua.migrate`。权限、备份和恢复步骤见[PostgreSQL 部署指南](migrations/README.md#postgresql-服务端)。
 
 ## 开发与贡献
 

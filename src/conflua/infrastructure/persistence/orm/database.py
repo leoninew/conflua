@@ -6,7 +6,10 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from conflua.infrastructure.persistence.orm.dialect import create_sqlite_engine
-from conflua.infrastructure.persistence.orm.transaction import SQLAlchemyTransaction
+from conflua.infrastructure.persistence.orm.transaction import (
+    SQLAlchemyTransaction,
+    configure_transaction,
+)
 
 
 class Database:
@@ -14,15 +17,19 @@ class Database:
 
     def __init__(
         self,
-        path: Path,
+        path: Path | None = None,
         *,
         engine: Engine | None = None,
         schema_check: Callable[[Connection], None] | None = None,
     ) -> None:
-        self.path = path.expanduser().resolve()
-        if engine is None and not self.path.is_file():
-            raise RuntimeError(f"Database file is missing: {self.path}")
-        self.engine = engine if engine is not None else create_sqlite_engine(self.path)
+        self.path = path.expanduser().resolve() if path is not None else None
+        if engine is None:
+            if self.path is None:
+                raise ValueError("Supply a SQLite database path or an engine")
+            if not self.path.is_file():
+                raise RuntimeError(f"Database file is missing: {self.path}")
+            engine = create_sqlite_engine(self.path)
+        self.engine = engine
         self._sessions = sessionmaker(
             self.engine, autoflush=False, expire_on_commit=False, autobegin=False
         )
@@ -38,9 +45,7 @@ class Database:
         session = self._sessions()
         try:
             session.begin()
-            session.connection(
-                execution_options={"sqlite_transaction_mode": "IMMEDIATE" if write else "DEFERRED"}
-            )
+            configure_transaction(session, self.engine.dialect.name, write=write)
         except BaseException:
             session.close()
             raise

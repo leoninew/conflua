@@ -4,16 +4,17 @@ import argparse
 import logging
 
 from conflua.bootstrap.config import load_settings
-from conflua.infrastructure.persistence.migrations import MIGRATION_HEAD, run_migrations
+from conflua.bootstrap.storage import migrate_database
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Upgrade the room database using SQL migrations")
     parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    logging.info("Database migration started target=%s", MIGRATION_HEAD)
-    run_migrations(load_settings().database.path)
-    logging.info("Database migration completed target=%s", MIGRATION_HEAD)
+    settings = load_settings().database
+    logging.info("Database migration started backend=%s", settings.backend)
+    migrate_database(settings)
+    logging.info("Database migration completed backend=%s", settings.backend)
 
 
 if __name__ == "__main__":

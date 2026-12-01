@@ -19,7 +19,7 @@ from conflua.domain.rooms.delivery import (
     UNCONFIRMED_DELIVERY_STATUSES,
 )
 from conflua.domain.rooms.models import Delivery
-from conflua.infrastructure.persistence.orm.dialect import time_at_or_before
+from conflua.infrastructure.persistence.orm.expressions import time_at_or_before
 from conflua.infrastructure.persistence.orm.repository import SQLAlchemyRepository
 from conflua.infrastructure.persistence.schema.mappers import (
     delivery_from_model,

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 from dynaconf import Dynaconf
+from pydantic import SecretStr, ValidationError
 
 from conflua.bootstrap.settings import Settings
 
@@ -54,9 +55,14 @@ def load_settings(
             and name not in _CLIENT_ENVIRONMENT_VARIABLES
             and value is not None
         ):
-            config.set(name.removeprefix("CONFLUA_"), value, tomlfy=True, merge=False)
+            key = name.removeprefix("CONFLUA_").lower()
+            override = SecretStr(value) if key == "database__dsn" else value
+            config.set(key, override, tomlfy=True, merge=False)
 
     values = {
         name.lower(): value for name, value in config.as_dict().items() if name != "LOAD_DOTENV"
     }
-    return Settings.model_validate({**values, "profile": selected_profile})
+    try:
+        return Settings.model_validate({**values, "profile": selected_profile})
+    except ValidationError as exc:
+        raise ValueError(str(exc)) from None

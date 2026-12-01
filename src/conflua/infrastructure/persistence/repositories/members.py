@@ -6,7 +6,7 @@ from sqlalchemy import Select, false, func, or_, select, tuple_, update
 
 from conflua.domain.rooms.errors import RoomConflictError
 from conflua.domain.rooms.models import AGENT_RUNTIMES, AgentRuntime, Member, Session
-from conflua.infrastructure.persistence.orm.dialect import time_at_or_before
+from conflua.infrastructure.persistence.orm.expressions import time_at_or_before
 from conflua.infrastructure.persistence.orm.repository import SQLAlchemyRepository
 from conflua.infrastructure.persistence.schema.mappers import (
     member_from_model,

@@ -16,6 +16,7 @@ static:
   directory: ./web/dist
 
 database:
+  backend: sqlite
   path: ./data/conflua.db
 
 codex:

@@ -13,8 +13,10 @@ from conflua.application.preferences.service import PreferencesService
 from conflua.application.terminal.service import SessionTerminalService
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.dependencies import create_http_dependencies, create_terminal_service
+from conflua.bootstrap.paths import LocalStoragePaths
 from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.settings import Settings
+from conflua.bootstrap.storage import open_database
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.acp.adapter import AcpRuntimeAdapter
 from conflua.infrastructure.antigravity.dependencies import create_antigravity_adapter
@@ -25,10 +27,8 @@ from conflua.infrastructure.dispatch.dependencies import (
     create_presence_runner,
 )
 from conflua.infrastructure.grok.driver import GrokRuntimeAdapter
-from conflua.infrastructure.persistence.dependencies import (
-    create_database,
-    create_repository_scope,
-)
+from conflua.infrastructure.persistence.dependencies import create_repository_scope
+from conflua.infrastructure.persistence.guards import FileOperationGuard
 from conflua.infrastructure.persistence.orm.database import Database
 from conflua.infrastructure.runtimes.router import RuntimeRouter
 from conflua.interfaces.http.exception_handlers import (
@@ -66,9 +66,7 @@ def create_app(
 ) -> FastAPI:
     configured = settings if settings is not None else load_settings()
     owned = database is None
-    active_database = (
-        database if database is not None else create_database(configured.database.path)
-    )
+    active_database = database if database is not None else open_database(configured.database)
     try:
         return _configure_app(
             logger,
@@ -154,7 +152,12 @@ def _configure_app(
     capabilities = capability_driver if capability_driver is not None else runtime_router
     assert sessions is not None and queue is not None and capabilities is not None
 
-    presence_runner = create_presence_runner(database, sessions, logger)
+    paths = LocalStoragePaths.resolve(
+        sqlite_path=database.path, directory=configured.data.directory
+    )
+    paths.prepare()
+    guard = FileOperationGuard(directory=paths.locks)
+    presence_runner = create_presence_runner(database, sessions, logger, guard=guard)
     if runtime_router is not None:
         runtime_router.set_activity_callback(presence_runner.request_refresh)
     delivery_runner = create_delivery_runner(
@@ -163,6 +166,8 @@ def _configure_app(
         logger,
         configured.codex.queue_concurrency,
         presence_runner.request_refresh,
+        rooms_directory=paths.rooms,
+        dispatch_target=paths.dispatch_target,
         name_max_length=configured.session.name_max_length,
     )
 
@@ -201,6 +206,8 @@ def _configure_app(
         queue,
         capabilities,
         configured.logging,
+        paths=paths,
+        guard=guard,
         allowed_models_provider=preferences.allowed_models,
         terminal_service=terminal_service,
         session_name_max_length=configured.session.name_max_length,

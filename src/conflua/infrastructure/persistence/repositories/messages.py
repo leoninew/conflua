@@ -7,7 +7,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from conflua.application.dto.messages import MessageUpdatesQuery
 from conflua.domain.rooms.errors import RoomInputError
 from conflua.domain.rooms.models import Message, MessageGroupMention
-from conflua.infrastructure.persistence.orm.dialect import literal_contains
+from conflua.infrastructure.persistence.orm.expressions import literal_contains
 from conflua.infrastructure.persistence.orm.repository import SQLAlchemyRepository
 from conflua.infrastructure.persistence.schema.mappers import (
     message_from_model,

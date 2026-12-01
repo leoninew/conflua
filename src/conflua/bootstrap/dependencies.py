@@ -7,7 +7,8 @@ from conflua.application.delivery.ports import QueueDriver
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import Repositories
 from conflua.application.terminal.service import SessionTerminalService
-from conflua.application.transactions import RepositoryScope
+from conflua.application.transactions import OperationGuard, RepositoryScope
+from conflua.bootstrap.paths import LocalStoragePaths
 from conflua.bootstrap.settings import LoggingSettings
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
@@ -17,10 +18,7 @@ from conflua.infrastructure.codex.driver import CodexDriver
 from conflua.infrastructure.codex.terminal import CodexTerminalBridge
 from conflua.infrastructure.git.worktrees import GitWorktrees
 from conflua.infrastructure.images.files import FileImageStore
-from conflua.infrastructure.persistence.dependencies import (
-    create_operation_guard,
-    create_repository_scope,
-)
+from conflua.infrastructure.persistence.dependencies import create_repository_scope
 from conflua.infrastructure.persistence.orm.database import Database
 from conflua.infrastructure.persistence.orm.transaction import SQLAlchemyTransaction
 from conflua.infrastructure.terminal.hub import SessionTerminalHub
@@ -48,23 +46,23 @@ def create_http_dependencies(
     capabilities: CapabilityDriver,
     logging: LoggingSettings,
     *,
+    paths: LocalStoragePaths,
+    guard: OperationGuard,
     allowed_models_provider: Callable[[AgentRuntime], Sequence[str]],
     terminal_service: SessionTerminalService | None = None,
     session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH,
 ) -> HttpDependencies:
-    guard = create_operation_guard(database)
     scope = create_repository_scope(database)
     git = GitWorktrees()
-    worktree_root = database.path.parent / "worktrees"
 
     def request_scope(transaction: RequestTransaction) -> RepositoryScope[Repositories]:
         return create_repository_scope(database, cast(SQLAlchemyTransaction, transaction))
 
     def request_channel_service(transaction: RequestTransaction) -> ChannelService:
-        return ChannelService(request_scope(transaction), guard, git, worktree_root)
+        return ChannelService(request_scope(transaction), guard, git, paths.worktrees)
 
     def independent_channel_service() -> ChannelService:
-        return ChannelService(scope, guard, git, worktree_root)
+        return ChannelService(scope, guard, git, paths.worktrees)
 
     return HttpDependencies(
         request_scope=request_scope,
@@ -75,7 +73,7 @@ def create_http_dependencies(
         session_driver=sessions,
         queue_driver=queue,
         capability_driver=capabilities,
-        image_store=FileImageStore(database.path.parent / "rooms"),
+        image_store=FileImageStore(paths.rooms),
         allowed_models_provider=allowed_models_provider,
         terminal_service=terminal_service,
         session_name_max_length=session_name_max_length,

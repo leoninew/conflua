@@ -228,7 +228,7 @@ def test_default_runtime_bridges_and_lifespan_shutdown_order(
     database = Mock(spec=Database, path=tmp_path / "test.db")
     monkeypatch.setattr(http, "create_codex_driver", Mock(return_value=codex))
     monkeypatch.setattr(http, "create_antigravity_adapter", Mock(return_value=antigravity))
-    monkeypatch.setattr(http, "create_database", Mock(return_value=database))
+    monkeypatch.setattr(http, "open_database", Mock(return_value=database))
     monkeypatch.setattr(http, "create_repository_scope", Mock(return_value=terminal_scope))
     monkeypatch.setattr(dependencies, "create_repository_scope", Mock(return_value=terminal_scope))
     app = http.build_app(

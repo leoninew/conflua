@@ -29,6 +29,7 @@ dependencies = [
 
 [project.optional-dependencies]
 desktop = ["pywebview==6.2.1"]
+postgres = ["psycopg[binary]==3.3.4"]
 
 [project.scripts]
 conflua = "conflua.cli:main"
@@ -47,6 +48,11 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/conflua"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"alembic.ini" = "conflua/migration_resources/alembic.ini"
+"migrations/sqlite" = "conflua/migration_resources/migrations/sqlite"
+"migrations/postgresql" = "conflua/migration_resources/migrations/postgresql"
 
 [tool.ruff]
 line-length = 100
@@ -72,6 +78,7 @@ markers = ["integration: isolated integration tests run explicitly outside make 
 
 [tool.mypy]
 python_version = "3.12"
+explicit_package_bases = true
 strict = true
 warn_unused_configs = true
 mypy_path = "src"

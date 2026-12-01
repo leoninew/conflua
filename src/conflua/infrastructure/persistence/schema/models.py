@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import Literal
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     ForeignKey,
     ForeignKeyConstraint,
@@ -17,7 +18,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from conflua.domain.rooms.models import CapabilityReference
 from conflua.infrastructure.persistence.orm.base import Base, SoftDelete
-from conflua.infrastructure.persistence.orm.dialect import rowid_column
+from conflua.infrastructure.persistence.orm.expressions import insertion_order_column
 from conflua.infrastructure.persistence.orm.types import ISODateTime
 from conflua.infrastructure.persistence.schema.types import (
     CapabilityReferences,
@@ -37,7 +38,7 @@ def insertion_order(
 ) -> ColumnElement[int]:
     if table not in {"rooms", "sessions", "members", "member_groups", "messages", "deliveries"}:
         raise ValueError(f"Unsupported insertion-order table: {table!r}")
-    return rowid_column(table)
+    return insertion_order_column(table)
 
 
 class RoomRecord(SoftDelete, Base):
@@ -55,6 +56,7 @@ class RoomRecord(SoftDelete, Base):
             "workspace_path",
             unique=True,
             sqlite_where=text("is_deleted = 0"),
+            postgresql_where=text("NOT is_deleted"),
         ),
     )
 
@@ -77,7 +79,7 @@ class ChannelRecord(SoftDelete, Base):
     __table_args__ = (
         PrimaryKeyConstraint("room_id", "id"),
         CheckConstraint("workspace_kind IN ('existing', 'worktree')"),
-        CheckConstraint("is_default IN (0, 1)"),
+        CheckConstraint("is_default IN (false, true)"),
         CheckConstraint("status IN ('active', 'archived')"),
         Index(
             "channels_active_name",
@@ -85,8 +87,15 @@ class ChannelRecord(SoftDelete, Base):
             "name",
             unique=True,
             sqlite_where=text("is_deleted = 0 AND status = 'active'"),
+            postgresql_where=text("NOT is_deleted AND status = 'active'"),
         ),
-        Index("channels_default", "room_id", unique=True, sqlite_where=text("is_default = 1")),
+        Index(
+            "channels_default",
+            "room_id",
+            unique=True,
+            sqlite_where=text("is_default = 1"),
+            postgresql_where=text("is_default"),
+        ),
     )
 
 
@@ -142,6 +151,7 @@ class MemberGroupRecord(ScopedEntity, SoftDelete, Base):
             "name",
             unique=True,
             sqlite_where=text("is_deleted = 0 AND parent_group_id IS NULL"),
+            postgresql_where=text("NOT is_deleted AND parent_group_id IS NULL"),
         ),
         Index(
             "member_groups_active_child_name",
@@ -151,6 +161,7 @@ class MemberGroupRecord(ScopedEntity, SoftDelete, Base):
             "name",
             unique=True,
             sqlite_where=text("is_deleted = 0 AND parent_group_id IS NOT NULL"),
+            postgresql_where=text("NOT is_deleted AND parent_group_id IS NOT NULL"),
         ),
     )
 
@@ -184,6 +195,7 @@ class MemberRecord(ScopedEntity, SoftDelete, Base):
             "name",
             unique=True,
             sqlite_where=text("is_deleted = 0"),
+            postgresql_where=text("NOT is_deleted"),
         ),
         Index(
             "members_active_session",
@@ -192,6 +204,7 @@ class MemberRecord(ScopedEntity, SoftDelete, Base):
             "session_id",
             unique=True,
             sqlite_where=text("is_deleted = 0"),
+            postgresql_where=text("NOT is_deleted"),
         ),
         Index(
             "members_human",
@@ -199,6 +212,7 @@ class MemberRecord(ScopedEntity, SoftDelete, Base):
             "channel_id",
             unique=True,
             sqlite_where=text("kind = 'human'"),
+            postgresql_where=text("kind = 'human'"),
         ),
         Index("members_group", "room_id", "channel_id", "group_id"),
     )
@@ -212,7 +226,7 @@ class MessageRecord(ScopedEntity, SoftDelete, Base):
     )
     publisher_id: Mapped[str] = mapped_column(Text)
     reply_to_message_id: Mapped[str | None] = mapped_column(Text)
-    seq: Mapped[int]
+    seq: Mapped[int] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"))
     publication_id: Mapped[str | None] = mapped_column(Text)
     content: Mapped[str] = mapped_column(Text)
     capabilities: Mapped[tuple[CapabilityReference, ...]] = mapped_column(
@@ -357,7 +371,9 @@ class DeliveryRecord(ScopedEntity, SoftDelete, Base):
 class RoomEventRecord(Base):
     __tablename__ = "room_events"
 
-    event_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    event_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), primary_key=True, autoincrement=True
+    )
     room_id: Mapped[str] = mapped_column(Text, ForeignKey("rooms.id"))
     channel_id: Mapped[str] = mapped_column(Text)
     kind: Mapped[str] = mapped_column(Text)
@@ -380,8 +396,8 @@ class ContextQueryRecord(Base):
     member_id: Mapped[str] = mapped_column(Text)
     message_id: Mapped[str | None] = mapped_column(Text)
     keyword: Mapped[str | None] = mapped_column(Text)
-    before_seq: Mapped[int | None]
-    after_seq: Mapped[int | None]
+    before_seq: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"))
+    after_seq: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"))
     page_limit: Mapped[int]
     provided_at: Mapped[datetime] = mapped_column(ISODateTime)
 

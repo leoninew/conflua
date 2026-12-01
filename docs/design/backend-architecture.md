@@ -100,13 +100,13 @@ src/conflua/
 
 投递合法主链为 pending → submitting → queued/rejected/unknown，中断 submitting → unknown，实际匹配输入使 queued/unknown → received。领域表达结果，仓储继续核对旧状态、原身份、deleted_at 和单次启动标记，迟到结果不覆盖已保存回执或清空事实。`history_cursors` 由进程级 DeliveryService 拥有；runner 的 observations 防止同 session 并发观测，不改变历史遍历策略或持久化游标。关闭等待所有活动任务结束后才释放锁/Engine。
 
-## SQLAlchemy 与 SQLite 边界
+## SQLAlchemy 与数据库边界
 
-正式运行时仅保留 SQLAlchemy 实现。`Database` 规范化现有 `database.path`，创建 Engine 和禁用 autobegin/autoflush 的 sessionmaker；读写事务都由 SQLAlchemy Session 的上下文边界管理，不在应用层手写 SQLite `BEGIN`。后台锁仍使用同一规范化数据库路径加 `.dispatch.lock`，调度频率与并发设置保持原值。
+`bootstrap/storage.py` 按配置装配 SQLite 或 PostgreSQL 引擎。`Database` 管理引擎和禁用 autobegin/autoflush 的 sessionmaker。请求切面拥有 HTTP 写事务，后台任务各自拥有认领和回执的短事务，外部 Agent 调用位于两者之间。PostgreSQL 在 `READ COMMITTED` 写事务开始时取得事务级 advisory lock，以提交顺序保护发号、幂等和事件游标。独立读事务使用只读 `REPEATABLE READ`。SQLite 继续使用 `BEGIN IMMEDIATE` 串行化写入。
 
-ORM 映射持久化业务表，消息能力引用直接保存在 `messages.capabilities` JSON 列。SQL-first Alembic 是 schema 来源；启动时由迁移链初始化空库或升级受支持的 revision，不能识别的非空库报错，不用 `create_all` 或 `stamp` 修复。频道复合键约束资源关系；`RoomStore.for_channel(channel_id)` 将显式频道作用域绑定到仓储，默认频道同样使用频道接口。sessions 元数据及消息 seq 保持房间级，查询和投递使用频道的 working_path。
+ORM 映射持久化业务表，消息能力引用保存在 `messages.capabilities`。两个后端各有一条 SQL-first Alembic 迁移链。SQLite 在启动时升级，PostgreSQL 在部署时显式迁移，启动时核对 `public.alembic_version`。频道复合键约束资源关系。`RoomStore.for_channel(channel_id)` 将显式频道作用域绑定到仓储，默认频道使用同一接口。消息 seq 在频道内分配，查询和投递使用频道的 working_path。
 
-`ChannelService` 通过请求级依赖绑定现有 `RequestTransactionMiddleware`，复用 `SQLAlchemyScope`；频道创建在同一请求事务内保存频道、固定用户及事件，异常由切面统一回滚。新建聊天室的默认频道使用同一初始化路径，不复制话题或模板。频道业务属性为名称和描述，不维护创建中或待核验状态。可选 worktree 在创建时从当前 HEAD 建立并核对，错误直接返回；数据库回滚不删除 Git 目录或分支。创建、归档、输入及 activation 共用房间级文件锁。创建响应未知时按同 ID 查询，不重复创建。服务启动和 `python -m conflua.migrate` 都执行 Alembic 迁移链，当前链会物理删除已退役的六张旧表。ISO 文本类型保留时区与精度，回执类型仅保存额外 metadata，标识由独立列重建并校验。
+`ChannelService` 通过请求级依赖绑定现有 `RequestTransactionMiddleware`，复用 `SQLAlchemyScope`。频道创建在同一请求事务内保存频道、固定用户及事件，异常由切面统一回滚。默认频道使用同一初始化路径。可选 worktree 在创建时从当前 HEAD 建立并核对。数据库回滚后 Git 目录或分支仍可能存在。创建、归档、输入及 activation 共用房间级文件锁。创建响应未知时按同 ID 查询。图片、worktree 和文件锁位于已解析的本地数据目录。SQLite 默认沿用数据库文件的父目录和历史锁路径。
 
 运行时 CRUD 和动态筛选使用 SQLAlchemy 表达式。持久化明确区分业务无关层与业务层：业务无关的 `persistence/orm/` 按方言与引擎（`dialect.py`）、通用列类型与声明基类（`types.py`/`base.py`）、事务与会话分发（`transaction.py`/`database.py`/`scope.py`）以及纯会话仓储基类（`repository.py` 中的 `SQLAlchemyRepository`）组织，不导入任何领域/业务模块；业务相关的 `persistence/schema/`（领域列类型、11 张业务表及映射）、`persistence/repositories/`（含 `ChannelScopedRepository` 与各业务仓储）与 `persistence/stores/`（端口实现与文件锁守卫）建立在 `orm/` 之上。`persistence/orm/dialect.py` 配置连接的外键检查、WAL 日志模式（`synchronous = NORMAL`）、30 秒忙等待上限（`PRAGMA busy_timeout = 30000`）及显式 `BEGIN`/`BEGIN IMMEDIATE` 事务模式（读用 `DEFERRED`，写用 `IMMEDIATE`）。迁移仍由 Alembic 单独管理。
 

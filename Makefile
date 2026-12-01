@@ -38,6 +38,7 @@ install:
 
 check:
 	uv run --locked mypy src tests
+	uv run --locked mypy migrations
 	uv run --locked ruff check . $(RUFF_CHECK_ARGS)
 	uv run --locked ruff format $(RUFF_FORMAT_ARGS)
 	cd web && $(PNPM) run typecheck

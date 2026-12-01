@@ -15,7 +15,10 @@ def database_url() -> str:
     configured = config.get_main_option("sqlalchemy.url")
     if configured:
         return configured
-    return f"sqlite:///{load_settings().database.path.expanduser().resolve().as_posix()}"
+    settings = load_settings().database
+    if settings.backend != "sqlite":
+        raise RuntimeError("Run `python -m conflua.migrate` with PostgreSQL settings")
+    return f"sqlite:///{settings.path.expanduser().resolve().as_posix()}"
 
 
 def run_migrations_offline() -> None:

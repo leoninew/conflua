@@ -1,0 +1,72 @@
+from pathlib import Path
+from unittest.mock import MagicMock, Mock
+
+import pytest
+from pydantic import SecretStr
+
+from conflua.bootstrap import storage
+from conflua.bootstrap.settings import DatabaseSettings
+from conflua.infrastructure.persistence.migrations import check_database_revision
+
+
+def test_open_database_uses_sqlite_migration_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "conflua.db"
+    sentinel = Mock()
+    create_database = Mock(return_value=sentinel)
+    monkeypatch.setattr(storage, "create_database", create_database)
+
+    result = storage.open_database(DatabaseSettings(backend="sqlite", path=db_path))
+
+    assert result is sentinel
+    create_database.assert_called_once_with(db_path)
+
+
+def test_open_database_configures_postgresql_with_revision_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = Mock()
+    sentinel = Mock()
+    create_engine_mock = Mock(return_value=engine)
+    database_cls = Mock(return_value=sentinel)
+    monkeypatch.setattr(storage, "create_postgresql_engine", create_engine_mock)
+    monkeypatch.setattr(storage, "Database", database_cls)
+
+    settings = DatabaseSettings(
+        backend="postgresql",
+        dsn=SecretStr("postgresql://role:secret@localhost:5432/conflua"),
+    )
+    result = storage.open_database(settings)
+
+    assert result is sentinel
+    create_engine_mock.assert_called_once_with(settings.postgresql_url())
+    database_cls.assert_called_once_with(engine=engine, schema_check=check_database_revision)
+
+
+def test_migrate_database_dispatches_sqlite_and_postgresql(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "conflua.db"
+    run_sqlite = Mock()
+    monkeypatch.setattr(storage, "run_migrations", run_sqlite)
+
+    storage.migrate_database(DatabaseSettings(backend="sqlite", path=db_path))
+    run_sqlite.assert_called_once_with(db_path)
+
+    connection = MagicMock()
+    engine = MagicMock()
+    engine.connect.return_value.__enter__.return_value = connection
+    run_pg = Mock(side_effect=RuntimeError("migration failed"))
+    monkeypatch.setattr(storage, "create_postgresql_engine", Mock(return_value=engine))
+    monkeypatch.setattr(storage, "run_postgresql_migrations", run_pg)
+
+    settings = DatabaseSettings(
+        backend="postgresql",
+        dsn=SecretStr("postgresql://role:secret@localhost:5432/conflua"),
+    )
+    with pytest.raises(RuntimeError, match="migration failed"):
+        storage.migrate_database(settings)
+
+    run_pg.assert_called_once_with(connection)
+    engine.dispose.assert_called_once_with()

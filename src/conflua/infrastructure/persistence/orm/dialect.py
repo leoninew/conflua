@@ -1,11 +1,10 @@
-from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
-from sqlalchemy import Integer, SQLColumnExpression, create_engine, event, func, literal_column
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import URL, Connection, Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import ConnectionPoolEntry
-from sqlalchemy.sql.elements import ColumnElement
 
 
 class _Cursor(Protocol):
@@ -54,15 +53,47 @@ def create_sqlite_engine(path: Path | URL) -> Engine:
     return engine
 
 
-def rowid_column(table: str) -> ColumnElement[int]:
-    return literal_column(f"{table}.rowid", Integer)
-
-
-def literal_contains(value: ColumnElement[str], keyword: str) -> ColumnElement[bool]:
-    return func.instr(value, keyword) > 0
-
-
-def time_at_or_before(
-    value: SQLColumnExpression[datetime | None], cutoff: datetime
-) -> ColumnElement[bool]:
-    return func.julianday(value) <= func.julianday(cutoff.isoformat())
+def create_postgresql_engine(url: URL) -> Engine:
+    if url.drivername != "postgresql+psycopg":
+        raise ValueError("Expected a postgresql+psycopg URL")
+    private_options = {"password", "sslpassword", "sslkey", "oauth_client_secret", "options"}
+    connect_args: dict[str, str] = {}
+    for key in sorted(private_options):
+        if key not in url.query:
+            continue
+        value = url.query[key]
+        if not isinstance(value, str):
+            raise ValueError(f"database.dsn must specify {key} at most once")
+        connect_args[key] = value
+    options = connect_args.get("options", "")
+    try:
+        engine = create_engine(
+            url.difference_update_query(private_options),
+            pool_pre_ping=True,
+            connect_args={
+                **connect_args,
+                "connect_timeout": 5,
+                "options": f"{options} -c search_path=public".strip(),
+            },
+            hide_parameters=True,
+        )
+    except ImportError:
+        raise RuntimeError("PostgreSQL driver unavailable. Install the 'postgres' extra.") from None
+    except (SQLAlchemyError, ValueError):
+        raise ValueError("Invalid connection parameters in database.dsn") from None
+    try:
+        with engine.connect() as connection:
+            connection.exec_driver_sql("SELECT 1").scalar_one()
+            version_info = connection.dialect.server_version_info
+    except (SQLAlchemyError, ValueError, OSError):
+        engine.dispose()
+        raise RuntimeError(
+            "PostgreSQL connection failed. Check database.dsn, network, TLS and credentials."
+        ) from None
+    if isinstance(version_info, tuple) and version_info < (16, 0):
+        engine.dispose()
+        version = ".".join(str(part) for part in version_info)
+        raise RuntimeError(
+            f"Unsupported PostgreSQL version {version}; PostgreSQL 16 or newer is required."
+        )
+    return engine

@@ -1,6 +1,9 @@
 from pathlib import Path
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import ArgumentError
 
 from conflua.application.dto.preferences import (
     DEFAULT_ANTIGRAVITY_PERMISSION,
@@ -46,8 +49,43 @@ class StaticSettings(BaseModel):
 
 
 class DatabaseSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    backend: Literal["sqlite", "postgresql"] = "sqlite"
+    path: Path = Path("data/conflua.db")
+    dsn: SecretStr | None = None
+
+    def postgresql_url(self) -> URL:
+        if self.backend != "postgresql" or self.dsn is None:
+            raise ValueError("PostgreSQL requires database.dsn")
+        try:
+            url = make_url(self.dsn.get_secret_value())
+        except (ArgumentError, ValueError):
+            raise ValueError("Invalid PostgreSQL database.dsn") from None
+        if url.drivername not in {"postgresql", "postgresql+psycopg"} or not url.database:
+            raise ValueError("database.dsn must be a PostgreSQL URL with a database name")
+        if url.port is not None and not 0 < url.port < 65536:
+            raise ValueError("Invalid port in database.dsn")
+        return url.set(drivername="postgresql+psycopg")
+
+    @model_validator(mode="after")
+    def validate_backend(self) -> Self:
+        if self.backend == "postgresql":
+            self.postgresql_url()
+        elif self.dsn is not None:
+            raise ValueError("database.dsn requires the postgresql backend")
+        return self
+
+
+class DataSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    path: Path
+    directory: Path | None = None
+
+    @field_validator("directory", mode="before")
+    @classmethod
+    def validate_directory(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            raise ValueError("data.directory cannot be blank")
+        return value
 
 
 class CodexSettings(BaseModel):
@@ -125,11 +163,12 @@ class LoggingSettings(BaseModel):
 
 
 class Settings(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
     profile: str
     server: ServerSettings
     static: StaticSettings
     database: DatabaseSettings
+    data: DataSettings = Field(default_factory=DataSettings)
     codex: CodexSettings
     antigravity: AntigravitySettings = Field(default_factory=AntigravitySettings)
     grok: GrokSettings = Field(default_factory=GrokSettings)
