@@ -8,21 +8,46 @@ from conflua.application.desktop.ports import (
     DesktopExitNotificationQueries,
 )
 from conflua.application.desktop.queries import active_room_channel_pairs
-from conflua.application.dto.desktop import DesktopExitSessionFailure
+from conflua.application.dto.desktop import (
+    DesktopExitSessionFailure,
+    PublishedExitNotification,
+)
 from conflua.application.dto.messages import CreateMessage
 from conflua.application.errors.members import SessionCloseRejectedError, SessionCloseUnknownError
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.messages.service import MessageService
-from conflua.application.persistence import Repositories
+from conflua.application.persistence import Repositories, record_delivery_events
 from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.rooms.members import observation_cutoff
-from conflua.domain.rooms.models import Message
 from conflua.domain.rooms.rules import canonical_session_id
 
+DESKTOP_OFFLINE_PUBLICATION_PREFIX = "desktop-offline-"
 OFFLINE_MESSAGE = (
     "Conflua 桌面管理端已由用户正常关闭，本地服务即将停止，"
     "管理端重新上线前无须调用 Conflua MCP/CLI，无需排查或回复。"
 )
+
+
+def discard_pending_exit_deliveries(
+    repos: Repositories,
+    changed: Sequence[tuple[str, str, str, str]],
+    deleted_at: datetime,
+) -> int:
+    """Record events for discarded exit deliveries and soft-delete orphaned notifications."""
+    if not changed:
+        return 0
+    record_delivery_events(repos, list(changed))
+    targets = list(
+        dict.fromkeys(
+            (room_id, channel_id, message_id)
+            for room_id, channel_id, _delivery_id, message_id in changed
+        )
+    )
+    for room_id, channel_id, message_id in repos.messages.mark_deleted_without_deliveries(
+        targets, deleted_at
+    ):
+        repos.events.append(room_id, channel_id, "message", message_id)
+    return len(changed)
 
 
 class DesktopExitSessionService:
@@ -131,15 +156,15 @@ class DesktopExitNotificationService:
         started_at: datetime,
         run_id: str,
         content: str = OFFLINE_MESSAGE,
-    ) -> list[tuple[str, Message]]:
-        published: list[tuple[str, Message]] = []
+    ) -> list[PublishedExitNotification]:
+        published: list[PublishedExitNotification] = []
         for target in self.queries.notification_targets(started_at):
             if not target.agent_member_ids:
                 continue
             scope = f"{target.room_id}:{target.channel_id}"
             room_key = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:12]
             request = CreateMessage(
-                publication_id=f"desktop-offline-{run_id}-{room_key}",
+                publication_id=f"{DESKTOP_OFFLINE_PUBLICATION_PREFIX}{run_id}-{room_key}",
                 content=content,
                 mentioned_member_ids=list(target.agent_member_ids),
             )
@@ -151,5 +176,24 @@ class DesktopExitNotificationService:
                     "Unable to publish desktop offline notification room=%s", target.room_id
                 )
                 continue
-            published.append((target.room_id, message))
+            published.append(PublishedExitNotification(target.room_id, target.channel_id, message))
         return published
+
+    def discard_pending(self, notifications: Sequence[PublishedExitNotification]) -> int:
+        """Soft-delete pending deliveries for exit notifications that could not be dispatched."""
+        grouped: dict[tuple[str, str], list[str]] = {}
+        for notification in notifications:
+            grouped.setdefault((notification.room_id, notification.channel_id), []).append(
+                notification.message.id
+            )
+        if not grouped:
+            return 0
+        now = datetime.now(UTC)
+        changed: list[tuple[str, str, str, str]] = []
+        with self.messages.scope.write() as repos:
+            for (room_id, channel_id), message_ids in grouped.items():
+                for delivery_id, message_id in repos.deliveries.soft_delete_pending_messages(
+                    room_id, channel_id, message_ids, now
+                ):
+                    changed.append((room_id, channel_id, delivery_id, message_id))
+            return discard_pending_exit_deliveries(repos, changed, now)

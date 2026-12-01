@@ -61,6 +61,16 @@ class DeliveryRepository(Protocol):
     def soft_delete_pending(
         self, room_id: str, *, channel_id: str | None, deleted_at: datetime
     ) -> None: ...
+    def soft_delete_pending_messages(
+        self,
+        room_id: str,
+        channel_id: str,
+        message_ids: Sequence[str],
+        deleted_at: datetime,
+    ) -> list[tuple[str, str]]: ...
+    def soft_delete_pending_by_publication_prefix(
+        self, publication_prefix: str, deleted_at: datetime
+    ) -> list[tuple[str, str, str, str]]: ...
     def soft_delete_by_channel(
         self, room_id: str, channel_id: str, deleted_at: datetime
     ) -> None: ...

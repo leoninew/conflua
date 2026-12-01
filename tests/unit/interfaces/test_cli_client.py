@@ -1118,3 +1118,65 @@ def test_cli_uses_runtime_endpoint_only_when_frozen_and_unconfigured(
     assert main(["--base-url", "http://explicit-conflua", "room", "list"], opener=open_request) == 0
     assert calls[-1] == "http://explicit-conflua/api/room"
     capsys.readouterr()
+
+
+def test_client_reports_conflua_exited_without_retry_guidance_when_desktop_stopped() -> None:
+    def refuse_connection(request: Request, *, timeout: float) -> HttpResponse:
+        raise URLError(ConnectionRefusedError(10061, "Connection refused"))
+
+    session_client = ConfluaClient(
+        "http://127.0.0.1:9081",
+        opener=refuse_connection,
+        session_id="sess-1",
+        channel_id="ch-1",
+        desktop_exited=lambda: True,
+    )
+    with pytest.raises(ConfluaClientError) as publish_exc:
+        session_client.message_publish("pub-1", "hello", ["user-1"])
+    assert publish_exc.value.exit_code == 5
+    assert publish_exc.value.error == {
+        "code": "conflua_exited",
+        "message": "Conflua 已退出。请等应用重新打开后再发布，无需排查或反复重试。",
+        "outcome": "rejected",
+    }
+
+    direct_client = ConfluaClient(
+        "http://localhost:9081",
+        opener=refuse_connection,
+        channel_id="ch-1",
+        desktop_exited=lambda: True,
+    )
+    with pytest.raises(ConfluaClientError) as direct_publish_exc:
+        direct_client.message_publish("pub-2", "hello", ["member-1"])
+    assert direct_publish_exc.value.error["message"] == (
+        "Conflua 已退出。请等应用重新打开后再发布，无需排查或反复重试。"
+    )
+    assert direct_publish_exc.value.error["outcome"] == "rejected"
+
+    with pytest.raises(ConfluaClientError) as read_exc:
+        direct_client.room_list()
+    assert read_exc.value.error == {
+        "code": "conflua_exited",
+        "message": "Conflua 已退出。请等应用重新打开后再试，无需排查或反复重试。",
+    }
+
+    remote_client = ConfluaClient(
+        "http://example.com:9081",
+        opener=refuse_connection,
+        channel_id="ch-1",
+        desktop_exited=lambda: True,
+    )
+    with pytest.raises(ConfluaClientError) as remote_exc:
+        remote_client.message_publish("pub-3", "hello", ["member-1"])
+    assert remote_exc.value.error["code"] == "transport_error"
+    assert remote_exc.value.error["outcome"] == "unknown"
+
+    running_client = ConfluaClient(
+        "http://127.0.0.1:9081",
+        opener=refuse_connection,
+        channel_id="ch-1",
+        desktop_exited=lambda: False,
+    )
+    with pytest.raises(ConfluaClientError) as running_exc:
+        running_client.message_publish("pub-4", "hello", ["member-1"])
+    assert running_exc.value.error["code"] == "transport_error"

@@ -26,7 +26,11 @@ from conflua.infrastructure.persistence.schema.mappers import (
     delivery_to_model,
     delivery_values,
 )
-from conflua.infrastructure.persistence.schema.models import DeliveryRecord, insertion_order
+from conflua.infrastructure.persistence.schema.models import (
+    DeliveryRecord,
+    MessageRecord,
+    insertion_order,
+)
 
 
 class SQLAlchemyDeliveryRepository(SQLAlchemyRepository):
@@ -136,6 +140,60 @@ class SQLAlchemyDeliveryRepository(SQLAlchemyRepository):
             statement = statement.where(DeliveryRecord.channel_id == channel_id)
         self.execute(
             statement.values(is_deleted=True, deleted_at=deleted_at, updated_at=deleted_at)
+        )
+
+    def soft_delete_pending_messages(
+        self,
+        room_id: str,
+        channel_id: str,
+        message_ids: Sequence[str],
+        deleted_at: datetime,
+    ) -> list[tuple[str, str]]:
+        if not message_ids:
+            return []
+        return self.returning_tuples(
+            update(DeliveryRecord)
+            .where(
+                DeliveryRecord.room_id == room_id,
+                DeliveryRecord.channel_id == channel_id,
+                DeliveryRecord.message_id.in_(list(message_ids)),
+                DeliveryRecord.status == "pending",
+                (DeliveryRecord.is_deleted == false()),
+            )
+            .values(is_deleted=True, deleted_at=deleted_at, updated_at=deleted_at)
+            .returning(DeliveryRecord.id, DeliveryRecord.message_id)
+        )
+
+    def soft_delete_pending_by_publication_prefix(
+        self, publication_prefix: str, deleted_at: datetime
+    ) -> list[tuple[str, str, str, str]]:
+        if not publication_prefix:
+            return []
+        matching_message = (
+            select(MessageRecord.id)
+            .where(
+                MessageRecord.room_id == DeliveryRecord.room_id,
+                MessageRecord.channel_id == DeliveryRecord.channel_id,
+                MessageRecord.id == DeliveryRecord.message_id,
+                MessageRecord.publication_id.startswith(publication_prefix, autoescape=True),
+            )
+            .correlate(DeliveryRecord)
+            .exists()
+        )
+        return self.returning_tuples(
+            update(DeliveryRecord)
+            .where(
+                DeliveryRecord.status == "pending",
+                (DeliveryRecord.is_deleted == false()),
+                matching_message,
+            )
+            .values(is_deleted=True, deleted_at=deleted_at, updated_at=deleted_at)
+            .returning(
+                DeliveryRecord.room_id,
+                DeliveryRecord.channel_id,
+                DeliveryRecord.id,
+                DeliveryRecord.message_id,
+            )
         )
 
     def soft_delete_by_channel(self, room_id: str, channel_id: str, deleted_at: datetime) -> None:

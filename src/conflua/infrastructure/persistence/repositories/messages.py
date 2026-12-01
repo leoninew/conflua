@@ -14,6 +14,7 @@ from conflua.infrastructure.persistence.schema.mappers import (
     message_group_mention_from_model,
 )
 from conflua.infrastructure.persistence.schema.models import (
+    DeliveryRecord,
     MessageGroupMentionRecord,
     MessageMentionRecord,
     MessageRecipientRecord,
@@ -321,6 +322,35 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
             .returning(MessageRecord.id)
         )
         return len(removed)
+
+    def mark_deleted_without_deliveries(
+        self, targets: Sequence[tuple[str, str, str]], deleted_at: datetime
+    ) -> list[tuple[str, str, str]]:
+        if not targets:
+            return []
+        has_delivery = (
+            select(DeliveryRecord.id)
+            .where(
+                DeliveryRecord.room_id == MessageRecord.room_id,
+                DeliveryRecord.channel_id == MessageRecord.channel_id,
+                DeliveryRecord.message_id == MessageRecord.id,
+                (DeliveryRecord.is_deleted == false()),
+            )
+            .correlate(MessageRecord)
+            .exists()
+        )
+        return self.returning_tuples(
+            update(MessageRecord)
+            .where(
+                tuple_(MessageRecord.room_id, MessageRecord.channel_id, MessageRecord.id).in_(
+                    list(dict.fromkeys(targets))
+                ),
+                (MessageRecord.is_deleted == false()),
+                ~has_delivery,
+            )
+            .values(is_deleted=True, deleted_at=deleted_at, updated_at=deleted_at)
+            .returning(MessageRecord.room_id, MessageRecord.channel_id, MessageRecord.id)
+        )
 
     def visible_message_ids(
         self,

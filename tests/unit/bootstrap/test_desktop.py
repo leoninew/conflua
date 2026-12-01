@@ -14,7 +14,7 @@ import pytest
 from fastapi import FastAPI
 from pytest import MonkeyPatch
 
-from conflua.application.dto.desktop import DesktopExitSessionFailure
+from conflua.application.dto.desktop import DesktopExitSessionFailure, PublishedExitNotification
 from conflua.bootstrap import desktop
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.desktop import LocalApiServer
@@ -122,14 +122,16 @@ def test_local_api_server_releases_listener_when_app_creation_fails(
     listener.close.assert_called_once()
 
 
-@pytest.mark.parametrize("scenario", ["claimed", "unclaimed", "empty", "read-error"])
+@pytest.mark.parametrize("scenario", ["claimed", "unclaimed", "empty", "read-error", "stopped"])
 def test_exit_notifications_bound_wait_without_waiting_for_receipts(
     monkeypatch: MonkeyPatch, scenario: str
 ) -> None:
     notification = Mock(id="offline-message")
+    published_item = PublishedExitNotification("room-one", "channel-api", notification)
     notifications = Mock()
-    notifications.publish.return_value = [] if scenario == "empty" else [("room-one", notification)]
+    notifications.publish.return_value = [] if scenario == "empty" else [published_item]
     queries = Mock()
+    queries.for_channel.return_value = queries
     if scenario == "read-error":
         queries.message.side_effect = RuntimeError("database read failed")
     else:
@@ -152,17 +154,29 @@ def test_exit_notifications_bound_wait_without_waiting_for_receipts(
     monkeypatch.setattr(desktop, "logger", logger)
     started_at = datetime(2026, 11, 12, tzinfo=UTC)
 
-    desktop._publish_exit_notifications(Mock(), started_at, "run-one", "offline")
+    desktop._publish_exit_notifications(
+        Mock(),
+        started_at,
+        "run-one",
+        "offline",
+        stop_requested=(lambda: True) if scenario == "stopped" else None,
+    )
 
     notifications.publish.assert_called_once_with(
         started_at=started_at, run_id="run-one", content="offline"
     )
+    if scenario != "empty":
+        queries.for_channel.assert_called_with("channel-api")
     assert queries.message.call_count == (
         0 if scenario == "empty" else 2 if scenario == "claimed" else 1
     )
     assert sleep.call_count == (1 if scenario == "claimed" else 0)
-    assert logger.warning.call_count == (1 if scenario == "unclaimed" else 0)
+    assert logger.warning.call_count == (1 if scenario in ("unclaimed", "stopped") else 0)
     assert logger.exception.call_count == (1 if scenario == "read-error" else 0)
+    if scenario in ("unclaimed", "stopped"):
+        notifications.discard_pending.assert_called_once_with([published_item])
+    else:
+        notifications.discard_pending.assert_not_called()
 
 
 def test_desktop_modules_do_not_import_pywebview_until_startup() -> None:
@@ -434,7 +448,7 @@ def test_desktop_exit_falls_back_to_native_confirmation(
         assert exit_window.close() is True
 
 
-@pytest.mark.parametrize("action", ["close-sessions", "keep-sessions", "force"])
+@pytest.mark.parametrize("action", ["close-sessions", "keep-sessions", "default-keep", "force"])
 def test_desktop_exit_bridge_closes_asynchronously(
     exit_window: SimpleNamespace, monkeypatch: MonkeyPatch, action: str
 ) -> None:
@@ -448,8 +462,10 @@ def test_desktop_exit_bridge_closes_asynchronously(
         result = exit_window.bridge.force_exit()
     elif action == "keep-sessions":
         result = exit_window.bridge.confirm_exit(False)
-    else:
+    elif action == "default-keep":
         result = exit_window.bridge.confirm_exit()
+    else:
+        result = exit_window.bridge.confirm_exit(True)
 
     assert result == {"status": "closing", "failures": []}
     assert (
@@ -457,7 +473,7 @@ def test_desktop_exit_bridge_closes_asynchronously(
         == sessions.close_active_sessions.call_count
         == int(action == "close-sessions")
     )
-    assert exit_window.notifications.call_count == int(action == "keep-sessions")
+    assert exit_window.notifications.call_count == int(action in ("keep-sessions", "default-keep"))
     exit_window.confirmed.assert_called_once_with()
     exit_window.window.destroy.assert_not_called()
     interval, destroy = exit_window.timer.call_args.args

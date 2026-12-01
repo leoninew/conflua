@@ -636,8 +636,9 @@ export default {
   },
   desktopExit: {
     title: "Exit Conflua",
-    confirm: "There are {count} active agent sessions currently running. Exit Conflua?",
-    closeSessions: "Close all active sessions on exit",
+    confirm:
+      "There are {count} active sessions. Exiting will stop the local service, and running managed tasks may be interrupted.",
+    closeSessions: "Close active sessions on exit",
     confirmAction: "Exit",
     exiting: "Exiting...",
     partial: "Some active sessions could not be closed. Check their status below, or exit anyway.",

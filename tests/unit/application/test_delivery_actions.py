@@ -1,6 +1,7 @@
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import MagicMock, Mock, call
 
 import pytest
@@ -76,6 +77,7 @@ def delivery_repo() -> Mock:
     repo.defer_delivery.return_value = changed
     repo.delivery_note.return_value = changed
     repo.interrupt_submitting.return_value = []
+    repo.soft_delete_pending_by_publication_prefix.return_value = []
     repo.confirm_input.return_value = []
     repo.confirm_queue.return_value = []
     return repo
@@ -343,7 +345,128 @@ def test_recovery_does_not_attempt_external_resubmission(
 ) -> None:
     DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).recover()
     delivery_repo.interrupt_submitting.assert_called_once()
+    delivery_repo.soft_delete_pending_by_publication_prefix.assert_called_once()
     assert queue_driver.mock_calls == []
+
+
+def test_recovery_discards_stale_desktop_offline_pending_deliveries(tmp_path: Path) -> None:
+    from conflua.infrastructure.persistence.dependencies import (
+        create_database,
+        create_repository_scope,
+    )
+    from conflua.infrastructure.persistence.schema.models import (
+        ChannelRecord,
+        DeliveryRecord,
+        MemberRecord,
+        MessageRecord,
+        RoomRecord,
+        SessionRecord,
+    )
+
+    database = create_database(tmp_path / "recover-offline.db")
+    room = "0000000000230"
+    channel = "0000000000231"
+    session_id = "00000000-0000-0000-0000-000000000232"
+    now = datetime.now(UTC)
+    with database.write() as session:
+        session.add(
+            RoomRecord(
+                id=room,
+                workspace_path="/project/recover",
+                raw_workspace_path="/project/recover",
+                name="Recover",
+                description="",
+            )
+        )
+        session.flush()
+        session.add(
+            ChannelRecord(
+                id=channel,
+                room_id=room,
+                name="default",
+                is_default=True,
+                workspace_kind="existing",
+                status="active",
+            )
+        )
+        session.add(
+            SessionRecord(
+                id=session_id,
+                room_id=room,
+                name="grok",
+                provider="grok",
+                presence="busy",
+            )
+        )
+        session.flush()
+        session.add(
+            MemberRecord(
+                id="human-1",
+                name="用户",
+                room_id=room,
+                channel_id=channel,
+                session_id=None,
+                kind="human",
+                initials="用",
+                presence="available",
+                activity="",
+                activity_source="user",
+            )
+        )
+        session.add(
+            MemberRecord(
+                id="agent-1",
+                name="Grok",
+                room_id=room,
+                channel_id=channel,
+                session_id=session_id,
+                kind="agent",
+                initials="G",
+                presence="busy",
+                activity="",
+                activity_source="grok",
+            )
+        )
+        session.flush()
+        for msg_id, seq, pub_id, d_id, client_id in (
+            ("msg-normal", 1, "normal-pub-1", "del-normal", "client-normal"),
+            ("msg-offline", 2, "desktop-offline-run1-abc", "del-offline", "client-offline"),
+        ):
+            session.add(
+                MessageRecord(
+                    id=msg_id,
+                    room_id=room,
+                    channel_id=channel,
+                    seq=seq,
+                    publisher_id="human-1",
+                    publication_id=pub_id,
+                    content=msg_id,
+                    created_at=now,
+                )
+            )
+            session.flush()
+            session.add(
+                DeliveryRecord(
+                    id=d_id,
+                    room_id=room,
+                    channel_id=channel,
+                    message_id=msg_id,
+                    target_member_id="agent-1",
+                    target_session_id=session_id,
+                    client_message_id=client_id,
+                    status="pending",
+                )
+            )
+
+    scope = create_repository_scope(database)
+    DeliveryService(scope, Mock(spec=DeliveryDriver), logging.getLogger("tests.delivery")).recover()
+
+    with scope.read() as repos:
+        pending = repos.deliveries.pending_candidates(frozenset(), now)
+        assert [item[2].id for item in pending] == ["del-normal"]
+        assert repos.messages.message(room, channel, "msg-normal") is not None
+        assert repos.messages.message(room, channel, "msg-offline") is None
+    database.close()
 
 
 def test_receipt_observation_continues_to_an_older_page_without_resubmitting(

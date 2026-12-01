@@ -153,6 +153,52 @@ def clear_runtime_endpoint(user_root: Path, *, pid: int | None = None) -> None:
             target.unlink(missing_ok=True)
 
 
+def is_desktop_lock_held(user_root: Path) -> bool:
+    """Return whether a live Conflua desktop instance currently holds ``desktop.lock``."""
+    path = user_root / LOCK_FILENAME
+    if not path.is_file():
+        return False
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            if os.fstat(fd).st_size == 0:
+                return False
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return True
+            with suppress(OSError):
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            return False
+        import fcntl
+
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        with suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def is_desktop_exited(user_root: Path) -> bool:
+    """Return whether a desktop instance previously ran under ``user_root`` and has exited."""
+    if read_runtime_endpoint(user_root) is not None:
+        return False
+    if not (user_root / LOCK_FILENAME).is_file():
+        return False
+    return not is_desktop_lock_held(user_root)
+
+
 def read_runtime_endpoint(user_root: Path) -> str | None:
     """Return the active desktop base URL if ``runtime.json`` references a live PID."""
     target = user_root / RUNTIME_FILENAME

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import errno
 import json
 import math
 import mimetypes
-from collections.abc import Mapping
+import sys
+from collections.abc import Callable, Mapping
 from http.client import HTTPException
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast
@@ -53,6 +55,49 @@ _MODEL_RECOVERY_MESSAGES = {
     "check_grok_cli": "无法启动 Grok Build CLI，请检查配置的可执行文件路径和执行权限",
     "check_grok_login": "Grok Build 认证失败，请检查 CLI 登录状态",
 }
+_DESKTOP_EXITED_PUBLISH_MESSAGE = "Conflua 已退出。请等应用重新打开后再发布，无需排查或反复重试。"
+_DESKTOP_EXITED_MESSAGE = "Conflua 已退出。请等应用重新打开后再试，无需排查或反复重试。"
+
+
+def _is_loopback_url(base_url: str) -> bool:
+    try:
+        hostname = urlsplit(base_url).hostname
+    except ValueError:
+        return False
+    return hostname in {"127.0.0.1", "localhost", "::1"}
+
+
+def _is_connection_refused(exc: BaseException) -> bool:
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ConnectionRefusedError):
+            return True
+        if isinstance(current, OSError) and (
+            current.errno == errno.ECONNREFUSED
+            or (sys.platform == "win32" and getattr(current, "winerror", None) == 10061)
+        ):
+            return True
+        reason = getattr(current, "reason", None)
+        if isinstance(reason, BaseException):
+            current = reason
+            continue
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _desktop_exited_message(method: str, path: str) -> str:
+    if method.upper() == "POST" and path.rstrip("/").endswith("/message"):
+        return _DESKTOP_EXITED_PUBLISH_MESSAGE
+    return _DESKTOP_EXITED_MESSAGE
+
+
+def _default_desktop_exited() -> bool:
+    from conflua.bootstrap.desktop_runtime import is_desktop_exited
+    from conflua.bootstrap.paths import user_data_root
+
+    return is_desktop_exited(user_data_root())
 
 
 class ConfluaClient:
@@ -65,6 +110,7 @@ class ConfluaClient:
         session_id: str | None = None,
         channel_id: str | None = None,
         validate_url: bool = True,
+        desktop_exited: Callable[[], bool] | None = None,
     ) -> None:
         if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
             raise ConfluaClientError(2, "invalid_timeout", "HTTP 超时必须为大于 0 的有限数值")
@@ -73,6 +119,12 @@ class ConfluaClient:
         self.session_id = session_id
         self.channel_id = channel_id
         self.opener = opener or cast(RequestOpener, build_opener(NoRedirectHandler()).open)
+        if desktop_exited is not None:
+            self._desktop_exited = desktop_exited
+        elif opener is None:
+            self._desktop_exited = _default_desktop_exited
+        else:
+            self._desktop_exited = lambda: False
 
     def for_session(self, session_id: str) -> ConfluaClient:
         return ConfluaClient(
@@ -82,6 +134,7 @@ class ConfluaClient:
             session_id=session_id,
             channel_id=self.channel_id,
             validate_url=False,
+            desktop_exited=self._desktop_exited,
         )
 
     def for_channel(self, channel_id: str) -> ConfluaClient:
@@ -92,6 +145,7 @@ class ConfluaClient:
             session_id=self.session_id,
             channel_id=channel_id,
             validate_url=False,
+            desktop_exited=self._desktop_exited,
         )
 
     def _message_id(self, message_id: str | None, message_seq: int | None) -> str:
@@ -197,6 +251,18 @@ class ConfluaClient:
                 outcome="unknown" if is_write else None,
             ) from exc
         except (URLError, OSError, HTTPException) as exc:
+            if (
+                _is_connection_refused(exc)
+                and _is_loopback_url(base_url)
+                and self._desktop_exited()
+            ):
+                raise ConfluaClientError(
+                    5,
+                    "conflua_exited",
+                    _desktop_exited_message(method, path),
+                    request_id=request_id,
+                    outcome="rejected" if is_write else None,
+                ) from exc
             raise ConfluaClientError(
                 5,
                 "transport_error",
@@ -1075,7 +1141,18 @@ class ConfluaClient:
                 "message_reply_selector_invalid",
                 "reply_to_message_id 与 reply_to_message_seq 不能同时指定",
             )
-        publisher = self._member_id(as_member) if self.session_id else as_member
+        try:
+            publisher = self._member_id(as_member) if self.session_id else as_member
+        except ConfluaClientError as exc:
+            if exc.error.get("code") == "conflua_exited":
+                raise ConfluaClientError(
+                    exc.exit_code,
+                    "conflua_exited",
+                    _DESKTOP_EXITED_PUBLISH_MESSAGE,
+                    request_id=exc.request_id,
+                    outcome="rejected",
+                ) from exc
+            raise
         path = self._member_path(publisher) if publisher is not None else self._channel_path()
         body: dict[str, object] = {
             "publicationId": publication_id,

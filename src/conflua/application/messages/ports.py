@@ -37,6 +37,9 @@ class MessageRepository(Protocol):
     def mark_deleted_by_channel(
         self, room_id: str, channel_id: str, deleted_at: datetime
     ) -> int: ...
+    def mark_deleted_without_deliveries(
+        self, targets: Sequence[tuple[str, str, str]], deleted_at: datetime
+    ) -> list[tuple[str, str, str]]: ...
     def visible_message_ids(
         self,
         room_id: str,

@@ -73,7 +73,7 @@ describe("DesktopExitDialog and desktopExit bridge", () => {
     await expect(cancelDesktopExit()).resolves.toBeUndefined();
   });
 
-  it("handles default checked closeSessions, partial failures, forceExit fallback, and cancel", async () => {
+  it("handles default unchecked closeSessions, partial failures, forceExit fallback, and cancel", async () => {
     const confirm_exit = vi.fn();
     const force_exit = vi.fn();
     const cancel_exit = vi.fn().mockResolvedValue({ status: "cancelled" });
@@ -92,9 +92,10 @@ describe("DesktopExitDialog and desktopExit bridge", () => {
       expect(win.__confluaRequestDesktopExit?.({ activeSessionCount: 2 })).toBe(true);
       expect(dialog.open.value).toBe(true);
       expect(dialog.activeSessionCount.value).toBe(2);
-      expect(dialog.closeSessions.value).toBe(true);
+      expect(dialog.closeSessions.value).toBe(false);
       expect(dialog.allowForceExit.value).toBe(false);
 
+      dialog.closeSessions.value = true;
       const failures = [
         {
           sessionId: "sess-1",
@@ -131,8 +132,7 @@ describe("DesktopExitDialog and desktopExit bridge", () => {
       expect(cancel_exit).toHaveBeenCalledOnce();
 
       expect(win.__confluaRequestDesktopExit?.({ activeSessionCount: 1 })).toBe(true);
-      expect(dialog.closeSessions.value).toBe(true);
-      dialog.closeSessions.value = false;
+      expect(dialog.closeSessions.value).toBe(false);
       confirm_exit.mockResolvedValueOnce({ status: "partial" });
       await dialog.confirmExit();
       expect(confirm_exit).toHaveBeenLastCalledWith(false);

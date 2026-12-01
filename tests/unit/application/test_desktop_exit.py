@@ -227,11 +227,12 @@ def test_exit_notifications_build_direct_requests_with_stable_publication_ids() 
 
     queries.notification_targets.assert_called_once_with(started_at)
     assert len(published) == 1
-    assert published[0][0] == "conflua"
+    assert published[0].room_id == "conflua"
+    assert published[0].channel_id == "channel-default"
     messages.post_message.assert_called_once()
     room_id, request = messages.post_message.call_args.args
     assert room_id == "conflua"
-    assert published[0][1] is messages.post_message.return_value
+    assert published[0].message is messages.post_message.return_value
     assert request.content == OFFLINE_MESSAGE
     assert native_message("zh-CN", "offline") == OFFLINE_MESSAGE
     assert request.mentioned_member_ids == ["coordinator", "test-worker"]
@@ -260,7 +261,8 @@ def test_exit_notification_failure_does_not_skip_other_rooms() -> None:
     published = service.publish(started_at=datetime(2026, 11, 12, tzinfo=UTC), run_id="run-1")
 
     assert len(published) == 1
-    assert published[0][0] == "second-room"
+    assert published[0].room_id == "second-room"
+    assert published[0].channel_id == "channel-api"
     assert [call.args[0] for call in messages.post_message.call_args_list] == [
         "first-room",
         "second-room",
@@ -451,4 +453,124 @@ def test_exit_notification_reader_targets_only_busy_bound_agents(tmp_path: Path)
     assert reader.notification_targets(started_at) == [
         ShutdownNotificationTarget(room, (busy_member,), active_channel)
     ]
+    database.close()
+
+
+def test_discard_pending_exit_notifications_removes_pending_only_and_cleans_orphans(
+    tmp_path: Path,
+) -> None:
+    from conflua.application.rooms.queries import RoomReader
+    from conflua.infrastructure.persistence.schema.models import DeliveryRecord
+
+    database = create_database(tmp_path / "desktop-offline-discard.db")
+    room = "0000000000220"
+    channel = "0000000000221"
+    other_channel = "0000000000222"
+    started_at = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    after_start = datetime(2026, 12, 1, 10, 1, tzinfo=UTC)
+    with database.write() as session:
+        session.add(
+            RoomRecord(
+                id=room,
+                workspace_path="/project/discard",
+                raw_workspace_path="/project/discard",
+                name="Discard",
+                description="",
+            )
+        )
+        session.flush()
+        for ch_id, is_default in ((channel, True), (other_channel, False)):
+            session.add(
+                ChannelRecord(
+                    id=ch_id,
+                    room_id=room,
+                    name=ch_id,
+                    is_default=is_default,
+                    workspace_kind="existing",
+                    status="active",
+                )
+            )
+        for idx, (ch_id, sess_id, kind) in enumerate(
+            [
+                (channel, None, "human"),
+                (channel, "00000000-0000-0000-0000-000000000201", "agent"),
+                (other_channel, None, "human"),
+                (other_channel, "00000000-0000-0000-0000-000000000202", "agent"),
+                (other_channel, "00000000-0000-0000-0000-000000000203", "agent"),
+            ]
+        ):
+            if sess_id is not None:
+                session.add(
+                    SessionRecord(
+                        id=sess_id,
+                        room_id=room,
+                        name=sess_id,
+                        provider="grok",
+                        presence="busy",
+                    )
+                )
+            session.flush()
+            session.add(
+                MemberRecord(
+                    id=f"00000000004{idx:02}",
+                    name=f"m{idx}",
+                    room_id=room,
+                    channel_id=ch_id,
+                    session_id=sess_id,
+                    kind=kind,
+                    initials="M",
+                    presence="busy" if kind == "agent" else "available",
+                    activity="",
+                    activity_source="user" if kind == "human" else "grok",
+                )
+            )
+        session.flush()
+        for idx, (ch_id, pub_id) in enumerate(
+            ((channel, "0000000000400"), (other_channel, "0000000000402")), start=1
+        ):
+            session.add(
+                MessageRecord(
+                    id=f"000000000050{idx}",
+                    room_id=room,
+                    channel_id=ch_id,
+                    seq=idx,
+                    publisher_id=pub_id,
+                    content="go",
+                    created_at=after_start,
+                )
+            )
+
+    scope = create_repository_scope(database)
+    service = DesktopExitNotificationService(
+        DesktopExitNotificationReader(scope),
+        MessageService(scope),
+        getLogger("tests.desktop-exit"),
+    )
+    published = service.publish(started_at=started_at, run_id="run-discard")
+    assert len(published) == 2
+
+    # Mark one delivery on other_channel as received while leaving the other pending
+    other_item = next(item for item in published if item.channel_id == other_channel)
+    other_msg = other_item.message
+    with database.write() as session:
+        first_delivery = session.scalars(
+            select(DeliveryRecord)
+            .where(DeliveryRecord.message_id == other_msg.id)
+            .order_by(DeliveryRecord.id)
+        ).first()
+        assert first_delivery is not None
+        first_delivery.status = "received"
+
+    discarded = service.discard_pending(published)
+    assert discarded == 2
+
+    reader = RoomReader(scope)
+    assert reader.for_channel(channel).snapshot(room).messages[0].id == "0000000000501"
+    assert len(reader.for_channel(channel).snapshot(room).messages) == 1
+    assert [m.id for m in reader.for_channel(other_channel).snapshot(room).messages] == [
+        "0000000000502",
+        other_msg.id,
+    ]
+    with scope.read() as repos:
+        assert repos.deliveries.pending_candidates(frozenset(), datetime.now(UTC)) == []
     database.close()

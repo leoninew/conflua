@@ -9,6 +9,8 @@ from conflua.bootstrap.desktop_runtime import (
     DesktopInstanceAlreadyRunningError,
     DesktopInstanceLock,
     clear_runtime_endpoint,
+    is_desktop_exited,
+    is_desktop_lock_held,
     is_process_alive,
     read_runtime_endpoint,
     write_runtime_endpoint,
@@ -66,3 +68,25 @@ def test_clear_runtime_endpoint_only_removes_owned_pid(
 
     clear_runtime_endpoint(tmp_path, pid=1234)
     assert read_runtime_endpoint(tmp_path) is None
+
+
+def test_is_desktop_exited_distinguishes_running_never_run_and_exited(tmp_path: Path) -> None:
+    assert is_desktop_lock_held(tmp_path) is False
+    assert is_desktop_exited(tmp_path) is False
+
+    lock = DesktopInstanceLock(tmp_path)
+    with lock:
+        assert is_desktop_lock_held(tmp_path) is True
+        assert is_desktop_exited(tmp_path) is False
+        write_runtime_endpoint(tmp_path, "http://127.0.0.1:9085")
+        assert is_desktop_exited(tmp_path) is False
+
+    assert is_desktop_lock_held(tmp_path) is False
+    # Live runtime.json still reports not exited until cleared or PID dead
+    assert is_desktop_exited(tmp_path) is False
+
+    clear_runtime_endpoint(tmp_path)
+    assert is_desktop_exited(tmp_path) is True
+
+    write_runtime_endpoint(tmp_path, "http://127.0.0.1:9085", pid=999999999)
+    assert is_desktop_exited(tmp_path) is True

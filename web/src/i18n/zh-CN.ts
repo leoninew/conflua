@@ -608,8 +608,8 @@ export default {
   },
   desktopExit: {
     title: "退出 Conflua",
-    confirm: "当前仍有 {count} 个活跃智能体会话正在运行，确定退出 Conflua 吗？",
-    closeSessions: "同时关闭所有活跃会话",
+    confirm: "当前有 {count} 个活跃会话。退出将停止本地服务，正在运行的托管任务可能中断。",
+    closeSessions: "退出时同时关闭活跃会话",
     confirmAction: "退出",
     exiting: "正在退出…",
     partial: "部分活跃会话未能关闭，你可以检查以下会话状态，或选择仍要退出。",

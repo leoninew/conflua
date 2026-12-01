@@ -5,6 +5,10 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from conflua.application.delivery.ports import DeliveryCoordinator, DeliveryDriver
+from conflua.application.desktop.service import (
+    DESKTOP_OFFLINE_PUBLICATION_PREFIX,
+    discard_pending_exit_deliveries,
+)
 from conflua.application.dto.delivery import (
     ActivationWork,
     ClaimedDelivery,
@@ -66,9 +70,14 @@ class DeliveryService(DeliveryCoordinator):
         self.unavailable_queue_sessions: set[str] = set()
 
     def recover(self) -> None:
+        now = datetime.now(UTC)
         with self.scope.write() as repos:
-            changed = repos.deliveries.interrupt_submitting(datetime.now(UTC))
+            changed = repos.deliveries.interrupt_submitting(now)
             record_delivery_events(repos, changed)
+            discarded = repos.deliveries.soft_delete_pending_by_publication_prefix(
+                DESKTOP_OFFLINE_PUBLICATION_PREFIX, now
+            )
+            discard_pending_exit_deliveries(repos, discarded, now)
 
     def unconfirmed_inputs(self) -> dict[str, set[str]]:
         with self.scope.read() as repos:

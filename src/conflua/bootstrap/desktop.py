@@ -236,7 +236,7 @@ class DesktopExitBridge:
         self._exit_in_progress = False
         self._exit_dialog_open = False
 
-    def confirm_exit(self, close_sessions: bool = True) -> dict[str, Any]:
+    def confirm_exit(self, close_sessions: bool = False) -> dict[str, Any]:
         if self._begin_exit():
             try:
                 if close_sessions:
@@ -450,7 +450,11 @@ def run_desktop(
                 if database is not None:
                     try:
                         _publish_exit_notifications(
-                            database, started_at, run_id, native_message(language, "offline")
+                            database,
+                            started_at,
+                            run_id,
+                            native_message(language, "offline"),
+                            exit_bridge._is_close_confirmed,
                         )
                     except Exception:
                         logger.exception("Unable to finish desktop exit notifications")
@@ -558,37 +562,43 @@ def _publish_exit_notifications(
     started_at: datetime,
     run_id: str,
     content: str,
+    stop_requested: Callable[[], bool] | None = None,
 ) -> None:
     scope = create_repository_scope(database)
-    notifications = DesktopExitNotificationService(
+    service = DesktopExitNotificationService(
         DesktopExitNotificationReader(scope),
         MessageService(scope),
         logger,
-    ).publish(started_at=started_at, run_id=run_id, content=content)
+    )
+    notifications = service.publish(started_at=started_at, run_id=run_id, content=content)
     remaining = list(notifications)
     queries = RoomReader(scope)
     deadline = time.monotonic() + EXIT_NOTIFICATION_SUBMISSION_TIMEOUT_SECONDS
     while remaining:
-        for room_id, notification in remaining[:]:
+        for item in remaining[:]:
             try:
-                saved = queries.message(room_id, notification.id)
+                saved = queries.for_channel(item.channel_id).message(item.room_id, item.message.id)
             except Exception:
                 logger.exception(
                     "Unable to observe desktop exit notification room=%s message=%s",
-                    room_id,
-                    notification.id,
+                    item.room_id,
+                    item.message.id,
                 )
-                remaining.remove((room_id, notification))
+                remaining.remove(item)
                 continue
             if all(delivery.status != "pending" for delivery in saved.deliveries):
-                remaining.remove((room_id, notification))
+                remaining.remove(item)
         if not remaining:
             return
-        if time.monotonic() >= deadline:
+        if (stop_requested is not None and stop_requested()) or time.monotonic() >= deadline:
             logger.warning(
-                "Desktop exit notifications remain unclaimed: %s",
-                [(room_id, message.id) for room_id, message in remaining],
+                "Discarding unclaimed desktop exit notifications: %s",
+                [(item.room_id, item.message.id) for item in remaining],
             )
+            try:
+                service.discard_pending(remaining)
+            except Exception:
+                logger.exception("Unable to discard unclaimed desktop exit notifications")
             return
         time.sleep(0.05)
 

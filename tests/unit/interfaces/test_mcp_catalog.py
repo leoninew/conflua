@@ -443,3 +443,41 @@ def test_mcp_command_still_propagates_non_stdio_task_errors(
 
     with pytest.raises(ExceptionGroup, match="task"):
         cli_main(["--base-url", "http://unused", "mcp"])
+
+
+def test_mcp_message_publish_reports_conflua_exited_when_desktop_stopped() -> None:
+    from urllib.error import URLError
+
+    def refuse_connection(request: Request, *, timeout: float) -> HttpResponse:
+        raise URLError(ConnectionRefusedError(10061, "Connection refused"))
+
+    server = create_mcp_server(
+        ConfluaClient(
+            "http://127.0.0.1:9081",
+            10,
+            opener=refuse_connection,
+            session_id="session",
+            desktop_exited=lambda: True,
+        )
+    )
+    result = asyncio.run(
+        server.call_tool(
+            "message_publish",
+            {
+                "channel_id": "channel-default",
+                "publication_id": "pub-exited",
+                "content": "hello",
+                "mentioned_member_ids": ["member-user"],
+            },
+        )
+    )
+    assert isinstance(result, CallToolResult)
+    assert result.is_error is True
+    assert result.structured_content == {
+        "requestId": None,
+        "error": {
+            "code": "conflua_exited",
+            "message": "Conflua 已退出。请等应用重新打开后再发布，无需排查或反复重试。",
+            "outcome": "rejected",
+        },
+    }

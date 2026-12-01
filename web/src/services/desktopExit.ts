@@ -118,7 +118,7 @@ export function useDesktopExitDialog(options: DesktopExitDialogOptions = {}) {
   const forceTimeoutMs = options.forceTimeoutMs ?? DEFAULT_EXIT_FORCE_TIMEOUT_MS;
   const open = ref(false);
   const activeSessionCount = ref(0);
-  const closeSessions = ref(true);
+  const closeSessions = ref(false);
   const confirming = ref(false);
   const forcing = ref(false);
   const busy = computed(() => confirming.value || forcing.value);
@@ -145,7 +145,7 @@ export function useDesktopExitDialog(options: DesktopExitDialogOptions = {}) {
     }
     clearForceTimer();
     activeSessionCount.value = count;
-    closeSessions.value = true;
+    closeSessions.value = false;
     confirming.value = false;
     forcing.value = false;
     error.value = null;
