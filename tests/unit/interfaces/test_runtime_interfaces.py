@@ -5,6 +5,7 @@ import importlib.util
 import json
 import logging
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -20,10 +21,14 @@ from conflua.application.dto.members import SessionCandidate, SessionInfo, Sessi
 from conflua.application.dto.session_models import SessionModelOption
 from conflua.application.members.service import MemberService
 from conflua.application.preferences.service import PreferencesService
+from conflua.application.runtimes.ports import GrokRuntimeConfig
+from conflua.infrastructure.grok.driver import GrokRuntimeAdapter
 from conflua.infrastructure.preferences.store import FilePreferencesStore
+from conflua.infrastructure.runtimes.router import RuntimeRouter
 from conflua.interfaces.cli import _default_session_id, main
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.dto import ApiResult
+from conflua.interfaces.errors import ConfluaClientError
 from conflua.interfaces.http.capabilities.dependencies import get_capability_service
 from conflua.interfaces.http.capabilities.routes import router as capabilities_router
 from conflua.interfaces.http.exception_handlers import register_exception_handlers
@@ -186,6 +191,78 @@ def test_http_session_models_filter_and_full_catalog(tmp_path: Path) -> None:
         assert client.get("/api/session/models").json() == full.json()
 
 
+@pytest.mark.parametrize(
+    ("stderr", "recovery", "client_message"),
+    [
+        (None, "check_grok_cli", "无法启动 Grok Build CLI，请检查配置的可执行文件路径和执行权限"),
+        ("401: private token", "check_grok_login", "Grok Build 认证失败，请检查 CLI 登录状态"),
+        ("network error: private proxy", None, "Service Unavailable"),
+    ],
+)
+def test_grok_model_http_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stderr: str | None,
+    recovery: str | None,
+    client_message: str,
+) -> None:
+    config = GrokRuntimeConfig(command=(str(tmp_path / "private-missing-grok"), "agent"), timeout=5)
+    if stderr is not None:
+        monkeypatch.setattr(
+            subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 1, "", stderr))
+        )
+    grok = GrokRuntimeAdapter(conflua_url="http://testserver", config_provider=lambda: config)
+    router = RuntimeRouter({"grok": grok}, default_runtime="grok")
+    app = FastAPI()
+    app.state.logger = logging.getLogger("tests.grok-models")
+    app.state.preferences = Mock()
+    app.dependency_overrides[get_session_driver] = lambda: router
+    app.include_router(sessions_router, prefix="/api")
+    register_exception_handlers(app)
+
+    with TestClient(app) as client:
+        response = client.get("/api/session/models?runtime=grok")
+        assert response.status_code == 503
+        assert response.headers["X-Request-Id"]
+        assert response.json() == {
+            "code": "session_model_unavailable",
+            "error": "Service Unavailable",
+            "requestId": response.headers["X-Request-Id"],
+            **({"recovery": recovery} if recovery else {}),
+        }
+
+        def opener(request: Any, *, timeout: float) -> HttpResponse:
+            del timeout
+            res = client.request(
+                request.get_method(),
+                request.full_url.removeprefix("http://testserver"),
+                headers=dict(request.headers),
+                content=request.data,
+            )
+
+            class _Response:
+                status: int = res.status_code
+                headers: Mapping[str, str] = dict(res.headers)
+
+                def read(self) -> bytes:
+                    return res.content
+
+                def close(self) -> None:
+                    pass
+
+            return _Response()
+
+        api_client = ConfluaClient("http://testserver", opener=opener)
+        with pytest.raises(ConfluaClientError) as caught:
+            api_client.session_models("grok")
+        assert caught.value.error["code"] == "session_model_unavailable"
+        assert caught.value.error["message"] == client_message
+        if recovery:
+            assert caught.value.error["recovery"] == recovery
+        else:
+            assert "recovery" not in caught.value.error
+
+
 def test_cli_runtime_flags_forward_to_client(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -269,7 +346,6 @@ def test_cli_runtime_flags_forward_to_client(
 
 
 def test_mcp_accepts_runtime_parameters_for_antigravity() -> None:
-    from collections.abc import Mapping
     from dataclasses import dataclass
     from urllib.request import Request
 
@@ -405,7 +481,6 @@ def test_install_script_supports_agy_and_skips_missing_clients_with_warning(
 def test_mcp_covers_preferences_capabilities_group_preserve_and_antigravity_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from collections.abc import Mapping
     from dataclasses import dataclass
     from urllib.request import Request
 
@@ -659,6 +734,13 @@ def test_cli_atomic_session_preferences_capabilities_and_seq_commands(
                 "--codex-https-proxy",
                 "http://127.0.0.1:7890",
                 "--antigravity-https-proxy=",
+                "--grok-path",
+                "grok",
+                "--grok-permission",
+                "default",
+                "--grok-models",
+                "grok-build,grok-fast",
+                "--grok-https-proxy=",
             ]
         )
         == 0
@@ -750,6 +832,10 @@ def test_cli_atomic_session_preferences_capabilities_and_seq_commands(
             "antigravity_models": [],
             "codex_https_proxy": "http://127.0.0.1:7890",
             "antigravity_https_proxy": "",
+            "grok_path": "grok",
+            "grok_permission": "default",
+            "grok_models": ["grok-build", "grok-fast"],
+            "grok_https_proxy": "",
         },
     )
     assert calls[7] == ("preferences_apply_codex_proxy", (), {"confirmed": True})

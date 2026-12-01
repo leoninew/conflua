@@ -7,7 +7,8 @@ import { fetchMemberModels, updateMemberModel } from "@/services/roomApi";
 import { usePreferencesStore } from "@/stores/preferences";
 import { useSessionModelsStore } from "@/stores/sessionModels";
 
-vi.mock("@/services/preferencesApi", () => ({
+vi.mock(import("@/services/preferencesApi"), async (importOriginal) => ({
+  ...(await importOriginal()),
   applyCodexProxy: vi.fn(),
   fetchPreferences: vi.fn(),
   updatePreferences: vi.fn(),

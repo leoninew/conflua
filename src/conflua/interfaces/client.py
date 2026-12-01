@@ -17,6 +17,7 @@ from conflua.application.dto.members import ExistingMemberSession, NewMemberSess
 from conflua.application.dto.preferences import (
     AntigravityPermission,
     CodexPermission,
+    GrokPermission,
     LanguagePreference,
     ThemePreference,
 )
@@ -46,6 +47,12 @@ def _validate_base_url(base_url: str) -> str:
             2, "invalid_base_url", "服务地址只能包含 HTTP(S) scheme、主机和路径"
         )
     return base_url.rstrip("/")
+
+
+_MODEL_RECOVERY_MESSAGES = {
+    "check_grok_cli": "无法启动 Grok Build CLI，请检查配置的可执行文件路径和执行权限",
+    "check_grok_login": "Grok Build 认证失败，请检查 CLI 登录状态",
+}
 
 
 class ConfluaClient:
@@ -271,6 +278,9 @@ class ConfluaClient:
             message = f"Conflua 返回 HTTP {status}，错误响应不符合约定"
         else:
             request_id = body_request_id
+        recovery = _string(error.get("recovery"))
+        if api_code == "session_model_unavailable" and recovery in _MODEL_RECOVERY_MESSAGES:
+            message = _MODEL_RECOVERY_MESSAGES[recovery]
         server_outcome = _string(error.get("outcome"))
         rejected = 400 <= status < 500
         failure = ConfluaClientError(
@@ -316,6 +326,10 @@ class ConfluaClient:
         antigravity_models: list[str] | None = None,
         codex_https_proxy: str | None = None,
         antigravity_https_proxy: str | None = None,
+        grok_path: str | None = None,
+        grok_permission: GrokPermission | None = None,
+        grok_models: list[str] | None = None,
+        grok_https_proxy: str | None = None,
     ) -> ApiResult:
         """Update global preferences or agent settings.
 
@@ -349,6 +363,18 @@ class ConfluaClient:
             antigravity["HTTPS_PROXY"] = antigravity_https_proxy
         if antigravity:
             agents["antigravity"] = antigravity
+        grok = {
+            key: value
+            for key, value in (
+                ("path", grok_path),
+                ("permission", grok_permission),
+                ("models", grok_models),
+                ("HTTPS_PROXY", grok_https_proxy),
+            )
+            if value is not None
+        }
+        if grok:
+            agents["grok"] = grok
         if agents:
             body["agents"] = agents
         if not body:
@@ -379,7 +405,7 @@ class ConfluaClient:
         force_reload: bool = False,
         runtime: AgentRuntime | None = None,
     ) -> ApiResult:
-        """List available skills for the target channel and runtime (codex or antigravity)."""
+        """List available skills for the target channel and runtime."""
         params: dict[str, str | int | None] = {}
         if force_reload:
             params["force_reload"] = "true"
@@ -744,7 +770,7 @@ class ConfluaClient:
         session_id: str,
         runtime: AgentRuntime = "codex",
     ) -> ApiResult:
-        """Bind an unbound member to an existing usable session (codex or antigravity)."""
+        """Bind an unbound member to an existing usable session."""
         body: dict[str, object] = {"sessionId": session_id}
         if runtime != "codex":
             body["runtime"] = runtime

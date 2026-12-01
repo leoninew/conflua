@@ -38,6 +38,16 @@ export const RUNTIME_REGISTRY = {
       { value: "plan", labelKey: "settings.permissions.antigravity.plan" },
     ],
   },
+  grok: {
+    id: "grok",
+    icon: "grok",
+    labelKey: "setup.runtimeGrok",
+    settingsSectionKey: "settings.grokSection",
+    permissions: [
+      { value: "default", labelKey: "settings.permissions.grok.default" },
+      { value: "full-access", labelKey: "settings.permissions.grok.fullAccess" },
+    ],
+  },
 } as const satisfies { [Runtime in AgentRuntime]: RuntimeDescriptor<Runtime> };
 
 export const AGENT_RUNTIMES: readonly RuntimeDescriptor[] = Object.values(RUNTIME_REGISTRY);

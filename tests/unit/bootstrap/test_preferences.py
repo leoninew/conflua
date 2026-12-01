@@ -128,6 +128,7 @@ def test_legacy_language_file_keeps_theme_default(tmp_path: Path) -> None:
                 "models": [],
                 "HTTPS_PROXY": "",
             },
+            "grok": {"path": "grok", "permission": "default", "models": [], "HTTPS_PROXY": ""},
         },
     }
     assert json.loads(path.read_text(encoding="utf-8")) == {"language": "en"}

@@ -54,7 +54,7 @@
     X,
   } from "@lucide/vue";
 
-  import { AntigravityBrandIcon, CodexBrandIcon } from "@/components/BrandIcons";
+  import { AntigravityBrandIcon, CodexBrandIcon, GrokBrandIcon } from "@/components/BrandIcons";
 
   defineProps<{ name: keyof typeof icons }>();
 
@@ -79,6 +79,7 @@
     "folder-open": FolderOpen,
     "folder-plus": FolderPlus,
     grip: GripVertical,
+    grok: GrokBrandIcon,
     hash: Hash,
     info: Info,
     language: Languages,

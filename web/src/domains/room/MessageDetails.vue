@@ -275,6 +275,7 @@
   import type { Channel } from "@/services/channelApi";
   import { canOpenMemberTerminal } from "@/services/memberTerminal";
   import type { Member, MemberGroup, RoomMessage, Session } from "@/services/roomApi";
+  import { RUNTIME_REGISTRY } from "@/services/runtimeRegistry";
   import { useToastsStore } from "@/stores/toasts";
   import { formatDateTime } from "@/utils/time";
 
@@ -361,13 +362,7 @@
 
   function memberRuntimeHeading(member: Member): string {
     const session = props.sessions.find((item) => item.id === member.sessionId);
-    if (session?.runtime === "antigravity") {
-      return t("setup.runtimeAntigravity");
-    }
-    if (session?.runtime === "codex") {
-      return t("setup.runtimeCodex");
-    }
-    return t("details.codex");
+    return t(session?.runtime ? RUNTIME_REGISTRY[session.runtime].labelKey : "details.codex");
   }
 
   async function copyCodexId(sessionId: string): Promise<void> {

@@ -2,7 +2,7 @@ from typing import cast
 
 import click
 
-from conflua.domain.rooms.models import AgentRuntime
+from conflua.domain.rooms.models import AGENT_RUNTIMES, AgentRuntime
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.cmds._options import channel_id_option, validate_keyword
 from conflua.interfaces.dto import ApiResult
@@ -125,7 +125,7 @@ def channel_clear(client: ConfluaClient) -> ApiResult:
 @click.option("--force-reload", is_flag=True, help="强制重新扫描技能目录")
 @click.option(
     "--runtime",
-    type=click.Choice(("codex", "antigravity")),
+    type=click.Choice(AGENT_RUNTIMES),
     help="目标智能体运行时（省略时使用默认运行时）",
 )
 @click.pass_obj

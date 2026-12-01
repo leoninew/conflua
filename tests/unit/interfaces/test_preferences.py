@@ -52,6 +52,7 @@ def test_routes_use_injected_service() -> None:
                 "models": [],
                 "HTTPS_PROXY": "",
             },
+            "grok": {"path": "grok", "permission": "default", "models": [], "HTTPS_PROXY": ""},
         },
     }
 

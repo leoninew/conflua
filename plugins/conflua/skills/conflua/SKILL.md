@@ -1,11 +1,11 @@
 ---
 name: conflua
-description: 使用 Conflua MCP/CLI 管理聊天室、频道、成员、全局智能体偏好、能力目录和智能体会话（Codex / Antigravity），或处理聊天室消息、定向通信、派发任务与交接时使用。
+description: 使用 Conflua MCP/CLI 管理聊天室、频道、成员、全局智能体偏好、能力目录和智能体会话（Codex / Antigravity / Grok Build），或处理聊天室消息、定向通信、派发任务与交接时使用。
 ---
 
 # Conflua 协作
 
-Conflua 将聊天室消息路由到当前智能体会话（Codex 或 Antigravity）。你在当前会话完成工作，通过 MCP 或 CLI 向协作者发布需要共享的信息。
+Conflua 将聊天室消息路由到 Codex、Antigravity 或 Grok Build 会话。你在当前会话完成工作，通过 MCP 或 CLI 向协作者发布需要共享的信息。托管的 Grok Build 会话通过 `CONFLUA_SESSION_ID` 取得成员身份，忙碌时新消息在 Conflua 中等待当前轮次结束。
 
 ## 了解当前聊天室
 
@@ -27,7 +27,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 
 ## 管理成员与智能体会话
 
-CLI 只提供原子命令；Web、MCP 和 skill 提供组合流程。MCP 的 `member_add` 统一覆盖三种场景（`runtime` 为 `"codex"` 或 `"antigravity"`，默认 `"codex"`）：
+CLI 提供原子命令，Web、MCP 和 skill 提供组合流程。MCP 的 `member_add` 统一覆盖三种场景，`runtime` 可选 `"codex"`、`"antigravity"` 或 `"grok"`，默认 `"codex"`。
 
 - 新建会话：先用 `session_models(runtime=RUNTIME)` 查模型及 `defaultReasoningEffort` / `supportedReasoningEfforts`，再调 `member_add(channel_id=CHANNEL, name=NAME, session={"kind": "new", "model": MODEL, "runtime": RUNTIME, "reasoningEffort": EFFORT})`（`reasoningEffort` 可省）。服务端在目标频道工作目录建会话并绑定。
 - 已有会话：先用 `member_sessions(channel_id=CHANNEL, runtime=RUNTIME)` 选可用会话，再调 `member_add(channel_id=CHANNEL, name=NAME, session={"kind": "existing", "id": SESSION_ID, "runtime": RUNTIME})`（不传模型或推理强度）。
@@ -46,9 +46,9 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 
 | 动作 | MCP | CLI（原子命令） |
 | --- | --- | --- |
-| 查新建会话模型与推理强度 | `session_models(runtime=RUNTIME, include_all=False)` | `conflua session models [--runtime codex\|antigravity] [--all]` |
+| 查新建会话模型与推理强度 | `session_models(runtime=RUNTIME, include_all=False)` | `conflua session models [--runtime codex\|antigravity\|grok] [--all]` |
 | 查频道成员与分组 | `member_tree(channel_id=CH)` / `member_catalog(channel_id=CH)` | `conflua member list/tree/catalog --channel-id CH` |
-| 查频道候选会话 | `member_sessions(channel_id=CH, runtime=RUNTIME)` | `conflua member sessions --channel-id CH [--runtime codex\|antigravity]` |
+| 查频道候选会话 | `member_sessions(channel_id=CH, runtime=RUNTIME)` | `conflua member sessions --channel-id CH [--runtime codex\|antigravity\|grok]` |
 | 添加成员（新建/已有/未绑定） | `member_add(channel_id=CH, name=NAME, session=..., group_id=G)` | `session create` + `member create` + `member bind` |
 | 独立新建服务端会话 | `session_create(cwd=CWD, model=MODEL, runtime=..., reasoning_effort=...)` | `conflua session create --cwd CWD -m MODEL [--runtime ...] [--reasoning-effort ...]` |
 | 绑定 / 解绑已有会话 | `member_bind` / `member_unbind` | `conflua member bind M --channel-id CH --session-id S [--runtime ...]` / `unbind` |
@@ -63,12 +63,12 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 - `session_models` 默认按全局偏好中的可用模型列表过滤。传 `include_all=True`（CLI `--all`）可查询运行时提供的全部模型。
 - 创建或修改成员时，名称去除首尾空白后须为 1–80 字符，且不能含空格、制表符或其他空白字符。展示与投递引用截断阈值同服务端配置（默认 40 字符）。
 - `member_update` 的 `session_name` 用于修改该成员绑定的 Codex 会话名。省略时保持原名，Antigravity 会话名为只读。直接改指定会话可用 `conflua session rename SESSION_ID --name NAME`。会话名上限由服务端配置（默认 40 字符），可通过 `GET /api/app` 的 `sessionNameMaxLength` 查询。收到 `member_update_partial` 时，成员资料已经保存，按 `error.details.sessionRenameError` 单独处理改名失败。
-- 改绑先 `member_unbind` 再 `member_bind`（Antigravity 须传 `runtime="antigravity"`）；新绑定失败不恢复旧绑定；同频道不可重复绑定同一会话。
-- Antigravity 没有托管连接时显示 `offline`。`member_resume` 恢复原绑定会话，已在线或忙碌时直接返回并保留当前轮次。原会话已归档或失效时返回错误，恢复操作只适用于原会话。
+- 改绑先 `member_unbind` 再 `member_bind`，Antigravity 或 Grok 须传对应的 `runtime="antigravity"` 或 `runtime="grok"`。新绑定失败后旧绑定不会恢复。同频道不可重复绑定同一会话。
+- Antigravity 和 Grok 没有托管连接时显示 `offline`。`member_resume` 恢复原绑定会话，已在线或忙碌时直接返回并保留当前轮次。原会话已归档或失效时返回错误，恢复操作只适用于原会话。
 - `member_remove` 返回 `outcome: partial` 时成员已删，不要重复移除，仅按 `error.sessionClose` 处理原 `sessionId`；仍有其他绑定不会强关，`unknown` 先查 `session_get`，勿盲目重试 close。
 - Codex 通过共享 daemon 归档并卸载，Antigravity 关闭托管 ACP worker。两者均保留历史。服务端在关闭前只复核活跃频道的绑定。
 - `member_add` 返回 `member_add_failed` 且 `outcome: partial` 时会话已建、成员回滚，改用 `session={"kind": "existing", "id": SESSION_ID, "runtime": RUNTIME}` 继续，勿重复建会话。结果未知时不要重试写操作：用 `session_get`（含 `runtime`、`model`、`reasoningEffort`）、`member_sessions` 或 `member_tree` 核对。
-- `queue_list` 是 Conflua 未完成投递；`codex_queue_list` 是本机 Codex daemon 等待项（无正文、无需 Conflua 上下文；不支持时返回 `codex_queue_unsupported`）。Antigravity 直连 ACP 投递，无外部等待队列。`member_interrupt` 只中断当前轮次；`member_model_update` 的 `session_id` 核对绑定，模型与 `reasoning_effort` 仅影响后续轮次。
+- `queue_list` 列出 Conflua 未完成投递。`codex_queue_list` 查询本机 Codex daemon 等待项，无正文且无需 Conflua 上下文，不支持时返回 `codex_queue_unsupported`。Antigravity 与 Grok 通过 ACP 直连投递。Antigravity 支持轮次内追加。Grok 正在发送提示或执行轮次时，后续消息在 Conflua 等待会话空闲。`member_interrupt` 只中断当前轮次。`member_model_update` 的 `session_id` 核对绑定，模型与 `reasoning_effort` 仅影响后续轮次。
 
 ## 管理全局偏好与能力目录
 
@@ -76,13 +76,15 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 | --- | --- | --- |
 | 读全局偏好与 Agent 配置 | `preferences_get()` | `conflua preferences get` |
 | 改语言/主题/Agent 路径与权限 | `preferences_update(language=..., theme=..., codex_path=..., codex_permission=..., antigravity_path=..., antigravity_permission=...)` | `conflua preferences update [--language ...] [--theme ...] [--codex-path ...] [--codex-permission full-access\|workspace-write\|read-only] [--antigravity-path ...] [--antigravity-permission full-access\|sandbox-auto\|accept-edits\|plan]` |
-| 配置 Agent 可用模型 | `preferences_update(codex_models=..., antigravity_models=...)` | `conflua preferences update [--codex-models IDS] [--antigravity-models IDS]` |
-| 配置 Agent `HTTPS_PROXY` | `preferences_update(codex_https_proxy=..., antigravity_https_proxy=...)` | `conflua preferences update [--codex-https-proxy URL] [--antigravity-https-proxy URL]` |
+| 配置 Grok 路径与权限 | `preferences_update(grok_path=..., grok_permission=...)` | `conflua preferences update [--grok-path ...] [--grok-permission default\|full-access]` |
+| 配置 Agent 可用模型 | `preferences_update(codex_models=..., antigravity_models=..., grok_models=...)` | `conflua preferences update [--codex-models IDS] [--antigravity-models IDS] [--grok-models IDS]` |
+| 配置 Agent `HTTPS_PROXY` | `preferences_update(codex_https_proxy=..., antigravity_https_proxy=..., grok_https_proxy=...)` | `conflua preferences update [--codex-https-proxy URL] [--antigravity-https-proxy URL] [--grok-https-proxy URL]` |
 | 应用已保存的 Codex 代理 | `preferences_apply_codex_proxy(confirmed=True)` | `conflua preferences apply-codex-proxy --confirm` |
-| 查频道技能目录 | `channel_skills(channel_id=CH, force_reload=False, runtime=RUNTIME)` | `conflua channel skills --channel-id CH [--force-reload] [--runtime codex\|antigravity]` |
+| 查频道技能目录 | `channel_skills(channel_id=CH, force_reload=False, runtime=RUNTIME)` | `conflua channel skills --channel-id CH [--force-reload] [--runtime codex\|antigravity\|grok]` |
 | 查成员 MCP 服务目录 | `member_mcp(channel_id=CH, member_id=M)` | `conflua member mcp M --channel-id CH` |
 
-- 更新 Codex/Antigravity 路径或权限后，新建或后续重连的托管会话按新偏好启动。
+- 更新 Codex、Antigravity 或 Grok 的路径或权限后，新建或后续重连的托管会话按新偏好启动。
+- Grok 代理格式和清空规则与 Antigravity 相同。查询模型、启动 Grok 进程和桌面启动时同步插件均使用已配置的代理。
 - `codex_https_proxy` 和 `antigravity_https_proxy` 仅接受仅含主机与可选端口的 `http://` 或 `https://` 地址（不含凭据、路径或查询串）；传 `""` 清空并继承 Conflua 服务进程环境，省略则保留原设置。Antigravity 在下一次启动受管进程或查询模型时生效；Codex 保存后不会自动重启共享 daemon，仅在用户明确授权时调用 `preferences_apply_codex_proxy(confirmed=True)`（CLI `--confirm`）重启默认套接字对应的共享 Codex daemon（可能中断运行中的会话）。
 - `codex_models` 和 `antigravity_models` 接受模型 ID 列表。CLI 接受逗号分隔的模型 ID。传 `[]`（CLI 空字符串）恢复对应运行时的全部模型，省略该字段则保留原设置。
 - 发布消息可通过 MCP `message_publish(..., capabilities=[{"type": "skill"|"mcp_server", "id": ID, "name": NAME}])` 或 CLI `--skill ID[=NAME]` / `--mcp-server ID[=NAME]` 附带能力引用。

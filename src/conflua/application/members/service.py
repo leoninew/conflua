@@ -202,10 +202,14 @@ class MemberService:
                     activity_source: str = info.runtime
                 else:
                     effective_runtime = session_runtime or runtime
-                    activity = (
-                        "未能核验托管会话的当前状态；请检查 Antigravity CLI 配置后刷新"
-                        if effective_runtime == "antigravity"
-                        else "未能核验原会话的当前接入状态；请使用共享 daemon 打开后刷新"
+                    activity = {
+                        "antigravity": (
+                            "未能核验托管会话的当前状态；请检查 Antigravity CLI 配置后刷新"
+                        ),
+                        "grok": "未能核验托管会话的当前状态；请检查 Grok Build CLI 配置后刷新",
+                    }.get(
+                        effective_runtime or "codex",
+                        "未能核验原会话的当前接入状态；请使用共享 daemon 打开后刷新",
                     )
                     activity_source = effective_runtime or "unknown"
                 member_changed, session_changed = repos.members.save_observation(
@@ -235,6 +239,12 @@ class MemberService:
                 "idle": "Antigravity 会话空闲",
                 "active": "Antigravity 会话忙碌，消息可直接投递",
                 "offline": "Antigravity 会话离线，当前未建立托管连接；可恢复会话或发送消息自动接管",
+            }[info.status]
+        if info.runtime == "grok":
+            return {
+                "idle": "Grok Build 会话空闲",
+                "active": "Grok Build 会话忙碌，消息将在当前轮次结束后投递",
+                "offline": "Grok Build 会话离线；可恢复会话或发送消息建立托管连接",
             }[info.status]
         return {
             "idle": "共享 Codex 会话空闲",

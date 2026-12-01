@@ -176,6 +176,8 @@ class FakeAntigravityAdapter:
     """Adapter without ExternalQueueSupport returning DirectReceipt."""
 
     runtime: AgentRuntime = "antigravity"
+    id_prefix = "11111111-1111"
+    session_title = "Agy Peer"
 
     def __init__(self, cwd: str) -> None:
         self.cwd = cwd
@@ -196,16 +198,16 @@ class FakeAntigravityAdapter:
     def create_session(
         self, working_path: str, model: str, *, reasoning_effort: str | None = None
     ) -> SessionInfo:
-        sid = f"11111111-1111-4000-8000-{len(self.sessions) + 1:012d}"
+        sid = f"{self.id_prefix}-4000-8000-{len(self.sessions) + 1:012d}"
         info = SessionInfo(
             sid,
-            "antigravity",
-            "Agy Peer",
+            self.runtime,
+            self.session_title,
             "idle",
             model=model,
             reasoning_effort=reasoning_effort,
             cwd=working_path,
-            runtime="antigravity",
+            runtime=self.runtime,
         )
         self.sessions[sid] = info
         self.models[sid] = model
@@ -275,6 +277,12 @@ class FakeAntigravityAdapter:
         pass
 
 
+class FakeGrokAdapter(FakeAntigravityAdapter):
+    runtime: AgentRuntime = "grok"
+    id_prefix = "22222222-2222"
+    session_title = "Grok Peer"
+
+
 def _wait_for_deliveries(
     client: TestClient,
     channel_id: str,
@@ -295,13 +303,14 @@ def _wait_for_deliveries(
     raise AssertionError(f"Deliveries did not reach {expected}; last={actual}")
 
 
-def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
+def test_three_runtimes_coexist_in_same_channel_with_db_routing(
     database: Database, tmp_path: Path
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     codex = FakeCodexAdapter(str(workspace))
     agy = FakeAntigravityAdapter(str(workspace))
+    grok = FakeGrokAdapter(str(workspace))
 
     scope = create_repository_scope(database)
 
@@ -314,7 +323,7 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
             return repos.members.session_runtimes(session_ids)
 
     router = RuntimeRouter(
-        {"codex": codex, "antigravity": agy},
+        {"codex": codex, "antigravity": agy, "grok": grok},
         runtime_lookup=lookup_runtime,
         batch_runtime_lookup=lookup_runtimes,
     )
@@ -353,11 +362,19 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
                 "session": {"kind": "new", "model": "gemini-3-flash", "runtime": "antigravity"},
             },
         ).json()
+        grok_member = client.post(
+            f"/api/channel/{ch_id}/member/add",
+            json={
+                "name": "GrokWorker",
+                "session": {"kind": "new", "model": "grok-build", "runtime": "grok"},
+            },
+        ).json()
 
         # Verify persisted sessions.runtime in SQLite
         with scope.read() as repos:
             assert repos.members.session_runtime(codex_member["sessionId"]) == "codex"
             assert repos.members.session_runtime(agy_member["sessionId"]) == "antigravity"
+            assert repos.members.session_runtime(grok_member["sessionId"]) == "grok"
 
         # 3. Listing antigravity candidates does NOT mark codex member unknown
         agy_candidates = client.get(
@@ -377,7 +394,7 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
             json={
                 "publicationId": "pub-both",
                 "content": "Hello both runtimes",
-                "mentionedMemberIds": [codex_member["id"], agy_member["id"]],
+                "mentionedMemberIds": [codex_member["id"], agy_member["id"], grok_member["id"]],
             },
         ).json()
         _wait_for_deliveries(
@@ -387,10 +404,16 @@ def test_codex_and_antigravity_coexist_in_same_channel_with_db_routing(
             {
                 codex_member["id"]: ("queued", "queue"),
                 agy_member["id"]: ("received", "prompt"),
+                grok_member["id"]: ("received", "prompt"),
             },
         )
         assert len(codex.submitted) == 1
         assert len(agy.submitted) == 1
+        assert len(grok.submitted) == 1
+        resolved_grok = client.get(
+            f"/api/channel/{ch_id}/session/{grok_member['sessionId']}/member"
+        ).json()
+        assert resolved_grok["id"] == grok_member["id"]
 
         # 6. Cross-runtime Agy -> Codex message (resolving member by session ID, like MCP/CLI)
         resolved_agy = client.get(

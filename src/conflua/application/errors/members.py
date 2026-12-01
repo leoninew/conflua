@@ -4,9 +4,16 @@ from conflua.domain.rooms.models import Channel
 
 
 class SessionUnavailableError(RuntimeError):
-    def __init__(self, message: str, *, code: str = "service_unavailable") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "service_unavailable",
+        recovery: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
+        self.recovery = recovery
 
 
 class CodexUnavailableError(SessionUnavailableError):

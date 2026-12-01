@@ -5,6 +5,7 @@ export type LanguagePreference = "system" | ResolvedLanguage;
 export type ThemePreference = "system" | "light" | "dark";
 export type CodexPermission = "full-access" | "workspace-write" | "read-only";
 export type AntigravityPermission = "full-access" | "sandbox-auto" | "accept-edits" | "plan";
+export type GrokPermission = "default" | "full-access";
 
 export type CodexAgentPreferences = {
   path: string;
@@ -23,18 +24,23 @@ export type AntigravityAgentPreferences = {
 export type AgentPreferences = {
   codex: CodexAgentPreferences;
   antigravity: AntigravityAgentPreferences;
+  grok: {
+    path: string;
+    permission: GrokPermission;
+    models: string[];
+    HTTPS_PROXY?: string;
+  };
 };
 
 export type AgentPreferencesUpdate = {
-  codex?: Partial<CodexAgentPreferences>;
-  antigravity?: Partial<AntigravityAgentPreferences>;
+  [Runtime in keyof AgentPreferences]?: Partial<AgentPreferences[Runtime]>;
 };
 
 export type Preferences = {
   language: LanguagePreference;
   resolvedLanguage: ResolvedLanguage;
   theme: ThemePreference;
-  agents?: AgentPreferences;
+  agents?: Omit<AgentPreferences, "grok"> & Partial<Pick<AgentPreferences, "grok">>;
 };
 
 export type PreferencesUpdate = {
@@ -46,6 +52,7 @@ export type PreferencesUpdate = {
 export const DEFAULT_AGENT_PREFERENCES: AgentPreferences = {
   codex: { path: "codex", permission: "full-access", models: [] },
   antigravity: { path: "agy", permission: "full-access", models: [] },
+  grok: { path: "grok", permission: "default", models: [] },
 };
 
 export async function fetchPreferences(): Promise<Preferences> {

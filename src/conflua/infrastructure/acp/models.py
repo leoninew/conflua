@@ -61,7 +61,9 @@ def sort_efforts(efforts: Sequence[str]) -> tuple[str, ...]:
     )
 
 
-def parse_config_options(payload: Any) -> AcpConfigOptionsSnapshot | None:
+def parse_config_options(
+    payload: Any, *, thought_config_id: str = "thought_level"
+) -> AcpConfigOptionsSnapshot | None:
     if not isinstance(payload, list):
         return None
     current_model: str | None = None
@@ -95,7 +97,7 @@ def parse_config_options(payload: Any) -> AcpConfigOptionsSnapshot | None:
                     seen_models.add(slug)
                     display = name.strip() if isinstance(name, str) and name.strip() else slug
                     models.append(AcpModelOption(model_id=slug, name=display))
-        elif config_id == "thought_level":
+        elif config_id == thought_config_id:
             found_any = True
             raw_current = entry.get("currentValue")
             if isinstance(raw_current, str) and raw_current.strip():

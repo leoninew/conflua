@@ -31,12 +31,13 @@ from conflua.interfaces.http.transactions import RequestTransaction
 def create_terminal_service(
     scope: RepositoryScope[Repositories],
     codex_driver: CodexDriver,
-    antigravity_adapter: AcpRuntimeAdapter,
+    *acp_adapters: AcpRuntimeAdapter,
 ) -> SessionTerminalService:
     hub = SessionTerminalHub()
     codex_bridge = CodexTerminalBridge(codex_driver, hub)
     codex_driver.set_notification_callback(codex_bridge)
-    antigravity_adapter.set_terminal_event_callback(AcpAnsiFormatter(hub))
+    for adapter in acp_adapters:
+        adapter.set_terminal_event_callback(AcpAnsiFormatter(hub))
     return SessionTerminalService(scope, hub, prepares={"codex": codex_bridge.prepare})
 
 

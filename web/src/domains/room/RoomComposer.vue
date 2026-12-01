@@ -551,6 +551,10 @@
     replaceTargets(routing.value.eligibleIds.has(memberId) ? [memberId] : []);
   }
 
+  function clearMemberSelection(): void {
+    replaceTargets([]);
+  }
+
   function selectGroup(groupId: string | null): void {
     if (groupId === null) {
       replaceTargets([...routing.value.eligibleIds]);
@@ -676,7 +680,15 @@
     editor.value?.focus();
   }
 
-  defineExpose({ reset, quote, selectOnlyMember, selectMember, selectGroup, focusMember });
+  defineExpose({
+    reset,
+    quote,
+    selectOnlyMember,
+    selectMember,
+    clearMemberSelection,
+    selectGroup,
+    focusMember,
+  });
 </script>
 
 <style scoped>

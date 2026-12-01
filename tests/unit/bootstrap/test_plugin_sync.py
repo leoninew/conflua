@@ -1,12 +1,14 @@
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import Mock, call
 
 import pytest
 
 from conflua import __version__
+from conflua.application.runtimes.ports import GrokRuntimeConfig
 from conflua.bootstrap import plugin_sync as sync
 from conflua.resources import CLAUDE_MARKETPLACE_FILE, resource_root
 
@@ -228,12 +230,59 @@ def test_desktop_attempts_all_four_hosts(tmp_path: Path, monkeypatch: pytest.Mon
     thread = Mock()
     monkeypatch.setattr(sync, "Thread", thread)
 
-    sync.start_plugin_sync(Mock(), tmp_path, tmp_path)
+    config = Mock()
+    config.grok_config.return_value = GrokRuntimeConfig(command=("grok", "agent"), timeout=5)
+    sync.start_plugin_sync(config, tmp_path, tmp_path)
 
     workers = {entry.kwargs["args"][0]: entry.kwargs["args"][1] for entry in thread.call_args_list}
     assert workers.keys() == {"codex", "agy", "claude", "grok"}
     assert workers["grok"]() == ("grok", "")
     assert thread.return_value.start.call_count == 4
+
+
+def test_desktop_plugin_sync_uses_configured_grok_command_and_proxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = str(tmp_path / "custom-grok.exe")
+    proxy = "http://localhost:1234"
+    config = Mock()
+    config.grok_config.return_value = GrokRuntimeConfig(
+        command=(path, "--no-auto-update", "agent", "stdio"), timeout=5, https_proxy=proxy
+    )
+    thread = Mock()
+    monkeypatch.setattr(sync, "Thread", thread)
+    monkeypatch.setattr(shutil, "which", lambda command: path if command == path else None)
+    resources = resource_root()
+    stage = sync._stage(
+        resources, tmp_path / "plugin-stage", Path(sys.executable).absolute(), __version__
+    )
+    installed = json.dumps(
+        [{"name": "conflua", "version": __version__, "source": str(stage / sync.PLUGIN)}]
+    )
+    run = Mock(
+        side_effect=[
+            subprocess.CompletedProcess([], 0, stdout=output)
+            for output in ("[]", "", "", installed)
+        ]
+    )
+    monkeypatch.setattr(subprocess, "run", run)
+
+    sync.start_plugin_sync(config, resources, tmp_path)
+    (grok_worker,) = (
+        entry.kwargs for entry in thread.call_args_list if entry.kwargs["args"][0] == "grok"
+    )
+    grok_worker["target"](*grok_worker["args"])
+
+    assert [invocation.args[0][2:4] for invocation in run.call_args_list] == [
+        ["plugin", "list"],
+        ["plugin", "validate"],
+        ["plugin", "install"],
+        ["plugin", "list"],
+    ]
+    for invocation in run.call_args_list:
+        assert invocation.args[0][:2] == [path, "--no-auto-update"]
+        assert invocation.kwargs["env"]["HTTPS_PROXY"] == proxy
+        assert invocation.kwargs["env"]["https_proxy"] == proxy
 
 
 def test_host_failures_are_isolated_and_missing_hosts_skip(

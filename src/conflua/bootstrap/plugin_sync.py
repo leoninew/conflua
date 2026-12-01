@@ -344,7 +344,8 @@ def start_plugin_sync(config: AgentRuntimeConfigProvider, resources: Path, user_
         return runtime.command[0], runtime.https_proxy
 
     def grok() -> tuple[str, str]:
-        return "grok", ""
+        runtime = config.grok_config()
+        return runtime.command[0], runtime.https_proxy
 
     def claude() -> tuple[str, str]:
         return "claude", ""

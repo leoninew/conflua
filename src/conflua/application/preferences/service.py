@@ -5,9 +5,12 @@ from conflua.application.dto.preferences import (
     DEFAULT_ANTIGRAVITY_PERMISSION,
     DEFAULT_CODEX_PATH,
     DEFAULT_CODEX_PERMISSION,
+    DEFAULT_GROK_PATH,
+    GROK_COMMAND_ARGS,
     AgentPreferences,
     AntigravityAgentPreferences,
     CodexAgentPreferences,
+    GrokAgentPreferences,
     LanguagePreference,
     Preferences,
     ResolvedLanguage,
@@ -20,6 +23,7 @@ from conflua.application.preferences.ports import PreferencesStore
 from conflua.application.runtimes.ports import (
     AntigravityRuntimeConfig,
     CodexRuntimeConfig,
+    GrokRuntimeConfig,
 )
 from conflua.domain.rooms.models import AgentRuntime
 
@@ -38,6 +42,8 @@ class PreferencesService:
         restart_codex: Callable[[CodexRuntimeConfig], None] | None = None,
         antigravity_command: Sequence[str] = (DEFAULT_ANTIGRAVITY_PATH, "acp", "--stdio"),
         antigravity_timeout: float = 30.0,
+        grok_command: Sequence[str] = (DEFAULT_GROK_PATH, *GROK_COMMAND_ARGS),
+        grok_timeout: float = 30.0,
     ) -> None:
         self.default_language = default_language
         self.default_theme = default_theme
@@ -52,6 +58,7 @@ class PreferencesService:
                 path=antigravity_command[0] if antigravity_command else DEFAULT_ANTIGRAVITY_PATH,
                 permission=DEFAULT_ANTIGRAVITY_PERMISSION,
             ),
+            grok=GrokAgentPreferences(path=grok_command[0] if grok_command else DEFAULT_GROK_PATH),
         )
         self._codex_tail = tuple(codex_command[1:]) if codex_command else ("app-server", "proxy")
         self._codex_timeout = codex_timeout
@@ -60,6 +67,8 @@ class PreferencesService:
             tuple(antigravity_command[1:]) if antigravity_command else ("acp", "--stdio")
         )
         self._antigravity_timeout = antigravity_timeout
+        self._grok_tail = tuple(grok_command[1:]) if grok_command else GROK_COMMAND_ARGS
+        self._grok_timeout = grok_timeout
 
     def get(self) -> Preferences:
         stored = self.store.load()
@@ -67,8 +76,12 @@ class PreferencesService:
 
     def allowed_models(self, runtime: AgentRuntime) -> tuple[str, ...]:
         agents = self.get().agents
-        agent = agents.codex if runtime == "codex" else agents.antigravity
-        return tuple(agent.models)
+        models = {
+            "codex": agents.codex.models,
+            "antigravity": agents.antigravity.models,
+            "grok": agents.grok.models,
+        }
+        return tuple(models[runtime])
 
     def update(
         self,
@@ -102,12 +115,22 @@ class PreferencesService:
             https_proxy=antigravity.https_proxy,
         )
 
+    def grok_config(self) -> GrokRuntimeConfig:
+        grok = self.get().agents.grok
+        return GrokRuntimeConfig(
+            command=(grok.path, *self._grok_tail),
+            timeout=self._grok_timeout,
+            permission=grok.permission,
+            https_proxy=grok.https_proxy,
+        )
+
     def _resolve(self, stored: StoredPreferences) -> Preferences:
         language = stored.language or self.default_language
         resolved = self.system_language if language == "system" else language
         stored_agents = stored.agents
         stored_codex = stored_agents.codex if stored_agents is not None else None
         stored_agy = stored_agents.antigravity if stored_agents is not None else None
+        stored_grok = stored_agents.grok if stored_agents is not None else None
         agents = AgentPreferences(
             codex=CodexAgentPreferences(
                 path=(
@@ -144,6 +167,10 @@ class PreferencesService:
                     if stored_agy is not None and stored_agy.https_proxy is not None
                     else self.default_agents.antigravity.https_proxy
                 ),
+            ),
+            grok=GrokAgentPreferences.model_validate(
+                self.default_agents.grok.model_dump(by_alias=True)
+                | (stored_grok.model_dump(by_alias=True, exclude_none=True) if stored_grok else {})
             ),
         )
         return Preferences(

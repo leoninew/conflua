@@ -1,12 +1,11 @@
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime
-from typing import cast
 
 from sqlalchemy import Select, false, func, or_, select, tuple_, update
 
 from conflua.domain.rooms.errors import RoomConflictError
-from conflua.domain.rooms.models import AgentRuntime, Member, Session
+from conflua.domain.rooms.models import AGENT_RUNTIMES, AgentRuntime, Member, Session
 from conflua.infrastructure.persistence.orm.dialect import time_at_or_before
 from conflua.infrastructure.persistence.orm.repository import SQLAlchemyRepository
 from conflua.infrastructure.persistence.schema.mappers import (
@@ -186,8 +185,8 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
         value = self.scalar(
             select(SessionRecord.runtime).where(SessionRecord.id == session_id).limit(1)
         )
-        if value in {"codex", "antigravity"}:
-            return cast(AgentRuntime, value)
+        if value in AGENT_RUNTIMES:
+            return value
         return None
 
     def session_runtimes(self, session_ids: Sequence[str]) -> dict[str, AgentRuntime]:
@@ -195,13 +194,13 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
         if not unique_ids:
             return {}
         return {
-            session_id: cast(AgentRuntime, runtime)
+            session_id: runtime
             for session_id, runtime in self.tuples(
                 select(SessionRecord.id, SessionRecord.runtime).where(
                     SessionRecord.id.in_(unique_ids)
                 )
             )
-            if runtime in {"codex", "antigravity"}
+            if runtime in AGENT_RUNTIMES
         }
 
     def save_members(

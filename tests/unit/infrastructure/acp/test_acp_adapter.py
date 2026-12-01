@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import replace
@@ -10,16 +11,20 @@ import pytest
 
 from conflua.application.dto.delivery import DirectReceipt, QueueRequest
 from conflua.application.dto.session_models import UpdateSessionModel
+from conflua.application.errors.delivery import SubmissionUnknownError
 from conflua.application.errors.members import (
     SessionCreationRejectedError,
     SessionRenameUnsupportedError,
+    SessionUnavailableError,
 )
+from conflua.application.runtimes.ports import GrokRuntimeConfig
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.acp.adapter import AcpLaunchConfig, AcpRuntimeAdapter
 from conflua.infrastructure.acp.dialect import AcpOpenState, apply_config_option_mode
-from conflua.infrastructure.acp.errors import AcpConfigurationError
+from conflua.infrastructure.acp.errors import AcpConfigurationError, AcpDisconnectedError
 from conflua.infrastructure.acp.models import AcpModelOption
 from conflua.infrastructure.acp.rpc import AcpRpcClient
+from conflua.infrastructure.grok.driver import GrokRuntimeAdapter
 
 
 class StubAdapterDialect:
@@ -293,3 +298,158 @@ def test_acp_runtime_adapter_uses_dialect_unavailable_error_code(tmp_path: Path)
         adapter.create_session(str(tmp_path), "model-a")
     assert exc_info.value.code == "demo_acp_unavailable"
     assert "DemoACP" in str(exc_info.value)
+
+
+def test_grok_worker_sends_string_model_option_and_closes_remote_on_shutdown(
+    tmp_path: Path,
+) -> None:
+    launched: list[ScriptedGenericRpc] = []
+
+    def factory(command: Sequence[str], timeout: float, **kwargs: Any) -> ScriptedGenericRpc:
+        rpc = ScriptedGenericRpc(command, timeout, **kwargs)
+        launched.append(rpc)
+        return rpc
+
+    adapter = GrokRuntimeAdapter(
+        conflua_url="http://127.0.0.1:9081",
+        config_provider=lambda: GrokRuntimeConfig(
+            command=("grok", "--no-auto-update", "agent", "--no-leader", "stdio"), timeout=5.0
+        ),
+        rpc_factory=factory,  # type: ignore[arg-type]
+    )
+    try:
+        info = adapter.create_session(str(tmp_path), "grok-4.6")
+        worker = launched[-1]
+        assert worker.is_alive
+        assert not any(method == "session/close" for method, _ in worker.calls)
+        assert (
+            "session/set_config_option",
+            {"sessionId": info.id, "configId": "model", "value": "grok-4.6"},
+        ) in worker.calls
+    finally:
+        adapter.close()
+
+    assert worker.calls[-1] == ("session/close", {"sessionId": info.id})
+    assert not worker.is_alive
+
+
+def test_acp_disconnect_after_prompt_attempt_preserves_unknown_delivery(tmp_path: Path) -> None:
+    class DisconnectedRpc(ScriptedGenericRpc):
+        def send_request(
+            self, method: str, params: dict[str, Any]
+        ) -> tuple[int, Future[dict[str, Any]]]:
+            request_id, future = super().send_request(method, params)
+            self.alive = False
+            assert self.on_close is not None
+            self.on_close()
+            future.set_exception(AcpDisconnectedError("lost response"))
+            return request_id, future
+
+    adapter = AcpRuntimeAdapter(
+        StubAdapterDialect(),
+        launch_provider=lambda: AcpLaunchConfig(
+            base_command=("demo-cli",), worker_command=("demo-cli",), timeout=5
+        ),
+        conflua_url="http://127.0.0.1:9081",
+        rpc_factory=DisconnectedRpc,  # type: ignore[arg-type]
+    )
+    try:
+        info = adapter.create_session(str(tmp_path), "model-a")
+        with pytest.raises(SubmissionUnknownError) as caught:
+            adapter.submit(
+                info.id, "msg-1", QueueRequest(text="hello", workspace_path=str(tmp_path))
+            )
+        assert caught.value.method == "prompt"
+        assert adapter.active_worker_session_ids() == []
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize(
+    ("failure", "hint"),
+    [
+        (FileNotFoundError("private path"), "请检查配置的可执行文件路径和执行权限"),
+        (PermissionError("private path"), "请检查配置的可执行文件路径和执行权限"),
+        ("Authentication required: private token", "请检查 CLI 登录状态"),
+        ("network error: private proxy", "无法读取 Grok Build 模型列表"),
+    ],
+)
+def test_grok_model_failures_return_actionable_public_messages(
+    failure: OSError | str, hint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if isinstance(failure, OSError):
+            raise failure
+        return subprocess.CompletedProcess([], 1, stdout="", stderr=failure)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    adapter = GrokRuntimeAdapter(
+        conflua_url="http://127.0.0.1:9081",
+        config_provider=lambda: GrokRuntimeConfig(command=("grok", "agent"), timeout=5),
+    )
+    with pytest.raises(SessionUnavailableError, match=hint) as caught:
+        adapter.list_models()
+    assert caught.value.code == "session_model_unavailable"
+    assert "private" not in str(caught.value)
+
+
+def test_acp_runtime_adapter_invalidates_model_cache_when_launch_config_changes(
+    tmp_path: Path,
+) -> None:
+    class ConfigAwareDialect(StubAdapterDialect):
+        def load_cli_models(
+            self, command: Sequence[str], timeout: float, *, env: Mapping[str, str] | None = None
+        ) -> tuple[AcpModelOption, ...]:
+            del timeout
+            self.cli_calls += 1
+            if command[0] == "broken-cli":
+                raise SessionUnavailableError(
+                    "无法启动 Grok Build CLI",
+                    code="session_model_unavailable",
+                    recovery="check_grok_cli",
+                )
+            proxy = (env or {}).get("HTTPS_PROXY", "")
+            return (AcpModelOption(model_id=f"{command[0]}:{proxy}", name="Model"),)
+
+    current_launch = AcpLaunchConfig(
+        base_command=("demo-cli", "acp"),
+        worker_command=("demo-cli", "acp", "--worker"),
+        timeout=5.0,
+    )
+    dialect = ConfigAwareDialect()
+    adapter = AcpRuntimeAdapter(
+        dialect,
+        launch_provider=lambda: current_launch,
+        conflua_url="http://127.0.0.1:9081",
+        rpc_factory=ScriptedGenericRpc,  # type: ignore[arg-type]
+    )
+    try:
+        assert [m.model for m in adapter.list_models()] == ["demo-cli:"]
+        assert dialect.cli_calls == 1
+        adapter.create_session(str(tmp_path), "model-a")
+        # Same launch config still hits cache/worker
+        assert [m.model for m in adapter.list_models()] == ["model-a", "model-b"]
+        assert dialect.cli_calls == 1
+
+        # Changing env invalidates cache
+        current_launch = AcpLaunchConfig(
+            base_command=("demo-cli", "acp"),
+            worker_command=("demo-cli", "acp", "--worker"),
+            timeout=5.0,
+            env={"HTTPS_PROXY": "http://127.0.0.1:7890"},
+        )
+        assert [m.model for m in adapter.list_models()] == ["demo-cli:http://127.0.0.1:7890"]
+        assert dialect.cli_calls == 2
+
+        # Changing CLI path to broken executable surfaces the error immediately
+        current_launch = AcpLaunchConfig(
+            base_command=("broken-cli", "acp"),
+            worker_command=("broken-cli", "acp", "--worker"),
+            timeout=5.0,
+        )
+        with pytest.raises(SessionUnavailableError) as caught:
+            adapter.list_models()
+        assert caught.value.recovery == "check_grok_cli"
+        assert dialect.cli_calls == 3
+    finally:
+        adapter.close()

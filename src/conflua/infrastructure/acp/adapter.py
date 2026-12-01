@@ -57,6 +57,7 @@ from conflua.infrastructure.runtimes.hosted import build_conflua_mcp_server
 logger = logging.getLogger(__name__)
 
 MODEL_CACHE_TTL_SECONDS = 30.0
+type _ModelCacheKey = tuple[tuple[str, ...], tuple[tuple[str, str], ...]]
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,10 @@ class AcpRuntimeAdapter:
         conflua_url: str = "http://127.0.0.1:9081",
         rpc_factory: Callable[..., AcpRpcClient] = AcpRpcClient,
         on_activity_change: Callable[[str], None] | None = None,
+        allow_busy_prompt: bool = True,
+        prompt_prefix: str = "",
+        report_allocated_session_on_rejection: bool = False,
+        close_remote_on_shutdown: bool = False,
     ) -> None:
         self._dialect = dialect
         self.runtime: AgentRuntime = dialect.runtime
@@ -86,13 +91,18 @@ class AcpRuntimeAdapter:
         self._conflua_url = conflua_url.rstrip("/")
         self._rpc_factory = rpc_factory
         self._on_activity_change = on_activity_change
+        self._allow_busy_prompt = allow_busy_prompt
+        self._prompt_prefix = prompt_prefix
+        self._report_allocated_session_on_rejection = report_allocated_session_on_rejection
+        self._close_remote_on_shutdown = close_remote_on_shutdown
         self._on_terminal_event: Callable[[str, str, dict[str, Any]], None] | None = None
 
         self._lock = Lock()
         self._workers: dict[str, ManagedAcpSession] = {}
+        self._worker_launch_keys: dict[str, _ModelCacheKey] = {}
         self._known_cwds: dict[str, str] = {}
         self._known_names: dict[str, str] = {}
-        self._models_cache: tuple[float, tuple[AcpModelOption, ...]] | None = None
+        self._models_cache: tuple[_ModelCacheKey, float, tuple[AcpModelOption, ...]] | None = None
 
     def set_activity_callback(self, callback: Callable[[str], None] | None) -> None:
         self._on_activity_change = callback
@@ -214,12 +224,14 @@ class AcpRuntimeAdapter:
             on_terminal_event=self._notify_terminal_event,
         )
         worker.open(model=model, reasoning_effort=reasoning_effort)
+        launch_key = self._models_cache_key(launch)
         with self._lock:
             previous = self._workers.pop(session_id, None)
             self._workers[session_id] = worker
+            self._worker_launch_keys[session_id] = launch_key
             self._known_cwds[session_id] = cwd
             if worker.available_models:
-                self._models_cache = (monotonic(), worker.available_models)
+                self._models_cache = (launch_key, monotonic(), worker.available_models)
         if previous is not None:
             previous.close(close_remote=False)
         return worker
@@ -334,6 +346,11 @@ class AcpRuntimeAdapter:
         except (SessionCreationRejectedError, SessionCreationUnknownError):
             raise
         except AcpRejectedError as exc:
+            if session_id is not None and self._report_allocated_session_on_rejection:
+                raise SessionCreationUnknownError(
+                    f"{self._dialect.display_name} 已分配会话，请查询原会话后继续",
+                    session_id=session_id,
+                ) from exc
             raise SessionCreationRejectedError(
                 f"{self._dialect.display_name} 拒绝创建会话：{exc}",
                 code="session_create_rejected",
@@ -360,6 +377,7 @@ class AcpRuntimeAdapter:
     def close_session(self, session_id: str) -> ClosedSession:
         with self._lock:
             worker = self._workers.pop(session_id, None)
+            self._worker_launch_keys.pop(session_id, None)
         try:
             if worker is not None:
                 worker.close(close_remote=True)
@@ -498,22 +516,33 @@ class AcpRuntimeAdapter:
 
     # -- AgentRuntimeAdapter: Models ---------------------------------------
 
+    @staticmethod
+    def _models_cache_key(launch: AcpLaunchConfig) -> _ModelCacheKey:
+        env_items = tuple(sorted((launch.env or {}).items()))
+        return (tuple(launch.base_command), env_items)
+
     def _load_models(self) -> tuple[AcpModelOption, ...]:
+        launch = self._launch_provider()
+        cache_key = self._models_cache_key(launch)
         now = monotonic()
         with self._lock:
+            if self._models_cache is not None:
+                cached_key, cached_at, cached_models = self._models_cache
+                if cached_key == cache_key and now - cached_at < MODEL_CACHE_TTL_SECONDS:
+                    return cached_models
+                if cached_key != cache_key:
+                    self._models_cache = None
             for worker in self._workers.values():
-                if worker.is_alive and worker.available_models:
-                    self._models_cache = (now, worker.available_models)
+                if (
+                    worker.is_alive
+                    and worker.available_models
+                    and self._worker_launch_keys.get(worker.session_id) == cache_key
+                ):
+                    self._models_cache = (cache_key, now, worker.available_models)
                     return worker.available_models
-            if (
-                self._models_cache is not None
-                and now - self._models_cache[0] < MODEL_CACHE_TTL_SECONDS
-            ):
-                return self._models_cache[1]
-        launch = self._launch_provider()
         parsed = self._dialect.load_cli_models(launch.base_command, launch.timeout, env=launch.env)
         with self._lock:
-            self._models_cache = (monotonic(), parsed)
+            self._models_cache = (cache_key, monotonic(), parsed)
         return parsed
 
     @staticmethod
@@ -533,6 +562,8 @@ class AcpRuntimeAdapter:
     def list_models(self) -> list[SessionModelOption]:
         try:
             return self._model_options(self._load_models())
+        except SessionUnavailableError:
+            raise
         except Exception as exc:
             raise SessionUnavailableError(
                 f"无法读取 {self._dialect.display_name} 模型列表",
@@ -592,7 +623,7 @@ class AcpRuntimeAdapter:
                 provider=self.runtime,
                 current_model=worker.current_model_id,
                 current_reasoning_effort=worker.current_reasoning_effort,
-                models=self._model_options(models),
+                models=self._model_options(worker.available_models or models),
             )
         except (SessionModelRejectedError, SessionUnavailableError):
             raise
@@ -608,8 +639,7 @@ class AcpRuntimeAdapter:
 
     # -- AgentRuntimeAdapter: Delivery -------------------------------------
 
-    @staticmethod
-    def _prompt_blocks(request: QueueRequest) -> list[dict[str, Any]]:
+    def _prompt_blocks(self, request: QueueRequest) -> list[dict[str, Any]]:
         prefix_lines: list[str] = []
         skill_names = [cap.name for cap in request.capabilities if cap.type == "skill"]
         if skill_names:
@@ -618,6 +648,8 @@ class AcpRuntimeAdapter:
         if mcp_names:
             prefix_lines.append("MCP 参考：" + ", ".join(mcp_names))
         body = "\n".join(prefix_lines) + "\n\n" + request.text if prefix_lines else request.text
+        if self._prompt_prefix:
+            body = f"{self._prompt_prefix}\n\n{body}"
         blocks: list[dict[str, Any]] = [{"type": "text", "text": body}]
         for image in request.images:
             image_path = Path(image.path)
@@ -641,7 +673,7 @@ class AcpRuntimeAdapter:
             worker = self._ensure_worker(session_id, cwd=request.workspace_path)
             blocks = self._prompt_blocks(request)
             sent = True
-            turn_id = worker.submit_prompt(blocks)
+            turn_id = worker.submit_prompt(blocks, allow_busy=self._allow_busy_prompt)
             return DirectReceipt(item_id=client_message_id, turn_id=turn_id)
         except (SubmissionDeferredError, SubmissionRejectedError, SubmissionUnknownError):
             raise
@@ -706,5 +738,6 @@ class AcpRuntimeAdapter:
         with self._lock:
             workers = list(self._workers.values())
             self._workers.clear()
+            self._worker_launch_keys.clear()
         for worker in workers:
-            worker.close(close_remote=False)
+            worker.close(close_remote=self._close_remote_on_shutdown)

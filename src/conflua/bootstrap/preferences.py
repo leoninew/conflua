@@ -4,6 +4,7 @@ from conflua.application.dto.preferences import (
     AgentPreferences,
     AntigravityAgentPreferences,
     CodexAgentPreferences,
+    GrokAgentPreferences,
 )
 from conflua.application.preferences.service import PreferencesService
 from conflua.bootstrap.paths import user_data_root
@@ -25,6 +26,9 @@ def create_preferences_service(
             path=settings.antigravity.command[0],
             permission=settings.preferences.antigravity_permission,
         ),
+        grok=GrokAgentPreferences(
+            path=settings.grok.command[0], permission=settings.preferences.grok_permission
+        ),
     )
     return PreferencesService(
         settings.preferences.language,
@@ -37,4 +41,6 @@ def create_preferences_service(
         restart_codex=restart_codex_daemon,
         antigravity_command=settings.antigravity.command,
         antigravity_timeout=settings.antigravity.rpc_timeout,
+        grok_command=settings.grok.command,
+        grok_timeout=settings.grok.rpc_timeout,
     )

@@ -7,6 +7,7 @@ import click
 from conflua.application.dto.preferences import (
     AntigravityPermission,
     CodexPermission,
+    GrokPermission,
     LanguagePreference,
     ThemePreference,
 )
@@ -19,9 +20,7 @@ def preferences_commands() -> None:
     """查看与修改全局偏好及智能体运行时配置。"""
 
 
-@preferences_commands.command(
-    "get", help="读取全局偏好与 Codex/Antigravity 路径、权限、可用模型和 HTTPS_PROXY"
-)
+@preferences_commands.command("get", help="读取全局偏好与智能体路径、权限、可用模型和 HTTPS_PROXY")
 @click.pass_obj
 def preferences_get(client: ConfluaClient) -> ApiResult:
     return client.preferences_get()
@@ -62,6 +61,10 @@ def _parse_models(value: str | None) -> list[str] | None:
     "--antigravity-https-proxy",
     help="Antigravity (agy) 使用的 HTTPS_PROXY（http(s)://host[:port]，空串恢复继承环境）",
 )
+@click.option("--grok-path", help="Grok Build (grok) 可执行文件路径或命令名")
+@click.option("--grok-permission", type=click.Choice(("default", "full-access")))
+@click.option("--grok-models", help="Grok Build 可用模型 ID，空串表示恢复全部可用")
+@click.option("--grok-https-proxy", help="Grok Build 使用的 HTTPS_PROXY，空串恢复继承环境")
 @click.pass_obj
 def preferences_update(
     client: ConfluaClient,
@@ -75,6 +78,10 @@ def preferences_update(
     antigravity_models: str | None,
     codex_https_proxy: str | None,
     antigravity_https_proxy: str | None,
+    grok_path: str | None,
+    grok_permission: str | None,
+    grok_models: str | None,
+    grok_https_proxy: str | None,
 ) -> ApiResult:
     return client.preferences_update(
         language=cast(LanguagePreference | None, language),
@@ -87,6 +94,10 @@ def preferences_update(
         antigravity_models=_parse_models(antigravity_models),
         codex_https_proxy=codex_https_proxy,
         antigravity_https_proxy=antigravity_https_proxy,
+        grok_path=grok_path,
+        grok_permission=cast(GrokPermission | None, grok_permission),
+        grok_models=_parse_models(grok_models),
+        grok_https_proxy=grok_https_proxy,
     )
 
 

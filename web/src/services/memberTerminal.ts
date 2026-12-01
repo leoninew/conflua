@@ -2,6 +2,7 @@ import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from
 
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
 import type { AgentRuntime, Member } from "@/services/roomApi";
+import { isAgentRuntime } from "@/services/runtimeRegistry";
 import type { ResolvedTheme } from "@/theme";
 
 export type MemberTerminalReady = {
@@ -273,10 +274,6 @@ export function buildMemberTerminalUrl(
   const url = new URL(path, originBase);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.toString();
-}
-
-function isAgentRuntime(value: unknown): value is AgentRuntime {
-  return value === "codex" || value === "antigravity";
 }
 
 function parseControlFrame(

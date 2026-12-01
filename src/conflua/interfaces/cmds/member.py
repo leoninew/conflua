@@ -2,7 +2,7 @@ from typing import cast
 
 import click
 
-from conflua.domain.rooms.models import AgentRuntime
+from conflua.domain.rooms.models import AGENT_RUNTIMES, AgentRuntime
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.cmds._options import channel_id_option
 from conflua.interfaces.dto import ApiResult
@@ -24,7 +24,7 @@ def member_list(client: ConfluaClient) -> ApiResult:
 @channel_id_option
 @click.option(
     "--runtime",
-    type=click.Choice(("codex", "antigravity")),
+    type=click.Choice(AGENT_RUNTIMES),
     default="codex",
     show_default=True,
     help="目标智能体运行时",
@@ -115,7 +115,7 @@ def member_create(
 @click.option("--session-id", required=True, help="完整会话 UUID")
 @click.option(
     "--runtime",
-    type=click.Choice(("codex", "antigravity")),
+    type=click.Choice(AGENT_RUNTIMES),
     default="codex",
     show_default=True,
     help="目标智能体运行时",

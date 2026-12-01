@@ -5,7 +5,7 @@ from uuid import UUID
 
 import click
 
-from conflua.domain.rooms.models import AgentRuntime
+from conflua.domain.rooms.models import AGENT_RUNTIMES, AgentRuntime
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.dto import ApiResult
 
@@ -25,7 +25,7 @@ def session_commands() -> None:
 )
 @click.option(
     "--runtime",
-    type=click.Choice(("codex", "antigravity")),
+    type=click.Choice(AGENT_RUNTIMES),
     default="codex",
     show_default=True,
     help="目标智能体运行时",
@@ -53,7 +53,7 @@ def session_create(
 @session_commands.command("models", help="列出指定运行时可用于新建会话的模型及推理强度")
 @click.option(
     "--runtime",
-    type=click.Choice(("codex", "antigravity")),
+    type=click.Choice(AGENT_RUNTIMES),
     default="codex",
     show_default=True,
     help="目标智能体运行时",
@@ -68,7 +68,7 @@ def session_models(client: ConfluaClient, runtime: str, include_all: bool) -> Ap
 @click.argument("session_id", type=click.UUID)
 @click.option(
     "--runtime",
-    type=click.Choice(("codex", "antigravity")),
+    type=click.Choice(AGENT_RUNTIMES),
     help="可选的目标智能体运行时提示",
 )
 @click.pass_obj

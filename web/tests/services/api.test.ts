@@ -2,7 +2,9 @@ import axios from "axios";
 import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from "axios";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createAppI18n } from "@/i18n";
 import { ApiClientError, HTTP_TIMEOUT_MS, apiClient, describeApiError } from "@/services/api";
+import { fetchSessionModels } from "@/services/roomApi";
 
 const adapterMock = vi.fn();
 let originalAdapter: typeof apiClient.defaults.adapter;
@@ -72,6 +74,41 @@ describe("apiClient", () => {
 
   afterEach(() => {
     apiClient.defaults.adapter = originalAdapter;
+  });
+
+  it.each([
+    ["check_grok_cli", "执行权限", "execute permissions"],
+    ["check_grok_login", "登录", "sign-in"],
+    ["private detail", "刷新", "Refresh"],
+  ])("localizes Grok model recovery %s for room and agent settings", async (recovery, zh, en) => {
+    const response = mockResponse(
+      {
+        code: "session_model_unavailable",
+        error: "private response",
+        requestId: "req_models",
+        recovery,
+      },
+      503,
+    );
+    adapterMock.mockRejectedValue(
+      new axios.AxiosError("Unavailable", undefined, response.config, undefined, response),
+    );
+    for (const [all, fallback] of [
+      [false, "errors.session_model_unavailable"],
+      [true, "settings.agentModelsLoadFailed"],
+    ] as const) {
+      const descriptor = await fetchSessionModels(new AbortController().signal, "grok", {
+        all,
+      }).then(
+        () => {
+          throw new Error("Expected model query to fail");
+        },
+        (caught: unknown) => describeApiError(caught, fallback),
+      );
+      expect(descriptor.requestId).toBe("req_models");
+      expect(createAppI18n("zh-CN").global.t(descriptor.key)).toContain(zh);
+      expect(createAppI18n("en").global.t(descriptor.key)).toContain(en);
+    }
   });
 
   it("returns Axios-parsed JSON response data with the fast default timeout", async () => {

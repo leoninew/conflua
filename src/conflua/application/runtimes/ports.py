@@ -13,7 +13,11 @@ from conflua.application.dto.delivery import (
     SteerReceipt,
 )
 from conflua.application.dto.members import ClosedSession, MemberInterruptResult, SessionInfo
-from conflua.application.dto.preferences import AntigravityPermission, CodexPermission
+from conflua.application.dto.preferences import (
+    AntigravityPermission,
+    CodexPermission,
+    GrokPermission,
+)
 from conflua.application.dto.session_models import (
     SessionModelCatalog,
     SessionModelOption,
@@ -40,9 +44,18 @@ class AntigravityRuntimeConfig:
     https_proxy: str = ""
 
 
+@dataclass(frozen=True)
+class GrokRuntimeConfig:
+    command: tuple[str, ...]
+    timeout: float
+    permission: GrokPermission = "default"
+    https_proxy: str = ""
+
+
 class AgentRuntimeConfigProvider(Protocol):
     def codex_config(self) -> CodexRuntimeConfig: ...
     def antigravity_config(self) -> AntigravityRuntimeConfig: ...
+    def grok_config(self) -> GrokRuntimeConfig: ...
 
 
 @runtime_checkable

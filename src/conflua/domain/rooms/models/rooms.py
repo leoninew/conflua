@@ -6,7 +6,8 @@ from pydantic import Field, model_validator
 
 from conflua.domain.rooms.models.base import RoomModel
 
-type AgentRuntime = Literal["codex", "antigravity"]
+type AgentRuntime = Literal["codex", "antigravity", "grok"]
+AGENT_RUNTIMES: tuple[AgentRuntime, ...] = ("codex", "antigravity", "grok")
 type ChannelStatus = Literal["active", "archived"]
 RoomChangeKind = Literal["room", "member", "session", "message", "delivery", "clear"]
 

@@ -156,7 +156,12 @@ async def unexpected_exception_handler(request: Request, exc: Exception) -> JSON
 async def session_unavailable_handler(
     request: Request, exc: SessionUnavailableError | CapabilityUnavailableError
 ) -> JSONResponse:
-    response = error_json_response(request, 503, code=exc.code)
+    extra = (
+        {"recovery": exc.recovery}
+        if isinstance(exc, SessionUnavailableError) and exc.recovery
+        else None
+    )
+    response = error_json_response(request, 503, code=exc.code, extra=extra)
     request_id = response.headers["X-Request-Id"]
     logger = get_logger(request)
     if _is_expected_unavailable(exc):

@@ -12,6 +12,7 @@ export type ApiClientErrorOptions = {
   code?: string;
   requestId?: string;
   retryAfter?: string;
+  recovery?: string;
   status?: number;
   outcome?: string;
   sessionId?: string;
@@ -56,6 +57,7 @@ type ApiErrorBody = {
   code: string;
   error: string;
   requestId: string;
+  recovery?: unknown;
   outcome?: unknown;
   sessionId?: unknown;
   bindings?: unknown;
@@ -72,6 +74,7 @@ export class ApiClientError extends Error {
   readonly kind: ApiClientErrorKind;
   readonly requestId: string | undefined;
   readonly retryAfter: string | undefined;
+  readonly recovery: string | undefined;
   readonly status: number | undefined;
   readonly outcome: string | undefined;
   readonly sessionId: string | undefined;
@@ -88,6 +91,7 @@ export class ApiClientError extends Error {
     this.code = options.code;
     this.requestId = options.requestId;
     this.retryAfter = options.retryAfter;
+    this.recovery = options.recovery;
     this.status = options.status;
     this.outcome = options.outcome;
     this.sessionId = options.sessionId;
@@ -111,6 +115,12 @@ export function isUnknownWrite(caught: unknown): boolean {
 export function describeApiError(caught: unknown, fallback: string): MessageDescriptor {
   if (caught instanceof ApiClientError) {
     const code = caught.code;
+    if (
+      code === "session_model_unavailable" &&
+      (caught.recovery === "check_grok_cli" || caught.recovery === "check_grok_login")
+    ) {
+      return { key: `errors.${caught.recovery}`, requestId: caught.requestId };
+    }
     const key = code && Object.hasOwn(en.errors, code) ? `errors.${code}` : fallback;
     return { key, requestId: caught.requestId };
   }
@@ -194,6 +204,7 @@ function normalizeApiError(caught: unknown): ApiClientError {
 
   return new ApiClientError(data.error, "http_error", {
     code: data.code,
+    recovery: typeof data.recovery === "string" ? data.recovery : undefined,
     outcome: typeof data.outcome === "string" ? data.outcome : undefined,
     sessionId: typeof data.sessionId === "string" ? data.sessionId : undefined,
     bindings: Array.isArray(data.bindings) ? data.bindings.filter(isSessionBinding) : undefined,

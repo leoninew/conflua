@@ -24,6 +24,7 @@ from conflua.infrastructure.dispatch.dependencies import (
     create_delivery_runner,
     create_presence_runner,
 )
+from conflua.infrastructure.grok.driver import GrokRuntimeAdapter
 from conflua.infrastructure.persistence.dependencies import (
     create_database,
     create_repository_scope,
@@ -130,16 +131,20 @@ def _configure_app(
             conflua_url=_local_server_url(configured.server.host, configured.server.port),
             config_provider=preferences.antigravity_config,
         )
+        grok_adapter = GrokRuntimeAdapter(
+            conflua_url=_local_server_url(configured.server.host, configured.server.port),
+            config_provider=preferences.grok_config,
+        )
         if (
             terminal_service is None
             and isinstance(codex_driver, CodexDriver)
             and isinstance(antigravity_adapter, AcpRuntimeAdapter)
         ):
             terminal_service = create_terminal_service(
-                lookup_scope, codex_driver, antigravity_adapter
+                lookup_scope, codex_driver, antigravity_adapter, grok_adapter
             )
         runtime_router = RuntimeRouter(
-            {"codex": codex_driver, "antigravity": antigravity_adapter},
+            {"codex": codex_driver, "antigravity": antigravity_adapter, "grok": grok_adapter},
             runtime_lookup=lookup_runtime,
             batch_runtime_lookup=lookup_runtimes,
         )

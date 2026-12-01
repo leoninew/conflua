@@ -4,7 +4,12 @@ import { computed, ref } from "vue";
 import type { MessageDescriptor, ResolvedLanguage } from "@/i18n";
 import { ApiClientError } from "@/services/api";
 import { appCacheKey } from "@/services/cacheKeys";
-import { applyCodexProxy, fetchPreferences, updatePreferences } from "@/services/preferencesApi";
+import {
+  DEFAULT_AGENT_PREFERENCES,
+  applyCodexProxy,
+  fetchPreferences,
+  updatePreferences,
+} from "@/services/preferencesApi";
 import type {
   AgentPreferences,
   AgentPreferencesUpdate,
@@ -13,6 +18,7 @@ import type {
   PreferencesUpdate,
   ThemePreference,
 } from "@/services/preferencesApi";
+import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import { useSessionModelsStore } from "@/stores/sessionModels";
 
@@ -61,8 +67,9 @@ function writeCachedAppearance(theme: ThemePreference, resolvedLanguage: Resolve
 
 function cloneDefaultAgents(): AgentPreferences {
   return {
-    codex: { path: "codex", permission: "full-access", models: [] },
-    antigravity: { path: "agy", permission: "full-access", models: [] },
+    codex: { ...DEFAULT_AGENT_PREFERENCES.codex, models: [] },
+    antigravity: { ...DEFAULT_AGENT_PREFERENCES.antigravity, models: [] },
+    grok: { ...DEFAULT_AGENT_PREFERENCES.grok, models: [] },
   };
 }
 
@@ -71,7 +78,7 @@ function sameStringList(left: readonly string[], right: readonly string[]): bool
 }
 
 function agentsMatchUpdate(
-  confirmed: AgentPreferences | undefined,
+  confirmed: Preferences["agents"],
   update: AgentPreferencesUpdate | undefined,
 ): boolean {
   if (!update) {
@@ -80,34 +87,21 @@ function agentsMatchUpdate(
   if (!confirmed) {
     return false;
   }
-  if (update.codex) {
-    if (
-      (update.codex.path !== undefined && confirmed.codex.path !== update.codex.path) ||
-      (update.codex.permission !== undefined &&
-        confirmed.codex.permission !== update.codex.permission) ||
-      (update.codex.HTTPS_PROXY !== undefined &&
-        (confirmed.codex.HTTPS_PROXY ?? "") !== update.codex.HTTPS_PROXY) ||
-      (update.codex.models !== undefined &&
-        !sameStringList(confirmed.codex.models ?? [], update.codex.models))
-    ) {
-      return false;
+  return AGENT_RUNTIMES.every(({ id }) => {
+    const requested = update[id];
+    if (!requested) {
+      return true;
     }
-  }
-  if (update.antigravity) {
-    if (
-      (update.antigravity.path !== undefined &&
-        confirmed.antigravity.path !== update.antigravity.path) ||
-      (update.antigravity.permission !== undefined &&
-        confirmed.antigravity.permission !== update.antigravity.permission) ||
-      (update.antigravity.HTTPS_PROXY !== undefined &&
-        (confirmed.antigravity.HTTPS_PROXY ?? "") !== update.antigravity.HTTPS_PROXY) ||
-      (update.antigravity.models !== undefined &&
-        !sameStringList(confirmed.antigravity.models ?? [], update.antigravity.models))
-    ) {
-      return false;
-    }
-  }
-  return true;
+    const actual = confirmed[id];
+    return (
+      actual !== undefined &&
+      (requested.path === undefined || actual.path === requested.path) &&
+      (requested.permission === undefined || actual.permission === requested.permission) &&
+      (requested.HTTPS_PROXY === undefined ||
+        (actual.HTTPS_PROXY ?? "") === requested.HTTPS_PROXY) &&
+      (requested.models === undefined || sameStringList(actual.models ?? [], requested.models))
+    );
+  });
 }
 
 export const usePreferencesStore = defineStore("preferences", () => {
@@ -142,6 +136,11 @@ export const usePreferencesStore = defineStore("preferences", () => {
         antigravity: {
           ...preferences.agents.antigravity,
           models: [...(preferences.agents.antigravity.models ?? [])],
+        },
+        grok: {
+          ...DEFAULT_AGENT_PREFERENCES.grok,
+          ...preferences.agents.grok,
+          models: [...(preferences.agents.grok?.models ?? [])],
         },
       };
     }
@@ -241,7 +240,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
         codexProxyBeforeChange.value = null;
       }
     }
-    if (saved && (next.codex?.models !== undefined || next.antigravity?.models !== undefined)) {
+    if (saved && AGENT_RUNTIMES.some(({ id }) => next[id]?.models !== undefined)) {
       useSessionModelsStore().invalidateAll();
     }
     return saved;

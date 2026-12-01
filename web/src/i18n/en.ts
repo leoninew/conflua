@@ -97,6 +97,7 @@ export default {
     agentRuntime: "Agent",
     runtimeCodex: "Codex",
     runtimeAntigravity: "Antigravity",
+    runtimeGrok: "Grok Build",
     recoverySessionId: "Session: {id}",
     sessionSource: "Session source",
     existingSession: "Existing session",
@@ -318,6 +319,9 @@ export default {
     session_binding_changed: "The member's session changed. Select the member again.",
     session_model_target_unavailable: "The session is currently unavailable.",
     session_model_unavailable: "Unable to read session models. Refresh to try again.",
+    check_grok_cli:
+      "Could not start the Grok Build CLI. Check the executable path and execute permissions.",
+    check_grok_login: "Grok Build authentication failed. Check your CLI sign-in status.",
     session_model_not_available: "This model is no longer available. Refresh the list.",
     session_model_update_rejected:
       "The model switch was not accepted. Refresh before trying again.",
@@ -539,6 +543,7 @@ export default {
     agents: "Agent runtimes",
     codexSection: "Codex",
     antigravitySection: "Antigravity",
+    grokSection: "Grok Build",
     agentPath: "CLI path",
     clearAgentPath: "Clear CLI path",
     agentPathRequired: "Enter a CLI path.",
@@ -572,6 +577,10 @@ export default {
         sandboxAuto: "Sandbox auto",
         acceptEdits: "Accept edits",
         plan: "Plan only",
+      },
+      grok: {
+        default: "Default (deny requests that require approval)",
+        fullAccess: "Full access (automatically approve tool requests)",
       },
     },
     appearance: "Appearance",
