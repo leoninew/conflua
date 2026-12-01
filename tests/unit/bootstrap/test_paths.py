@@ -31,6 +31,7 @@ def test_app_settings_use_user_override_and_separate_path_roots(
     monkeypatch.setenv("CONFLUA_PROFILE", "dev")
     monkeypatch.setenv("CONFLUA_SERVER__HOST", "localhost")
     monkeypatch.delenv("CONFLUA_DATABASE__PATH", raising=False)
+    monkeypatch.delenv("CONFLUA_DATA__DIRECTORY", raising=False)
     monkeypatch.setenv("CONFLUA_URL", "http://configured-conflua")
     monkeypatch.setenv("CONFLUA_HTTP_TIMEOUT", "3.5")
     monkeypatch.setenv("CONFLUA_SESSION_ID", "session-from-cli")
@@ -41,6 +42,7 @@ def test_app_settings_use_user_override_and_separate_path_roots(
     assert settings.server.host == "localhost"
     assert settings.server.port == 19080
     assert settings.database.path == (user_root / "store/custom.sqlite3").resolve()
+    assert settings.data.directory == (user_root / "data").resolve()
     assert settings.static.directory == (resources / "web-assets").resolve()
 
 
@@ -69,15 +71,16 @@ def test_frozen_resources_are_resolved_from_extraction_root(
 
 
 @pytest.mark.parametrize("database_name", ["conflua.db", "custom.sqlite3"])
-def test_sqlite_layout_keeps_existing_resources_and_lock_names(
+def test_storage_layout_ignores_database_name_for_lock_files(
     tmp_path: Path, database_name: str
 ) -> None:
-    layout = paths.LocalStoragePaths.resolve(sqlite_path=tmp_path / database_name, directory=None)
+    layout = paths.LocalStoragePaths.resolve(tmp_path)
     layout.prepare()
     assert layout.rooms == tmp_path / "rooms"
     assert layout.worktrees == tmp_path / "worktrees"
     dispatch = SubmitterLock(layout.dispatch_target)
-    assert dispatch.path == tmp_path / f"{database_name}.dispatch.lock"
+    assert dispatch.path == tmp_path / "conflua.dispatch.lock"
+    assert not (tmp_path / f"{database_name}.dispatch.lock").exists()
     guard = FileOperationGuard(directory=layout.locks)
     digest = sha256(b"identifier").hexdigest()
     with guard.room("identifier"), guard.session("identifier"):
@@ -85,15 +88,13 @@ def test_sqlite_layout_keeps_existing_resources_and_lock_names(
         assert (tmp_path / "locks" / f"session-{digest}.dispatch.lock").is_file()
 
 
-def test_remote_storage_defaults_override_and_unwritable_directory(
+def test_storage_layout_resolves_relative_directory_and_rejects_unwritable(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    default = paths.LocalStoragePaths.resolve(sqlite_path=None, directory=None)
-    assert default.directory == tmp_path / "data"
-    lock = SubmitterLock(default.dispatch_target)
-    assert lock.path == default.directory / "conflua.dispatch.lock"
-    layout = paths.LocalStoragePaths.resolve(sqlite_path=None, directory=Path("custom"))
+    layout = paths.LocalStoragePaths.resolve(Path("custom"))
+    assert layout.directory == tmp_path / "custom"
+    assert SubmitterLock(layout.dispatch_target).path == layout.directory / "conflua.dispatch.lock"
     layout.prepare()
     assert layout.rooms == tmp_path / "custom" / "rooms"
     layout.rooms.rmdir()

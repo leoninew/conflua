@@ -63,10 +63,10 @@ src/conflua/
 | Service | 组织完整业务动作、读取所需事实、调用规则并安排一致性边界；不访问 Session，不提交事务 |
 | Repository | 单一职责读写各自表/聚合（`rooms`、`channels`、`members`、`messages`、`deliveries`、`events`、`context`），不再保留跨表 `_room_reads.py`/`_message_reads.py`；仅负责持久化，不含业务状态判断 |
 | Query/Reader | 位于 application，通过 RepositoryScope 组合单职责仓储并形成无副作用的快照、分页、统计和成员 catalog；可由接口直接调用，不接触 Session、ORM 或 SQL |
-| Scope/Guard | `SQLAlchemyScope` 直接作为统一仓储作用域工厂；`FileOperationGuard` 实现 `OperationGuard` 负责房间与会话级锁；已移除多余的 `persistence/stores/` 包装层 |
+| Scope/Guard | `SQLAlchemyScope` 提供统一仓储作用域工厂，`persistence/guards.py` 中的 `FileOperationGuard` 实现 `OperationGuard` 并负责房间与会话级锁 |
 | driver/runner | driver 处理 RPC、技能 input 绑定、原始身份校验和协议转换；runner 管锁、调度、线程池与退出，通过 `DeliveryCoordinator` 调用 `DeliveryService` |
 
-持久化不再在仓储中混放业务规则或保留 `stores/` 工厂包装层；`persistence/dependencies.py` 直接以 `SQLAlchemyScope` 装配 `SQLAlchemyRepositories` 与 `FileOperationGuard` 返回给应用层端口。
+持久化不再在仓储中混放业务规则或保留 `stores/` 工厂包装层；`persistence/dependencies.py` 以 `SQLAlchemyScope` 装配 `SQLAlchemyRepositories`，`bootstrap/http.py` 基于 `LocalStoragePaths` 直接装配 `FileOperationGuard`。
 
 ## 代表调用链
 
@@ -106,27 +106,27 @@ src/conflua/
 
 ORM 映射持久化业务表，消息能力引用保存在 `messages.capabilities`。两个后端各有一条 SQL-first Alembic 迁移链。SQLite 在启动时升级，PostgreSQL 在部署时显式迁移，启动时核对 `public.alembic_version`。频道复合键约束资源关系。`RoomStore.for_channel(channel_id)` 将显式频道作用域绑定到仓储，默认频道使用同一接口。消息 seq 在频道内分配，查询和投递使用频道的 working_path。
 
-`ChannelService` 通过请求级依赖绑定现有 `RequestTransactionMiddleware`，复用 `SQLAlchemyScope`。频道创建在同一请求事务内保存频道、固定用户及事件，异常由切面统一回滚。默认频道使用同一初始化路径。可选 worktree 在创建时从当前 HEAD 建立并核对。数据库回滚后 Git 目录或分支仍可能存在。创建、归档、输入及 activation 共用房间级文件锁。创建响应未知时按同 ID 查询。图片、worktree 和文件锁位于已解析的本地数据目录。SQLite 默认沿用数据库文件的父目录和历史锁路径。
+`ChannelService` 通过请求级依赖绑定现有 `RequestTransactionMiddleware`，复用 `SQLAlchemyScope`。频道创建在同一请求事务内保存频道、固定用户及事件，异常由切面统一回滚。默认频道使用同一初始化路径。可选 worktree 在创建时从当前 HEAD 建立并核对。数据库回滚后 Git 目录或分支仍可能存在。创建、归档、输入及 activation 共用房间级文件锁。创建响应未知时按同 ID 查询。`data.directory` 统一指定图片、worktree 和文件锁的本地根目录，投递锁为该目录下的 `conflua.dispatch.lock`。
 
-运行时 CRUD 和动态筛选使用 SQLAlchemy 表达式。持久化明确区分业务无关层与业务层：业务无关的 `persistence/orm/` 按方言与引擎（`dialect.py`）、通用列类型与声明基类（`types.py`/`base.py`）、事务与会话分发（`transaction.py`/`database.py`/`scope.py`）以及纯会话仓储基类（`repository.py` 中的 `SQLAlchemyRepository`）组织，不导入任何领域/业务模块；业务相关的 `persistence/schema/`（领域列类型、11 张业务表及映射）、`persistence/repositories/`（含 `ChannelScopedRepository` 与各业务仓储）与 `persistence/stores/`（端口实现与文件锁守卫）建立在 `orm/` 之上。`persistence/orm/dialect.py` 配置连接的外键检查、WAL 日志模式（`synchronous = NORMAL`）、30 秒忙等待上限（`PRAGMA busy_timeout = 30000`）及显式 `BEGIN`/`BEGIN IMMEDIATE` 事务模式（读用 `DEFERRED`，写用 `IMMEDIATE`）。迁移仍由 Alembic 单独管理。
+运行时 CRUD 和动态筛选使用 SQLAlchemy 表达式。`persistence/orm/` 提供通用列类型、声明基类、会话管理、作用域和仓储基类。`dialect.py` 配置 SQLite 外键检查、WAL、忙等待和显式事务入口，以及 PostgreSQL 的连接池、连接参数和最低版本检查。`transaction.py` 选择两个后端的事务模式并管理 PostgreSQL 写锁。`expressions.py` 封装关键字匹配与写入顺序的方言表达式。`persistence/schema/` 定义领域列类型和表映射，`persistence/repositories/` 实现频道作用域与各业务仓储，`persistence/guards.py` 实现本地文件锁。Alembic 单独管理两个后端的迁移。
 
 ## 测试与运行入口
 
-- `uv run pytest`：默认只收集 `tests/unit`，按领域、应用、基础设施、配置与接口分类，不建 SQLite、不启动 HTTP 服务或协议子进程。
-- `uv run --locked mypy src tests`、`uv run --locked mypy migrations`：检查源码、单测和迁移脚本类型。
-- `uv run --locked pytest -m integration tests/integration`：显式运行后端集成测试，使用 ORM 元数据创建 SQLite，默认用内存库；跨连接事务隔离用例用临时文件库。不运行 Alembic 或数据迁移。
-- `make test`：后端与前端单元测试；`make check`：既有类型、lint 和格式入口，可用 `fix=1` 自动修复。
+- `uv run --locked pytest` 默认运行 `tests/unit/` 的单元测试及 `tests/integration/` 的持久层基线。
+- `uv run --locked mypy src tests` 和 `uv run --locked mypy migrations` 检查源码、测试和迁移脚本的类型。
+- `make test` 另运行前端单元测试。`make check` 执行类型、lint 和格式检查，可用 `fix=1` 自动修复。
 - `python -m conflua.server`、`python -m conflua.cli`、`python -m conflua.migrate` 及 `conflua` script 保持原调用方式。旧内部 Python 模块路径随职责迁移，仓库内消费者已更新。
 
-单测 fixture 按需放在对应目录的 `conftest.py`，仓储和驱动使用端口 Mock 或局部替身。基础设施单测按 `persistence/`、`codex/`、`dispatch/` 组织，Codex 协议 fixture 只在对应目录生效。已移除依赖旧 `tests/support` 的集成测试及协议子进程脚手架，不恢复共享模拟仓储。
+单测 fixture 按需放在对应目录的 `conftest.py`，仓储和驱动使用端口 Mock 或局部替身。Codex 协议 fixture 只在对应目录生效。
 
 测试按责任选择最小范围：
 
 - 领域测试直接验证显式成员路由、去重、发布重放和固定用户等规则；应用测试使用仓储、驱动及协作服务 Mock 验证编排、保存的事实及 RPC 前退出作用域，不重复验证领域规则，不通过内存仓储模拟事务回滚。
 - 基础设施测试验证 DTO/ORM 转换、序列化、事务提交/回滚编排和 RPC 输入输出，数据库会话及 RPC 均使用替身。
-- 接口测试验证参数、请求编码、错误契约、MCP 工具目录及事务中间件，不启动真实 HTTP 服务或连接数据库。
 - 前端单测在 Node 环境验证 Store、composable 的状态与数据转换、API 请求编码和错误契约，外部 API 和浏览器存储使用替身；不挂载 Vue 组件、不操作 DOM。
 
-只为当前业务契约保留测试。已移除的参数、入口或场景不再验证其不存在，也不迁为单测。能用局部替身单独验证的规则、编排和 HTTP 响应放在对应单元测试；现有定向集成测试只保留替身无法验证的 SQLite 查询、跨连接事务可见性和真实持久化往返，不重复枚举单元层的参数组合。按当前约束，不新增集成、端到端、UI 或性能测试。
+- 持久层基线只验证迁移与 ORM 元数据一致性，以及替身无法验证的仓储 SQL 和 `UPDATE ... RETURNING`。持久层集成测试仅使用内存 SQLite，禁止创建磁盘数据库文件。PostgreSQL DDL 做静态校验。用例准备、执行和清理合计控制在 1 秒内。准入细则见 [持久层集成测试说明](../../tests/integration/README.md)。
+
+新增测试只覆盖正向路径。禁止 HTTP、WebSocket、CLI、MCP 接口测试、端到端测试、外部子进程、网络、Git 和打包测试，禁止重复验证已有单测覆盖的应用编排。
 
 协议端口增加类型化回执属于 Python 内部契约，HTTP、CLI 和 MCP 仍返回原有字段。暂无生成协议代码，不创建空 `gen` 层。

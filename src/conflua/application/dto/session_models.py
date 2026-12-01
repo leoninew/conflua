@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from pydantic import ConfigDict, Field, field_validator
 
 from conflua.domain.rooms.models import RoomModel
+from conflua.domain.rooms.text import NulFreeText
 
 
 class SessionModelOption(RoomModel):
@@ -59,9 +60,9 @@ def apply_allowed_models_to_catalog(
 class UpdateSessionModel(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
-    session_id: str = Field(min_length=1, max_length=128)
-    model: str = Field(min_length=1, max_length=256)
-    reasoning_effort: str | None = Field(default=None, max_length=64)
+    session_id: NulFreeText = Field(min_length=1, max_length=128)
+    model: NulFreeText = Field(min_length=1, max_length=256)
+    reasoning_effort: NulFreeText | None = Field(default=None, max_length=64)
 
     @field_validator("session_id", "model")
     @classmethod

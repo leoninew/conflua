@@ -6,6 +6,7 @@ from pydantic import ConfigDict, Field, field_validator
 from conflua.application.dto.rooms import RoomMetadata
 from conflua.domain.rooms.models import AgentRuntime, Member, RoomModel, Session
 from conflua.domain.rooms.names import validate_member_name
+from conflua.domain.rooms.text import NulFreeText
 
 type SessionStatus = Literal["unavailable", "offline", "idle", "active", "error"]
 
@@ -136,7 +137,7 @@ class RemoveMemberRequest(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
     close_session: bool = True
-    expected_session_id: str | None = Field(default=None, max_length=128)
+    expected_session_id: NulFreeText | None = Field(default=None, max_length=128)
 
     @field_validator("expected_session_id")
     @classmethod
@@ -152,7 +153,7 @@ class RemoveMemberRequest(RoomModel):
 class MemberGroupInput(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
-    group_id: str | None = Field(default=None, min_length=1, max_length=128)
+    group_id: NulFreeText | None = Field(default=None, min_length=1, max_length=128)
 
 
 class CreateMember(MemberGroupInput):
@@ -166,7 +167,7 @@ class CreateMember(MemberGroupInput):
 
 class UpdateMember(MemberGroupInput):
     name: str | None = Field(default=None, min_length=1, max_length=80)
-    session_name: str | None = None
+    session_name: NulFreeText | None = None
 
     @field_validator("name", mode="before")
     @classmethod
@@ -179,14 +180,14 @@ class UpdateMember(MemberGroupInput):
 class RenameSessionRequest(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str
+    name: NulFreeText
 
 
 class ExistingMemberSession(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["existing"]
-    id: str = Field(min_length=1, max_length=128)
+    id: NulFreeText = Field(min_length=1, max_length=128)
     runtime: AgentRuntime = "codex"
 
     @field_validator("id")
@@ -202,9 +203,9 @@ class NewMemberSession(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["new"]
-    model: str = Field(min_length=1, max_length=200)
+    model: NulFreeText = Field(min_length=1, max_length=200)
     runtime: AgentRuntime = "codex"
-    reasoning_effort: str | None = Field(default=None, max_length=64)
+    reasoning_effort: NulFreeText | None = Field(default=None, max_length=64)
 
     @field_validator("model")
     @classmethod
@@ -237,7 +238,7 @@ class AddMember(CreateMember):
 class BindMember(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
-    session_id: str = Field(min_length=1, max_length=128)
+    session_id: NulFreeText = Field(min_length=1, max_length=128)
     runtime: AgentRuntime = "codex"
 
     @field_validator("session_id")
@@ -252,10 +253,10 @@ class BindMember(RoomModel):
 class CreateSessionRequest(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
-    model: str = Field(min_length=1, max_length=200)
-    cwd: str = Field(min_length=1, max_length=500)
+    model: NulFreeText = Field(min_length=1, max_length=200)
+    cwd: NulFreeText = Field(min_length=1, max_length=500)
     runtime: AgentRuntime = "codex"
-    reasoning_effort: str | None = Field(default=None, max_length=64)
+    reasoning_effort: NulFreeText | None = Field(default=None, max_length=64)
 
     @field_validator("model", "cwd", "reasoning_effort")
     @classmethod

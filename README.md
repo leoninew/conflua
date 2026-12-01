@@ -63,9 +63,11 @@ make install
 
 ## 配置与数据
 
-`make web`、`make webapi` 和 `make migrate` 默认使用 `dev` profile，可通过 `profile=<名称>` 覆盖。配置位于 `config/conflua.yaml` 和 `.env.<profile>`，环境变量优先。开发数据库默认为 `data/conflua.db`，迁移方式见[迁移指南](migrations/README.md)。
+`make web`、`make webapi` 和 `make migrate` 默认使用 `dev` profile，可通过 `profile=<名称>` 覆盖。配置位于 `config/conflua.yaml` 和 `.env.<profile>`，环境变量优先。默认后端为 SQLite，`database.path` 指定数据库文件，默认值为 `./data/conflua.db`。迁移方式见[迁移指南](migrations/README.md)。
 
-单实例服务端也支持 PostgreSQL。设置 `CONFLUA_DATABASE__BACKEND=postgresql`，通过 `CONFLUA_DATABASE__DSN` 指定专用数据库，配置持久化的 `CONFLUA_DATA__DIRECTORY` 存放图片、worktree 和锁。首次启动前运行 `uv run --locked --extra postgres python -m conflua.migrate`，再用同一配置运行 `uv run --locked --extra postgres python -m conflua.server`。镜像内直接使用 `python -m conflua.migrate`。权限、备份和恢复步骤见[PostgreSQL 部署指南](migrations/README.md#postgresql-服务端)。
+两个后端均使用 `data.directory` 存放图片、worktree 和文件锁，默认目录为 `./data`，投递锁固定为该目录下的 `conflua.dispatch.lock`。部署时可通过 `CONFLUA_DATA__DIRECTORY` 指定可持久化的目录。
+
+单实例服务端也支持 PostgreSQL。设置 `CONFLUA_DATABASE__BACKEND=postgresql`，通过 `CONFLUA_DATABASE__DSN` 指定专用数据库。首次启动前运行 `uv run --locked --extra postgres python -m conflua.migrate`，再用同一配置运行 `uv run --locked --extra postgres python -m conflua.server`。镜像内直接使用 `python -m conflua.migrate`。权限、连接池和备份恢复步骤见[PostgreSQL 部署指南](migrations/README.md#postgresql-服务端)。
 
 ## 开发与贡献
 

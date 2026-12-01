@@ -41,11 +41,12 @@ CREATE TABLE sessions (
     room_id TEXT NOT NULL REFERENCES rooms(id),
     name TEXT NOT NULL,
     provider TEXT NOT NULL,
-    runtime TEXT NOT NULL DEFAULT 'codex' CHECK(runtime IN ('codex', 'antigravity')),
+    runtime TEXT NOT NULL DEFAULT 'codex' CHECK(length(trim(runtime)) > 0),
     presence TEXT NOT NULL CHECK(presence IN ('available', 'busy', 'offline', 'unknown')),
     observed_at TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now') || '000+00:00'),
     updated_at TEXT,
+    model TEXT,
     PRIMARY KEY(room_id, id)
 );
 

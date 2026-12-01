@@ -78,7 +78,7 @@ class DatabaseSettings(BaseModel):
 
 class DataSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    directory: Path | None = None
+    directory: Path = Path("data")
 
     @field_validator("directory", mode="before")
     @classmethod

@@ -1,6 +1,14 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Integer, SQLColumnExpression, literal, literal_column
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    Integer,
+    SQLColumnExpression,
+    literal,
+    literal_column,
+)
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.elements import ColumnElement
@@ -28,8 +36,11 @@ def _postgresql_audit_timestamp(
     return "statement_timestamp()"
 
 
+_INSERTION_ORDER_TYPE = BigInteger().with_variant(Integer(), "sqlite")
+
+
 class _InsertionOrder(FunctionElement[int]):
-    type = Integer()
+    type = _INSERTION_ORDER_TYPE
     inherit_cache = True
 
 
@@ -37,8 +48,8 @@ class _InsertionOrder(FunctionElement[int]):
 def _sqlite_insertion_order(
     element: _InsertionOrder, compiler: SQLCompiler, **kwargs: object
 ) -> str:
-    legacy_order, _ = element.clauses
-    return compiler.process(legacy_order, **kwargs)
+    sqlite_order, _ = element.clauses
+    return compiler.process(sqlite_order, **kwargs)
 
 
 @compiles(_InsertionOrder, "postgresql")
@@ -51,8 +62,8 @@ def _postgresql_insertion_order(
 
 def insertion_order_column(table: str) -> ColumnElement[int]:
     return _InsertionOrder(
-        literal_column(f"{table}.rowid", Integer),
-        literal_column(f"{table}.insertion_order", Integer),
+        literal_column(f"{table}.rowid", _INSERTION_ORDER_TYPE),
+        literal_column(f"{table}.insertion_order", _INSERTION_ORDER_TYPE),
     )
 
 

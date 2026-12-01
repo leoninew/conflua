@@ -1,16 +1,17 @@
 from pydantic import ConfigDict, Field, field_validator
 
 from conflua.domain.rooms.models import Member, RoomModel
+from conflua.domain.rooms.text import NulFreeText
 
 
 class GroupParentInput(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
-    parent_group_id: str | None = Field(default=None, min_length=1, max_length=128)
+    parent_group_id: NulFreeText | None = Field(default=None, min_length=1, max_length=128)
 
 
 class CreateMemberGroup(GroupParentInput):
-    name: str = Field(min_length=1, max_length=80)
+    name: NulFreeText = Field(min_length=1, max_length=80)
 
     @field_validator("name")
     @classmethod
@@ -22,7 +23,7 @@ class CreateMemberGroup(GroupParentInput):
 
 
 class UpdateMemberGroup(GroupParentInput):
-    name: str | None = Field(default=None, min_length=1, max_length=80)
+    name: NulFreeText | None = Field(default=None, min_length=1, max_length=80)
 
     @field_validator("name")
     @classmethod

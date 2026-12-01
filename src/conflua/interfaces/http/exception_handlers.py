@@ -1,4 +1,5 @@
 import logging
+from sqlite3 import OperationalError as SQLiteOperationalError
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -145,7 +146,39 @@ async def request_validation_exception_handler(
     return error_json_response(request, 422, "Validation error", code="validation_error")
 
 
+def _is_database_lock_timeout(exc: BaseException) -> bool:
+    pending = [exc]
+    seen: set[int] = set()
+    while pending:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        if getattr(item, "sqlstate", None) == "55P03":
+            return True
+        if isinstance(item, SQLiteOperationalError):
+            message = str(item).lower()
+            if "database is locked" in message or "lock timeout" in message:
+                return True
+        for nested in (getattr(item, "orig", None), item.__cause__):
+            if isinstance(nested, BaseException):
+                pending.append(nested)
+    return False
+
+
 async def unexpected_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    if _is_database_lock_timeout(exc):
+        response = error_json_response(
+            request,
+            503,
+            code="database_busy",
+            extra={"error": "Database is busy. Please try again later."},
+        )
+        get_logger(request).warning(
+            "Database lock timeout request_id=%s code=database_busy",
+            response.headers["X-Request-Id"],
+        )
+        return response
     response = error_json_response(request, 500)
     log_request_failure(
         get_logger(request), exc, get_http_dependencies(request).logging.request_failed, request

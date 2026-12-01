@@ -18,6 +18,7 @@ from conflua.application.dto.rooms import (
     RoomEventPage,
     RoomMetadata,
 )
+from conflua.domain.rooms.text import NulFreeText
 from conflua.interfaces.http.channels.dependencies import (
     ChannelArchiveServiceDependency,
     ChannelQueriesDependency,
@@ -111,7 +112,7 @@ def get_channel_snapshot(
     rooms: RoomQueriesDependency,
     output: MessageOutputDependency,
     member_id: Annotated[str | None, Query()] = None,
-    keyword: Annotated[str | None, Query(max_length=200)] = None,
+    keyword: Annotated[NulFreeText | None, Query(max_length=200)] = None,
     before_seq: Annotated[int | None, Query(ge=1)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> ChannelSnapshot:

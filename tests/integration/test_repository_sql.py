@@ -1,0 +1,312 @@
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy.engine import URL, Engine
+from sqlalchemy.orm import Session
+
+from conflua.application.dto.delivery import ReceivedInput
+from conflua.application.dto.messages import MessageUpdatesQuery
+from conflua.infrastructure.persistence.orm.base import Base
+from conflua.infrastructure.persistence.orm.dialect import create_sqlite_engine
+from conflua.infrastructure.persistence.repositories import SQLAlchemyRepositories
+from conflua.infrastructure.persistence.schema.models import (
+    ChannelRecord,
+    DeliveryRecord,
+    MemberRecord,
+    MessageRecipientRecord,
+    MessageRecord,
+    RoomRecord,
+    SessionRecord,
+)
+
+pytestmark = pytest.mark.integration
+NOW = datetime(2026, 12, 1, 12, tzinfo=UTC)
+
+
+@pytest.fixture(scope="module")
+def seeded_engine() -> Iterator[Engine]:
+    engine = create_sqlite_engine(URL.create("sqlite", database=":memory:"))
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as session:
+            session.add_all(
+                RoomRecord(
+                    id=room_id,
+                    name=room_id,
+                    description="",
+                    workspace_path=f"/workspace/{room_id}",
+                    raw_workspace_path=f"/workspace/{room_id}",
+                )
+                for room_id in ("room", "other-room")
+            )
+            session.flush()
+            session.add_all(
+                ChannelRecord(
+                    room_id=room_id,
+                    id=channel_id,
+                    name=channel_id,
+                    is_default=channel_id == "main",
+                    status=status,
+                    workspace_kind="existing",
+                )
+                for room_id, channel_id, status in (
+                    ("room", "main", "active"),
+                    ("room", "side", "active"),
+                    ("room", "archive", "archived"),
+                    ("other-room", "main", "active"),
+                )
+            )
+            bindings = (
+                ("room", "main", "worker", False),
+                ("room", "main", "retired", True),
+                ("room", "side", "side-worker", False),
+                ("room", "archive", "archived-worker", False),
+                ("other-room", "main", "worker", False),
+            )
+            session.add_all(
+                SessionRecord(
+                    room_id=room_id,
+                    id=worker,
+                    name=worker,
+                    provider="codex",
+                    presence="available",
+                    model="existing-model",
+                )
+                for room_id, _, worker, _ in bindings
+            )
+            session.flush()
+            session.add_all(
+                MemberRecord(
+                    id=worker,
+                    room_id=room_id,
+                    channel_id=channel_id,
+                    session_id=worker,
+                    name=worker,
+                    kind="agent",
+                    initials="W",
+                    presence="available",
+                    activity="",
+                    activity_source="codex",
+                    is_deleted=deleted,
+                    deleted_at=NOW if deleted else None,
+                )
+                for room_id, channel_id, worker, deleted in bindings
+            )
+            session.commit()
+        yield engine
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture
+def session(seeded_engine: Engine) -> Iterator[Session]:
+    with Session(seeded_engine) as session:
+        yield session
+
+
+def test_sessions_and_bindings_are_scoped(session: Session) -> None:
+    repos = SQLAlchemyRepositories(session)
+    assert [item.id for item in repos.members.list_sessions("room", "main")] == [
+        "worker",
+        "retired",
+    ]
+    assert [item.id for item in repos.members.list_sessions("room", "side")] == ["side-worker"]
+
+    active_channels = repos.channels.active_channel_ids()
+    assert {
+        (session_id, channel_id, member_id)
+        for session_id, channel_id, member_id in repos.members.active_bindings_in_room("room")
+        if ("room", channel_id) in active_channels
+    } == {("worker", "main", "worker"), ("side-worker", "side", "side-worker")}
+    assert {
+        (room_id, channel_id, member_id, name, session_id)
+        for room_id, channel_id, member_id, name, session_id in repos.members.all_active_bindings()
+        if (room_id, channel_id) in active_channels
+    } == {
+        ("room", "main", "worker", "worker", "worker"),
+        ("room", "side", "side-worker", "side-worker", "side-worker"),
+        ("other-room", "main", "worker", "worker", "worker"),
+    }
+
+
+def test_message_heads_windows_and_updates_are_scoped(session: Session) -> None:
+    rows = (
+        ("room", "main", "sent", 1, "worker", "needle%_", False),
+        ("room", "main", "received", 2, "retired", "needle%_", False),
+        ("room", "main", "retained", 3, "worker", "needleXX", False),
+        ("room", "main", "private", 4, "retired", "needle%_", False),
+        ("room", "main", "hidden", 5, "worker", "needle%_", True),
+        ("room", "side", "side-head", 8, "side-worker", "needle%_", False),
+        ("other-room", "main", "received", 9, "worker", "needle%_", False),
+    )
+    session.add_all(
+        MessageRecord(
+            room_id=room_id,
+            channel_id=channel_id,
+            id=message_id,
+            seq=seq,
+            publisher_id=publisher,
+            content=content,
+            is_deleted=deleted,
+            deleted_at=NOW if deleted else None,
+        )
+        for room_id, channel_id, message_id, seq, publisher, content, deleted in rows
+    )
+    session.flush()
+    session.add(
+        MessageRecipientRecord(
+            room_id="room", channel_id="main", message_id="received", member_id="worker", position=0
+        )
+    )
+    session.flush()
+    messages = SQLAlchemyRepositories(session).messages
+
+    assert messages.latest_seqs_excluding_publishers(
+        [("room", "main", "retired"), ("room", "side", "")]
+    ) == {("room", "main"): 3, ("room", "side"): 8}
+
+    older, _, has_newer = messages.select_window(
+        "room", "main", visible_to_member_id="worker", keyword="%_", before_seq=2
+    )
+    newer, _, _ = messages.select_window(
+        "room", "main", visible_to_member_id="worker", keyword="%_", after_seq=1, forward=True
+    )
+    assert has_newer
+    assert [message.id for message in older] == ["sent"]
+    assert [(message.id, message.recipient_ids) for message in newer] == [("received", ["worker"])]
+
+    updates = messages.list_updates(
+        "room",
+        "main",
+        MessageUpdatesQuery(
+            message_ids=[row[2] for row in rows[:-1]],
+            retained_ids=["retained", "side-head", "hidden"],
+            member_id="worker",
+            keyword="%_",
+        ),
+    )
+    assert [message.id for message in updates] == ["sent", "received", "retained"]
+
+
+def test_delivery_and_observation_writes_return_persisted_rows(session: Session) -> None:
+    delivery_ids = ("pending", "queued-second", "queued-first", "queued-later")
+    session.add_all(
+        MessageRecord(
+            room_id="room",
+            channel_id="main",
+            id=delivery_id,
+            seq=seq,
+            publisher_id="retired",
+            content=delivery_id,
+        )
+        for seq, delivery_id in enumerate(delivery_ids, start=1)
+    )
+    session.flush()
+    pending = DeliveryRecord(
+        id="pending",
+        room_id="room",
+        channel_id="main",
+        message_id="pending",
+        target_member_id="worker",
+        target_session_id="worker",
+        client_message_id="pending-input",
+        status="pending",
+    )
+    session.add(pending)
+    session.add_all(
+        DeliveryRecord(
+            id=delivery_id,
+            room_id="room",
+            channel_id="main",
+            message_id=delivery_id,
+            target_member_id="worker",
+            target_session_id="worker",
+            client_message_id=f"{delivery_id}-input",
+            status="queued",
+            attempt_count=1,
+            queued_at=NOW,
+            next_attempt_at=next_attempt,
+            submission_method="queue",
+            queued_submission_id=f"{delivery_id}-receipt",
+            receipt_metadata={"source": "queue"},
+        )
+        for delivery_id, next_attempt in (
+            ("queued-second", NOW),
+            ("queued-first", NOW),
+            ("queued-later", NOW + timedelta(minutes=1)),
+        )
+    )
+    session.flush()
+    repos = SQLAlchemyRepositories(session)
+    claimed = repos.deliveries.claim_pending("room", "main", "pending", NOW)
+    assert claimed is not None
+    delivery, attempt_count, message_id = claimed
+    assert (delivery.id, delivery.status, attempt_count, message_id) == (
+        "pending",
+        "submitting",
+        1,
+        "pending",
+    )
+    queued = delivery.model_copy(
+        update={
+            "status": "queued",
+            "submission_method": "queue",
+            "queued_submission_id": "pending-receipt",
+            "queued_at": NOW,
+            "receipt": {"id": "pending-receipt", "clientUserMessageId": "pending-input"},
+        }
+    )
+    repos.deliveries.finish_delivery("room", "main", queued)
+    assert repos.deliveries.confirm_input(
+        "worker", ReceivedInput("pending-input", "input-item", "input-turn")
+    ) == [("room", "main", "pending", "pending")]
+    session.refresh(pending)
+    assert (pending.status, pending.received_item_id, pending.received_turn_id) == (
+        "received",
+        "input-item",
+        "input-turn",
+    )
+    candidates = repos.deliveries.queued_activation_candidates(frozenset(), NOW)
+    assert [(room_id, channel_id, row.id) for room_id, channel_id, row in candidates] == [
+        ("room", "main", "queued-second"),
+        ("room", "main", "queued-first"),
+    ]
+
+    assert repos.members.save_observation(
+        "room",
+        "main",
+        "worker",
+        "worker",
+        "busy",
+        "working",
+        NOW,
+        "renamed",
+        refresh_cutoff=NOW - timedelta(minutes=1),
+    ) == (True, True)
+    member = repos.members.get_member("room", "main", "worker")
+    assert member is not None
+    assert (member.presence, member.activity, member.observed_at) == ("busy", "working", NOW)
+    worker, _ = repos.members.list_sessions("room", "main")
+    assert (worker.name, worker.presence, worker.model) == ("renamed", "busy", "existing-model")
+
+
+def test_event_cursor_pages_and_resyncs_after_clear(session: Session) -> None:
+    events = SQLAlchemyRepositories(session).events
+    events.append("room", "main", "member", "worker")
+    events.append("room", "side", "member", "side-worker")
+    events.append("room", "main", "session", "worker")
+
+    first = events.events("room", "main", after_event_id=0, limit=1)
+    assert [event.kind for event in first.events] == ["member"]
+    assert first.has_more
+    second = events.events("room", "main", after_event_id=first.next_event_id, limit=1)
+    assert [event.kind for event in second.events] == ["session"]
+    assert second.next_event_id > first.next_event_id
+
+    events.append("room", "main", "clear", "main")
+    resync = events.events("room", "main", after_event_id=second.next_event_id)
+    assert resync.resync_required
+    assert resync.next_event_id == events.latest_event_id("room", "main")
+    assert resync.next_event_id > second.next_event_id
+    assert resync.events == []

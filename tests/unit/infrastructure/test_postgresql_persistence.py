@@ -1,9 +1,13 @@
+import logging
+import runpy
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, Mock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, call
 
+import alembic
 import pytest
-from sqlalchemy import DateTime, Text, column, table
+from sqlalchemy import BigInteger, DateTime, Integer, Text, column, table
 from sqlalchemy.dialects.sqlite import dialect as sqlite_dialect
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
@@ -17,10 +21,28 @@ from conflua.infrastructure.persistence.orm.expressions import (
     time_at_or_before,
 )
 from conflua.infrastructure.persistence.orm.transaction import (
-    _POSTGRESQL_WRITE_LOCK,
+    POSTGRESQL_LOCK_TIMEOUT_SQL,
+    POSTGRESQL_WRITE_LOCK,
+    POSTGRESQL_WRITE_LOCK_SQL,
     configure_transaction,
 )
 from conflua.infrastructure.persistence.orm.types import ISODateTime
+from conflua.infrastructure.persistence.schema.models import insertion_order
+
+POSTGRESQL_ENV = Path(__file__).parents[3] / "migrations" / "postgresql" / "env.py"
+
+
+class _DriverError(Exception):
+    sqlstate = "28P01"
+
+
+def _probe_engine(version_info: object) -> MagicMock:
+    connection = MagicMock()
+    connection.exec_driver_sql.return_value.scalar_one.return_value = 1
+    connection.dialect.server_version_info = version_info
+    engine = MagicMock()
+    engine.connect.return_value.__enter__.return_value = connection
+    return engine
 
 
 def test_create_postgresql_engine_rejects_invalid_driver_and_duplicate_private_options() -> None:
@@ -35,7 +57,7 @@ def test_create_postgresql_engine_rejects_invalid_driver_and_duplicate_private_o
 
 
 def test_create_postgresql_engine_redacts_driver_and_connection_errors(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     url = make_url("postgresql+psycopg://role:secret@host/db")
     monkeypatch.setattr(
@@ -49,27 +71,28 @@ def test_create_postgresql_engine_redacts_driver_and_connection_errors(
 
     engine = MagicMock()
     engine.connect.side_effect = OperationalError(
-        "SELECT 1", {}, Exception("auth failed for secret")
+        "SELECT 1", {}, _DriverError("auth failed for role:secret@host")
     )
     monkeypatch.setattr(orm_dialect, "create_engine", Mock(return_value=engine))
-    with pytest.raises(RuntimeError, match="PostgreSQL connection failed") as connect_failure:
+    with (
+        caplog.at_level(logging.ERROR, logger=orm_dialect.logger.name),
+        pytest.raises(RuntimeError, match="OperationalError, SQLSTATE 28P01") as failure,
+    ):
         orm_dialect.create_postgresql_engine(url)
-    assert "secret" not in str(connect_failure.value)
+    assert "secret" not in str(failure.value)
+    assert "secret" not in caplog.text
+    assert "error=OperationalError sqlstate=28P01" in caplog.text
     engine.dispose.assert_called_once_with()
 
 
-def test_create_postgresql_engine_sets_search_path_and_checks_server_version(
+def test_create_postgresql_engine_configures_pool_and_checks_server_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     url = make_url(
         "postgresql+psycopg://role:secret@host:5432/db"
         "?sslmode=require&options=-c%20statement_timeout=5000"
     )
-    connection = MagicMock()
-    connection.exec_driver_sql.return_value.scalar_one.return_value = 1
-    connection.dialect.server_version_info = (15, 9)
-    engine = MagicMock()
-    engine.connect.return_value.__enter__.return_value = connection
+    engine = _probe_engine((15, 9))
     create_engine_mock = Mock(return_value=engine)
     monkeypatch.setattr(orm_dialect, "create_engine", create_engine_mock)
 
@@ -81,16 +104,38 @@ def test_create_postgresql_engine_sets_search_path_and_checks_server_version(
     passed_kwargs = create_engine_mock.call_args.kwargs
     assert dict(passed_url.query) == {"sslmode": "require"}
     assert passed_kwargs["pool_pre_ping"] is True
+    assert passed_kwargs["pool_recycle"] == 1800
     assert passed_kwargs["hide_parameters"] is True
     assert passed_kwargs["connect_args"] == {
         "connect_timeout": 5,
         "options": "-c statement_timeout=5000 -c search_path=public",
     }
 
-    connection.dialect.server_version_info = (16, 14)
-    engine.dispose.reset_mock()
+    for unknown_version in (None, "16.1"):
+        engine = _probe_engine(unknown_version)
+        monkeypatch.setattr(orm_dialect, "create_engine", Mock(return_value=engine))
+        with pytest.raises(RuntimeError, match="unknown"):
+            orm_dialect.create_postgresql_engine(url)
+        engine.dispose.assert_called_once_with()
+
+    engine = _probe_engine((16, 14))
+    monkeypatch.setattr(orm_dialect, "create_engine", Mock(return_value=engine))
     assert orm_dialect.create_postgresql_engine(url) is engine
     engine.dispose.assert_not_called()
+
+
+def test_create_postgresql_engine_keeps_configured_connect_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_engine_mock = Mock(return_value=_probe_engine((16, 0)))
+    monkeypatch.setattr(orm_dialect, "create_engine", create_engine_mock)
+
+    orm_dialect.create_postgresql_engine(
+        make_url("postgresql+psycopg://role@host/db?connect_timeout=20")
+    )
+
+    assert dict(create_engine_mock.call_args.args[0].query) == {"connect_timeout": "20"}
+    assert "connect_timeout" not in create_engine_mock.call_args.kwargs["connect_args"]
 
 
 def test_configure_transaction_applies_postgresql_lock_and_isolation() -> None:
@@ -101,10 +146,10 @@ def test_configure_transaction_applies_postgresql_lock_and_isolation() -> None:
     write_session.connection.assert_called_once_with(
         execution_options={"isolation_level": "READ COMMITTED", "postgresql_readonly": False}
     )
-    write_conn.exec_driver_sql.assert_called_once_with("SET LOCAL lock_timeout = '30s'")
+    write_conn.exec_driver_sql.assert_called_once_with(POSTGRESQL_LOCK_TIMEOUT_SQL)
     lock_call = write_conn.execute.call_args
     assert "pg_advisory_xact_lock" in str(lock_call.args[0])
-    assert lock_call.args[1] == {"lock_key": _POSTGRESQL_WRITE_LOCK}
+    assert lock_call.args[1] == {"lock_key": POSTGRESQL_WRITE_LOCK}
 
     read_session = MagicMock()
     read_conn = read_session.connection.return_value
@@ -127,6 +172,11 @@ def test_dialect_expressions_and_iso_datetime_compile_for_sqlite_and_postgresql(
     assert "strftime(" in str(AuditTimestamp().compile(dialect=sq))
     assert str(insertion_order_column("rooms").compile(dialect=pg)) == "rooms.insertion_order"
     assert str(insertion_order_column("rooms").compile(dialect=sq)) == "rooms.rowid"
+    order_type = insertion_order_column("rooms").type
+    assert isinstance(order_type.dialect_impl(pg), BigInteger)
+    assert type(order_type.dialect_impl(sq)) is Integer
+    with pytest.raises(ValueError, match="messages"):
+        insertion_order("messages")  # type: ignore[arg-type]
     assert "strpos(" in str(literal_contains(messages.c.content, "100%_").compile(dialect=pg))
     assert "instr(" in str(literal_contains(messages.c.content, "100%_").compile(dialect=sq))
     assert "julianday(" not in str(
@@ -147,42 +197,103 @@ def test_dialect_expressions_and_iso_datetime_compile_for_sqlite_and_postgresql(
     assert iso.process_result_value(bound_pg, pg) == cutoff
 
 
-def test_check_database_revision_postgresql_states_and_packaged_resources(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    inspector = MagicMock()
-    inspector.get_table_names.return_value = []
-    inspector.get_view_names.return_value = []
-    inspector.get_materialized_view_names.return_value = []
-    inspector.get_sequence_names.return_value = []
-    monkeypatch.setattr(migrations, "inspect", Mock(return_value=inspector))
+def test_check_database_revision_postgresql_ignores_extension_objects() -> None:
+    schema_objects: list[str] = []
+    revisions: list[str] = []
+
+    def scalars(statement: object, *args: object) -> list[str]:
+        return schema_objects if statement is migrations._POSTGRESQL_SCHEMA_OBJECTS else revisions
 
     connection = MagicMock()
     connection.dialect.name = "postgresql"
+    connection.scalars.side_effect = scalars
 
     migrations.check_database_revision(connection, for_migration=True)
+    assert connection.scalars.call_args.args[1] == {"schema": "public"}
+    assert "deptype = 'e'" in str(migrations._POSTGRESQL_SCHEMA_OBJECTS)
     with pytest.raises(RuntimeError, match="not migrated"):
         migrations.check_database_revision(connection, for_migration=False)
 
-    inspector.get_table_names.return_value = ["stray_table"]
+    schema_objects[:] = ["stray_table"]
     with pytest.raises(RuntimeError, match=migrations.POSTGRESQL_MIGRATION_HEAD):
         migrations.check_database_revision(connection, for_migration=True)
 
-    inspector.get_table_names.return_value = ["alembic_version", "rooms"]
-    connection.scalars.return_value = ["unexpected_revision"]
+    schema_objects[:] = ["alembic_version", "rooms"]
+    revisions[:] = ["unexpected_revision"]
     with pytest.raises(RuntimeError, match=migrations.POSTGRESQL_MIGRATION_HEAD):
         migrations.check_database_revision(connection, for_migration=False)
 
-    connection.scalars.return_value = [migrations.POSTGRESQL_MIGRATION_HEAD]
+    revisions[:] = [migrations.POSTGRESQL_MIGRATION_HEAD]
     migrations.check_database_revision(connection, for_migration=False)
 
+
+def test_migration_configuration_prefers_frozen_resources_over_packaged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     packaged = tmp_path / "pkg" / "migration_resources"
-    packaged.mkdir(parents=True)
-    (packaged / "alembic.ini").write_text("[alembic]\n", encoding="utf-8")
+    frozen = tmp_path / "frozen"
+    for root in (packaged, frozen):
+        root.mkdir(parents=True)
+        (root / "alembic.ini").write_text("[alembic]\n", encoding="utf-8")
     fake_file = tmp_path / "pkg" / "infrastructure" / "persistence" / "migrations.py"
     fake_file.parent.mkdir(parents=True)
     fake_file.touch()
     monkeypatch.setattr(migrations, "__file__", str(fake_file))
+    monkeypatch.setattr(migrations, "resource_root", Mock(return_value=frozen))
 
     config = migrations._configuration("postgresql")
     assert config.get_main_option("script_location") == str(packaged / "migrations" / "postgresql")
+
+    monkeypatch.setattr(migrations, "sys", SimpleNamespace(frozen=True))
+    config = migrations._configuration("postgresql")
+    assert config.get_main_option("script_location") == str(frozen / "migrations" / "postgresql")
+
+
+def _alembic_context(*, offline: bool, attributes: dict[str, object]) -> MagicMock:
+    context = MagicMock()
+    context.is_offline_mode.return_value = offline
+    context.config.attributes = attributes
+    return context
+
+
+def test_postgresql_env_locks_before_checking_and_migrating(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order = Mock()
+    connection = order.connection
+    check = order.check
+    context = _alembic_context(offline=False, attributes={"connection": connection})
+    context.run_migrations = order.run_migrations
+    monkeypatch.setattr(alembic, "context", context)
+    monkeypatch.setattr(migrations, "check_database_revision", check)
+
+    runpy.run_path(str(POSTGRESQL_ENV))
+
+    assert context.configure.call_args.kwargs["connection"] is connection
+    assert context.configure.call_args.kwargs["version_table_schema"] == "public"
+    assert [name for name, *_ in order.mock_calls] == [
+        "connection.exec_driver_sql",
+        "connection.execute",
+        "check",
+        "run_migrations",
+    ]
+    assert order.mock_calls[0] == call.connection.exec_driver_sql(POSTGRESQL_LOCK_TIMEOUT_SQL)
+    assert order.mock_calls[2] == call.check(connection, for_migration=True)
+
+
+def test_postgresql_env_offline_renders_lock_without_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = _alembic_context(offline=True, attributes={})
+    monkeypatch.setattr(alembic, "context", context)
+
+    runpy.run_path(str(POSTGRESQL_ENV))
+
+    kwargs = context.configure.call_args.kwargs
+    assert kwargs["dialect_name"] == "postgresql"
+    assert "url" not in kwargs and "connection" not in kwargs
+    assert context.execute.call_args_list == [
+        call(POSTGRESQL_LOCK_TIMEOUT_SQL),
+        call(POSTGRESQL_WRITE_LOCK_SQL),
+    ]
+    context.run_migrations.assert_called_once_with()

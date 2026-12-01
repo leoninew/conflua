@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 from typing import Protocol
 
@@ -5,6 +6,11 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import URL, Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import ConnectionPoolEntry
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_CONNECT_TIMEOUT = 5
+_POOL_RECYCLE_SECONDS = 1800
 
 
 class _Cursor(Protocol):
@@ -57,7 +63,7 @@ def create_postgresql_engine(url: URL) -> Engine:
     if url.drivername != "postgresql+psycopg":
         raise ValueError("Expected a postgresql+psycopg URL")
     private_options = {"password", "sslpassword", "sslkey", "oauth_client_secret", "options"}
-    connect_args: dict[str, str] = {}
+    connect_args: dict[str, str | int] = {}
     for key in sorted(private_options):
         if key not in url.query:
             continue
@@ -65,16 +71,16 @@ def create_postgresql_engine(url: URL) -> Engine:
         if not isinstance(value, str):
             raise ValueError(f"database.dsn must specify {key} at most once")
         connect_args[key] = value
-    options = connect_args.get("options", "")
+    options = str(connect_args.get("options", ""))
+    connect_args["options"] = f"{options} -c search_path=public".strip()
+    if "connect_timeout" not in url.query:
+        connect_args["connect_timeout"] = _DEFAULT_CONNECT_TIMEOUT
     try:
         engine = create_engine(
             url.difference_update_query(private_options),
             pool_pre_ping=True,
-            connect_args={
-                **connect_args,
-                "connect_timeout": 5,
-                "options": f"{options} -c search_path=public".strip(),
-            },
+            pool_recycle=_POOL_RECYCLE_SECONDS,
+            connect_args=connect_args,
             hide_parameters=True,
         )
     except ImportError:
@@ -85,14 +91,24 @@ def create_postgresql_engine(url: URL) -> Engine:
         with engine.connect() as connection:
             connection.exec_driver_sql("SELECT 1").scalar_one()
             version_info = connection.dialect.server_version_info
-    except (SQLAlchemyError, ValueError, OSError):
+    except (SQLAlchemyError, ValueError, OSError) as exc:
         engine.dispose()
+        # Only the exception type and SQLSTATE are safe to report; messages may echo the DSN.
+        reason = type(exc).__name__
+        sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+        logger.error("PostgreSQL connection failed error=%s sqlstate=%s", reason, sqlstate)
+        detail = f"{reason}, SQLSTATE {sqlstate}" if sqlstate else reason
         raise RuntimeError(
-            "PostgreSQL connection failed. Check database.dsn, network, TLS and credentials."
+            f"PostgreSQL connection failed ({detail}). "
+            "Check database.dsn, network, TLS and credentials."
         ) from None
-    if isinstance(version_info, tuple) and version_info < (16, 0):
+    if not isinstance(version_info, tuple) or version_info < (16, 0):
         engine.dispose()
-        version = ".".join(str(part) for part in version_info)
+        version = (
+            ".".join(str(part) for part in version_info)
+            if isinstance(version_info, tuple)
+            else "unknown"
+        )
         raise RuntimeError(
             f"Unsupported PostgreSQL version {version}; PostgreSQL 16 or newer is required."
         )

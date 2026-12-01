@@ -152,9 +152,7 @@ def _configure_app(
     capabilities = capability_driver if capability_driver is not None else runtime_router
     assert sessions is not None and queue is not None and capabilities is not None
 
-    paths = LocalStoragePaths.resolve(
-        sqlite_path=database.path, directory=configured.data.directory
-    )
+    paths = LocalStoragePaths.resolve(configured.data.directory)
     paths.prepare()
     guard = FileOperationGuard(directory=paths.locks)
     presence_runner = create_presence_runner(database, sessions, logger, guard=guard)

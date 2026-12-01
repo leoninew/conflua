@@ -1,7 +1,11 @@
 """HTTP route modules."""
 
-from fastapi import APIRouter
+from itertools import chain
 
+from fastapi import APIRouter, Depends, WebSocketException, status
+from starlette.requests import HTTPConnection
+
+from conflua.domain.rooms.errors import RoomInputError
 from conflua.interfaces.http.app_info import router as app_info_router
 from conflua.interfaces.http.capabilities.routes import router as capability_router
 from conflua.interfaces.http.channels.routes import router as channel_router
@@ -16,7 +20,22 @@ from conflua.interfaces.http.rooms.routes import router as room_router
 from conflua.interfaces.http.sessions.routes import router as session_router
 from conflua.interfaces.http.terminal.routes import router as terminal_router
 
-api_router = APIRouter(prefix="/api")
+
+async def reject_nul_in_connection_parameters(connection: HTTPConnection) -> None:
+    parameters = chain(
+        connection.path_params.values(),
+        chain.from_iterable(connection.query_params.multi_items()),
+        (connection.headers.get("X-Conflua-Session-Id"),),
+    )
+    if any(isinstance(value, str) and "\x00" in value for value in parameters):
+        if connection.scope["type"] == "websocket":
+            raise WebSocketException(
+                code=status.WS_1008_POLICY_VIOLATION, reason="Validation error"
+            )
+        raise RoomInputError("Validation error", code="validation_error")
+
+
+api_router = APIRouter(prefix="/api", dependencies=[Depends(reject_nul_in_connection_parameters)])
 api_router.include_router(app_info_router)
 api_router.include_router(diagnostics_router)
 api_router.include_router(preferences_router)

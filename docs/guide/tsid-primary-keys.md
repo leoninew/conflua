@@ -2,7 +2,7 @@
 
 ## 结论
 
-对 Conflua 当前的单实例 `make webapi` 开发运行和单实例 pywebview，`tsidpy==1.1.5` 生成的 TSID 可用于 SQLite 文本主键。集成用例覆盖格式、键值写入、消息与投递持久化和消息分页。使用条件是：写入同一数据库的服务实例必须避免并发共用相同发号节点。
+对 Conflua 当前的单实例 `make webapi` 开发运行和单实例 pywebview，`tsidpy==1.1.5` 生成的 TSID 可用于 SQLite 文本主键。写入同一数据库的服务实例必须避免并发共用相同发号节点。
 
 当前 `new_tsid` 使用进程内共享生成器，默认节点固定为 `0`。生成器的线程锁能协调同一进程内的线程，但不能协调独立进程。发生数据库主键冲突时，SQLite 会拒绝写入；业务事务会回滚，不会覆盖已有记录，但请求会失败。
 
@@ -47,12 +47,6 @@ CREATE TABLE pk_probe (id TEXT NOT NULL PRIMARY KEY);
 - 发布消息会持久化消息与投递的 TSID；使用相同发布标识重放时返回原消息。
 - 模拟后续消息的 TSID 字符串小于前一条消息，列表和游标分页仍按消息 `seq` 返回；业务顺序不依赖 TSID 字符串顺序。事件使用 `event_id`。
 - 当前项目验证器将 TSID 限定在 SQLite 有符号 64 位范围，按 TSID epoch 推算，上界时间约为 2089-09-06。达到范围边界前需要重新评估标识方案。
-
-[TSID 集成用例](../../tests/integration/test_tsid_primary_keys.py)带有 pytest 的 `integration` 标记，不随 `make test` 运行。请在仓库根目录显式执行：
-
-```bash
-uv run --locked pytest -m integration tests/integration
-```
 
 重复主键比例压力测试是一次性临时脚本，使用内存 SQLite，不触及项目数据库。
 

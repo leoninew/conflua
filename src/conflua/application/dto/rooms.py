@@ -3,6 +3,7 @@ from pydantic import ConfigDict, Field, field_validator
 from conflua.application.dto.groups import MemberGroupNode
 from conflua.application.dto.messages import MessagePage
 from conflua.domain.rooms.models import Member, Room, RoomChangeKind, RoomModel, Session
+from conflua.domain.rooms.text import NulFreeText
 
 
 class ChannelMessageHead(RoomModel):
@@ -58,8 +59,8 @@ class RoomEventPage(RoomModel):
 
 
 class CreateRoom(RoomModel):
-    name: str = Field(min_length=1, max_length=80)
-    workspace_path: str = Field(min_length=1, max_length=500)
+    name: NulFreeText = Field(min_length=1, max_length=80)
+    workspace_path: NulFreeText = Field(min_length=1, max_length=500)
 
     @field_validator("name")
     @classmethod
@@ -73,8 +74,8 @@ class CreateRoom(RoomModel):
 class UpdateRoom(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(min_length=1, max_length=80)
-    workspace_path: str | None = Field(default=None, min_length=1, max_length=500)
+    name: NulFreeText = Field(min_length=1, max_length=80)
+    workspace_path: NulFreeText | None = Field(default=None, min_length=1, max_length=500)
 
     @field_validator("name")
     @classmethod

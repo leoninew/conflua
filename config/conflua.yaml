@@ -19,6 +19,9 @@ database:
   backend: sqlite
   path: ./data/conflua.db
 
+data:
+  directory: ./data
+
 codex:
   command: [codex, app-server, proxy]
   rpc_timeout: 30

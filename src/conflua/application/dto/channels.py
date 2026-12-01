@@ -6,6 +6,7 @@ from conflua.application.dto.messages import MessagePage
 from conflua.application.dto.rooms import RoomMetadata
 from conflua.domain.identifiers import TSID_BODY, require_tsid
 from conflua.domain.rooms.models import Channel, RoomModel
+from conflua.domain.rooms.text import NulFreeText
 
 
 def _strip_channel_name(value: str) -> str:
@@ -16,7 +17,7 @@ def _strip_channel_name(value: str) -> str:
 
 
 ChannelName = Annotated[
-    str, Field(min_length=1, max_length=40), AfterValidator(_strip_channel_name)
+    NulFreeText, Field(min_length=1, max_length=40), AfterValidator(_strip_channel_name)
 ]
 ChannelId = Annotated[
     str, Field(min_length=13, max_length=13, pattern=f"^{TSID_BODY}$"), AfterValidator(require_tsid)
@@ -27,7 +28,7 @@ class UpdateChannel(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
     name: ChannelName
-    description: str = Field(default="", max_length=300)
+    description: NulFreeText = Field(default="", max_length=300)
 
 
 class ArchiveChannel(RoomModel):

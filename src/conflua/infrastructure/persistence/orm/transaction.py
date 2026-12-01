@@ -1,9 +1,21 @@
 from collections.abc import Callable
 
 from sqlalchemy import text
+from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 
-_POSTGRESQL_WRITE_LOCK = int.from_bytes(b"conflua\0", byteorder="big")
+POSTGRESQL_WRITE_LOCK = int.from_bytes(b"conflua\0", byteorder="big")
+POSTGRESQL_LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = '30s'"
+POSTGRESQL_WRITE_LOCK_SQL = f"SELECT pg_advisory_xact_lock({POSTGRESQL_WRITE_LOCK})"
+
+
+def acquire_postgresql_write_lock(connection: Connection) -> None:
+    """Serialize PostgreSQL writers for the current transaction with a bounded lock wait."""
+    connection.exec_driver_sql(POSTGRESQL_LOCK_TIMEOUT_SQL)
+    connection.execute(
+        text("SELECT pg_advisory_xact_lock(:lock_key)"),
+        {"lock_key": POSTGRESQL_WRITE_LOCK},
+    )
 
 
 def configure_transaction(session: Session, dialect: str, *, write: bool) -> None:
@@ -15,11 +27,7 @@ def configure_transaction(session: Session, dialect: str, *, write: bool) -> Non
             }
         )
         if write:
-            connection.exec_driver_sql("SET LOCAL lock_timeout = '30s'")
-            connection.execute(
-                text("SELECT pg_advisory_xact_lock(:lock_key)"),
-                {"lock_key": _POSTGRESQL_WRITE_LOCK},
-            )
+            acquire_postgresql_write_lock(connection)
         return
 
     session.connection(

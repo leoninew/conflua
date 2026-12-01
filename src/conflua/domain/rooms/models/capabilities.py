@@ -3,13 +3,14 @@ from typing import Annotated, Literal
 from pydantic import ConfigDict, Field, field_validator
 
 from conflua.domain.rooms.models.base import RoomModel
+from conflua.domain.rooms.text import NulFreeText
 
 
 class CapabilityReferenceModel(RoomModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: str = Field(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.@-]*$")
-    name: str = Field(min_length=1, max_length=256)
+    name: NulFreeText = Field(min_length=1, max_length=256)
 
     @field_validator("name")
     @classmethod

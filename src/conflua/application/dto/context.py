@@ -4,6 +4,7 @@ from typing import Literal, Self
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from conflua.domain.rooms.models import CapabilityReference, MessageGroupMention, RoomModel
+from conflua.domain.rooms.text import NulFreeText
 
 
 class CatalogMember(RoomModel):
@@ -27,9 +28,9 @@ class MemberCatalog(RoomModel):
 class ContextQuery(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
-    message_id: str | None = Field(default=None, min_length=1, max_length=128)
+    message_id: NulFreeText | None = Field(default=None, min_length=1, max_length=128)
     message_seq: int | None = Field(default=None, ge=1)
-    keyword: str | None = Field(default=None, min_length=1, max_length=200)
+    keyword: NulFreeText | None = Field(default=None, min_length=1, max_length=200)
     before_seq: int | None = Field(default=None, ge=1)
     after_seq: int | None = Field(default=None, ge=0)
     limit: int = Field(default=50, ge=1, le=200)

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Path, Query
 
 from conflua.application.dto.messages import CreateMessage, MessagePage, MessageUpdatesQuery
 from conflua.domain.rooms.models import Message
+from conflua.domain.rooms.text import NulFreeText
 from conflua.interfaces.http.message_output import MessageOutputDependency
 from conflua.interfaces.http.persistence import RequestRoomIdDependency
 from conflua.interfaces.http.rooms.dependencies import (
@@ -20,7 +21,7 @@ def list_messages(
     queries: RoomQueriesDependency,
     output: MessageOutputDependency,
     member_id: Annotated[str | None, Query()] = None,
-    keyword: Annotated[str | None, Query(max_length=200)] = None,
+    keyword: Annotated[NulFreeText | None, Query(max_length=200)] = None,
     before_seq: Annotated[int | None, Query(ge=1)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> MessagePage:

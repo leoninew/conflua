@@ -70,11 +70,11 @@ indent-style = "space"
 line-ending = "lf"
 
 [tool.pytest.ini_options]
-testpaths = ["tests/unit"]
+testpaths = ["tests/unit", "tests/integration"]
 python_files = ["test_*.py"]
 pythonpath = ["src", "tests"]
 addopts = "-ra"
-markers = ["integration: isolated integration tests run explicitly outside make test"]
+markers = ["integration: minimal persistence-only SQL and schema alignment checks"]
 
 [tool.mypy]
 python_version = "3.12"

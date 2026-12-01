@@ -1,31 +1,45 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Text, column, inspect, select, table
+from sqlalchemy import Text, column, select, table, text
 from sqlalchemy.engine import Connection
 
 from conflua.resources import resource_root
 
 MIGRATION_HEAD = "relax_session_runtime_20261129"
-UPGRADEABLE_REVISIONS = {"baseline_20261128"}
 POSTGRESQL_MIGRATION_HEAD = "postgresql_baseline_20261201"
 POSTGRESQL_SCHEMA = "public"
+
+# Relations owned by extensions (for example pg_stat_statements on managed services)
+# are not application objects and must not make an empty database look populated.
+_POSTGRESQL_SCHEMA_OBJECTS = text(
+    """
+    SELECT c.relname
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE n.nspname = :schema
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+      AND NOT EXISTS (
+          SELECT 1
+          FROM pg_catalog.pg_depend AS d
+          WHERE d.classid = 'pg_catalog.pg_class'::regclass
+            AND d.objid = c.oid
+            AND d.deptype = 'e'
+      )
+    """
+)
 
 
 def check_database_revision(connection: Connection, *, for_migration: bool = False) -> None:
     schema = None
     if connection.dialect.name == "postgresql":
         schema = POSTGRESQL_SCHEMA
-        inspector = inspect(connection)
-        objects = set(inspector.get_table_names(schema))
-        objects.update(inspector.get_view_names(schema))
-        objects.update(inspector.get_materialized_view_names(schema))
-        objects.update(inspector.get_sequence_names(schema))
+        objects = set(connection.scalars(_POSTGRESQL_SCHEMA_OBJECTS, {"schema": schema}))
         head = POSTGRESQL_MIGRATION_HEAD
-        upgradeable_revisions: set[str] = set()
     else:
         objects = set(
             connection.exec_driver_sql(
@@ -33,7 +47,6 @@ def check_database_revision(connection: Connection, *, for_migration: bool = Fal
             ).scalars()
         )
         head = MIGRATION_HEAD
-        upgradeable_revisions = UPGRADEABLE_REVISIONS
     if not objects:
         if for_migration:
             return
@@ -45,18 +58,21 @@ def check_database_revision(connection: Connection, *, for_migration: bool = Fal
         revisions = []
     if revisions == [head]:
         return
-    if for_migration and len(revisions) == 1 and revisions[0] in upgradeable_revisions:
-        return
     raise RuntimeError(
         f"Room database revisions are {revisions!r}; expected {head!r}. "
-        "Use `python -m conflua.migrate` for supported upgrades; "
-        "see migrations/README.md for older databases. Do not stamp this database."
+        "Only empty databases or databases at the current head are supported. "
+        "Do not stamp this database."
     )
 
 
 def _configuration(backend: str, *, resources: Path | None = None) -> Config:
-    packaged = Path(__file__).resolve().parents[2] / "migration_resources"
-    active_resources = (resources or (packaged if packaged.is_dir() else resource_root())).resolve()
+    if resources is None:
+        packaged = Path(__file__).resolve().parents[2] / "migration_resources"
+        if getattr(sys, "frozen", False) or not packaged.is_dir():
+            resources = resource_root()
+        else:
+            resources = packaged
+    active_resources = resources.resolve()
     if not (active_resources / "alembic.ini").is_file():
         raise RuntimeError(f"Missing database migration configuration in {active_resources}")
     config = Config(str(active_resources / "alembic.ini"))

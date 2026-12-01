@@ -32,11 +32,10 @@ def insertion_order(
         "sessions",
         "members",
         "member_groups",
-        "messages",
         "deliveries",
     ],
 ) -> ColumnElement[int]:
-    if table not in {"rooms", "sessions", "members", "member_groups", "messages", "deliveries"}:
+    if table not in {"rooms", "sessions", "members", "member_groups", "deliveries"}:
         raise ValueError(f"Unsupported insertion-order table: {table!r}")
     return insertion_order_column(table)
 

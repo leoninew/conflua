@@ -5,6 +5,7 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from conflua.domain.rooms.models import CapabilityReference, Message, RoomModel
 from conflua.domain.rooms.rules import validate_message_content
+from conflua.domain.rooms.text import NulFreeText
 
 MAX_MESSAGE_CONTENT_LENGTH = 6000
 
@@ -25,16 +26,16 @@ class MessagePage(RoomModel):
 class MessageUpdatesQuery(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
-    message_ids: list[str] = Field(max_length=200)
-    retained_ids: list[str] = Field(default_factory=list, max_length=200)
-    member_id: str | None = None
-    keyword: str | None = Field(default=None, max_length=200)
+    message_ids: list[NulFreeText] = Field(max_length=200)
+    retained_ids: list[NulFreeText] = Field(default_factory=list, max_length=200)
+    member_id: NulFreeText | None = None
+    keyword: NulFreeText | None = Field(default=None, max_length=200)
 
 
 class QueueClearQuery(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
-    member_id: str | None = None
+    member_id: NulFreeText | None = None
     clear_codex: bool = False
 
 
@@ -62,11 +63,11 @@ class CreateMessage(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
     publication_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
-    content: str = Field(min_length=1, max_length=MAX_MESSAGE_CONTENT_LENGTH)
+    content: NulFreeText = Field(min_length=1, max_length=MAX_MESSAGE_CONTENT_LENGTH)
     capabilities: list[CapabilityReference] = Field(default_factory=list, max_length=100)
-    mentioned_member_ids: list[str] = Field(default_factory=list)
-    mentioned_group_ids: list[str] = Field(default_factory=list)
-    reply_to_message_id: str | None = None
+    mentioned_member_ids: list[NulFreeText] = Field(default_factory=list)
+    mentioned_group_ids: list[NulFreeText] = Field(default_factory=list)
+    reply_to_message_id: NulFreeText | None = None
     reply_to_message_seq: int | None = Field(default=None, ge=1)
 
     @field_validator("content")
