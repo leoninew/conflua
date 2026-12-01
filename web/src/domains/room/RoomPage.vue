@@ -1231,6 +1231,12 @@
   }
 
   async function selectMember(memberId: string): Promise<void> {
+    if (selectedMemberId.value === memberId) {
+      roomPanel.selectMember(undefined);
+      composer.value?.clearMemberSelection();
+      await loadLatest();
+      return;
+    }
     const changed = roomPanel.selectMember(memberId);
     composer.value?.selectMember(memberId);
     if (!changed) {

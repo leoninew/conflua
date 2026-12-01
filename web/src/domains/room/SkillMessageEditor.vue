@@ -94,6 +94,7 @@
   let disposed = false;
   let composing = false;
   let compositionTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingFocus = false;
   let output = props.modelValue;
   let outputIdentity = JSON.stringify([props.skills, props.memberMentions ?? []]);
   function remember(skills: readonly SkillReference[]): void {
@@ -576,9 +577,23 @@
     }
   }
   function focus(): void {
-    if (!props.disabled) {
-      editor.value?.commands.focus();
+    if (props.disabled) {
+      // Sending disables the editor before the draft resets, so the focus request has to
+      // survive until the editor is editable again.
+      pendingFocus = true;
+      return;
     }
+    pendingFocus = false;
+    editor.value?.commands.focus();
+  }
+  function restorePendingFocus(): void {
+    pendingFocus = false;
+    const active = editor.value;
+    const focused = active?.view.root.activeElement;
+    if (!active || (focused && focused !== active.view.dom && focused.tagName !== "BODY")) {
+      return;
+    }
+    focus();
   }
   function dismissQuery(): void {
     if (editor.value) {
@@ -701,6 +716,9 @@
         if (tr.docChanged) {
           editor.value.view.dispatch(tr.setMeta("addToHistory", false));
         }
+      }
+      if (pendingFocus) {
+        restorePendingFocus();
       }
     },
   );
