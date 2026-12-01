@@ -96,7 +96,7 @@ Accepted
 
 产品修改前填写接收记录并输出摘要；关键进展、阻塞或方案变化时更新记录。
 
-- 接收：开发-Codex-1（0SCW4B08M0190）接收 `UTP-20261130-T01-01`（修订 `1`）。用户频道 `seq: 43` 授权 Implementation，架构在 `seq: 45` 派工。工作区 `d:/sourcecodes/mywork/conflua`，Git 基线 `6af78f0`，无前置依赖。
+- 接收：开发-Codex-1（0SCW4B08M0190）接收 `UTP-20261130-T01-01`（修订 `1`）。用户频道 `seq: 43` 授权 Implementation，架构在 `seq: 45` 派发任务。工作区 `d:/sourcecodes/mywork/conflua`，Git 基线 `6af78f0`，无前置依赖。
 
 | 时间 | 分配编号 / 执行者 | 接收、进展或阻塞 | 证据 / 回报位置 |
 | --- | --- | --- | --- |
@@ -127,7 +127,7 @@ Accepted
 
 ### `UTP-20261130-T01-02` 验证修复
 
-- 开发-Codex-1（0SCW4B08M0190）于 2026-11-30 22:40:23 +08:00 交付修订 `1` 的验证修复，待架构审查。依据为 `T04-01` 全量 pytest 的 1 项失败及频道 `seq: 54` 派工。
+- 开发-Codex-1（0SCW4B08M0190）于 2026-11-30 22:40:23 +08:00 交付修订 `1` 的验证修复，待架构审查。依据为 `T04-01` 全量 pytest 的 1 项失败及频道 `seq: 54` 的任务派发消息。
 - 变更范围为 `tests/unit/interfaces/test_runtime_interfaces.py` 与本文。`A01` 验收覆盖 MCP `preferences_apply_codex_proxy` 的两种请求超时：显式 `5.0s` 精确覆盖，未指定时使用运行时分档 `60.0s`。新测试使用固定会话来满足 MCP 会话要求，并检查模拟 HTTP opener 收到的超时。
 - 工作区基线为 `6af78f0` 加共享工作区快照。测试文件的 `git hash-object` 为 `30ca3733ebbf0996f20bc0c67011c91bfc360ada`。
 - Windows 复验全部通过。

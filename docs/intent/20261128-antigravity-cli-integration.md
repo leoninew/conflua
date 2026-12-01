@@ -45,7 +45,7 @@ Conflua 当前通过 `SessionDriver`、`DeliveryDriver`、`CapabilityDriver` 端
 ## 场景
 
 1. **按运行时添加成员（新建 / 绑定已有）**：操作者在频道点击添加成员，先选择运行时（`Codex` 或 `Antigravity`）；选择后弹窗再按该运行时加载对应模型列表（新建）或该目录的已有会话列表（绑定已有）。同一频道可同时包含 Codex 与 Agy 成员。
-2. **`agy ↔ agy` 协作**：Agy 成员 A 收到派工后完成工作，通过 Conflua MCP `message_publish` `@Agy 成员 B` 交付产物；B 收到投递后处理并回复 A 或人类成员“用户”。
+2. **`agy ↔ agy` 协作**：Agy 成员 A 收到派发的任务后完成工作，通过 Conflua MCP `message_publish` `@Agy 成员 B` 交付产物；B 收到投递后处理并回复 A 或人类成员“用户”。
 3. **`agy ↔ codex` 跨运行时协作**：Codex 成员通过 `message_publish` `@Agy 成员`，Conflua 自动路由至 Agy 驱动；Agy 成员处理后通过 `message_publish` `@Codex 成员`（带 `reply_to_message_seq`）回复，Codex 成员按原有机制接收并继续处理。
 4. **目标忙碌时的连续投递与打断**：向忙碌中的 Agy 成员再次发送消息，Conflua 直接投递；Agy 驱动通过 ACP steering 将新消息无中断注入当前轮次（或在需要排队时由本地队列承接），不破坏正在执行的工具，并保持成员忙碌状态直至最新轮次真正结束。用户点击“打断”时通过 `session/cancel` 中断当前轮次。
 5. **动态切模型与关闭清理**：用户在聊天栏模型选择器中切换 Agy 成员模型（`session/set_model`），后续轮次生效；移除 Agy 成员时默认关闭托管会话（`session/close`）并保留对话历史，若该会话仍绑定其他频道则阻止误关闭。

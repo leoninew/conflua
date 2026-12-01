@@ -121,7 +121,7 @@ Accepted
 产品修改前填写接收记录并输出摘要；关键进展、阻塞或方案变化时更新记录。
 
 - 接收：2026-11-30 21:05:49，已核对协议入口、总意图、总计划与 T02 任务方案均可读，任务方案为 Accepted；确认分配编号 `DERD-20261130-T02-01`、执行者 `开发-Codex-2（0SCW4BVVR03DM）`、方案修订 `1`、工作基线 `45a2410`、用户频道 `seq: 5` Implementation 授权及无前置依赖。按授权开始实施允许范围内的 T02 文件，完成后运行 Windows `--no-sync` 后端检查并回报架构。
-- 接收（Verification 修复）：2026-11-30 21:44:00，已核对协议入口、总计划（修订 `1`）、T02 与 T04 文档均可读；确认有效分配编号 `DERD-20261130-T02-02`、执行者 `开发-AGY-2（0SCWHVZMW01WT）`、频道 `seq: 5` 验证授权及 `seq: 20` 派工指令。按授权仅修改 `src/conflua/bootstrap/desktop.py` 与 `tests/unit/bootstrap/test_desktop.py` 修复 T04 发现 1 并补齐并发/挂起单测。
+- 接收（Verification 修复）：2026-11-30 21:44:00，已核对协议入口、总计划（修订 `1`）、T02 与 T04 文档均可读；确认有效分配编号 `DERD-20261130-T02-02`、执行者 `开发-AGY-2（0SCWHVZMW01WT）`、频道 `seq: 5` 验证授权及 `seq: 20` 任务派发消息。按授权仅修改 `src/conflua/bootstrap/desktop.py` 与 `tests/unit/bootstrap/test_desktop.py` 修复 T04 发现 1 并补齐并发/挂起单测。
 
 | 时间 | 分配编号 / 执行者 | 接收、进展或阻塞 | 证据 / 回报位置 |
 | --- | --- | --- | --- |

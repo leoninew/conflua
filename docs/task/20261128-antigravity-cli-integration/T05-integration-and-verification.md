@@ -34,7 +34,7 @@ Accepted（随总计划修订 2 一并接受；待 T02、T03、T04 完成及后�
    - 核对无空壳队列补丁、无跨层泄漏、无重复 `if runtime == ...` 分发。
 2. **隔离环境真实通信闭环演练**：
    - 在临时目录启动隔离 Conflua HTTP 服务（临时 DB 与独立端口）：
-     - **`agy ↔ agy`**：创建 2 个 Agy 成员（A、B），验证人类派工 → A 调用 MCP `message_publish` `@B` → B 接收并回复，核验零双份 MCP 工具冲突与精准身份绑定；
+     - **`agy ↔ agy`**：创建 2 个 Agy 成员（A、B），验证人类派发任务 → A 调用 MCP `message_publish` `@B` → B 接收并回复，核验零双份 MCP 工具冲突与精准身份绑定；
      - **`agy ↔ codex`**（本机 Codex 共享 daemon 可达时）：同频道创建 Agy 与 Codex 成员，验证 `agy → codex` 与 `codex → agy` 双向路由与回复；
      - **控制与恢复**：验证 Agy 忙碌时再投递（ACP steering 不中断运行中工具且状态保持 `busy` 直至最新轮次完成）、`member_interrupt`、`member_model_update`、重启后懒恢复继续对话、`member_remove` 关闭会话并回收子进程；
      - **设置生效**：验证 `PATCH /api/preferences` 修改双 Agent 路径与权限持久化并对新会话生效。
