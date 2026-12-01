@@ -833,9 +833,24 @@
 }
 .message-content ul,
 .message-content ol {
-  padding-left: 1.5em;
+  padding-left: 1.6em;
+  list-style-position: outside;
 }
-.message-content li + li {
+.message-content ul {
+  list-style-type: disc;
+}
+.message-content ul ul {
+  list-style-type: circle;
+}
+.message-content ul ul ul {
+  list-style-type: square;
+}
+.message-content ol {
+  list-style-type: decimal;
+}
+.message-content li + li,
+.message-content li > ul,
+.message-content li > ol {
   margin-top: 0.25em;
 }
 .message-content blockquote {
@@ -1569,6 +1584,25 @@
 .detail-message-meta dd {
   min-width: 0;
   margin: 0;
+  overflow-wrap: anywhere;
+}
+.detail-channel-name {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.detail-channel-worktree {
+  display: inline-flex;
+  align-items: center;
+  color: hsl(var(--muted-foreground));
+  flex-shrink: 0;
+}
+.detail-channel-worktree svg {
+  width: 1em;
+  height: 1em;
+}
+.detail-channel-working-path {
   overflow-wrap: anywhere;
 }
 .detail-copyable-id {

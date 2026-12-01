@@ -61,20 +61,22 @@
             :to="{ name: 'channel', params: { channelId: item.id } }"
             custom
           >
-            <a
-              :href="href"
-              class="sidebar-list-item channel-item"
-              :class="{ 'is-active': item.id === channelId }"
-              :aria-current="item.id === channelId ? 'page' : undefined"
-              :aria-label="t('channel.switch', { name: item.name })"
-              :aria-description="hasActivity(item) ? t('navigation.newMessages') : undefined"
-              :title="item.description"
-              @click.left.exact.prevent="$emit('select', item.id)"
-            >
-              <AppIcon name="chat" class="sidebar-item-icon" />
-              <span class="sidebar-node-name">{{ item.name }}</span>
-              <span v-if="hasActivity(item)" class="navigation-message-dot" aria-hidden="true" />
-            </a>
+            <AppTooltip :text="channelWorktreeTooltip(item)">
+              <a
+                :href="href"
+                class="sidebar-list-item channel-item"
+                :class="{ 'is-active': item.id === channelId }"
+                :aria-current="item.id === channelId ? 'page' : undefined"
+                :aria-label="t('channel.switch', { name: item.name })"
+                :aria-description="hasActivity(item) ? t('navigation.newMessages') : undefined"
+                :title="isWorktreeChannel(item) ? undefined : item.description"
+                @click.left.exact.prevent="$emit('select', item.id)"
+              >
+                <AppIcon :name="channelIconName(item)" class="sidebar-item-icon" />
+                <span class="sidebar-node-name">{{ item.name }}</span>
+                <span v-if="hasActivity(item)" class="navigation-message-dot" aria-hidden="true" />
+              </a>
+            </AppTooltip>
           </RouterLink>
           <button
             v-if="canArchiveChannel(item, channelId)"
@@ -98,7 +100,13 @@
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import AppTooltip from "@/components/AppTooltip.vue";
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
+  import {
+    channelIconName,
+    channelWorktreeTooltip,
+    isWorktreeChannel,
+  } from "@/domains/channel/channelDisplay";
   import { canArchiveChannel } from "@/domains/channel/useChannelArchive";
   import type { Channel } from "@/services/channelApi";
   import { useNavigationActivity } from "@/stores/navigationActivity";

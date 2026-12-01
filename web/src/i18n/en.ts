@@ -22,6 +22,7 @@ export default {
     sentAt: "Sent at",
     name: "Name",
     description: "Description",
+    workingPath: "Working directory",
     empty: "No details",
   },
   timeline: {

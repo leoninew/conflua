@@ -22,6 +22,7 @@ export default {
     sentAt: "发送时间",
     name: "名称",
     description: "描述",
+    workingPath: "工作目录",
     empty: "暂无详情",
   },
   timeline: {

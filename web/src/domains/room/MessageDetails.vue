@@ -95,9 +95,29 @@
           <h3>{{ t("channel.label") }}</h3>
           <dl class="detail-message-meta">
             <dt>{{ t("details.name") }}</dt>
-            <dd>{{ channel.isDefault ? t("channel.default") : channel.name }}</dd>
+            <dd class="detail-channel-name">
+              <span>{{ channel.isDefault ? t("channel.default") : channel.name }}</span>
+              <AppTooltip v-if="isWorktreeChannel(channel)" :text="channelWorktreeTooltip(channel)">
+                <span
+                  class="detail-channel-worktree"
+                  :tabindex="channelWorktreeTooltip(channel) ? 0 : undefined"
+                >
+                  <AppIcon :name="channelIconName(channel)" />
+                </span>
+              </AppTooltip>
+            </dd>
             <dt>{{ t("details.description") }}</dt>
             <dd>{{ channel.description }}</dd>
+            <template v-if="isWorktreeChannel(channel)">
+              <dt>{{ t("details.workingPath") }}</dt>
+              <dd class="detail-channel-working-path">
+                <AppTooltip :text="channelWorktreeTooltip(channel)">
+                  <span :tabindex="channelWorktreeTooltip(channel) ? 0 : undefined">{{
+                    channel.workingPath
+                  }}</span>
+                </AppTooltip>
+              </dd>
+            </template>
           </dl>
         </section>
       </template>
@@ -262,6 +282,11 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
+  import {
+    channelIconName,
+    channelWorktreeTooltip,
+    isWorktreeChannel,
+  } from "@/domains/channel/channelDisplay";
   import MemberRecipientButton from "@/domains/room/MemberRecipientButton.vue";
   import { deliveryStage } from "@/domains/room/deliveryStage";
   import { useI18n } from "vue-i18n";
