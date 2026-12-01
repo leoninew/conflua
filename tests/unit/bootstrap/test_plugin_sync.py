@@ -8,7 +8,7 @@ import pytest
 
 from conflua import __version__
 from conflua.bootstrap import plugin_sync as sync
-from conflua.resources import resource_root
+from conflua.resources import CLAUDE_MARKETPLACE_FILE, resource_root
 
 
 def installed(version: str, *, enabled: bool = True) -> dict[str, object]:
@@ -21,7 +21,7 @@ def installed(version: str, *, enabled: bool = True) -> dict[str, object]:
     }
 
 
-@pytest.mark.parametrize("host_name", ["codex", "agy"])
+@pytest.mark.parametrize("host_name", ["codex", "agy", "claude", "grok"])
 @pytest.mark.parametrize("version", [__version__, "99.0.0", "unknown"])
 def test_existing_plugin_that_does_not_need_upgrade_is_read_only(
     host_name: str, version: str, tmp_path: Path
@@ -29,6 +29,8 @@ def test_existing_plugin_that_does_not_need_upgrade_is_read_only(
     host = Mock()
     host.name = host_name
     plugin = installed(version)
+    if host_name == "claude":
+        plugin.update(id=sync.SELECTOR, scope="user")
     host.query.return_value = {"installed": [plugin]} if host_name == "codex" else [plugin]
     stage_root = tmp_path / "plugin-stage"
 
@@ -174,6 +176,66 @@ def test_agy_restores_disabled_state_if_install_resets_it(tmp_path: Path) -> Non
     ]
 
 
+def test_claude_updates_user_install_and_repoints_owned_marketplace(tmp_path: Path) -> None:
+    host = Mock()
+    host.name = "claude"
+    resources = resource_root()
+    old_plugin = {
+        "id": sync.SELECTOR,
+        "version": "0.1.0",
+        "scope": "user",
+        "enabled": False,
+    }
+    host.query.side_effect = [
+        [old_plugin, {**old_plugin, "scope": "project"}],
+        [{"name": sync.MARKETPLACE, "source": "directory", "path": str(resources)}],
+        [{**old_plugin, "folderVersion": __version__}],
+    ]
+    stage_root = tmp_path / "plugin-stage"
+
+    sync._sync_host(host, resources, stage_root, tmp_path / "conflua.exe")
+
+    (stage,) = stage_root.iterdir()
+    assert (stage / CLAUDE_MARKETPLACE_FILE).is_file()
+    assert host.run.call_args_list == [
+        call("plugin", "marketplace", "add", str(stage), "--scope", "user"),
+        call("plugin", "update", sync.SELECTOR, "--scope", "user"),
+    ]
+
+
+def test_grok_switches_to_staged_source_using_native_commands(tmp_path: Path) -> None:
+    host = Mock()
+    host.name = "grok"
+    stage_root = tmp_path / "plugin-stage"
+    resources = resource_root()
+    executable = tmp_path / "conflua.exe"
+    plugin = sync._stage(resources, stage_root, executable, __version__) / sync.PLUGIN
+    host.query.side_effect = [
+        [{"name": "conflua", "version": "0.1.0", "source": str(resources / sync.PLUGIN)}],
+        [{"name": "conflua", "version": __version__, "source": str(plugin)}],
+    ]
+
+    sync._sync_host(host, resources, stage_root, executable)
+
+    assert host.run.call_args_list == [
+        call("plugin", "validate", str(plugin)),
+        call("plugin", "uninstall", "conflua", "--confirm", "--keep-data"),
+        call("plugin", "install", str(plugin), "--trust"),
+    ]
+
+
+def test_desktop_attempts_all_four_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    thread = Mock()
+    monkeypatch.setattr(sync, "Thread", thread)
+
+    sync.start_plugin_sync(Mock(), tmp_path, tmp_path)
+
+    workers = {entry.kwargs["args"][0]: entry.kwargs["args"][1] for entry in thread.call_args_list}
+    assert workers.keys() == {"codex", "agy", "claude", "grok"}
+    assert workers["grok"]() == ("grok", "")
+    assert thread.return_value.start.call_count == 4
+
+
 def test_host_failures_are_isolated_and_missing_hosts_skip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -187,3 +249,18 @@ def test_host_failures_are_isolated_and_missing_hosts_skip(
     assert sync_host.call_count == 1
     assert sync_host.call_args.args[0].executable == "configured-codex"
     assert "codex Conflua plugin synchronization failed" in caplog.text
+
+
+@pytest.mark.parametrize("host_name", ["codex", "agy", "claude", "grok"])
+def test_missing_client_does_not_create_stage_or_log_warning(
+    host_name: sync.Host,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+
+    sync._sync_safely(host_name, lambda: (host_name, ""), tmp_path, tmp_path, tmp_path)
+
+    assert list(tmp_path.iterdir()) == []
+    assert caplog.records == []

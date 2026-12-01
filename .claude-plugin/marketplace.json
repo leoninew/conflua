@@ -1,0 +1,13 @@
+{
+  "name": "conflua-local",
+  "description": "Local marketplace for the Conflua collaboration plugin.",
+  "owner": {
+    "name": "Conflua contributors"
+  },
+  "plugins": [
+    {
+      "name": "conflua",
+      "source": "./plugins/conflua"
+    }
+  ]
+}

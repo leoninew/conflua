@@ -49,6 +49,7 @@ def validate_plugin_versions(plugin_dir: Path, version: str) -> None:
 
 def validate_plugin_marketplace(resources: Path) -> None:
     validate_conflua_marketplace(resources)
+    validate_conflua_marketplace(resources, claude=True)
 
 
 def package_target() -> tuple[str, str]:
@@ -66,6 +67,7 @@ def validate_package(package: Path, system: str, architecture: str, version: str
     executables = package / "Contents" / "MacOS" if is_macos else package
     suffix = "" if is_macos else ".exe"
     icon = "conflua.png" if is_macos else "conflua.ico"
+    specflow = f"resources/{PLUGIN_PATH.as_posix()}/skills/specflow"
     for relative in (
         f"resources/assets/{icon}",
         "resources/config/conflua.yaml",
@@ -74,6 +76,15 @@ def validate_package(package: Path, system: str, architecture: str, version: str
         "resources/alembic.ini",
         "resources/migrations/sqlite/env.py",
         f"resources/{PLUGIN_PATH.as_posix()}/skills/conflua/SKILL.md",
+        f"{specflow}/SKILL.md",
+        f"{specflow}/LICENSE",
+        f"{specflow}/references/task-coordination.md",
+        f"{specflow}/scripts/create_document.py",
+        f"{specflow}/template/handoff.md",
+        f"{specflow}/template/intent.md",
+        f"{specflow}/template/plan.md",
+        f"{specflow}/template/task.md",
+        f"{specflow}/template/verification.md",
         f"resources/{PLUGIN_PATH.as_posix()}/.mcp.json",
         f"resources/{PLUGIN_PATH.as_posix()}/mcp_config.json",
         "conflua/logging.yaml",

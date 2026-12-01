@@ -17,7 +17,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -530,14 +530,20 @@ def plan_claude(
 ) -> ClientPlan:
     marketplace = config.marketplaces["claude"]
     commands: list[Command] = []
-    if not has_field_value(
+    registration = exact_record(
         records(
             runner.inspect(target, ("plugin", "marketplace", "list", "--json")),
             "marketplaces",
         ),
         "name",
         marketplace.name,
-    ):
+    )
+    if registration is not None and not same_path(registration.get("path", ""), marketplace.root):
+        if registration.get("source") != "directory":
+            raise SyncError(f"Claude marketplace {marketplace.name} is not a local directory")
+        validate_previous_marketplace(config, "claude", registration.get("path"))
+        registration = None
+    if registration is None:
         commands.append(
             Command(
                 (
@@ -576,19 +582,21 @@ def plan_codex(
         marketplace.name,
     )
     commands: list[Command] = []
+    if registered is not None and not same_path(registered.get("root", ""), marketplace.root):
+        validate_previous_marketplace(config, "codex", registered.get("root"))
+        commands.append(
+            Command(
+                ("plugin", "marketplace", "remove", marketplace.name, "--json"),
+                f"remove previous marketplace registration {marketplace.name}",
+            )
+        )
+        registered = None
     if registered is None:
         commands.append(
             Command(
                 ("plugin", "marketplace", "add", str(marketplace.root), "--json"),
                 f"register marketplace {marketplace.name}",
             )
-        )
-    elif isinstance(registered.get("root"), str) and not same_path(
-        registered["root"], marketplace.root
-    ):
-        raise SyncError(
-            f"Codex marketplace {marketplace.name} is registered "
-            "from a different source"
         )
     selector = f"{config.plugin_name}@{marketplace.name}"
     commands.append(
@@ -600,69 +608,26 @@ def plan_codex(
     return ClientPlan("codex", tuple(commands), ("plugin", "list", "--json"), selector)
 
 
-def grok_cache_is_live(cache: object, package: Path) -> bool:
-    if not isinstance(cache, str) or not cache.strip():
-        return False
-    path = Path(cache)
-    try:
-        return path.exists() and same_path(path.resolve(), package)
-    except OSError:
-        return False
-
-
-def link_directory(link: Path, target: Path) -> None:
-    if grok_cache_is_live(str(link), target):
-        return
-    if link.is_dir() and not link.is_symlink():
-        if os.name == "nt":
-            completed = subprocess.run(
-                ["cmd", "/c", "rmdir", "/s", "/q", str(link)],
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            if link.exists():
-                detail = (completed.stderr or completed.stdout).strip()
-                raise SyncError(detail or f"failed to remove copied plugin cache: {link}")
-        else:
-            shutil.rmtree(link)
-    elif link.exists() or link.is_symlink():
-        link.unlink()
-    link.parent.mkdir(parents=True, exist_ok=True)
-    if os.name == "nt":
-        completed = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        if completed.returncode != 0:
-            detail = (completed.stderr or completed.stdout).strip()
-            raise SyncError(detail or f"failed to link {link} to {target}")
-        return
-    link.symlink_to(target, target_is_directory=True)
-
-
-def link_installed_grok_plugin(
-    config: PluginConfig, target: ClientTarget, runner: CommandRunner
-) -> None:
-    installed = exact_record(
-        records(runner.inspect(target, ("plugin", "list", "--json")), "plugins"),
-        "name",
-        config.plugin_name,
+def validate_previous_marketplace(config: PluginConfig, client: str, source: object) -> None:
+    if not isinstance(source, str) or not Path(source).is_absolute():
+        raise SyncError(f"{client} did not report an absolute local marketplace path")
+    previous = Path(source)
+    current_root = config.marketplaces[client].root
+    manifest = previous / (
+        ".claude-plugin/marketplace.json" if client == "claude" else ".agents/plugins/marketplace.json"
     )
-    if installed is None:
-        return
-    cache = installed.get("path")
-    if not isinstance(cache, str) or not cache.strip():
-        raise SyncError(f"Grok plugin {config.plugin_name} does not report its path")
-    logging.info(
-        "client=grok plugin=%s action=link cache=%s target=%s",
-        config.plugin_name,
-        cache,
-        config.package,
+    data = read_json(manifest)
+    plugins = data.get("plugins") if isinstance(data, dict) else None
+    if not isinstance(plugins, list) or len(plugins) != 1:
+        raise SyncError(f"Refusing to replace a shared {client} marketplace: {manifest}")
+    validate_marketplace(
+        replace(
+            config,
+            package=previous / config.package.relative_to(current_root),
+            marketplaces={client: replace(config.marketplaces[client], root=previous)},
+        ),
+        client,
     )
-    link_directory(Path(cache), config.package)
 
 
 def plan_grok(
@@ -690,7 +655,7 @@ def plan_grok(
         else:
             commands = (
                 Command(
-                    ("plugin", "uninstall", config.plugin_name, "--confirm"),
+                    ("plugin", "uninstall", config.plugin_name, "--confirm", "--keep-data"),
                     f"remove plugin {config.plugin_name} from previous source",
                 ),
                 Command(
@@ -829,8 +794,6 @@ def execute_plugin_apply(
                 command.label,
             )
             runner.change(target, command.arguments)
-        if target.name == "grok":
-            link_installed_grok_plugin(config, target, runner)
         verify_plugin(config, target, plan, runner, expected=False)
     except SyncError as error:
         logging.error(

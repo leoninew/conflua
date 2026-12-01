@@ -1,0 +1,8 @@
+{
+  "name": "conflua",
+  "version": "0.91.4",
+  "author": {
+    "name": "Conflua contributors"
+  },
+  "description": "Coordinate work through Conflua channels and use SpecFlow to plan, hand off, and verify changes."
+}

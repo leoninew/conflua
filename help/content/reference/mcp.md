@@ -16,5 +16,5 @@ Conflua MCP
 
 ## 启用 Conflua MCP
 
-桌面版本启动时会在后台为已安装的 Codex 和 Antigravity 同步 Conflua 协作插件。源码开发环境可运行 `make install`。新建会话时加载已同步的插件。
+桌面版本启动时会在后台为已安装的 Codex、Antigravity、Grok Build 和 Claude Code 同步 Conflua 协作插件，自动跳过找不到的客户端。源码开发环境可运行 `make install`。新建客户端会话时加载已同步的插件。
 

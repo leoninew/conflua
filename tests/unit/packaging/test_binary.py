@@ -1,6 +1,7 @@
 import asyncio
 import json
 import plistlib
+import shutil
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import ModuleType
@@ -55,7 +56,7 @@ def test_package_target_rejects_unsupported_platforms(
 
 
 def create_plugin_manifests(plugin: Path, version: str) -> None:
-    for relative in ("plugin.json", ".codex-plugin/plugin.json"):
+    for relative in ("plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json"):
         manifest = plugin / relative
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text(json.dumps({"name": "conflua", "version": version}), encoding="utf-8")
@@ -82,7 +83,6 @@ def create_package(root: Path, system: str, version: str = "0.48.2") -> Path:
         "resources/web/dist/conflua.png",
         "resources/alembic.ini",
         "resources/migrations/sqlite/env.py",
-        "resources/plugins/conflua/skills/conflua/SKILL.md",
         "resources/plugins/conflua/.mcp.json",
         "resources/plugins/conflua/mcp_config.json",
         "conflua/logging.yaml",
@@ -91,8 +91,22 @@ def create_package(root: Path, system: str, version: str = "0.48.2") -> Path:
         target = runtime / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.touch()
+    source_skills = Path(__file__).resolve().parents[3] / "plugins" / "conflua" / "skills"
+    shutil.copytree(source_skills, runtime / "resources/plugins/conflua/skills")
     create_plugin_manifests(runtime / "resources/plugins/conflua", version)
     create_marketplace(runtime / "resources", {"source": "local", "path": "./plugins/conflua"})
+    marketplace = runtime / "resources/.claude-plugin/marketplace.json"
+    marketplace.parent.mkdir()
+    marketplace.write_text(
+        json.dumps(
+            {
+                "name": "conflua-local",
+                "owner": {"name": "Conflua contributors"},
+                "plugins": [{"name": "conflua", "source": "./plugins/conflua"}],
+            }
+        ),
+        encoding="utf-8",
+    )
     executables = package / "Contents" / "MacOS" if is_macos else package
     executables.mkdir(parents=True, exist_ok=True)
     executable = executables / ("conflua" if is_macos else "conflua.exe")
@@ -193,9 +207,16 @@ def test_validate_package_rejects_missing_resources(binary: ModuleType, tmp_path
         "plugins/conflua/.mcp.json",
         "plugins/conflua/mcp_config.json",
         "plugins/conflua/skills/conflua/SKILL.md",
+        "plugins/conflua/skills/specflow/SKILL.md",
+        "plugins/conflua/skills/specflow/LICENSE",
+        "plugins/conflua/skills/specflow/references/task-coordination.md",
+        "plugins/conflua/skills/specflow/scripts/create_document.py",
+        "plugins/conflua/skills/specflow/template/handoff.md",
         "plugins/conflua/plugin.json",
         "plugins/conflua/.codex-plugin/plugin.json",
+        "plugins/conflua/.claude-plugin/plugin.json",
         ".agents/plugins/marketplace.json",
+        ".claude-plugin/marketplace.json",
     ],
 )
 def test_validate_package_requires_plugin_resources(
@@ -234,7 +255,9 @@ def test_validate_package_rejects_stale_plugin_version(binary: ModuleType, tmp_p
         binary.validate_package(package, "windows", "x64", "0.48.2")
 
 
-@pytest.mark.parametrize("relative", ["plugin.json", ".codex-plugin/plugin.json"])
+@pytest.mark.parametrize(
+    "relative", ["plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json"]
+)
 def test_project_version_requires_each_plugin_manifest_to_match(
     binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch, relative: str
 ) -> None:
@@ -298,6 +321,7 @@ def test_windows_archive_keeps_directory_layout(binary: ModuleType, tmp_path: Pa
         assert "conflua/conflua.com" in output.namelist()
         assert "conflua/_internal/resources/web/dist/index.html" in output.namelist()
         assert "conflua/_internal/resources/.agents/plugins/marketplace.json" in output.namelist()
+        assert "conflua/_internal/resources/.claude-plugin/marketplace.json" in output.namelist()
         assert "conflua/_internal/resources/plugins/conflua/.codex-plugin/plugin.json" in (
             output.namelist()
         )

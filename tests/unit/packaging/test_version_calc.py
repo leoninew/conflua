@@ -27,6 +27,9 @@ def version_files(tmp_path: Path) -> dict[Path, bytes]:
         tmp_path / "plugins/conflua/.codex-plugin/plugin.json": (
             b'{"name":"conflua","version":"0.48.2","skills":"./skills/"}\n'
         ),
+        tmp_path / "plugins/conflua/.claude-plugin/plugin.json": (
+            b'{"name":"conflua","version":"0.48.2"}\n'
+        ),
         tmp_path / "uv.lock": b'"original lock"\n',
     }
     for path, content in files.items():

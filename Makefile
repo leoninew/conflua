@@ -15,7 +15,7 @@ WEB_FORMAT_SCRIPT := $(if $(filter 1,$(fix)),format:write,format)
 help:
 	@printf "Available targets:\n"
 	@printf "  make deps             Install locked backend and frontend dependencies\n"
-	@printf "  make install          Install CLI and publish MCP/skill to Codex and Antigravity\n"
+	@printf "  make install          Install CLI and publish the Conflua plugin to available clients\n"
 	@printf "  make check [fix=1]    Check backend and frontend types, lint, and format; fix=1 applies fixes\n"
 	@printf "  make test             Run backend and frontend unit tests\n"
 	@printf "  make web              Start the Vite development server on port 9080\n"
@@ -30,11 +30,11 @@ deps:
 	cd web && $(PNPM) install --frozen-lockfile
 
 install:
-	uv run --locked python scripts/install.py plugin check --codex --agy
+	uv run --locked python scripts/install.py plugin check
 	uv tool install --editable . --force
 	conflua --help
-	uv run --locked python scripts/install.py plugin apply --codex --agy
-	@printf "Restart Codex/Antigravity sessions to load the installed MCP and skill.\n"
+	uv run --locked python scripts/install.py plugin apply
+	@printf "Restart your agent sessions to load the installed MCP and skills.\n"
 
 check:
 	uv run --locked mypy src tests

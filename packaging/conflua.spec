@@ -26,6 +26,7 @@ resources = [
     (str(root / "web" / "dist"), "resources/web/dist"),
     (str(root / "plugins" / "conflua"), "resources/plugins/conflua"),
     (str(root / ".agents" / "plugins" / "marketplace.json"), "resources/.agents/plugins"),
+    (str(root / ".claude-plugin" / "marketplace.json"), "resources/.claude-plugin"),
     (str(root / "src" / "conflua" / "logging.yaml"), "conflua"),
     *copy_metadata("conflua"),
 ]

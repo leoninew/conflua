@@ -49,13 +49,17 @@ make binary
 - Windows x64：需要 Microsoft Edge WebView2 Runtime，见 [Windows 桌面使用指南](docs/guide/windows-desktop.md)。
 - macOS amd64（Intel）和 arm64（Apple Silicon）：使用系统 WKWebView，生成 `Conflua.app`，见 [macOS 桌面使用指南](docs/guide/macos-desktop.md)。两种架构分别使用对应架构的 Python 构建，不是 universal2 通用包。
 
-### Codex / Antigravity 集成
+### 分发 Agent 插件
 
 ```bash
 make install
 ```
 
-`make install` 通过 `scripts/install.py plugin check/apply --codex --agy` 为本机已安装的 Codex 与 Antigravity 同步 MCP 和协作 skill（未安装的客户端会自动跳过并记录警告日志），安装后需重新开启会话。MCP 默认连接 `http://127.0.0.1:9081`，可通过 `CONFLUA_URL` 覆盖。
+`make install` 为本机已安装的 Codex、Antigravity、Grok Build 和 Claude Code 分发同一个 Conflua 插件，内含 MCP 及 `conflua`、`specflow` 两个 Skill。打包的桌面应用也会在启动时为这四个客户端后台同步插件。找不到客户端时自动跳过。同步后重新开启客户端会话以加载插件。源码安装的 MCP 默认连接 `http://127.0.0.1:9081`，可通过 `CONFLUA_URL` 覆盖。
+
+在 Codex 中使用 `$conflua:specflow` 可启动意图、计划、实施和验证流程。在 Conflua 频道内，主会话可以通过定向消息向频道成员交接任务，执行者将进度和交付证据记入项目文档。见 [SpecFlow skill](plugins/conflua/skills/specflow/SKILL.md)。
+
+已安装独立 SpecFlow 插件时，先更新 Conflua 插件并开启新会话，确认能发现其 `specflow` skill，再通过客户端的插件管理卸载独立插件。通过桌面应用安装的插件可随桌面包升级。已有的 `docs/intent`、`docs/plan`、`docs/task` 和 `docs/verification` 文档可继续使用。
 
 ## 配置与数据
 

@@ -19,7 +19,7 @@ Conflua 同时支持 Codex CLI 和 Antigravity CLI。
 
 ![设置中 Codex 和 Antigravity 的 CLI 路径](../illustrations/orca-codex-daemon.png)
 
-> 桌面版本启动时会在后台为已安装的 Codex 和 Antigravity 同步 Conflua 协作插件，通常无需手动配置 Skill 和 MCP。如果 Conflua 找不到所选智能体，在应用「设置」中配置对应的可执行文件路径，再启动或重新启动桌面应用。
+> 桌面版本启动时会在后台为已安装的 Codex、Antigravity、Grok Build 和 Claude Code 同步 Conflua 协作插件，自动跳过找不到的客户端。对于应用「设置」中可配置的客户端，可以指定可执行文件路径，再重启桌面应用。
 
 
 

@@ -19,6 +19,8 @@ from conflua.application.runtimes.ports import AgentRuntimeConfigProvider
 from conflua.infrastructure.codex.rpc import resolve_codex_command, write_codex_config
 from conflua.infrastructure.runtimes.network import child_environment, https_proxy_overrides
 from conflua.resources import (
+    CLAUDE_MARKETPLACE_FILE,
+    CLAUDE_PLUGIN_MANIFEST,
     CONFLUA_MARKETPLACE,
     CONFLUA_MARKETPLACE_FILE,
     CONFLUA_PLUGIN_DIR,
@@ -34,7 +36,13 @@ HOST_TIMEOUT = 45.0
 COMMAND_TIMEOUT = 8.0
 VERSION_PATTERN = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
-type Host = Literal["codex", "agy"]
+type Host = Literal["codex", "agy", "claude", "grok"]
+HOST_MANIFESTS: dict[Host, str] = {
+    "codex": ".codex-plugin/plugin.json",
+    "agy": "plugin.json",
+    "claude": CLAUDE_PLUGIN_MANIFEST,
+    "grok": CLAUDE_PLUGIN_MANIFEST,
+}
 
 
 @dataclass(frozen=True)
@@ -55,8 +63,17 @@ class HostCli:
         command = [self.executable, *args]
         if self.name == "codex":
             return resolve_codex_command(command)
+        if self.name == "grok":
+            return [self.executable, "--no-auto-update", *args]
+        if self.name == "claude" and Path(self.executable).suffix.lower() in {".cmd", ".ps1"}:
+            native = (
+                Path(self.executable).parent
+                / "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+            )
+            if native.is_file():
+                return [str(native), *args]
         if Path(self.executable).suffix.lower() in {".cmd", ".bat", ".ps1"}:
-            raise ValueError("Expected a native Antigravity executable")
+            raise ValueError(f"Expected a native {self.name} executable")
         return command
 
     def run(self, *args: str, reserve: float = 0) -> str:
@@ -110,10 +127,11 @@ def _check_marketplace(root: Path) -> None:
 
 def _stage(resources: Path, stage_root: Path, executable: Path, version: str) -> Path:
     location = sha256(str(executable).encode("utf-8")).hexdigest()[:24]
-    target = stage_root / f"{version}-{location}"
+    target = stage_root / f"{version}-{location}-v2"
     stage_root.mkdir(parents=True, exist_ok=True)
     if target.is_dir():
         _check_marketplace(target)
+        validate_conflua_marketplace(target, claude=True)
         return target
 
     with TemporaryDirectory(dir=stage_root) as temporary:
@@ -128,10 +146,12 @@ def _stage(resources: Path, stage_root: Path, executable: Path, version: str) ->
             config_file.write_text(
                 json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
             )
-        marketplace = stage / MARKETPLACE_FILE
-        marketplace.parent.mkdir(parents=True)
-        shutil.copyfile(resources / MARKETPLACE_FILE, marketplace)
+        for relative in (MARKETPLACE_FILE, CLAUDE_MARKETPLACE_FILE):
+            marketplace = stage / relative
+            marketplace.parent.mkdir(parents=True)
+            shutil.copyfile(resources / relative, marketplace)
         _check_marketplace(stage)
+        validate_conflua_marketplace(stage, claude=True)
         try:
             stage.rename(target)
         except OSError:
@@ -188,12 +208,57 @@ def _installed_plugin(host: HostCli) -> dict[str, Any] | None:
             ]
         )
     records = _records(payload.get("plugins") if isinstance(payload, dict) else payload)
+    if host.name == "claude":
+        return _unique(
+            [
+                record
+                for record in records
+                if record.get("id") == SELECTOR and record.get("scope") == "user"
+            ]
+        )
     return _unique([record for record in records if record.get("name") == "conflua"])
+
+
+def _claude_install(host: HostCli, stage: Path, installed: dict[str, Any] | None) -> None:
+    registration = _unique(
+        [
+            record
+            for record in _records(host.query("plugin", "marketplace", "list"))
+            if record.get("name") == MARKETPLACE
+        ]
+    )
+    old_stage = None
+    if registration is not None:
+        path = registration.get("path")
+        if registration.get("source") != "directory" or not isinstance(path, str):
+            raise ValueError("Claude reported an unexpected Conflua marketplace source")
+        old_stage = Path(path)
+        if not old_stage.is_absolute():
+            raise ValueError("Claude reported a relative Conflua marketplace source")
+        old_stage = old_stage.resolve()
+        if old_stage != stage and old_stage.exists():
+            validate_conflua_marketplace(old_stage, claude=True)
+    if old_stage != stage:
+        host.run("plugin", "marketplace", "add", str(stage), "--scope", "user")
+    host.run("plugin", "install" if installed is None else "update", SELECTOR, "--scope", "user")
+
+
+def _grok_install(host: HostCli, plugin: Path, installed: dict[str, Any] | None) -> None:
+    host.run("plugin", "validate", str(plugin))
+    if installed is not None:
+        source = installed.get("source")
+        if not isinstance(source, str) or not Path(source).is_absolute():
+            raise ValueError("Grok reported an unexpected Conflua plugin source")
+        if Path(source).resolve() == plugin:
+            host.run("plugin", "update", "conflua")
+            return
+        host.run("plugin", "uninstall", "conflua", "--confirm", "--keep-data")
+    host.run("plugin", "install", str(plugin), "--trust")
 
 
 def _sync_host(host: HostCli, resources: Path, stage_root: Path, executable: Path) -> None:
     installed = _installed_plugin(host)
-    manifest_name = ".codex-plugin/plugin.json" if host.name == "codex" else "plugin.json"
+    manifest_name = HOST_MANIFESTS[host.name]
     manifest = resources / PLUGIN / manifest_name
     bundled = _object(json.loads(manifest.read_bytes())).get("version")
     bundled_version = _version(bundled)
@@ -201,7 +266,7 @@ def _sync_host(host: HostCli, resources: Path, stage_root: Path, executable: Pat
         raise ValueError("Invalid bundled Conflua plugin version")
     enabled = None
     if installed is not None:
-        installed_version = _version(installed.get("version"))
+        installed_version = _version(installed.get("folderVersion", installed.get("version")))
         if installed_version is None:
             logger.warning("%s Conflua plugin has an unreadable version", host.name)
             return
@@ -210,13 +275,18 @@ def _sync_host(host: HostCli, resources: Path, stage_root: Path, executable: Pat
             if installed_version == bundled_version:
                 logger.debug("Same-version MCP paths remain unchanged after moving the executable")
             return
-        enabled = installed.get("enabled")
-        if not isinstance(enabled, bool):
-            raise ValueError("Host did not report the Conflua plugin's enabled state")
+        if host.name != "grok":
+            enabled = installed.get("enabled")
+            if not isinstance(enabled, bool):
+                raise ValueError("Host did not report the Conflua plugin's enabled state")
 
     stage = _stage(resources, stage_root, executable, bundled)
     if host.name == "codex":
         _codex_install(host, stage, enabled)
+    elif host.name == "claude":
+        _claude_install(host, stage, installed)
+    elif host.name == "grok":
+        _grok_install(host, stage / PLUGIN, installed)
     else:
         plugin = stage / PLUGIN
         host.run("plugin", "validate", str(plugin))
@@ -227,9 +297,13 @@ def _sync_host(host: HostCli, resources: Path, stage_root: Path, executable: Pat
                 host.run("plugin", "enable" if enabled else "disable", "conflua")
 
     refreshed = _installed_plugin(host)
+    if host.name == "grok" and refreshed is not None:
+        source = refreshed.get("source")
+        if not isinstance(source, str) or Path(source).resolve() != stage / PLUGIN:
+            raise RuntimeError("Grok did not confirm the staged Conflua plugin source")
     if (
         refreshed is None
-        or refreshed.get("version") != bundled
+        or refreshed.get("folderVersion", refreshed.get("version")) != bundled
         or (enabled is not None and refreshed.get("enabled") is not enabled)
     ):
         raise RuntimeError("Host did not confirm the Conflua plugin version and enabled state")
@@ -246,6 +320,9 @@ def _sync_safely(
     try:
         path, proxy = configured()
         resolved = shutil.which(path) or shutil.which(host_name)
+        if resolved is None and host_name in {"claude", "grok"}:
+            binary_dir = ".local/bin" if host_name == "claude" else ".grok/bin"
+            resolved = shutil.which(str(Path.home() / binary_dir / host_name))
         if resolved is None:
             logger.info("Skipping Conflua plugin synchronization for unavailable %s", host_name)
             return
@@ -266,10 +343,18 @@ def start_plugin_sync(config: AgentRuntimeConfigProvider, resources: Path, user_
         runtime = config.antigravity_config()
         return runtime.command[0], runtime.https_proxy
 
+    def grok() -> tuple[str, str]:
+        return "grok", ""
+
+    def claude() -> tuple[str, str]:
+        return "claude", ""
+
     executable = Path(sys.executable).absolute()
     workers: tuple[tuple[Host, Callable[[], tuple[str, str]]], ...] = (
         ("codex", codex),
         ("agy", agy),
+        ("claude", claude),
+        ("grok", grok),
     )
     for host_name, configured in workers:
         Thread(

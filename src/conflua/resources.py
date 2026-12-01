@@ -5,7 +5,9 @@ from pathlib import Path, PurePosixPath
 CONFLUA_MARKETPLACE = "conflua-local"
 CONFLUA_PLUGIN_DIR = Path("plugins/conflua")
 CONFLUA_MARKETPLACE_FILE = Path(".agents/plugins/marketplace.json")
-CONFLUA_PLUGIN_MANIFESTS = ("plugin.json", ".codex-plugin/plugin.json")
+CLAUDE_MARKETPLACE_FILE = Path(".claude-plugin/marketplace.json")
+CLAUDE_PLUGIN_MANIFEST = ".claude-plugin/plugin.json"
+CONFLUA_PLUGIN_MANIFESTS = ("plugin.json", ".codex-plugin/plugin.json", CLAUDE_PLUGIN_MANIFEST)
 
 
 def resource_root() -> Path:
@@ -28,9 +30,9 @@ def validate_conflua_plugin_versions(plugin_dir: Path, version: str) -> None:
             )
 
 
-def validate_conflua_marketplace(root: Path) -> None:
+def validate_conflua_marketplace(root: Path, *, claude: bool = False) -> None:
     """Validate that ``root`` hosts a dedicated local marketplace for Conflua only."""
-    path = root / CONFLUA_MARKETPLACE_FILE
+    path = root / (CLAUDE_MARKETPLACE_FILE if claude else CONFLUA_MARKETPLACE_FILE)
     marketplace = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(marketplace, dict) or marketplace.get("name") != CONFLUA_MARKETPLACE:
         raise ValueError(f"Expected a dedicated Conflua marketplace: {path}")
@@ -45,11 +47,21 @@ def validate_conflua_marketplace(root: Path) -> None:
             f"Expected a dedicated Conflua marketplace containing only Conflua: {path}"
         )
     source = plugins[0].get("source")
-    source_path = source.get("path") if isinstance(source, dict) else None
+    if claude:
+        owner = marketplace.get("owner")
+        name = owner.get("name") if isinstance(owner, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"Expected a Claude marketplace owner name: {path}")
+        source_path = source
+    else:
+        source_path = (
+            source.get("path")
+            if isinstance(source, dict) and source.get("source") == "local"
+            else None
+        )
     if (
-        not isinstance(source, dict)
-        or source.get("source") != "local"
-        or not isinstance(source_path, str)
+        not isinstance(source_path, str)
+        or not source_path.startswith("./")
         or PurePosixPath(source_path) != PurePosixPath(CONFLUA_PLUGIN_DIR.as_posix())
     ):
         raise ValueError(

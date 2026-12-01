@@ -7,7 +7,7 @@ Rules (x is fixed at 0):
   * any other commit                           -> z += 1
 
 ``--no-dry-run`` updates ``pyproject.toml``, the static runtime version in
-``src/conflua/__init__.py``, and both Conflua plugin manifests, then refreshes
+``src/conflua/__init__.py``, and the Conflua plugin manifests, then refreshes
 ``uv.lock``. The target defaults to this script's repository, independently of
 the current working directory.
 The About dialog uses this runtime version in source and packaged applications.
@@ -31,7 +31,11 @@ from pathlib import Path
 DEFAULT_TARGET = Path(__file__).resolve().parents[1]
 PROJECT_VERSION_RE = re.compile(rb"^(\s*version\s*=\s*\")([^\"]+)(\")")
 PACKAGE_VERSION_RE = re.compile(rb"^(\s*__version__\s*=\s*\")([^\"]+)(\")", re.MULTILINE)
-PLUGIN_MANIFESTS = ("plugins/conflua/plugin.json", "plugins/conflua/.codex-plugin/plugin.json")
+PLUGIN_MANIFESTS = (
+    "plugins/conflua/plugin.json",
+    "plugins/conflua/.codex-plugin/plugin.json",
+    "plugins/conflua/.claude-plugin/plugin.json",
+)
 COMMIT_FIELD_COUNT = 3
 
 

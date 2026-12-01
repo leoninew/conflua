@@ -1,6 +1,6 @@
 ---
 name: conflua
-description: 使用 Conflua MCP/CLI 管理聊天室、频道、成员、全局智能体偏好、能力目录和智能体会话（Codex / Antigravity），或处理聊天室消息、定向通信、派工与交接时使用。
+description: 使用 Conflua MCP/CLI 管理聊天室、频道、成员、全局智能体偏好、能力目录和智能体会话（Codex / Antigravity），或处理聊天室消息、定向通信、派发任务与交接时使用。
 ---
 
 # Conflua 协作
@@ -129,6 +129,8 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 `image_upload` 读本机文件返 URL 与 Markdown。`queue_list` 只含未删的 `pending`/`submitting`/`queued` 消息；单条消息的历史投递（含 `deletedAt`）直接从 `message_get` 返回的 `deliveries` 字段读取。
 
 ## 进行协作
+
+通过意图、计划、实施和验证组织变更，或需要按计划派发任务与审查交付时，使用同一插件的 [SpecFlow](../specflow/SKILL.md)。
 
 - **沟通判断**：仅当存在交叉修改、接口依赖、阻塞、范围影响或需他人行动/知情时沟通；独立工作留在本会话。
 - **认领与汇报**：认领写明范围、产物与所需配合（无排他锁）；仅在实质进展、阻塞、范围变化或交接时发布结果、证据与对应版本，日志和思考过程留在本会话。
