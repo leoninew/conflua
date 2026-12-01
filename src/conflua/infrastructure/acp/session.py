@@ -5,11 +5,12 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from concurrent.futures import wait as wait_futures
 from contextlib import suppress
-from threading import Lock
+from threading import Condition
 from time import monotonic
 from typing import Any
 
 from conflua.application.dto.members import MemberInterruptResult, SessionInfo, SessionStatus
+from conflua.application.errors.delivery import SubmissionDeferredError
 from conflua.infrastructure.acp.dialect import AcpDialect, AcpOpenState
 from conflua.infrastructure.acp.errors import AcpDisconnectedError, AcpRejectedError
 from conflua.infrastructure.acp.models import (
@@ -79,11 +80,12 @@ class ManagedAcpSession:
         self._on_activity_change = on_activity_change
         self._on_terminal_event = on_terminal_event
 
-        self._lock = Lock()
+        self._lock = Condition()
         self._rpc: AcpRpcClient | None = None
         self._name = initial_name
         self._state = AcpOpenState()
         self._available_commands: tuple[AcpCommandOption, ...] = ()
+        self._sending_prompts: set[object] = set()
         self._pending_prompts: dict[int, Future[dict[str, Any]]] = {}
 
     @property
@@ -114,21 +116,23 @@ class ManagedAcpSession:
     @property
     def status(self) -> SessionStatus:
         with self._lock:
-            if self._rpc is None or not self._rpc.is_alive:
-                return "unavailable"
-            return "active" if self._pending_prompts else "idle"
+            return self._status_locked()
+
+    def _has_prompts_locked(self) -> bool:
+        return bool(self._sending_prompts or self._pending_prompts)
+
+    def _status_locked(self) -> SessionStatus:
+        if self._rpc is None or not self._rpc.is_alive:
+            return "unavailable"
+        return "active" if self._has_prompts_locked() else "idle"
 
     def snapshot(self) -> SessionInfo:
         with self._lock:
-            alive = self._rpc is not None and self._rpc.is_alive
-            status: SessionStatus = (
-                ("active" if self._pending_prompts else "idle") if alive else "unavailable"
-            )
             return SessionInfo(
                 id=self.session_id,
                 provider=self._dialect.runtime,
                 name=self._name,
-                status=status,
+                status=self._status_locked(),
                 archived=False,
                 model=self._state.current_model_id,
                 reasoning_effort=self._state.current_reasoning_effort,
@@ -193,36 +197,55 @@ class ManagedAcpSession:
             with suppress(Exception):
                 callback(self.session_id, event, data)
 
-    def submit_prompt(self, blocks: list[dict[str, Any]]) -> str:
+    def _notify_activity_change(self) -> None:
+        if self._on_activity_change is not None:
+            with suppress(Exception):
+                self._on_activity_change(self.session_id)
+
+    def submit_prompt(self, blocks: list[dict[str, Any]], *, allow_busy: bool = True) -> str:
+        sending = object()
         with self._lock:
             rpc = self._rpc
             if rpc is None or not rpc.is_alive:
                 raise AcpDisconnectedError(
                     f"Managed {self._dialect.display_name} ACP session is not running"
                 )
-        self._emit_terminal_event("prompt_submitted", {"prompt": blocks})
+            became_active = not self._has_prompts_locked()
+            if not allow_busy and not became_active:
+                raise SubmissionDeferredError("等待当前会话轮次结束后投递")
+            self._sending_prompts.add(sending)
         try:
+            if became_active:
+                self._notify_activity_change()
+            self._emit_terminal_event("prompt_submitted", {"prompt": blocks})
             req_id, future = rpc.send_request(
-                "session/prompt",
-                {"sessionId": self.session_id, "prompt": blocks},
+                "session/prompt", {"sessionId": self.session_id, "prompt": blocks}
             )
-        except Exception as send_error:
+        except BaseException as send_error:
+            with self._lock:
+                reserved = sending in self._sending_prompts
+                self._sending_prompts.discard(sending)
+                self._lock.notify_all()
+                became_idle = reserved and not self._has_prompts_locked()
             self._emit_terminal_event(
                 "prompt_finished", {"status": "error", "error": str(send_error)}
             )
+            if became_idle:
+                self._notify_activity_change()
             raise
         with self._lock:
-            became_active = not self._pending_prompts
-            self._pending_prompts[req_id] = future
-        if became_active and self._on_activity_change is not None:
-            with suppress(Exception):
-                self._on_activity_change(self.session_id)
+            reserved = sending in self._sending_prompts
+            if reserved:
+                self._pending_prompts[req_id] = future
+                self._sending_prompts.remove(sending)
+                self._lock.notify_all()
 
         def _finish(completed: Future[dict[str, Any]]) -> None:
-            became_idle = False
             with self._lock:
-                self._pending_prompts.pop(req_id, None)
-                became_idle = not self._pending_prompts
+                tracked = self._pending_prompts.get(req_id) is completed
+                if tracked:
+                    del self._pending_prompts[req_id]
+                became_idle = tracked and not self._has_prompts_locked()
             if completed.cancelled():
                 self._emit_terminal_event("prompt_finished", {"status": "cancelled"})
             else:
@@ -244,15 +267,16 @@ class ManagedAcpSession:
                     self._emit_terminal_event(
                         "prompt_finished", {"status": status, "stopReason": reason}
                     )
-            if became_idle and self._on_activity_change is not None:
-                with suppress(Exception):
-                    self._on_activity_change(self.session_id)
+            if became_idle:
+                self._notify_activity_change()
 
         future.add_done_callback(_finish)
         if future.done():
-            exc = future.exception()
-            if exc is not None:
-                raise exc
+            future.result()
+        elif not reserved:
+            raise AcpDisconnectedError(
+                f"Managed {self._dialect.display_name} ACP session closed during prompt submission"
+            )
         return f"acp-{req_id}"
 
     def set_model(self, model_id: str, *, reasoning_effort: str | None = None) -> None:
@@ -285,9 +309,20 @@ class ManagedAcpSession:
                 self._state = state
 
     def cancel(self, *, timeout: float | None = None) -> MemberInterruptResult:
+        deadline = monotonic() + max(
+            0.1, min(self._timeout if timeout is None else timeout, ACP_CANCEL_MAX_TIMEOUT_SECONDS)
+        )
+        timeout_message = (
+            f"Timed out waiting for {self._dialect.display_name} session/cancel confirmation"
+        )
         with self._lock:
             rpc = self._rpc
-            if rpc is None or not rpc.is_alive:
+            if not self._lock.wait_for(
+                lambda: not self._sending_prompts or self._rpc is not rpc,
+                timeout=max(0, deadline - monotonic()),
+            ):
+                raise TimeoutError(timeout_message)
+            if rpc is None or self._rpc is not rpc or not rpc.is_alive:
                 raise AcpDisconnectedError(
                     f"Managed {self._dialect.display_name} ACP session is not running"
                 )
@@ -297,15 +332,9 @@ class ManagedAcpSession:
         last_req_id = active[-1][0]
         futures = [future for _req_id, future in active]
         rpc.notify("session/cancel", {"sessionId": self.session_id})
-        deadline = min(
-            self._timeout if timeout is None else timeout,
-            ACP_CANCEL_MAX_TIMEOUT_SECONDS,
-        )
-        done, not_done = wait_futures(futures, timeout=max(0.1, deadline))
+        done, not_done = wait_futures(futures, timeout=max(0, deadline - monotonic()))
         if not_done:
-            raise TimeoutError(
-                f"Timed out waiting for {self._dialect.display_name} session/cancel confirmation"
-            )
+            raise TimeoutError(timeout_message)
         cancelled = False
         for future in done:
             try:
@@ -323,7 +352,9 @@ class ManagedAcpSession:
         with self._lock:
             rpc = self._rpc
             self._rpc = None
+            self._sending_prompts.clear()
             self._pending_prompts.clear()
+            self._lock.notify_all()
         if rpc is None:
             return
         try:
@@ -367,14 +398,13 @@ class ManagedAcpSession:
         raise AcpRejectedError(f"Unsupported client method: {method}", -32601)
 
     def _on_rpc_closed(self) -> None:
-        became_idle = False
         with self._lock:
-            if self._pending_prompts:
-                self._pending_prompts.clear()
-                became_idle = True
-        if became_idle and self._on_activity_change is not None:
-            with suppress(Exception):
-                self._on_activity_change(self.session_id)
+            had_prompts = self._has_prompts_locked()
+            self._sending_prompts.clear()
+            self._pending_prompts.clear()
+            self._lock.notify_all()
+        if had_prompts:
+            self._notify_activity_change()
 
 
 def monotonic_now() -> float:

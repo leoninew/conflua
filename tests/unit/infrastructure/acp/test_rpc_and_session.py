@@ -3,16 +3,21 @@ from __future__ import annotations
 import sys
 import textwrap
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from threading import Event
 from typing import Any
 
 import pytest
 
+from conflua.application.errors.delivery import SubmissionDeferredError
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.acp.dialect import AcpOpenState, apply_config_option_mode
-from conflua.infrastructure.acp.errors import AcpConfigurationError, AcpRejectedError
+from conflua.infrastructure.acp.errors import (
+    AcpConfigurationError,
+    AcpDisconnectedError,
+    AcpRejectedError,
+)
 from conflua.infrastructure.acp.models import AcpModelOption
 from conflua.infrastructure.acp.rpc import AcpRpcClient, resolve_acp_command
 from conflua.infrastructure.acp.session import ManagedAcpSession
@@ -187,6 +192,67 @@ def test_acp_rpc_client_stdio_roundtrip_notifications_and_server_requests() -> N
     assert not client.is_alive
 
 
+def test_managed_acp_prompt_drains_updates_while_writing() -> None:
+    server_script = textwrap.dedent(
+        """
+        import json, os, sys
+        from threading import Timer
+
+        def reply(request, result):
+            print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+
+        def update(payload):
+            print(json.dumps({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {"sessionId": "sid-test", "update": payload},
+            }), flush=True)
+
+        for method in ("initialize", "session/resume"):
+            request = json.loads(sys.stdin.readline())
+            assert request["method"] == method
+            reply(request, {})
+
+        first = sys.stdin.read(1)
+        watchdog = Timer(3.0, os._exit, args=(1,))
+        watchdog.start()
+        update({"sessionUpdate": "session_info_update", "title": "Test session"})
+        update({"sessionUpdate": "agent_message_chunk", "content": {
+            "type": "text", "text": "x" * (256 * 1024),
+        }})
+        request = json.loads(first + sys.stdin.readline())
+        assert request["method"] == "session/prompt"
+        watchdog.cancel()
+        reply(request, {"stopReason": "end_turn"})
+        sys.stdin.read()
+        """
+    )
+    finished = Event()
+
+    def on_terminal_event(_session_id: str, event: str, data: dict[str, Any]) -> None:
+        if event == "prompt_finished" and data.get("status") == "completed":
+            finished.set()
+
+    session = ManagedAcpSession(
+        "sid-test",
+        "d:/project",
+        [sys.executable, "-u", "-c", server_script],
+        timeout=5,
+        dialect=StubDialect(),
+        mcp_server={},
+        on_terminal_event=on_terminal_event,
+    )
+    try:
+        session.open()
+        assert session.submit_prompt([{"type": "text", "text": "x" * (2 * 1024 * 1024)}]) == (
+            "acp-3"
+        )
+        assert finished.wait(3)
+        assert session.snapshot().name == "Test session"
+        assert session.status == "idle"
+    finally:
+        session.close()
+
+
 class FakeAcpRpcClient:
     def __init__(
         self,
@@ -304,6 +370,108 @@ def test_managed_acp_session_tracks_mid_turn_steering_until_all_prompts_finish()
     rpc.prompt_futures[1].set_result({"stopReason": "end_turn"})
     assert session.snapshot().status == "idle"
     assert events == [session.session_id, session.session_id]
+
+
+def test_serialized_prompt_waits_without_submitting_again() -> None:
+    session, rpc = _open_session([])
+    blocks = [{"type": "text", "text": "Message"}]
+
+    assert session.submit_prompt(blocks, allow_busy=False) == "acp-1"
+    with pytest.raises(SubmissionDeferredError):
+        session.submit_prompt(blocks, allow_busy=False)
+    assert len(rpc.prompt_futures) == 1
+
+    rpc.prompt_futures[0].set_result({"stopReason": "end_turn"})
+    assert session.submit_prompt(blocks, allow_busy=False) == "acp-2"
+
+
+def test_serialized_prompt_defers_during_write_and_cancel_waits_for_registration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, rpc = _open_session([])
+    writing = Event()
+    finish_write = Event()
+    send_request = rpc.send_request
+    notify = rpc.notify
+
+    def send(method: str, params: dict[str, Any]) -> tuple[int, Future[dict[str, Any]]]:
+        writing.set()
+        assert finish_write.wait(3)
+        return send_request(method, params)
+
+    def cancel_prompt(method: str, params: dict[str, Any]) -> None:
+        notify(method, params)
+        rpc.prompt_futures[0].set_result({"stopReason": "cancelled"})
+
+    monkeypatch.setattr(rpc, "send_request", send)
+    monkeypatch.setattr(rpc, "notify", cancel_prompt)
+    blocks = [{"type": "text", "text": "Message"}]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        submitted = executor.submit(session.submit_prompt, blocks, allow_busy=False)
+        try:
+            assert writing.wait(2)
+            assert session.status == session.snapshot().status == "active"
+            with pytest.raises(SubmissionDeferredError):
+                session.submit_prompt(blocks, allow_busy=False)
+            with pytest.raises(TimeoutError, match="session/cancel confirmation"):
+                session.cancel(timeout=0.1)
+            assert not rpc.notifications
+            cancellation = executor.submit(session.cancel, timeout=2.0)
+        finally:
+            finish_write.set()
+        result = cancellation.result(timeout=3)
+        assert result.status == "interrupted"
+        assert result.turn_id == submitted.result(timeout=3) == "acp-1"
+    assert len(rpc.prompt_futures) == 1
+    assert session.snapshot().status == "idle"
+
+
+def test_prompt_releases_sending_state_after_write_error_and_immediate_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    session, rpc = _open_session(events)
+    send_request = rpc.send_request
+
+    def failed_send(*_args: Any) -> Any:
+        raise AcpDisconnectedError("write failed")
+
+    def immediate_send(method: str, params: dict[str, Any]) -> tuple[int, Future[dict[str, Any]]]:
+        request_id, future = send_request(method, params)
+        future.set_result({"stopReason": "end_turn"})
+        return request_id, future
+
+    monkeypatch.setattr(rpc, "send_request", failed_send)
+    with pytest.raises(AcpDisconnectedError, match="write failed"):
+        session.submit_prompt([], allow_busy=False)
+    assert session.status == "idle"
+
+    monkeypatch.setattr(rpc, "send_request", immediate_send)
+    assert session.submit_prompt([], allow_busy=False) == "acp-1"
+    assert session.status == "idle"
+    assert events == [session.session_id] * 4
+
+
+def test_transport_disconnect_during_write_keeps_session_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    session, rpc = _open_session(events)
+    send_request = rpc.send_request
+
+    def disconnect(method: str, params: dict[str, Any]) -> tuple[int, Future[dict[str, Any]]]:
+        request_id, future = send_request(method, params)
+        rpc.alive = False
+        assert rpc.on_close is not None
+        rpc.on_close()
+        future.set_exception(AcpDisconnectedError("transport closed"))
+        return request_id, future
+
+    monkeypatch.setattr(rpc, "send_request", disconnect)
+    with pytest.raises(AcpDisconnectedError, match="transport closed"):
+        session.submit_prompt([], allow_busy=False)
+    assert session.status == "unavailable"
+    assert events == [session.session_id] * 2
 
 
 def test_managed_acp_session_cancel_model_updates_and_permission_rejection() -> None:
