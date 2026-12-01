@@ -31,8 +31,6 @@
             class="routing-options"
             :aria-label="t('composer.mentions')"
             :disabled="sending"
-            :invalid="showRecipientError"
-            :described-by="showRecipientError ? 'routing-error' : undefined"
           >
             <AppCheckbox
               v-for="member in agentMembers"
@@ -40,7 +38,6 @@
               class="recipient-choice"
               :value="member.id"
               :aria-label="member.name"
-              :aria-invalid="showRecipientError"
             >
               <MemberIdentity
                 :member="member"
@@ -57,15 +54,6 @@
           :member="ready ? modelTarget(members, resolvedRouting.recipientIds) : undefined"
           :disabled="sending"
         />
-        <p
-          v-if="showRecipientError"
-          id="routing-error"
-          class="field-error routing-error"
-          role="alert"
-          :title="routingError"
-        >
-          {{ routingError }}
-        </p>
       </fieldset>
       <CapabilityTags
         :capabilities="headerCapabilities"
@@ -205,7 +193,7 @@
               aria-keyshortcuts="Enter"
               :aria-label="t(sending ? 'composer.sending' : 'composer.sendMessage')"
               :loading="sending"
-              :disabled="!ready || sending || Boolean(sendDisabledReason)"
+              :disabled="validation.sendDisabled"
               :loading-label="t('composer.sending')"
             >
               <template #icon><AppIcon name="enter" /></template>
@@ -242,6 +230,7 @@
   import { createComposerHistory, humanHistoryMessages } from "@/domains/room/composerHistory";
   import type { ComposerQuery } from "@/domains/room/composerQuery";
   import { createComposerRouting } from "@/domains/room/composerRecipients";
+  import { evaluateComposerValidation } from "@/domains/room/composerValidation";
   import RoomModelPicker from "@/domains/room/RoomModelPicker.vue";
   import { modelTarget } from "@/domains/room/useSessionModels";
   import type { ComposerCatalog } from "@/domains/room/useRoomCapabilities";
@@ -252,12 +241,7 @@
     memberSessionRuntime,
   } from "@/domains/room/memberSessionName";
   import { memberDisplayName } from "@/domains/room/memberDisplayName";
-  import {
-    inlineSkills,
-    messageText,
-    referencedCapabilities,
-    withoutInlineSkills,
-  } from "@/domains/room/inlineSkills";
+  import { inlineSkills, messageText, referencedCapabilities } from "@/domains/room/inlineSkills";
   import type {
     CapabilityReference,
     MessageDraft,
@@ -473,51 +457,38 @@
       ),
     };
   }
-  const contentError = computed(() => {
-    if (insertionTooLong.value || content.value.length > 6000) {
-      return t("validation.contentTooLong");
-    }
-    const skills = new Set(
-      draft.value.capabilities
-        ?.filter((reference) => reference.type === "skill")
-        .map((item) => item.id),
-    );
-    const inline = inlineSkills(content.value);
-    if (inline.some((reference) => !skills.has(reference.id))) {
-      return t("validation.skillReference");
-    }
-    if (!withoutInlineSkills(content.value).trim() && !inline.length) {
-      return t("validation.content");
-    }
-    return undefined;
-  });
-  const showContentError = computed(
-    () => Boolean(contentError.value) && (attempted.value || insertionTooLong.value),
+  const validation = computed(() =>
+    evaluateComposerValidation({
+      content: content.value,
+      capabilities: draft.value.capabilities,
+      recipientIds: resolvedRouting.value.recipientIds,
+      mentionedGroupIds: resolvedRouting.value.mentionedGroupIds,
+      insertionTooLong: insertionTooLong.value,
+      uploading: uploading.value,
+      ready: props.ready,
+      sending: props.sending,
+      attempted: attempted.value,
+    }),
   );
+  const contentError = computed(() =>
+    validation.value.contentErrorKey ? t(validation.value.contentErrorKey) : undefined,
+  );
+  const showContentError = computed(() => validation.value.showContentError);
   const replyToMember = computed(() =>
     props.members.find((member) => member.id === props.replyTo?.senderId),
   );
-  const hasRecipients = computed(() => resolvedRouting.value.recipientIds.length > 0);
-  const showRecipientError = computed(() => attempted.value && !hasRecipients.value);
-  const routingError = computed(() =>
-    t(
-      resolvedRouting.value.mentionedGroupIds.length
-        ? "errors.no_recipients"
-        : "validation.recipients",
-    ),
+  const sendDisabledReason = computed(() =>
+    validation.value.sendDisabledReasonKey ? t(validation.value.sendDisabledReasonKey) : undefined,
   );
-  const sendDisabledReason = computed(() => {
-    if (uploading.value) {
-      return t("composer.imagesUploading");
-    }
-    if (contentError.value) {
-      return contentError.value;
-    }
-    if (!hasRecipients.value) {
-      return routingError.value;
-    }
-    return undefined;
-  });
+
+  watch(
+    () => [validation.value.hasContent, validation.value.hasRecipients] as const,
+    ([hasContent, hasRecipients]) => {
+      if (!hasContent || !hasRecipients) {
+        attempted.value = false;
+      }
+    },
+  );
 
   watch(
     [() => props.members, () => props.groups, () => props.ready, () => props.sending],
@@ -585,11 +556,11 @@
   }
 
   function submit(): void {
-    if (!props.ready || props.sending || uploading.value) {
+    if (!validation.value.shouldRecordAttempt) {
       return;
     }
     attempted.value = true;
-    if (showContentError.value || showRecipientError.value) {
+    if (!validation.value.canSubmit) {
       return;
     }
     const capabilities = capabilitiesForContent(content.value);
