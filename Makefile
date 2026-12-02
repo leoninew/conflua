@@ -41,16 +41,16 @@ skill:
 	uv run --no-project python scripts/refresh_plugin.py
 
 check:
-	uv run --locked mypy src tests
-	uv run --locked mypy migrations
-	uv run --locked ruff check . $(RUFF_CHECK_ARGS)
-	uv run --locked ruff format $(RUFF_FORMAT_ARGS)
+	uv run --locked --no-sync mypy src tests
+	uv run --locked --no-sync mypy migrations
+	uv run --locked --no-sync ruff check . $(RUFF_CHECK_ARGS)
+	uv run --locked --no-sync ruff format $(RUFF_FORMAT_ARGS)
 	cd web && $(PNPM) run typecheck
 	cd web && $(PNPM) run $(WEB_LINT_SCRIPT)
 	cd web && $(PNPM) run $(WEB_FORMAT_SCRIPT)
 
 test:
-	uv run --locked pytest
+	uv run --locked --no-sync pytest
 	cd web && $(PNPM) run test
 
 web:

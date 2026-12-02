@@ -7,8 +7,9 @@ Organized by Git commit date. Entries focus on product capabilities and behavior
 - Claude Code can run as a channel member. Conflua can create, bind, and resume its sessions, deliver messages, change models, and interrupt turns.
 - Resume can unarchive and load the original Codex session when the shared daemon supports unarchiving. For partial or unconfirmed results, the Web interface prompts users to refresh and check session status.
 - The Conflua plugin adds the Lead skill for coordinating tasks. From the source repository, `make skill` refreshes installed plugin packages separately.
+- Adopted Apache License 2.0 and bundled `LICENSE` in distributions; switched Web focus outlines to solid borders and refreshed the architecture diagram, help site, and Lead collaboration examples.
 
-Commits: `c1d0a06`, `fc2c973`, `d858e6f`, `1eac729`.
+Commits: `c1d0a06`, `fc2c973`, `d858e6f`, `1eac729`, `0f0fdc2`, `45dc1e2`.
 
 ## 2026-12-01
 
@@ -16,8 +17,9 @@ Commits: `c1d0a06`, `fc2c973`, `d858e6f`, `1eac729`.
 - Single-instance servers can use PostgreSQL. SQLite remains the default, and switching backends leaves existing data in the original database. See the [migration guide](migrations/README.md#postgresql-服务端).
 - The Conflua plugin bundles the SpecFlow skill. Type `/` in the Web composer to open the skill picker. The send button is disabled until the message has content and recipients.
 - The desktop exit dialog defaults to keeping sessions open and offers an option to close active sessions. After the app exits, CLI and MCP clients report that they should wait for it to reopen.
+- Worktree channels show a branch icon with a full-path tooltip in the sidebar and channel details along with the working directory field; rendered message content restores ordered, unordered, and nested list markers.
 
-Commits: `914e741`, `263fd6d`, `07dc33a`, `c77f326`, `fd0df82`, `dd0d8a9`.
+Commits: `914e741`, `263fd6d`, `07dc33a`, `c77f326`, `fd0df82`, `dd0d8a9`, `4c68ade`.
 
 ## 2026-11-30
 
