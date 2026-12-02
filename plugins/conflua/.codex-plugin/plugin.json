@@ -1,6 +1,6 @@
 {
   "name": "conflua",
-  "version": "0.91.4",
+  "version": "0.99.1",
   "description": "Coordinate work through Conflua channels, lead multi-role delivery, and use SpecFlow to plan, hand off, and verify changes.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
