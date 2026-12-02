@@ -68,6 +68,7 @@ def validate_package(package: Path, system: str, architecture: str, version: str
     suffix = "" if is_macos else ".exe"
     icon = "conflua.png" if is_macos else "conflua.ico"
     specflow = f"resources/{PLUGIN_PATH.as_posix()}/skills/specflow"
+    lead = f"resources/{PLUGIN_PATH.as_posix()}/skills/lead"
     for relative in (
         f"resources/assets/{icon}",
         "resources/config/conflua.yaml",
@@ -76,6 +77,9 @@ def validate_package(package: Path, system: str, architecture: str, version: str
         "resources/alembic.ini",
         "resources/migrations/sqlite/env.py",
         f"resources/{PLUGIN_PATH.as_posix()}/skills/conflua/SKILL.md",
+        f"{lead}/SKILL.md",
+        f"{lead}/references/role-staffing.md",
+        f"{lead}/references/dispatch-and-acceptance.md",
         f"{specflow}/SKILL.md",
         f"{specflow}/LICENSE",
         f"{specflow}/references/task-coordination.md",

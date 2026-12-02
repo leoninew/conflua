@@ -55,9 +55,9 @@ make binary
 make install
 ```
 
-`make install` 为本机已安装的 Codex、Antigravity、Grok Build 和 Claude Code 分发同一个 Conflua 插件，内含 MCP 及 `conflua`、`specflow` 两个 Skill。打包的桌面应用也会在启动时为这四个客户端后台同步插件。找不到客户端时自动跳过。同步后重新开启客户端会话以加载插件。源码安装的 MCP 默认连接 `http://127.0.0.1:9081`，可通过 `CONFLUA_URL` 覆盖。
+`make install` 为本机已安装的 Codex、Antigravity、Grok Build 和 Claude Code 分发同一个 Conflua 插件，内含 MCP 及 `conflua`、`lead`、`specflow` 三个 Skill。打包的桌面应用也会在启动时为这四个客户端后台同步插件。找不到客户端时自动跳过。同步后重新开启客户端会话以加载插件。源码安装的 MCP 默认连接 `http://127.0.0.1:9081`，可通过 `CONFLUA_URL` 覆盖。
 
-在 Codex 中使用 `$conflua:specflow` 可启动意图、计划、实施和验证流程。在 Conflua 频道内，主会话可以通过定向消息向频道成员交接任务，执行者将进度和交付证据记入项目文档。见 [SpecFlow skill](plugins/conflua/skills/specflow/SKILL.md)。
+在 Codex 中使用 `$conflua:specflow` 可启动意图、计划、实施和验证流程，使用 `$conflua:lead` 可由统筹角色承担任务主责（需求对齐、按需拉起或编排角色会话、派发与验收）。在 Conflua 频道内，主会话可以通过定向消息向频道成员交接任务，执行者将进度和交付证据记入项目文档。见 [Lead skill](plugins/conflua/skills/lead/SKILL.md) 与 [SpecFlow skill](plugins/conflua/skills/specflow/SKILL.md)。
 
 已安装独立 SpecFlow 插件时，先更新 Conflua 插件并开启新会话，确认能发现其 `specflow` skill，再通过客户端的插件管理卸载独立插件。通过桌面应用安装的插件可随桌面包升级。已有的 `docs/intent`、`docs/plan`、`docs/task` 和 `docs/verification` 文档可继续使用。
 
@@ -88,6 +88,8 @@ make test
 - [MCP 工具总览](help/content/reference/mcp.md)
 - [常见问题](help/content/reference/troubleshooting.md)
 - [Conflua 协作 Skill](plugins/conflua/skills/conflua/SKILL.md)
+- [Lead 统筹 Skill](plugins/conflua/skills/lead/SKILL.md)
+- [SpecFlow 流程 Skill](plugins/conflua/skills/specflow/SKILL.md)
 
 ## 许可证
 
