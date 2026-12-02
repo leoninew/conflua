@@ -5,11 +5,12 @@ import { AGENT_RUNTIMES, isAgentRuntime } from "@/services/runtimeRegistry";
 
 describe("runtime registry", () => {
   it("preserves runtime and permission order in the member picker and settings", () => {
-    expect(AGENT_RUNTIMES.map(({ id }) => id)).toEqual(["codex", "antigravity", "grok"]);
+    expect(AGENT_RUNTIMES.map(({ id }) => id)).toEqual(["codex", "antigravity", "grok", "claude"]);
     expect(AGENT_RUNTIMES.map(({ permissions }) => permissions.map(({ value }) => value))).toEqual([
       ["full-access", "workspace-write", "read-only"],
       ["full-access", "sandbox-auto", "accept-edits", "plan"],
-      ["default", "full-access"],
+      ["full-access", "default"],
+      ["full-access", "accept-edits", "default"],
     ]);
   });
 

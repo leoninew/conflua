@@ -8,7 +8,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from conflua import __version__
-from conflua.application.runtimes.ports import GrokRuntimeConfig
+from conflua.application.runtimes.ports import ClaudeRuntimeConfig, GrokRuntimeConfig
 from conflua.bootstrap import plugin_sync as sync
 from conflua.resources import CLAUDE_MARKETPLACE_FILE, resource_root
 
@@ -232,11 +232,15 @@ def test_desktop_attempts_all_four_hosts(tmp_path: Path, monkeypatch: pytest.Mon
 
     config = Mock()
     config.grok_config.return_value = GrokRuntimeConfig(command=("grok", "agent"), timeout=5)
+    config.claude_config.return_value = ClaudeRuntimeConfig(
+        command=("custom-claude",), timeout=5, https_proxy="http://proxy:1234"
+    )
     sync.start_plugin_sync(config, tmp_path, tmp_path)
 
     workers = {entry.kwargs["args"][0]: entry.kwargs["args"][1] for entry in thread.call_args_list}
     assert workers.keys() == {"codex", "agy", "claude", "grok"}
     assert workers["grok"]() == ("grok", "")
+    assert workers["claude"]() == ("custom-claude", "http://proxy:1234")
     assert thread.return_value.start.call_count == 4
 
 

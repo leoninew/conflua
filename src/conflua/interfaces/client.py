@@ -18,6 +18,7 @@ from pydantic import Field
 from conflua.application.dto.members import ExistingMemberSession, NewMemberSession
 from conflua.application.dto.preferences import (
     AntigravityPermission,
+    ClaudePermission,
     CodexPermission,
     GrokPermission,
     LanguagePreference,
@@ -54,6 +55,8 @@ def _validate_base_url(base_url: str) -> str:
 _MODEL_RECOVERY_MESSAGES = {
     "check_grok_cli": "无法启动 Grok Build CLI，请检查配置的可执行文件路径和执行权限",
     "check_grok_login": "Grok Build 认证失败，请检查 CLI 登录状态",
+    "check_claude_cli": "无法启动 Claude Code CLI，请检查配置的可执行文件路径和执行权限",
+    "check_claude_login": "Claude Code 认证失败，请检查 CLI 登录状态",
 }
 _DESKTOP_EXITED_PUBLISH_MESSAGE = "Conflua 已退出。请等应用重新打开后再发布，无需排查或反复重试。"
 _DESKTOP_EXITED_MESSAGE = "Conflua 已退出。请等应用重新打开后再试，无需排查或反复重试。"
@@ -396,6 +399,10 @@ class ConfluaClient:
         grok_permission: GrokPermission | None = None,
         grok_models: list[str] | None = None,
         grok_https_proxy: str | None = None,
+        claude_path: str | None = None,
+        claude_permission: ClaudePermission | None = None,
+        claude_models: list[str] | None = None,
+        claude_https_proxy: str | None = None,
     ) -> ApiResult:
         """Update global preferences or agent settings.
 
@@ -441,6 +448,18 @@ class ConfluaClient:
         }
         if grok:
             agents["grok"] = grok
+        claude = {
+            key: value
+            for key, value in (
+                ("path", claude_path),
+                ("permission", claude_permission),
+                ("models", claude_models),
+                ("HTTPS_PROXY", claude_https_proxy),
+            )
+            if value is not None
+        }
+        if claude:
+            agents["claude"] = claude
         if agents:
             body["agents"] = agents
         if not body:

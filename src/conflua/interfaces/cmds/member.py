@@ -20,7 +20,7 @@ def member_list(client: ConfluaClient) -> ApiResult:
     return client.member_list()
 
 
-@member_commands.command("sessions", help="列出项目目录内的候选会话")
+@member_commands.command("sessions", help="列出指定运行时在频道工作目录中的候选会话")
 @channel_id_option
 @click.option(
     "--runtime",

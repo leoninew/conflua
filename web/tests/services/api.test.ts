@@ -77,39 +77,45 @@ describe("apiClient", () => {
   });
 
   it.each([
-    ["check_grok_cli", "执行权限", "execute permissions"],
-    ["check_grok_login", "登录", "sign-in"],
-    ["private detail", "刷新", "Refresh"],
-  ])("localizes Grok model recovery %s for room and agent settings", async (recovery, zh, en) => {
-    const response = mockResponse(
-      {
-        code: "session_model_unavailable",
-        error: "private response",
-        requestId: "req_models",
-        recovery,
-      },
-      503,
-    );
-    adapterMock.mockRejectedValue(
-      new axios.AxiosError("Unavailable", undefined, response.config, undefined, response),
-    );
-    for (const [all, fallback] of [
-      [false, "errors.session_model_unavailable"],
-      [true, "settings.agentModelsLoadFailed"],
-    ] as const) {
-      const descriptor = await fetchSessionModels(new AbortController().signal, "grok", {
-        all,
-      }).then(
-        () => {
-          throw new Error("Expected model query to fail");
+    ["grok", "check_grok_cli", "执行权限", "execute permissions"],
+    ["grok", "check_grok_login", "登录", "sign-in"],
+    ["grok", "private detail", "刷新", "Refresh"],
+    ["claude", "check_claude_cli", "执行权限", "execute permissions"],
+    ["claude", "check_claude_login", "登录", "sign-in"],
+    ["claude", "private detail", "刷新", "Refresh"],
+  ] as const)(
+    "localizes %s model recovery %s for room and agent settings",
+    async (runtime, recovery, zh, en) => {
+      const response = mockResponse(
+        {
+          code: "session_model_unavailable",
+          error: "private response",
+          requestId: "req_models",
+          recovery,
         },
-        (caught: unknown) => describeApiError(caught, fallback),
+        503,
       );
-      expect(descriptor.requestId).toBe("req_models");
-      expect(createAppI18n("zh-CN").global.t(descriptor.key)).toContain(zh);
-      expect(createAppI18n("en").global.t(descriptor.key)).toContain(en);
-    }
-  });
+      adapterMock.mockRejectedValue(
+        new axios.AxiosError("Unavailable", undefined, response.config, undefined, response),
+      );
+      for (const [all, fallback] of [
+        [false, "errors.session_model_unavailable"],
+        [true, "settings.agentModelsLoadFailed"],
+      ] as const) {
+        const descriptor = await fetchSessionModels(new AbortController().signal, runtime, {
+          all,
+        }).then(
+          () => {
+            throw new Error("Expected model query to fail");
+          },
+          (caught: unknown) => describeApiError(caught, fallback),
+        );
+        expect(descriptor.requestId).toBe("req_models");
+        expect(createAppI18n("zh-CN").global.t(descriptor.key)).toContain(zh);
+        expect(createAppI18n("en").global.t(descriptor.key)).toContain(en);
+      }
+    },
+  );
 
   it("returns Axios-parsed JSON response data with the fast default timeout", async () => {
     expect(HTTP_TIMEOUT_MS).toEqual({

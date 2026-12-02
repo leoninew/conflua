@@ -125,12 +125,24 @@ describe("preferences", () => {
       },
     });
     const store = usePreferencesStore();
+    expect(store.agents.grok).toEqual({
+      path: "grok",
+      permission: "full-access",
+      models: [],
+    });
+    expect(store.agents.claude).toEqual({
+      path: "claude",
+      permission: "full-access",
+      models: [],
+    });
     expect(await store.load()).toBe(true);
     expect(store.agents.antigravity).toEqual({
       path: "agy",
       permission: "full-access",
       models: ["gemini-3-pro"],
     });
+    expect(store.agents.grok.permission).toBe("full-access");
+    expect(store.agents.claude.permission).toBe("full-access");
 
     vi.mocked(updatePreferences).mockResolvedValue({
       language: "en",
@@ -139,12 +151,23 @@ describe("preferences", () => {
       agents: {
         codex: { path: "codex", permission: "workspace-write", models: ["gpt-5.4"] },
         antigravity: { path: "C:/bin/agy.exe", permission: "sandbox-auto", models: [] },
+        claude: {
+          path: "C:/bin/claude.exe",
+          permission: "accept-edits",
+          models: ["claude-sonnet-4-5"],
+          HTTPS_PROXY: "",
+        },
       },
     });
     expect(
       await store.saveAgents({
         codex: { path: "codex", permission: "workspace-write", models: ["gpt-5.4"] },
         antigravity: { path: "C:/bin/agy.exe", permission: "sandbox-auto", models: [] },
+        claude: {
+          path: "C:/bin/claude.exe",
+          permission: "accept-edits",
+          models: ["claude-sonnet-4-5"],
+        },
       }),
     ).toBe(true);
     expect(store.agents.codex).toEqual({
@@ -156,6 +179,12 @@ describe("preferences", () => {
       path: "C:/bin/agy.exe",
       permission: "sandbox-auto",
       models: [],
+    });
+    expect(store.agents.claude).toEqual({
+      path: "C:/bin/claude.exe",
+      permission: "accept-edits",
+      models: ["claude-sonnet-4-5"],
+      HTTPS_PROXY: "",
     });
   });
 
@@ -282,10 +311,13 @@ describe("preferences", () => {
       agents: {
         codex: { path: "codex", permission: "workspace-write", models: ["gpt-5.4"] },
         antigravity: { path: "agy", permission: "full-access", models: [] },
+        claude: { path: "claude", permission: "default", models: ["group/ds"] },
       },
     });
     expect(await store.saveAgents({ codex: { models: ["gpt-5.4"] } })).toBe(true);
     expect(fetchMemberModels).toHaveBeenCalledTimes(2);
+    expect(await store.saveAgents({ claude: { models: ["group/ds"] } })).toBe(true);
+    expect(fetchMemberModels).toHaveBeenCalledTimes(3);
     sessionModels.unsubscribe(key);
   });
 

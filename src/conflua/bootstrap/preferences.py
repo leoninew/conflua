@@ -3,6 +3,7 @@ from pathlib import Path
 from conflua.application.dto.preferences import (
     AgentPreferences,
     AntigravityAgentPreferences,
+    ClaudeAgentPreferences,
     CodexAgentPreferences,
     GrokAgentPreferences,
 )
@@ -29,6 +30,9 @@ def create_preferences_service(
         grok=GrokAgentPreferences(
             path=settings.grok.command[0], permission=settings.preferences.grok_permission
         ),
+        claude=ClaudeAgentPreferences(
+            path=settings.claude.command[0], permission=settings.preferences.claude_permission
+        ),
     )
     return PreferencesService(
         settings.preferences.language,
@@ -43,4 +47,6 @@ def create_preferences_service(
         antigravity_timeout=settings.antigravity.rpc_timeout,
         grok_command=settings.grok.command,
         grok_timeout=settings.grok.rpc_timeout,
+        claude_command=settings.claude.command,
+        claude_timeout=settings.claude.rpc_timeout,
     )

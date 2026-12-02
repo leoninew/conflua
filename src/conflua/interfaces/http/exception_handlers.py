@@ -31,6 +31,11 @@ from conflua.domain.rooms.errors import (
     RoomNotFoundError,
 )
 from conflua.infrastructure.acp.errors import AcpConfigurationError, AcpDisconnectedError
+from conflua.infrastructure.claude.errors import (
+    ClaudeConfigurationError,
+    ClaudeDisconnectedError,
+    ClaudeRejectedError,
+)
 from conflua.infrastructure.codex.errors import ProxyConfigurationError, RpcDisconnectedError
 from conflua.interfaces.http.dependencies import get_http_dependencies, get_logger
 from conflua.interfaces.http.errors import error_json_response
@@ -42,6 +47,9 @@ _EXPECTED_UNAVAILABLE_CAUSES = (
     RpcDisconnectedError,
     AcpConfigurationError,
     AcpDisconnectedError,
+    ClaudeConfigurationError,
+    ClaudeDisconnectedError,
+    ClaudeRejectedError,
     OSError,
     TimeoutError,
     EOFError,
@@ -206,7 +214,7 @@ async def session_unavailable_handler(
         )
     else:
         logger.error(
-            "Codex metadata unavailable request_id=%s code=%s",
+            "Runtime metadata unavailable request_id=%s code=%s",
             request_id,
             exc.code,
             exc_info=exc,

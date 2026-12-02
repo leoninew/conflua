@@ -44,8 +44,19 @@ export const RUNTIME_REGISTRY = {
     labelKey: "setup.runtimeGrok",
     settingsSectionKey: "settings.grokSection",
     permissions: [
-      { value: "default", labelKey: "settings.permissions.grok.default" },
       { value: "full-access", labelKey: "settings.permissions.grok.fullAccess" },
+      { value: "default", labelKey: "settings.permissions.grok.default" },
+    ],
+  },
+  claude: {
+    id: "claude",
+    icon: "claude",
+    labelKey: "setup.runtimeClaude",
+    settingsSectionKey: "settings.claudeSection",
+    permissions: [
+      { value: "full-access", labelKey: "settings.permissions.claude.fullAccess" },
+      { value: "accept-edits", labelKey: "settings.permissions.claude.acceptEdits" },
+      { value: "default", labelKey: "settings.permissions.claude.default" },
     ],
   },
 } as const satisfies { [Runtime in AgentRuntime]: RuntimeDescriptor<Runtime> };

@@ -10,6 +10,7 @@ from conflua.application.capabilities.ports import CapabilityDriver
 from conflua.application.delivery.ports import DeliveryDriver
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.preferences.service import PreferencesService
+from conflua.application.runtimes.ports import TerminalEventSupport
 from conflua.application.terminal.service import SessionTerminalService
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.dependencies import create_http_dependencies, create_terminal_service
@@ -18,8 +19,8 @@ from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.settings import Settings
 from conflua.bootstrap.storage import open_database
 from conflua.domain.rooms.models import AgentRuntime
-from conflua.infrastructure.acp.adapter import AcpRuntimeAdapter
 from conflua.infrastructure.antigravity.dependencies import create_antigravity_adapter
+from conflua.infrastructure.claude.driver import ClaudeRuntimeAdapter
 from conflua.infrastructure.codex.dependencies import create_codex_driver
 from conflua.infrastructure.codex.driver import CodexDriver
 from conflua.infrastructure.dispatch.dependencies import (
@@ -133,16 +134,31 @@ def _configure_app(
             conflua_url=_local_server_url(configured.server.host, configured.server.port),
             config_provider=preferences.grok_config,
         )
+        claude_adapter = ClaudeRuntimeAdapter(
+            conflua_url=_local_server_url(configured.server.host, configured.server.port),
+            config_provider=preferences.claude_config,
+        )
         if (
             terminal_service is None
             and isinstance(codex_driver, CodexDriver)
-            and isinstance(antigravity_adapter, AcpRuntimeAdapter)
+            and isinstance(antigravity_adapter, TerminalEventSupport)
         ):
             terminal_service = create_terminal_service(
-                lookup_scope, codex_driver, antigravity_adapter, grok_adapter
+                lookup_scope,
+                codex_driver,
+                {
+                    "antigravity": antigravity_adapter,
+                    "grok": grok_adapter,
+                    "claude": claude_adapter,
+                },
             )
         runtime_router = RuntimeRouter(
-            {"codex": codex_driver, "antigravity": antigravity_adapter, "grok": grok_adapter},
+            {
+                "codex": codex_driver,
+                "antigravity": antigravity_adapter,
+                "grok": grok_adapter,
+                "claude": claude_adapter,
+            },
             runtime_lookup=lookup_runtime,
             batch_runtime_lookup=lookup_runtimes,
         )

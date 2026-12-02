@@ -12,7 +12,7 @@ from conflua.interfaces.dto import ApiResult
 
 @click.group("session", no_args_is_help=False)
 def session_commands() -> None:
-    """管理服务端智能体会话（Codex / Antigravity）。"""
+    """管理 Codex、Antigravity、Grok Build 和 Claude Code 的服务端会话。"""
 
 
 @session_commands.command("create", help="通过服务端创建指定运行时、模型与推理强度的智能体会话")

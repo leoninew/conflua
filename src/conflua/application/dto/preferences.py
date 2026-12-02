@@ -10,13 +10,16 @@ type ThemePreference = Literal["system", "light", "dark"]
 type CodexPermission = Literal["full-access", "workspace-write", "read-only"]
 type AntigravityPermission = Literal["full-access", "sandbox-auto", "accept-edits", "plan"]
 type GrokPermission = Literal["default", "full-access"]
+type ClaudePermission = Literal["full-access", "accept-edits", "default"]
 
 DEFAULT_CODEX_PATH = "codex"
 DEFAULT_CODEX_PERMISSION: CodexPermission = "full-access"
 DEFAULT_ANTIGRAVITY_PATH = "agy"
 DEFAULT_ANTIGRAVITY_PERMISSION: AntigravityPermission = "full-access"
 DEFAULT_GROK_PATH = "grok"
-DEFAULT_GROK_PERMISSION: GrokPermission = "default"
+DEFAULT_GROK_PERMISSION: GrokPermission = "full-access"
+DEFAULT_CLAUDE_PATH = "claude"
+DEFAULT_CLAUDE_PERMISSION: ClaudePermission = "full-access"
 GROK_COMMAND_ARGS = ("--no-auto-update", "agent", "--no-leader", "stdio")
 
 
@@ -117,12 +120,22 @@ class GrokAgentPreferences(BaseModel):
         return _validate_agent_path(value)
 
 
+class ClaudeAgentPreferences(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    path: Annotated[str, AfterValidator(_validate_agent_path)] = DEFAULT_CLAUDE_PATH
+    permission: ClaudePermission = DEFAULT_CLAUDE_PERMISSION
+    models: _AgentModels = Field(default_factory=list)
+    https_proxy: _HttpsProxy = Field(default="", alias="HTTPS_PROXY")
+
+
 class AgentPreferences(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     codex: CodexAgentPreferences = Field(default_factory=CodexAgentPreferences)
     antigravity: AntigravityAgentPreferences = Field(default_factory=AntigravityAgentPreferences)
     grok: GrokAgentPreferences = Field(default_factory=GrokAgentPreferences)
+    claude: ClaudeAgentPreferences = Field(default_factory=ClaudeAgentPreferences)
 
 
 class Preferences(BaseModel):
@@ -176,12 +189,22 @@ class StoredGrokAgentPreferences(BaseModel):
         return _validate_agent_path(value) if value is not None else None
 
 
+class StoredClaudeAgentPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: Annotated[str, AfterValidator(_validate_agent_path)] | None = None
+    permission: ClaudePermission | None = None
+    models: _AgentModels | None = None
+    https_proxy: _HttpsProxy | None = Field(default=None, alias="HTTPS_PROXY")
+
+
 class StoredAgentPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     codex: StoredCodexAgentPreferences | None = None
     antigravity: StoredAntigravityAgentPreferences | None = None
     grok: StoredGrokAgentPreferences | None = None
+    claude: StoredClaudeAgentPreferences | None = None
 
 
 class StoredPreferences(BaseModel):
@@ -246,12 +269,23 @@ class UpdateGrokAgentPreferences(StoredGrokAgentPreferences):
         return self
 
 
+class UpdateClaudeAgentPreferences(StoredClaudeAgentPreferences):
+    @model_validator(mode="after")
+    def require_update(self) -> Self:
+        if not self.model_fields_set or any(
+            getattr(self, field) is None for field in self.model_fields_set
+        ):
+            raise ValueError("At least one non-null Claude preference is required")
+        return self
+
+
 class UpdateAgentPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     codex: UpdateCodexAgentPreferences | None = None
     antigravity: UpdateAntigravityAgentPreferences | None = None
     grok: UpdateGrokAgentPreferences | None = None
+    claude: UpdateClaudeAgentPreferences | None = None
 
     @model_validator(mode="after")
     def require_update(self) -> Self:

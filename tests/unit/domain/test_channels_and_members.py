@@ -132,9 +132,12 @@ def test_member_lookup_and_session_binding_invariants() -> None:
     with pytest.raises(RoomNotFoundError):
         active_member(state.members, "retired")
 
-    session = Session(id="sess-1", name="Worker", provider="codex", presence="available")
+    session = Session(
+        id="sess-1", name="Worker", provider="claude", runtime="claude", presence="available"
+    )
     bound = bind_member_session(state, "worker-1", session, activity="空闲", observed_at=NOW)
     assert bound.session_id == "sess-1"
+    assert bound.activity_source == "claude"
     assert active_session_bindings(state.members) == {"worker-1": "sess-1"}
     assert joined_session_members(state.members) == {"sess-1": "worker-1"}
     assert session_member(state.members, "sess-1").id == "worker-1"

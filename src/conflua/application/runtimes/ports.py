@@ -1,6 +1,6 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from conflua.application.dto.capabilities import McpCatalog, SkillCatalog
 from conflua.application.dto.delivery import (
@@ -15,6 +15,7 @@ from conflua.application.dto.delivery import (
 from conflua.application.dto.members import ClosedSession, MemberInterruptResult, SessionInfo
 from conflua.application.dto.preferences import (
     AntigravityPermission,
+    ClaudePermission,
     CodexPermission,
     GrokPermission,
 )
@@ -48,7 +49,15 @@ class AntigravityRuntimeConfig:
 class GrokRuntimeConfig:
     command: tuple[str, ...]
     timeout: float
-    permission: GrokPermission = "default"
+    permission: GrokPermission = "full-access"
+    https_proxy: str = ""
+
+
+@dataclass(frozen=True)
+class ClaudeRuntimeConfig:
+    command: tuple[str, ...]
+    timeout: float
+    permission: ClaudePermission = "full-access"
     https_proxy: str = ""
 
 
@@ -56,6 +65,15 @@ class AgentRuntimeConfigProvider(Protocol):
     def codex_config(self) -> CodexRuntimeConfig: ...
     def antigravity_config(self) -> AntigravityRuntimeConfig: ...
     def grok_config(self) -> GrokRuntimeConfig: ...
+    def claude_config(self) -> ClaudeRuntimeConfig: ...
+
+
+type TerminalEventCallback = Callable[[str, str, dict[str, Any]], None]
+
+
+@runtime_checkable
+class TerminalEventSupport(Protocol):
+    def set_terminal_event_callback(self, callback: TerminalEventCallback | None) -> None: ...
 
 
 @runtime_checkable

@@ -3,12 +3,14 @@ from collections.abc import Callable, Sequence
 from conflua.application.dto.preferences import (
     DEFAULT_ANTIGRAVITY_PATH,
     DEFAULT_ANTIGRAVITY_PERMISSION,
+    DEFAULT_CLAUDE_PATH,
     DEFAULT_CODEX_PATH,
     DEFAULT_CODEX_PERMISSION,
     DEFAULT_GROK_PATH,
     GROK_COMMAND_ARGS,
     AgentPreferences,
     AntigravityAgentPreferences,
+    ClaudeAgentPreferences,
     CodexAgentPreferences,
     GrokAgentPreferences,
     LanguagePreference,
@@ -22,6 +24,7 @@ from conflua.application.errors.members import CodexUnavailableError
 from conflua.application.preferences.ports import PreferencesStore
 from conflua.application.runtimes.ports import (
     AntigravityRuntimeConfig,
+    ClaudeRuntimeConfig,
     CodexRuntimeConfig,
     GrokRuntimeConfig,
 )
@@ -44,6 +47,8 @@ class PreferencesService:
         antigravity_timeout: float = 30.0,
         grok_command: Sequence[str] = (DEFAULT_GROK_PATH, *GROK_COMMAND_ARGS),
         grok_timeout: float = 30.0,
+        claude_command: Sequence[str] = (DEFAULT_CLAUDE_PATH,),
+        claude_timeout: float = 30.0,
     ) -> None:
         self.default_language = default_language
         self.default_theme = default_theme
@@ -59,6 +64,9 @@ class PreferencesService:
                 permission=DEFAULT_ANTIGRAVITY_PERMISSION,
             ),
             grok=GrokAgentPreferences(path=grok_command[0] if grok_command else DEFAULT_GROK_PATH),
+            claude=ClaudeAgentPreferences(
+                path=claude_command[0] if claude_command else DEFAULT_CLAUDE_PATH
+            ),
         )
         self._codex_tail = tuple(codex_command[1:]) if codex_command else ("app-server", "proxy")
         self._codex_timeout = codex_timeout
@@ -69,6 +77,8 @@ class PreferencesService:
         self._antigravity_timeout = antigravity_timeout
         self._grok_tail = tuple(grok_command[1:]) if grok_command else GROK_COMMAND_ARGS
         self._grok_timeout = grok_timeout
+        self._claude_tail = tuple(claude_command[1:])
+        self._claude_timeout = claude_timeout
 
     def get(self) -> Preferences:
         stored = self.store.load()
@@ -80,6 +90,7 @@ class PreferencesService:
             "codex": agents.codex.models,
             "antigravity": agents.antigravity.models,
             "grok": agents.grok.models,
+            "claude": agents.claude.models,
         }
         return tuple(models[runtime])
 
@@ -124,6 +135,15 @@ class PreferencesService:
             https_proxy=grok.https_proxy,
         )
 
+    def claude_config(self) -> ClaudeRuntimeConfig:
+        claude = self.get().agents.claude
+        return ClaudeRuntimeConfig(
+            command=(claude.path, *self._claude_tail),
+            timeout=self._claude_timeout,
+            permission=claude.permission,
+            https_proxy=claude.https_proxy,
+        )
+
     def _resolve(self, stored: StoredPreferences) -> Preferences:
         language = stored.language or self.default_language
         resolved = self.system_language if language == "system" else language
@@ -131,7 +151,16 @@ class PreferencesService:
         stored_codex = stored_agents.codex if stored_agents is not None else None
         stored_agy = stored_agents.antigravity if stored_agents is not None else None
         stored_grok = stored_agents.grok if stored_agents is not None else None
+        stored_claude = stored_agents.claude if stored_agents else None
         agents = AgentPreferences(
+            claude=ClaudeAgentPreferences.model_validate(
+                self.default_agents.claude.model_dump(by_alias=True)
+                | (
+                    stored_claude.model_dump(by_alias=True, exclude_none=True)
+                    if stored_claude
+                    else {}
+                )
+            ),
             codex=CodexAgentPreferences(
                 path=(
                     stored_codex.path

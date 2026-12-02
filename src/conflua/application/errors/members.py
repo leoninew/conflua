@@ -132,7 +132,7 @@ type SessionCloseFailure = (
 
 class MemberGroupRemovalPartialError(RuntimeError):
     def __init__(self, group_id: str, failures: dict[str, SessionCloseFailure]) -> None:
-        super().__init__("分组及成员已删除，但部分 Codex 会话未能确认关闭")
+        super().__init__("分组及成员已删除，但部分关联会话未能确认关闭")
         self.group_id = group_id
         self.failures = failures
         self.code = "member_group_removal_partial"

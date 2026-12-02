@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 
 from conflua.application.dto.delivery import ReceivedInput
 from conflua.application.dto.messages import MessageUpdatesQuery
+from conflua.domain.rooms.models import AgentRuntime, Member
+from conflua.domain.rooms.models import Session as RoomSession
 from conflua.infrastructure.persistence.orm.base import Base
 from conflua.infrastructure.persistence.orm.dialect import create_sqlite_engine
 from conflua.infrastructure.persistence.repositories import SQLAlchemyRepositories
@@ -127,6 +129,60 @@ def test_sessions_and_bindings_are_scoped(session: Session) -> None:
         ("room", "main", "worker", "worker", "worker"),
         ("room", "side", "side-worker", "side-worker", "side-worker"),
         ("other-room", "main", "worker", "worker", "worker"),
+    }
+
+
+def test_four_bound_runtimes_keep_distinct_routes_and_observations(session: Session) -> None:
+    members = SQLAlchemyRepositories(session).members
+    runtimes: tuple[AgentRuntime, ...] = ("codex", "antigravity", "grok", "claude")
+    sessions = [
+        RoomSession(
+            id=f"session-{runtime}",
+            name=runtime,
+            provider=runtime,
+            runtime=runtime,
+            presence="available",
+        )
+        for runtime in runtimes
+    ]
+    bindings = [
+        Member(
+            id=item.runtime,
+            session_id=item.id,
+            name=item.name,
+            initials="QA",
+            presence="available",
+            activity="idle",
+            activity_source=item.runtime,
+        )
+        for item in sessions
+    ]
+    members.save_sessions("room", sessions, [])
+    members.save_members("room", "main", bindings, [])
+    routes = {item.id: item.runtime for item in sessions}
+    assert members.session_runtimes(list(routes)) == routes
+    assert {key: members.session_runtime(key) for key in routes} == routes
+
+    members.save_observation(
+        "room",
+        "main",
+        "claude",
+        "session-claude",
+        "busy",
+        "working",
+        NOW,
+        None,
+        refresh_cutoff=NOW,
+        activity_source="claude",
+    )
+    observed = {
+        item.id: (item.runtime, item.presence)
+        for item in members.list_sessions("room", "main")
+        if item.id in routes
+    }
+    assert observed == {
+        key: (runtime, "busy" if runtime == "claude" else "available")
+        for key, runtime in routes.items()
     }
 
 

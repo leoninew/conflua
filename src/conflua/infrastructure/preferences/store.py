@@ -11,6 +11,7 @@ from conflua.application.dto.preferences import (
     LanguagePreference,
     StoredAgentPreferences,
     StoredAntigravityAgentPreferences,
+    StoredClaudeAgentPreferences,
     StoredCodexAgentPreferences,
     StoredGrokAgentPreferences,
     StoredPreferences,
@@ -155,6 +156,12 @@ def _merge_agents(
             | update.grok.model_dump(by_alias=True, exclude_unset=True)
         )
 
-    if codex is None and antigravity is None and grok is None:
+    claude = existing.claude if existing else None
+    if update.claude is not None:
+        claude = StoredClaudeAgentPreferences.model_validate(
+            (claude.model_dump(by_alias=True, exclude_none=True) if claude else {})
+            | update.claude.model_dump(by_alias=True, exclude_unset=True)
+        )
+    if codex is None and antigravity is None and grok is None and claude is None:
         return None
-    return StoredAgentPreferences(codex=codex, antigravity=antigravity, grok=grok)
+    return StoredAgentPreferences(codex=codex, antigravity=antigravity, grok=grok, claude=claude)

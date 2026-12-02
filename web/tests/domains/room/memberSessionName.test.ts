@@ -70,6 +70,8 @@ describe("member session names and runtime icons", () => {
     expect(memberMarkerIcon({ kind: "human" }, "codex")).toBe("user");
     expect(memberMarkerIcon({ kind: "agent" }, "codex")).toBe("codex");
     expect(memberMarkerIcon({ kind: "agent" }, "antigravity")).toBe("antigravity");
+    expect(memberMarkerIcon({ kind: "agent" }, "grok")).toBe("grok");
+    expect(memberMarkerIcon({ kind: "agent" }, "claude")).toBe("claude");
     expect(memberMarkerIcon({ kind: "agent" }, undefined)).toBe("bot");
   });
 });

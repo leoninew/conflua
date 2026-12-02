@@ -99,6 +99,7 @@ export default {
     runtimeCodex: "Codex",
     runtimeAntigravity: "Antigravity",
     runtimeGrok: "Grok Build",
+    runtimeClaude: "Claude Code",
     recoverySessionId: "Session: {id}",
     sessionSource: "Session source",
     existingSession: "Existing session",
@@ -323,6 +324,9 @@ export default {
     check_grok_cli:
       "Could not start the Grok Build CLI. Check the executable path and execute permissions.",
     check_grok_login: "Grok Build authentication failed. Check your CLI sign-in status.",
+    check_claude_cli:
+      "Could not start the Claude Code CLI. Check the executable path and execute permissions.",
+    check_claude_login: "Claude Code authentication failed. Check your CLI sign-in status.",
     session_model_not_available: "This model is no longer available. Refresh the list.",
     session_model_update_rejected:
       "The model switch was not accepted. Refresh before trying again.",
@@ -545,6 +549,7 @@ export default {
     codexSection: "Codex",
     antigravitySection: "Antigravity",
     grokSection: "Grok Build",
+    claudeSection: "Claude Code",
     agentPath: "CLI path",
     clearAgentPath: "Clear CLI path",
     agentPathRequired: "Enter a CLI path.",
@@ -582,6 +587,11 @@ export default {
       grok: {
         default: "Default (deny requests that require approval)",
         fullAccess: "Full access (automatically approve tool requests)",
+      },
+      claude: {
+        fullAccess: "Full access (skip all permission prompts)",
+        acceptEdits: "Accept edits (allow file edits, deny Bash)",
+        default: "Default (allow Conflua tools only, deny local writes and Bash)",
       },
     },
     appearance: "Appearance",

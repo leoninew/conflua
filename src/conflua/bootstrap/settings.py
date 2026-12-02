@@ -7,11 +7,14 @@ from sqlalchemy.exc import ArgumentError
 
 from conflua.application.dto.preferences import (
     DEFAULT_ANTIGRAVITY_PERMISSION,
+    DEFAULT_CLAUDE_PATH,
+    DEFAULT_CLAUDE_PERMISSION,
     DEFAULT_CODEX_PERMISSION,
     DEFAULT_GROK_PATH,
     DEFAULT_GROK_PERMISSION,
     GROK_COMMAND_ARGS,
     AntigravityPermission,
+    ClaudePermission,
     CodexPermission,
     GrokPermission,
     LanguagePreference,
@@ -27,6 +30,7 @@ class PreferencesSettings(BaseModel):
     codex_permission: CodexPermission = DEFAULT_CODEX_PERMISSION
     antigravity_permission: AntigravityPermission = DEFAULT_ANTIGRAVITY_PERMISSION
     grok_permission: GrokPermission = DEFAULT_GROK_PERMISSION
+    claude_permission: ClaudePermission = DEFAULT_CLAUDE_PERMISSION
 
 
 class RequestLogMessages(BaseModel):
@@ -130,6 +134,19 @@ class GrokSettings(BaseModel):
         return value
 
 
+class ClaudeSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    command: list[str] = Field(default_factory=lambda: [DEFAULT_CLAUDE_PATH], min_length=1)
+    rpc_timeout: float = Field(default=30.0, gt=0, le=300)
+
+    @field_validator("command")
+    @classmethod
+    def validate_command(cls, value: list[str]) -> list[str]:
+        if any(not item.strip() for item in value):
+            raise ValueError("Claude command arguments cannot be blank")
+        return value
+
+
 class BodyLoggingSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     limit: int = Field(ge=0)
@@ -172,6 +189,7 @@ class Settings(BaseModel):
     codex: CodexSettings
     antigravity: AntigravitySettings = Field(default_factory=AntigravitySettings)
     grok: GrokSettings = Field(default_factory=GrokSettings)
+    claude: ClaudeSettings = Field(default_factory=ClaudeSettings)
     session: SessionSettings = Field(default_factory=SessionSettings)
     logging: LoggingSettings
     preferences: PreferencesSettings = Field(default_factory=PreferencesSettings)

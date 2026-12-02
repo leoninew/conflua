@@ -6,6 +6,7 @@ export type ThemePreference = "system" | "light" | "dark";
 export type CodexPermission = "full-access" | "workspace-write" | "read-only";
 export type AntigravityPermission = "full-access" | "sandbox-auto" | "accept-edits" | "plan";
 export type GrokPermission = "default" | "full-access";
+export type ClaudePermission = "full-access" | "accept-edits" | "default";
 
 export type CodexAgentPreferences = {
   path: string;
@@ -30,6 +31,12 @@ export type AgentPreferences = {
     models: string[];
     HTTPS_PROXY?: string;
   };
+  claude: {
+    path: string;
+    permission: ClaudePermission;
+    models: string[];
+    HTTPS_PROXY?: string;
+  };
 };
 
 export type AgentPreferencesUpdate = {
@@ -40,7 +47,8 @@ export type Preferences = {
   language: LanguagePreference;
   resolvedLanguage: ResolvedLanguage;
   theme: ThemePreference;
-  agents?: Omit<AgentPreferences, "grok"> & Partial<Pick<AgentPreferences, "grok">>;
+  agents?: Omit<AgentPreferences, "grok" | "claude"> &
+    Partial<Pick<AgentPreferences, "grok" | "claude">>;
 };
 
 export type PreferencesUpdate = {
@@ -52,7 +60,8 @@ export type PreferencesUpdate = {
 export const DEFAULT_AGENT_PREFERENCES: AgentPreferences = {
   codex: { path: "codex", permission: "full-access", models: [] },
   antigravity: { path: "agy", permission: "full-access", models: [] },
-  grok: { path: "grok", permission: "default", models: [] },
+  grok: { path: "grok", permission: "full-access", models: [] },
+  claude: { path: "claude", permission: "full-access", models: [] },
 };
 
 export async function fetchPreferences(): Promise<Preferences> {

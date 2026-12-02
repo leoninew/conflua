@@ -6,6 +6,7 @@ import click
 
 from conflua.application.dto.preferences import (
     AntigravityPermission,
+    ClaudePermission,
     CodexPermission,
     GrokPermission,
     LanguagePreference,
@@ -62,9 +63,13 @@ def _parse_models(value: str | None) -> list[str] | None:
     help="Antigravity (agy) 使用的 HTTPS_PROXY（http(s)://host[:port]，空串恢复继承环境）",
 )
 @click.option("--grok-path", help="Grok Build (grok) 可执行文件路径或命令名")
-@click.option("--grok-permission", type=click.Choice(("default", "full-access")))
+@click.option("--grok-permission", type=click.Choice(("full-access", "default")))
 @click.option("--grok-models", help="Grok Build 可用模型 ID，空串表示恢复全部可用")
 @click.option("--grok-https-proxy", help="Grok Build 使用的 HTTPS_PROXY，空串恢复继承环境")
+@click.option("--claude-path", help="Claude Code 可执行文件路径或命令名")
+@click.option("--claude-permission", type=click.Choice(("full-access", "accept-edits", "default")))
+@click.option("--claude-models", help="Claude Code 可用模型 ID，空串表示恢复全部可用")
+@click.option("--claude-https-proxy", help="Claude Code 使用的 HTTPS_PROXY，空串恢复继承环境")
 @click.pass_obj
 def preferences_update(
     client: ConfluaClient,
@@ -82,6 +87,10 @@ def preferences_update(
     grok_permission: str | None,
     grok_models: str | None,
     grok_https_proxy: str | None,
+    claude_path: str | None,
+    claude_permission: str | None,
+    claude_models: str | None,
+    claude_https_proxy: str | None,
 ) -> ApiResult:
     return client.preferences_update(
         language=cast(LanguagePreference | None, language),
@@ -98,6 +107,10 @@ def preferences_update(
         grok_permission=cast(GrokPermission | None, grok_permission),
         grok_models=_parse_models(grok_models),
         grok_https_proxy=grok_https_proxy,
+        claude_path=claude_path,
+        claude_permission=cast(ClaudePermission | None, claude_permission),
+        claude_models=_parse_models(claude_models),
+        claude_https_proxy=claude_https_proxy,
     )
 
 

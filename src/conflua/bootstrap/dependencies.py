@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import cast
 
 from conflua.application.capabilities.ports import CapabilityDriver
@@ -6,14 +6,15 @@ from conflua.application.channels.service import ChannelService
 from conflua.application.delivery.ports import QueueDriver
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import Repositories
+from conflua.application.runtimes.ports import TerminalEventSupport
 from conflua.application.terminal.service import SessionTerminalService
 from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.bootstrap.paths import LocalStoragePaths
 from conflua.bootstrap.settings import LoggingSettings
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
-from conflua.infrastructure.acp.adapter import AcpRuntimeAdapter
 from conflua.infrastructure.acp.terminal import AcpAnsiFormatter
+from conflua.infrastructure.claude.terminal import ClaudeAnsiFormatter
 from conflua.infrastructure.codex.driver import CodexDriver
 from conflua.infrastructure.codex.terminal import CodexTerminalBridge
 from conflua.infrastructure.git.worktrees import GitWorktrees
@@ -29,13 +30,15 @@ from conflua.interfaces.http.transactions import RequestTransaction
 def create_terminal_service(
     scope: RepositoryScope[Repositories],
     codex_driver: CodexDriver,
-    *acp_adapters: AcpRuntimeAdapter,
+    adapters: Mapping[AgentRuntime, TerminalEventSupport],
 ) -> SessionTerminalService:
     hub = SessionTerminalHub()
     codex_bridge = CodexTerminalBridge(codex_driver, hub)
     codex_driver.set_notification_callback(codex_bridge)
-    for adapter in acp_adapters:
-        adapter.set_terminal_event_callback(AcpAnsiFormatter(hub))
+    for runtime, adapter in adapters.items():
+        adapter.set_terminal_event_callback(
+            ClaudeAnsiFormatter(hub) if runtime == "claude" else AcpAnsiFormatter(hub)
+        )
     return SessionTerminalService(scope, hub, prepares={"codex": codex_bridge.prepare})
 
 

@@ -55,7 +55,12 @@
     X,
   } from "@lucide/vue";
 
-  import { AntigravityBrandIcon, CodexBrandIcon, GrokBrandIcon } from "@/components/BrandIcons";
+  import {
+    AntigravityBrandIcon,
+    ClaudeBrandIcon,
+    CodexBrandIcon,
+    GrokBrandIcon,
+  } from "@/components/BrandIcons";
 
   defineProps<{ name: keyof typeof icons }>();
 
@@ -69,6 +74,7 @@
     chat: MessagesSquare,
     check: Check,
     chevron: ChevronRight,
+    claude: ClaudeBrandIcon,
     close: X,
     codex: CodexBrandIcon,
     copy: Copy,

@@ -16,6 +16,7 @@ from time import monotonic
 from typing import Any, Literal
 
 from conflua.application.runtimes.ports import AgentRuntimeConfigProvider
+from conflua.infrastructure.claude.protocol import resolve_claude_command
 from conflua.infrastructure.codex.rpc import resolve_codex_command, write_codex_config
 from conflua.infrastructure.runtimes.network import child_environment, https_proxy_overrides
 from conflua.resources import (
@@ -65,13 +66,8 @@ class HostCli:
             return resolve_codex_command(command)
         if self.name == "grok":
             return [self.executable, "--no-auto-update", *args]
-        if self.name == "claude" and Path(self.executable).suffix.lower() in {".cmd", ".ps1"}:
-            native = (
-                Path(self.executable).parent
-                / "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
-            )
-            if native.is_file():
-                return [str(native), *args]
+        if self.name == "claude":
+            return resolve_claude_command(command)
         if Path(self.executable).suffix.lower() in {".cmd", ".bat", ".ps1"}:
             raise ValueError(f"Expected a native {self.name} executable")
         return command
@@ -348,7 +344,8 @@ def start_plugin_sync(config: AgentRuntimeConfigProvider, resources: Path, user_
         return runtime.command[0], runtime.https_proxy
 
     def claude() -> tuple[str, str]:
-        return "claude", ""
+        runtime = config.claude_config()
+        return runtime.command[0], runtime.https_proxy
 
     executable = Path(sys.executable).absolute()
     workers: tuple[tuple[Host, Callable[[], tuple[str, str]]], ...] = (

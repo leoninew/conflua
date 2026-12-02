@@ -100,7 +100,7 @@ def bind_member_session(
     target.session_id = session.id
     target.presence = session.presence
     target.activity = activity
-    target.activity_source = "codex"
+    target.activity_source = session.runtime
     target.observed_at = observed_at
     state.sessions = [item for item in state.sessions if item.id != session.id]
     state.sessions.append(session)

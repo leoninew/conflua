@@ -1,0 +1,72 @@
+import asyncio
+import json
+import logging
+from unittest.mock import Mock
+
+import pytest
+from click.testing import CliRunner
+from fastapi import FastAPI, Request
+
+from conflua.application.errors.members import SessionUnavailableError
+from conflua.interfaces.client import ConfluaClient
+from conflua.interfaces.cmds.channel import channel_commands
+from conflua.interfaces.cmds.member import member_commands
+from conflua.interfaces.cmds.session import session_commands
+from conflua.interfaces.errors import ConfluaClientError
+from conflua.interfaces.http.exception_handlers import session_unavailable_handler
+from conflua.interfaces.mcp import create_mcp_server
+
+
+def test_claude_runtime_cli_and_mcp_schemas() -> None:
+    client = Mock()
+    runner = CliRunner()
+    for command, subcommand in (
+        (session_commands, "models"),
+        (channel_commands, "skills"),
+        (member_commands, "sessions"),
+    ):
+        result = runner.invoke(command, [subcommand, "--runtime", "claude"], obj=client)
+        assert result.exit_code == 0, result.exception
+    client.session_models.assert_called_once_with(runtime="claude", include_all=False)
+    client.member_sessions.assert_called_once_with(runtime="claude")
+    client.channel_skills.assert_called_once_with(runtime="claude", force_reload=False)
+    server = create_mcp_server(ConfluaClient("http://localhost"))
+    schemas = {tool.name: tool.input_schema for tool in asyncio.run(server.list_tools())}
+    runtime_schema = schemas["session_models"]
+    runtime_ref = runtime_schema["properties"]["runtime"]["$ref"].split("/")[-1]
+    assert "claude" in runtime_schema["$defs"][runtime_ref]["enum"]
+    properties = schemas["preferences_update"]["properties"]
+    assert {
+        "claude_path",
+        "claude_permission",
+        "claude_models",
+        "claude_https_proxy",
+    } <= properties.keys()
+    permission_ref = properties["claude_permission"]["anyOf"][0]["$ref"].split("/")[-1]
+    assert schemas["preferences_update"]["$defs"][permission_ref]["enum"] == [
+        "full-access",
+        "accept-edits",
+        "default",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("recovery", "hint"), [("check_claude_login", "登录"), ("check_claude_cli", "可执行文件")]
+)
+def test_public_http_error_and_client_recovery(recovery: str, hint: str) -> None:
+    app = FastAPI()
+    app.state.logger = logging.getLogger(__name__)
+    request = Request({"type": "http", "app": app, "headers": []})
+    response = asyncio.run(
+        session_unavailable_handler(
+            request,
+            SessionUnavailableError(
+                "private path", code="session_model_unavailable", recovery=recovery
+            ),
+        )
+    )
+    payload = bytes(response.body)
+    assert response.status_code == 503 and json.loads(payload)["error"] == "Service Unavailable"
+    with pytest.raises(ConfluaClientError, match=hint) as caught:
+        ConfluaClient._raise_http_error(503, payload, None, False)
+    assert caught.value.error["recovery"] == recovery

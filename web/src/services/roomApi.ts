@@ -2,7 +2,7 @@ import { ApiClientError, HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 import type { SessionBinding } from "@/services/api";
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
 
-export type AgentRuntime = "codex" | "antigravity" | "grok";
+export type AgentRuntime = "codex" | "antigravity" | "grok" | "claude";
 
 export type Member = {
   id: string;

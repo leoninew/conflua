@@ -2,7 +2,7 @@
 
 [![Desktop](https://github.com/leoninew/conflua/actions/workflows/build-desktop.yml/badge.svg)](https://github.com/leoninew/conflua/actions/workflows/build-desktop.yml)
 
-Conflua 将频道消息投递给 Codex、Antigravity 和 Grok Build 会话。用户可通过桌面应用、Web 或 CLI 向成员分配任务、查看投递状态并接收结果。智能体可通过 MCP 或 CLI 参与协作。
+Conflua 将频道消息投递给 Codex、Antigravity、Grok Build 和 Claude Code 会话。用户可通过桌面应用、Web 或 CLI 向成员分配任务、查看投递状态并接收结果。智能体可通过 MCP 或 CLI 参与协作。
 
 ## 快速开始
 
@@ -15,7 +15,7 @@ Conflua 将频道消息投递给 Codex、Antigravity 和 Grok Build 会话。用
 - Python 3.12+、uv。
 - Node.js（版本见 `.node-version`）、Corepack；pnpm 版本由 `web/package.json` 固定。
 - GNU Make 和 Bash；Windows 可使用 Git Bash。
-- Codex 会话功能需要已认证的 Codex CLI 及共享 daemon。Antigravity 和 Grok Build 分别使用已认证的 `agy` 和 `grok`。
+- Codex 会话功能需要已认证的 Codex CLI 及共享 daemon。Antigravity、Grok Build 和 Claude Code 分别使用已认证的 `agy`、`grok` 和 `claude`。
 
 ### 本地开发
 

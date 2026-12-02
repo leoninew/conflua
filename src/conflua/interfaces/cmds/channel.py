@@ -120,7 +120,7 @@ def channel_clear(client: ConfluaClient) -> ApiResult:
     return client.channel_clear()
 
 
-@channel_commands.command("skills", help="查询当前频道可用的技能目录")
+@channel_commands.command("skills", help="查询指定运行时在当前频道工作目录可用的技能")
 @channel_id_option
 @click.option("--force-reload", is_flag=True, help="强制重新扫描技能目录")
 @click.option(

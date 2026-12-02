@@ -70,6 +70,7 @@ function cloneDefaultAgents(): AgentPreferences {
     codex: { ...DEFAULT_AGENT_PREFERENCES.codex, models: [] },
     antigravity: { ...DEFAULT_AGENT_PREFERENCES.antigravity, models: [] },
     grok: { ...DEFAULT_AGENT_PREFERENCES.grok, models: [] },
+    claude: { ...DEFAULT_AGENT_PREFERENCES.claude, models: [] },
   };
 }
 
@@ -141,6 +142,11 @@ export const usePreferencesStore = defineStore("preferences", () => {
           ...DEFAULT_AGENT_PREFERENCES.grok,
           ...preferences.agents.grok,
           models: [...(preferences.agents.grok?.models ?? [])],
+        },
+        claude: {
+          ...DEFAULT_AGENT_PREFERENCES.claude,
+          ...preferences.agents.claude,
+          models: [...(preferences.agents.claude?.models ?? [])],
         },
       };
     }

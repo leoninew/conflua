@@ -10,11 +10,12 @@
 
 ### 准备智能体
 
-Conflua 支持 Codex CLI、Antigravity CLI 和 Grok Build。
+Conflua 支持 Codex CLI、Antigravity CLI、Grok Build 和 Claude Code。
 
 - **Codex**：按 [Codex CLI 安装指南](https://developers.openai.com/codex/cli/)安装，运行 `codex login` 按提示登录，使用 `codex login status` 检查登录状态。Conflua 需要通过共享 daemon 连接 Codex。
 - **Antigravity**：按 [Antigravity CLI 安装指南](https://antigravity.google/docs/getting-started?tab=cli)安装 `agy`，运行 `agy --version` 确认命令可用，再运行 `agy` 并按提示完成首次设置和登录。Antigravity 与 Codex 不同，使用受管 ACP 会话而不是共享 daemon。
 - **Grok Build**：安装并运行 `grok login`。应用「设置」内可配置 `grok` 的路径、权限、可用模型和代理。在当前频道「添加成员」时选 Grok Build，再创建会话或绑定同一工作目录的现有会话。忙碌时，Conflua 等当前轮次结束后继续投递。会话关闭后可按原 ID 恢复。[Grok Build 安装指南](https://docs.x.ai/build/overview)
+- **Claude Code**：安装并登录 Claude Code CLI（可用 `claude auth status` 检查登录状态）。应用「设置」内可配置 `claude` 的路径、权限、可用模型和代理。在当前频道「添加成员」时选 Claude Code，再创建会话或绑定同一工作目录的现有会话。忙碌时，Conflua 等当前轮次结束后继续投递。会话关闭后可按原 ID 恢复。[Claude Code 安装指南](https://docs.anthropic.com/en/docs/claude-code/overview)
 
 如果使用 ORCA，需要关闭“每个 Codex 终端使用独立服务器”开关。
 

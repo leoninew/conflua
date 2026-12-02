@@ -112,12 +112,20 @@ export function isUnknownWrite(caught: unknown): boolean {
   );
 }
 
+const MODEL_RECOVERY_CODES = new Set([
+  "check_grok_cli",
+  "check_grok_login",
+  "check_claude_cli",
+  "check_claude_login",
+]);
+
 export function describeApiError(caught: unknown, fallback: string): MessageDescriptor {
   if (caught instanceof ApiClientError) {
     const code = caught.code;
     if (
       code === "session_model_unavailable" &&
-      (caught.recovery === "check_grok_cli" || caught.recovery === "check_grok_login")
+      caught.recovery &&
+      MODEL_RECOVERY_CODES.has(caught.recovery)
     ) {
       return { key: `errors.${caught.recovery}`, requestId: caught.requestId };
     }
