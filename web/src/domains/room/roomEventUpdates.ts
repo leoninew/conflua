@@ -13,6 +13,10 @@ export function queueChangedSince(events: RoomEvent[], after: number): boolean {
   );
 }
 
+export function tasksChanged(events: RoomEvent[]): boolean {
+  return events.some((event) => event.kind === "task");
+}
+
 export type RoomEventUpdateOptions = {
   metadataEventId?: number;
   activityEventId?: number;
@@ -38,7 +42,9 @@ export async function loadRoomEventUpdates(
     (event) =>
       ["room", "member", "session"].includes(event.kind) && event.eventId > metadataEventId,
   );
-  const activityChanged = events.some((event) => event.eventId > activityEventId);
+  const activityChanged = events.some(
+    (event) => event.kind !== "task" && event.eventId > activityEventId,
+  );
   const [state, messages] = await Promise.all([
     resourcesChanged
       ? fetchMetadata(roomId, signal, channelId)

@@ -8,6 +8,7 @@ from conflua.infrastructure.persistence.repositories.groups import SQLAlchemyGro
 from conflua.infrastructure.persistence.repositories.members import SQLAlchemyMemberRepository
 from conflua.infrastructure.persistence.repositories.messages import SQLAlchemyMessageRepository
 from conflua.infrastructure.persistence.repositories.rooms import SQLAlchemyRoomRepository
+from conflua.infrastructure.persistence.repositories.tasks import SQLAlchemyTaskRepository
 
 
 class SQLAlchemyRepositories:
@@ -22,6 +23,7 @@ class SQLAlchemyRepositories:
         self.deliveries = SQLAlchemyDeliveryRepository(session)
         self.events = SQLAlchemyEventRepository(session)
         self.context = SQLAlchemyContextRepository(session)
+        self.tasks = SQLAlchemyTaskRepository(session)
 
 
 __all__ = [
@@ -34,4 +36,5 @@ __all__ = [
     "SQLAlchemyMessageRepository",
     "SQLAlchemyRepositories",
     "SQLAlchemyRoomRepository",
+    "SQLAlchemyTaskRepository",
 ]

@@ -9,7 +9,7 @@ from conflua.infrastructure.persistence.schema.models import ChannelRecord
 
 
 def test_orm_audit_contract_covers_every_business_table() -> None:
-    assert len(Base.metadata.tables) == 13
+    assert len(Base.metadata.tables) == 15
     for table in Base.metadata.tables.values():
         created_at = table.c.created_at
         updated_at = table.c.updated_at

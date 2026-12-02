@@ -9,6 +9,7 @@ from conflua.application.dto.rooms import RoomActivity, RoomMetadata, RoomSummar
 from conflua.application.members.ports import GroupRepository, MemberRepository
 from conflua.application.messages.ports import MessageRepository
 from conflua.application.rooms.ports import EventRepository, RoomRepository
+from conflua.application.tasks.ports import TaskRepository
 from conflua.domain.rooms.models import Channel, Message, Room, RoomChangeKind, RoomState
 
 
@@ -27,6 +28,8 @@ class Repositories(Protocol):
     def deliveries(self) -> DeliveryRepository: ...
     @property
     def events(self) -> EventRepository: ...
+    @property
+    def tasks(self) -> TaskRepository: ...
     @property
     def context(self) -> ContextRepository: ...
 

@@ -1,10 +1,10 @@
 # Task / 子任务 T02：Skill、MCP 与 CLI 完善
 
-最后修改时间: 2026-12-02 22:57:00
+最后修改时间: 2026-12-02 23:38:00
 
 ## Review status / 审查状态
 
-Draft；待总计划获用户确认且 T01 HTTP 契约验收后启动。
+Accepted。
 
 ## Parent and scope / 父任务与范围
 
@@ -33,15 +33,12 @@ Draft；待总计划获用户确认且 T01 HTTP 契约验收后启动。
 
 ## Handoff and reception / 交接与接收
 
-- 分配与授权：尚未派发，待 T01 契约验收及用户授权后启动。
-- 工作区、基线和前置版本：权威工作区 `D:/SourceCodes/mywork/conflua`；派发时登记 T01 验收后的基线。
-- 回报位置与渠道：执行记录写在本文件，交付后在频道 `0S9AZTQ7QZX5K` 定向汇报主责。
-- 接收记录：待接收。
+- 分配编号 `R1-T02`，以频道 `0SDHS4XH8032M` 用户消息 `seq:3` 为实施授权。后端开发负责 Client、CLI 与 MCP，架构负责 Skill 和帮助。
+- 共享工作区 `D:/SourceCodes/mywork/conflua`，基线 `develop@c62e34e` 加当前 T01 HTTP 路由与 DTO。HTTP 契约见总计划执行登记。
+- 回报在当前频道定向发送架构。
+- 接收与交付见频道 `seq:11`、`seq:17`。
 
 ## Progress and submission / 进展与交付
 
-- 进展与阻塞：待开始（等待 T01）。
-- 交付：待交付。
-- 版本和证据：待记录。
-- 检查和验收：待运行。
-- 风险与未完成项：需在最终验证阶段同步提醒用户新开 Agent 会话以加载更新后的 MCP 工具与 Skill。
+- 交付已验收，包含 Client、六个 CLI 命令、五个 MCP 工具、三个 Skill 和对应帮助。版本为 `develop@c62e34e` 加共享工作区改动。
+- CLI 帮助、MCP 工具注册和检查结果见[验证记录](../../verification/20261202-channel-tasks.md)。部署更新后，新开 Agent 会话加载 MCP 和 Skill。

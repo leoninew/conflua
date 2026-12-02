@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from sqlalchemy import inspect
+from sqlalchemy import UniqueConstraint, inspect
 from sqlalchemy.engine import URL
 
 from conflua.infrastructure.persistence.migrations import (
@@ -21,7 +21,9 @@ def test_sqlite_migration_matches_orm() -> None:
     try:
         with engine.connect() as connection:
             migration_path = Path("memory.db")
-            run_migrations(migration_path, connection=connection)
+            run_migrations(
+                migration_path, connection=connection, revision="relax_session_runtime_20261129"
+            )
             room_table = Base.metadata.tables[RoomRecord.__tablename__]
             connection.execute(
                 room_table.insert().values(
@@ -33,6 +35,7 @@ def test_sqlite_migration_matches_orm() -> None:
                 )
             )
             connection.commit()
+            run_migrations(migration_path, connection=connection)
             run_migrations(migration_path, connection=connection)
             check_database_revision(connection)
             database_files = {
@@ -54,5 +57,35 @@ def test_sqlite_migration_matches_orm() -> None:
                 assert {column["name"] for column in inspector.get_columns(name)} == set(
                     table.columns.keys()
                 ), name
+            for name in ("tasks", "task_dependencies"):
+                table = Base.metadata.tables[name]
+                assert {
+                    column["name"]: column["nullable"] for column in inspector.get_columns(name)
+                } == {column.name: column.nullable for column in table.columns}
+                assert inspector.get_pk_constraint(name)["constrained_columns"] == list(
+                    table.primary_key.columns.keys()
+                )
+                assert {
+                    (
+                        tuple(key["constrained_columns"]),
+                        key["referred_table"],
+                        tuple(key["referred_columns"]),
+                    )
+                    for key in inspector.get_foreign_keys(name)
+                } == {
+                    (
+                        tuple(key.column_keys),
+                        key.referred_table.name,
+                        tuple(element.column.name for element in key.elements),
+                    )
+                    for key in table.foreign_key_constraints
+                }
+                assert {
+                    tuple(key["column_names"]) for key in inspector.get_unique_constraints(name)
+                } == {
+                    tuple(key.columns.keys())
+                    for key in table.constraints
+                    if isinstance(key, UniqueConstraint)
+                }
     finally:
         engine.dispose()

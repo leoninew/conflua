@@ -1,10 +1,10 @@
 # Plan / 计划：频道任务管理（Task）
 
-最后修改时间: 2026-12-02 22:57:00
+最后修改时间: 2026-12-02 23:38:00
 
 ## Review status / 审查状态
 
-Draft；待用户在频道确认后标记 `Accepted` 并按授权启动 T01 / T02。
+Accepted。实施授权来自频道 `0SDHS4XH8032M` 用户消息 `seq:3`。
 
 ## Intent basis / 意图依据
 
@@ -65,8 +65,8 @@ Draft；待用户在频道确认后标记 `Accepted` 并按授权启动 T01 / T0
 
 ## Tasks and coordination / 子任务与协调
 
-- 方案修订：R1；权威协调根与工作区：`D:/SourceCodes/mywork/conflua`；主责：`高级开发（0SDGYDB98039N）`。
-- 阶段授权：当前仅完成意图与计划草案（`Draft`），依据频道 `0S9AZTQ7QZX5K` 用户消息 `seq:374`、`seq:376`；实施与派发待用户确认后启动。
+- R1 实施工作区为 `D:/SourceCodes/mywork/conflua`。当前主责为频道 `0SDHS4XH8032M` 的架构（`0SDHS619M00GS`），负责分工、集成与验收。
+- 用户消息 `seq:3` 授权实施 T01 和 T02，T02 以 T01 契约验收为前置。
 
 | ID | 任务文档 | 直接前置任务与版本要求 | 预期交付与验收归属 |
 | --- | --- | --- | --- |
@@ -75,14 +75,15 @@ Draft；待用户在频道确认后标记 `Accepted` 并按授权启动 T01 / T0
 
 | ID | 执行状态 | 执行者 | 分配编号 | 工作基线或交付位置 | 审查结论或阻塞 |
 | --- | --- | --- | --- | --- | --- |
-| T01 | unassigned | 无 | 无 | 待派发登记 | 待用户确认方案并授权实施 |
-| T02 | unassigned | 无 | 无 | 待 T01 交付 | 依赖 T01 的 HTTP 契约 |
+| T01 | accepted | 架构、后端开发、前端开发、测试 | R1-T01 | `develop@c62e34e` 加共享工作区改动 | 领域、双库、HTTP 和 Web 已审查。交付见频道 `seq:12`、`seq:15`、`seq:16` |
+| T02 | accepted | 后端开发、架构 | R1-T02 | `develop@c62e34e` 加共享工作区改动 | 已核对 CLI、五个 MCP 工具、Skill 和帮助。交付见频道 `seq:17` |
 
-- 集成顺序与责任：T01 先落地后端与 Web 并冻结 HTTP 契约，T02 随后接入 Client/CLI/MCP/Skill；主责负责审查真实 diff、统一运行 `make check` 与 `make test` 并组织最终验收。
-- 分配历史：尚未派发。
+- T01 契约已用于 T02 接入。读写路径沿用本计划，列表缺省返回全部状态。详情、创建与更新直接返回 Task，单条删除返回 `204`，清理返回 `{clearedCount}`。创建人出自请求绑定的频道成员。主责验收各端改动与集成检查。
+- 分配历史见当前频道，自用户消息 `seq:3` 起。
 
 ## Checks and review / 检查与审查记录
 
 - 门禁入口：`make check`（`mypy src tests`、`mypy migrations`、`ruff`、`vue-tsc`、`eslint`、`prettier`）、`make test`（`pytest` 含 `tests/integration/test_schema_alignment.py` 与 `vitest`）。
 - 测试边界遵循 `tests/README.md` 与 `tests/integration/README.md`：仅编写正向业务用例，新增单测聚焦领域树/DAG 无环规则、应用编排、持久化 SQL/迁移对齐与前端任务状态管理，不增加 HTTP/MCP 接口测试或端到端测试。
 - 回滚安排：若需回滚数据库结构，停服并恢复迁移前备份，不使用 `alembic stamp` 绕过版本检查。
+- 最终证据见[验证记录](../verification/20261202-channel-tasks.md)。

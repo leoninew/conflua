@@ -39,6 +39,8 @@ READ_TOOLS = frozenset(
         "message_list",
         "message_get",
         "message_publication_get",
+        "task_list",
+        "task_get",
         "queue_list",
         "codex_queue_list",
         "session_get",
@@ -77,6 +79,9 @@ WRITE_TOOLS = frozenset(
         "session_close",
         "member_context",
         "message_publish",
+        "task_create",
+        "task_update",
+        "task_delete",
         "image_upload",
     }
 )
@@ -103,6 +108,14 @@ UNSCOPED_TOOLS = frozenset(
         "session_bindings",
     }
 )
+
+TASK_ACTIONS = {
+    "task_list": "list_tasks",
+    "task_get": "get_task",
+    "task_create": "create_task",
+    "task_update": "update_task",
+    "task_delete": "delete_task",
+}
 
 
 def _tool_handler(
@@ -213,14 +226,16 @@ class ConfluaMCPServer(MCPServer[None]):
         local_tools = {
             "codex_queue_list": codex_local.list_queue,
         }
-        if name in strict_tools or name in local_tools:
+        if name in strict_tools or name in local_tools or name in TASK_ACTIONS:
             action = cast(
                 Callable[..., object],
-                local_tools[name] if name in local_tools else getattr(ConfluaClient, name),
+                local_tools[name]
+                if name in local_tools
+                else getattr(ConfluaClient, TASK_ACTIONS.get(name, name)),
             )
             parameters = inspect.signature(action).parameters
             allowed = parameters.keys() - {"self"}
-            if name in strict_tools and name not in UNSCOPED_TOOLS:
+            if name not in local_tools and name not in UNSCOPED_TOOLS:
                 allowed.add("channel_id")
             if arguments.keys() - allowed:
                 raise MCPError(code=INVALID_PARAMS, message=f"Unknown {name} arguments")
@@ -391,7 +406,7 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
         handler = (
             custom_tools[name]
             if name in custom_tools
-            else _tool_handler(getattr(client, name), client)
+            else _tool_handler(getattr(client, TASK_ACTIONS.get(name, name)), client)
         )
         read_only = name in READ_TOOLS
         server.add_tool(

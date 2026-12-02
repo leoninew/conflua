@@ -85,6 +85,9 @@
         <header class="room-panel-heading conversation-heading">
           <div class="conversation-title">
             <h2 class="room-panel-title">{{ t("room.title") }}</h2>
+            <button type="button" class="detail-action-link" @click="roomPanel.openTasks">
+              {{ t("tasks.panel") }}
+            </button>
             <AppButton
               variant="plain"
               class="details-toggle"
@@ -191,7 +194,22 @@
     </section>
 
     <template #details="{ collapse }">
+      <TaskPanel
+        v-if="
+          detailTarget?.kind === 'tasks' &&
+          currentChannelId &&
+          (!props.channelId || props.channelId === currentChannelId) &&
+          active
+        "
+        :key="currentChannelId"
+        :channel-id="currentChannelId"
+        :members="orderedMembers"
+        :revision="taskRevision"
+        @close="roomPanel.closeDetails"
+        @collapse="collapse"
+      />
       <MessageDetails
+        v-else
         :room-id="snapshot.room.id"
         :channel-id="currentChannelId!"
         :message="detailMessage"
@@ -378,7 +396,8 @@
   import { draftSnapshot, useRoomDraft } from "@/domains/room/useRoomDraft";
   import { useRoomResourceOrder } from "@/domains/room/useRoomResourceOrder";
   import { createNewSessionSelectionStorage } from "@/domains/room/useSessionModels";
-  import { loadRoomEventUpdates } from "@/domains/room/roomEventUpdates";
+  import TaskPanel from "@/domains/room/TaskPanel.vue";
+  import { loadRoomEventUpdates, tasksChanged } from "@/domains/room/roomEventUpdates";
   import { messageQueryKey, mergeRefreshedSnapshot } from "@/domains/room/roomMessageQuery";
   import {
     createRoomMetadataLoader,
@@ -444,6 +463,7 @@
   const toasts = useToastsStore();
   const currentRoomId = ref<string>();
   const currentChannelId = ref<string>();
+  const taskRevision = ref(0);
   const channelCreateOpen = ref(false);
   const snapshot = computed(() =>
     currentRoomId.value && currentChannelId.value
@@ -759,13 +779,18 @@
         }
         if (page.resyncRequired) {
           queueCursor.reset();
-          roomPanel.closeDetails();
+          if (detailTarget.value?.kind !== "tasks") {
+            roomPanel.closeDetails();
+          }
           replyTo.value = undefined;
           messageQueue.reset();
           await loadRoom();
           return;
         }
         const events = page.events.filter((event) => event.eventId > current.eventId);
+        if (tasksChanged(page.events)) {
+          taskRevision.value++;
+        }
         if (!events.length) {
           queueCursor.advance(page);
           return;
@@ -902,6 +927,7 @@
       }
       const position = previous ? timeline.value?.capturePosition() : undefined;
       roomsStore.sync(previous ? mergeRefreshedSnapshot(previous, result) : result, channelId);
+      taskRevision.value++;
       loadedQueryKey.value = queryKey;
       roomPanel.syncMessages(result.messages);
       if (position) {

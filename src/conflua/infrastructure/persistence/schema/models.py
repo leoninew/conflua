@@ -367,6 +367,70 @@ class DeliveryRecord(ScopedEntity, SoftDelete, Base):
     )
 
 
+class TaskRecord(ScopedEntity, SoftDelete, Base):
+    __tablename__ = "tasks"
+
+    room_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("rooms.id"), primary_key=True, sort_order=-2
+    )
+    seq: Mapped[int] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"))
+    parent_task_id: Mapped[str | None] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default="todo")
+    assignee_member_id: Mapped[str | None] = mapped_column(Text)
+    created_by_member_id: Mapped[str | None] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text)
+    source_message_seq: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite")
+    )
+
+    __table_args__ = (
+        PrimaryKeyConstraint("room_id", "id", "channel_id"),
+        UniqueConstraint("room_id", "channel_id", "seq"),
+        CheckConstraint("seq > 0"),
+        CheckConstraint("source_message_seq > 0"),
+        CheckConstraint("status IN ('todo', 'in_progress', 'blocked', 'done', 'cancelled')"),
+        ForeignKeyConstraint(["room_id", "channel_id"], ["channels.room_id", "channels.id"]),
+        ForeignKeyConstraint(
+            ["room_id", "channel_id", "parent_task_id"],
+            ["tasks.room_id", "tasks.channel_id", "tasks.id"],
+        ),
+        ForeignKeyConstraint(
+            ["room_id", "channel_id", "assignee_member_id"],
+            ["members.room_id", "members.channel_id", "members.id"],
+        ),
+        ForeignKeyConstraint(
+            ["room_id", "channel_id", "created_by_member_id"],
+            ["members.room_id", "members.channel_id", "members.id"],
+        ),
+    )
+
+
+class TaskDependencyRecord(Base):
+    __tablename__ = "task_dependencies"
+
+    room_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    channel_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    task_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    depends_on_task_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    position: Mapped[int] = mapped_column(Integer)
+
+    __table_args__ = (
+        CheckConstraint("task_id <> depends_on_task_id"),
+        CheckConstraint("position >= 0"),
+        ForeignKeyConstraint(
+            ["room_id", "channel_id", "task_id"],
+            ["tasks.room_id", "tasks.channel_id", "tasks.id"],
+        ),
+        ForeignKeyConstraint(
+            ["room_id", "channel_id", "depends_on_task_id"],
+            ["tasks.room_id", "tasks.channel_id", "tasks.id"],
+        ),
+        Index("task_dependencies_target", "room_id", "channel_id", "depends_on_task_id"),
+    )
+
+
 class RoomEventRecord(Base):
     __tablename__ = "room_events"
 

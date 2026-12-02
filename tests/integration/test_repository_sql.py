@@ -2,6 +2,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import Session
 
@@ -9,6 +10,7 @@ from conflua.application.dto.delivery import ReceivedInput
 from conflua.application.dto.messages import MessageUpdatesQuery
 from conflua.domain.rooms.models import AgentRuntime, Member
 from conflua.domain.rooms.models import Session as RoomSession
+from conflua.domain.rooms.models.tasks import Task
 from conflua.infrastructure.persistence.orm.base import Base
 from conflua.infrastructure.persistence.orm.dialect import create_sqlite_engine
 from conflua.infrastructure.persistence.repositories import SQLAlchemyRepositories
@@ -366,3 +368,109 @@ def test_event_cursor_pages_and_resyncs_after_clear(session: Session) -> None:
     assert resync.next_event_id == events.latest_event_id("room", "main")
     assert resync.next_event_id > second.next_event_id
     assert resync.events == []
+
+
+def _task(
+    task_id: str,
+    seq: int,
+    *,
+    parent: str | None = None,
+    dependencies: tuple[str, ...] = (),
+    room: str = "room",
+    channel: str = "main",
+) -> Task:
+    return Task(
+        id=task_id,
+        room_id=room,
+        channel_id=channel,
+        seq=seq,
+        title=task_id,
+        parent_task_id=parent,
+        depends_on_task_ids=list(dependencies),
+        created_at=NOW,
+        updated_at=NOW,
+    )
+
+
+def test_task_sequences_and_ordered_edges_are_scoped(session: Session) -> None:
+    tasks = SQLAlchemyRepositories(session).tasks
+    for room, channel in (("room", "main"), ("room", "side"), ("other-room", "main")):
+        assert tasks.next_seq(room, channel) == 1
+        for task_id, seq in (("design", 2), ("review", 1)):
+            tasks.save(_task(task_id, seq, room=room, channel=channel))
+        tasks.save(
+            _task("release", 3, room=room, channel=channel, dependencies=("design", "review"))
+        )
+
+    release = _task("release", 3, dependencies=("review", "design"))
+    tasks.save(release)
+    tasks.save(_task("later", 7, channel="side"))
+    session.expire_all()
+    assert [item.id for item in tasks.list_tasks("room", "main")] == ["review", "design", "release"]
+    assert tasks.list_tasks("room", "main")[-1].depends_on_task_ids == ["review", "design"]
+    tasks.delete("room", "main", {"release"}, NOW)
+    assert tasks.next_seq("room", "main") == 4
+    assert tasks.next_seq("room", "side") == 8
+    assert [item.id for item in tasks.list_tasks("room", "main")] == ["review", "design"]
+    for room, channel in (("room", "side"), ("other-room", "main")):
+        release = next(item for item in tasks.list_tasks(room, channel) if item.id == "release")
+        assert release.depends_on_task_ids == ["design", "review"]
+
+
+def test_task_delete_and_batch_clear_promote_to_nearest_surviving_ancestor(
+    session: Session,
+) -> None:
+    tasks = SQLAlchemyRepositories(session).tasks
+    for item in (
+        _task("root", 1),
+        _task("parent", 2, parent="root", dependencies=("root",)),
+        _task("branch", 3, parent="parent"),
+        _task("child", 4, parent="branch", dependencies=("branch", "root", "parent")),
+        _task("leaf", 5, parent="child"),
+    ):
+        tasks.save(item)
+
+    tasks.delete("room", "main", {"parent"}, NOW)
+    _, branch, child, leaf = tasks.list_tasks("room", "main")
+    assert (branch.parent_task_id, child.parent_task_id, leaf.parent_task_id) == (
+        "root",
+        "branch",
+        "child",
+    )
+    assert child.depends_on_task_ids == ["branch", "root"]
+
+    tasks.delete("room", "main", {"branch", "child"}, NOW)
+    root, leaf = tasks.list_tasks("room", "main")
+    assert (root.id, leaf.id, leaf.parent_task_id) == ("root", "leaf", "root")
+    tasks.delete("room", "main", {"root"}, NOW)
+    assert tasks.list_tasks("room", "main")[0].parent_task_id is None
+
+    edges = Base.metadata.tables["task_dependencies"]
+    assert session.execute(select(edges)).all() == []
+    rows = Base.metadata.tables["tasks"]
+    assert dict(session.execute(select(rows.c.id, rows.c.deleted_at)).tuples().all()) == {
+        "root": NOW,
+        "parent": NOW,
+        "branch": NOW,
+        "child": NOW,
+        "leaf": None,
+    }
+
+
+def test_task_history_retains_member_references_when_scope_is_soft_deleted(
+    session: Session,
+) -> None:
+    repos = SQLAlchemyRepositories(session)
+    task = _task("handoff", 1).model_copy(
+        update={"assignee_member_id": "worker", "created_by_member_id": "worker", "status": "done"}
+    )
+    repos.tasks.save(task)
+
+    repos.members.mark_agents_deleted("room", channel_id="main", deleted_at=NOW)
+    assert repos.members.get_member("room", "main", "worker") is None
+    assert repos.tasks.list_tasks("room", "main") == [task]
+
+    repos.channels.mark_deleted("room", "main", NOW)
+    repos.rooms.mark_deleted("room", NOW)
+    session.expire_all()
+    assert repos.tasks.list_tasks("room", "main") == [task]

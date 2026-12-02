@@ -17,7 +17,7 @@ $env:CONFLUA_PROFILE = 'dev'
 uv run --locked python -m conflua.migrate
 ```
 
-默认数据库为 `data/conflua.db`。服务启动和显式迁移命令使用单一 SQLite 基线 `relax_session_runtime_20261129` 初始化空库。已处于当前基线的数据库可直接启动。不要用 `alembic stamp` 绕过版本检查。
+默认数据库为 `data/conflua.db`。服务启动和显式迁移都可将空库或已处于 `relax_session_runtime_20261129` 的数据库升级到 `sqlite_channel_tasks_20261202`。升级前备份。不要用 `alembic stamp` 绕过版本检查。
 
 ## PostgreSQL 服务端
 
@@ -34,14 +34,14 @@ uv run --locked python -m conflua.migrate
 2. 将归档恢复到另一专用空库。用同批文件备份恢复图片、worktree 和源仓库，保持原挂载路径及访问权限。使用独立的运行账号时，核对其对恢复后对象的授权。
 3. 指向恢复库并启动服务，按序号读取已知消息，读取其引用的图片并核对文件内容。在对应频道核对 worktree 路径和 `git rev-parse HEAD` 后再接入业务流量。
 
-## SQLite 当前基线与历史数据
+## 已有数据库升级
 
-SQLite 使用 `0001_baseline`（`relax_session_runtime_20261129`）。基线直接创建最终表结构。`sessions` 使用 `length(trim(runtime)) > 0` 校验运行时非空，应用层决定受支持的运行时。可空 `model TEXT` 列保存会话当前模型。
+SQLite 和 PostgreSQL 均通过增量迁移添加 `tasks` 与 `task_dependencies`。PostgreSQL 支持从 `postgresql_baseline_20261201` 直接升级到 `postgresql_tasks_20261202`。迁移保留已有业务数据。若需回滚，停服并恢复迁移前备份。
 
-代码中不维护早期历史 revision 的在线升级路径：
+对于早于上述基线的 SQLite：
 
-- **新环境或重建**。备份旧文件后指向新的空数据库与数据目录，服务启动或 `make migrate` 会应用当前基线。
-- **保留历史数据**。停机备份既有数据库、SQLite 的 WAL 等伴随文件及本地数据目录，按当前基线 DDL 进行离线转换，再切换至新版本。
+- **新环境或重建**。备份旧文件后指向新的空数据库与数据目录，服务启动或 `make migrate` 会应用当前迁移链。
+- **保留历史数据**。停机备份既有数据库、SQLite 的 WAL 等伴随文件及本地数据目录，按当前结构进行离线转换，再切换至新版本。
 
 ## 修改结构
 

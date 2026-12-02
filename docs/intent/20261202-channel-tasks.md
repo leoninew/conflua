@@ -1,10 +1,10 @@
 # Intent / 意图：频道任务管理（Task）
 
-最后修改时间: 2026-12-02 22:57:00
+最后修改时间: 2026-12-02 23:23:00
 
 ## Review status / 审查状态
 
-Draft；依据频道 `0S9AZTQ7QZX5K` 用户消息 `seq:374`、`seq:376` 起草，待用户确认后进入实施。
+Accepted。依据频道 `0S9AZTQ7QZX5K` 用户消息 `seq:374`、`seq:376` 起草。用户在频道 `0SDHS4XH8032M` 的消息 `seq:3` 授权实施。
 
 ## Background and goals / 背景与目标
 
@@ -50,4 +50,3 @@ Draft；依据频道 `0S9AZTQ7QZX5K` 用户消息 `seq:374`、`seq:376` 起草�
 - **MCP 工具数量控制**：现有 MCP 工具已较多，T02 应控制 Task 工具数量（建议收敛为 4–5 个），避免稀释模型工具选择准确率。
 - **双库迁移与基线约束**：需同步维护 `migrations/sqlite` 与 `migrations/postgresql` 的增量 revision 及 `MIGRATION_HEAD` / `POSTGRESQL_MIGRATION_HEAD`，并通过 `tests/integration/test_schema_alignment.py` 对齐检查。
 - **与 SpecFlow 文档分工**：需在 Skill 中明确仓库 `docs/plan` 管静态方案设计、Conflua `Task` 管频道动态执行状态，避免两边重复抄写详细文档。
-- 当前状态为 `Draft`，待用户在频道确认后标记 `Accepted` 并进入实施派发。

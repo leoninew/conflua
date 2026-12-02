@@ -27,7 +27,7 @@ python "<skill目录>/scripts/create_document.py" task 20261201-report-export --
 | 验证 | `docs/verification/<yyyymmdd>-<feature>.md` | [验证](template/verification.md) |
 | 子任务（需要拆分时） | `docs/task/<yyyymmdd>-<feature>/<task-id>-<topic>.md` | [子任务](template/task.md) |
 
-文档与子任务方案的审查状态使用 `Draft` / `Accepted`，执行进度写入总计划。小变更用意图、计划和验证三类记录。拆分后保留同一组总记录，每个子任务补一份局部方案与执行记录。实施记录写入计划或子任务文档。历史 `docs/spec` 作为历史资料保留。
+文档与子任务方案的审查状态使用 `Draft` / `Accepted`。`docs/plan` 记录静态技术方案、任务定义、范围与验收依据。启用 Conflua 频道任务时，动态负责人和状态维护在频道 `Task`，在任务描述中引用对应方案或子任务路径。没有频道任务时可在总计划记录执行进度。小变更用意图、计划和验证三类记录。拆分后保留同一组总记录，每个子任务补一份局部方案与交付证据。历史 `docs/spec` 作为历史资料保留。
 
 ## 四个阶段
 

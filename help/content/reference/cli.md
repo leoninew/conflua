@@ -94,6 +94,14 @@ conflua
 │  ├─ publish       发布消息，显式选成员/分组与可选 --skill/--mcp-server
 │  └─ publication   按发布编号找回消息
 │
+├─ task
+│  ├─ list          查询当前频道的任务，可按状态或负责人筛选
+│  ├─ get           查看任务（支持 TASK_ID 或 --task-seq）
+│  ├─ create        新建任务，可指定负责人、父任务和前置依赖
+│  ├─ update        修改任务（支持 TASK_ID 或 --task-seq）
+│  ├─ delete        删除单条任务（支持 TASK_ID 或 --task-seq）
+│  └─ clear         按状态批量清理，默认清理已完成与已取消
+│
 ├─ queue
 │  ├─ list          查询 Conflua 中尚未完成投递的消息
 │  ├─ clear         清空队列，可选同时删除 Codex 等待项
@@ -109,6 +117,10 @@ conflua
 │
 └─ mcp              启动 stdio MCP 服务
 ```
+
+## 频道任务
+
+`task list` 默认包含所有状态。使用 `--no-include-closed` 排除 `done` 和 `cancelled`。`task create` 用 `--title` 指定标题，用 `--parent-task-id` 和可重复的 `--depends-on` 关联同频道任务。使用 `task update --task-seq SEQ --status in_progress` 可以按频道内短号更新状态。`task clear` 默认清理已完成和已取消任务，也可用可重复的 `--status` 指定状态。
 
 ## 全局参数
 

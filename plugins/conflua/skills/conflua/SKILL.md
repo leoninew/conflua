@@ -132,6 +132,25 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 
 `image_upload` 读本机文件返 URL 与 Markdown。`queue_list` 只含未删的 `pending`/`submitting`/`queued` 消息；单条消息的历史投递（含 `deletedAt`）直接从 `message_get` 返回的 `deliveries` 字段读取。
 
+## 管理频道任务
+
+`Task` 记录当前频道的工作进展。状态为 `todo`、`in_progress`、`blocked`、`done`、`cancelled`。`T#1` 表示当前频道中 `seq=1` 的任务。`Delivery` 记录消息投递事实。修改任务状态时，需要通知成员的话另行发布消息。
+
+| 动作 | MCP | CLI |
+| --- | --- | --- |
+| 查询任务 | `task_list` | `conflua task list` |
+| 查看单条 | `task_get` | `conflua task get TASK_ID` 或 `conflua task get --task-seq SEQ` |
+| 创建 | `task_create` | `conflua task create` |
+| 更新 | `task_update` | `conflua task update TASK_ID` 或 `conflua task update --task-seq SEQ` |
+| 删除 | `task_delete` | `conflua task delete TASK_ID` 或 `conflua task delete --task-seq SEQ` |
+| 批量清理 | 使用 Web 面板或 CLI | `conflua task clear` |
+
+MCP 传 `channel_id`。CLI 传 `--channel-id` 或使用 `CONFLUA_CHANNEL_ID`，需要结构化输出时加 `-o json`。MCP 查看、更新和删除使用 `task_id` 或 `task_seq` 二选一。
+
+- 父任务表示拆解关系，前置依赖表示执行顺序。MCP 使用同频道的任务 ID 填写 `parent_task_id` 和 `depends_on_task_ids`。CLI 使用 `--parent-task-id` 和可重复的 `--depends-on`。更新时传 `depends_on_task_ids=[]` 或使用 CLI 的 `--clear-dependencies` 清空依赖。父子链和前置依赖各自必须无环。执行者开工前检查前置任务的状态。
+- 主责创建并用 `assignee_member_id` 指派任务。执行者推进自己名下的任务，遇阻时更新状态和备注，交付后通知主责验收。
+- 频道清空、归档、删除或成员移除后，任务数据和已有指派仍保留。显式删除会移除关联依赖边，并将仍保留的子任务提升至最近保留的祖先。批量清理默认针对 `done` 和 `cancelled`。
+
 ## 进行协作
 
 通过意图、计划、实施和验证组织变更，或需要按计划派发任务与审查交付时，使用同一插件的 [SpecFlow](../specflow/SKILL.md)。担任任务主责统筹角色（需拉起或编排其他角色会话、拆解派发并验收交付）时，使用同一插件的 [Lead](../lead/SKILL.md)。

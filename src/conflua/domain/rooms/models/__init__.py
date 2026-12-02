@@ -20,6 +20,7 @@ from conflua.domain.rooms.models.rooms import (
     RoomState,
     Session,
 )
+from conflua.domain.rooms.models.tasks import Task, TaskStatus
 
 __all__ = [
     "AGENT_RUNTIMES",
@@ -44,4 +45,6 @@ __all__ = [
     "SkillReference",
     "SubmissionFailure",
     "SubmissionMethod",
+    "Task",
+    "TaskStatus",
 ]

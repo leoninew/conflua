@@ -41,7 +41,8 @@ def validate_caller(
         room_id = connection.path_params.get("room_id") or resolve_channel_room_id(
             connection, scope, channel_id
         )
-        RoomReader(scope, channel_id=channel_id).member_for_session(room_id, session_id)
+        member = RoomReader(scope, channel_id=channel_id).member_for_session(room_id, session_id)
+        connection.state.caller_member_id = member.id
 
 
 def get_operation_guard(connection: HTTPConnection) -> OperationGuard:

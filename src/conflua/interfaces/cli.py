@@ -22,6 +22,7 @@ from conflua.interfaces.cmds.preferences import preferences_commands
 from conflua.interfaces.cmds.queue import queue_commands
 from conflua.interfaces.cmds.room import room_commands
 from conflua.interfaces.cmds.session import session_commands
+from conflua.interfaces.cmds.task import task_commands
 from conflua.interfaces.dto import ApiResult
 from conflua.interfaces.errors import ConfluaClientError
 from conflua.interfaces.transport import RequestOpener
@@ -92,6 +93,7 @@ def _resolve_base_url(base_url: str | None) -> str:
         channel_commands,
         member_commands,
         message_commands,
+        task_commands,
         queue_commands,
         delivery_commands,
         image_commands,

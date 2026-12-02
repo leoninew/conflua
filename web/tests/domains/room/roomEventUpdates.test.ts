@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { loadRoomEventUpdates, queueChangedSince } from "@/domains/room/roomEventUpdates";
+import {
+  loadRoomEventUpdates,
+  queueChangedSince,
+  tasksChanged,
+} from "@/domains/room/roomEventUpdates";
 import { fetchRoomActivity, fetchRoomMessageUpdates, fetchRoomMetadata } from "@/services/roomApi";
 import type { RoomEvent } from "@/services/roomApi";
 import { roomFixture } from "../../fixtures/room";
@@ -54,6 +58,7 @@ describe("event update queries", () => {
   });
 
   it.each([
+    ["task", false],
     ["room", false],
     ["member", false],
     ["session", false],
@@ -63,6 +68,18 @@ describe("event update queries", () => {
     const events = [{ eventId: 11, kind, entityId: "entity", messageId: null }];
     expect(queueChangedSince(events, 10)).toBe(expected);
     expect(queueChangedSince(events, 11)).toBe(false);
+  });
+
+  it("refreshes the task panel independently of message and activity queries", async () => {
+    const events: RoomEvent[] = [
+      { eventId: 12, kind: "task", entityId: "channel", messageId: null },
+    ];
+    expect(tasksChanged(events)).toBe(true);
+    expect(tasksChanged([{ ...events[0], kind: "clear" }])).toBe(false);
+    await loadRoomEventUpdates("room", "channel", events, {}, new Set());
+    expect(fetchRoomActivity).not.toHaveBeenCalled();
+    expect(fetchRoomMessageUpdates).not.toHaveBeenCalled();
+    expect(fetchRoomMetadata).not.toHaveBeenCalled();
   });
 
   it("loads resources for member changes without issuing an empty message query", async () => {

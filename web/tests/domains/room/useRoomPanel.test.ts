@@ -8,6 +8,18 @@ import type { RoomMessage } from "@/services/roomApi";
 import { roomFixture } from "../../fixtures/room";
 
 describe("room panel", () => {
+  it("opens tasks alongside the filtered timeline and drops the task target on channel change", () => {
+    const panel = useRoomPanel(() => roomFixture().messages);
+    panel.selectMember("worker");
+    panel.openTasks();
+    expect(panel.drawerOpen.value).toBe(true);
+    expect(panel.selectedMemberId.value).toBe("worker");
+    expect(panel.target.value).toEqual({ kind: "tasks" });
+    panel.changeChannel();
+    expect(panel.target.value).toBeUndefined();
+    expect(panel.selectedMemberId.value).toBeUndefined();
+  });
+
   it("derives the last message from the current results when nothing is selected", () => {
     const messages = ref<RoomMessage[]>([]);
     const panel = useRoomPanel(() => messages.value);

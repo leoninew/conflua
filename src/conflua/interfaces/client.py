@@ -24,7 +24,7 @@ from conflua.application.dto.preferences import (
     LanguagePreference,
     ThemePreference,
 )
-from conflua.domain.rooms.models import AgentRuntime, CapabilityReference
+from conflua.domain.rooms.models import AgentRuntime, CapabilityReference, TaskStatus
 from conflua.interfaces.dto import ApiResult
 from conflua.interfaces.errors import ConfluaClientError
 from conflua.interfaces.timeouts import HttpTimeoutProfile, resolve_http_timeout
@@ -1003,6 +1003,135 @@ class ConfluaClient:
             f"{self._member_path(self._member_id(member_id))}/context",
             body={key: value for key, value in values.items() if value is not None},
         )
+
+    def list_tasks(
+        self,
+        *,
+        status: TaskStatus | None = None,
+        assignee_member_id: str | None = None,
+        parent_task_id: str | None = None,
+        include_closed: bool = True,
+    ) -> ApiResult:
+        """List channel tasks by seq, including closed tasks by default."""
+        return self.request(
+            "GET",
+            f"{self._channel_path()}/task",
+            params={
+                "status": status,
+                "assignee_member_id": assignee_member_id,
+                "parent_task_id": parent_task_id,
+                "include_closed": str(include_closed).lower(),
+            },
+        )
+
+    def get_task_by_seq(self, seq: int) -> ApiResult:
+        return self.request("GET", f"{self._channel_path()}/task/by-seq/{seq}")
+
+    def get_task(self, task_id: str | None = None, *, task_seq: int | None = None) -> ApiResult:
+        """Read one task using exactly one of task_id and channel-local task_seq."""
+        if task_id is None and task_seq is not None:
+            return self.get_task_by_seq(task_seq)
+        return self.request("GET", self._task_path(task_id, task_seq))
+
+    def _task_path(self, task_id: str | None, task_seq: int | None) -> str:
+        if (task_id is None) == (task_seq is None):
+            raise ConfluaClientError(
+                2, "task_selector_invalid", "请提供 task_id 或 task_seq 中的一个"
+            )
+        if task_seq is not None:
+            result = self.get_task_by_seq(task_seq)
+            task_id = _string(result.data.get("id")) if isinstance(result.data, dict) else None
+            if task_id is None:
+                raise ConfluaClientError(
+                    4, "invalid_response", "Conflua 未返回任务编号", request_id=result.request_id
+                )
+        assert task_id is not None
+        return f"{self._channel_path()}/task/{_segment(task_id)}"
+
+    def create_task(
+        self,
+        title: str,
+        *,
+        description: str | None = None,
+        status: TaskStatus | None = None,
+        parent_task_id: str | None = None,
+        depends_on_task_ids: list[str] | None = None,
+        assignee_member_id: str | None = None,
+        note: str | None = None,
+        source_message_seq: int | None = None,
+    ) -> ApiResult:
+        """Create a channel task with optional parent, ordered prerequisites and assignee."""
+        fields = {
+            "title": title,
+            "description": description,
+            "status": status,
+            "parentTaskId": parent_task_id,
+            "dependsOnTaskIds": depends_on_task_ids,
+            "assigneeMemberId": assignee_member_id,
+            "note": note,
+            "sourceMessageSeq": source_message_seq,
+        }
+        return self.request(
+            "POST",
+            f"{self._channel_path()}/task",
+            body={key: value for key, value in fields.items() if value is not None},
+        )
+
+    def update_task(
+        self,
+        task_id: str | None = None,
+        *,
+        task_seq: int | None = None,
+        title: str | None = None,
+        description: str | None = None,
+        status: TaskStatus | None = None,
+        parent_task_id: str | None = None,
+        depends_on_task_ids: list[str] | None = None,
+        assignee_member_id: str | None = None,
+        note: str | None = None,
+        source_message_seq: int | None = None,
+        clear_parent: bool = False,
+        clear_assignee: bool = False,
+        clear_description: bool = False,
+        clear_note: bool = False,
+        clear_source_message_seq: bool = False,
+    ) -> ApiResult:
+        """Patch a task by ID or seq. Use clear_* to unset fields and [] to clear dependencies."""
+        fields = {
+            "title": title,
+            "description": description,
+            "status": status,
+            "parentTaskId": parent_task_id,
+            "dependsOnTaskIds": depends_on_task_ids,
+            "assigneeMemberId": assignee_member_id,
+            "note": note,
+            "sourceMessageSeq": source_message_seq,
+        }
+        body: dict[str, object] = {key: value for key, value in fields.items() if value is not None}
+        for key, clear in (
+            ("parentTaskId", clear_parent),
+            ("assigneeMemberId", clear_assignee),
+            ("description", clear_description),
+            ("note", clear_note),
+            ("sourceMessageSeq", clear_source_message_seq),
+        ):
+            if clear:
+                if key in body:
+                    raise ConfluaClientError(
+                        2, "conflicting_task_options", f"不能同时设置和清空 {key}"
+                    )
+                body[key] = None
+        if not body:
+            raise ConfluaClientError(2, "update_fields_required", "请指定要更新的任务字段")
+        return self.request("PATCH", self._task_path(task_id, task_seq), body=body)
+
+    def delete_task(self, task_id: str | None = None, *, task_seq: int | None = None) -> ApiResult:
+        """Delete one task by ID or seq. Its children move to the surviving parent."""
+        return self.request("DELETE", self._task_path(task_id, task_seq))
+
+    def clear_tasks(self, statuses: list[TaskStatus] | None = None) -> ApiResult:
+        body = {} if statuses is None else {"statuses": statuses}
+        return self.request("POST", f"{self._channel_path()}/task/clear", body=body)
 
     def message_list(
         self,

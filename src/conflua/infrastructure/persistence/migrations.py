@@ -10,8 +10,10 @@ from sqlalchemy.engine import Connection
 
 from conflua.resources import resource_root
 
-MIGRATION_HEAD = "relax_session_runtime_20261129"
-POSTGRESQL_MIGRATION_HEAD = "postgresql_baseline_20261201"
+MIGRATION_HEAD = "sqlite_channel_tasks_20261202"
+POSTGRESQL_MIGRATION_HEAD = "postgresql_tasks_20261202"
+_SQLITE_PREVIOUS_HEAD = "relax_session_runtime_20261129"
+_POSTGRESQL_PREVIOUS_HEAD = "postgresql_baseline_20261201"
 POSTGRESQL_SCHEMA = "public"
 
 # Relations owned by extensions (for example pg_stat_statements on managed services)
@@ -40,6 +42,7 @@ def check_database_revision(connection: Connection, *, for_migration: bool = Fal
         schema = POSTGRESQL_SCHEMA
         objects = set(connection.scalars(_POSTGRESQL_SCHEMA_OBJECTS, {"schema": schema}))
         head = POSTGRESQL_MIGRATION_HEAD
+        previous_head = _POSTGRESQL_PREVIOUS_HEAD
     else:
         objects = set(
             connection.exec_driver_sql(
@@ -47,6 +50,7 @@ def check_database_revision(connection: Connection, *, for_migration: bool = Fal
             ).scalars()
         )
         head = MIGRATION_HEAD
+        previous_head = _SQLITE_PREVIOUS_HEAD
     if not objects:
         if for_migration:
             return
@@ -56,11 +60,11 @@ def check_database_revision(connection: Connection, *, for_migration: bool = Fal
         revisions = list(connection.scalars(select(version.c.version_num)))
     else:
         revisions = []
-    if revisions == [head]:
+    if revisions == [head] or (for_migration and revisions == [previous_head]):
         return
     raise RuntimeError(
         f"Room database revisions are {revisions!r}; expected {head!r}. "
-        "Only empty databases or databases at the current head are supported. "
+        "Run migrations for the previous supported revision before starting the service. "
         "Do not stamp this database."
     )
 

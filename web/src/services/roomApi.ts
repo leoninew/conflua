@@ -253,7 +253,7 @@ export type MessageQuery = {
 };
 export type RoomEvent = {
   eventId: number;
-  kind: "room" | "member" | "session" | "message" | "delivery" | "clear";
+  kind: "room" | "member" | "session" | "message" | "delivery" | "clear" | "task";
   entityId: string;
   messageId: string | null;
 };

@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import type { MemberGroup, MessageQueueScope, RoomMessage } from "@/services/roomApi";
 
 type PanelTarget =
+  | { kind: "tasks" }
   | { kind: "message"; message: RoomMessage }
   | { kind: "channel"; id: string }
   | { kind: "member"; id: string }
@@ -54,6 +55,11 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
 
   function selectChannel(channelId: string): void {
     target.value = { kind: "channel", id: channelId };
+  }
+
+  function openTasks(): void {
+    target.value = { kind: "tasks" };
+    openDrawer();
   }
 
   function changeChannel(): void {
@@ -111,6 +117,7 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
     selectChannel,
     changeChannel,
     openDrawer,
+    openTasks,
     closeDetails,
     syncMessages,
     followLatestMessage,
