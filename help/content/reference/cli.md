@@ -69,8 +69,8 @@ conflua
 │  └─ close         关闭未绑定的服务端智能体会话并保留历史
 │
 ├─ preferences
-│  ├─ get           读取全局偏好与 Codex/Antigravity 路径和权限配置
-│  └─ update        更新语言、主题或 Codex/Antigravity 路径与权限模式
+│  ├─ get           读取全局偏好与各智能体运行时的配置
+│  └─ update        更新语言、主题或指定运行时的路径、权限、模型和代理
 │
 ├─ codex                        # 本机共享 Codex daemon 诊断（不连 Conflua 服务）
 │  ├─ models        查询本机 Codex 可用模型及推理强度
