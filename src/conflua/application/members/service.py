@@ -32,6 +32,9 @@ from conflua.application.errors.members import (
     MemberAdditionFailedError,
     MemberGroupRemovalPartialError,
     MemberRemovalPartialError,
+    MemberResumeConflictError,
+    MemberResumeNotFoundError,
+    MemberResumeUnavailableError,
     MemberUpdatePartialError,
     SessionBindingUnavailableError,
     SessionBoundElsewhereError,
@@ -421,13 +424,34 @@ class MemberService:
 
     def resume(self, room_id: str, member_id: str) -> ChangedMember:
         with self.scope.read() as repos:
-            room, channel = resolve_channel(repos, room_id, self.channel_id)
-            member = active_member(repos.members.list_members(room.id, channel.id), member_id)
+            try:
+                room, channel = resolve_channel(repos, room_id, self.channel_id)
+                member = active_member(repos.members.list_members(room.id, channel.id), member_id)
+            except RoomNotFoundError as exc:
+                raise MemberResumeNotFoundError(
+                    str(exc),
+                    code=exc.code,
+                    channel_id=self.channel_id,
+                    member_id=member_id,
+                    phase="resolve_member",
+                ) from exc
             if member.kind != "agent" or not member.session_id:
-                raise RoomConflictError("该成员不支持恢复会话", code="member_resume_unsupported")
+                raise MemberResumeConflictError(
+                    "该成员不支持恢复会话",
+                    code="member_resume_unsupported",
+                    outcome="rejected",
+                    phase="resolve_member",
+                    channel_id=channel.id,
+                    member_id=member_id,
+                    runtime="user" if member.kind == "human" else "unknown",
+                )
             resolved_room_id = room.id
             resolved_channel_id = channel.id
             session_id = member.session_id
+            raw_runtime = repos.members.session_runtime(session_id)
+            runtime: str = (
+                raw_runtime if raw_runtime in {"codex", "antigravity", "grok"} else "unknown"
+            )
             working_path = repos.channels.working_path(
                 room.id, channel.id, workspace_path=room.workspace_path
             )
@@ -435,56 +459,115 @@ class MemberService:
             try:
                 info = self.driver.resume_session(session_id, cwd=working_path)
             except SessionResumeRejectedError as exc:
-                raise RoomConflictError(str(exc), code=exc.code) from exc
+                raise MemberResumeConflictError(
+                    str(exc),
+                    code=exc.code,
+                    outcome=exc.outcome,
+                    phase=exc.phase or "driver_resume",
+                    session_id=exc.session_id or session_id,
+                    recovery=exc.recovery,
+                    unarchived=exc.unarchived,
+                    channel_id=resolved_channel_id,
+                    member_id=member_id,
+                    runtime=exc.runtime or runtime,
+                ) from exc
+            except SessionUnavailableError as exc:
+                raise MemberResumeUnavailableError(
+                    str(exc),
+                    code=exc.code,
+                    recovery=exc.recovery,
+                    outcome=exc.outcome,
+                    phase=exc.phase or "driver_resume",
+                    session_id=exc.session_id or session_id,
+                    unarchived=exc.unarchived,
+                    channel_id=resolved_channel_id,
+                    member_id=member_id,
+                    runtime=exc.runtime or runtime,
+                ) from exc
+            except Exception as exc:
+                raise MemberResumeUnavailableError(
+                    "无法确认恢复会话结果，请先刷新核查状态",
+                    code="session_resume_unknown",
+                    recovery="refresh_session",
+                    outcome="unknown",
+                    phase="driver_resume",
+                    session_id=session_id,
+                    channel_id=resolved_channel_id,
+                    member_id=member_id,
+                    runtime=runtime,
+                ) from exc
             observed_at = datetime.now(UTC)
             cutoff = observation_cutoff(observed_at)
             activity = self.activity(info)
-            with self.scope.write() as repos:
-                members = repos.members.list_members(resolved_room_id, resolved_channel_id)
-                current = next((item for item in members if item.id == member_id), None)
-                if (
-                    current is None
-                    or current.deleted_at is not None
-                    or current.kind != "agent"
-                    or not same_session_id(current.session_id, session_id)
-                ):
-                    raise RoomConflictError(
-                        "成员会话已变化，请刷新后重试", code="session_binding_changed"
-                    )
-                for (
-                    b_room_id,
-                    b_channel_id,
-                    b_member_id,
-                    _b_name,
-                    bound_session_id,
-                ) in self._active_bindings(repos):
-                    if same_session_id(bound_session_id, session_id):
-                        member_changed, session_changed = repos.members.save_observation(
-                            b_room_id,
-                            b_channel_id,
-                            b_member_id,
-                            bound_session_id,
-                            info.presence,
-                            activity,
-                            observed_at,
-                            info.name,
-                            session_model=info.model,
-                            refresh_cutoff=cutoff,
-                            activity_source=info.runtime,
+            try:
+                with self.scope.write() as repos:
+                    members = repos.members.list_members(resolved_room_id, resolved_channel_id)
+                    current = next((item for item in members if item.id == member_id), None)
+                    if (
+                        current is None
+                        or current.deleted_at is not None
+                        or current.kind != "agent"
+                        or not same_session_id(current.session_id, session_id)
+                    ):
+                        raise MemberResumeConflictError(
+                            "原会话可能已恢复，但成员会话已变化，请刷新后核查",
+                            code="session_binding_changed",
+                            outcome="partial",
+                            phase="binding_check",
+                            session_id=session_id,
+                            recovery="refresh_session",
+                            channel_id=resolved_channel_id,
+                            member_id=member_id,
+                            runtime=info.runtime,
                         )
-                        if member_changed:
-                            repos.events.append(b_room_id, b_channel_id, "member", b_member_id)
-                        if session_changed:
-                            repos.events.append(
-                                b_room_id, b_channel_id, "session", bound_session_id
+                    for (
+                        b_room_id,
+                        b_channel_id,
+                        b_member_id,
+                        _b_name,
+                        bound_session_id,
+                    ) in self._active_bindings(repos):
+                        if same_session_id(bound_session_id, session_id):
+                            member_changed, session_changed = repos.members.save_observation(
+                                b_room_id,
+                                b_channel_id,
+                                b_member_id,
+                                bound_session_id,
+                                info.presence,
+                                activity,
+                                observed_at,
+                                info.name,
+                                session_model=info.model,
+                                refresh_cutoff=cutoff,
+                                activity_source=info.runtime,
                             )
-                refreshed = active_member(
-                    repos.members.list_members(resolved_room_id, resolved_channel_id), member_id
-                )
-                return ChangedMember(
-                    **refreshed.model_dump(),
-                    metadata=build_metadata(repos, resolved_room_id, resolved_channel_id),
-                )
+                            if member_changed:
+                                repos.events.append(b_room_id, b_channel_id, "member", b_member_id)
+                            if session_changed:
+                                repos.events.append(
+                                    b_room_id, b_channel_id, "session", bound_session_id
+                                )
+                    refreshed = active_member(
+                        repos.members.list_members(resolved_room_id, resolved_channel_id), member_id
+                    )
+                    return ChangedMember(
+                        **refreshed.model_dump(),
+                        metadata=build_metadata(repos, resolved_room_id, resolved_channel_id),
+                    )
+            except MemberResumeConflictError:
+                raise
+            except Exception as exc:
+                raise MemberResumeUnavailableError(
+                    "原会话已恢复，但保存成员观测状态失败，请刷新同步状态",
+                    code="session_resume_unknown",
+                    recovery="refresh_session",
+                    outcome="partial",
+                    phase="observation_save",
+                    session_id=session_id,
+                    channel_id=resolved_channel_id,
+                    member_id=member_id,
+                    runtime=info.runtime,
+                ) from exc
 
     def _model_target(self, room_id: str, member_id: str) -> tuple[str, str, AgentRuntime]:
         with self.scope.read() as repos:

@@ -1,5 +1,5 @@
 from conflua.application.dto.members import ChangedMember, SessionBinding
-from conflua.domain.rooms.errors import RoomNotFoundError
+from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
 from conflua.domain.rooms.models import Channel
 
 
@@ -10,10 +10,20 @@ class SessionUnavailableError(RuntimeError):
         *,
         code: str = "service_unavailable",
         recovery: str | None = None,
+        outcome: str | None = None,
+        phase: str | None = None,
+        session_id: str | None = None,
+        unarchived: bool = False,
+        runtime: str | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.recovery = recovery
+        self.outcome = outcome
+        self.phase = phase
+        self.session_id = session_id
+        self.unarchived = unarchived
+        self.runtime = runtime
 
 
 class CodexUnavailableError(SessionUnavailableError):
@@ -176,9 +186,97 @@ class SessionInterruptRejectedError(RuntimeError):
 
 
 class SessionResumeRejectedError(RuntimeError):
-    def __init__(self, message: str, *, code: str = "session_resume_rejected") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "session_resume_rejected",
+        outcome: str = "rejected",
+        phase: str | None = None,
+        session_id: str | None = None,
+        recovery: str | None = None,
+        unarchived: bool = False,
+        runtime: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
+        self.outcome = outcome
+        self.phase = phase
+        self.session_id = session_id
+        self.recovery = recovery
+        self.unarchived = unarchived
+        self.runtime = runtime
+
+
+class MemberResumeNotFoundError(RoomNotFoundError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "not_found",
+        channel_id: str | None = None,
+        member_id: str | None = None,
+        phase: str | None = None,
+    ) -> None:
+        super().__init__(message, code=code)
+        self.channel_id = channel_id
+        self.member_id = member_id
+        self.phase = phase
+
+
+class MemberResumeConflictError(RoomConflictError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "session_resume_rejected",
+        outcome: str = "rejected",
+        phase: str | None = None,
+        session_id: str | None = None,
+        recovery: str | None = None,
+        unarchived: bool = False,
+        channel_id: str | None = None,
+        member_id: str | None = None,
+        runtime: str | None = None,
+    ) -> None:
+        super().__init__(message, code=code)
+        self.outcome = outcome
+        self.phase = phase
+        self.session_id = session_id
+        self.recovery = recovery
+        self.unarchived = unarchived
+        self.channel_id = channel_id
+        self.member_id = member_id
+        self.runtime = runtime
+
+
+class MemberResumeUnavailableError(SessionUnavailableError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "session_resume_unavailable",
+        recovery: str | None = None,
+        outcome: str | None = None,
+        phase: str | None = None,
+        session_id: str | None = None,
+        unarchived: bool = False,
+        channel_id: str | None = None,
+        member_id: str | None = None,
+        runtime: str | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            code=code,
+            recovery=recovery,
+            outcome=outcome,
+            phase=phase,
+            session_id=session_id,
+            unarchived=unarchived,
+            runtime=runtime,
+        )
+        self.channel_id = channel_id
+        self.member_id = member_id
 
 
 class SessionModelRejectedError(RuntimeError):

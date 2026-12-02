@@ -113,23 +113,91 @@ describe("member session resume", () => {
     expect(state.refresh).not.toHaveBeenCalled();
   });
 
-  it("maps resume error codes and preserves requestId while refreshing without receipt", async () => {
-    vi.mocked(resumeRoomMember).mockRejectedValueOnce(
-      new ApiClientError("safe", "http_error", {
-        code: "session_not_found",
-        requestId: "req-resume",
-        status: 409,
-      }),
-    );
-    const state = harness();
-    await state.resumeMember(offlineMember());
+  it.each([
+    ["session_not_found", "rejected", "thread_read", undefined, 409, "session_not_found"],
+    [
+      "session_binding_changed",
+      "partial",
+      "binding_check",
+      undefined,
+      409,
+      "memberResumeBindingChanged",
+    ],
+    [
+      "session_resume_unknown",
+      "partial",
+      "observation_save",
+      undefined,
+      503,
+      "memberResumeObservationSave",
+    ],
+    ["session_error", "partial", "session_state_check", true, 409, "memberResumeUnarchivedError"],
+    [
+      "session_identity_mismatch",
+      "partial",
+      "session_state_check",
+      true,
+      503,
+      "memberResumeUnarchivedIdentity",
+    ],
+    [
+      "session_resume_rejected",
+      "partial",
+      "thread_resume",
+      true,
+      409,
+      "memberResumeUnarchivedRejected",
+    ],
+    [
+      "session_resume_unknown",
+      "unknown",
+      "thread_resume",
+      true,
+      503,
+      "memberResumeUnarchivedUnknown",
+    ],
+    ["session_resume_unknown", "unknown", "thread_resume", undefined, 503, "memberResumeUnknown"],
+  ] as const)(
+    "shows the confirmed result for %s/%s/%s (unarchived=%s)",
+    async (code, outcome, phase, unarchived, status, key) => {
+      vi.mocked(resumeRoomMember).mockRejectedValueOnce(
+        new ApiClientError("private", "http_error", {
+          code,
+          phase,
+          outcome,
+          unarchived,
+          status,
+          requestId: "req-resume",
+        }),
+      );
+      const state = harness();
+      await state.resumeMember(offlineMember());
 
-    expect(state.toasts.items[0]).toMatchObject({
-      tone: "error",
-      message: { key: "errors.session_not_found", requestId: "req-resume" },
-    });
-    expect(state.refresh).toHaveBeenCalledWith("room", "channel", undefined);
-  });
+      expect(state.toasts.items[0]).toMatchObject({
+        tone: "error",
+        message: { key: `errors.${key}`, requestId: "req-resume" },
+      });
+      expect(state.refresh).toHaveBeenCalledWith("room", "channel", undefined);
+    },
+  );
+
+  it.each(["network_error", "timeout", "contract_mismatch"] as const)(
+    "shows an unconfirmed result for %s and reports a refresh failure separately",
+    async (kind) => {
+      vi.mocked(resumeRoomMember).mockRejectedValueOnce(
+        new ApiClientError("private", kind, { requestId: "req-resume" }),
+      );
+      const state = harness();
+      state.refresh.mockRejectedValueOnce(new Error("private refresh error"));
+      await state.resumeMember(offlineMember());
+      expect(state.toasts.items.map((toast) => toast.message)).toEqual([
+        { key: "errors.memberResumeUnknown", requestId: "req-resume" },
+        { key: "errors.sessionRefresh" },
+      ]);
+      expect(resumeRoomMember).toHaveBeenCalledTimes(1);
+      expect(state.resumingMemberIds.value).toEqual([]);
+    },
+  );
 
   it("keeps resume success separate from refresh failures", async () => {
     const state = harness();

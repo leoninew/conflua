@@ -1,9 +1,45 @@
 import { computed, ref } from "vue";
 
-import { describeApiError } from "@/services/api";
+import { ApiClientError, describeApiError } from "@/services/api";
 import { resumeRoomMember } from "@/services/roomApi";
 import type { ChangedMember, Member } from "@/services/roomApi";
 import { useToastsStore } from "@/stores/toasts";
+
+function describeResumeError(caught: unknown) {
+  if (!(caught instanceof ApiClientError)) {
+    return { key: "errors.memberResumeUnknown" };
+  }
+  const { kind, code, phase, outcome, requestId, unarchived } = caught;
+  if (kind !== "http_error" || outcome === "unknown") {
+    const key =
+      kind === "http_error" && unarchived === true
+        ? "errors.memberResumeUnarchivedUnknown"
+        : "errors.memberResumeUnknown";
+    return { key, requestId };
+  }
+  if (outcome === "partial") {
+    if (phase === "binding_check" && code === "session_binding_changed") {
+      return { key: "errors.memberResumeBindingChanged", requestId };
+    }
+    if (phase === "observation_save" && code === "session_resume_unknown") {
+      return { key: "errors.memberResumeObservationSave", requestId };
+    }
+    if (unarchived === true) {
+      if (code === "session_error") {
+        return { key: "errors.memberResumeUnarchivedError", requestId };
+      }
+      if (code === "session_identity_mismatch") {
+        return { key: "errors.memberResumeUnarchivedIdentity", requestId };
+      }
+      if (phase === "thread_resume" && code === "session_resume_rejected") {
+        return { key: "errors.memberResumeUnarchivedRejected", requestId };
+      }
+      return { key: "errors.memberResumeUnarchivedUnknown", requestId };
+    }
+    return { key: "errors.memberResumeUnknown", requestId };
+  }
+  return describeApiError(caught, "errors.memberResume");
+}
 
 export function useMemberResume(
   roomId: () => string | undefined,
@@ -52,7 +88,7 @@ export function useMemberResume(
       if (scope() !== currentScope) {
         return;
       }
-      toasts.error(describeApiError(caught, "errors.memberResume"));
+      toasts.error(describeResumeError(caught));
     } finally {
       try {
         if (scope() === currentScope) {

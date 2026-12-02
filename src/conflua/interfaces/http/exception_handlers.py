@@ -13,6 +13,9 @@ from conflua.application.errors.members import (
     MemberAdditionFailedError,
     MemberGroupRemovalPartialError,
     MemberRemovalPartialError,
+    MemberResumeConflictError,
+    MemberResumeNotFoundError,
+    MemberResumeUnavailableError,
     MemberUpdatePartialError,
     RoomDeletionPartialError,
     SessionBindingUnavailableError,
@@ -89,6 +92,9 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.exception_handler(SessionCreationUnknownError)(session_creation_unknown_handler)
     app.exception_handler(MemberAdditionFailedError)(member_addition_failed_handler)
     app.exception_handler(MemberRemovalPartialError)(member_removal_partial_handler)
+    app.exception_handler(MemberResumeNotFoundError)(member_resume_not_found_handler)
+    app.exception_handler(MemberResumeConflictError)(member_resume_conflict_handler)
+    app.exception_handler(MemberResumeUnavailableError)(member_resume_unavailable_handler)
     app.exception_handler(MemberUpdatePartialError)(member_update_partial_handler)
     app.exception_handler(MemberGroupRemovalPartialError)(member_group_removal_partial_handler)
     app.exception_handler(ChannelArchivePartialError)(channel_archive_partial_handler)
@@ -523,6 +529,118 @@ async def session_bound_elsewhere_handler(
             "bindings": [binding.model_dump(by_alias=True) for binding in exc.bindings],
         },
     )
+
+
+_SAFE_RESUME_REASONS: dict[str, str] = {
+    "room_not_found": "room_not_found",
+    "channel_not_found": "channel_not_found",
+    "member_not_found": "member_not_found",
+    "member_resume_unsupported": "member_resume_unsupported",
+    "session_not_found": "session_not_found",
+    "session_error": "session_error",
+    "session_identity_mismatch": "session_identity_mismatch",
+    "session_resume_rejected": "session_resume_rejected",
+    "session_resume_unarchive_unsupported": "unarchive_unsupported",
+    "session_binding_changed": "session_binding_changed",
+    "codex_daemon_unavailable": "codex_daemon_unavailable",
+    "antigravity_unavailable": "antigravity_unavailable",
+    "grok_unavailable": "grok_unavailable",
+    "runtime_unavailable": "runtime_unavailable",
+    "session_resume_unavailable": "session_resume_unavailable",
+    "session_resume_unknown": "session_resume_unknown",
+}
+
+
+def _resume_cause_summary(exc: BaseException) -> tuple[str, str]:
+    deepest = exc
+    rpc_code: int | None = None
+    seen: set[int] = set()
+    cause = exc.__cause__
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        deepest = cause
+        candidate_code = getattr(cause, "code", None)
+        if type(candidate_code) is int:
+            rpc_code = candidate_code
+        cause = cause.__cause__
+    return type(deepest).__name__, (str(rpc_code) if rpc_code is not None else "-")
+
+
+def _resume_error_extra(
+    exc: MemberResumeConflictError | MemberResumeUnavailableError,
+) -> dict[str, object] | None:
+    extra: dict[str, object] = {}
+    if exc.outcome:
+        extra["outcome"] = exc.outcome
+    if exc.phase:
+        extra["phase"] = exc.phase
+    if exc.session_id:
+        extra["sessionId"] = exc.session_id
+    if exc.recovery:
+        extra["recovery"] = exc.recovery
+    if exc.unarchived:
+        extra["unarchived"] = True
+    return extra or None
+
+
+def _log_member_resume_failure(
+    request: Request,
+    response: JSONResponse,
+    exc: MemberResumeNotFoundError | MemberResumeConflictError | MemberResumeUnavailableError,
+    *,
+    status_code: int,
+    level: int,
+) -> None:
+    cause_type, rpc_code = _resume_cause_summary(exc)
+    reason = _SAFE_RESUME_REASONS.get(exc.code, "member_resume_failed")
+    get_logger(request).log(
+        level,
+        "Member resume failed request_id=%s status=%s channel_id=%s member_id=%s session_id=%s "
+        "runtime=%s phase=%s outcome=%s code=%s unarchived=%s cause=%s rpc_code=%s reason=%s",
+        response.headers["X-Request-Id"],
+        status_code,
+        exc.channel_id or "-",
+        exc.member_id or "-",
+        getattr(exc, "session_id", None) or "-",
+        getattr(exc, "runtime", None) or "-",
+        exc.phase or "-",
+        getattr(exc, "outcome", None) or "-",
+        exc.code,
+        bool(getattr(exc, "unarchived", False)),
+        cause_type,
+        rpc_code,
+        reason,
+    )
+
+
+async def member_resume_not_found_handler(
+    request: Request, exc: MemberResumeNotFoundError
+) -> JSONResponse:
+    response = error_json_response(request, 404, str(exc), code=exc.code)
+    _log_member_resume_failure(request, response, exc, status_code=404, level=logging.WARNING)
+    return response
+
+
+async def member_resume_conflict_handler(
+    request: Request, exc: MemberResumeConflictError
+) -> JSONResponse:
+    response = error_json_response(
+        request, 409, str(exc), code=exc.code, extra=_resume_error_extra(exc)
+    )
+    _log_member_resume_failure(request, response, exc, status_code=409, level=logging.WARNING)
+    return response
+
+
+async def member_resume_unavailable_handler(
+    request: Request, exc: MemberResumeUnavailableError
+) -> JSONResponse:
+    response = error_json_response(request, 503, code=exc.code, extra=_resume_error_extra(exc))
+    expected = _is_expected_unavailable(exc)
+    level = (
+        logging.ERROR if exc.outcome in {"unknown", "partial"} or not expected else logging.WARNING
+    )
+    _log_member_resume_failure(request, response, exc, status_code=503, level=level)
+    return response
 
 
 async def session_binding_unavailable_handler(

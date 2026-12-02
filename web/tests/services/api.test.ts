@@ -283,6 +283,31 @@ describe("apiClient", () => {
     await expect(apiClient.get("/api/room")).rejects.toBe(error);
   });
 
+  it.each([
+    [true, true],
+    ["true", undefined],
+  ] as const)(
+    "decodes resume evidence from the API (unarchived=%j)",
+    async (unarchived, expected) => {
+      const details = {
+        code: "session_resume_unknown",
+        requestId: "req_resume",
+        sessionId: "session-1",
+        phase: "thread_resume",
+        outcome: "unknown",
+        recovery: "refresh_session",
+      };
+      const response = mockResponse({ ...details, error: "private", unarchived }, 503);
+      adapterMock.mockRejectedValue(
+        new axios.AxiosError("Unavailable", undefined, response.config, undefined, response),
+      );
+      await expect(apiClient.post("/api/resume")).rejects.toMatchObject({
+        ...details,
+        unarchived: expected,
+      });
+    },
+  );
+
   it("rejects non-contract responses without exposing their body", async () => {
     adapterMock.mockResolvedValue(
       mockResponse("<h1>Bad Gateway</h1>", 200, { "content-type": "text/html" }),

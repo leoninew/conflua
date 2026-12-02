@@ -15,6 +15,8 @@ export type ApiClientErrorOptions = {
   recovery?: string;
   status?: number;
   outcome?: string;
+  phase?: string;
+  unarchived?: boolean;
   sessionId?: string;
   bindings?: SessionBinding[];
   removedMember?: ChangedMember;
@@ -59,6 +61,8 @@ type ApiErrorBody = {
   requestId: string;
   recovery?: unknown;
   outcome?: unknown;
+  phase?: unknown;
+  unarchived?: unknown;
   sessionId?: unknown;
   bindings?: unknown;
   member?: unknown;
@@ -77,6 +81,8 @@ export class ApiClientError extends Error {
   readonly recovery: string | undefined;
   readonly status: number | undefined;
   readonly outcome: string | undefined;
+  readonly phase: string | undefined;
+  readonly unarchived: boolean | undefined;
   readonly sessionId: string | undefined;
   readonly bindings: SessionBinding[] | undefined;
   readonly removedMember: ChangedMember | undefined;
@@ -94,6 +100,8 @@ export class ApiClientError extends Error {
     this.recovery = options.recovery;
     this.status = options.status;
     this.outcome = options.outcome;
+    this.phase = options.phase;
+    this.unarchived = options.unarchived;
     this.sessionId = options.sessionId;
     this.bindings = options.bindings;
     this.removedMember = options.removedMember;
@@ -214,6 +222,8 @@ function normalizeApiError(caught: unknown): ApiClientError {
     code: data.code,
     recovery: typeof data.recovery === "string" ? data.recovery : undefined,
     outcome: typeof data.outcome === "string" ? data.outcome : undefined,
+    phase: typeof data.phase === "string" ? data.phase : undefined,
+    unarchived: typeof data.unarchived === "boolean" ? data.unarchived : undefined,
     sessionId: typeof data.sessionId === "string" ? data.sessionId : undefined,
     bindings: Array.isArray(data.bindings) ? data.bindings.filter(isSessionBinding) : undefined,
     removedMember: isRemovedMember(data.member) ? data.member : undefined,

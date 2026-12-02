@@ -350,7 +350,28 @@ export default {
     session_interrupt_rejected: "The interrupt request was not accepted. Refresh session status.",
     session_interrupt_unknown:
       "Interruption is unconfirmed. Check the session status before trying again.",
-    memberResume: "Failed to resume member session.",
+    memberResume: "Could not resume the member's session. Refresh and check its status.",
+    memberResumeUnknown: "The resume result is unconfirmed. Refresh and check the session first.",
+    memberResumeBindingChanged:
+      "The original session may have resumed, but the member's binding changed. Refresh and check which session is bound.",
+    memberResumeObservationSave:
+      "The original session resumed, but its status could not be saved. Refresh to sync the member's status.",
+    memberResumeUnarchivedUnknown:
+      "The session was unarchived. Loading is unconfirmed. Refresh and check the session first.",
+    memberResumeUnarchivedError:
+      "The session was unarchived but is in an error state. Check the original session and refresh.",
+    memberResumeUnarchivedIdentity:
+      "The session was unarchived, but its identity could not be verified. Refresh and check the original session.",
+    memberResumeUnarchivedRejected:
+      "The session was unarchived, but Codex declined to load it. Check the original session and refresh.",
+    session_resume_unarchive_unsupported:
+      "This Codex version cannot unarchive sessions. Update Codex and check the original session.",
+    antigravity_unavailable:
+      "Antigravity is unavailable. Check the agy executable path and execute permissions.",
+    grok_unavailable:
+      "Grok Build is unavailable. Check the grok executable path and execute permissions.",
+    runtime_unavailable:
+      "The agent runtime is unavailable. Check its configuration and connection.",
     member_resume_unsupported: "This member does not support resuming a session.",
     session_resume_rejected: "The resume request was not accepted. Refresh session status.",
     session_resume_unavailable:
@@ -419,7 +440,7 @@ export default {
     session_identity_mismatch: "The session identity could not be verified.",
     session_unavailable: "The session is unavailable.",
     session_archived: "The session is archived.",
-    session_error: "The session has an error.",
+    session_error: "The session is in an error state. Check the original session and refresh.",
     session_not_connected: "The session is not connected.",
     sessionLookup: "Unable to query the session.",
     sessionBindingsLoad:
@@ -453,7 +474,8 @@ export default {
       "Session close was requested, but unloading and archiving could not be confirmed. Query the original session before acting again.",
     session_close_unknown:
       "Session closure is unconfirmed. Query the original session before acting again.",
-    codex_daemon_unavailable: "The shared Codex daemon is unavailable.",
+    codex_daemon_unavailable:
+      "The shared Codex daemon is unavailable. Check its connection and refresh.",
     member_mcp_unsupported: "This member does not support the MCP catalog.",
     capability_metadata_unavailable: "The capability catalog is unavailable.",
     validation_error: "Check the entered values and try again.",

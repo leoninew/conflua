@@ -4,7 +4,7 @@ import logging
 import re
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from threading import Lock
 from time import monotonic, sleep
 from typing import Any, cast
@@ -87,6 +87,7 @@ from conflua.infrastructure.codex.session_models import (
     read_models,
 )
 from conflua.infrastructure.runtimes.network import https_proxy_overrides
+from conflua.infrastructure.timeouts import codex_resume_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +133,19 @@ def _preview_title(preview: str, max_length: int) -> str:
 
 _DAEMON_START_FAILURE_COOLDOWN_SECONDS = 60.0
 _DAEMON_START_CONCURRENT_GRACE_SECONDS = 1.0
+
+
+@dataclass
+class _ResumeProgress:
+    phase: str = "connect"
+    unarchived: bool = False
+
+
+def _remaining_timeout(deadline: float, step: str) -> float:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError(step)
+    return remaining
 
 
 class CodexDriver:
@@ -192,12 +206,16 @@ class CodexDriver:
             permission=self.permission,
         )
 
-    def _try_start_daemon(self, config: CodexRuntimeConfig) -> bool:
+    def _try_start_daemon(
+        self, config: CodexRuntimeConfig, *, deadline: float | None = None
+    ) -> bool:
         if tuple(config.command[1:]) != ("app-server", "proxy"):
             return False
         key = (tuple(config.command), config.https_proxy)
         failed_at = monotonic()
         with self._daemon_start_lock:
+            if deadline is not None:
+                _remaining_timeout(deadline, "daemon_start")
             started_at = self._daemon_started_at.get(key)
             if (
                 started_at is not None
@@ -207,7 +225,13 @@ class CodexDriver:
             cooldown_until = self._daemon_start_cooldown_until.get(key)
             if cooldown_until is not None and monotonic() < cooldown_until:
                 return False
-            if self._daemon_starter(config):
+            if deadline is not None and self._daemon_starter is start_codex_daemon:
+                started = start_codex_daemon(
+                    config, timeout=_remaining_timeout(deadline, "daemon_start")
+                )
+            else:
+                started = self._daemon_starter(config)
+            if started:
                 self._daemon_started_at[key] = monotonic()
                 self._daemon_start_cooldown_until.pop(key, None)
                 return True
@@ -216,7 +240,9 @@ class CodexDriver:
             )
             return False
 
-    def _ensure_persistent(self, config: CodexRuntimeConfig) -> PersistentProxyRpc:
+    def _ensure_persistent(
+        self, config: CodexRuntimeConfig, *, deadline: float | None = None
+    ) -> PersistentProxyRpc:
         desired_command = tuple(config.command)
         stale: PersistentProxyRpc | None = None
         with self._persistent_lock:
@@ -226,7 +252,8 @@ class CodexDriver:
                 and current.is_alive
                 and self._persistent_command == desired_command
             ):
-                current.timeout = config.timeout
+                if deadline is None:
+                    current.timeout = config.timeout
                 return current
             if current is not None:
                 stale = current
@@ -241,7 +268,8 @@ class CodexDriver:
                 and current.is_alive
                 and self._persistent_command == desired_command
             ):
-                current.timeout = config.timeout
+                if deadline is None:
+                    current.timeout = config.timeout
                 return current
             env = https_proxy_overrides(config.https_proxy)
             client_kwargs: dict[str, Any] = {"on_activity_change": self._on_activity_change}
@@ -257,11 +285,14 @@ class CodexDriver:
                 if self._on_notification is not None:
                     candidate.set_notification_callback(self._on_notification)
                 try:
-                    candidate.start()
+                    if deadline is not None:
+                        candidate.start(timeout=_remaining_timeout(deadline, "initialize"))
+                    else:
+                        candidate.start()
                     client = candidate
                     break
                 except CodexDaemonNotRunningError:
-                    if attempt == 0 and self._try_start_daemon(config):
+                    if attempt == 0 and self._try_start_daemon(config, deadline=deadline):
                         continue
                     raise
             assert client is not None
@@ -271,17 +302,24 @@ class CodexDriver:
             return client
 
     @contextmanager
-    def _rpc(self, config: CodexRuntimeConfig | None = None) -> Iterator[CodexRpc]:
+    def _rpc(
+        self, config: CodexRuntimeConfig | None = None, *, deadline: float | None = None
+    ) -> Iterator[CodexRpc]:
         active = config if config is not None else self._active_config()
         if not self._persistent:
             env = https_proxy_overrides(active.https_proxy)
             rpc_kwargs: dict[str, Any] = {"env": env} if env else {}
             for attempt in range(2):
-                context = ProxyRpc(list(active.command), active.timeout, **rpc_kwargs)
+                timeout = (
+                    _remaining_timeout(deadline, "connect")
+                    if deadline is not None
+                    else active.timeout
+                )
+                context = ProxyRpc(list(active.command), timeout, **rpc_kwargs)
                 try:
                     entered = context.__enter__()
                 except CodexDaemonNotRunningError:
-                    if attempt == 0 and self._try_start_daemon(active):
+                    if attempt == 0 and self._try_start_daemon(active, deadline=deadline):
                         continue
                     raise
                 try:
@@ -293,7 +331,7 @@ class CodexDriver:
                     context.__exit__(None, None, None)
                 return
             return
-        yield self._ensure_persistent(active)
+        yield self._ensure_persistent(active, deadline=deadline)
 
     def external_queue(self, session_id: str) -> ExternalQueueSupport | None:
         del session_id
@@ -735,29 +773,43 @@ class CodexDriver:
         *,
         archived: bool,
         working_path: str | None = None,
+        deadline: float | None = None,
     ) -> bool:
         return any(
             same_session_id(info.id, thread_id)
-            for info in self._session_history(rpc, working_path, archived=archived)
+            for info in self._session_history(
+                rpc, working_path, archived=archived, deadline=deadline
+            )
         )
 
     def _session_history(
-        self, rpc: CodexRpc, working_path: str | None, *, archived: bool
+        self,
+        rpc: CodexRpc,
+        working_path: str | None,
+        *,
+        archived: bool,
+        deadline: float | None = None,
     ) -> Iterator[SessionInfo]:
         cursor: str | None = None
         seen: set[str] = set()
         while True:
-            page = rpc.call(
-                "thread/list",
-                {
-                    "cursor": cursor,
-                    "limit": 100,
-                    "modelProviders": [],
-                    "sourceKinds": SOURCE_KINDS,
-                    "archived": archived,
-                    "useStateDbOnly": True,
-                    "cwd": working_path,
-                },
+            list_params = {
+                "cursor": cursor,
+                "limit": 100,
+                "modelProviders": [],
+                "sourceKinds": SOURCE_KINDS,
+                "archived": archived,
+                "useStateDbOnly": True,
+                "cwd": working_path,
+            }
+            page = (
+                rpc.call(
+                    "thread/list",
+                    list_params,
+                    timeout=_remaining_timeout(deadline, "thread/list"),
+                )
+                if deadline is not None
+                else rpc.call("thread/list", list_params)
             )
             data = page.get("data")
             if not isinstance(data, list):
@@ -811,8 +863,15 @@ class CodexDriver:
                 result.append(info)
         return result
 
-    def _read_thread_summary(self, rpc: CodexRpc, thread_id: str) -> SessionInfo:
-        result = rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False})
+    def _read_thread_summary(
+        self, rpc: CodexRpc, thread_id: str, *, timeout: float | None = None
+    ) -> SessionInfo:
+        params = {"threadId": thread_id, "includeTurns": False}
+        result = (
+            rpc.call("thread/read", params, timeout=timeout)
+            if timeout is not None
+            else rpc.call("thread/read", params)
+        )
         return self._session(result.get("thread"))
 
     def ensure_stream_ready(
@@ -1024,69 +1083,301 @@ class CodexDriver:
                 "无法读取 Codex 会话", code="session_metadata_unavailable"
             ) from exc
 
+    def _resume_unarchive(
+        self,
+        rpc: CodexRpc,
+        thread_id: str,
+        *,
+        progress: _ResumeProgress,
+        deadline: float,
+    ) -> SessionInfo:
+        self._clear_subscribed(thread_id)
+        try:
+            result = rpc.call(
+                "thread/unarchive",
+                {"threadId": thread_id},
+                timeout=_remaining_timeout(deadline, "thread/unarchive"),
+            )
+        except RpcRejectedError as exc:
+            if exc.code == -32601:
+                raise SessionResumeRejectedError(
+                    "当前 Codex 版本不支持取消归档会话",
+                    code="session_resume_unarchive_unsupported",
+                    outcome="rejected",
+                    phase="thread_unarchive",
+                    session_id=thread_id,
+                    runtime=self.runtime,
+                ) from exc
+            raise SessionResumeRejectedError(
+                "Codex 拒绝取消归档该会话",
+                code="session_resume_rejected",
+                outcome="rejected",
+                phase="thread_unarchive",
+                session_id=thread_id,
+                runtime=self.runtime,
+            ) from exc
+        progress.unarchived = True
+        progress.phase = "session_state_check"
+        raw_thread = result.get("thread")
+        if isinstance(raw_thread, dict):
+            info = self._session(raw_thread)
+        else:
+            info = self._read_thread_summary(
+                rpc, thread_id, timeout=_remaining_timeout(deadline, "thread/read")
+            )
+        if not same_session_id(info.id, thread_id):
+            raise SessionUnavailableError(
+                "无法核验会话身份",
+                code="session_identity_mismatch",
+                outcome="partial",
+                phase="session_state_check",
+                session_id=thread_id,
+                unarchived=True,
+                recovery="refresh_session",
+                runtime=self.runtime,
+            )
+        if info.status == "error":
+            self._clear_subscribed(thread_id)
+            raise SessionResumeRejectedError(
+                "会话已取消归档，但当前状态异常，无法恢复",
+                code="session_error",
+                outcome="partial",
+                phase="session_state_check",
+                session_id=thread_id,
+                unarchived=True,
+                recovery="refresh_session",
+                runtime=self.runtime,
+            )
+        return info
+
+    def _resume_load(
+        self,
+        rpc: CodexRpc,
+        thread_id: str,
+        *,
+        progress: _ResumeProgress,
+        deadline: float,
+    ) -> SessionInfo:
+        unarchived = progress.unarchived
+        try:
+            resumed = rpc.call(
+                "thread/resume",
+                {"threadId": thread_id, "excludeTurns": True},
+                timeout=_remaining_timeout(deadline, "thread/resume"),
+            )
+        except RpcRejectedError as exc:
+            self._clear_subscribed(thread_id)
+            raise SessionResumeRejectedError(
+                "会话已取消归档，但 Codex 拒绝加载该会话" if unarchived else "Codex 拒绝恢复该会话",
+                code="session_resume_rejected",
+                outcome="partial" if unarchived else "rejected",
+                phase="thread_resume",
+                session_id=thread_id,
+                recovery="refresh_session" if unarchived else None,
+                unarchived=unarchived,
+                runtime=self.runtime,
+            ) from exc
+        updated = self._session_from_resume(resumed)
+        if updated is None:
+            raise RpcDisconnectedError("Missing thread in resume response")
+        if not same_session_id(updated.id, thread_id):
+            self._clear_subscribed(thread_id)
+            raise SessionUnavailableError(
+                "无法核验会话身份",
+                code="session_identity_mismatch",
+                outcome="partial" if unarchived else None,
+                phase="thread_resume",
+                session_id=thread_id,
+                unarchived=unarchived,
+                recovery="refresh_session" if unarchived else None,
+                runtime=self.runtime,
+            )
+        if updated.status == "error":
+            self._clear_subscribed(thread_id)
+            raise SessionResumeRejectedError(
+                "会话已取消归档，但当前状态异常，无法恢复"
+                if unarchived
+                else "会话状态异常，无法恢复",
+                code="session_error",
+                outcome="partial" if unarchived else "rejected",
+                phase="thread_resume",
+                session_id=thread_id,
+                recovery="refresh_session" if unarchived else None,
+                unarchived=unarchived,
+                runtime=self.runtime,
+            )
+        if updated.status not in {"idle", "active"}:
+            self._clear_subscribed(thread_id)
+            raise SessionResumeRejectedError(
+                "会话已取消归档，但 Codex 拒绝加载该会话" if unarchived else "Codex 拒绝恢复该会话",
+                code="session_resume_rejected",
+                outcome="partial" if unarchived else "rejected",
+                phase="thread_resume",
+                session_id=thread_id,
+                recovery="refresh_session" if unarchived else None,
+                unarchived=unarchived,
+                runtime=self.runtime,
+            )
+        if self._persistent:
+            self._mark_subscribed(thread_id)
+        return replace(updated, id=thread_id)
+
+    def _unarchive_and_load(
+        self,
+        rpc: CodexRpc,
+        thread_id: str,
+        *,
+        progress: _ResumeProgress,
+        deadline: float,
+    ) -> SessionInfo:
+        progress.phase = "thread_unarchive"
+        unarchived_info = self._resume_unarchive(
+            rpc, thread_id, progress=progress, deadline=deadline
+        )
+        if unarchived_info.status in {"idle", "active"} and not self._persistent:
+            return replace(unarchived_info, id=thread_id)
+        progress.phase = "thread_resume"
+        return self._resume_load(rpc, thread_id, progress=progress, deadline=deadline)
+
     def resume_session(self, thread_id: str, *, cwd: str | None = None) -> SessionInfo:
         del cwd
+        active = self._active_config()
+        deadline = monotonic() + codex_resume_timeout(active.timeout)
+        progress = _ResumeProgress()
         try:
-            with self._rpc() as rpc:
+            with self._rpc(active, deadline=deadline) as rpc:
+                progress.phase = "thread_read"
                 try:
-                    info = self._read_thread_summary(rpc, thread_id)
+                    info = self._read_thread_summary(
+                        rpc, thread_id, timeout=_remaining_timeout(deadline, "thread/read")
+                    )
                 except RpcRejectedError as exc:
-                    if self._has_thread_history(rpc, thread_id, archived=True):
+                    progress.phase = "thread_history"
+                    if self._has_thread_history(rpc, thread_id, archived=True, deadline=deadline):
+                        return self._unarchive_and_load(
+                            rpc, thread_id, progress=progress, deadline=deadline
+                        )
+                    if not self._has_thread_history(
+                        rpc, thread_id, archived=False, deadline=deadline
+                    ):
                         raise SessionResumeRejectedError(
-                            "会话已归档，无法恢复", code="session_archived"
-                        ) from exc
-                    if not self._has_thread_history(rpc, thread_id, archived=False):
-                        raise SessionResumeRejectedError(
-                            "Codex 中不存在该会话或会话已失效", code="session_not_found"
+                            "Codex 中不存在该会话或会话已失效",
+                            code="session_not_found",
+                            phase="thread_history",
+                            session_id=thread_id,
+                            runtime=self.runtime,
                         ) from exc
                     raise SessionResumeRejectedError(
-                        "Codex 拒绝恢复该会话", code="session_resume_rejected"
+                        "Codex 拒绝恢复该会话",
+                        code="session_resume_rejected",
+                        phase="thread_read",
+                        session_id=thread_id,
+                        runtime=self.runtime,
                     ) from exc
                 if not same_session_id(info.id, thread_id):
                     raise SessionUnavailableError(
-                        "无法核验会话身份", code="session_identity_mismatch"
-                    )
-                if self._has_thread_history(rpc, thread_id, archived=True):
-                    self._clear_subscribed(thread_id)
-                    raise SessionResumeRejectedError(
-                        "会话已归档，无法恢复", code="session_archived"
+                        "无法核验会话身份",
+                        code="session_identity_mismatch",
+                        phase="thread_read",
+                        session_id=thread_id,
+                        runtime=self.runtime,
                     )
                 if info.status == "error":
                     self._clear_subscribed(thread_id)
-                    raise SessionResumeRejectedError("会话状态异常，无法恢复", code="session_error")
+                    raise SessionResumeRejectedError(
+                        "会话状态异常，无法恢复",
+                        code="session_error",
+                        phase="session_state_check",
+                        session_id=thread_id,
+                        runtime=self.runtime,
+                    )
                 if info.status in {"idle", "active"}:
-                    return self._ensure_subscribed(rpc, thread_id, info, resume_unloaded=False)
-                try:
-                    resumed = rpc.call(
-                        "thread/resume", {"threadId": thread_id, "excludeTurns": True}
+                    if not self._persistent or self._is_subscribed(thread_id):
+                        return replace(info, id=thread_id)
+                    progress.phase = "thread_resume"
+                    try:
+                        return self._resume_load(
+                            rpc, thread_id, progress=progress, deadline=deadline
+                        )
+                    except SessionResumeRejectedError as exc:
+                        if exc.code == "session_resume_rejected":
+                            progress.phase = "thread_history"
+                            if self._has_thread_history(
+                                rpc, thread_id, archived=True, deadline=deadline
+                            ):
+                                return self._unarchive_and_load(
+                                    rpc, thread_id, progress=progress, deadline=deadline
+                                )
+                        raise
+                progress.phase = "thread_history"
+                if self._has_thread_history(rpc, thread_id, archived=True, deadline=deadline):
+                    return self._unarchive_and_load(
+                        rpc, thread_id, progress=progress, deadline=deadline
                     )
-                except RpcRejectedError as exc:
-                    raise SessionResumeRejectedError(
-                        "Codex 拒绝恢复该会话", code="session_resume_rejected"
-                    ) from exc
-                updated = self._session_from_resume(resumed)
-                if (
-                    updated is None
-                    or not same_session_id(updated.id, thread_id)
-                    or updated.status not in {"idle", "active"}
-                ):
-                    self._clear_subscribed(thread_id)
-                    raise SessionResumeRejectedError(
-                        "Codex 拒绝恢复该会话", code="session_resume_rejected"
-                    )
-                if self._persistent:
-                    self._mark_subscribed(thread_id)
-                return replace(updated, id=thread_id)
+                progress.phase = "thread_resume"
+                return self._resume_load(rpc, thread_id, progress=progress, deadline=deadline)
         except (SessionResumeRejectedError, SessionUnavailableError):
+            self._clear_subscribed(thread_id)
             raise
         except (ProxyConfigurationError, FileNotFoundError, PermissionError) as exc:
+            self._clear_subscribed(thread_id)
+            if progress.unarchived:
+                raise SessionUnavailableError(
+                    "会话已取消归档，但结果待确认，请先刷新核查",
+                    code="session_resume_unknown",
+                    outcome="unknown",
+                    phase=progress.phase,
+                    session_id=thread_id,
+                    unarchived=True,
+                    recovery="refresh_session",
+                    runtime=self.runtime,
+                ) from exc
             raise SessionUnavailableError(
-                "Codex 共享 daemon 启动配置不可用", code="codex_daemon_unavailable"
+                "Codex 共享 daemon 启动配置不可用",
+                code="codex_daemon_unavailable",
+                phase=progress.phase,
+                session_id=thread_id,
+                runtime=self.runtime,
+            ) from exc
+        except CodexDaemonNotRunningError as exc:
+            self._clear_subscribed(thread_id)
+            if progress.unarchived:
+                raise SessionUnavailableError(
+                    "会话已取消归档，但与 Codex 共享 daemon 连接中断，请先刷新核查",
+                    code="session_resume_unknown",
+                    outcome="unknown",
+                    phase=progress.phase,
+                    session_id=thread_id,
+                    unarchived=True,
+                    recovery="refresh_session",
+                    runtime=self.runtime,
+                ) from exc
+            raise SessionUnavailableError(
+                "Codex 共享 daemon 不可用",
+                code="codex_daemon_unavailable",
+                phase=progress.phase,
+                session_id=thread_id,
+                runtime=self.runtime,
             ) from exc
         except Exception as exc:
+            self._clear_subscribed(thread_id)
+            timeout_step = str(exc) if isinstance(exc, TimeoutError) else ""
+            effective_phase = (
+                timeout_step
+                if timeout_step in {"daemon_start", "connect", "initialize"}
+                else progress.phase
+            )
             raise SessionUnavailableError(
-                "无法恢复 Codex 会话，请检查共享 daemon 状态后重试",
-                code="session_resume_unavailable",
+                "会话已取消归档，但恢复结果待确认，请先刷新核查"
+                if progress.unarchived
+                else "恢复会话结果待确认，请先刷新核查状态",
+                code="session_resume_unknown",
+                outcome="unknown",
+                phase=effective_phase,
+                session_id=thread_id,
+                unarchived=progress.unarchived,
+                recovery="refresh_session",
+                runtime=self.runtime,
             ) from exc
 
     def _confirm_interrupt(

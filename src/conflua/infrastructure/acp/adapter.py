@@ -481,37 +481,56 @@ class AcpRuntimeAdapter:
             worker = self._workers.get(session_id)
         if worker is not None and worker.is_alive:
             return worker.snapshot()
+        phase = "acp_lookup"
         try:
             summary = self._find_summary(session_id)
             if summary is None:
                 raise SessionResumeRejectedError(
                     f"{self._dialect.display_name} 中不存在该会话或会话已失效",
                     code="session_not_found",
+                    phase=phase,
+                    session_id=session_id,
+                    runtime=self.runtime,
                 )
             resolved_cwd = cwd or summary.cwd
             if resolved_cwd is None:
                 raise SessionResumeRejectedError(
                     f"无法定位 {self._dialect.display_name} 会话工作目录",
                     code="session_not_found",
+                    phase=phase,
+                    session_id=session_id,
+                    runtime=self.runtime,
                 )
+            phase = "acp_open"
             worker = self._open_worker(session_id, resolved_cwd)
             return worker.snapshot()
         except (SessionResumeRejectedError, SessionUnavailableError):
             raise
         except AcpRejectedError as exc:
             raise SessionResumeRejectedError(
-                f"{self._dialect.display_name} 拒绝恢复会话：{exc}",
+                f"{self._dialect.display_name} 拒绝恢复会话",
                 code="session_resume_rejected",
+                phase=phase,
+                session_id=session_id,
+                runtime=self.runtime,
             ) from exc
         except (AcpConfigurationError, FileNotFoundError, PermissionError) as exc:
             raise SessionUnavailableError(
                 f"{self._dialect.display_name} CLI 启动配置不可用",
                 code=self._dialect.unavailable_error_code,
+                phase=phase,
+                session_id=session_id,
+                runtime=self.runtime,
             ) from exc
         except Exception as exc:
             raise SessionUnavailableError(
-                f"无法恢复 {self._dialect.display_name} 会话，请检查运行时状态后重试",
-                code="session_resume_unavailable",
+                f"无法确认 {self._dialect.display_name} 会话恢复结果，请先刷新核查",
+                code="session_resume_unknown",
+                recovery="refresh_session",
+                outcome="unknown",
+                phase=phase,
+                session_id=session_id,
+                runtime=self.runtime,
             ) from exc
 
     # -- AgentRuntimeAdapter: Models ---------------------------------------

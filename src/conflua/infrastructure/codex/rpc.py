@@ -41,7 +41,9 @@ logger = logging.getLogger(__name__)
 class CodexRpc(Protocol):
     timeout: float
 
-    def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]: ...
+    def call(
+        self, method: str, params: dict[str, Any], *, timeout: float | None = None
+    ) -> dict[str, Any]: ...
 
 
 def _launch_command(command: Sequence[str]) -> list[str]:
@@ -139,19 +141,23 @@ def _is_daemon_not_running(exc: BaseException, stderr_summary: str, returncode: 
     return isinstance(exc, EOFError)
 
 
-def start_codex_daemon(config: CodexRuntimeConfig) -> bool:
+def start_codex_daemon(config: CodexRuntimeConfig, *, timeout: float | None = None) -> bool:
     """Best-effort start of the shared Codex app-server daemon for default proxy commands."""
     if config.command[1:] != ("app-server", "proxy"):
         return False
     command = (config.command[0], "app-server", "daemon", "start")
-    timeout = codex_daemon_start_timeout(config.timeout)
+    resolved_timeout = codex_daemon_start_timeout(config.timeout)
+    if timeout is not None:
+        resolved_timeout = min(resolved_timeout, float(timeout))
+    if resolved_timeout <= 0:
+        return False
     try:
         completed = subprocess.run(
             _launch_command(command),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             env=child_environment(https_proxy_overrides(config.https_proxy)),
-            timeout=timeout,
+            timeout=resolved_timeout,
             check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -389,14 +395,19 @@ class ProxyRpc:
         self._counter = 0
 
     def __enter__(self) -> ProxyRpc:
+        deadline = monotonic() + self.timeout
         try:
             self.ws = self._transport.open()
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("initialize")
             self.call(
                 "initialize",
                 {
                     "clientInfo": {"name": "conflua", "version": "0.1.0"},
                     "capabilities": {"experimentalApi": True},
                 },
+                timeout=remaining,
             )
             self.ws.send(json.dumps({"method": "initialized", "params": {}}))
             return self
@@ -404,13 +415,18 @@ class ProxyRpc:
             self.close()
             raise
 
-    def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    def call(
+        self, method: str, params: dict[str, Any], *, timeout: float | None = None
+    ) -> dict[str, Any]:
         if self.ws is None:
             raise RpcDisconnectedError("Codex proxy is not connected")
+        effective_timeout = self.timeout if timeout is None else timeout
+        if effective_timeout <= 0:
+            raise TimeoutError(method)
+        deadline = monotonic() + effective_timeout
         self._counter += 1
         request_id = self._counter
         self.ws.send(json.dumps({"id": request_id, "method": method, "params": params}))
-        deadline = monotonic() + self.timeout
         while (remaining := deadline - monotonic()) > 0:
             message = json.loads(self.ws.recv(timeout=remaining))
             if not isinstance(message, dict):
@@ -479,11 +495,15 @@ class PersistentProxyRpc:
                 and self._transport.is_alive
             )
 
-    def start(self) -> PersistentProxyRpc:
+    def start(self, *, timeout: float | None = None) -> PersistentProxyRpc:
+        effective_timeout = self.timeout if timeout is None else timeout
+        if effective_timeout <= 0:
+            raise TimeoutError("initialize")
+        deadline = monotonic() + effective_timeout
         transport_kwargs: dict[str, Any] = {}
         if self._env:
             transport_kwargs["env"] = self._env
-        transport = self._transport_factory(self.command, self.timeout, **transport_kwargs)
+        transport = self._transport_factory(self.command, effective_timeout, **transport_kwargs)
         try:
             ws = transport.open()
             with self._state_lock:
@@ -498,12 +518,16 @@ class PersistentProxyRpc:
             )
             self._reader = reader
             reader.start()
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("initialize")
             self.call(
                 "initialize",
                 {
                     "clientInfo": {"name": "conflua", "version": "0.1.0"},
                     "capabilities": {"experimentalApi": True},
                 },
+                timeout=remaining,
             )
             self._send_raw(json.dumps({"method": "initialized", "params": {}}))
             return self
@@ -526,6 +550,10 @@ class PersistentProxyRpc:
     def call(
         self, method: str, params: dict[str, Any], *, timeout: float | None = None
     ) -> dict[str, Any]:
+        effective_timeout = self.timeout if timeout is None else timeout
+        if effective_timeout <= 0:
+            raise TimeoutError(method)
+        deadline = monotonic() + effective_timeout
         future: Future[dict[str, Any]] = Future()
         with self._state_lock:
             if self._closed or self._ws is None:
@@ -540,9 +568,8 @@ class PersistentProxyRpc:
             with self._state_lock:
                 self._pending.pop(request_id, None)
             raise
-        effective_timeout = self.timeout if timeout is None else timeout
         try:
-            return future.result(timeout=effective_timeout)
+            return future.result(timeout=max(0.0, deadline - monotonic()))
         except FutureTimeoutError as exc:
             with self._state_lock:
                 self._pending.pop(request_id, None)

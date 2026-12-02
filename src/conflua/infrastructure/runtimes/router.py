@@ -218,7 +218,17 @@ class RuntimeRouter:
         return self._adapter_for_session(thread_id).interrupt(thread_id)
 
     def resume_session(self, session_id: str, *, cwd: str | None = None) -> SessionInfo:
-        info = self._adapter_for_session(session_id).resume_session(session_id, cwd=cwd)
+        runtime = self.resolve_runtime(session_id)
+        try:
+            info = self.adapter(runtime).resume_session(session_id, cwd=cwd)
+        except SessionUnavailableError as exc:
+            if exc.phase is None:
+                exc.phase = "resolve_runtime"
+            if exc.session_id is None:
+                exc.session_id = session_id
+            if exc.runtime is None:
+                exc.runtime = runtime
+            raise
         self.register(info.id, info.runtime)
         return info
 
