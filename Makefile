@@ -10,12 +10,13 @@ RUFF_FORMAT_ARGS := $(if $(filter 1,$(fix)),.,--check .)
 WEB_LINT_SCRIPT := $(if $(filter 1,$(fix)),lint:fix,lint)
 WEB_FORMAT_SCRIPT := $(if $(filter 1,$(fix)),format:write,format)
 
-.PHONY: help deps install check test web doc desktop binary migrate webapi
+.PHONY: help deps install skill check test web doc desktop binary migrate webapi
 
 help:
 	@printf "Available targets:\n"
 	@printf "  make deps             Install locked backend and frontend dependencies\n"
 	@printf "  make install          Install CLI and publish the Conflua plugin to available clients\n"
+	@printf "  make skill            Overwrite files in installed Conflua plugin packages\n"
 	@printf "  make check [fix=1]    Check backend and frontend types, lint, and format; fix=1 applies fixes\n"
 	@printf "  make test             Run backend and frontend unit tests\n"
 	@printf "  make web              Start the Vite development server on port 9080\n"
@@ -30,11 +31,14 @@ deps:
 	cd web && $(PNPM) install --frozen-lockfile
 
 install:
-	uv run --locked python scripts/install.py plugin check
+	uv run --locked python scripts/install_plugin.py plugin check
 	uv tool install --editable . --force
 	conflua --help
-	uv run --locked python scripts/install.py plugin apply
+	uv run --locked python scripts/install_plugin.py plugin apply
 	@printf "Restart your agent sessions to load the installed MCP and skills.\n"
+
+skill:
+	uv run --no-project python scripts/refresh_plugin.py
 
 check:
 	uv run --locked mypy src tests

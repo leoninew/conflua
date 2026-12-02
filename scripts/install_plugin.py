@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """管理一个本地插件或独立 skill，并发布到 Claude、Codex、Grok。
 
-复制本文件到项目的 ``scripts/install.py`` 后，只修改顶部的项目配置区。
+复制本文件到项目的 ``scripts/install_plugin.py`` 后，只修改顶部的项目配置区。
 其余同步引擎逻辑保持原样；不要创建额外的 JSON 或配置模块。
 """
 

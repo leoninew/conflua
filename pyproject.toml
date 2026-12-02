@@ -58,7 +58,7 @@ packages = ["src/conflua"]
 line-length = 100
 target-version = "py312"
 # Vendored installer: only its marked project configuration is maintained here.
-extend-exclude = ["scripts/install.py"]
+extend-exclude = ["scripts/install_plugin.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
