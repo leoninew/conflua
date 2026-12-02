@@ -71,7 +71,7 @@
 
 .room-resize-handle:focus-visible {
   border-radius: 4px;
-  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
   outline-offset: -4px;
 }
 
@@ -100,7 +100,7 @@
     .conversation-search-button,
     .model-more
   ):focus-visible {
-  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
   outline-offset: 3px;
 }
 
@@ -201,7 +201,7 @@
   background: hsl(var(--foreground) / 0.04);
 }
 .sidebar-tree-item:focus-visible {
-  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
   outline-offset: -2px;
 }
 .sidebar-tree-item.is-active {
@@ -613,7 +613,7 @@
   outline: none;
 }
 .message:focus-visible .message-main {
-  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
   outline-offset: -1px;
 }
 .message:hover .message-main {
@@ -1151,7 +1151,7 @@
   pointer-events: none;
 }
 .composer-send-trigger:focus-visible {
-  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
   outline-offset: 3px;
 }
 .composer-send-button {
@@ -1932,7 +1932,7 @@
   .room-mobile-navigation-toggle:focus-visible,
   .room-navigation-drawer button:focus-visible,
   .room-navigation-drawer a:focus-visible {
-    outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+    outline: 1px solid hsl(var(--muted-foreground) / 0.7);
     outline-offset: -2px;
   }
 }

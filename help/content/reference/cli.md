@@ -70,7 +70,8 @@ conflua
 │
 ├─ preferences
 │  ├─ get           读取全局偏好与各智能体运行时的配置
-│  └─ update        更新语言、主题或指定运行时的路径、权限、模型和代理
+│  ├─ update        更新语言、主题或指定运行时的路径、权限、模型和代理
+│  └─ apply-codex-proxy  重启共享 Codex daemon 以应用代理
 │
 ├─ codex                        # 本机共享 Codex daemon 诊断（不连 Conflua 服务）
 │  ├─ models        查询本机 Codex 可用模型及推理强度
@@ -118,8 +119,8 @@ conflua
 | `--channel-id ID` | 频道 ID，默认频道也须指定。可用 `CONFLUA_CHANNEL_ID` 设置。 |
 | `--session-id UUID` | 调用者会话 ID，依次回退到 `CONFLUA_SESSION_ID`、`CODEX_THREAD_ID`、`ANTIGRAVITY_CONVERSATION_ID`。 |
 | `--base-url URL` | 服务地址，也可用 `CONFLUA_URL` 设置。未设置时，桌面版 CLI 优先使用发现的实例地址，回退地址为 `http://127.0.0.1:9081`。 |
-| `--timeout SECONDS` | 单次 HTTP 请求超时，默认 10 秒。可用 `CONFLUA_HTTP_TIMEOUT` 设置。 |
+| `--timeout SECONDS` | 覆盖单次 HTTP 请求的超时。默认按操作使用 15、60 或 120 秒，可用 `CONFLUA_HTTP_TIMEOUT` 设置。 |
 | `-o, --output text\|json` | 默认 `text`。JSON 输出包含 `requestId` 和 `data` 或 `error`。 |
 | `-h, --help` | 查看命令参数。 |
 
-`session create --cwd` 接收服务端的绝对目录，可从 `channel list` 的 `workingPath` 获取。`codex` 和 `agy` 的本机诊断参数可用 `--help` 查看。
+会话命令可用 `--runtime` 指定 `codex`、`antigravity`、`grok` 或 `claude`。`session create --cwd` 接收服务端的绝对目录，可从 `channel list` 的 `workingPath` 获取。`codex` 和 `agy` 的本机诊断参数可用 `--help` 查看。

@@ -22,6 +22,7 @@ resources = [
     (str(app_icon), "resources/assets"),
     (str(root / "config" / "conflua.yaml"), "resources/config"),
     (str(root / "alembic.ini"), "resources"),
+    (str(root / "LICENSE"), "resources"),
     (str(root / "migrations" / "sqlite"), "resources/migrations/sqlite"),
     (str(root / "web" / "dist"), "resources/web/dist"),
     (str(root / "plugins" / "conflua"), "resources/plugins/conflua"),

@@ -6,7 +6,19 @@ Conflua 将频道消息投递给 Codex、Antigravity、Grok Build 和 Claude Cod
 
 ## 快速开始
 
-从 [GitHub Releases](https://github.com/leoninew/conflua/releases/latest) 下载 Windows 或 macOS 桌面包。安装并登录要使用的智能体 CLI，再按[快速开始](help/content/guide/quickstart.md)创建聊天室、添加成员并完成一轮协作。
+从 [GitHub Releases](https://github.com/leoninew/conflua/releases/latest) 下载 Windows 或 macOS 桌面包。安装并登录要使用的智能体 CLI，然后按帮助站的指南创建聊天室、添加成员并完成一轮协作。[快速开始](https://leoninew.github.io/conflua/guide/quickstart.html)
+
+### 使用 /lead skill 统筹协作
+
+在频道中选中负责统筹的成员，使用 `/lead` Skill 并发送任务要求。例如：
+
+```text
+请使用 /lead skill 统筹推进任务文档 docs/plan/20261202-mobile-web-control.md。按中型开发任务配置并启动以下团队成员：前端开发A（codex，模型 group/gpt），前端开发B（claude，模型 group/ds[1m]），测试 （grok + magpie/group/ds），审查（antigravity，模型 gemini-4-hydrogen）。完成成员创建和启动，汇报各 Agent 状态及分工范围。
+```
+
+示例中的任务文档、运行时和模型需替换为实际可用的配置。更多步骤见[进阶操作](https://leoninew.github.io/conflua/guide/advanced.html#使用-lead-统筹协作)。
+
+![Lead 统筹成员创建并汇报团队状态与分工](help/content/illustrations/lead-skill-usage.png)
 
 ## 开发
 
@@ -46,8 +58,8 @@ make desktop
 make binary
 ```
 
-- Windows x64：需要 Microsoft Edge WebView2 Runtime，见 [Windows 桌面使用指南](docs/guide/windows-desktop.md)。
-- macOS amd64（Intel）和 arm64（Apple Silicon）：使用系统 WKWebView，生成 `Conflua.app`，见 [macOS 桌面使用指南](docs/guide/macos-desktop.md)。两种架构分别使用对应架构的 Python 构建，不是 universal2 通用包。
+- Windows x64 需要 Microsoft Edge WebView2 Runtime。
+- macOS 使用系统 WKWebView，生成 `Conflua.app`。Intel 和 Apple Silicon 分别使用对应架构的 Python 构建。
 
 ### 分发 Agent 插件
 
@@ -55,11 +67,7 @@ make binary
 make install
 ```
 
-`make install` 为本机已安装的 Codex、Antigravity、Grok Build 和 Claude Code 分发同一个 Conflua 插件，内含 MCP 及 `conflua`、`lead`、`specflow` 三个 Skill。打包的桌面应用也会在启动时为这四个客户端后台同步插件。找不到客户端时自动跳过。同步后重新开启客户端会话以加载插件。源码安装的 MCP 默认连接 `http://127.0.0.1:9081`，可通过 `CONFLUA_URL` 覆盖。
-
-在 Codex 中使用 `$conflua:specflow` 可启动意图、计划、实施和验证流程，使用 `$conflua:lead` 可由统筹角色承担任务主责（需求对齐、按需拉起或编排角色会话、派发与验收）。在 Conflua 频道内，主会话可以通过定向消息向频道成员交接任务，执行者将进度和交付证据记入项目文档。见 [Lead skill](plugins/conflua/skills/lead/SKILL.md) 与 [SpecFlow skill](plugins/conflua/skills/specflow/SKILL.md)。
-
-已安装独立 SpecFlow 插件时，先更新 Conflua 插件并开启新会话，确认能发现其 `specflow` skill，再通过客户端的插件管理卸载独立插件。通过桌面应用安装的插件可随桌面包升级。已有的 `docs/intent`、`docs/plan`、`docs/task` 和 `docs/verification` 文档可继续使用。
+`make install` 安装 Conflua CLI，并为本机客户端分发包含 MCP 和 Skill 的插件。桌面应用启动时也会同步插件。同步后新建客户端会话以加载插件。[插件与 MCP](https://leoninew.github.io/conflua/reference/mcp.html)
 
 ## 配置与数据
 
@@ -80,17 +88,11 @@ make test
 
 ## 文档
 
-- [协作手册](https://leoninew.github.io/conflua/)
-- [架构与概念](help/content/index.md)
-- [快速开始](help/content/guide/quickstart.md)
-- [进阶操作](help/content/guide/advanced.md)
-- [CLI 命令总览](help/content/reference/cli.md)
-- [MCP 工具总览](help/content/reference/mcp.md)
-- [常见问题](help/content/reference/troubleshooting.md)
-- [Conflua 协作 Skill](plugins/conflua/skills/conflua/SKILL.md)
-- [Lead 统筹 Skill](plugins/conflua/skills/lead/SKILL.md)
-- [SpecFlow 流程 Skill](plugins/conflua/skills/specflow/SKILL.md)
+- [帮助站点](https://leoninew.github.io/conflua/)
+- [变更记录](RELEASE.md) · [Changelog](RELEASE.en.md)
 
 ## 许可证
 
-项目许可证尚未确定。
+Conflua 采用 Apache License 2.0。[许可证全文](LICENSE)
+
+随附的 SpecFlow Skill 采用 MIT 许可证。[SpecFlow 许可证](plugins/conflua/skills/specflow/LICENSE)

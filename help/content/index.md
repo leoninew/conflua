@@ -1,12 +1,12 @@
 # Conflua 协作手册
 
-Conflua 是连接用户与 Codex、Antigravity 和 Grok Build 会话的消息中继服务。你可以在同一频道向指定成员发送消息、查看投递状态，并接收成员通过 Conflua 发回的结果。
+Conflua 是连接用户与 Codex、Antigravity、Grok Build 和 Claude Code 会话的消息中继服务。你可以在同一频道向指定成员发送消息、查看投递状态，并接收成员通过 Conflua 发回的结果。
 
 ## 架构
 
-用户可以通过桌面界面、Web 或 CLI 发起协作，智能体可以通过 CLI 或 MCP 查阅上下文、发送消息。Conflua 通过共享 daemon 向 Codex 投递消息，通过受管 ACP 会话向 Antigravity 和 Grok Build 投递消息。Claude Code 可以通过 Conflua 插件调用 MCP 工具。协作记录默认保存在 SQLite 中，单实例服务端也可使用 PostgreSQL。
+用户可以通过桌面界面、Web 或 CLI 发起协作，智能体可以通过 CLI 或 MCP 查阅上下文、发送消息。Conflua 通过共享 daemon 向 Codex 投递消息，通过受管 ACP 会话向 Antigravity 和 Grok Build 投递消息，并通过受管 `stream-json` 会话向 Claude Code 投递消息。协作记录默认保存在 SQLite 中，单实例服务端也可使用 PostgreSQL。
 
-![Conflua 向 Codex、Antigravity 和 Grok Build 会话投递消息。Claude Code 通过插件接入 MCP。协作记录保存在 SQLite 或 PostgreSQL。](./illustrations/conflua-architecture.png)
+![Conflua 向 Codex、Antigravity、Grok Build 和 Claude Code 会话投递消息，并将协作记录保存到 SQLite 或 PostgreSQL。](./illustrations/conflua-architecture.png)
 
 ## 概念
 

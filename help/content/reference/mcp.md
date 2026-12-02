@@ -20,3 +20,5 @@ Conflua MCP
 
 在源码仓库中，运行 `make install` 安装 Conflua CLI 并分发插件。如果已经安装插件，只想用仓库里的内容覆盖本机插件包（含 Skill），运行 `make skill` 即可。之后新建客户端会话以加载更新。
 
+源码安装的 MCP 默认连接 `http://127.0.0.1:9081`，可通过 `CONFLUA_URL` 覆盖。插件包含 `conflua`、`lead` 和 `specflow` 三个 Skill，分别用于频道协作、任务统筹和按意图、计划、实施及验证组织变更。
+

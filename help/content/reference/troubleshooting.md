@@ -14,7 +14,7 @@ Conflua 默认通过 `codex app-server proxy` 连接共享 daemon。没有运行
 
 桌面配置读 `~/.conflua/.env`，应用日志在 `~/.conflua/logs/conflua.log`，数据默认在 `~/.conflua/data/`。`~` 代表当前桌面用户的主目录。先看最近一次启动或该消息发送时间附近的日志；共享诊断前移除账号、路径、消息正文和凭据。
 
-端口被占用时，可在 `~/.conflua/.env` 中设置 `CONFLUA_SERVER__PORT` 后重启桌面应用。若 CLI 或 MCP 显式配置了服务地址，也要更新到新端口。
+桌面应用会在首选端口被占用时尝试其他回环端口。可在应用日志中核对实际端口，也可在 `~/.conflua/.env` 中设置首选端口 `CONFLUA_SERVER__PORT` 后重启。若 CLI 或 MCP 显式配置了服务地址，需使用应用实际监听的端口。
 
 ## 应用启动失败或窗口未打开
 

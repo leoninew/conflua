@@ -107,7 +107,7 @@
 }
 
 .member-terminal-drawer button:focus-visible {
-  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
   outline-offset: 2px;
 }
 

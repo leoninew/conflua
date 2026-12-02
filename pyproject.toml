@@ -7,6 +7,8 @@ name = "conflua"
 version = "0.99.1"
 description = "Agent collaboration message relay service."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
   "alembic>=1.14,<2",

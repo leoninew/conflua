@@ -2,6 +2,46 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-02
+
+- Claude Code can run as a channel member. Conflua can create, bind, and resume its sessions, deliver messages, change models, and interrupt turns.
+- Resume can unarchive and load the original Codex session when the shared daemon supports unarchiving. For partial or unconfirmed results, the Web interface prompts users to refresh and check session status.
+- The Conflua plugin adds the Lead skill for coordinating tasks. From the source repository, `make skill` refreshes installed plugin packages separately.
+
+Commits: `c1d0a06`, `fc2c973`, `d858e6f`, `1eac729`.
+
+## 2026-12-01
+
+- Added support for managed Grok Build sessions. Messages wait in Conflua while a turn is running. Existing sessions can be resumed by their original ID.
+- Single-instance servers can use PostgreSQL. SQLite remains the default, and switching backends leaves existing data in the original database. See the [migration guide](migrations/README.md#postgresql-服务端).
+- The Conflua plugin bundles the SpecFlow skill. Type `/` in the Web composer to open the skill picker. The send button is disabled until the message has content and recipients.
+- The desktop exit dialog defaults to keeping sessions open and offers an option to close active sessions. After the app exits, CLI and MCP clients report that they should wait for it to reopen.
+
+Commits: `914e741`, `263fd6d`, `07dc33a`, `c77f326`, `fd0df82`, `dd0d8a9`.
+
+## 2026-11-30
+
+- The desktop app syncs the Conflua plugin to installed clients in the background and tries other loopback ports if its preferred port is unavailable. The CLI can discover a running desktop instance when no server address is configured.
+- HTTPS proxy settings can be configured per runtime. Use Restart and Apply to apply changes to the shared Codex daemon.
+- Exiting the desktop app or deleting a room in Web can close sessions that have no other active bindings.
+
+Commits: `485d125`, `fa7d9aa`, `3afa057`, `6af78f0`.
+
+## 2026-11-29
+
+- Users can resume offline members' original sessions, rename Codex sessions, configure allowed models per runtime, and inspect read-only terminal output from member details.
+- Archiving a channel can close sessions with no other channel bindings while keeping message history.
+
+Commits: `e061807`, `5c9a939`, `2575119`, `874d2b9`, `ecd0040`.
+
+## 2026-11-28
+
+- Added the Antigravity ACP runtime. Codex and Antigravity members can work in the same channel, and the runtime can be selected when creating or binding a session.
+- Settings use a side navigation and save changes automatically. New sessions can use a reasoning effort supported by their model.
+- SQLite migrations were consolidated into a multi-runtime baseline. For databases on earlier revisions, follow the current upgrade guidance in the [migration guide](migrations/README.md#sqlite-当前基线与历史数据).
+
+Commits: `f42187a`, `55d1a1f`, `325d2cb`, `65e6c9f`.
+
 ## 2026-11-27
 
 - Codex sessions created by Conflua now default to full filesystem access without approval prompts. Sessions that have not been persisted and cannot be archived are recognized as not needing to be closed.
@@ -22,7 +62,7 @@ Commits: `67a1515`, `d6ace63`, `e747fde`.
 
 - A session can be created with a chosen model in the shared Codex daemon and added to the target channel as a member.
 - CLI and MCP now cover more room and channel management operations, member turn interruption and model switching, batch retrieval of message updates, clearing pending deliveries for a single message, and uploading images or retrieving their URLs.
-- Removed topics, subscriptions, topic templates, topic read positions, and preset roles. Publishing now requires explicit member targets. The upgrade removes this legacy data while retaining message bodies, actual recipients, delivery records, and session bindings. See the [migration guide](migrations/README.md#话题和角色清理迁移).
+- Removed topics, subscriptions, topic templates, topic read positions, and preset roles. Publishing now requires explicit member targets. The migration at the time removed this legacy data while retaining message bodies, actual recipients, delivery records, and session bindings. For upgrades to the current version, see the [migration guide](migrations/README.md#sqlite-当前基线与历史数据).
 
 Commits: `d71ce80`, `72404c6`, `6b96615`.
 

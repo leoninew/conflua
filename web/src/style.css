@@ -131,7 +131,7 @@
 }
 .app-brand:focus-visible {
   border-radius: 6px;
-  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
   outline-offset: 4px;
 }
 
@@ -311,7 +311,7 @@
 .room-tab:focus-visible,
 .room-tab-grip:focus-visible,
 .room-tab-menu-button:focus-visible {
-  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
   outline-offset: -2px;
 }
 .room-navigation-state {
@@ -354,7 +354,7 @@
 }
 .room-navigation-action:focus-visible {
   opacity: 1;
-  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
   outline-offset: -2px;
 }
 .room-navigation-action svg {
@@ -394,7 +394,7 @@
 .app-toast:focus-visible,
 .app-toast-viewport:focus-visible,
 .app-toast-close:focus-visible {
-  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
   outline-offset: 2px;
 }
 .app-button:disabled {
@@ -801,7 +801,7 @@
     .app-clear-button,
     .app-select-trigger
   ):focus-visible {
-  outline: 1px dashed hsl(var(--muted-foreground) / 0.7);
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
   outline-offset: 2px;
 }
 .app-input-control:focus-visible {

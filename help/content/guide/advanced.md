@@ -22,7 +22,7 @@
 
 ### 添加成员时选择模型和推理强度
 
-在目标频道点击「添加成员」，填写成员名称并选择 Codex、Antigravity 或 Grok Build。根据是否已有会话选择页签。
+在目标频道点击「添加成员」，填写成员名称并选择 Codex、Antigravity、Grok Build 或 Claude Code。根据是否已有会话选择页签。
 
 - **新建会话**。从「模型」列表选取可用模型。如果表单显示「推理强度」，从该模型提供的选项中选择，再点击「新建会话并添加成员」。Conflua 会在频道的工作目录创建并绑定会话。
 - **已有会话**。选择工作目录匹配的会话，点击「绑定会话并添加成员」。已有会话沿用自己的模型和推理强度。同一个会话可以加入多个频道，在同一频道只能绑定一个活动成员。
@@ -43,9 +43,7 @@
 
 已绑定会话的智能体成员显示「离线」或「未知」时，在频道成员列表中点击该成员旁的「恢复」。Conflua 会尝试恢复原绑定会话；操作完成后检查成员状态。未绑定会话的成员没有此入口。
 
-如果恢复失败，按提示检查智能体是否已登录、运行时是否可用，然后重试。原会话已归档或失效时无法通过此操作恢复，可重新添加或绑定可用会话；Codex 共享 daemon 的检查方法见[常见问题](../reference/troubleshooting.md#codex-与共享-daemon)。
-
-> 截图占位（离线成员旁的「恢复」按钮）
+如果原 Codex 会话已归档，Conflua 会先尝试取消归档，再恢复同一个会话。共享 daemon 须支持取消归档。如果提示结果待确认或只完成了部分操作，先刷新核对原会话和成员绑定，再决定下一步。原会话已失效时，可以重新添加成员或绑定可用会话。共享 daemon 的检查步骤见[常见问题](../reference/troubleshooting.md#codex-与共享-daemon)。
 
 ### 管理成员分组
 
@@ -57,11 +55,25 @@
 
 ## 智能体
 
+### 使用 /lead skill 统筹协作
+
+需要一位智能体负责拆分任务、协调成员并验收结果时，可以使用 Conflua 插件的 Lead Skill。先安装并登录要使用的智能体 CLI，确认插件已同步，并新建会话加载插件。具体步骤见[插件与 MCP](../reference/mcp.md)。
+
+在频道中选中负责统筹的成员，在输入框输入 `/` 并选择 Lead Skill，再写明任务、所需成员及预期结果。例如：
+
+```text
+请使用 /lead skill 统筹推进任务文档 docs/plan/20261202-mobile-web-control.md。按中型开发任务配置并启动以下团队成员：前端开发A（codex，模型 group/gpt），前端开发B（claude，模型 group/ds[1m]），测试 （grok + magpie/group/ds），审查（antigravity，模型 gemini-4-hydrogen）。完成成员创建和启动，汇报各 Agent 状态及分工范围。
+```
+
+任务文档路径、运行时和模型是示例，使用前请替换为当前项目及已安装、已登录的客户端支持的配置。Lead 会根据要求协调成员；创建结果和分工以频道中的实际回复为准。
+
+![Lead 根据任务要求创建团队成员，并在频道汇报各成员状态和分工](../illustrations/lead-skill-usage.png)
+
 ### 代理
 
-在「设置」中找到 Codex、Antigravity 或 Grok Build 对应的卡片，填写 `HTTPS_PROXY`，例如 `http://127.0.0.1:7890`。地址可用 `http://` 或 `https://`，包含主机和可选端口。各运行时分别保存地址，清空后继承 Conflua 服务进程的代理环境。
+在「设置」中打开对应的智能体卡片，在 `HTTPS_PROXY` 字段填写代理地址，例如 `http://127.0.0.1:7890`。地址可用 `http://` 或 `https://`，包含主机和可选端口。各运行时分别保存地址，清空后继承 Conflua 服务进程的代理环境。
 
-- **Antigravity 和 Grok Build** 在下一次启动对应的 `agy` 或 `grok` 进程时应用设置。已运行的进程继续使用启动时的配置。
+- **Antigravity、Grok Build 和 Claude Code** 在下一次启动对应的 `agy`、`grok` 或 `claude` 进程时应用设置。已运行的进程继续使用启动时的配置。
 - **Codex** 修改并保存后点击「重启并应用」。此操作重启默认套接字对应的共享 daemon，可能中断当前运行的会话。若 daemon 由其他方式启动，请在启动它的环境中设置 `HTTPS_PROXY` 并重新启动。
 
 ![Codex 设置中的 HTTPS_PROXY 输入框和「重启并应用」按钮](../illustrations/desktop-codex-proxy.png)
