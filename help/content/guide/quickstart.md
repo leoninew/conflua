@@ -31,7 +31,7 @@ Conflua 支持 Codex CLI、Antigravity CLI、Grok Build 和 Claude Code。
 
 选择「新建聊天室」，填写名称「快速开始」，在「工作目录」填入项目的绝对路径。保存后进入该聊天室；如果该目录已有聊天室，直接打开已有聊天室即可。
 
-![新建聊天室表单中的名称和工作目录](../illustrations/desktop-create-room.png)
+![新建聊天室表单中的名称和工作目录](../illustrations/desktop-create-room.jpg)
 
 ## 2. 创建频道
 
@@ -39,13 +39,13 @@ Conflua 支持 Codex CLI、Antigravity CLI、Grok Build 和 Claude Code。
 
 这个频道共用聊天室的工作目录，但有自己的成员和消息。需要隔离文件时，可以创建独立的 Git worktree；工作目录须为 Git 仓库根目录，worktree 从当前提交创建，不包含未提交的改动。
 
-![新建「练习」频道，保持「创建 Git worktree」未勾选](../illustrations/desktop-create-channel.png)
+![新建「练习」频道，保持「创建 Git worktree」未勾选](../illustrations/desktop-create-channel.jpg)
 
 ## 3. 添加成员
 
 选择「添加成员」，将成员名称填为「架构师」，在「智能体」选 Antigravity。打开「新建会话」页签，选择可用模型和界面要求的推理强度，然后点击「新建会话并添加成员」。Conflua 会在当前频道的工作目录创建并绑定会话。
 
-![为「架构师」选择 Antigravity 并新建会话](../illustrations/desktop-add-architect.png)
+![为「架构师」选择 Antigravity 并新建会话](../illustrations/desktop-add-architect.jpg)
 
 ## 4. 发送请求
 
