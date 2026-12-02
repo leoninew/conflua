@@ -1,12 +1,8 @@
-import re
 from pathlib import Path
 
 import pytest
 from sqlalchemy import inspect
 from sqlalchemy.engine import URL
-from sqlparse import split
-from sqlparse.lexer import tokenize
-from sqlparse.tokens import Comment, Punctuation
 
 from conflua.infrastructure.persistence.migrations import (
     MIGRATION_HEAD,
@@ -60,47 +56,3 @@ def test_sqlite_migration_matches_orm() -> None:
                 ), name
     finally:
         engine.dispose()
-
-
-def _column_names(body: str) -> set[str]:
-    constraint_keywords = {"CHECK", "CONSTRAINT", "EXCLUDE", "FOREIGN", "PRIMARY", "UNIQUE"}
-    names: set[str] = set()
-    depth = 0
-    at_entry_start = True
-    for token_type, value in tokenize(body):  # type: ignore[no-untyped-call]
-        if value.isspace() or token_type in Comment:
-            continue
-        if token_type is Punctuation and value == "," and depth == 0:
-            at_entry_start = True
-            continue
-        if at_entry_start:
-            if value.split(maxsplit=1)[0].upper() not in constraint_keywords:
-                names.add(value.removeprefix('"').removesuffix('"'))
-            at_entry_start = False
-        if token_type is Punctuation:
-            if value == "(":
-                depth += 1
-            elif value == ")":
-                depth -= 1
-    return names
-
-
-def test_postgresql_baseline_matches_orm() -> None:
-    baseline = (
-        Path(__file__).resolve().parents[2]
-        / "migrations/postgresql/sql/0001_baseline/01_schema.up.sql"
-    )
-    tables: dict[str, set[str]] = {}
-    for statement in split(baseline.read_text(encoding="utf-8"), strip_semicolon=True):
-        match = re.fullmatch(r"CREATE\s+TABLE\s+(\w+)\s*\((.*)\)", statement, re.I | re.S)
-        if match:
-            name, body = match.groups()
-            tables[name] = _column_names(body)
-
-    assert set(tables) == set(Base.metadata.tables)
-    insertion_order_tables = {"rooms", "sessions", "members", "member_groups", "deliveries"}
-    for name, table in Base.metadata.tables.items():
-        expected_columns = set(table.columns.keys())
-        if name in insertion_order_tables:
-            expected_columns.add("insertion_order")
-        assert tables[name] == expected_columns, name

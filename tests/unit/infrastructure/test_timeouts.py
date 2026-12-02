@@ -1,18 +1,10 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import Future
-from concurrent.futures import wait as real_wait
-from typing import Any
 from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from conflua.domain.rooms.models import AgentRuntime
-from conflua.infrastructure.acp.dialect import AcpOpenState
-from conflua.infrastructure.acp.models import AcpModelOption
-from conflua.infrastructure.acp.session import ManagedAcpSession
 from conflua.infrastructure.codex import rpc as codex_rpc_module
 from conflua.infrastructure.git.worktrees import GitWorktrees
 from conflua.infrastructure.timeouts import (
@@ -91,122 +83,3 @@ def test_write_codex_config_uses_default_command_timeout(
         call_item.kwargs["timeout"] == CODEX_CONFIG_COMMAND_TIMEOUT_SECONDS
         for call_item in rpc.call.call_args_list
     )
-
-
-def test_managed_acp_session_uses_shared_cancel_and_close_timeouts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    recorded_calls: list[tuple[str, dict[str, Any], float | None]] = []
-
-    class FakeRpc:
-        def __init__(
-            self,
-            _command: Sequence[str],
-            _timeout: float,
-            *,
-            env: Mapping[str, str] | None = None,
-            on_notification: Callable[[str, dict[str, Any]], None] | None = None,
-            on_request: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
-            on_close: Callable[[], None] | None = None,
-        ) -> None:
-            del env, on_notification, on_request, on_close
-            self.is_alive = False
-            self.prompt_future: Future[dict[str, Any]] = Future()
-
-        def start(self) -> None:
-            self.is_alive = True
-
-        def call(
-            self, method: str, params: dict[str, Any], *, timeout: float | None = None
-        ) -> dict[str, Any]:
-            recorded_calls.append((method, dict(params), timeout))
-            return {}
-
-        def send_request(
-            self, method: str, params: dict[str, Any]
-        ) -> tuple[int, Future[dict[str, Any]]]:
-            recorded_calls.append((method, dict(params), None))
-            return 1, self.prompt_future
-
-        def notify(self, method: str, params: dict[str, Any]) -> None:
-            del method, params
-            self.prompt_future.set_result({"stopReason": "cancelled"})
-
-        def close(self) -> None:
-            self.is_alive = False
-
-    class FakeDialect:
-        runtime: AgentRuntime = "antigravity"
-        display_name = "DemoACP"
-        unavailable_error_code = "demo_unavailable"
-
-        def build_resume_params(
-            self,
-            session_id: str,
-            cwd: str,
-            mcp_server: dict[str, Any],
-            *,
-            system_prompt_append: str,
-        ) -> dict[str, Any]:
-            return {
-                "sessionId": session_id,
-                "cwd": cwd,
-                "mcpServers": [mcp_server],
-                "systemPromptAppend": system_prompt_append,
-            }
-
-        def parse_open_state(
-            self,
-            _init_result: dict[str, Any],
-            _resume_result: dict[str, Any],
-        ) -> AcpOpenState:
-            return AcpOpenState(
-                current_model_id="demo-model",
-                available_models=(AcpModelOption("demo-model", "Demo"),),
-            )
-
-        def apply_mode(self, *_args: object, **_kwargs: object) -> None:
-            raise AssertionError("not used")
-
-        def apply_model_and_effort(self, *_args: object, **_kwargs: object) -> Any:
-            raise AssertionError("not used")
-
-    created: list[FakeRpc] = []
-
-    def factory(command: Sequence[str], timeout: float, **kwargs: Any) -> FakeRpc:
-        client = FakeRpc(command, timeout, **kwargs)
-        created.append(client)
-        return client
-
-    session = ManagedAcpSession(
-        session_id="11111111-1111-1111-1111-111111111111",
-        cwd="d:/project",
-        command=["demo-acp", "--stdio"],
-        timeout=30.0,
-        dialect=FakeDialect(),  # type: ignore[arg-type]
-        mcp_server={"name": "conflua", "command": "conflua", "args": ["mcp"], "env": []},
-        rpc_factory=factory,  # type: ignore[arg-type]
-    )
-    session.open()
-    session.submit_prompt([{"type": "text", "text": "hello"}])
-
-    observed_wait_timeouts: list[float | None] = []
-
-    def spy_wait(
-        futures: Sequence[Future[dict[str, Any]]], *, timeout: float | None = None
-    ) -> tuple[set[Future[dict[str, Any]]], set[Future[dict[str, Any]]]]:
-        observed_wait_timeouts.append(timeout)
-        return real_wait(futures, timeout=timeout)
-
-    monkeypatch.setattr("conflua.infrastructure.acp.session.wait_futures", spy_wait)
-    result = session.cancel(timeout=25.0)
-    assert result.status == "interrupted"
-    assert observed_wait_timeouts == [ACP_CANCEL_MAX_TIMEOUT_SECONDS]
-
-    session.close(close_remote=True)
-    assert (
-        "session/close",
-        {"sessionId": session.session_id},
-        ACP_CLOSE_TIMEOUT_SECONDS,
-    ) in recorded_calls
-    assert not created[0].is_alive

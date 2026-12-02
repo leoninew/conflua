@@ -125,7 +125,7 @@ ORM 映射持久化业务表，消息能力引用保存在 `messages.capabilitie
 - 基础设施测试验证 DTO/ORM 转换、序列化、事务提交/回滚编排和 RPC 输入输出，数据库会话及 RPC 均使用替身。
 - 前端单测在 Node 环境验证 Store、composable 的状态与数据转换、API 请求编码和错误契约，外部 API 和浏览器存储使用替身；不挂载 Vue 组件、不操作 DOM。
 
-- 持久层基线只验证迁移与 ORM 元数据一致性，以及替身无法验证的仓储 SQL 和 `UPDATE ... RETURNING`。持久层集成测试仅使用内存 SQLite，禁止创建磁盘数据库文件。PostgreSQL DDL 做静态校验。用例准备、执行和清理合计控制在 1 秒内。准入细则见 [持久层集成测试说明](../../tests/integration/README.md)。
+- 持久层基线只验证迁移与 ORM 元数据一致性，以及替身无法验证的仓储 SQL 和 `UPDATE ... RETURNING`。持久层集成测试仅使用内存 SQLite，禁止创建磁盘数据库文件。用例准备、执行和清理合计控制在 1 秒内。准入细则见 [持久层集成测试说明](../../tests/integration/README.md)。
 
 新增测试只覆盖正向路径。禁止 HTTP、WebSocket、CLI、MCP 接口测试、端到端测试、外部子进程、网络、Git 和打包测试，禁止重复验证已有单测覆盖的应用编排。
 

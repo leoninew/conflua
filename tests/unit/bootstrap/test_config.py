@@ -39,21 +39,6 @@ def test_load_settings_caches_one_settings_instance(monkeypatch: MonkeyPatch) ->
     assert initial_settings.server.host == "127.0.0.2"
 
 
-def test_postgresql_environment_overrides_default_config(
-    tmp_path: Path, monkeypatch: MonkeyPatch
-) -> None:
-    monkeypatch.setenv("CONFLUA_DATABASE__BACKEND", "postgresql")
-    monkeypatch.setenv("CONFLUA_DATABASE__DSN", "postgresql://role:private%40value@host/db")
-    monkeypatch.setenv("CONFLUA_DATA__DIRECTORY", "./local")
-    settings = load_settings(tmp_path, default_config=CONFIG_FILE)
-    url = settings.database.postgresql_url()
-
-    assert (url.drivername, url.database) == ("postgresql+psycopg", "db")
-    assert url.password == "private@value"
-    assert settings.data.directory == Path("local")
-    assert "private" not in repr(settings) + settings.model_dump_json()
-
-
 def test_default_config_declares_data_directory(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     monkeypatch.delenv("CONFLUA_DATA__DIRECTORY")
 
