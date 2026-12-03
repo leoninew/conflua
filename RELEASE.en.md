@@ -2,6 +2,18 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-03
+
+- Web, CLI, and MCP users can create and assign channel tasks, update their status, and organize subtasks and prerequisites. The Web task view links to prerequisites and source messages. For completed or cancelled tasks with timing data, it shows the elapsed time from the first start to the latest closure.
+- In the desktop app, users can browse for a workspace directory when creating or editing a room and select an agent executable in Settings. When changing a path, the system dialog opens in the directory for the current path or its nearest existing parent. The Windows desktop app also supports right-click context menus.
+- Users can set their own display name in Settings and clear it to restore the default. On mobile, the menu provides access to room switching and management.
+- The Web interface refreshes less often when channels are idle. Session status changes reach every channel in the room where that session is bound.
+- SQLite and PostgreSQL now use a single connection URL. Deployments using custom database settings from a previous version need to update their connection configuration when upgrading. For steps, see the [migration guide](migrations/README.md).
+- Server operators can adjust message and image size limits and other runtime settings in one place.
+- Run `conflua --version` to check the installed CLI version.
+
+Commits: `8ce8b7d`, `7575cf7`, `3d1e45f`, `b2d6367`, `8fce31d`, `e371f26`, `23d5b1b`, `2812782`, `0cbcf39`, `1338840`, `f556f3a`.
+
 ## 2026-12-02
 
 - Claude Code can run as a channel member. Conflua can create, bind, and resume its sessions, deliver messages, change models, and interrupt turns.
