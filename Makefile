@@ -27,14 +27,15 @@ help:
 	@printf "  make webapi           Start the FastAPI development server on port 9081\n"
 
 deps:
-	uv sync --all-groups --locked
+	uv sync --all-groups --all-extras --locked
 	cd web && $(PNPM) install --frozen-lockfile
+	cd help && $(PNPM) install --frozen-lockfile
 
 install:
-	uv run --locked python scripts/install_plugin.py plugin check
-	uv tool install --editable . --force
-	conflua --help
-	uv run --locked python scripts/install_plugin.py plugin apply
+	uv run --locked --no-sync python scripts/install_plugin.py plugin check
+	uv run --locked --no-sync python scripts/install_cli.py $(if $(filter 1 true yes,$(force)),--force,)
+	conflua --version
+	uv run --locked --no-sync python scripts/install_plugin.py plugin apply
 	@printf "Restart your agent sessions to load the installed MCP and skills.\n"
 
 skill:
@@ -57,22 +58,20 @@ web:
 	cd web && $(PNPM) exec vite --mode "$(profile)"
 
 doc:
-	cd help && $(PNPM) install --frozen-lockfile
 	cd help && $(PNPM) run dev --host 127.0.0.1 --port 9083 --strictPort
 
 desktop:
 	cd web && $(PNPM) build
-	uv run --locked --extra desktop python -m conflua.desktop
+	uv run --locked --no-sync python -m conflua.desktop
 
 binary:
-	uv sync --all-groups --locked --extra desktop
-	cd web && $(PNPM) install --frozen-lockfile && $(PNPM) build
+	cd web && $(PNPM) build
 	uv run --locked --no-sync pyinstaller --noconfirm --clean --distpath dist --workpath build/pyinstaller packaging/conflua.spec
 	uv run --locked --no-sync python scripts/binary.py
 
 migrate webapi: export CONFLUA_PROFILE = $(profile)
 migrate:
-	uv run --locked python -m conflua.migrate
+	uv run --locked --no-sync python -m conflua.migrate
 
 webapi:
-	uv run --locked python -m conflua.server
+	uv run --locked --no-sync python -m conflua.server

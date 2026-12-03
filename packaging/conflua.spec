@@ -1,5 +1,5 @@
 import platform
-import tomllib
+import re
 from pathlib import Path
 
 from PyInstaller.compat import is_darwin, is_win
@@ -55,7 +55,11 @@ executable = EXE(
 )
 contents = (executable, desktop.binaries, desktop.datas)
 if is_darwin:
-    version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    init_text = (root / "src" / "conflua" / "__init__.py").read_text(encoding="utf-8")
+    version_match = re.search(r'^__version__\s*=\s*"([^"]+)"', init_text, re.MULTILINE)
+    if version_match is None:
+        raise SystemExit("Could not read __version__ from src/conflua/__init__.py")
+    version = version_match.group(1)
     BUNDLE(
         *contents,
         name="Conflua.app",

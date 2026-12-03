@@ -7,7 +7,9 @@ import pytest
 from click.testing import CliRunner
 from fastapi import FastAPI, Request
 
+from conflua import __version__
 from conflua.application.errors.members import SessionUnavailableError
+from conflua.interfaces.cli import main as cli_main
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.cmds.channel import channel_commands
 from conflua.interfaces.cmds.member import member_commands
@@ -70,3 +72,10 @@ def test_public_http_error_and_client_recovery(recovery: str, hint: str) -> None
     with pytest.raises(ConfluaClientError, match=hint) as caught:
         ConfluaClient._raise_http_error(503, payload, None, False)
     assert caught.value.error["recovery"] == recovery
+
+
+def test_cli_version_option(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli_main(["--version"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == f"conflua, version {__version__}"
+    assert captured.err == ""

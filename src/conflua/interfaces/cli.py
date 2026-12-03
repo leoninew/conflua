@@ -9,6 +9,7 @@ from typing import cast
 
 import click
 
+from conflua import __version__
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.cmds.agy import agy_commands
 from conflua.interfaces.cmds.channel import channel_commands
@@ -99,6 +100,7 @@ def _resolve_base_url(base_url: str | None) -> str:
         image_commands,
     ],
 )
+@click.version_option(version=__version__, prog_name="conflua")
 @click.option(
     "--channel-id",
     envvar="CONFLUA_CHANNEL_ID",

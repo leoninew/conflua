@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import sys
-import textwrap
+import json
+import os
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
-from threading import Event
-from typing import Any
+from threading import Event, Thread
+from typing import Any, TextIO
 
 import pytest
 
@@ -107,12 +107,61 @@ def test_resolve_acp_command_uses_runtime_label_for_errors() -> None:
         resolve_acp_command(["demo.ps1"], runtime_label="DemoACP")
 
 
-def test_acp_rpc_client_stdio_roundtrip_notifications_and_server_requests() -> None:
-    server_script = textwrap.dedent(
-        """
-        import json, sys
+def _patch_acp_pipe_process(
+    monkeypatch: pytest.MonkeyPatch,
+    handler: Callable[[TextIO, TextIO], None],
+) -> None:
+    def spawn_pipe_process(*_args: Any, **_kwargs: Any) -> Any:
+        client_r, server_w = os.pipe()
+        server_r, client_w = os.pipe()
+        server_in = os.fdopen(server_r, "r", encoding="utf-8", errors="replace", buffering=1)
+        server_out = os.fdopen(server_w, "w", encoding="utf-8", errors="replace", buffering=1)
 
-        for line in sys.stdin:
+        def run_server() -> None:
+            try:
+                handler(server_in, server_out)
+            finally:
+                server_in.close()
+                server_out.close()
+
+        thread = Thread(target=run_server, daemon=True)
+        thread.start()
+
+        class PipeProcess:
+            def __init__(self) -> None:
+                self.stdin = os.fdopen(
+                    client_w, "w", encoding="utf-8", errors="replace", buffering=1
+                )
+                self.stdout = os.fdopen(
+                    client_r, "r", encoding="utf-8", errors="replace", buffering=1
+                )
+
+            def poll(self) -> int | None:
+                return None if thread.is_alive() else 0
+
+            def wait(self, timeout: float | None = None) -> int:
+                thread.join(timeout=timeout)
+                return 0
+
+            def terminate(self) -> None:
+                pass
+
+            def kill(self) -> None:
+                pass
+
+        return PipeProcess()
+
+    monkeypatch.setattr(
+        "conflua.infrastructure.acp.rpc.resolve_acp_command", lambda cmd, **_: list(cmd)
+    )
+    monkeypatch.setattr("conflua.infrastructure.acp.rpc.subprocess.Popen", spawn_pipe_process)
+
+
+def test_acp_rpc_client_stdio_roundtrip_notifications_and_server_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def server(server_in: TextIO, server_out: TextIO) -> None:
+        for line in server_in:
             line = line.strip()
             if not line:
                 continue
@@ -120,45 +169,66 @@ def test_acp_rpc_client_stdio_roundtrip_notifications_and_server_requests() -> N
             method = msg.get("method")
             req_id = msg.get("id")
             if method == "initialize":
-                sys.stdout.write(json.dumps({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {"protocolVersion": 1},
-                }) + "\\n")
-                sys.stdout.flush()
+                server_out.write(
+                    json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}})
+                    + "\n"
+                )
+                server_out.flush()
             elif method == "session/prompt":
-                sys.stdout.write(json.dumps({
-                    "jsonrpc": "2.0",
-                    "method": "session/update",
-                    "params": {
-                        "sessionId": "sid-1",
-                        "update": {"sessionUpdate": "session_info_update", "title": "Updated"},
-                    },
-                }) + "\\n")
-                sys.stdout.write(json.dumps({
-                    "jsonrpc": "2.0",
-                    "id": "perm-1",
-                    "method": "session/request_permission",
-                    "params": {"sessionId": "sid-1"},
-                }) + "\\n")
-                sys.stdout.flush()
-                resp_line = sys.stdin.readline()
-                resp = json.loads(resp_line)
-                sys.stdout.write(json.dumps({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {"stopReason": "end_turn", "permOutcome": resp["result"]},
-                }) + "\\n")
-                sys.stdout.flush()
+                server_out.write(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": "sid-1",
+                                "update": {
+                                    "sessionUpdate": "session_info_update",
+                                    "title": "Updated",
+                                },
+                            },
+                        }
+                    )
+                    + "\n"
+                )
+                server_out.write(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": "perm-1",
+                            "method": "session/request_permission",
+                            "params": {"sessionId": "sid-1"},
+                        }
+                    )
+                    + "\n"
+                )
+                server_out.flush()
+                resp = json.loads(server_in.readline())
+                server_out.write(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {"stopReason": "end_turn", "permOutcome": resp["result"]},
+                        }
+                    )
+                    + "\n"
+                )
+                server_out.flush()
             elif method == "error/test":
-                sys.stdout.write(json.dumps({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "error": {"code": -32000, "message": "boom"},
-                }) + "\\n")
-                sys.stdout.flush()
-        """
-    )
+                server_out.write(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {"code": -32000, "message": "boom"},
+                        }
+                    )
+                    + "\n"
+                )
+                server_out.flush()
+
+    _patch_acp_pipe_process(monkeypatch, server)
     notifications: list[tuple[str, dict[str, Any]]] = []
     notified = Event()
 
@@ -172,7 +242,7 @@ def test_acp_rpc_client_stdio_roundtrip_notifications_and_server_requests() -> N
         return {"outcome": {"outcome": "cancelled"}}
 
     with AcpRpcClient(
-        [sys.executable, "-u", "-c", server_script],
+        ["fake-acp"],
         timeout=5.0,
         on_notification=on_notify,
         on_request=on_server_request,
@@ -192,40 +262,48 @@ def test_acp_rpc_client_stdio_roundtrip_notifications_and_server_requests() -> N
     assert not client.is_alive
 
 
-def test_managed_acp_prompt_drains_updates_while_writing() -> None:
-    server_script = textwrap.dedent(
-        """
-        import json, os, sys
-        from threading import Timer
+def test_managed_acp_prompt_drains_updates_while_writing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def server(server_in: TextIO, server_out: TextIO) -> None:
+        def reply(request: dict[str, Any], result: dict[str, Any]) -> None:
+            server_out.write(
+                json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}) + "\n"
+            )
+            server_out.flush()
 
-        def reply(request, result):
-            print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
-
-        def update(payload):
-            print(json.dumps({
-                "jsonrpc": "2.0", "method": "session/update",
-                "params": {"sessionId": "sid-test", "update": payload},
-            }), flush=True)
+        def update(payload: dict[str, Any]) -> None:
+            server_out.write(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {"sessionId": "sid-test", "update": payload},
+                    }
+                )
+                + "\n"
+            )
+            server_out.flush()
 
         for method in ("initialize", "session/resume"):
-            request = json.loads(sys.stdin.readline())
+            request = json.loads(server_in.readline())
             assert request["method"] == method
             reply(request, {})
 
-        first = sys.stdin.read(1)
-        watchdog = Timer(3.0, os._exit, args=(1,))
-        watchdog.start()
+        first = server_in.read(1)
         update({"sessionUpdate": "session_info_update", "title": "Test session"})
-        update({"sessionUpdate": "agent_message_chunk", "content": {
-            "type": "text", "text": "x" * (256 * 1024),
-        }})
-        request = json.loads(first + sys.stdin.readline())
+        update(
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "x" * (256 * 1024)},
+            }
+        )
+        request = json.loads(first + server_in.readline())
         assert request["method"] == "session/prompt"
-        watchdog.cancel()
         reply(request, {"stopReason": "end_turn"})
-        sys.stdin.read()
-        """
-    )
+        server_in.read()
+
+    _patch_acp_pipe_process(monkeypatch, server)
     finished = Event()
 
     def on_terminal_event(_session_id: str, event: str, data: dict[str, Any]) -> None:
@@ -235,7 +313,7 @@ def test_managed_acp_prompt_drains_updates_while_writing() -> None:
     session = ManagedAcpSession(
         "sid-test",
         "d:/project",
-        [sys.executable, "-u", "-c", server_script],
+        ["fake-acp"],
         timeout=5,
         dialect=StubDialect(),
         mcp_server={},

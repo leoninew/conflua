@@ -38,7 +38,12 @@ def test_existing_plugin_that_does_not_need_upgrade_is_read_only(
 
     sync._sync_host(host, resource_root(), stage_root, tmp_path / "moved" / "conflua.exe")
 
-    host.query.assert_called_once_with("plugin", "list")
+    expected_query = (
+        ("plugin", "list", "--marketplace", sync.MARKETPLACE)
+        if host_name == "codex"
+        else ("plugin", "list")
+    )
+    host.query.assert_called_once_with(*expected_query)
     host.run.assert_not_called()
     assert not stage_root.exists()
 

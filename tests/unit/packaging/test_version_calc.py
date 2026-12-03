@@ -1,5 +1,4 @@
 import json
-import subprocess
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import ModuleType
@@ -21,7 +20,7 @@ def version_calc() -> ModuleType:
 @pytest.fixture
 def version_files(tmp_path: Path) -> dict[Path, bytes]:
     files = {
-        tmp_path / "pyproject.toml": b'[project]\nversion = "0.48.2"\n',
+        tmp_path / "pyproject.toml": b'[project]\nname = "conflua"\ndynamic = ["version"]\n',
         tmp_path / "src/conflua/__init__.py": b'__version__ = "0.48.2"\n',
         tmp_path / "plugins/conflua/plugin.json": b'{"name":"conflua","version":"0.48.2"}\n',
         tmp_path / "plugins/conflua/.codex-plugin/plugin.json": (
@@ -51,38 +50,56 @@ def test_dry_run_does_not_apply_version(
     apply.assert_not_called()
 
 
-def test_apply_updates_plugin_manifests(
+def test_explicit_version_option_skips_git_calculation(
+    version_calc: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calculate = Mock()
+    apply = Mock()
+    monkeypatch.setattr(version_calc, "resolve_target_dir", lambda path: path)
+    monkeypatch.setattr(version_calc, "calculate_version", calculate)
+    monkeypatch.setattr(version_calc, "apply_version", apply)
+
+    assert version_calc.main([str(tmp_path), "--version", "0.49.0", "--no-dry-run"]) == 0
+    calculate.assert_not_called()
+    apply.assert_called_once_with(tmp_path, "0.49.0")
+
+
+def test_apply_updates_package_and_plugin_manifests_without_touching_pyproject_or_lock(
     version_calc: ModuleType,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     version_files: dict[Path, bytes],
 ) -> None:
-    lock = Mock()
-    monkeypatch.setattr(version_calc, "run_uv", lock)
-
     version_calc.apply_version(tmp_path, "0.48.3")
 
     for path, original in version_files.items():
         if path.suffix == ".json":
             assert json.loads(path.read_bytes()) == json.loads(original) | {"version": "0.48.3"}
-        elif path.name != "uv.lock":
+        elif path.name == "__init__.py":
             assert path.read_bytes() == original.replace(b"0.48.2", b"0.48.3")
-    lock.assert_called_once_with(tmp_path, "lock")
+        else:
+            assert path.read_bytes() == original
 
 
-def test_failed_lock_refresh_restores_all_versions(
+def test_failed_write_restores_all_versions(
     version_calc: ModuleType,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     version_files: dict[Path, bytes],
 ) -> None:
-    def fail_lock(repository: Path, command: str) -> None:
-        (repository / "uv.lock").write_bytes(b"partial lock")
-        raise subprocess.CalledProcessError(1, ["uv", command])
+    original_write = Path.write_bytes
+    calls = 0
 
-    monkeypatch.setattr(version_calc, "run_uv", fail_lock)
+    def fail_second_write(self: Path, data: bytes) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("disk full")
+        return original_write(self, data)
 
-    with pytest.raises(subprocess.CalledProcessError):
+    monkeypatch.setattr(Path, "write_bytes", fail_second_write)
+
+    with pytest.raises(OSError, match="disk full"):
         version_calc.apply_version(tmp_path, "0.48.3")
 
+    monkeypatch.undo()
     assert {path: path.read_bytes() for path in version_files} == version_files

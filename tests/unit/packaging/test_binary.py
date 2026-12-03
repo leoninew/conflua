@@ -12,7 +12,7 @@ import pytest
 from pytest import MonkeyPatch
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def binary() -> ModuleType:
     script = Path(__file__).resolve().parents[3] / "scripts" / "binary.py"
     spec = spec_from_file_location("conflua_binary", script)
@@ -264,7 +264,6 @@ def test_validate_package_rejects_stale_plugin_version(binary: ModuleType, tmp_p
 def test_project_version_requires_each_plugin_manifest_to_match(
     binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch, relative: str
 ) -> None:
-    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "0.48.2"\n', encoding="utf-8")
     plugin = tmp_path / "plugins/conflua"
     create_plugin_manifests(plugin, "0.48.2")
     (plugin / relative).write_text('{"name": "conflua", "version": "0.1.0"}', encoding="utf-8")

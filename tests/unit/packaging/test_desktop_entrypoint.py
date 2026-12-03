@@ -30,9 +30,15 @@ def test_desktop_entrypoint_routes_arguments(
     desktop_main = Mock()
     cli_main = Mock(return_value=2)
     attach = Mock()
-    monkeypatch.setattr("conflua.bootstrap.desktop.main", desktop_main)
-    monkeypatch.setattr("conflua.interfaces.cli.main", cli_main)
-    monkeypatch.setattr("conflua.bootstrap.logging.configure_console_encoding", Mock())
+    monkeypatch.setitem(
+        sys.modules, "conflua.bootstrap.desktop", SimpleNamespace(main=desktop_main)
+    )
+    monkeypatch.setitem(sys.modules, "conflua.interfaces.cli", SimpleNamespace(main=cli_main))
+    monkeypatch.setitem(
+        sys.modules,
+        "conflua.bootstrap.logging",
+        SimpleNamespace(configure_console_encoding=Mock()),
+    )
     monkeypatch.setattr(desktop, "_attach_parent_console", attach)
     monkeypatch.setattr(sys, "frozen", frozen, raising=False)
     monkeypatch.setattr(sys, "platform", platform)

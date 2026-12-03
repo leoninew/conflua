@@ -274,7 +274,6 @@ wheels = [
 
 [[package]]
 name = "conflua"
-version = "0.105.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },

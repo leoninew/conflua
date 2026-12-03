@@ -1,7 +1,8 @@
+import json
+import os
 import shutil
-import sys
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 
 import pytest
 
@@ -12,20 +13,65 @@ from conflua.infrastructure.terminal import ansi
 from conflua.infrastructure.terminal.hub import SessionTerminalHub
 
 
-def test_full_duplex_stdio_under_pipe_pressure(tmp_path: Path) -> None:
-    script = """
-import json, os, sys, threading
-watchdog = threading.Timer(8, lambda: os._exit(2))
-watchdog.start()
-prefix = sys.stdin.buffer.read(1)
-response = {'request_id':'older','subtype':'success'}
-print(json.dumps({'type':'control_response','response':response}), flush=True)
-print(json.dumps({'type':'stream_event','padding':'x' * (2**20)}), flush=True)
-frame = json.loads(prefix + sys.stdin.buffer.readline())
-print(json.dumps({'type':'control_response','response':{'request_id':frame['request_id'],
-      'subtype':'success','response':{'size':len(frame['request']['padding'])}}}), flush=True)
-watchdog.cancel()
-"""
+def test_full_duplex_stdio_under_pipe_pressure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client_r, server_w = os.pipe()
+    server_r, client_w = os.pipe()
+    stdin_to_server = os.fdopen(server_r, "rb")
+    stdout_from_server = os.fdopen(server_w, "wb")
+
+    def run_server() -> None:
+        try:
+            prefix = stdin_to_server.read(1)
+            for payload in (
+                {
+                    "type": "control_response",
+                    "response": {"request_id": "older", "subtype": "success"},
+                },
+                {"type": "stream_event", "padding": "x" * (2**20)},
+            ):
+                stdout_from_server.write(json.dumps(payload).encode() + b"\n")
+                stdout_from_server.flush()
+            frame = json.loads(prefix + stdin_to_server.readline())
+            reply = {
+                "type": "control_response",
+                "response": {
+                    "request_id": frame["request_id"],
+                    "subtype": "success",
+                    "response": {"size": len(frame["request"]["padding"])},
+                },
+            }
+            stdout_from_server.write(json.dumps(reply).encode() + b"\n")
+            stdout_from_server.flush()
+        finally:
+            stdin_to_server.close()
+            stdout_from_server.close()
+
+    server_thread = Thread(target=run_server, daemon=True)
+
+    class PipeProcess:
+        def __init__(self) -> None:
+            self.stdin = os.fdopen(client_w, "wb")
+            self.stdout = os.fdopen(client_r, "rb")
+            server_thread.start()
+
+        def poll(self) -> int | None:
+            return None if server_thread.is_alive() else 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            server_thread.join(timeout=timeout)
+            return 0
+
+        def kill(self) -> None:
+            pass
+
+    monkeypatch.setattr("conflua.infrastructure.claude.protocol.resolve_claude_command", list)
+    monkeypatch.setattr(
+        "conflua.infrastructure.claude.protocol.subprocess.Popen",
+        lambda *_args, **_kwargs: PipeProcess(),
+    )
+
     received = Event()
     callback_finished = Event()
 
@@ -34,7 +80,7 @@ watchdog.cancel()
         callback_finished.wait(timeout=8)
 
     client = ClaudeStreamClient(
-        [sys.executable, "-u", "-c", script],
+        ["fake-claude"],
         5,
         cwd=str(tmp_path),
         env={},

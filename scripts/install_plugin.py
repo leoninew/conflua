@@ -605,7 +605,12 @@ def plan_codex(
             f"install or refresh plugin {selector}",
         )
     )
-    return ClientPlan("codex", tuple(commands), ("plugin", "list", "--json"), selector)
+    return ClientPlan(
+        "codex",
+        tuple(commands),
+        ("plugin", "list", "--marketplace", marketplace.name, "--json"),
+        selector,
+    )
 
 
 def validate_previous_marketplace(config: PluginConfig, client: str, source: object) -> None:
@@ -679,9 +684,15 @@ def list_plugin(
             selector,
         )
     elif target.name == "codex":
-        selector = f"{config.plugin_name}@{config.marketplaces['codex'].name}"
+        marketplace = config.marketplaces["codex"].name
+        selector = f"{config.plugin_name}@{marketplace}"
         found = codex_has_plugin(
-            records(runner.inspect(target, ("plugin", "list", "--json")), "installed"),
+            records(
+                runner.inspect(
+                    target, ("plugin", "list", "--marketplace", marketplace, "--json")
+                ),
+                "installed",
+            ),
             config,
             selector,
         )
@@ -721,9 +732,13 @@ def plan_plugin_removal(
             else ()
         )
     elif target.name == "codex":
-        selector = f"{config.plugin_name}@{config.marketplaces['codex'].name}"
+        marketplace = config.marketplaces["codex"].name
+        selector = f"{config.plugin_name}@{marketplace}"
         installed = records(
-            runner.inspect(target, ("plugin", "list", "--json")), "installed"
+            runner.inspect(
+                target, ("plugin", "list", "--marketplace", marketplace, "--json")
+            ),
+            "installed",
         )
         commands = (
             (

@@ -15,13 +15,15 @@ macOS 制品为包含 GUI 与 CLI 的 `Conflua.app`，不是 universal2 通用�
 ```bash
 uv run --locked --no-sync python scripts/version-calc.py
 uv run --locked --no-sync python scripts/version-calc.py --no-dry-run
+# 如需手动指定版本号：
+uv run --locked --no-sync python scripts/version-calc.py --version 0.106.0 --no-dry-run
 ```
 
 版本从执行时 `HEAD` 可达的全部提交计算，按从旧到新的顺序处理：主版本固定为 `0`，提交标题以 `feat` 开头时次版本加一、修订号归零，其他提交使修订号加一。计算不依赖已有 tag，也不计入未提交修改；默认只输出结果。
 
-应用命令统一更新 `pyproject.toml` 的项目版本、`src/conflua/__init__.py` 的静态 `__version__` 和 `uv.lock`。`uv lock` 失败时恢复更新前的这三份文件；脚本不提交或创建 tag，也不更新已安装环境。
+`src/conflua/__init__.py` 中的 `__version__` 是 Python 侧唯一版本真源，`pyproject.toml` 通过 Hatchling 动态读取该值，`uv.lock` 也不再固化项目版本号。应用命令统一更新 `src/conflua/__init__.py` 和三份插件清单（`plugins/conflua/` 下各宿主 `plugin.json`），写入失败时自动回滚；脚本不提交或创建 tag，也不更新已安装环境。
 
-“关于”通过 `/api/app` 读取当前服务代码的 `__version__`。源码运行、wheel 安装和 WebView EXE 使用同一规则，版本随代码发布；本机另一个 tool 或虚拟环境的安装元数据不参与取值。`make binary` 会校验运行版本与项目版本、发布 tag 一致，ZIP 文件名沿用项目版本。
+“关于”通过 `/api/app` 读取当前服务代码的 `__version__`，CLI `--version` 也直接读取同一真源。源码运行、wheel 安装和 WebView EXE 使用同一规则，版本随代码发布；本机另一个 tool 或虚拟环境的安装元数据不参与取值。`make binary` 会校验运行版本与三份插件清单、发布 tag 一致，ZIP 文件名沿用该版本。
 
 ## GitHub Release 与持续构建
 
@@ -30,7 +32,7 @@ uv run --locked --no-sync python scripts/version-calc.py --no-dry-run
 - `develop` 分支 `push`：在 Windows x64、macOS Intel（`macos-15-intel`）和 macOS Apple Silicon（`macos-15`）runner 上检出当前提交，依次执行 `make deps`、版本一致性校验、`make check`、`make test`、`make binary` 与平台产物核验，但不上传 Actions Artifacts、也不发布 GitHub Release（同一分支并发推送自动取消旧运行）。
 - `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全部三平台构建与验证后，将三个已验证 ZIP 上传为 Actions Artifacts 并由同一发布 job 挂到 GitHub Release 的 **Assets**。
 
-tag 必须等于 `pyproject.toml` 的版本前加 `v`。首次创建 Release，重跑时复用该 Release 并覆盖同名 ZIP。各平台 ZIP 在仓库页的 **Releases** 下载，**Packages** 用于独立的包仓库。
+tag 必须等于 `src/conflua/__init__.py` 的 `__version__` 前加 `v`。首次创建 Release，重跑时复用该 Release 并覆盖同名 ZIP。各平台 ZIP 在仓库页的 **Releases** 下载，**Packages** 用于独立的包仓库。
 
 ## GitLab 项目准备
 

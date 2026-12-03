@@ -1,5 +1,5 @@
+import os
 import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -223,20 +223,32 @@ def test_start_codex_daemon_runs_start_command_and_handles_failures(
 def test_proxy_transport_classifies_daemon_socket_failure_with_stderr_summary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("conflua.infrastructure.codex.rpc._launch_command", list)
-    transport = _ProxyTransport(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys; "
-                "sys.stderr.write('Error: failed to connect to socket\\n"
-                "Caused by:\\n    No connection could be made (os error 10061)\\n'); "
-                "sys.exit(1)"
-            ),
-        ],
-        5,
+    in_r, in_w = os.pipe()
+    out_r, out_w = os.pipe()
+    err_r, err_w = os.pipe()
+    os.close(in_r)
+    os.close(out_w)
+    os.write(
+        err_w,
+        b"Error: failed to connect to socket\n"
+        b"Caused by:\n    No connection could be made (os error 10061)\n",
     )
+    os.close(err_w)
+
+    fake_process = Mock(
+        stdin=os.fdopen(in_w, "wb"),
+        stdout=os.fdopen(out_r, "rb"),
+        stderr=os.fdopen(err_r, "rb"),
+        returncode=1,
+    )
+    fake_process.poll.return_value = 1
+    fake_process.wait.return_value = 1
+    monkeypatch.setattr("conflua.infrastructure.codex.rpc._launch_command", list)
+    monkeypatch.setattr(
+        "conflua.infrastructure.codex.rpc.subprocess.Popen",
+        lambda *_args, **_kwargs: fake_process,
+    )
+    transport = _ProxyTransport(["codex", "app-server", "proxy"], 5)
 
     with pytest.raises(CodexDaemonNotRunningError, match="os error 10061") as caught:
         transport.open()

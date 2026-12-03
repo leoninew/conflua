@@ -193,7 +193,10 @@ def _codex_install(host: HostCli, stage: Path, enabled: bool | None) -> None:
 
 
 def _installed_plugin(host: HostCli) -> dict[str, Any] | None:
-    payload = host.query("plugin", "list")
+    if host.name == "codex":
+        payload = host.query("plugin", "list", "--marketplace", MARKETPLACE)
+    else:
+        payload = host.query("plugin", "list")
     if host.name == "codex":
         return _unique(
             [

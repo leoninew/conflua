@@ -39,7 +39,16 @@ MCP_FILES = {Path(".mcp.json"), Path("mcp_config.json")}
 def installed_package(
     config: PluginConfig, target: ClientTarget, runner: CommandRunner, home: Path
 ) -> tuple[Path, Path] | None:
-    payload = runner.inspect(target, ("plugin", "list", "--json"))
+    arguments: tuple[str, ...] = ("plugin", "list", "--json")
+    if target.name == "codex":
+        arguments = (
+            "plugin",
+            "list",
+            "--marketplace",
+            config.marketplaces["codex"].name,
+            "--json",
+        )
+    payload = runner.inspect(target, arguments)
     name = config.plugin_name
     if target.name in MARKETPLACE_ROOTS:
         market = config.marketplaces[target.name].name

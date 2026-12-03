@@ -6,16 +6,19 @@ Rules (x is fixed at 0):
   * a commit whose subject starts with "feat"  -> y += 1, z = 0
   * any other commit                           -> z += 1
 
-``--no-dry-run`` updates ``pyproject.toml``, the static runtime version in
-``src/conflua/__init__.py``, and the Conflua plugin manifests, then refreshes
-``uv.lock``. The target defaults to this script's repository, independently of
-the current working directory.
-The About dialog uses this runtime version in source and packaged applications.
+``--no-dry-run`` updates the single Python version source in
+``src/conflua/__init__.py`` (which ``pyproject.toml`` reads dynamically via
+Hatchling, so neither ``pyproject.toml`` nor ``uv.lock`` needs to change) and
+the Conflua plugin manifests. The target defaults to this script's repository,
+independently of the current working directory.
+The About dialog and CLI ``--version`` use this runtime version in source and
+packaged applications.
 
 Usage:
 
     uv run --locked --no-sync python scripts/version-calc.py
     uv run --locked --no-sync python scripts/version-calc.py --no-dry-run
+    uv run --locked --no-sync python scripts/version-calc.py --version 0.106.0 --no-dry-run
 """
 
 from __future__ import annotations
@@ -29,8 +32,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 DEFAULT_TARGET = Path(__file__).resolve().parents[1]
-PROJECT_VERSION_RE = re.compile(rb"^(\s*version\s*=\s*\")([^\"]+)(\")")
 PACKAGE_VERSION_RE = re.compile(rb"^(\s*__version__\s*=\s*\")([^\"]+)(\")", re.MULTILINE)
+SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 PLUGIN_MANIFESTS = (
     "plugins/conflua/plugin.json",
     "plugins/conflua/.codex-plugin/plugin.json",
@@ -77,11 +80,6 @@ def run_git(repository: Path, *args: str) -> str:
     return completed.stdout
 
 
-def run_uv(repository: Path, *args: str) -> None:
-    """Run uv in the target repository, preserving its output for the caller."""
-    subprocess.run(["uv", *args], cwd=repository, check=True)
-
-
 def is_feature(subject: str) -> bool:
     """Return whether a commit subject advances the minor version."""
     return subject.lstrip().lower().startswith("feat")
@@ -119,40 +117,8 @@ def calculate_version(repository: Path) -> str:
     return f"{major}.{minor}.{patch}"
 
 
-def prepare_project_version_update(repository: Path, version: str) -> tuple[str, bytes]:
-    """Return the current project version and an updated pyproject.toml body."""
-    path = repository / "pyproject.toml"
-    raw = path.read_bytes()
-    in_project_table = False
-    offset = 0
-    match_offset: int | None = None
-    match: re.Match[bytes] | None = None
-
-    for line in raw.splitlines(keepends=True):
-        stripped = line.strip()
-        if stripped.startswith(b"[") and stripped.endswith(b"]"):
-            in_project_table = stripped == b"[project]"
-        elif in_project_table:
-            candidate = PROJECT_VERSION_RE.match(line)
-            if candidate is not None:
-                if match is not None:
-                    raise RuntimeError("found multiple version fields in [project]")
-                match = candidate
-                match_offset = offset
-        offset += len(line)
-
-    if match is None or match_offset is None:
-        raise RuntimeError("could not find a static [project].version in pyproject.toml")
-
-    previous = match.group(2).decode("utf-8")
-    value_start = match_offset + match.start(2)
-    value_end = match_offset + match.end(2)
-    updated = raw[:value_start] + version.encode("utf-8") + raw[value_end:]
-    return previous, updated
-
-
 def package_version_files(repository: Path) -> tuple[Path, ...]:
-    """Require the runtime version used by the API and desktop application."""
+    """Require the runtime version used by the API, CLI, packaging, and desktop app."""
     path = repository / "src" / "conflua" / "__init__.py"
     if not path.is_file():
         raise RuntimeError(f"target repository has no Conflua package: {repository}")
@@ -191,22 +157,14 @@ def prepare_plugin_version_update(path: Path, version: str) -> tuple[str, bytes,
     return previous, original, updated
 
 
-def restore_version_files(
-    repository: Path,
-    pyproject: bytes,
-    version_files: dict[Path, bytes],
-    lock: bytes,
-) -> None:
-    """Restore version metadata after an unsuccessful uv lock refresh."""
-    (repository / "pyproject.toml").write_bytes(pyproject)
+def restore_version_files(version_files: dict[Path, bytes]) -> None:
+    """Restore version metadata after an unsuccessful write."""
     for path, content in version_files.items():
         path.write_bytes(content)
-    (repository / "uv.lock").write_bytes(lock)
 
 
 def apply_version(repository: Path, version: str) -> None:
-    """Update package metadata and refresh uv.lock as one operation."""
-    previous, updated_pyproject = prepare_project_version_update(repository, version)
+    """Update the single Python version source and plugin manifests as one operation."""
     package_updates = {
         path: prepare_package_version_update(path, repository, version)
         for path in package_version_files(repository)
@@ -216,30 +174,16 @@ def apply_version(repository: Path, version: str) -> None:
         for path in (repository / relative for relative in PLUGIN_MANIFESTS)
     }
     version_updates = package_updates | plugin_updates
-    project_path = repository / "pyproject.toml"
-    lock_path = repository / "uv.lock"
-    original_pyproject = project_path.read_bytes()
-    try:
-        original_lock = lock_path.read_bytes()
-    except OSError as error:
-        raise RuntimeError("version application requires an existing uv.lock") from error
 
     try:
-        if updated_pyproject != original_pyproject:
-            project_path.write_bytes(updated_pyproject)
         for path, (_, original, updated) in version_updates.items():
             if updated != original:
                 path.write_bytes(updated)
-        run_uv(repository, "lock")
-    except (OSError, RuntimeError, subprocess.CalledProcessError):
+    except OSError:
         original_versions = {path: original for path, (_, original, _) in version_updates.items()}
-        restore_version_files(repository, original_pyproject, original_versions, original_lock)
+        restore_version_files(original_versions)
         raise
 
-    if previous == version:
-        write_output(f"unchanged pyproject.toml -> project.version = {version!r}")
-    else:
-        write_output(f"updated pyproject.toml -> project.version {previous!r} -> {version!r}")
     for path, (previous_version, _, _) in version_updates.items():
         relative_path = path.relative_to(repository).as_posix()
         field = "__version__" if path in package_updates else "version"
@@ -247,13 +191,12 @@ def apply_version(repository: Path, version: str) -> None:
             write_output(f"unchanged {relative_path} -> {field} = {version!r}")
         else:
             write_output(f"updated {relative_path} -> {field} {previous_version!r} -> {version!r}")
-    write_output("refreshed uv.lock")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
-        description="Calculate Conflua's version; apply with --no-dry-run"
+        description="Calculate or set Conflua's version; apply with --no-dry-run"
     )
     parser.add_argument(
         "target_dir",
@@ -264,10 +207,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Conflua checkout to calculate (default: this script's repository)",
     )
     parser.add_argument(
+        "--version",
+        dest="explicit_version",
+        default=None,
+        help="explicit MAJOR.MINOR.PATCH version to apply instead of deriving from Git history",
+    )
+    parser.add_argument(
         "--dry-run",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="preview the version; use --no-dry-run to write metadata and refresh uv.lock",
+        help="preview the version; use --no-dry-run to write version metadata",
     )
     return parser.parse_args(argv)
 
@@ -276,8 +225,15 @@ def main(argv: list[str] | None = None) -> int:
     """Run the version calculation command."""
     args = parse_args(argv)
     repository = resolve_target_dir(args.target_dir)
-    version = calculate_version(repository)
-    write_output()
+    if args.explicit_version is not None:
+        if SEMVER_RE.fullmatch(args.explicit_version) is None:
+            raise ValueError(
+                f"invalid version {args.explicit_version!r}; expected MAJOR.MINOR.PATCH"
+            )
+        version = args.explicit_version
+    else:
+        version = calculate_version(repository)
+        write_output()
     write_output(f"version: {version}")
     if not args.dry_run:
         apply_version(repository, version)

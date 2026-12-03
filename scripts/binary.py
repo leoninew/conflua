@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import argparse
 import asyncio
 import os
@@ -6,11 +8,8 @@ import plistlib
 import shutil
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
-
-from mcp import types
 
 from conflua import __version__
 from conflua.resources import (
@@ -27,13 +26,9 @@ PLUGIN_MANIFESTS = CONFLUA_PLUGIN_MANIFESTS
 
 
 def project_version() -> str:
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    version = str(project["version"])
-    if __version__ != version:
-        raise ValueError(
-            f"Runtime version {__version__!r} does not match project version {version!r}; "
-            "run scripts/version-calc.py --no-dry-run"
-        )
+    version = __version__
+    if not version:
+        raise ValueError("Runtime version in src/conflua/__init__.py must be non-empty")
     validate_plugin_versions(ROOT / PLUGIN_PATH, version)
     tag = os.environ.get("CI_COMMIT_TAG")
     if tag is None and os.environ.get("GITHUB_REF_TYPE") == "tag":
@@ -194,6 +189,8 @@ def smoke_cli(executable: Path, cwd: Path) -> None:
 
 
 async def smoke_mcp(executable: Path, cwd: Path) -> None:
+    from mcp import types
+
     process = await asyncio.create_subprocess_exec(
         str(executable),
         "--base-url",
