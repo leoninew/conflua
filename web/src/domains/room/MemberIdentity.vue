@@ -11,7 +11,7 @@
     >
       <AppIcon :name="iconName" class="member-marker" />
       <span :class="appearance === 'author' ? 'message-author' : 'member-name'">
-        {{ memberDisplayName(member, member.id, t("member.you")) }}
+        {{ displayMemberName(member, member.id) }}
       </span>
     </span>
   </AppTooltip>
@@ -23,12 +23,13 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
-  import { memberDisplayName } from "@/domains/room/memberDisplayName";
+  import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { memberMarkerIcon, type MemberMarkerIcon } from "@/domains/room/memberSessionName";
   import type { AgentRuntime, Member } from "@/services/roomApi";
 
   defineOptions({ inheritAttrs: false });
   const { t } = useI18n();
+  const displayMemberName = useMemberDisplayName();
   const props = withDefaults(
     defineProps<{
       member: Pick<Member, "id" | "name"> & Partial<Pick<Member, "kind">>;

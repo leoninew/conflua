@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
+import { normalizeUserName, validateUserName } from "@/domains/settings/userName";
 import type { MessageDescriptor, ResolvedLanguage } from "@/i18n";
 import { ApiClientError } from "@/services/api";
 import { appCacheKey } from "@/services/cacheKeys";
@@ -110,6 +111,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
   const language = ref<LanguagePreference>("system");
   const resolvedLanguage = ref<ResolvedLanguage>(cachedAppearance.resolvedLanguage);
   const theme = ref<ThemePreference>(cachedAppearance.theme);
+  const userName = ref("");
   const agents = ref<AgentPreferences>(cloneDefaultAgents());
   const loading = ref(false);
   const saving = ref(false);
@@ -127,6 +129,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
     language.value = preferences.language;
     resolvedLanguage.value = preferences.resolvedLanguage;
     theme.value = preferences.theme;
+    userName.value = preferences.userName ?? "";
     writeCachedAppearance(preferences.theme, preferences.resolvedLanguage);
     if (preferences.agents) {
       agents.value = {
@@ -207,6 +210,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
           if (
             (update.language === undefined || confirmed.language === update.language) &&
             (update.theme === undefined || confirmed.theme === update.theme) &&
+            (update.userName === undefined || confirmed.userName === update.userName) &&
             agentsMatchUpdate(confirmed.agents, update.agents)
           ) {
             return true;
@@ -237,6 +241,13 @@ export const usePreferencesStore = defineStore("preferences", () => {
     return saveUpdate({ theme: next });
   }
 
+  function saveUserName(value: string): Promise<boolean> {
+    if (validateUserName(value)) {
+      return Promise.resolve(false);
+    }
+    return saveUpdate({ userName: normalizeUserName(value) });
+  }
+
   async function saveAgents(next: AgentPreferencesUpdate): Promise<boolean> {
     const previousProxy = savedCodexProxy.value;
     const saved = await saveUpdate({ agents: next });
@@ -262,6 +273,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
     language,
     resolvedLanguage,
     theme,
+    userName,
     agents,
     loading,
     saving,
@@ -270,6 +282,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
     load,
     save,
     saveTheme,
+    saveUserName,
     saveAgents,
     restartCodexForProxy,
   };

@@ -1,9 +1,12 @@
+import { useI18n } from "vue-i18n";
+
 import type { MessageDescriptor } from "@/i18n";
 import {
   DEFAULT_SESSION_NAME_MAX_LENGTH,
   normalizeSessionNameMaxLength,
 } from "@/services/appInfoApi";
 import type { Member, MemberGroup, Session, UpdateMember } from "@/services/roomApi";
+import { usePreferencesStore } from "@/stores/preferences";
 
 export const MEMBER_NAME_DISPLAY_MAX_LENGTH = DEFAULT_SESSION_NAME_MAX_LENGTH;
 
@@ -30,6 +33,13 @@ export function memberDisplayName(
   humanLabel: string,
 ): string {
   return member?.kind === "human" ? humanLabel : (member?.name ?? fallback);
+}
+
+export function useMemberDisplayName() {
+  const { t } = useI18n();
+  const preferences = usePreferencesStore();
+  return (member: Parameters<typeof memberDisplayName>[0], fallback: string): string =>
+    memberDisplayName(member, fallback, preferences.userName || t("member.you"));
 }
 
 export function canEditMemberSessionName(

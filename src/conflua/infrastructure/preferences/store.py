@@ -36,13 +36,20 @@ class FilePreferencesStore:
         *,
         language: LanguagePreference | None = None,
         theme: ThemePreference | None = None,
+        user_name: str | None = None,
         agents: UpdateAgentPreferences | None = None,
     ) -> StoredPreferences:
         with self._lock:
             stored = self._load()
+            validated_name = (
+                StoredPreferences(userName=user_name).user_name
+                if user_name is not None
+                else stored.user_name
+            )
             merged = StoredPreferences(
                 language=language if language is not None else stored.language,
                 theme=theme if theme is not None else stored.theme,
+                userName=validated_name or None,
                 agents=_merge_agents(stored.agents, agents),
             )
             self._save(merged)

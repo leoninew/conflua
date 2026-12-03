@@ -9,6 +9,8 @@ import pytest
 from conflua.application.dto.preferences import StoredPreferences, UpdatePreferences
 from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
 from conflua.application.preferences.service import PreferencesService
+from conflua.bootstrap.config import load_settings
+from conflua.bootstrap.preferences import resolve_preferences_path
 from conflua.infrastructure.preferences.store import FilePreferencesStore
 from conflua.infrastructure.preferences.system_language import detect_system_language
 
@@ -56,6 +58,44 @@ def test_persistence_and_system_override(tmp_path: Path) -> None:
     rebuilt = PreferencesService("en", "system", FilePreferencesStore(path), "zh-CN")
     assert rebuilt.get().language == "system"
     assert rebuilt.get().resolved_language == "zh-CN"
+
+
+def test_preferences_paths_follow_profile_and_explicit_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = load_settings()
+    dev = settings.model_copy(update={"profile": "dev"})
+    app = settings.model_copy(update={"profile": "app"})
+    home_root = tmp_path / "home"
+    explicit_root = tmp_path / "explicit"
+    monkeypatch.setattr("conflua.bootstrap.preferences.user_data_root", lambda: home_root)
+
+    assert resolve_preferences_path(dev) == settings.data.directory / "preferences.json"
+    assert resolve_preferences_path(app) == home_root / "preferences.json"
+    assert resolve_preferences_path(dev, user_root=explicit_root) == (
+        explicit_root / "preferences.json"
+    )
+    assert resolve_preferences_path(settings.model_copy(update={"profile": "prod"})) == (
+        home_root / "preferences.json"
+    )
+
+
+def test_user_name_legacy_update_and_clear(tmp_path: Path) -> None:
+    path = tmp_path / "preferences.json"
+    path.write_text('{"language":"en","theme":"dark"}', encoding="utf-8")
+    service = PreferencesService("system", "system", FilePreferencesStore(path), "en")
+    assert service.get().user_name == ""
+    assert service.update(user_name="  用户 😀  ").user_name == "用户 😀"
+    assert json.loads(path.read_text(encoding="utf-8"))["userName"] == "用户 😀"
+    assert service.update(theme="light").user_name == "用户 😀"
+    assert service.update(user_name="😀" * 80).user_name == "😀" * 80
+    assert service.update(user_name="  ").user_name == ""
+    assert json.loads(path.read_text(encoding="utf-8")) == {"language": "en", "theme": "light"}
+
+
+def test_update_preferences_user_name_alias_and_normalization() -> None:
+    assert UpdatePreferences.model_validate({"userName": "  Alice  "}).user_name == "Alice"
+    assert UpdatePreferences.model_validate({"user_name": " "}).user_name == ""
 
 
 @pytest.mark.parametrize("raw", ["{", '{"language":"fr"}', '{"language":"en","extra":1}', "[]"])
@@ -114,6 +154,7 @@ def test_legacy_language_file_keeps_theme_default(tmp_path: Path) -> None:
     assert service.get().model_dump(by_alias=True) == {
         "language": "en",
         "resolvedLanguage": "en",
+        "userName": "",
         "theme": "system",
         "agents": {
             "codex": {

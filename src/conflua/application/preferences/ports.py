@@ -15,5 +15,6 @@ class PreferencesStore(Protocol):
         *,
         language: LanguagePreference | None = None,
         theme: ThemePreference | None = None,
+        user_name: str | None = None,
         agents: UpdateAgentPreferences | None = None,
     ) -> StoredPreferences: ...

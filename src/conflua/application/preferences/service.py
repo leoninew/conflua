@@ -99,9 +99,12 @@ class PreferencesService:
         *,
         language: LanguagePreference | None = None,
         theme: ThemePreference | None = None,
+        user_name: str | None = None,
         agents: UpdateAgentPreferences | None = None,
     ) -> Preferences:
-        return self._resolve(self.store.update(language=language, theme=theme, agents=agents))
+        return self._resolve(
+            self.store.update(language=language, theme=theme, user_name=user_name, agents=agents)
+        )
 
     def codex_config(self) -> CodexRuntimeConfig:
         codex = self.get().agents.codex
@@ -206,5 +209,6 @@ class PreferencesService:
             language=language,
             resolvedLanguage=resolved,
             theme=stored.theme or self.default_theme,
+            userName=stored.user_name or "",
             agents=agents,
         )

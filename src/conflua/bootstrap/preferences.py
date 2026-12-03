@@ -15,6 +15,14 @@ from conflua.infrastructure.preferences.store import FilePreferencesStore
 from conflua.infrastructure.preferences.system_language import detect_system_language
 
 
+def resolve_preferences_path(settings: Settings, *, user_root: Path | None = None) -> Path:
+    if user_root is not None:
+        return user_root / "preferences.json"
+    if settings.profile == "dev":
+        return settings.data.directory / "preferences.json"
+    return user_data_root() / "preferences.json"
+
+
 def create_preferences_service(
     settings: Settings, *, user_root: Path | None = None
 ) -> PreferencesService:
@@ -37,7 +45,7 @@ def create_preferences_service(
     return PreferencesService(
         settings.preferences.language,
         settings.preferences.theme,
-        FilePreferencesStore((user_root or user_data_root()) / "preferences.json"),
+        FilePreferencesStore(resolve_preferences_path(settings, user_root=user_root)),
         detect_system_language(),
         default_agents=default_agents,
         codex_command=settings.codex.command,

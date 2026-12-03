@@ -44,6 +44,7 @@ export type AgentPreferencesUpdate = {
 };
 
 export type Preferences = {
+  userName?: string;
   language: LanguagePreference;
   resolvedLanguage: ResolvedLanguage;
   theme: ThemePreference;
@@ -52,6 +53,7 @@ export type Preferences = {
 };
 
 export type PreferencesUpdate = {
+  userName?: string;
   language?: LanguagePreference;
   theme?: ThemePreference;
   agents?: AgentPreferencesUpdate;

@@ -403,16 +403,19 @@ class ConfluaClient:
         claude_permission: ClaudePermission | None = None,
         claude_models: list[str] | None = None,
         claude_https_proxy: str | None = None,
+        user_name: str | None = None,
     ) -> ApiResult:
         """Update global preferences or agent settings.
 
-        Pass [] for models to allow all models again, or '' for HTTPS_PROXY to inherit server env.
+        Pass [] for models to allow all models, '' to clear user_name or inherit HTTPS_PROXY.
         """
         body: dict[str, object] = {}
         if language is not None:
             body["language"] = language
         if theme is not None:
             body["theme"] = theme
+        if user_name is not None:
+            body["userName"] = user_name
         agents: dict[str, object] = {}
         codex: dict[str, object] = {}
         if codex_path is not None:

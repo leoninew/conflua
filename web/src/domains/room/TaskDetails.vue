@@ -115,7 +115,7 @@
 
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
-  import { truncateMemberName } from "@/domains/room/memberDisplayName";
+  import { truncateMemberName, useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import type { Member } from "@/services/roomApi";
   import type { Task } from "@/services/taskApi";
@@ -139,13 +139,17 @@
   }>();
 
   const { t } = useI18n();
+  const displayMemberName = useMemberDisplayName();
 
   const displayTitle = computed(() =>
     props.task ? truncateMemberName(props.task.title, props.nameMaxLength) : "",
   );
 
   function memberName(memberId: string): string {
-    return props.members.find((member) => member.id === memberId)?.name ?? memberId;
+    return displayMemberName(
+      props.members.find((member) => member.id === memberId),
+      memberId,
+    );
   }
 </script>
 

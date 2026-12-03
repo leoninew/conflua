@@ -320,6 +320,8 @@ export default {
   validation: {
     name: "请输入名称",
     memberNameNoWhitespace: "成员名称不能包含空格",
+    userNameControlCharacters: "显示名称不能包含制表符、换行等控制字符。",
+    userNameTooLong: "显示名称不能超过 {max} 个字符。",
     sessionName: "请输入会话名称",
     sessionNameTooLong: "会话名称不能超过 {max} 个字符",
     path: "请输入工作目录",
@@ -596,6 +598,10 @@ export default {
     clearAction: "确认清空",
   },
   settings: {
+    userName: "显示名称",
+    clearUserName: "清空显示名称",
+    userNameHint: "留空时使用默认名称。",
+    userNameSaved: "显示名称已保存",
     title: "设置",
     index: "设置索引",
     language: "语言",

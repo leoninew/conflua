@@ -122,6 +122,7 @@
   import AppDialog from "@/components/AppDialog.vue";
   import AppInput from "@/components/AppInput.vue";
   import AppSelect from "@/components/AppSelect.vue";
+  import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { blockedChoices, taskRows } from "@/domains/room/taskTree";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import type { Member } from "@/services/roomApi";
@@ -141,6 +142,7 @@
     update: [id: string, request: UpdateTask];
   }>();
   const { t } = useI18n();
+  const displayMemberName = useMemberDisplayName();
   const original = props.task;
   const none = "none";
   const title = ref(original?.title ?? "");
@@ -188,12 +190,19 @@
   const assigneeOptions = computed(() => {
     const options = props.members
       .filter((member) => !member.deletedAt)
-      .map((member) => ({ value: member.id, label: member.name, disabled: false }));
+      .map((member) => ({
+        value: member.id,
+        label: displayMemberName(member, member.id),
+        disabled: false,
+      }));
     const id = original?.assigneeMemberId;
     if (id && !options.some((option) => option.value === id)) {
       options.push({
         value: id,
-        label: props.members.find((member) => member.id === id)?.name ?? id,
+        label: displayMemberName(
+          props.members.find((member) => member.id === id),
+          id,
+        ),
         disabled: true,
       });
     }

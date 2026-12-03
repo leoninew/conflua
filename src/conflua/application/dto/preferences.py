@@ -78,6 +78,18 @@ def _validate_https_proxy(value: str) -> str:
 _HttpsProxy = Annotated[str, AfterValidator(_validate_https_proxy)]
 
 
+def _validate_user_name(value: str) -> str:
+    if any(ord(char) < 32 for char in value):
+        raise ValueError("User name contains control characters")
+    name = value.strip()
+    if len(name) > 80:
+        raise ValueError("User name cannot exceed 80 characters")
+    return name
+
+
+_UserName = Annotated[str, AfterValidator(_validate_user_name)]
+
+
 class CodexAgentPreferences(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -144,6 +156,7 @@ class Preferences(BaseModel):
     language: LanguagePreference
     resolved_language: ResolvedLanguage = Field(alias="resolvedLanguage")
     theme: ThemePreference
+    user_name: _UserName = Field(default="", alias="userName")
     agents: AgentPreferences = Field(default_factory=AgentPreferences)
 
 
@@ -208,10 +221,11 @@ class StoredAgentPreferences(BaseModel):
 
 
 class StoredPreferences(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     language: LanguagePreference | None = None
     theme: ThemePreference | None = None
+    user_name: _UserName | None = Field(default=None, alias="userName")
     agents: StoredAgentPreferences | None = None
 
 
@@ -297,16 +311,17 @@ class UpdateAgentPreferences(BaseModel):
 
 
 class UpdatePreferences(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     language: LanguagePreference | None = None
     theme: ThemePreference | None = None
+    user_name: _UserName | None = Field(default=None, alias="userName")
     agents: UpdateAgentPreferences | None = None
 
     @model_validator(mode="after")
     def require_update(self) -> Self:
         if any(getattr(self, field) is None for field in self.model_fields_set):
             raise ValueError("Preference values cannot be null")
-        if self.language is None and self.theme is None and self.agents is None:
+        if not self.model_fields_set:
             raise ValueError("At least one preference is required")
         return self

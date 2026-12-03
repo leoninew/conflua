@@ -23,6 +23,7 @@
         </ul>
       </nav>
       <div class="settings-content">
+        <UserNameSettingsCard section-id="settings-user-name" />
         <LanguageSettingsCard section-id="settings-language" />
         <AgentSettingsCard
           v-for="runtime in AGENT_RUNTIMES"
@@ -45,12 +46,14 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AgentSettingsCard from "@/domains/settings/AgentSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
+  import UserNameSettingsCard from "@/domains/settings/UserNameSettingsCard.vue";
   import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 
   const { t } = useI18n();
   const route = useRoute();
   const router = useRouter();
   const sections = [
+    { id: "user-name", icon: "user", label: "settings.userName" },
     { id: "language", icon: "language", label: "settings.language" },
     ...AGENT_RUNTIMES.map(({ id, icon, settingsSectionKey }) => ({
       id,
@@ -59,7 +62,7 @@
     })),
   ] as const;
   type SectionId = (typeof sections)[number]["id"];
-  const activeSection = ref<SectionId>("language");
+  const activeSection = ref<SectionId>("user-name");
 
   function goToSection(id: SectionId): void {
     const section = document.getElementById(`settings-${id}`);

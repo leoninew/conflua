@@ -82,3 +82,15 @@ def test_claude_partial_persistence_and_legacy_grok(tmp_path: Path) -> None:
     ):
         with pytest.raises(ValidationError):
             UpdateAgentPreferences.model_validate({"claude": invalid})
+
+
+def test_client_user_name_update_and_clear(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = ConfluaClient("http://localhost")
+    request = Mock()
+    monkeypatch.setattr(client, "request", request)
+    client.preferences_update(user_name="Alice")
+    request.assert_called_with("PATCH", "/api/preferences", body={"userName": "Alice"})
+    client.preferences_update(user_name="")
+    request.assert_called_with("PATCH", "/api/preferences", body={"userName": ""})
+    client.preferences_update(theme="dark")
+    request.assert_called_with("PATCH", "/api/preferences", body={"theme": "dark"})

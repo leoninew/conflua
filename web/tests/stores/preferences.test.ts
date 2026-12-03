@@ -25,6 +25,43 @@ describe("preferences", () => {
     setActivePinia(createPinia());
   });
 
+  it("loads, saves and clears the display name through the preferences API", async () => {
+    const appearance = { language: "en", resolvedLanguage: "en", theme: "system" } as const;
+    vi.mocked(fetchPreferences).mockResolvedValue(appearance);
+    vi.mocked(updatePreferences)
+      .mockResolvedValueOnce({ ...appearance, userName: "Display Name" })
+      .mockResolvedValueOnce({ ...appearance, userName: "" });
+    const store = usePreferencesStore();
+
+    await store.load();
+    expect(store.userName).toBe("");
+    expect(await store.saveUserName("\tDisplay Name")).toBe(false);
+    expect(updatePreferences).not.toHaveBeenCalled();
+    expect(await store.saveUserName("　Display Name  ")).toBe(true);
+    expect(updatePreferences).toHaveBeenNthCalledWith(1, { userName: "Display Name" });
+    expect(store.userName).toBe("Display Name");
+    expect(await store.saveUserName("　 ")).toBe(true);
+    expect(updatePreferences).toHaveBeenNthCalledWith(2, { userName: "" });
+    expect(store.userName).toBe("");
+  });
+
+  it.each(["Before", "After"])("verifies the username after a timeout (%s)", async (userName) => {
+    vi.mocked(updatePreferences).mockRejectedValue(new ApiClientError("timeout", "timeout"));
+    vi.mocked(fetchPreferences).mockResolvedValue({
+      language: "en",
+      resolvedLanguage: "en",
+      theme: "system",
+      userName,
+    });
+    const store = usePreferencesStore();
+
+    expect(await store.saveUserName("After")).toBe(userName === "After");
+    expect(store.userName).toBe(userName);
+    expect(store.error?.key).toBe(userName === "After" ? undefined : "settings.saveFailed");
+    expect(updatePreferences).toHaveBeenCalledTimes(1);
+    expect(fetchPreferences).toHaveBeenCalledTimes(1);
+  });
+
   it("loads the backend's resolved language", async () => {
     vi.mocked(fetchPreferences).mockResolvedValue({
       language: "system",

@@ -161,7 +161,7 @@
   import MessageTimelineSkeleton from "@/domains/room/MessageTimelineSkeleton.vue";
   import MemberRecipientButton from "@/domains/room/MemberRecipientButton.vue";
   import { deliveryStage } from "@/domains/room/deliveryStage";
-  import { memberDisplayName } from "@/domains/room/memberDisplayName";
+  import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
   import { messageText } from "@/domains/room/inlineSkills";
@@ -207,6 +207,7 @@
 
   const timeline = ref<HTMLElement>();
   const { t } = useI18n();
+  const displayMemberName = useMemberDisplayName();
   const toasts = useToastsStore();
   const rows = computed(() =>
     props.messages.map((message) => {
@@ -289,7 +290,7 @@
   }
 
   function memberName(memberId: string): string {
-    return memberDisplayName(findMember(memberId), memberId, t("member.you"));
+    return displayMemberName(findMember(memberId), memberId);
   }
 
   function identityMember(memberId: string) {

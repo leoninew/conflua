@@ -9,7 +9,7 @@
       <AppIcon name="reply" />
       <span>
         {{ t("composer.replyTo") }}
-        <strong>{{ memberDisplayName(replyToMember, replyTo.senderId, t("member.you")) }}</strong>
+        <strong>{{ displayMemberName(replyToMember, replyTo.senderId) }}</strong>
         · {{ messageText(replyTo.content, replyTo.capabilities) }}
       </span>
       <button
@@ -240,7 +240,7 @@
     memberSessionName,
     memberSessionRuntime,
   } from "@/domains/room/memberSessionName";
-  import { memberDisplayName } from "@/domains/room/memberDisplayName";
+  import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { inlineSkills, messageText, referencedCapabilities } from "@/domains/room/inlineSkills";
   import type {
     CapabilityReference,
@@ -276,6 +276,7 @@
     },
   );
   const { t } = useI18n();
+  const displayMemberName = useMemberDisplayName();
   const emit = defineEmits<{
     send: [message: MessageDraft];
     cancelReply: [];

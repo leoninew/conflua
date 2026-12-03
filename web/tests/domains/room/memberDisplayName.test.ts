@@ -18,6 +18,14 @@ describe("channel member display names", () => {
     expect(memberDisplayName(undefined, "0000000000126", "用户")).toBe("0000000000126");
   });
 
+  it("displays a configured name only for the human identity", () => {
+    const human = { id: "human-id", kind: "human", name: "用户" } as const;
+    const agent = { id: "agent-id", kind: "agent", name: "用户" } as const;
+    expect(memberDisplayName(human, human.id, "River 🚀")).toBe("River 🚀");
+    expect(memberDisplayName(agent, agent.id, "River 🚀")).toBe("用户");
+    expect(human).toEqual({ id: "human-id", kind: "human", name: "用户" });
+  });
+
   it("truncates member names strictly over the default 40 or configured Unicode characters without appending IDs", () => {
     expect(MEMBER_NAME_DISPLAY_MAX_LENGTH).toBe(40);
 

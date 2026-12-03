@@ -325,6 +325,9 @@ export default {
   validation: {
     name: "Enter a name.",
     memberNameNoWhitespace: "Member name cannot contain spaces",
+    userNameControlCharacters:
+      "Display name cannot contain control characters such as tabs or line breaks.",
+    userNameTooLong: "Display name must be {max} characters or fewer.",
     sessionName: "Enter a session name",
     sessionNameTooLong: "Session name cannot exceed {max} characters",
     path: "Enter a workspace path.",
@@ -634,6 +637,10 @@ export default {
     clearAction: "Confirm clear",
   },
   settings: {
+    userName: "Display name",
+    clearUserName: "Clear display name",
+    userNameHint: "Leave blank to use the default name.",
+    userNameSaved: "Display name saved",
     title: "Settings",
     index: "Settings sections",
     language: "Language",

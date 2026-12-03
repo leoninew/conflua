@@ -18,6 +18,7 @@ def update_preferences(request: UpdatePreferences, service: PreferencesDependenc
     return service.update(
         language=request.language,
         theme=request.theme,
+        user_name=request.user_name,
         agents=request.agents,
     )
 

@@ -38,6 +38,7 @@ def _parse_models(value: str | None) -> list[str] | None:
 )
 @click.option("--language", type=click.Choice(("system", "zh-CN", "en")), help="界面语言偏好")
 @click.option("--theme", type=click.Choice(("system", "light", "dark")), help="界面主题偏好")
+@click.option("--user-name", help="用户显示名称，空串恢复默认")
 @click.option("--codex-path", help="Codex 可执行文件路径或命令名")
 @click.option(
     "--codex-permission",
@@ -91,10 +92,12 @@ def preferences_update(
     claude_permission: str | None,
     claude_models: str | None,
     claude_https_proxy: str | None,
+    user_name: str | None,
 ) -> ApiResult:
     return client.preferences_update(
         language=cast(LanguagePreference | None, language),
         theme=cast(ThemePreference | None, theme),
+        user_name=user_name,
         codex_path=codex_path,
         codex_permission=cast(CodexPermission | None, codex_permission),
         antigravity_path=antigravity_path,

@@ -26,7 +26,7 @@
         :class="{ 'is-active': selectedMemberId === humanMember.id }"
         :aria-label="
           t('sidebar.filterMember', {
-            name: t('member.you'),
+            name: displayMemberName(humanMember, humanMember.id),
           })
         "
         :aria-pressed="selectedMemberId === humanMember.id"
@@ -136,13 +136,7 @@
                   >
                     <TooltipTrigger as-child>
                       <span class="member-name">
-                        {{
-                          memberDisplayName(
-                            item.value.member,
-                            item.value.member.id,
-                            t("member.you"),
-                          )
-                        }}
+                        {{ displayMemberName(item.value.member, item.value.member.id) }}
                       </span>
                     </TooltipTrigger>
                     <MemberTreeTooltip
@@ -245,7 +239,7 @@
   import MemberIdentity from "@/domains/room/MemberIdentity.vue";
   import MemberTreeTooltip from "@/domains/room/MemberTreeTooltip.vue";
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
-  import { memberDisplayName } from "@/domains/room/memberDisplayName";
+  import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import {
     memberMarkerIcon,
     memberSessionModel,
@@ -275,6 +269,7 @@
   import type { Member, MemberGroup, RoomSnapshot } from "@/services/roomApi";
 
   const { t } = useI18n();
+  const displayMemberName = useMemberDisplayName();
   const props = defineProps<{
     snapshot: RoomSnapshot;
     channelId?: string;
@@ -370,7 +365,7 @@
 
   function treeItemAriaLabel(node: PanelTreeNode): string {
     if (node.kind === "member") {
-      return t("sidebar.filterMember", { name: node.member.name });
+      return t("sidebar.filterMember", { name: displayMemberName(node.member, node.member.id) });
     }
     return t("sidebar.filterGroup", { name: folderLabel(node) });
   }

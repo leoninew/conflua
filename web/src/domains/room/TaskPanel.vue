@@ -177,6 +177,7 @@
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { formatTaskElapsed } from "@/domains/room/taskElapsed";
   import { taskRows } from "@/domains/room/taskTree";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
@@ -201,12 +202,13 @@
     updateStatus: [taskId: string, status: TaskStatus];
   }>();
   const { locale, t } = useI18n();
+  const displayMemberName = useMemberDisplayName();
   const statusFilter = ref<TaskStatus | "all">("all");
   const taskList = ref<HTMLElement>();
   const collapsedIds = ref(new Set<string>());
   const byId = computed(() => new Map(props.tasks.map((task) => [task.id, task])));
   const memberNames = computed(
-    () => new Map(props.members.map((member) => [member.id, member.name])),
+    () => new Map(props.members.map((member) => [member.id, displayMemberName(member, member.id)])),
   );
   const filters = computed(() => [
     { value: "all" as const, label: t("tasks.all"), count: props.tasks.length },
