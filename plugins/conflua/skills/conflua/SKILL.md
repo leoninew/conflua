@@ -134,7 +134,7 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 
 ## 管理频道任务
 
-`Task` 记录当前频道的工作进展。状态为 `todo`、`in_progress`、`blocked`、`done`、`cancelled`。`T#1` 表示当前频道中 `seq=1` 的任务。`Delivery` 记录消息投递事实。修改任务状态时，需要通知成员的话另行发布消息。
+`Task` 记录当前频道的工作进展。状态为 `todo`、`in_progress`、`blocked`、`done`、`cancelled`。`T1` 表示当前频道中 `seq=1` 的任务，MCP 传 `task_seq=1`，CLI 传 `--task-seq 1`。`Delivery` 记录消息投递事实。修改任务状态时，需要通知成员的话另行发布消息。
 
 | 动作 | MCP | CLI |
 | --- | --- | --- |

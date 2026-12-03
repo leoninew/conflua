@@ -15,7 +15,15 @@ Conflua MCP
 └─ 全局偏好      查看或调整智能体配置
 ```
 
-使用 `task_list` 查看频道任务，`task_get` 按任务 ID 或频道内短号查询详情。`task_create` 支持设置父任务、前置依赖和负责人，`task_update` 可调整这些关系与状态，`task_delete` 显式删除单条任务。任务状态独立于投递回执。批量清理使用 Web 任务面板或 `conflua task clear`。
+### 频道任务
+
+五个任务工具都需要 `channel_id`。`task_list` 默认列出全部任务，可按 `status`、`assignee_member_id` 或 `parent_task_id` 筛选，设置 `include_closed=false` 可排除已完成和已取消的任务。`task_get`、`task_update` 和 `task_delete` 用 `task_id` 或 `task_seq` 二选一定位。查看当前频道的 `T1` 用 `task_get(channel_id=CH, task_seq=1)`。
+
+`task_create` 需要 `title`。可用 `assignee_member_id` 指派负责人，用同频道任务的完整 ID 设置 `parent_task_id` 和有序前置依赖 `depends_on_task_ids`。需要通知执行者时另行发布消息。
+
+`task_update` 只修改传入的字段。传 `depends_on_task_ids` 会替换整份依赖列表，传 `[]` 清空。用 `clear_parent=true` 移到顶层，`clear_assignee=true` 取消指派。要清空描述、备注或来源消息，将 `clear_description`、`clear_note` 或 `clear_source_message_seq` 设为 `true`。设置和清空同一字段只能选一种。
+
+`task_delete` 删除一项任务。批量清理使用 Web 任务面板或 `conflua task clear`，默认删除本频道全部已完成和已取消的任务。删除会移除关联依赖，并将保留的子任务上移到最近保留的祖先，没有祖先时移到顶层。
 
 ## 启用 Conflua MCP
 

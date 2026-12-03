@@ -18,7 +18,7 @@ git worktree list
 
 ## 2. 实用派发写法
 
-多步骤或多成员协作时，由主责创建或调整频道任务。用 `parent_task_id` 表达拆解，用 `depends_on_task_ids` 记录开工所需的前置交付，用 `assignee_member_id` 显式指派。派发消息写明 `T#seq`，以便执行者定位。单人小改动可直接派发。
+多步骤或多成员协作时，由主责创建或调整频道任务。用 `parent_task_id` 表达拆解，用 `depends_on_task_ids` 记录开工所需的前置交付，用 `assignee_member_id` 显式指派。派发消息写明频道内任务短号，如 `T1`，执行者可用 `task_get(channel_id=CH, task_seq=1)` 查看详情。单人小改动可直接派发。
 
 把目标、边界和检查一次写清楚，减少来回追问：
 

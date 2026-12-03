@@ -77,6 +77,8 @@ Conflua 支持 Codex CLI、Antigravity CLI、Grok Build 和 Claude Code。
 
 ## 小结
 
+要持续跟踪一项工作，可在频道的「任务」标签页创建任务、指派负责人，并关联发起请求的消息。具体步骤见[频道任务](./advanced.md#channel-tasks)。
+
 整体交互时序图示如下
 
 ![conflua-flow](../illustrations/conflua-flow.png)

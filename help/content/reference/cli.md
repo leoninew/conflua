@@ -120,7 +120,18 @@ conflua
 
 ## 频道任务
 
-`task list` 默认包含所有状态。使用 `--no-include-closed` 排除 `done` 和 `cancelled`。`task create` 用 `--title` 指定标题，用 `--parent-task-id` 和可重复的 `--depends-on` 关联同频道任务。使用 `task update --task-seq SEQ --status in_progress` 可以按频道内短号更新状态。`task clear` 默认清理已完成和已取消任务，也可用可重复的 `--status` 指定状态。
+用 `--channel-id` 或环境变量 `CONFLUA_CHANNEL_ID` 指定频道。`task list` 默认包含全部状态，可用 `--no-include-closed` 排除已完成和已取消的任务，或用 `--status`、`--assignee-member-id`、`--parent-task-id` 筛选。`task get`、`update` 和 `delete` 接受任务 ID 或频道内序号，两者选一。界面显示的 `T1` 对应 `--task-seq 1`。
+
+```bash
+conflua task create --channel-id "$CHANNEL" --title '核对验收结果' --assignee-member-id "$MEMBER_ID"
+conflua task update --channel-id "$CHANNEL" --task-seq 1 --status in_progress
+```
+
+更新只修改传入的字段。用 `--clear-parent` 移到顶层，`--clear-assignee` 取消指派，`--clear-description`、`--clear-note`、`--clear-source-message-seq` 分别清空描述、备注和来源消息。设置和清空同一字段只能选一种。
+
+`--parent-task-id` 和 `--depends-on` 取同频道任务的完整 ID，可从 `task list -o json` 获取。更新时按顺序重复 `--depends-on` 会替换整份前置依赖列表。省略该选项保留原依赖，用 `--clear-dependencies` 清空。
+
+`task delete` 删除一项任务。`task clear` 默认删除本频道全部 `done` 和 `cancelled` 任务，可重复传 `--status` 指定要删除的状态。两种操作都会移除与已删任务相连的依赖。保留的子任务会上移到最近保留的祖先，没有祖先时移到顶层。
 
 ## 全局参数
 
