@@ -2,7 +2,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import Select, false, func, or_, select, tuple_, update
+from sqlalchemy import Select, false, or_, select, tuple_, update
 
 from conflua.domain.rooms.errors import RoomConflictError
 from conflua.domain.rooms.models import AGENT_RUNTIMES, AgentRuntime, Member, Session
@@ -278,8 +278,13 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
         activity_source: str = "codex",
         session_model: str | None = None,
     ) -> tuple[bool, bool]:
-        member_updated = self.scalar_synchronized(
-            update(MemberRecord)
+        member_diff = or_(
+            MemberRecord.presence.is_distinct_from(presence),
+            MemberRecord.activity.is_distinct_from(activity),
+            MemberRecord.activity_source.is_distinct_from(activity_source),
+        )
+        member_rows = self.tuples(
+            select(MemberRecord, member_diff)
             .where(
                 MemberRecord.room_id == room_id,
                 MemberRecord.channel_id == channel_id,
@@ -288,21 +293,19 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
                 (MemberRecord.is_deleted == false()),
                 or_(MemberRecord.observed_at.is_(None), MemberRecord.observed_at <= observed_at),
                 or_(
-                    MemberRecord.presence.is_distinct_from(presence),
-                    MemberRecord.activity.is_distinct_from(activity),
-                    MemberRecord.activity_source.is_distinct_from(activity_source),
+                    member_diff,
                     MemberRecord.observed_at.is_(None),
                     time_at_or_before(MemberRecord.observed_at, refresh_cutoff),
                 ),
             )
-            .values(
-                presence=presence,
-                activity=activity,
-                activity_source=activity_source,
-                observed_at=observed_at,
-            )
-            .returning(MemberRecord.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
+        for member, _ in member_rows:
+            member.presence = presence
+            member.activity = activity
+            member.activity_source = activity_source
+            member.observed_at = observed_at
         name_changed = (
             SessionRecord.name.is_distinct_from(session_name)
             if session_name is not None
@@ -313,30 +316,35 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
             if session_model is not None
             else false()
         )
-        session_updated = self.scalar_synchronized(
-            update(SessionRecord)
+        session_diff = or_(
+            SessionRecord.presence.is_distinct_from(presence), name_changed, model_changed
+        )
+        session_rows = self.tuples(
+            select(SessionRecord, session_diff)
             .where(
                 SessionRecord.room_id == room_id,
                 SessionRecord.id == session_id,
                 or_(SessionRecord.observed_at.is_(None), SessionRecord.observed_at <= observed_at),
                 or_(
-                    SessionRecord.presence.is_distinct_from(presence),
-                    name_changed,
-                    model_changed,
+                    session_diff,
                     SessionRecord.observed_at.is_(None),
                     time_at_or_before(SessionRecord.observed_at, refresh_cutoff),
                 ),
             )
-            .values(
-                presence=presence,
-                observed_at=observed_at,
-                name=func.coalesce(session_name, SessionRecord.name),
-                model=func.coalesce(session_model, SessionRecord.model),
-            )
-            .returning(SessionRecord.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
+        for session_record, _ in session_rows:
+            session_record.presence = presence
+            session_record.observed_at = observed_at
+            if session_name is not None:
+                session_record.name = session_name
+            if session_model is not None:
+                session_record.model = session_model
         self.flush()
-        return member_updated is not None, session_updated is not None
+        return any(changed for _, changed in member_rows), any(
+            changed for _, changed in session_rows
+        )
 
     def update_session_model(self, room_id: str, session_id: str, model: str | None) -> bool:
         normalized = model.strip() if isinstance(model, str) else ""

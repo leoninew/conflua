@@ -188,6 +188,40 @@ def test_four_bound_runtimes_keep_distinct_routes_and_observations(session: Sess
     }
 
 
+def test_observation_checkpoints_only_signal_resource_changes(session: Session) -> None:
+    members = SQLAlchemyRepositories(session).members
+
+    def observe(
+        seconds: int, presence: str = "available", activity: str = "", model: str | None = None
+    ) -> tuple[bool, bool]:
+        observed_at = NOW + timedelta(seconds=seconds)
+        return members.save_observation(
+            "room",
+            "main",
+            "worker",
+            "worker",
+            presence,
+            activity,
+            observed_at,
+            None,
+            refresh_cutoff=observed_at - timedelta(seconds=30),
+            session_model=model,
+        )
+
+    for seconds in range(0, 301, 5):
+        assert observe(seconds) == (False, False)
+        checkpoint = NOW + timedelta(seconds=seconds // 30 * 30)
+        member = members.get_member("room", "main", "worker")
+        worker = next(row for row in members.list_sessions("room", "main") if row.id == "worker")
+        assert member is not None and member.observed_at == worker.observed_at == checkpoint
+
+    assert observe(301, model="new-model") == (False, True)
+    assert observe(302, activity="ready") == (True, False)
+    assert observe(303, presence="busy") == (True, True)
+    assert observe(299) == (False, False)
+    assert observe(304, presence="busy") == (False, False)
+
+
 def test_message_heads_windows_and_updates_are_scoped(session: Session) -> None:
     rows = (
         ("room", "main", "sent", 1, "worker", "needle%_", False),

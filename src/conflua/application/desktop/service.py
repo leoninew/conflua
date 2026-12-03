@@ -16,7 +16,11 @@ from conflua.application.dto.messages import CreateMessage
 from conflua.application.errors.members import SessionCloseRejectedError, SessionCloseUnknownError
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.messages.service import MessageService
-from conflua.application.persistence import Repositories, record_delivery_events
+from conflua.application.persistence import (
+    Repositories,
+    record_delivery_events,
+    record_session_change,
+)
 from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.rooms.members import observation_cutoff
 from conflua.domain.rooms.rules import canonical_session_id
@@ -136,7 +140,7 @@ class DesktopExitSessionService:
                 if member_changed:
                     repos.events.append(room_id, channel_id, "member", member_id)
                 if session_changed:
-                    repos.events.append(room_id, channel_id, "session", session_id)
+                    record_session_change(repos, room_id, session_id)
 
 
 class DesktopExitNotificationService:

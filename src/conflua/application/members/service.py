@@ -54,6 +54,7 @@ from conflua.application.persistence import (
     Repositories,
     build_metadata,
     load_room_state,
+    record_session_change,
     resolve_channel,
     save_room_state,
 )
@@ -232,7 +233,7 @@ class MemberService:
                 if member_changed:
                     repos.events.append(room.id, channel.id, "member", member_id)
                 if session_changed:
-                    repos.events.append(room.id, channel.id, "session", session_id)
+                    record_session_change(repos, room.id, session_id)
 
     @staticmethod
     def activity(info: SessionInfo) -> str:
@@ -544,9 +545,7 @@ class MemberService:
                             if member_changed:
                                 repos.events.append(b_room_id, b_channel_id, "member", b_member_id)
                             if session_changed:
-                                repos.events.append(
-                                    b_room_id, b_channel_id, "session", bound_session_id
-                                )
+                                record_session_change(repos, b_room_id, bound_session_id)
                     refreshed = active_member(
                         repos.members.list_members(resolved_room_id, resolved_channel_id), member_id
                     )
@@ -589,15 +588,7 @@ class MemberService:
         with self.scope.write() as repos:
             if not repos.members.update_session_model(room_id, session_id, normalized):
                 return
-            channels = {
-                ch_id
-                for bound_session_id, ch_id, _member_id in repos.members.active_bindings_in_room(
-                    room_id
-                )
-                if bound_session_id == session_id
-            }
-            for ch_id in sorted(channels):
-                repos.events.append(room_id, ch_id, "session", session_id)
+            record_session_change(repos, room_id, session_id)
 
     def model_catalog(self, room_id: str, member_id: str) -> SessionModelCatalog:
         resolved_room_id, session_id, runtime = self._model_target(room_id, member_id)
@@ -969,7 +960,7 @@ class MemberService:
                     if member_changed:
                         repos.events.append(room_id, channel_id, "member", member_id)
                     if session_changed:
-                        repos.events.append(room_id, channel_id, "session", session_id)
+                        record_session_change(repos, room_id, session_id)
 
     def refresh_presence(self, logger: logging.Logger, cancelled: Callable[[], bool]) -> None:
         with self.scope.read() as repos:

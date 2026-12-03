@@ -127,7 +127,7 @@ it("reconciles changed IDs, retries failed loads and leaves unopened rooms lazy"
   vi.mocked(fetchChannelMessageHeadsSummary).mockResolvedValue(
     summary([head("kept", 3, "new"), head("added", 2)]),
   );
-  await vi.advanceTimersByTimeAsync(5000);
+  await vi.advanceTimersByTimeAsync(10000);
   expect(activity.unread.size).toBe(2);
   expect(fetchRooms).toHaveBeenCalledOnce();
   expect(vi.mocked(fetchChannels).mock.calls.map(([roomId]) => roomId)).toEqual(["kept", "kept"]);
@@ -157,5 +157,41 @@ it("pauses polling when no active agent sessions exist and resumes on wake", asy
 
   await vi.advanceTimersByTimeAsync(5000);
   expect(fetch).toHaveBeenCalledTimes(3);
+  stop();
+});
+
+it("backs off to 30 seconds, then resets on changed heads or explicit wake", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  useRoomsStore().rooms = [{ ...roomFixture().room, id: "room" }];
+  const fetch = vi
+    .mocked(fetchChannelMessageHeadsSummary)
+    .mockResolvedValue(summary([head("room", 1)]));
+  const activity = useNavigationActivity();
+  const stop = activity.subscribe();
+  async function expectNextAfter(delay: number) {
+    const previous = fetch.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(fetch).toHaveBeenCalledTimes(previous);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetch).toHaveBeenCalledTimes(previous + 1);
+  }
+  for (const delay of [5000, 10000, 20000, 30000, 30000]) {
+    await expectNextAfter(delay);
+  }
+  fetch.mockResolvedValue(summary([head("room", 2)]));
+  await expectNextAfter(30000);
+  expect(activity.unread.has("room")).toBe(true);
+  await expectNextAfter(5000);
+  const previous = fetch.mock.calls.length;
+  activity.wake();
+  expect(fetch).toHaveBeenCalledTimes(previous + 1);
+  await expectNextAfter(5000);
+  for (const delay of [10000, 20000, 30000]) {
+    await expectNextAfter(delay);
+  }
+  fetch.mockRejectedValueOnce(new Error("offline"));
+  activity.wake();
+  await expectNextAfter(5000);
   stop();
 });

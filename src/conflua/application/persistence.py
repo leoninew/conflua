@@ -141,6 +141,16 @@ def enrich_messages(
     ]
 
 
+def record_session_change(repos: Repositories, room_id: str, session_id: str) -> None:
+    channels = {
+        channel_id
+        for bound_id, channel_id, _ in repos.members.active_bindings_in_room(room_id)
+        if bound_id == session_id
+    }
+    for channel_id in sorted(channels):
+        repos.events.append(room_id, channel_id, "session", session_id)
+
+
 def record_delivery_events(
     repos: Repositories, changed: Sequence[tuple[str, str, str, str]]
 ) -> None:

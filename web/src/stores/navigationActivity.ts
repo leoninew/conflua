@@ -6,6 +6,9 @@ import { browserStorage } from "@/services/storage";
 import { useChannelsStore } from "@/stores/channels";
 import { useRoomsStore } from "@/stores/rooms";
 
+const fastPollMs = 5000;
+const maxPollMs = 30000;
+
 function sameIds(entries: { id: string }[], expected: ReadonlySet<string>): boolean {
   return entries.length === expected.size && entries.every(({ id }) => expected.has(id));
 }
@@ -75,6 +78,8 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     let request: AbortController | undefined;
     let shouldPoll = false;
     let inFlight = false;
+    let pollMs = fastPollMs;
+    let wakePending = false;
     function reconcileDirectory(rows: ChannelMessageHead[]) {
       const byRoom = new Map<string, Set<string>>();
       for (const { roomId, channelId } of rows) {
@@ -96,15 +101,30 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       }
       return Promise.allSettled(loads);
     }
-    async function refresh() {
+    async function refresh(reset = false) {
       clearTimeout(timer);
       timer = undefined;
+      if (reset) {
+        pollMs = fastPollMs;
+      }
       const controller = new AbortController();
       request = controller;
       inFlight = true;
       try {
         const summary = await fetchChannelMessageHeadsSummary(controller.signal);
         if (!controller.signal.aborted) {
+          const stable =
+            !reset &&
+            summary.heads.length === heads.value.length &&
+            summary.heads.every((row, index) => {
+              const previous = heads.value[index];
+              return (
+                previous?.roomId === row.roomId &&
+                previous.channelId === row.channelId &&
+                previous.latestSeq === row.latestSeq
+              );
+            });
+          pollMs = stable ? Math.min(maxPollMs, pollMs * 2) : fastPollMs;
           shouldPoll = summary.hasActiveAgents;
           apply(summary.heads);
           void reconcileDirectory(summary.heads);
@@ -116,8 +136,13 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
           inFlight = false;
           request = undefined;
         }
-        if (!controller.signal.aborted && visible.value && shouldPoll) {
-          timer = setTimeout(refresh, 5000);
+        if (!controller.signal.aborted && visible.value) {
+          if (wakePending) {
+            wakePending = false;
+            void refresh(true);
+          } else if (shouldPoll) {
+            timer = setTimeout(() => void refresh(), pollMs);
+          }
         }
       }
     }
@@ -127,18 +152,23 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       request?.abort();
       request = undefined;
       inFlight = false;
+      wakePending = false;
       visible.value = false;
     }
     function visibilityChanged() {
       stop();
       visible.value = document.visibilityState === "visible";
       if (visible.value) {
-        void refresh();
+        void refresh(true);
       }
     }
     wakeCallback = () => {
-      if (visible.value && !inFlight && !shouldPoll) {
-        void refresh();
+      if (visible.value) {
+        if (inFlight) {
+          wakePending = true;
+        } else {
+          void refresh(true);
+        }
       }
     };
     document.addEventListener("visibilitychange", visibilityChanged);

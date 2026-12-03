@@ -48,7 +48,12 @@ def test_resume_uses_session_guard_outside_tx_and_syncs_all_active_channel_bindi
             "frontend-worker-session",
         ),
     ]
-    repositories.members.save_observation.return_value = (True, True)
+    repositories.members.active_bindings_in_room.side_effect = None
+    bindings = repositories.members.all_active_bindings.return_value
+    repositories.members.active_bindings_in_room.return_value = [
+        (session_id, channel_id, member_id) for _, channel_id, member_id, _, session_id in bindings
+    ]
+    repositories.members.save_observation.side_effect = [(True, True), (True, False)]
 
     def resume_session(session_id: str, *, cwd: str | None = None) -> SessionInfo:
         room_scope.read.return_value.__exit__.assert_called_once()
@@ -77,6 +82,10 @@ def test_resume_uses_session_guard_outside_tx_and_syncs_all_active_channel_bindi
         ("channel-second", "frontend-worker-copy", "available", "gemini-4-neon"),
     ]
     assert repositories.events.append.call_count == 4
+    for channel_id in ("channel-default", "channel-second"):
+        repositories.events.append.assert_any_call(
+            room_state.room.id, channel_id, "session", "frontend-worker-session"
+        )
 
 
 @pytest.mark.parametrize("target", ["absent", "deleted", "human", "unbound"])
