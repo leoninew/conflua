@@ -53,9 +53,10 @@ class HostCli:
     cwd: Path
     env: dict[str, str]
     deadline: float
+    command_timeout: float = COMMAND_TIMEOUT
 
     def timeout(self, *, reserve: float = 0) -> float:
-        remaining = min(COMMAND_TIMEOUT, self.deadline - monotonic() - reserve)
+        remaining = min(self.command_timeout, self.deadline - monotonic() - reserve)
         if remaining <= 0:
             raise TimeoutError(f"{self.name} plugin synchronization deadline reached")
         return remaining
@@ -181,7 +182,7 @@ def _codex_install(host: HostCli, stage: Path, enabled: bool | None) -> None:
             _codex_edit(host, f"marketplaces.{MARKETPLACE}.source", str(stage))
 
     if enabled is False:
-        restore_budget = 2 * COMMAND_TIMEOUT
+        restore_budget = 2 * host.command_timeout
         host.timeout(reserve=restore_budget)
         try:
             host.run("plugin", "add", SELECTOR, "--json", reserve=restore_budget)
@@ -312,6 +313,9 @@ def _sync_safely(
     resources: Path,
     user_root: Path,
     executable: Path,
+    *,
+    host_timeout: float = HOST_TIMEOUT,
+    command_timeout: float = COMMAND_TIMEOUT,
 ) -> None:
     try:
         path, proxy = configured()
@@ -323,14 +327,26 @@ def _sync_safely(
             logger.info("Skipping Conflua plugin synchronization for unavailable %s", host_name)
             return
         host = HostCli(
-            host_name, resolved, user_root, https_proxy_overrides(proxy), monotonic() + HOST_TIMEOUT
+            host_name,
+            resolved,
+            user_root,
+            https_proxy_overrides(proxy),
+            monotonic() + host_timeout,
+            command_timeout=command_timeout,
         )
         _sync_host(host, resources, user_root / "plugin-stage", executable)
     except Exception as error:
         logger.warning("%s Conflua plugin synchronization failed: %s", host_name, error)
 
 
-def start_plugin_sync(config: AgentRuntimeConfigProvider, resources: Path, user_root: Path) -> None:
+def start_plugin_sync(
+    config: AgentRuntimeConfigProvider,
+    resources: Path,
+    user_root: Path,
+    *,
+    host_timeout: float = HOST_TIMEOUT,
+    command_timeout: float = COMMAND_TIMEOUT,
+) -> None:
     def codex() -> tuple[str, str]:
         runtime = config.codex_config()
         return runtime.command[0], runtime.https_proxy
@@ -358,6 +374,7 @@ def start_plugin_sync(config: AgentRuntimeConfigProvider, resources: Path, user_
         Thread(
             target=_sync_safely,
             args=(host_name, configured, resources, user_root, executable),
+            kwargs={"host_timeout": host_timeout, "command_timeout": command_timeout},
             name=f"conflua-plugin-sync-{host_name}",
             daemon=True,
         ).start()

@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from conflua.interfaces.http.dependencies import get_http_dependencies, get_logger
+from conflua.interfaces.http.dependencies import get_app_config, get_logger
 from conflua.interfaces.http.errors import (
     INTERNAL_ERROR_CODE,
     REQUEST_ID_HEADER,
@@ -68,7 +68,7 @@ class RequestLoggingMiddleware:
         request_id = ensure_request_id(request)
         path = request.url.path
         logger = get_logger(request)
-        logging_options = get_http_dependencies(request).logging
+        logging_options = get_app_config(request).logging
         logger.info(logging_options.request_begin, request_id, request.method, path)
         limit = logging_options.body_limit
         log_request_body = limit > 0 and is_json_content_type(

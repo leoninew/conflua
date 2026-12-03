@@ -14,8 +14,10 @@ type ClaudePermission = Literal["full-access", "accept-edits", "default"]
 
 DEFAULT_CODEX_PATH = "codex"
 DEFAULT_CODEX_PERMISSION: CodexPermission = "full-access"
+CODEX_COMMAND_ARGS = ("app-server", "proxy")
 DEFAULT_ANTIGRAVITY_PATH = "agy"
 DEFAULT_ANTIGRAVITY_PERMISSION: AntigravityPermission = "full-access"
+ANTIGRAVITY_COMMAND_ARGS = ("acp", "--stdio")
 DEFAULT_GROK_PATH = "grok"
 DEFAULT_GROK_PERMISSION: GrokPermission = "full-access"
 DEFAULT_CLAUDE_PATH = "claude"

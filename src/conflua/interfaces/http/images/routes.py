@@ -3,7 +3,7 @@ from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
 from conflua.application.dto.images import UploadedImage
-from conflua.application.images.ports import MAX_IMAGE_BYTES
+from conflua.interfaces.http.dependencies import LimitsConfigDependency
 from conflua.interfaces.http.persistence import RequestRoomIdDependency
 from conflua.interfaces.http.rooms.dependencies import ImageServiceDependency
 
@@ -15,9 +15,10 @@ async def upload_image(
     file: UploadFile,
     room_id: RequestRoomIdDependency,
     service: ImageServiceDependency,
+    limits: LimitsConfigDependency,
 ) -> UploadedImage:
     try:
-        content = await file.read(MAX_IMAGE_BYTES + 1)
+        content = await file.read(limits.image_max_bytes + 1)
         return await run_in_threadpool(service.upload, room_id, content)
     finally:
         await file.close()

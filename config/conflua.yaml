@@ -1,7 +1,9 @@
+# User defaults
 preferences:
   language: system
   theme: system
 
+# HTTP server and static assets
 server:
   host: 127.0.0.1
   port: 9081
@@ -15,24 +17,70 @@ server:
 static:
   directory: ./web/dist
 
+# Database and local storage
 database:
   url: sqlite+pysqlite:///./data/conflua.db
+  connect_timeout: 5
+  pool_recycle_seconds: 1800
+  sqlite_busy_timeout_ms: 30000
+  postgresql_lock_timeout_seconds: 30
 
 data:
   directory: ./data
 
+# Session and resource limits
+session:
+  name_max_length: 40
+
+limits:
+  message_max_length: 6000
+  image_max_bytes: 10485760
+
+terminal:
+  max_session_bytes: 524288
+  max_sessions: 64
+  subscriber_queue_size: 256
+  max_subscriptions: 16
+
+# Background dispatch and scheduling
+dispatch:
+  presence_interval_seconds: 5
+  observation_checkpoint_seconds: 30
+  retry_base_seconds: 1
+  retry_max_seconds: 30
+
+# Agent runtimes
 codex:
-  command: [codex, app-server, proxy]
   rpc_timeout: 30
   queue_concurrency: 4
 
 antigravity:
-  command: [agy, acp, --stdio]
   rpc_timeout: 30
+  model_cache_ttl_seconds: 30
 
-session:
-  name_max_length: 40
+grok:
+  rpc_timeout: 30
+  model_cache_ttl_seconds: 30
 
+claude:
+  rpc_timeout: 30
+  cache_ttl_seconds: 30
+
+# External tools, plugin sync, and desktop lifecycle
+git:
+  worktree_timeout_seconds: 30
+
+plugin_sync:
+  host_timeout_seconds: 45
+  command_timeout_seconds: 8
+
+desktop:
+  startup_timeout_seconds: 15
+  port_fallback_span: 20
+  window_reveal_timeout_seconds: 3
+  exit_notification_timeout_seconds: 5
+
+# Logging
 logging:
   body:
     limit: 4096

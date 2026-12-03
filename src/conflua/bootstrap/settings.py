@@ -5,14 +5,23 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, m
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 
+from conflua.application.config import (
+    AgentRuntimeSettingsConfig,
+    AppConfig,
+    DesktopConfig,
+    DispatchConfig,
+    GitConfig,
+    LimitsConfig,
+    LoggingConfig,
+    PluginSyncConfig,
+    SessionConfig,
+    TerminalConfig,
+)
 from conflua.application.dto.preferences import (
     DEFAULT_ANTIGRAVITY_PERMISSION,
-    DEFAULT_CLAUDE_PATH,
     DEFAULT_CLAUDE_PERMISSION,
     DEFAULT_CODEX_PERMISSION,
-    DEFAULT_GROK_PATH,
     DEFAULT_GROK_PERMISSION,
-    GROK_COMMAND_ARGS,
     AntigravityPermission,
     ClaudePermission,
     CodexPermission,
@@ -57,6 +66,10 @@ class DatabaseSettings(BaseModel):
     url: SecretStr = Field(
         default_factory=lambda: SecretStr("sqlite+pysqlite:///./data/conflua.db")
     )
+    connect_timeout: int = Field(default=5, ge=1, le=300)
+    pool_recycle_seconds: int = Field(default=1800, ge=60, le=86400)
+    sqlite_busy_timeout_ms: int = Field(default=30000, ge=1000, le=300000)
+    postgresql_lock_timeout_seconds: int = Field(default=30, ge=1, le=300)
 
     def sqlalchemy_url(self) -> URL:
         try:
@@ -84,57 +97,84 @@ class DataSettings(BaseModel):
 
 class CodexSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    command: list[str] = Field(min_length=1)
-    rpc_timeout: float = Field(gt=0, le=300)
+    rpc_timeout: float = Field(default=30.0, gt=0, le=300)
     queue_concurrency: int = Field(default=4, ge=1, le=32)
-
-    @field_validator("command")
-    @classmethod
-    def validate_command(cls, value: list[str]) -> list[str]:
-        if any(not item.strip() for item in value):
-            raise ValueError("Codex command arguments cannot be blank")
-        return value
 
 
 class AntigravitySettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    command: list[str] = Field(default_factory=lambda: ["agy", "acp", "--stdio"], min_length=1)
     rpc_timeout: float = Field(default=30.0, gt=0, le=300)
-
-    @field_validator("command")
-    @classmethod
-    def validate_command(cls, value: list[str]) -> list[str]:
-        if any(not item.strip() for item in value):
-            raise ValueError("Antigravity command arguments cannot be blank")
-        return value
+    model_cache_ttl_seconds: float = Field(default=30.0, ge=0, le=3600)
 
 
 class GrokSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    command: list[str] = Field(
-        default_factory=lambda: [DEFAULT_GROK_PATH, *GROK_COMMAND_ARGS], min_length=1
-    )
     rpc_timeout: float = Field(default=30.0, gt=0, le=300)
-
-    @field_validator("command")
-    @classmethod
-    def validate_command(cls, value: list[str]) -> list[str]:
-        if any(not item.strip() for item in value):
-            raise ValueError("Grok command arguments cannot be blank")
-        return value
+    model_cache_ttl_seconds: float = Field(default=30.0, ge=0, le=3600)
 
 
 class ClaudeSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    command: list[str] = Field(default_factory=lambda: [DEFAULT_CLAUDE_PATH], min_length=1)
     rpc_timeout: float = Field(default=30.0, gt=0, le=300)
+    cache_ttl_seconds: float = Field(default=30.0, ge=0, le=3600)
+    config_dir: Path | None = None
 
-    @field_validator("command")
+    @field_validator("config_dir", mode="before")
     @classmethod
-    def validate_command(cls, value: list[str]) -> list[str]:
-        if any(not item.strip() for item in value):
-            raise ValueError("Claude command arguments cannot be blank")
+    def validate_config_dir(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
         return value
+
+    def resolved_config_dir(self) -> Path:
+        return (self.config_dir or Path.home() / ".claude").expanduser()
+
+
+class LimitsSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    message_max_length: int = Field(default=6000, ge=1, le=1_000_000)
+    image_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+
+
+class TerminalSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    max_session_bytes: int = Field(default=512 * 1024, ge=4096, le=16 * 1024 * 1024)
+    max_sessions: int = Field(default=64, ge=1, le=1024)
+    subscriber_queue_size: int = Field(default=256, ge=16, le=8192)
+    max_subscriptions: int = Field(default=16, ge=1, le=256)
+
+
+class DispatchSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    presence_interval_seconds: float = Field(default=5.0, gt=0, le=300)
+    observation_checkpoint_seconds: int = Field(default=30, ge=1, le=3600)
+    retry_base_seconds: int = Field(default=1, ge=1, le=60)
+    retry_max_seconds: int = Field(default=30, ge=1, le=600)
+
+    @model_validator(mode="after")
+    def validate_retry_bounds(self) -> Self:
+        if self.retry_max_seconds < self.retry_base_seconds:
+            raise ValueError("dispatch.retry_max_seconds must be >= dispatch.retry_base_seconds")
+        return self
+
+
+class GitSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    worktree_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+
+
+class PluginSyncSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    host_timeout_seconds: float = Field(default=45.0, gt=0, le=300)
+    command_timeout_seconds: float = Field(default=8.0, gt=0, le=120)
+
+
+class DesktopSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    startup_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    port_fallback_span: int = Field(default=20, ge=0, le=1000)
+    window_reveal_timeout_seconds: float = Field(default=3.0, gt=0, le=60)
+    exit_notification_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
 
 
 class BodyLoggingSettings(BaseModel):
@@ -176,10 +216,68 @@ class Settings(BaseModel):
     static: StaticSettings
     database: DatabaseSettings
     data: DataSettings = Field(default_factory=DataSettings)
-    codex: CodexSettings
+    codex: CodexSettings = Field(default_factory=CodexSettings)
     antigravity: AntigravitySettings = Field(default_factory=AntigravitySettings)
     grok: GrokSettings = Field(default_factory=GrokSettings)
     claude: ClaudeSettings = Field(default_factory=ClaudeSettings)
     session: SessionSettings = Field(default_factory=SessionSettings)
+    limits: LimitsSettings = Field(default_factory=LimitsSettings)
+    terminal: TerminalSettings = Field(default_factory=TerminalSettings)
+    dispatch: DispatchSettings = Field(default_factory=DispatchSettings)
+    git: GitSettings = Field(default_factory=GitSettings)
+    plugin_sync: PluginSyncSettings = Field(default_factory=PluginSyncSettings)
+    desktop: DesktopSettings = Field(default_factory=DesktopSettings)
     logging: LoggingSettings
     preferences: PreferencesSettings = Field(default_factory=PreferencesSettings)
+
+    def to_app_config(self) -> AppConfig:
+        return AppConfig(
+            profile=self.profile,
+            session=SessionConfig(name_max_length=self.session.name_max_length),
+            limits=LimitsConfig(
+                message_max_length=self.limits.message_max_length,
+                image_max_bytes=self.limits.image_max_bytes,
+            ),
+            terminal=TerminalConfig(
+                max_session_bytes=self.terminal.max_session_bytes,
+                max_sessions=self.terminal.max_sessions,
+                subscriber_queue_size=self.terminal.subscriber_queue_size,
+                max_subscriptions=self.terminal.max_subscriptions,
+            ),
+            dispatch=DispatchConfig(
+                presence_interval_seconds=self.dispatch.presence_interval_seconds,
+                observation_checkpoint_seconds=self.dispatch.observation_checkpoint_seconds,
+                retry_base_seconds=self.dispatch.retry_base_seconds,
+                retry_max_seconds=self.dispatch.retry_max_seconds,
+            ),
+            git=GitConfig(worktree_timeout_seconds=self.git.worktree_timeout_seconds),
+            plugin_sync=PluginSyncConfig(
+                host_timeout_seconds=self.plugin_sync.host_timeout_seconds,
+                command_timeout_seconds=self.plugin_sync.command_timeout_seconds,
+            ),
+            desktop=DesktopConfig(
+                startup_timeout_seconds=self.desktop.startup_timeout_seconds,
+                port_fallback_span=self.desktop.port_fallback_span,
+                window_reveal_timeout_seconds=self.desktop.window_reveal_timeout_seconds,
+                exit_notification_timeout_seconds=self.desktop.exit_notification_timeout_seconds,
+            ),
+            agents=AgentRuntimeSettingsConfig(
+                codex_rpc_timeout=self.codex.rpc_timeout,
+                codex_queue_concurrency=self.codex.queue_concurrency,
+                antigravity_rpc_timeout=self.antigravity.rpc_timeout,
+                antigravity_model_cache_ttl_seconds=self.antigravity.model_cache_ttl_seconds,
+                grok_rpc_timeout=self.grok.rpc_timeout,
+                grok_model_cache_ttl_seconds=self.grok.model_cache_ttl_seconds,
+                claude_rpc_timeout=self.claude.rpc_timeout,
+                claude_cache_ttl_seconds=self.claude.cache_ttl_seconds,
+                claude_config_dir=self.claude.resolved_config_dir(),
+            ),
+            logging=LoggingConfig(
+                body_limit=self.logging.body.limit,
+                request_begin=self.logging.request.begin,
+                request_body=self.logging.request.body,
+                request_end=self.logging.request.end,
+                request_failed=self.logging.request.failed,
+                response_body=self.logging.response.body,
+            ),
+        )

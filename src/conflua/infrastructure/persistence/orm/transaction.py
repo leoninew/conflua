@@ -9,16 +9,25 @@ POSTGRESQL_LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = '30s'"
 POSTGRESQL_WRITE_LOCK_SQL = f"SELECT pg_advisory_xact_lock({POSTGRESQL_WRITE_LOCK})"
 
 
-def acquire_postgresql_write_lock(connection: Connection) -> None:
+def acquire_postgresql_write_lock(
+    connection: Connection, *, lock_timeout_seconds: int = 30
+) -> None:
     """Serialize PostgreSQL writers for the current transaction with a bounded lock wait."""
-    connection.exec_driver_sql(POSTGRESQL_LOCK_TIMEOUT_SQL)
+    timeout_sql = (
+        POSTGRESQL_LOCK_TIMEOUT_SQL
+        if lock_timeout_seconds == 30
+        else f"SET LOCAL lock_timeout = '{int(lock_timeout_seconds)}s'"
+    )
+    connection.exec_driver_sql(timeout_sql)
     connection.execute(
         text("SELECT pg_advisory_xact_lock(:lock_key)"),
         {"lock_key": POSTGRESQL_WRITE_LOCK},
     )
 
 
-def configure_transaction(session: Session, dialect: str, *, write: bool) -> None:
+def configure_transaction(
+    session: Session, dialect: str, *, write: bool, postgresql_lock_timeout_seconds: int = 30
+) -> None:
     if dialect == "postgresql":
         connection = session.connection(
             execution_options={
@@ -27,7 +36,9 @@ def configure_transaction(session: Session, dialect: str, *, write: bool) -> Non
             }
         )
         if write:
-            acquire_postgresql_write_lock(connection)
+            acquire_postgresql_write_lock(
+                connection, lock_timeout_seconds=postgresql_lock_timeout_seconds
+            )
         return
 
     session.connection(

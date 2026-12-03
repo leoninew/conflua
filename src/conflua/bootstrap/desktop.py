@@ -9,7 +9,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -70,9 +70,11 @@ def _is_port_in_use(exc: OSError) -> bool:
     return exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) in (10048, 10013)
 
 
-def _bind_local_listener(preferred_port: int) -> tuple[socket.socket, int]:
+def _bind_local_listener(
+    preferred_port: int, *, fallback_span: int = PORT_FALLBACK_SPAN
+) -> tuple[socket.socket, int]:
     candidates = (
-        [*range(preferred_port, min(preferred_port + PORT_FALLBACK_SPAN + 1, 65536)), 0]
+        [*range(preferred_port, min(preferred_port + fallback_span + 1, 65536)), 0]
         if preferred_port > 0
         else [0]
     )
@@ -125,7 +127,10 @@ class LocalApiServer:
         return self._app
 
     def start(self) -> str:
-        listener, port = _bind_local_listener(self.settings.server.port)
+        listener, port = _bind_local_listener(
+            self.settings.server.port,
+            fallback_span=self.settings.desktop.port_fallback_span,
+        )
         self._listener = listener
         try:
             self.url = f"http://127.0.0.1:{port}"
@@ -162,7 +167,7 @@ class LocalApiServer:
                 daemon=True,
             )
             self._thread.start()
-            deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS
+            deadline = time.monotonic() + self.settings.desktop.startup_timeout_seconds
             while time.monotonic() < deadline:
                 if self._error is not None:
                     raise RuntimeError("FastAPI failed to start") from self._error
@@ -172,7 +177,8 @@ class LocalApiServer:
                     raise RuntimeError("FastAPI stopped before becoming ready") from self._error
                 time.sleep(0.05)
             raise TimeoutError(
-                f"FastAPI did not become ready within {STARTUP_TIMEOUT_SECONDS} seconds"
+                f"FastAPI did not become ready within "
+                f"{self.settings.desktop.startup_timeout_seconds} seconds"
             )
         except BaseException:
             try:
@@ -388,6 +394,10 @@ def _desktop_exit_session_service(app: FastAPI | None) -> DesktopExitSessionServ
     if database is None or guard is None or driver is None:
         raise RuntimeError("Desktop exit session service is unavailable")
     router = getattr(state, "runtime_router", None)
+    config = getattr(state, "config", None)
+    checkpoint_seconds = (
+        config.dispatch.observation_checkpoint_seconds if config is not None else 30
+    )
     scope = create_repository_scope(database)
     return DesktopExitSessionService(
         DesktopActiveSessionReader(scope),
@@ -396,6 +406,7 @@ def _desktop_exit_session_service(app: FastAPI | None) -> DesktopExitSessionServ
         driver,
         logger,
         getattr(router, "active_managed_session_ids", None),
+        observation_checkpoint=timedelta(seconds=checkpoint_seconds),
     )
 
 
@@ -471,6 +482,7 @@ def run_desktop(
                             run_id,
                             native_message(language, "offline"),
                             exit_bridge._is_close_confirmed,
+                            timeout_seconds=configured.desktop.exit_notification_timeout_seconds,
                         )
                     except Exception:
                         logger.exception("Unable to finish desktop exit notifications")
@@ -497,7 +509,13 @@ def run_desktop(
                 raise RuntimeError("PyWebView did not create the desktop window")
             exit_bridge._window = window
             if getattr(sys, "frozen", False):
-                start_plugin_sync(preferences, active_resources, active_user_root)
+                start_plugin_sync(
+                    preferences,
+                    active_resources,
+                    active_user_root,
+                    host_timeout=configured.plugin_sync.host_timeout_seconds,
+                    command_timeout=configured.plugin_sync.command_timeout_seconds,
+                )
 
             window_revealed = False
             reveal_lock = threading.Lock()
@@ -525,7 +543,9 @@ def run_desktop(
                 exit_bridge._on_loaded()
                 reveal_window()
 
-            reveal_timer = threading.Timer(WINDOW_REVEAL_TIMEOUT_SECONDS, reveal_window)
+            reveal_timer = threading.Timer(
+                configured.desktop.window_reveal_timeout_seconds, reveal_window
+            )
             reveal_timer.daemon = True
             window.events.loaded += on_loaded
             if sys.platform == "win32":
@@ -581,6 +601,8 @@ def _publish_exit_notifications(
     run_id: str,
     content: str,
     stop_requested: Callable[[], bool] | None = None,
+    *,
+    timeout_seconds: float = EXIT_NOTIFICATION_SUBMISSION_TIMEOUT_SECONDS,
 ) -> None:
     scope = create_repository_scope(database)
     service = DesktopExitNotificationService(
@@ -591,7 +613,7 @@ def _publish_exit_notifications(
     notifications = service.publish(started_at=started_at, run_id=run_id, content=content)
     remaining = list(notifications)
     queries = RoomReader(scope)
-    deadline = time.monotonic() + EXIT_NOTIFICATION_SUBMISSION_TIMEOUT_SECONDS
+    deadline = time.monotonic() + timeout_seconds
     while remaining:
         for item in remaining[:]:
             try:

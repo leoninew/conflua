@@ -2,7 +2,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TypeVar
 
 from conflua.application.dto.members import (
@@ -62,6 +62,7 @@ from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.identifiers import new_tsid
 from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
 from conflua.domain.rooms.members import (
+    OBSERVATION_CHECKPOINT,
     active_member,
     active_session_bindings,
     bind_member_session,
@@ -97,6 +98,7 @@ class MemberService:
         logger: logging.Logger | None = None,
         allowed_models_provider: Callable[[AgentRuntime], Sequence[str]] | None = None,
         session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH,
+        observation_checkpoint: timedelta = OBSERVATION_CHECKPOINT,
     ) -> None:
         self.scope = scope
         self.guard = guard
@@ -105,6 +107,7 @@ class MemberService:
         self.logger = logger or logging.getLogger(__name__)
         self.allowed_models_provider = allowed_models_provider
         self._session_name_max_length = session_name_max_length
+        self._observation_checkpoint = observation_checkpoint
         self.unavailable_presence_sessions: set[str] = set()
 
     @staticmethod
@@ -185,7 +188,7 @@ class MemberService:
     ) -> None:
         """Refresh session metadata without changing member names or bindings."""
         by_id = {info.id: info for info in sessions}
-        cutoff = observation_cutoff(observed_at)
+        cutoff = observation_cutoff(observed_at, checkpoint=self._observation_checkpoint)
         with self.scope.write() as repos:
             room, channel = resolve_channel(repos, room_id, self.channel_id)
             members = repos.members.list_members(room.id, channel.id)
@@ -498,7 +501,7 @@ class MemberService:
                     runtime=runtime,
                 ) from exc
             observed_at = datetime.now(UTC)
-            cutoff = observation_cutoff(observed_at)
+            cutoff = observation_cutoff(observed_at, checkpoint=self._observation_checkpoint)
             activity = self.activity(info)
             try:
                 with self.scope.write() as repos:
@@ -937,7 +940,7 @@ class MemberService:
         info = self._inspect_presence(session_id, logger)
         if info is None:
             return
-        cutoff = observation_cutoff(observed_at)
+        cutoff = observation_cutoff(observed_at, checkpoint=self._observation_checkpoint)
         activity = self.activity(info)
         with self.scope.write() as repos:
             for room_id, channel_id, member_id, _name, bound_session_id in self._active_bindings(
@@ -982,5 +985,11 @@ class MemberService:
         ):
             if cancelled():
                 return
-            service = MemberService(self.scope, self.guard, self.driver, channel_id=channel_id)
+            service = MemberService(
+                self.scope,
+                self.guard,
+                self.driver,
+                channel_id=channel_id,
+                observation_checkpoint=self._observation_checkpoint,
+            )
             service.record_observations(room_id, sessions, observed_at)

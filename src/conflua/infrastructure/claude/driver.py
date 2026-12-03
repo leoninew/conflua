@@ -64,10 +64,17 @@ class ClaudeRuntimeAdapter:
     runtime: AgentRuntime = "claude"
 
     def __init__(
-        self, *, conflua_url: str, config_provider: Callable[[], ClaudeRuntimeConfig]
+        self,
+        *,
+        conflua_url: str,
+        config_provider: Callable[[], ClaudeRuntimeConfig],
+        cache_ttl_seconds: float = CACHE_SECONDS,
+        config_dir: Path | None = None,
     ) -> None:
         self._url = conflua_url
         self._config = config_provider
+        self._cache_ttl_seconds = cache_ttl_seconds
+        self._config_dir = config_dir.expanduser() if config_dir is not None else None
         self._lock = Lock()
         self._lifecycle = Lock()
         self._workers: dict[str, tuple[LaunchKey, ManagedClaudeSession]] = {}
@@ -96,7 +103,11 @@ class ClaudeRuntimeAdapter:
     def _auth_status(self, config: ClaudeRuntimeConfig) -> dict[str, Any]:
         key = _key(config)
         with self._lock:
-            if self._auth and self._auth[0] == key and monotonic() - self._auth[1] < CACHE_SECONDS:
+            if (
+                self._auth
+                and self._auth[0] == key
+                and monotonic() - self._auth[1] < self._cache_ttl_seconds
+            ):
                 return self._auth[2]
         try:
             result = subprocess.run(
@@ -123,9 +134,7 @@ class ClaudeRuntimeAdapter:
         projects = self._auth_status(config).get("projectsDirectory")
         if isinstance(projects, str) and Path(projects).is_absolute():
             return ClaudeSessionStore(Path(projects))
-        return ClaudeSessionStore(
-            Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
-        )
+        return ClaudeSessionStore((self._config_dir or Path.home() / ".claude") / "projects")
 
     def _open(
         self,
@@ -351,7 +360,7 @@ class ClaudeRuntimeAdapter:
             if (
                 self._models
                 and self._models[0] == key
-                and monotonic() - self._models[1] < CACHE_SECONDS
+                and monotonic() - self._models[1] < self._cache_ttl_seconds
             ):
                 return list(self._models[2])
         with self._probe(config, str(Path.cwd())) as worker:

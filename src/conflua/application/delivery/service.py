@@ -57,6 +57,8 @@ class DeliveryService(DeliveryCoordinator):
         *,
         request_presence: Callable[[str], None] | None = None,
         name_max_length: int = DEFAULT_NAME_MAX_LENGTH,
+        retry_base_seconds: int = RETRY_BASE_SECONDS,
+        retry_max_seconds: int = RETRY_MAX_SECONDS,
     ) -> None:
         self.scope = scope
         self.driver = driver
@@ -64,6 +66,8 @@ class DeliveryService(DeliveryCoordinator):
         self.images = images
         self.request_presence = request_presence
         self.name_max_length = name_max_length
+        self._retry_base_seconds = retry_base_seconds
+        self._retry_max_seconds = retry_max_seconds
         self.history_cursors: dict[str, str | None] = {}
         self.unavailable_history_sessions: set[str] = set()
         self.queue_cursors: dict[str, str | None] = {}
@@ -312,8 +316,8 @@ class DeliveryService(DeliveryCoordinator):
             with self.scope.write() as repos:
                 if delivery is None:
                     delay = min(
-                        RETRY_MAX_SECONDS,
-                        RETRY_BASE_SECONDS * 2 ** min(max(0, work.attempt_count - 1), 6),
+                        self._retry_max_seconds,
+                        self._retry_base_seconds * 2 ** min(max(0, work.attempt_count - 1), 6),
                     )
                     changed = repos.deliveries.defer_delivery(
                         work,

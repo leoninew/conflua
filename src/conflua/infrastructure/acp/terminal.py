@@ -53,8 +53,9 @@ def _format_update(update: dict[str, Any]) -> bytes:
 
 
 class AcpAnsiFormatter:
-    def __init__(self, hub: SessionTerminalHub) -> None:
+    def __init__(self, hub: SessionTerminalHub, *, max_sessions: int = MAX_SESSIONS) -> None:
         self._hub = hub
+        self._max_sessions = max_sessions
         self._lock = Lock()
         self._open_lines: OrderedDict[str, str] = OrderedDict()
 
@@ -89,6 +90,6 @@ class AcpAnsiFormatter:
         previous = self._open_lines.pop(session_id, None)
         if not output.removesuffix(ansi.RESET).endswith(ansi.NEWLINE):
             self._open_lines[session_id] = kind
-            if len(self._open_lines) > MAX_SESSIONS:
+            if len(self._open_lines) > self._max_sessions:
                 self._open_lines.popitem(last=False)
         return (ansi.NEWLINE if previous is not None and previous != kind else b"") + output

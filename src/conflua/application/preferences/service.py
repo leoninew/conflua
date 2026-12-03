@@ -1,6 +1,8 @@
 from collections.abc import Callable, Sequence
 
 from conflua.application.dto.preferences import (
+    ANTIGRAVITY_COMMAND_ARGS,
+    CODEX_COMMAND_ARGS,
     DEFAULT_ANTIGRAVITY_PATH,
     DEFAULT_ANTIGRAVITY_PERMISSION,
     DEFAULT_CLAUDE_PATH,
@@ -40,10 +42,10 @@ class PreferencesService:
         system_language: ResolvedLanguage,
         *,
         default_agents: AgentPreferences | None = None,
-        codex_command: Sequence[str] = (DEFAULT_CODEX_PATH, "app-server", "proxy"),
+        codex_command: Sequence[str] = (DEFAULT_CODEX_PATH, *CODEX_COMMAND_ARGS),
         codex_timeout: float = 30.0,
         restart_codex: Callable[[CodexRuntimeConfig], None] | None = None,
-        antigravity_command: Sequence[str] = (DEFAULT_ANTIGRAVITY_PATH, "acp", "--stdio"),
+        antigravity_command: Sequence[str] = (DEFAULT_ANTIGRAVITY_PATH, *ANTIGRAVITY_COMMAND_ARGS),
         antigravity_timeout: float = 30.0,
         grok_command: Sequence[str] = (DEFAULT_GROK_PATH, *GROK_COMMAND_ARGS),
         grok_timeout: float = 30.0,
@@ -68,11 +70,11 @@ class PreferencesService:
                 path=claude_command[0] if claude_command else DEFAULT_CLAUDE_PATH
             ),
         )
-        self._codex_tail = tuple(codex_command[1:]) if codex_command else ("app-server", "proxy")
+        self._codex_tail = tuple(codex_command[1:]) if codex_command else CODEX_COMMAND_ARGS
         self._codex_timeout = codex_timeout
         self._restart_codex = restart_codex
         self._antigravity_tail = (
-            tuple(antigravity_command[1:]) if antigravity_command else ("acp", "--stdio")
+            tuple(antigravity_command[1:]) if antigravity_command else ANTIGRAVITY_COMMAND_ARGS
         )
         self._antigravity_timeout = antigravity_timeout
         self._grok_tail = tuple(grok_command[1:]) if grok_command else GROK_COMMAND_ARGS

@@ -9,7 +9,7 @@ from conflua.application.messages.service import MessageService
 from conflua.application.rooms.ports import RoomQueries
 from conflua.application.rooms.queries import RoomReader
 from conflua.application.rooms.service import RoomService
-from conflua.interfaces.http.dependencies import get_http_dependencies
+from conflua.interfaces.http.dependencies import LimitsConfigDependency, get_http_dependencies
 from conflua.interfaces.http.persistence import (
     ChannelIdDependency,
     IndependentScopeDependency,
@@ -51,9 +51,13 @@ RoomClearServiceDependency = Annotated[RoomService, Depends(get_room_clear_servi
 
 
 def get_message_service(
-    scope: RequestScopeDependency, channel_id: ChannelIdDependency
+    scope: RequestScopeDependency,
+    channel_id: ChannelIdDependency,
+    limits: LimitsConfigDependency,
 ) -> MessageService:
-    return MessageService(scope, channel_id=channel_id)
+    return MessageService(
+        scope, channel_id=channel_id, max_content_length=limits.message_max_length
+    )
 
 
 MessageServiceDependency = Annotated[MessageService, Depends(get_message_service)]

@@ -7,7 +7,7 @@ from conflua.application.members.groups import MemberGroupService
 from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
-from conflua.interfaces.http.dependencies import get_http_dependencies
+from conflua.interfaces.http.dependencies import SessionConfigDependency, get_http_dependencies
 from conflua.interfaces.http.persistence import (
     ChannelIdDependency,
     GlobalScopeDependency,
@@ -24,9 +24,8 @@ def get_session_driver(connection: HTTPConnection) -> SessionDriver:
 SessionDriverDependency = Annotated[SessionDriver, Depends(get_session_driver)]
 
 
-def get_session_name_max_length(connection: HTTPConnection) -> int:
-    dependencies = get_http_dependencies(connection)
-    return getattr(dependencies, "session_name_max_length", DEFAULT_SESSION_NAME_MAX_LENGTH)
+def get_session_name_max_length(session: SessionConfigDependency) -> int:
+    return session.name_max_length
 
 
 SessionNameMaxLengthDependency = Annotated[int, Depends(get_session_name_max_length)]

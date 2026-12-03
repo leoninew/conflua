@@ -1,7 +1,7 @@
 import hashlib
 import logging
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from conflua.application.desktop.ports import (
     DesktopActiveSessionQueries,
@@ -22,7 +22,7 @@ from conflua.application.persistence import (
     record_session_change,
 )
 from conflua.application.transactions import OperationGuard, RepositoryScope
-from conflua.domain.rooms.members import observation_cutoff
+from conflua.domain.rooms.members import OBSERVATION_CHECKPOINT, observation_cutoff
 from conflua.domain.rooms.rules import canonical_session_id
 
 DESKTOP_OFFLINE_PUBLICATION_PREFIX = "desktop-offline-"
@@ -63,6 +63,8 @@ class DesktopExitSessionService:
         driver: SessionDriver,
         logger: logging.Logger,
         managed_session_ids_provider: Callable[[], Sequence[str]] | None = None,
+        *,
+        observation_checkpoint: timedelta = OBSERVATION_CHECKPOINT,
     ) -> None:
         self.queries = queries
         self.scope = scope
@@ -70,6 +72,7 @@ class DesktopExitSessionService:
         self.driver = driver
         self.logger = logger
         self.managed_session_ids_provider = managed_session_ids_provider
+        self._observation_checkpoint = observation_checkpoint
 
     def active_session_ids(self) -> list[str]:
         managed_ids = (
@@ -134,7 +137,9 @@ class DesktopExitSessionService:
                     "会话已关闭",
                     observed_at,
                     None,
-                    refresh_cutoff=observation_cutoff(observed_at),
+                    refresh_cutoff=observation_cutoff(
+                        observed_at, checkpoint=self._observation_checkpoint
+                    ),
                     activity_source=runtimes.get(session_id, "unknown"),
                 )
                 if member_changed:

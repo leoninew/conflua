@@ -31,15 +31,33 @@ def open_database(settings: DatabaseSettings) -> Database:
         target = _resolve_sqlite_target(url)
         if target is not None:
             db_path, resolved_url = target
-            return create_database(db_path, url=resolved_url)
-        return Database(url=url, schema_check=check_database_revision)
+            return create_database(
+                db_path,
+                url=resolved_url,
+                sqlite_busy_timeout_ms=settings.sqlite_busy_timeout_ms,
+                postgresql_lock_timeout_seconds=settings.postgresql_lock_timeout_seconds,
+            )
+        return Database(
+            url=url,
+            schema_check=check_database_revision,
+            sqlite_busy_timeout_ms=settings.sqlite_busy_timeout_ms,
+            postgresql_lock_timeout_seconds=settings.postgresql_lock_timeout_seconds,
+        )
 
     engine = (
-        create_postgresql_engine(url)
+        create_postgresql_engine(
+            url,
+            connect_timeout=settings.connect_timeout,
+            pool_recycle_seconds=settings.pool_recycle_seconds,
+        )
         if backend == "postgresql"
         else create_engine(url, hide_parameters=True)
     )
-    return Database(engine=engine, schema_check=check_database_revision)
+    return Database(
+        engine=engine,
+        schema_check=check_database_revision,
+        postgresql_lock_timeout_seconds=settings.postgresql_lock_timeout_seconds,
+    )
 
 
 def migrate_database(settings: DatabaseSettings) -> None:
@@ -51,7 +69,7 @@ def migrate_database(settings: DatabaseSettings) -> None:
             db_path, resolved_url = target
             run_migrations(db_path, url=resolved_url)
             return
-        engine = create_sqlite_engine(url)
+        engine = create_sqlite_engine(url, busy_timeout_ms=settings.sqlite_busy_timeout_ms)
         try:
             with engine.connect() as connection:
                 run_migrations(Path(url.database or ":memory:"), url=url, connection=connection)
@@ -60,7 +78,11 @@ def migrate_database(settings: DatabaseSettings) -> None:
         return
 
     engine = (
-        create_postgresql_engine(url)
+        create_postgresql_engine(
+            url,
+            connect_timeout=settings.connect_timeout,
+            pool_recycle_seconds=settings.pool_recycle_seconds,
+        )
         if backend == "postgresql"
         else create_engine(url, hide_parameters=True)
     )

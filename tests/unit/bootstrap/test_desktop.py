@@ -51,7 +51,13 @@ def test_desktop_starts_plugin_sync_only_when_frozen(
     assert not (tmp_path / "runtime.json").exists()
 
     if frozen:
-        start_sync.assert_called_once_with(preferences, tmp_path, tmp_path)
+        start_sync.assert_called_once_with(
+            preferences,
+            tmp_path,
+            tmp_path,
+            host_timeout=45.0,
+            command_timeout=8.0,
+        )
     else:
         start_sync.assert_not_called()
 
@@ -581,7 +587,7 @@ def test_desktop_exit_bridge_force_exit_proceeds_while_confirm_exit_is_blocked(
         monkeypatch.setattr(desktop, "_desktop_exit_session_service", Mock(return_value=sessions))
     else:
 
-        def notify_offline(*_args: object) -> None:
+        def notify_offline(*_args: object, **_kwargs: object) -> None:
             block()
 
         exit_window.app.state.database = Mock()

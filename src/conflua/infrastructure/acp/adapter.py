@@ -84,6 +84,7 @@ class AcpRuntimeAdapter:
         prompt_prefix: str = "",
         report_allocated_session_on_rejection: bool = False,
         close_remote_on_shutdown: bool = False,
+        model_cache_ttl_seconds: float = MODEL_CACHE_TTL_SECONDS,
     ) -> None:
         self._dialect = dialect
         self.runtime: AgentRuntime = dialect.runtime
@@ -95,6 +96,7 @@ class AcpRuntimeAdapter:
         self._prompt_prefix = prompt_prefix
         self._report_allocated_session_on_rejection = report_allocated_session_on_rejection
         self._close_remote_on_shutdown = close_remote_on_shutdown
+        self._model_cache_ttl_seconds = model_cache_ttl_seconds
         self._on_terminal_event: Callable[[str, str, dict[str, Any]], None] | None = None
 
         self._lock = Lock()
@@ -547,7 +549,7 @@ class AcpRuntimeAdapter:
         with self._lock:
             if self._models_cache is not None:
                 cached_key, cached_at, cached_models = self._models_cache
-                if cached_key == cache_key and now - cached_at < MODEL_CACHE_TTL_SECONDS:
+                if cached_key == cache_key and now - cached_at < self._model_cache_ttl_seconds:
                     return cached_models
                 if cached_key != cache_key:
                     self._models_cache = None

@@ -27,20 +27,12 @@ def create_preferences_service(
     settings: Settings, *, user_root: Path | None = None
 ) -> PreferencesService:
     default_agents = AgentPreferences(
-        codex=CodexAgentPreferences(
-            path=settings.codex.command[0],
-            permission=settings.preferences.codex_permission,
-        ),
+        codex=CodexAgentPreferences(permission=settings.preferences.codex_permission),
         antigravity=AntigravityAgentPreferences(
-            path=settings.antigravity.command[0],
-            permission=settings.preferences.antigravity_permission,
+            permission=settings.preferences.antigravity_permission
         ),
-        grok=GrokAgentPreferences(
-            path=settings.grok.command[0], permission=settings.preferences.grok_permission
-        ),
-        claude=ClaudeAgentPreferences(
-            path=settings.claude.command[0], permission=settings.preferences.claude_permission
-        ),
+        grok=GrokAgentPreferences(permission=settings.preferences.grok_permission),
+        claude=ClaudeAgentPreferences(permission=settings.preferences.claude_permission),
     )
     return PreferencesService(
         settings.preferences.language,
@@ -48,13 +40,9 @@ def create_preferences_service(
         FilePreferencesStore(resolve_preferences_path(settings, user_root=user_root)),
         detect_system_language(),
         default_agents=default_agents,
-        codex_command=settings.codex.command,
         codex_timeout=settings.codex.rpc_timeout,
         restart_codex=restart_codex_daemon,
-        antigravity_command=settings.antigravity.command,
         antigravity_timeout=settings.antigravity.rpc_timeout,
-        grok_command=settings.grok.command,
         grok_timeout=settings.grok.rpc_timeout,
-        claude_command=settings.claude.command,
         claude_timeout=settings.claude.rpc_timeout,
     )

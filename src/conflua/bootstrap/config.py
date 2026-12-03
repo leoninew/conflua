@@ -58,6 +58,12 @@ def load_settings(
             key = name.removeprefix("CONFLUA_").lower()
             override = SecretStr(value) if key == "database__url" else value
             config.set(key, override, tomlfy=True, merge=False)
+    if (
+        "CONFLUA_CLAUDE__CONFIG_DIR" not in overrides
+        and (claude_config_dir := overrides.get("CLAUDE_CONFIG_DIR")) is not None
+        and claude_config_dir.strip()
+    ):
+        config.set("claude__config_dir", claude_config_dir.strip(), tomlfy=False, merge=False)
 
     values = {
         name.lower(): value for name, value in config.as_dict().items() if name != "LOAD_DOTENV"

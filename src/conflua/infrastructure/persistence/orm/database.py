@@ -22,8 +22,11 @@ class Database:
         url: URL | None = None,
         engine: Engine | None = None,
         schema_check: Callable[[Connection], None] | None = None,
+        sqlite_busy_timeout_ms: int = 30000,
+        postgresql_lock_timeout_seconds: int = 30,
     ) -> None:
         self.path = path.expanduser().resolve() if path is not None else None
+        self._postgresql_lock_timeout_seconds = postgresql_lock_timeout_seconds
         if engine is None:
             if self.path is not None:
                 if not self.path.is_file():
@@ -31,9 +34,9 @@ class Database:
                 target: Path | URL = (
                     url.set(database=self.path.as_posix()) if url is not None else self.path
                 )
-                engine = create_sqlite_engine(target)
+                engine = create_sqlite_engine(target, busy_timeout_ms=sqlite_busy_timeout_ms)
             elif url is not None:
-                engine = create_sqlite_engine(url)
+                engine = create_sqlite_engine(url, busy_timeout_ms=sqlite_busy_timeout_ms)
             else:
                 raise ValueError("Supply a SQLite database path or an engine")
         self.engine = engine
@@ -52,7 +55,15 @@ class Database:
         session = self._sessions()
         try:
             session.begin()
-            configure_transaction(session, self.engine.dialect.name, write=write)
+            if self._postgresql_lock_timeout_seconds == 30:
+                configure_transaction(session, self.engine.dialect.name, write=write)
+            else:
+                configure_transaction(
+                    session,
+                    self.engine.dialect.name,
+                    write=write,
+                    postgresql_lock_timeout_seconds=self._postgresql_lock_timeout_seconds,
+                )
         except BaseException:
             session.close()
             raise

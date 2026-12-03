@@ -5,7 +5,11 @@ from collections.abc import Callable, Sequence
 from conflua.application.dto.preferences import AntigravityPermission
 from conflua.application.runtimes.ports import AntigravityRuntimeConfig
 from conflua.domain.rooms.models import AgentRuntime
-from conflua.infrastructure.acp.adapter import AcpLaunchConfig, AcpRuntimeAdapter
+from conflua.infrastructure.acp.adapter import (
+    MODEL_CACHE_TTL_SECONDS,
+    AcpLaunchConfig,
+    AcpRuntimeAdapter,
+)
 from conflua.infrastructure.acp.rpc import AcpRpcClient
 from conflua.infrastructure.antigravity.dialect import (
     AntigravityDialect,
@@ -31,6 +35,7 @@ class AntigravityRuntimeAdapter(AcpRuntimeAdapter):
         config_provider: Callable[[], AntigravityRuntimeConfig] | None = None,
         rpc_factory: Callable[..., AcpRpcClient] = AcpRpcClient,
         on_activity_change: Callable[[str], None] | None = None,
+        model_cache_ttl_seconds: float = MODEL_CACHE_TTL_SECONDS,
     ) -> None:
         self.command = list(command)
         self.timeout = timeout
@@ -42,6 +47,7 @@ class AntigravityRuntimeAdapter(AcpRuntimeAdapter):
             conflua_url=conflua_url,
             rpc_factory=rpc_factory,
             on_activity_change=on_activity_change,
+            model_cache_ttl_seconds=model_cache_ttl_seconds,
         )
 
     def _active_config(self) -> AntigravityRuntimeConfig:

@@ -21,14 +21,17 @@ _FORMATS = {
 class FileImageStore:
     """Store images under <rooms root>/<room ID>/channels/<channel ID>/images."""
 
-    def __init__(self, root: Path, channel_id: str | None = None) -> None:
+    def __init__(
+        self, root: Path, channel_id: str | None = None, *, max_bytes: int = MAX_IMAGE_BYTES
+    ) -> None:
         self.root = root.expanduser().resolve()
         if channel_id is not None and not is_tsid(channel_id):
             raise RoomNotFoundError("频道不存在", code="channel_not_found")
         self.channel_id = channel_id
+        self.max_bytes = max_bytes
 
     def for_channel(self, channel_id: str) -> "FileImageStore":
-        return FileImageStore(self.root, channel_id)
+        return FileImageStore(self.root, channel_id, max_bytes=self.max_bytes)
 
     def _directory(self, room_id: str) -> Path:
         if not is_tsid(room_id):
@@ -40,7 +43,7 @@ class FileImageStore:
     def save(self, room_id: str, content: bytes) -> StoredImage:
         if not content:
             raise RoomInputError("Empty image content", code="image_invalid")
-        if len(content) > MAX_IMAGE_BYTES:
+        if len(content) > self.max_bytes:
             raise RoomInputError("Image exceeds the size limit", code="image_too_large")
         try:
             with warnings.catch_warnings():

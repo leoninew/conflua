@@ -1,7 +1,9 @@
 import logging
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 
+from conflua.application.config import DispatchConfig
 from conflua.application.delivery.ports import DeliveryDriver
 from conflua.application.delivery.service import DeliveryService
 from conflua.application.members.service import MemberService
@@ -26,14 +28,24 @@ def create_delivery_runner(
     rooms_directory: Path,
     dispatch_target: Path,
     name_max_length: int = DEFAULT_NAME_MAX_LENGTH,
+    image_max_bytes: int | None = None,
+    dispatch: DispatchConfig | None = None,
 ) -> DeliveryRunner:
+    active_dispatch = dispatch or DispatchConfig()
+    images = (
+        FileImageStore(rooms_directory)
+        if image_max_bytes is None
+        else FileImageStore(rooms_directory, max_bytes=image_max_bytes)
+    )
     service = DeliveryService(
         create_repository_scope(database),
         driver,
         logger,
-        FileImageStore(rooms_directory),
+        images,
         request_presence=request_presence,
         name_max_length=name_max_length,
+        retry_base_seconds=active_dispatch.retry_base_seconds,
+        retry_max_seconds=active_dispatch.retry_max_seconds,
     )
     return DeliveryRunner(
         service,
@@ -44,9 +56,23 @@ def create_delivery_runner(
 
 
 def create_presence_runner(
-    database: Database, driver: SessionDriver, logger: logging.Logger, *, guard: OperationGuard
+    database: Database,
+    driver: SessionDriver,
+    logger: logging.Logger,
+    *,
+    guard: OperationGuard,
+    dispatch: DispatchConfig | None = None,
 ) -> MemberPresenceRunner:
+    active_dispatch = dispatch or DispatchConfig()
     return MemberPresenceRunner(
-        MemberService(create_repository_scope(database), guard, driver),
+        MemberService(
+            create_repository_scope(database),
+            guard,
+            driver,
+            observation_checkpoint=timedelta(
+                seconds=active_dispatch.observation_checkpoint_seconds
+            ),
+        ),
         logger,
+        interval=active_dispatch.presence_interval_seconds,
     )

@@ -11,9 +11,21 @@ from conflua.infrastructure.persistence.orm.transaction import SQLAlchemyTransac
 from conflua.infrastructure.persistence.repositories import SQLAlchemyRepositories
 
 
-def create_database(path: Path, *, url: URL | None = None) -> Database:
+def create_database(
+    path: Path,
+    *,
+    url: URL | None = None,
+    sqlite_busy_timeout_ms: int = 30000,
+    postgresql_lock_timeout_seconds: int = 30,
+) -> Database:
     run_migrations(path, url=url)
-    return Database(path, url=url, schema_check=check_database_revision)
+    return Database(
+        path,
+        url=url,
+        schema_check=check_database_revision,
+        sqlite_busy_timeout_ms=sqlite_busy_timeout_ms,
+        postgresql_lock_timeout_seconds=postgresql_lock_timeout_seconds,
+    )
 
 
 def create_repository_scope(

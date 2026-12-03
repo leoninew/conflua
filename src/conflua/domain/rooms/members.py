@@ -8,8 +8,10 @@ from conflua.domain.rooms.rules import same_session_id, validate_member
 OBSERVATION_CHECKPOINT = timedelta(seconds=30)
 
 
-def observation_cutoff(observed_at: datetime) -> datetime:
-    return observed_at - OBSERVATION_CHECKPOINT
+def observation_cutoff(
+    observed_at: datetime, *, checkpoint: timedelta = OBSERVATION_CHECKPOINT
+) -> datetime:
+    return observed_at - checkpoint
 
 
 def active_members(members: Sequence[Member]) -> list[Member]:

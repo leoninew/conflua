@@ -40,7 +40,7 @@ from conflua.infrastructure.claude.errors import (
     ClaudeRejectedError,
 )
 from conflua.infrastructure.codex.errors import ProxyConfigurationError, RpcDisconnectedError
-from conflua.interfaces.http.dependencies import get_http_dependencies, get_logger
+from conflua.interfaces.http.dependencies import get_app_config, get_logger
 from conflua.interfaces.http.errors import error_json_response
 from conflua.interfaces.http.middleware import log_request_failure
 
@@ -195,7 +195,7 @@ async def unexpected_exception_handler(request: Request, exc: Exception) -> JSON
         return response
     response = error_json_response(request, 500)
     log_request_failure(
-        get_logger(request), exc, get_http_dependencies(request).logging.request_failed, request
+        get_logger(request), exc, get_app_config(request).logging.request_failed, request
     )
     return response
 

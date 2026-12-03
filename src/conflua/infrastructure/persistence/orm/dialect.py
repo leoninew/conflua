@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_CONNECT_TIMEOUT = 5
 _POOL_RECYCLE_SECONDS = 1800
+_DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 30000
 
 
 class _Cursor(Protocol):
@@ -25,12 +26,17 @@ class _Connection(Protocol):
     def cursor(self) -> _Cursor: ...
 
 
-def _configure_connection(connection: _Connection, record: ConnectionPoolEntry) -> None:
+def _configure_connection(
+    connection: _Connection,
+    record: ConnectionPoolEntry,
+    *,
+    busy_timeout_ms: int = _DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
+) -> None:
     connection.isolation_level = None
     cursor = connection.cursor()
     try:
         cursor.execute("PRAGMA foreign_keys = ON")
-        cursor.execute("PRAGMA busy_timeout = 30000")
+        cursor.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
         mode_row = cursor.execute("PRAGMA journal_mode").fetchone()
         current_mode = str(mode_row[0]).lower() if mode_row is not None else ""
         if current_mode not in {"wal", "memory"}:
@@ -49,17 +55,33 @@ def _begin(connection: Connection) -> None:
     connection.exec_driver_sql("BEGIN IMMEDIATE" if mode == "IMMEDIATE" else "BEGIN")
 
 
-def create_sqlite_engine(path: Path | URL) -> Engine:
+def create_sqlite_engine(
+    path: Path | URL, *, busy_timeout_ms: int = _DEFAULT_SQLITE_BUSY_TIMEOUT_MS
+) -> Engine:
     engine = create_engine(
         path if isinstance(path, URL) else URL.create("sqlite", database=str(path)),
         connect_args={"timeout": 30.0, "check_same_thread": False},
     )
-    event.listen(engine, "connect", _configure_connection)
+    if busy_timeout_ms == _DEFAULT_SQLITE_BUSY_TIMEOUT_MS:
+        event.listen(engine, "connect", _configure_connection)
+    else:
+        event.listen(
+            engine,
+            "connect",
+            lambda conn, record: _configure_connection(
+                conn, record, busy_timeout_ms=busy_timeout_ms
+            ),
+        )
     event.listen(engine, "begin", _begin)
     return engine
 
 
-def create_postgresql_engine(url: URL) -> Engine:
+def create_postgresql_engine(
+    url: URL,
+    *,
+    connect_timeout: int = _DEFAULT_CONNECT_TIMEOUT,
+    pool_recycle_seconds: int = _POOL_RECYCLE_SECONDS,
+) -> Engine:
     private_options = {"password", "sslpassword", "sslkey", "oauth_client_secret", "options"}
     connect_args: dict[str, str | int] = {}
     for key in sorted(private_options):
@@ -72,12 +94,12 @@ def create_postgresql_engine(url: URL) -> Engine:
     options = str(connect_args.get("options", ""))
     connect_args["options"] = f"{options} -c search_path=public".strip()
     if "connect_timeout" not in url.query:
-        connect_args["connect_timeout"] = _DEFAULT_CONNECT_TIMEOUT
+        connect_args["connect_timeout"] = connect_timeout
     try:
         engine = create_engine(
             url.difference_update_query(private_options),
             pool_pre_ping=True,
-            pool_recycle=_POOL_RECYCLE_SECONDS,
+            pool_recycle=pool_recycle_seconds,
             connect_args=connect_args,
             hide_parameters=True,
         )

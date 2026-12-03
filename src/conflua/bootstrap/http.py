@@ -8,6 +8,12 @@ from starlette.concurrency import run_in_threadpool
 
 from conflua.application.capabilities.ports import CapabilityDriver
 from conflua.application.delivery.ports import DeliveryDriver
+from conflua.application.dto.preferences import (
+    ANTIGRAVITY_COMMAND_ARGS,
+    CODEX_COMMAND_ARGS,
+    DEFAULT_ANTIGRAVITY_PATH,
+    DEFAULT_CODEX_PATH,
+)
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.preferences.service import PreferencesService
 from conflua.application.runtimes.ports import TerminalEventSupport
@@ -100,6 +106,7 @@ def _configure_app(
     preferences_service: PreferencesService | None,
     terminal_service: SessionTerminalService | None,
 ) -> FastAPI:
+    app_config = configured.to_app_config()
     preferences = (
         preferences_service
         if preferences_service is not None
@@ -118,25 +125,29 @@ def _configure_app(
                 return repos.members.session_runtimes(session_ids)
 
         codex_driver = create_codex_driver(
-            configured.codex.command,
+            [DEFAULT_CODEX_PATH, *CODEX_COMMAND_ARGS],
             configured.codex.rpc_timeout,
             config_provider=preferences.codex_config,
             persistent=True,
             session_name_max_length=configured.session.name_max_length,
         )
         antigravity_adapter = create_antigravity_adapter(
-            configured.antigravity.command,
+            [DEFAULT_ANTIGRAVITY_PATH, *ANTIGRAVITY_COMMAND_ARGS],
             configured.antigravity.rpc_timeout,
             conflua_url=_local_server_url(configured.server.host, configured.server.port),
             config_provider=preferences.antigravity_config,
+            model_cache_ttl_seconds=configured.antigravity.model_cache_ttl_seconds,
         )
         grok_adapter = GrokRuntimeAdapter(
             conflua_url=_local_server_url(configured.server.host, configured.server.port),
             config_provider=preferences.grok_config,
+            model_cache_ttl_seconds=configured.grok.model_cache_ttl_seconds,
         )
         claude_adapter = ClaudeRuntimeAdapter(
             conflua_url=_local_server_url(configured.server.host, configured.server.port),
             config_provider=preferences.claude_config,
+            cache_ttl_seconds=configured.claude.cache_ttl_seconds,
+            config_dir=configured.claude.resolved_config_dir(),
         )
         if (
             terminal_service is None
@@ -151,6 +162,7 @@ def _configure_app(
                     "grok": grok_adapter,
                     "claude": claude_adapter,
                 },
+                terminal=app_config.terminal,
             )
         runtime_router = RuntimeRouter(
             {
@@ -171,7 +183,9 @@ def _configure_app(
     paths = LocalStoragePaths.resolve(configured.data.directory)
     paths.prepare()
     guard = FileOperationGuard(directory=paths.locks)
-    presence_runner = create_presence_runner(database, sessions, logger, guard=guard)
+    presence_runner = create_presence_runner(
+        database, sessions, logger, guard=guard, dispatch=app_config.dispatch
+    )
     if runtime_router is not None:
         runtime_router.set_activity_callback(presence_runner.request_refresh)
     delivery_runner = create_delivery_runner(
@@ -183,6 +197,8 @@ def _configure_app(
         rooms_directory=paths.rooms,
         dispatch_target=paths.dispatch_target,
         name_max_length=configured.session.name_max_length,
+        image_max_bytes=app_config.limits.image_max_bytes,
+        dispatch=app_config.dispatch,
     )
 
     @asynccontextmanager
@@ -211,6 +227,7 @@ def _configure_app(
 
     app = FastAPI(title="Conflua", lifespan=lifespan)
     app.state.logger = logger
+    app.state.config = app_config
     app.state.database = database
     app.state.preferences = preferences
     app.state.runtime_router = runtime_router
@@ -225,6 +242,7 @@ def _configure_app(
         allowed_models_provider=preferences.allowed_models,
         terminal_service=terminal_service,
         session_name_max_length=configured.session.name_max_length,
+        config=app_config,
     )
     app.state.delivery_runner = delivery_runner
     app.state.presence_runner = presence_runner

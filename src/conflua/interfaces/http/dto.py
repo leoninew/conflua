@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from conflua.application.capabilities.ports import CapabilityDriver
 from conflua.application.channels.service import ChannelService
+from conflua.application.config import LoggingConfig
 from conflua.application.delivery.ports import QueueDriver
 from conflua.application.images.ports import ImageStore
 from conflua.application.members.sessions import SessionDriver
@@ -15,15 +16,7 @@ from conflua.domain.rooms.models import AgentRuntime
 from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
 from conflua.interfaces.http.transactions import RequestTransaction
 
-
-@dataclass(frozen=True)
-class HttpLogging:
-    body_limit: int
-    request_begin: str
-    request_body: str
-    request_end: str
-    request_failed: str
-    response_body: str
+HttpLogging = LoggingConfig
 
 
 @dataclass(frozen=True)

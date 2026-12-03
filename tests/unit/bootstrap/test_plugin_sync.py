@@ -46,6 +46,7 @@ def test_existing_plugin_that_does_not_need_upgrade_is_read_only(
 def test_missing_codex_plugin_registers_and_installs_with_rendered_paths(tmp_path: Path) -> None:
     host = Mock()
     host.name = "codex"
+    host.command_timeout = sync.COMMAND_TIMEOUT
     host.query.side_effect = [
         {"installed": [{"name": "conflua", "marketplaceName": "other", "version": "99.0.0"}]},
         {"marketplaces": []},
@@ -78,6 +79,7 @@ def test_codex_updates_only_owned_marketplace_and_restores_disabled_state_after_
 ) -> None:
     host = Mock()
     host.name = "codex"
+    host.command_timeout = sync.COMMAND_TIMEOUT
     resources = resource_root()
     old_root = tmp_path / "checkout"
     market = old_root / sync.MARKETPLACE_FILE

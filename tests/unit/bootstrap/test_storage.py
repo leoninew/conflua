@@ -24,7 +24,12 @@ def test_open_database_uses_sqlite_migration_entry(
     )
 
     assert result is sentinel
-    create_database.assert_called_once_with(db_path, url=expected_url)
+    create_database.assert_called_once_with(
+        db_path,
+        url=expected_url,
+        sqlite_busy_timeout_ms=30000,
+        postgresql_lock_timeout_seconds=30,
+    )
 
 
 def test_open_database_configures_postgresql_with_revision_check(
@@ -43,8 +48,16 @@ def test_open_database_configures_postgresql_with_revision_check(
     result = storage.open_database(settings)
 
     assert result is sentinel
-    create_engine_mock.assert_called_once_with(settings.sqlalchemy_url())
-    database_cls.assert_called_once_with(engine=engine, schema_check=check_database_revision)
+    create_engine_mock.assert_called_once_with(
+        settings.sqlalchemy_url(),
+        connect_timeout=5,
+        pool_recycle_seconds=1800,
+    )
+    database_cls.assert_called_once_with(
+        engine=engine,
+        schema_check=check_database_revision,
+        postgresql_lock_timeout_seconds=30,
+    )
 
 
 def test_migrate_database_dispatches_sqlite_and_postgresql(

@@ -154,7 +154,14 @@ def _turn_finish(turn: dict[str, Any]) -> bytes:
 
 
 class CodexAnsiFormatter:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        max_sessions: int = MAX_SESSIONS,
+        max_session_bytes: int = MAX_SESSION_BYTES,
+    ) -> None:
+        self._max_sessions = max_sessions
+        self._max_session_bytes = max_session_bytes
         self._lock = Lock()
         self._threads: OrderedDict[str, _TurnOutput] = OrderedDict()
 
@@ -173,7 +180,7 @@ class CodexAnsiFormatter:
                 return (previous.separate() if previous is not None else b"") + result
             state = self._threads.setdefault(thread_id, _TurnOutput())
             self._threads.move_to_end(thread_id)
-            if len(self._threads) > MAX_SESSIONS:
+            if len(self._threads) > self._max_sessions:
                 self._threads.popitem(last=False)
             return self._format_event(state, method, params)
 
@@ -208,7 +215,9 @@ class CodexAnsiFormatter:
         return state.separate() + result if result else b""
 
     @staticmethod
-    def format_turns(turns: list[dict[str, Any]]) -> bytes:
+    def format_turns(
+        turns: list[dict[str, Any]], *, max_session_bytes: int = MAX_SESSION_BYTES
+    ) -> bytes:
         chunks: deque[bytes] = deque()
         size = 0
         for turn in turns:
@@ -217,7 +226,7 @@ class CodexAnsiFormatter:
                     continue
                 chunks.append(frame)
                 size += len(frame)
-                while size > MAX_SESSION_BYTES:
+                while size > max_session_bytes:
                     size -= len(chunks.popleft())
         return b"".join(chunks)
 
@@ -234,10 +243,20 @@ class CodexAnsiFormatter:
 
 
 class CodexTerminalBridge:
-    def __init__(self, driver: CodexDriver, hub: SessionTerminalHub) -> None:
+    def __init__(
+        self,
+        driver: CodexDriver,
+        hub: SessionTerminalHub,
+        *,
+        max_sessions: int = MAX_SESSIONS,
+        max_session_bytes: int = MAX_SESSION_BYTES,
+    ) -> None:
         self._driver = driver
         self._hub = hub
-        self._formatter = CodexAnsiFormatter()
+        self._max_session_bytes = max_session_bytes
+        self._formatter = CodexAnsiFormatter(
+            max_sessions=max_sessions, max_session_bytes=max_session_bytes
+        )
 
     def __call__(self, method: str, params: dict[str, Any]) -> None:
         thread_id = params.get("threadId")
@@ -249,7 +268,10 @@ class CodexTerminalBridge:
             limit = 0 if self._hub.has_buffer(session_id) else 3
             turns = self._driver.ensure_stream_ready(session_id, backfill_turns=limit)
             if turns:
-                self._hub.seed_if_empty(session_id, self._formatter.format_turns(turns))
+                self._hub.seed_if_empty(
+                    session_id,
+                    self._formatter.format_turns(turns, max_session_bytes=self._max_session_bytes),
+                )
         except Exception:
             logger.warning(
                 "Codex terminal preparation failed for session=%s", session_id, exc_info=True

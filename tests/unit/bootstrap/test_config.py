@@ -75,16 +75,20 @@ def test_database_url_preserves_configured_driver(
     assert settings.database.sqlalchemy_url().drivername == expected_driver
 
 
-@pytest.mark.parametrize("value", ["[]", '[""]', '["codex", ""]'])
-def test_empty_codex_commands_are_rejected(monkeypatch: MonkeyPatch, value: str) -> None:
-    monkeypatch.setenv("CONFLUA_CODEX__COMMAND", value)
-    with pytest.raises(ValueError, match="codex.command"):
-        load_settings()
+def test_agent_timeout_overrides(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("CONFLUA_CODEX__RPC_TIMEOUT", "45")
+    monkeypatch.setenv("CONFLUA_CODEX__QUEUE_CONCURRENCY", "8")
+    monkeypatch.setenv("CONFLUA_ANTIGRAVITY__RPC_TIMEOUT", "25")
+    monkeypatch.setenv("CONFLUA_GROK__RPC_TIMEOUT", "20")
+    monkeypatch.setenv("CONFLUA_CLAUDE__RPC_TIMEOUT", "15")
 
+    settings = load_settings()
 
-def test_command_override_replaces_default_arguments(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setenv("CONFLUA_CODEX__COMMAND", '["C:/tools/codex.exe", "app-server", "proxy"]')
-    assert load_settings().codex.command == ["C:/tools/codex.exe", "app-server", "proxy"]
+    assert settings.codex.rpc_timeout == 45.0
+    assert settings.codex.queue_concurrency == 8
+    assert settings.antigravity.rpc_timeout == 25.0
+    assert settings.grok.rpc_timeout == 20.0
+    assert settings.claude.rpc_timeout == 15.0
 
 
 @pytest.mark.parametrize("body_log_limit", ["-1", "invalid"])
@@ -152,3 +156,60 @@ def test_invalid_session_name_limit(monkeypatch: MonkeyPatch, value: str) -> Non
     monkeypatch.setenv("CONFLUA_SESSION__NAME_MAX_LENGTH", value)
     with pytest.raises(ValueError, match="session.name_max_length"):
         load_settings()
+
+
+def test_settings_maps_to_frozen_app_config_and_claude_config_dir(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    claude_dir = tmp_path / "claude-home"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))
+    monkeypatch.setenv("CONFLUA_LIMITS__MESSAGE_MAX_LENGTH", "9000")
+    monkeypatch.setenv("CONFLUA_LIMITS__IMAGE_MAX_BYTES", "2097152")
+    monkeypatch.setenv("CONFLUA_DISPATCH__PRESENCE_INTERVAL_SECONDS", "12")
+    monkeypatch.setenv("CONFLUA_GIT__WORKTREE_TIMEOUT_SECONDS", "45")
+    load_settings.cache_clear()
+
+    config = load_settings().to_app_config()
+
+    assert config.limits.message_max_length == 9000
+    assert config.limits.image_max_bytes == 2097152
+    assert config.dispatch.presence_interval_seconds == 12.0
+    assert config.git.worktree_timeout_seconds == 45.0
+    assert config.agents.claude_config_dir == claude_dir
+
+    override_dir = tmp_path / "explicit-claude"
+    monkeypatch.setenv("CONFLUA_CLAUDE__CONFIG_DIR", str(override_dir))
+    load_settings.cache_clear()
+    assert load_settings().to_app_config().agents.claude_config_dir == override_dir
+
+
+def test_fastapi_dependencies_expose_app_config_slices(tmp_path: Path) -> None:
+    from starlette.datastructures import State
+    from starlette.requests import HTTPConnection
+
+    from conflua.application.config import AppConfig, LimitsConfig, SessionConfig
+    from conflua.interfaces.http.dependencies import (
+        get_app_config,
+        get_limits_config,
+        get_logging_config,
+        get_session_config,
+    )
+
+    config = AppConfig(
+        session=SessionConfig(name_max_length=72),
+        limits=LimitsConfig(message_max_length=8000, image_max_bytes=1024 * 1024),
+    )
+    connection = HTTPConnection(
+        {
+            "type": "http",
+            "app": type("App", (), {"state": State({"config": config})})(),
+            "headers": [],
+            "path": "/api/app",
+        }
+    )
+
+    resolved = get_app_config(connection)
+    assert resolved is config
+    assert get_limits_config(resolved) == config.limits
+    assert get_session_config(resolved) == config.session
+    assert get_logging_config(resolved) == config.logging

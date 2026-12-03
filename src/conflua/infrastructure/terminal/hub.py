@@ -15,11 +15,18 @@ SUBSCRIBER_QUEUE_SIZE = 256
 
 
 class _Subscription:
-    def __init__(self, hub: SessionTerminalHub, session_id: str, snapshot: bytes) -> None:
+    def __init__(
+        self,
+        hub: SessionTerminalHub,
+        session_id: str,
+        snapshot: bytes,
+        *,
+        queue_size: int = SUBSCRIBER_QUEUE_SIZE,
+    ) -> None:
         self.initial_bytes = snapshot
         self._hub = hub
         self._session_id = session_id
-        self._queue: Queue[bytes | None] = Queue(maxsize=SUBSCRIBER_QUEUE_SIZE)
+        self._queue: Queue[bytes | None] = Queue(maxsize=queue_size)
 
     def get(self, timeout: float | None = None) -> bytes | None:
         frame = self._queue.get(timeout=timeout)
@@ -53,15 +60,24 @@ class _SessionBuffer:
     has_live_data: bool = False
     subscribers: set[_Subscription] = field(default_factory=set)
 
-    def append(self, data: bytes) -> None:
+    def append(self, data: bytes, *, max_bytes: int = MAX_SESSION_BYTES) -> None:
         self.chunks.append(data)
         self.byte_count += len(data)
-        while self.byte_count > MAX_SESSION_BYTES:
+        while self.byte_count > max_bytes:
             self.byte_count -= len(self.chunks.popleft())
 
 
 class SessionTerminalHub:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        max_session_bytes: int = MAX_SESSION_BYTES,
+        max_sessions: int = MAX_SESSIONS,
+        subscriber_queue_size: int = SUBSCRIBER_QUEUE_SIZE,
+    ) -> None:
+        self._max_session_bytes = max_session_bytes
+        self._max_sessions = max_sessions
+        self._subscriber_queue_size = subscriber_queue_size
         self._lock = Lock()
         self._buffers: OrderedDict[str, _SessionBuffer] = OrderedDict()
 
@@ -70,7 +86,7 @@ class SessionTerminalHub:
         if buffer is not None:
             self._buffers.move_to_end(session_id)
             return buffer
-        if len(self._buffers) >= MAX_SESSIONS:
+        if len(self._buffers) >= self._max_sessions:
             evict = next(
                 (key for key, value in self._buffers.items() if not value.subscribers), None
             )
@@ -84,11 +100,11 @@ class SessionTerminalHub:
     def append(self, session_id: str, data: bytes) -> None:
         if not data:
             return
-        data = data[-MAX_SESSION_BYTES:]
+        data = data[-self._max_session_bytes :]
         with self._lock:
             buffer = self._buffer(session_id)
             if buffer is not None:
-                buffer.append(data)
+                buffer.append(data, max_bytes=self._max_session_bytes)
                 buffer.has_live_data = True
                 for subscriber in buffer.subscribers:
                     subscriber.publish(data)
@@ -96,12 +112,12 @@ class SessionTerminalHub:
     def seed_if_empty(self, session_id: str, data: bytes) -> bool:
         if not data:
             return False
-        data = data[-MAX_SESSION_BYTES:]
+        data = data[-self._max_session_bytes :]
         with self._lock:
             buffer = self._buffer(session_id)
             if buffer is None or buffer.chunks or buffer.has_live_data:
                 return False
-            buffer.append(data)
+            buffer.append(data, max_bytes=self._max_session_bytes)
             for subscriber in buffer.subscribers:
                 subscriber.publish(data)
             return True
@@ -119,7 +135,12 @@ class SessionTerminalHub:
             buffer = self._buffer(session_id)
             if buffer is None:
                 raise TerminalCapacityExceededError()
-            subscription = _Subscription(self, session_id, b"".join(buffer.chunks))
+            subscription = _Subscription(
+                self,
+                session_id,
+                b"".join(buffer.chunks),
+                queue_size=self._subscriber_queue_size,
+            )
             buffer.subscribers.add(subscription)
             return subscription
 

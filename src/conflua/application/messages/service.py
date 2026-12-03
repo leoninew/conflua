@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 
 from conflua.application.delivery.ports import QueueDriver
 from conflua.application.dto.messages import (
+    MAX_MESSAGE_CONTENT_LENGTH,
     ClearedMessageQueue,
     CodexQueueClearResult,
     CreateMessage,
@@ -29,20 +30,32 @@ from conflua.domain.rooms.rules import (
 
 class MessageService:
     def __init__(
-        self, scope: RepositoryScope[Repositories], *, channel_id: str | None = None
+        self,
+        scope: RepositoryScope[Repositories],
+        *,
+        channel_id: str | None = None,
+        max_content_length: int = MAX_MESSAGE_CONTENT_LENGTH,
     ) -> None:
         self.scope = scope
         self.channel_id = channel_id
+        self.max_content_length = max_content_length
 
     def for_channel(self, channel_id: str) -> "MessageService":
-        return MessageService(self.scope, channel_id=channel_id)
+        return MessageService(
+            self.scope, channel_id=channel_id, max_content_length=self.max_content_length
+        )
 
     def post_message(
         self, room_id: str, request: CreateMessage, *, member_id: str | None = None
     ) -> Message:
         with self.scope.write() as repos:
             return self.post_in_scope(
-                repos, room_id, request, member_id=member_id, channel_id=self.channel_id
+                repos,
+                room_id,
+                request,
+                member_id=member_id,
+                channel_id=self.channel_id,
+                max_content_length=self.max_content_length,
             )
 
     @staticmethod
@@ -53,7 +66,12 @@ class MessageService:
         *,
         member_id: str | None = None,
         channel_id: str | None = None,
+        max_content_length: int = MAX_MESSAGE_CONTENT_LENGTH,
     ) -> Message:
+        if len(request.content) > max_content_length:
+            raise RoomInputError(
+                f"消息内容不能超过 {max_content_length} 个字符", code="message_too_long"
+            )
         room, channel = resolve_channel(repos, room_id, channel_id)
         members = repos.members.list_members(room.id, channel.id)
         sender = publisher_member(members, member_id)

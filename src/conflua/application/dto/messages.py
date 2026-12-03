@@ -63,7 +63,7 @@ class CreateMessage(RoomModel):
     model_config = ConfigDict(extra="forbid")
 
     publication_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
-    content: NulFreeText = Field(min_length=1, max_length=MAX_MESSAGE_CONTENT_LENGTH)
+    content: NulFreeText = Field(min_length=1)
     capabilities: list[CapabilityReference] = Field(default_factory=list, max_length=100)
     mentioned_member_ids: list[NulFreeText] = Field(default_factory=list)
     mentioned_group_ids: list[NulFreeText] = Field(default_factory=list)
