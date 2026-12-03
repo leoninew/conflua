@@ -2,7 +2,7 @@
   <AppDialog
     :open="mode !== undefined"
     :title="title"
-    :busy="saving"
+    :busy="dialogBusy"
     :content-class="mode === 'member' ? 'member-session-dialog' : undefined"
     initial-focus="#setup-name"
     @close="$emit('close')"
@@ -18,7 +18,7 @@
             id="setup-name"
             v-model="name"
             :maxlength="80"
-            :disabled="saving"
+            :disabled="dialogBusy"
             :invalid="!!errors.name"
             :clear-label="t('forms.clearName')"
             :aria-describedby="errors.name ? 'setup-name-error' : undefined"
@@ -40,17 +40,28 @@
           <label for="setup-path"
             >{{ t("setup.workspacePath") }} <span class="required-mark">*</span></label
           >
-          <AppInput
-            id="setup-path"
-            v-model="workspacePath"
-            maxlength="500"
-            :disabled="saving"
-            :invalid="!!errors.workspacePath"
-            :clear-label="t('setup.clearPath')"
-            aria-describedby="setup-path-error"
-            placeholder=""
-            autocomplete="off"
-          />
+          <div class="setup-path-row" :class="{ 'has-action': canPickDirectory }">
+            <AppInput
+              id="setup-path"
+              v-model="workspacePath"
+              maxlength="500"
+              :disabled="dialogBusy"
+              :invalid="!!errors.workspacePath"
+              :clear-label="t('setup.clearPath')"
+              aria-describedby="setup-path-error"
+              placeholder=""
+              autocomplete="off"
+            />
+            <AppButton
+              v-if="canPickDirectory"
+              variant="secondary"
+              :disabled="dialogBusy"
+              :aria-label="t('setup.browsePathLabel')"
+              @click="roomPicker.browse"
+            >
+              {{ t("setup.browsePath") }}
+            </AppButton>
+          </div>
           <p v-if="errors.workspacePath" id="setup-path-error" class="field-error">
             {{ translateMessage(errors.workspacePath) }}
           </p>
@@ -296,14 +307,14 @@
         </p>
       </div>
       <footer class="dialog-actions">
-        <AppButton variant="secondary" :disabled="saving" @click="$emit('close')">
+        <AppButton variant="secondary" :disabled="dialogBusy" @click="$emit('close')">
           {{ t("common.cancel") }}
         </AppButton>
         <AppButton
           type="submit"
           :loading="saving"
           :loading-label="t('settings.saving')"
-          :disabled="submitBlocked"
+          :disabled="submitBlocked || pickingPath"
         >
           {{ submitLabel }}
         </AppButton>
@@ -350,6 +361,11 @@
     resolveSessionModel,
   } from "@/domains/room/useSessionModels";
   import { describeApiError } from "@/services/api";
+  import {
+    pickDesktopDirectory,
+    useDesktopPathPickerCapabilities,
+    useDesktopPathPickerField,
+  } from "@/services/desktopPathPicker";
   import { fetchSessionModels } from "@/services/roomApi";
   import type {
     AgentRuntime,
@@ -421,6 +437,24 @@
   const workspacePath = ref(props.room?.rawWorkspacePath ?? "");
   const errors = ref<Record<string, MessageDescriptor>>({});
   const { t, te } = useI18n();
+  const { canPickDirectory } = useDesktopPathPickerCapabilities();
+  const roomPicker = useDesktopPathPickerField({
+    available: canPickDirectory,
+    disabled: () => props.saving,
+    pick: pickDesktopDirectory,
+    getInitialPath: () => workspacePath.value,
+    getContext: () => `${props.mode ?? ""}:${props.room?.id ?? ""}`,
+    isStale: () => props.mode !== "room",
+    onSelected: (selected) => {
+      workspacePath.value = selected;
+      delete errors.value.workspacePath;
+    },
+    onError: () => {
+      errors.value.workspacePath = { key: "setup.browsePathFailed" };
+    },
+  });
+  const pickingPath = roomPicker.picking;
+  const dialogBusy = computed(() => props.saving || pickingPath.value);
   const sortedSessions = computed(() =>
     (props.sessions ?? [])
       .filter((session) => !session.memberId)
@@ -722,7 +756,7 @@
   }
 
   function submit(): void {
-    if (!props.mode || props.saving || submitBlocked.value) {
+    if (!props.mode || props.saving || pickingPath.value || submitBlocked.value) {
       return;
     }
     errors.value = {};
@@ -783,3 +817,16 @@
     }
   }
 </script>
+
+<style scoped>
+  .setup-path-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .setup-path-row.has-action {
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 8px;
+  }
+</style>

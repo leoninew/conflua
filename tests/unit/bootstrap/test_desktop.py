@@ -1,6 +1,7 @@
 import ctypes
 import errno
 import io
+import shutil
 import sys
 from datetime import UTC, datetime
 from importlib import import_module
@@ -404,6 +405,132 @@ def exit_window(tmp_path: Path, monkeypatch: MonkeyPatch) -> SimpleNamespace:
         timer=timer,
         notifications=notifications,
     )
+
+
+def test_resolve_initial_directory_paths(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    executable = tmp_path / "cli.exe"
+    executable.touch()
+    which = Mock(return_value=str(executable))
+    monkeypatch.setattr(shutil, "which", which)
+
+    assert desktop.resolve_initial_directory(f' "{tmp_path}" ') == str(tmp_path)
+    assert desktop.resolve_initial_directory(f"'{executable}'") == str(tmp_path)
+    assert desktop.resolve_initial_directory(str(tmp_path / "missing" / "subdir")) == str(tmp_path)
+    assert desktop.resolve_initial_directory("cli", resolve_command=True) == str(tmp_path)
+    which.assert_called_once_with("cli")
+
+
+@pytest.mark.parametrize("raw_path", ["", "  ''  ", "\x00invalid"])
+def test_resolve_initial_directory_falls_back_to_home(raw_path: str) -> None:
+    assert desktop.resolve_initial_directory(raw_path) == str(Path.home())
+
+
+def test_resolve_initial_directory_does_not_resolve_paths_as_commands(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    which = Mock()
+    monkeypatch.setattr(shutil, "which", which)
+    assert desktop.resolve_initial_directory(
+        str(tmp_path / "missing"), resolve_command=True
+    ) == str(tmp_path)
+    which.assert_not_called()
+
+
+def test_resolve_initial_directory_unreachable_path(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(Path, "is_dir", lambda _path: False)
+    assert desktop.resolve_initial_directory("Z:/missing/file") == str(Path.home())
+
+
+def test_resolve_initial_directory_continues_after_inaccessible_path(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    inaccessible = tmp_path / "inaccessible"
+    original = Path.is_dir
+
+    def is_dir(path: Path) -> bool:
+        if path == inaccessible:
+            raise PermissionError("inaccessible")
+        return original(path)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    assert desktop.resolve_initial_directory(str(inaccessible)) == str(tmp_path)
+
+
+@pytest.mark.parametrize("method", ["pick_directory", "pick_file"])
+@pytest.mark.parametrize("result", [None, ()])
+def test_desktop_path_picker_cancelled(
+    exit_window: SimpleNamespace, tmp_path: Path, method: str, result: object
+) -> None:
+    exit_window.window.create_file_dialog.return_value = result
+
+    assert getattr(exit_window.bridge, method)(str(tmp_path)) == {
+        "status": "cancelled",
+        "path": None,
+    }
+
+
+def test_desktop_path_picker_uses_dialog_types_and_initial_directories(
+    exit_window: SimpleNamespace, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    executable = tmp_path / "agent.exe"
+    executable.touch()
+    monkeypatch.setattr(shutil, "which", Mock(return_value=str(executable)))
+    monkeypatch.setattr(sys, "platform", "win32")
+    exit_window.window.create_file_dialog.return_value = (str(executable),)
+
+    assert exit_window.bridge.pick_file("agent") == {
+        "status": "selected",
+        "path": str(executable),
+    }
+    options = exit_window.window.create_file_dialog.call_args.kwargs
+    assert options == {
+        "directory": str(tmp_path),
+        "allow_multiple": False,
+        "file_types": ("Executable files (*.exe;*.cmd;*.bat;*.com)", "All files (*.*)"),
+    }
+    exit_window.window.create_file_dialog.return_value = (str(tmp_path),)
+    assert exit_window.bridge.pick_directory(str(executable)) == {
+        "status": "selected",
+        "path": str(tmp_path),
+    }
+    assert exit_window.window.create_file_dialog.call_args.kwargs == {
+        "directory": str(tmp_path),
+        "allow_multiple": False,
+    }
+
+
+def test_desktop_path_picker_fallback_constants_and_non_windows_filter(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    bridge = desktop.DesktopPathBridge(SimpleNamespace())
+    bridge._window = Mock()
+    bridge._window.create_file_dialog.return_value = (str(tmp_path),)
+
+    bridge.pick_directory(str(tmp_path))
+    bridge._window.create_file_dialog.assert_called_with(
+        20, directory=str(tmp_path), allow_multiple=False
+    )
+    bridge.pick_file(str(tmp_path))
+    bridge._window.create_file_dialog.assert_called_with(
+        10, directory=str(tmp_path), allow_multiple=False
+    )
+
+
+def test_desktop_path_picker_uses_enums_and_propagates_errors(tmp_path: Path) -> None:
+    bridge = desktop.DesktopPathBridge(
+        SimpleNamespace(FileDialog=SimpleNamespace(FOLDER=99, OPEN=98))
+    )
+    with pytest.raises(RuntimeError, match="window is not ready"):
+        bridge.pick_directory()
+    bridge._window = Mock()
+    bridge._window.create_file_dialog.side_effect = OSError("dialog unavailable")
+    with pytest.raises(OSError, match="dialog unavailable"):
+        bridge.pick_file(str(tmp_path))
+    assert bridge._window.create_file_dialog.call_args.args == (98,)
+    with pytest.raises(OSError, match="dialog unavailable"):
+        bridge.pick_directory(str(tmp_path))
+    assert bridge._window.create_file_dialog.call_args.args == (99,)
 
 
 def test_desktop_exit_without_active_sessions_closes_immediately(

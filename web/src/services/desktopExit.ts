@@ -26,10 +26,16 @@ export type PyWebViewExitApi = {
 };
 
 declare global {
+  interface PyWebViewApi {
+    confirm_exit?: (closeSessions: boolean) => Promise<unknown> | unknown;
+    force_exit?: () => Promise<unknown> | unknown;
+    cancel_exit?: () => Promise<unknown> | unknown;
+  }
+
   interface Window {
     __confluaRequestDesktopExit?: (payload: DesktopExitRequest) => boolean;
     pywebview?: {
-      api?: PyWebViewExitApi;
+      api?: PyWebViewApi;
     };
   }
 }

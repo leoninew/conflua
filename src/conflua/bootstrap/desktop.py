@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import importlib
 import logging
+import shutil
 import socket
 import sys
 import threading
@@ -372,6 +373,88 @@ class DesktopExitBridge:
                 self._exit_dialog_open = False
 
 
+def resolve_initial_directory(raw_path: str, *, resolve_command: bool = False) -> str:
+    text = raw_path.strip()
+    if len(text) >= 2 and text[0] in ('"', "'") and text[-1] == text[0]:
+        text = text[1:-1].strip()
+    if not text or "\x00" in text:
+        return str(Path.home())
+    try:
+        if (
+            resolve_command
+            and "/" not in text
+            and "\\" not in text
+            and not Path(text).is_absolute()
+        ):
+            command_path = shutil.which(text)
+            if command_path:
+                text = str(Path(command_path).parent)
+        candidate = Path(text).expanduser()
+    except (OSError, ValueError, RuntimeError):
+        return str(Path.home())
+    for directory in (candidate, *candidate.parents):
+        try:
+            if directory.is_dir():
+                return str(directory)
+        except OSError:
+            continue
+    return str(Path.home())
+
+
+class DesktopPathBridge:
+    def __init__(self, webview_api: Any) -> None:
+        self._webview_api = webview_api
+        self._window: Any = None
+
+    def pick_directory(self, initial_path: str = "") -> dict[str, str | None]:
+        return self._pick(initial_path, resolve_command=False)
+
+    def pick_file(self, initial_path: str = "") -> dict[str, str | None]:
+        return self._pick(initial_path, resolve_command=True)
+
+    def _pick(self, initial_path: str, *, resolve_command: bool) -> dict[str, str | None]:
+        if self._window is None:
+            raise RuntimeError("Desktop window is not ready")
+        dialog_types = getattr(self._webview_api, "FileDialog", None)
+        dialog_type = getattr(
+            dialog_types, "OPEN" if resolve_command else "FOLDER", 10 if resolve_command else 20
+        )
+        options: dict[str, Any] = {
+            "directory": resolve_initial_directory(initial_path, resolve_command=resolve_command),
+            "allow_multiple": False,
+        }
+        if resolve_command and sys.platform == "win32":
+            options["file_types"] = (
+                "Executable files (*.exe;*.cmd;*.bat;*.com)",
+                "All files (*.*)",
+            )
+        result = self._window.create_file_dialog(dialog_type, **options)
+        if not result:
+            return {"status": "cancelled", "path": None}
+        return {"status": "selected", "path": str(result[0])}
+
+
+class DesktopWindowBridge:
+    def __init__(self, exit_bridge: DesktopExitBridge, path_bridge: DesktopPathBridge) -> None:
+        self._exit_bridge = exit_bridge
+        self._path_bridge = path_bridge
+
+    def confirm_exit(self, close_sessions: bool = False) -> dict[str, Any]:
+        return self._exit_bridge.confirm_exit(close_sessions)
+
+    def force_exit(self) -> dict[str, Any]:
+        return self._exit_bridge.force_exit()
+
+    def cancel_exit(self) -> dict[str, str]:
+        return self._exit_bridge.cancel_exit()
+
+    def pick_directory(self, initial_path: str = "") -> dict[str, str | None]:
+        return self._path_bridge.pick_directory(initial_path)
+
+    def pick_file(self, initial_path: str = "") -> dict[str, str | None]:
+        return self._path_bridge.pick_file(initial_path)
+
+
 def _active_exit_session_ids(app: FastAPI | None) -> list[str]:
     state = getattr(app, "state", None)
     database = getattr(state, "database", None)
@@ -493,6 +576,7 @@ def run_desktop(
                 notify_offline,
                 on_confirmed_close,
             )
+            path_bridge = DesktopPathBridge(webview_api)
             window = webview_api.create_window(
                 title="Conflua",
                 url=f"{api_server.url}/static/",
@@ -503,11 +587,12 @@ def run_desktop(
                 hidden=True,
                 background_color=_initial_background_color(preferences, configured),
                 text_select=True,
-                js_api=exit_bridge,
+                js_api=DesktopWindowBridge(exit_bridge, path_bridge),
             )
             if window is None:
                 raise RuntimeError("PyWebView did not create the desktop window")
             exit_bridge._window = window
+            path_bridge._window = window
             if getattr(sys, "frozen", False):
                 start_plugin_sync(
                     preferences,

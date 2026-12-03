@@ -6,19 +6,31 @@
           <label :for="pathInputId">
             {{ t("settings.agentPath") }} <span class="required-mark">*</span>
           </label>
-          <AppInput
-            :id="pathInputId"
-            v-model="agentPath"
-            :maxlength="500"
-            :disabled="controlsDisabled"
-            :invalid="!!pathError"
-            :clear-label="t('settings.clearAgentPath')"
-            :aria-describedby="pathError ? pathErrorId : undefined"
-            autocomplete="off"
-            @change="commitPath"
-            @blur="commitPath"
-            @keydown.enter.prevent="commitPath"
-          />
+          <div class="agent-path-row" :class="{ 'has-action': canPickFile }">
+            <AppInput
+              :id="pathInputId"
+              v-model="agentPath"
+              :maxlength="500"
+              :disabled="controlsDisabled"
+              :invalid="!!pathError"
+              :clear-label="t('settings.clearAgentPath')"
+              :aria-describedby="pathError ? pathErrorId : undefined"
+              autocomplete="off"
+              @change="commitPath"
+              @blur="commitPath"
+              @keydown.enter.prevent="commitPath"
+            />
+            <AppButton
+              v-if="canPickFile"
+              variant="secondary"
+              :disabled="controlsDisabled"
+              :aria-label="t('settings.browseAgentPathLabel')"
+              @mousedown.prevent
+              @click="filePicker.browse"
+            >
+              {{ t("settings.browseAgentPath") }}
+            </AppButton>
+          </div>
           <p v-if="pathError" :id="pathErrorId" class="field-error">
             {{ translateMessage(pathError) }}
           </p>
@@ -194,6 +206,11 @@
   import { translateMessage } from "@/i18n";
   import type { MessageDescriptor } from "@/i18n";
   import { ApiClientError, describeApiError } from "@/services/api";
+  import {
+    pickDesktopFile,
+    useDesktopPathPickerCapabilities,
+    useDesktopPathPickerField,
+  } from "@/services/desktopPathPicker";
   import type { AgentPreferences } from "@/services/preferencesApi";
   import { fetchSessionModels } from "@/services/roomApi";
   import type { AgentRuntime, SessionModelOption } from "@/services/roomApi";
@@ -221,6 +238,23 @@
 
   const agentPath = ref(currentConfig.value.path);
   const pathError = ref<MessageDescriptor | null>(null);
+  const { canPickFile } = useDesktopPathPickerCapabilities();
+  const filePicker = useDesktopPathPickerField({
+    available: canPickFile,
+    disabled: () => controlsDisabled.value,
+    pick: pickDesktopFile,
+    getInitialPath: () => agentPath.value,
+    getContext: () => props.runtime,
+    onSelected: async (selected) => {
+      pathError.value = null;
+      agentPath.value = selected;
+      await commitPath();
+    },
+    onError: () => {
+      pathError.value = { key: "settings.browseAgentPathFailed" };
+    },
+  });
+  const pickingPath = filePicker.picking;
   const savedProxy = computed(() => currentConfig.value.HTTPS_PROXY ?? "");
   const proxyInput = ref(savedProxy.value);
   const proxyInvalid = ref(false);
@@ -238,7 +272,12 @@
 
   const loadFailed = computed(() => preferences.error?.key === "settings.loadFailed");
   const controlsDisabled = computed(
-    () => preferences.loading || preferences.saving || loadFailed.value || applyingProxy.value,
+    () =>
+      preferences.loading ||
+      preferences.saving ||
+      loadFailed.value ||
+      applyingProxy.value ||
+      pickingPath.value,
   );
   const restartDisabled = computed(
     () =>
@@ -452,12 +491,14 @@
     max-width: 520px;
   }
 
+  .agent-path-row,
   .agent-proxy-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     align-items: center;
   }
 
+  .agent-path-row.has-action,
   .agent-proxy-row.has-action {
     grid-template-columns: minmax(0, 1fr) auto;
     column-gap: 8px;
