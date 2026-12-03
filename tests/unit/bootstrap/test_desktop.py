@@ -317,8 +317,37 @@ def test_desktop_creates_hidden_window_and_reveals_once_on_loaded(
     assert webview_api.create_window.call_args.kwargs["hidden"] is True
     assert webview_api.create_window.call_args.kwargs["background_color"] == expected_bg
     assert webview_api.create_window.call_args.kwargs["text_select"] is True
+    assert webview_api.start.call_args.kwargs["debug"] is False
     window.show.assert_called_once_with()
     window.evaluate_js.assert_called_once()
+
+
+@pytest.mark.parametrize("initialized", [False, True])
+def test_windows_webview_enables_context_menu_without_devtools(initialized: bool) -> None:
+    settings = SimpleNamespace(AreDefaultContextMenusEnabled=False, AreDevToolsEnabled=False)
+    core = SimpleNamespace(Settings=settings)
+    initialized_event = MagicMock()
+    initialized_event.__iadd__.return_value = initialized_event
+    control = SimpleNamespace(
+        CoreWebView2=core if initialized else None,
+        CoreWebView2InitializationCompleted=initialized_event,
+    )
+    window = SimpleNamespace(
+        gui=SimpleNamespace(renderer="edgechromium"), native=SimpleNamespace(webview=control)
+    )
+
+    desktop._enable_windows_context_menu(window)
+
+    if not initialized:
+        initialized_event.__iadd__.assert_called_once()
+        handler = initialized_event.__iadd__.call_args.args[0]
+        handler(control, SimpleNamespace(IsSuccess=False))
+        assert settings.AreDefaultContextMenusEnabled is False
+        control.CoreWebView2 = core
+        handler(control, SimpleNamespace(IsSuccess=True))
+
+    assert settings.AreDefaultContextMenusEnabled is True
+    assert settings.AreDevToolsEnabled is False
 
 
 @pytest.fixture

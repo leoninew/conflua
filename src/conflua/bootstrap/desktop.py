@@ -399,6 +399,22 @@ def _desktop_exit_session_service(app: FastAPI | None) -> DesktopExitSessionServ
     )
 
 
+def _enable_windows_context_menu(window: Any) -> None:
+    if window.gui.renderer != "edgechromium":
+        return
+    webview_control = window.native.webview
+    core = webview_control.CoreWebView2
+    if core is not None:
+        core.Settings.AreDefaultContextMenusEnabled = True
+        return
+
+    def on_initialized(sender: Any, args: Any) -> None:
+        if args.IsSuccess:
+            sender.CoreWebView2.Settings.AreDefaultContextMenusEnabled = True
+
+    webview_control.CoreWebView2InitializationCompleted += on_initialized
+
+
 def run_desktop(
     *,
     on_confirmed_close: Callable[[], None] | None = None,
@@ -512,6 +528,8 @@ def run_desktop(
             reveal_timer = threading.Timer(WINDOW_REVEAL_TIMEOUT_SECONDS, reveal_window)
             reveal_timer.daemon = True
             window.events.loaded += on_loaded
+            if sys.platform == "win32":
+                window.events.before_show += _enable_windows_context_menu
             reveal_timer.start()
             window.events.closing += exit_bridge._on_closing
             is_macos = sys.platform == "darwin"
