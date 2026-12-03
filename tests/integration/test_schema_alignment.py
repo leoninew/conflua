@@ -38,8 +38,9 @@ def test_sqlite_migration_matches_orm() -> None:
             run_migrations(
                 migration_path, connection=connection, revision="sqlite_channel_tasks_20261202"
             )
+            channel_table = Base.metadata.tables[ChannelRecord.__tablename__]
             connection.execute(
-                ChannelRecord.__table__.insert().values(
+                channel_table.insert().values(
                     room_id="room",
                     id="main",
                     name="Main",
@@ -48,7 +49,7 @@ def test_sqlite_migration_matches_orm() -> None:
                     workspace_kind="existing",
                 )
             )
-            task_table = TaskRecord.__table__
+            task_table = Base.metadata.tables[TaskRecord.__tablename__]
             connection.execute(
                 task_table.insert().values(
                     room_id="room",
