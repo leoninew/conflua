@@ -12,9 +12,10 @@ def main() -> None:
     parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     settings = load_settings().database
-    logging.info("Database migration started backend=%s", settings.backend)
+    backend = settings.sqlalchemy_url().get_backend_name()
+    logging.info("Database migration started backend=%s", backend)
     migrate_database(settings)
-    logging.info("Database migration completed backend=%s", settings.backend)
+    logging.info("Database migration completed backend=%s", backend)
 
 
 if __name__ == "__main__":

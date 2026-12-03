@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Literal, Self
+from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from sqlalchemy.engine import URL, make_url
@@ -54,29 +54,19 @@ class StaticSettings(BaseModel):
 
 class DatabaseSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
-    backend: Literal["sqlite", "postgresql"] = "sqlite"
-    path: Path = Path("data/conflua.db")
-    dsn: SecretStr | None = None
+    url: SecretStr = Field(
+        default_factory=lambda: SecretStr("sqlite+pysqlite:///./data/conflua.db")
+    )
 
-    def postgresql_url(self) -> URL:
-        if self.backend != "postgresql" or self.dsn is None:
-            raise ValueError("PostgreSQL requires database.dsn")
+    def sqlalchemy_url(self) -> URL:
         try:
-            url = make_url(self.dsn.get_secret_value())
+            return make_url(self.url.get_secret_value())
         except (ArgumentError, ValueError):
-            raise ValueError("Invalid PostgreSQL database.dsn") from None
-        if url.drivername not in {"postgresql", "postgresql+psycopg"} or not url.database:
-            raise ValueError("database.dsn must be a PostgreSQL URL with a database name")
-        if url.port is not None and not 0 < url.port < 65536:
-            raise ValueError("Invalid port in database.dsn")
-        return url.set(drivername="postgresql+psycopg")
+            raise ValueError("Invalid database.url") from None
 
     @model_validator(mode="after")
-    def validate_backend(self) -> Self:
-        if self.backend == "postgresql":
-            self.postgresql_url()
-        elif self.dsn is not None:
-            raise ValueError("database.dsn requires the postgresql backend")
+    def validate_url(self) -> Self:
+        self.sqlalchemy_url()
         return self
 
 

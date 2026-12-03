@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 from pydantic import SecretStr
+from sqlalchemy.engine import URL
 
 from conflua.bootstrap import storage
 from conflua.bootstrap.settings import DatabaseSettings
@@ -12,15 +13,18 @@ from conflua.infrastructure.persistence.migrations import check_database_revisio
 def test_open_database_uses_sqlite_migration_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    db_path = tmp_path / "conflua.db"
+    db_path = (tmp_path / "conflua.db").resolve()
+    expected_url = URL.create("sqlite+pysqlite", database=db_path.as_posix())
     sentinel = Mock()
     create_database = Mock(return_value=sentinel)
     monkeypatch.setattr(storage, "create_database", create_database)
 
-    result = storage.open_database(DatabaseSettings(backend="sqlite", path=db_path))
+    result = storage.open_database(
+        DatabaseSettings(url=SecretStr(expected_url.render_as_string(hide_password=False)))
+    )
 
     assert result is sentinel
-    create_database.assert_called_once_with(db_path)
+    create_database.assert_called_once_with(db_path, url=expected_url)
 
 
 def test_open_database_configures_postgresql_with_revision_check(
@@ -34,25 +38,27 @@ def test_open_database_configures_postgresql_with_revision_check(
     monkeypatch.setattr(storage, "Database", database_cls)
 
     settings = DatabaseSettings(
-        backend="postgresql",
-        dsn=SecretStr("postgresql://role:secret@localhost:5432/conflua"),
+        url=SecretStr("postgresql+psycopg://role:secret@localhost:5432/conflua"),
     )
     result = storage.open_database(settings)
 
     assert result is sentinel
-    create_engine_mock.assert_called_once_with(settings.postgresql_url())
+    create_engine_mock.assert_called_once_with(settings.sqlalchemy_url())
     database_cls.assert_called_once_with(engine=engine, schema_check=check_database_revision)
 
 
 def test_migrate_database_dispatches_sqlite_and_postgresql(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    db_path = tmp_path / "conflua.db"
+    db_path = (tmp_path / "conflua.db").resolve()
+    expected_url = URL.create("sqlite+pysqlite", database=db_path.as_posix())
     run_sqlite = Mock()
     monkeypatch.setattr(storage, "run_migrations", run_sqlite)
 
-    storage.migrate_database(DatabaseSettings(backend="sqlite", path=db_path))
-    run_sqlite.assert_called_once_with(db_path)
+    storage.migrate_database(
+        DatabaseSettings(url=SecretStr(expected_url.render_as_string(hide_password=False)))
+    )
+    run_sqlite.assert_called_once_with(db_path, url=expected_url)
 
     connection = MagicMock()
     engine = MagicMock()
@@ -62,8 +68,7 @@ def test_migrate_database_dispatches_sqlite_and_postgresql(
     monkeypatch.setattr(storage, "run_postgresql_migrations", run_pg)
 
     settings = DatabaseSettings(
-        backend="postgresql",
-        dsn=SecretStr("postgresql://role:secret@localhost:5432/conflua"),
+        url=SecretStr("postgresql+psycopg://role:secret@localhost:5432/conflua"),
     )
     with pytest.raises(RuntimeError, match="migration failed"):
         storage.migrate_database(settings)

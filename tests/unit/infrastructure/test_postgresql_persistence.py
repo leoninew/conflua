@@ -45,10 +45,7 @@ def _probe_engine(version_info: object) -> MagicMock:
     return engine
 
 
-def test_create_postgresql_engine_rejects_invalid_driver_and_duplicate_private_options() -> None:
-    with pytest.raises(ValueError, match="postgresql\\+psycopg"):
-        orm_dialect.create_postgresql_engine(make_url("postgresql://role:secret@host/db"))
-
+def test_create_postgresql_engine_rejects_duplicate_private_options() -> None:
     for key in ("options", "password", "sslkey"):
         url = make_url(f"postgresql+psycopg://role@host/db?{key}=secret_one&{key}=secret_two")
         with pytest.raises(ValueError, match=key) as failure:

@@ -1,4 +1,5 @@
 from logging.config import fileConfig
+from pathlib import Path
 
 from alembic import context
 from sqlalchemy import engine_from_config, event, pool
@@ -15,10 +16,12 @@ def database_url() -> str:
     configured = config.get_main_option("sqlalchemy.url")
     if configured:
         return configured
-    settings = load_settings().database
-    if settings.backend != "sqlite":
+    url = load_settings().database.sqlalchemy_url()
+    if url.get_backend_name() != "sqlite":
         raise RuntimeError("Run `python -m conflua.migrate` with PostgreSQL settings")
-    return f"sqlite:///{settings.path.expanduser().resolve().as_posix()}"
+    if url.database and url.database != ":memory:":
+        url = url.set(database=Path(url.database).expanduser().resolve().as_posix())
+    return url.render_as_string(hide_password=False)
 
 
 def run_migrations_offline() -> None:

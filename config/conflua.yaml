@@ -16,8 +16,7 @@ static:
   directory: ./web/dist
 
 database:
-  backend: sqlite
-  path: ./data/conflua.db
+  url: sqlite+pysqlite:///./data/conflua.db
 
 data:
   directory: ./data

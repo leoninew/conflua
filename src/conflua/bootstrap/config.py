@@ -56,7 +56,7 @@ def load_settings(
             and value is not None
         ):
             key = name.removeprefix("CONFLUA_").lower()
-            override = SecretStr(value) if key == "database__dsn" else value
+            override = SecretStr(value) if key == "database__url" else value
             config.set(key, override, tomlfy=True, merge=False)
 
     values = {

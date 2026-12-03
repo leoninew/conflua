@@ -46,26 +46,33 @@ def test_default_config_declares_data_directory(tmp_path: Path, monkeypatch: Mon
 
 
 @pytest.mark.parametrize(
-    ("backend", "dsn"),
+    "url",
     [
-        ("unknown", "postgresql://role:private@host/db"),
-        ("postgresql", None),
-        ("postgresql", "@format private"),
-        ("sqlite", "postgresql://role:private@host/db"),
-        ("postgresql", "postgresql://role:private@host:bad/db"),
-        ("postgresql", "postgresql://role:private@host/"),
-        ("postgresql", "postgresql+asyncpg://role:private@host/db"),
+        "@format private",
+        "postgresql+psycopg://role:private@host:bad/db",
     ],
 )
-def test_storage_configuration_errors_redact_input(
-    backend: str, dsn: str | None, monkeypatch: MonkeyPatch
-) -> None:
-    monkeypatch.setenv("CONFLUA_DATABASE__BACKEND", backend)
-    if dsn is not None:
-        monkeypatch.setenv("CONFLUA_DATABASE__DSN", dsn)
+def test_storage_configuration_errors_redact_input(url: str, monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("CONFLUA_DATABASE__URL", url)
     with pytest.raises(ValueError, match="database") as failure:
         load_settings()
     assert "private" not in str(failure.value)
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "expected_driver"),
+    [
+        ("sqlite+pysqlite:///./data/conflua.db", "sqlite+pysqlite"),
+        ("postgresql+psycopg://role:private@host:5432/db", "postgresql+psycopg"),
+        ("postgresql+asyncpg://role:private@host:5432/db", "postgresql+asyncpg"),
+    ],
+)
+def test_database_url_preserves_configured_driver(
+    raw_url: str, expected_driver: str, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CONFLUA_DATABASE__URL", raw_url)
+    settings = load_settings()
+    assert settings.database.sqlalchemy_url().drivername == expected_driver
 
 
 @pytest.mark.parametrize("value", ["[]", '[""]', '["codex", ""]'])

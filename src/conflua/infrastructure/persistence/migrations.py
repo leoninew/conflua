@@ -6,7 +6,7 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Text, column, select, table, text
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import URL, Connection
 
 from conflua.resources import resource_root
 
@@ -96,18 +96,29 @@ def _configuration(backend: str, *, resources: Path | None = None) -> Config:
 def run_migrations(
     path: Path,
     *,
+    url: URL | None = None,
     connection: Connection | None = None,
     resources: Path | None = None,
     revision: str = "head",
 ) -> None:
-    database_path = path.expanduser().resolve()
     config = _configuration("sqlite", resources=resources)
-    config.set_main_option(
-        "sqlalchemy.url", f"sqlite:///{database_path.as_posix()}".replace("%", "%%")
-    )
     if connection is None:
+        database_path = path.expanduser().resolve()
+        active_url = (
+            url.set(database=database_path.as_posix())
+            if url is not None
+            else URL.create("sqlite", database=database_path.as_posix())
+        )
+        config.set_main_option(
+            "sqlalchemy.url",
+            active_url.render_as_string(hide_password=False).replace("%", "%%"),
+        )
         database_path.parent.mkdir(parents=True, exist_ok=True)
     else:
+        if url is not None:
+            config.set_main_option(
+                "sqlalchemy.url", url.render_as_string(hide_password=False).replace("%", "%%")
+            )
         config.attributes["connection"] = connection
     command.upgrade(config, revision)
 

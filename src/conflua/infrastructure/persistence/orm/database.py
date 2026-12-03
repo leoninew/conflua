@@ -2,7 +2,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.engine import URL, Connection, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from conflua.infrastructure.persistence.orm.dialect import create_sqlite_engine
@@ -19,16 +19,23 @@ class Database:
         self,
         path: Path | None = None,
         *,
+        url: URL | None = None,
         engine: Engine | None = None,
         schema_check: Callable[[Connection], None] | None = None,
     ) -> None:
         self.path = path.expanduser().resolve() if path is not None else None
         if engine is None:
-            if self.path is None:
+            if self.path is not None:
+                if not self.path.is_file():
+                    raise RuntimeError(f"Database file is missing: {self.path}")
+                target: Path | URL = (
+                    url.set(database=self.path.as_posix()) if url is not None else self.path
+                )
+                engine = create_sqlite_engine(target)
+            elif url is not None:
+                engine = create_sqlite_engine(url)
+            else:
                 raise ValueError("Supply a SQLite database path or an engine")
-            if not self.path.is_file():
-                raise RuntimeError(f"Database file is missing: {self.path}")
-            engine = create_sqlite_engine(self.path)
         self.engine = engine
         self._sessions = sessionmaker(
             self.engine, autoflush=False, expire_on_commit=False, autobegin=False

@@ -24,13 +24,13 @@ def test_app_settings_use_user_override_and_separate_path_roots(
     user_root.mkdir()
     (user_root / ".env").write_text(
         "CONFLUA_SERVER__PORT=19080\n"
-        "CONFLUA_DATABASE__PATH=./store/custom.sqlite3\n"
+        "CONFLUA_DATABASE__URL=sqlite+pysqlite:///./store/custom.sqlite3\n"
         "CONFLUA_STATIC__DIRECTORY=./web-assets\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("CONFLUA_PROFILE", "dev")
     monkeypatch.setenv("CONFLUA_SERVER__HOST", "localhost")
-    monkeypatch.delenv("CONFLUA_DATABASE__PATH", raising=False)
+    monkeypatch.delenv("CONFLUA_DATABASE__URL", raising=False)
     monkeypatch.delenv("CONFLUA_DATA__DIRECTORY", raising=False)
     monkeypatch.setenv("CONFLUA_URL", "http://configured-conflua")
     monkeypatch.setenv("CONFLUA_HTTP_TIMEOUT", "3.5")
@@ -41,9 +41,26 @@ def test_app_settings_use_user_override_and_separate_path_roots(
     assert settings.profile == "app"
     assert settings.server.host == "localhost"
     assert settings.server.port == 19080
-    assert settings.database.path == (user_root / "store/custom.sqlite3").resolve()
+    resolved_db_url = settings.database.sqlalchemy_url()
+    assert resolved_db_url.drivername == "sqlite+pysqlite"
+    assert resolved_db_url.database == (user_root / "store/custom.sqlite3").resolve().as_posix()
     assert settings.data.directory == (user_root / "data").resolve()
     assert settings.static.directory == (resources / "web-assets").resolve()
+
+
+def test_app_settings_keep_non_sqlite_database_url(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    resources = tmp_path / "resources"
+    config = resources / "config" / "conflua.yaml"
+    config.parent.mkdir(parents=True)
+    copyfile(APP_CONFIG, config)
+    pg_url = "postgresql+psycopg://role:secret@localhost:5432/conflua"
+    monkeypatch.setenv("CONFLUA_DATABASE__URL", pg_url)
+
+    settings = paths.load_app_settings(user_root=tmp_path / "user", resources=resources)
+
+    assert settings.database.url.get_secret_value() == pg_url
 
 
 def test_app_settings_reject_unknown_service_environment_variables(

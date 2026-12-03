@@ -60,8 +60,6 @@ def create_sqlite_engine(path: Path | URL) -> Engine:
 
 
 def create_postgresql_engine(url: URL) -> Engine:
-    if url.drivername != "postgresql+psycopg":
-        raise ValueError("Expected a postgresql+psycopg URL")
     private_options = {"password", "sslpassword", "sslkey", "oauth_client_secret", "options"}
     connect_args: dict[str, str | int] = {}
     for key in sorted(private_options):
@@ -69,7 +67,7 @@ def create_postgresql_engine(url: URL) -> Engine:
             continue
         value = url.query[key]
         if not isinstance(value, str):
-            raise ValueError(f"database.dsn must specify {key} at most once")
+            raise ValueError(f"database.url must specify {key} at most once")
         connect_args[key] = value
     options = str(connect_args.get("options", ""))
     connect_args["options"] = f"{options} -c search_path=public".strip()
@@ -86,7 +84,7 @@ def create_postgresql_engine(url: URL) -> Engine:
     except ImportError:
         raise RuntimeError("PostgreSQL driver unavailable. Install the 'postgres' extra.") from None
     except (SQLAlchemyError, ValueError):
-        raise ValueError("Invalid connection parameters in database.dsn") from None
+        raise ValueError("Invalid connection parameters in database.url") from None
     try:
         with engine.connect() as connection:
             connection.exec_driver_sql("SELECT 1").scalar_one()
@@ -100,7 +98,7 @@ def create_postgresql_engine(url: URL) -> Engine:
         detail = f"{reason}, SQLSTATE {sqlstate}" if sqlstate else reason
         raise RuntimeError(
             f"PostgreSQL connection failed ({detail}). "
-            "Check database.dsn, network, TLS and credentials."
+            "Check database.url, network, TLS and credentials."
         ) from None
     if not isinstance(version_info, tuple) or version_info < (16, 0):
         engine.dispose()

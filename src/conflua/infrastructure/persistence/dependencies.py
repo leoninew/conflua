@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from sqlalchemy.engine import URL
+
 from conflua.application.persistence import Repositories
 from conflua.application.transactions import RepositoryScope
 from conflua.infrastructure.persistence.migrations import check_database_revision, run_migrations
@@ -9,9 +11,9 @@ from conflua.infrastructure.persistence.orm.transaction import SQLAlchemyTransac
 from conflua.infrastructure.persistence.repositories import SQLAlchemyRepositories
 
 
-def create_database(path: Path) -> Database:
-    run_migrations(path)
-    return Database(path, schema_check=check_database_revision)
+def create_database(path: Path, *, url: URL | None = None) -> Database:
+    run_migrations(path, url=url)
+    return Database(path, url=url, schema_check=check_database_revision)
 
 
 def create_repository_scope(
