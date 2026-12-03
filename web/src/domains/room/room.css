@@ -636,7 +636,7 @@
 .message {
   position: relative;
   width: fit-content;
-  max-width: min(92%, 120ch);
+  max-width: min(92%, 160ch);
   margin: 0 auto 12px 0;
   padding-bottom: 8px;
 }

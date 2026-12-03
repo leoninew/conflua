@@ -54,6 +54,33 @@ describe("room panel", () => {
     expect(panel.selectedMemberId.value).toBeUndefined();
   });
 
+  it("restores the task selection for the channel after switching rooms", () => {
+    const channel = ref("first-channel");
+    const panel = useRoomPanel(
+      () => [],
+      () => channel.value,
+    );
+    const first = taskFixture(1);
+    const selected = taskFixture(2);
+    const other = taskFixture(3);
+    panel.mainTab.value = "tasks";
+    panel.syncTasks([first, selected], first.id);
+    panel.selectTask(selected.id);
+
+    panel.reset();
+    channel.value = "other-channel";
+    panel.mainTab.value = "tasks";
+    panel.syncTasks([other], other.id);
+    expect(panel.target.value).toEqual({ kind: "task", id: other.id });
+
+    panel.reset();
+    channel.value = "first-channel";
+    panel.mainTab.value = "tasks";
+    panel.syncTasks([]);
+    panel.syncTasks([first, selected], first.id);
+    expect(panel.target.value).toEqual({ kind: "task", id: selected.id });
+  });
+
   it("derives the last message from the current results when nothing is selected", () => {
     const messages = ref<RoomMessage[]>([]);
     const panel = useRoomPanel(() => messages.value);

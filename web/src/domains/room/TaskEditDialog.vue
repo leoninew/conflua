@@ -3,6 +3,7 @@
     :open="true"
     :title="task ? t('tasks.edit', { seq: task.seq }) : t('tasks.create')"
     :busy="saving"
+    content-class="task-edit-dialog"
     initial-focus="#task-title"
     @close="emit('close')"
   >
@@ -32,27 +33,30 @@
             id="task-description"
             v-model="description"
             multiline
+            :rows="2"
             maxlength="4000"
             :disabled="saving"
             :clear-label="t('tasks.clearField', { field: t('tasks.description') })"
           />
         </div>
-        <AppSelect
-          id="task-status"
-          v-model="status"
-          :label="t('tasks.status')"
-          :placeholder="t('tasks.status')"
-          :options="taskStatuses.map((value) => ({ value, label: t(`tasks.states.${value}`) }))"
-          :disabled="saving"
-        />
-        <AppSelect
-          id="task-assignee"
-          v-model="assignee"
-          :label="t('tasks.assignee')"
-          :placeholder="t('tasks.unassigned')"
-          :options="assigneeOptions"
-          :disabled="saving"
-        />
+        <div class="task-edit-assignment">
+          <AppSelect
+            id="task-status"
+            v-model="status"
+            :label="t('tasks.status')"
+            :placeholder="t('tasks.status')"
+            :options="taskStatuses.map((value) => ({ value, label: t(`tasks.states.${value}`) }))"
+            :disabled="saving"
+          />
+          <AppSelect
+            id="task-assignee"
+            v-model="assignee"
+            :label="t('tasks.assignee')"
+            :placeholder="t('tasks.unassigned')"
+            :options="assigneeOptions"
+            :disabled="saving"
+          />
+        </div>
         <AppSelect
           id="task-parent"
           v-model="parent"
@@ -61,31 +65,28 @@
           :options="parentOptions"
           :disabled="saving"
         />
-        <fieldset v-if="dependencyOptions.length" class="setup-field">
-          <legend>{{ t("tasks.dependencies") }}</legend>
-          <AppCheckboxGroup
-            v-model="dependencies"
-            :aria-label="t('tasks.dependencies')"
-            :disabled="saving"
-            class="task-dependency-options"
-          >
-            <AppCheckbox v-for="option in dependencyOptions" :key="option.id" :value="option.id">
-              T{{ option.seq }} · {{ option.title }} · {{ t(`tasks.states.${option.status}`) }}
-            </AppCheckbox>
-          </AppCheckboxGroup>
-        </fieldset>
+        <AppSelect
+          v-if="dependencyOptions.length || dependencies.length"
+          id="task-dependencies"
+          v-model="dependencies"
+          :label="t('tasks.dependencies')"
+          :placeholder="t('tasks.noDependencies')"
+          :options="dependencyOptions"
+          :disabled="saving"
+        />
         <div class="setup-field">
           <label for="task-note">{{ t("tasks.note") }}</label>
           <AppInput
             id="task-note"
             v-model="note"
             multiline
+            :rows="3"
             maxlength="2000"
             :disabled="saving"
             :clear-label="t('tasks.clearField', { field: t('tasks.note') })"
           />
         </div>
-        <div class="setup-field">
+        <div v-if="!task" class="setup-field">
           <label for="task-source">{{ t("tasks.source") }}</label>
           <AppInput
             id="task-source"
@@ -118,8 +119,6 @@
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
-  import AppCheckbox from "@/components/AppCheckbox.vue";
-  import AppCheckboxGroup from "@/components/AppCheckboxGroup.vue";
   import AppDialog from "@/components/AppDialog.vue";
   import AppInput from "@/components/AppInput.vue";
   import AppSelect from "@/components/AppSelect.vue";
@@ -151,12 +150,13 @@
   const parent = ref((original ? original.parentTaskId : props.initialParentTaskId) ?? none);
   const dependencies = ref([...(original?.dependsOnTaskIds ?? [])]);
   const note = ref(original?.note ?? "");
-  const source = ref(original?.sourceMessageSeq?.toString() ?? "");
+  const source = ref("");
   const attempted = ref(false);
   const invalidTitle = computed(() => attempted.value && !title.value.trim());
   const invalidSource = computed(
     () =>
       attempted.value &&
+      !original &&
       !!source.value &&
       (!/^\d+$/.test(source.value) ||
         !Number.isSafeInteger(Number(source.value)) ||
@@ -177,7 +177,13 @@
   });
   const dependencyOptions = computed(() => {
     const excluded = blockedChoices(props.tasks, original?.id, "dependency");
-    return props.tasks.filter((task) => !excluded.has(task.id));
+    return props.tasks
+      .filter((task) => !excluded.has(task.id))
+      .map((task) => ({
+        value: task.id,
+        label: `T${task.seq} · ${task.title}`,
+        tagLabel: `T${task.seq}`,
+      }));
   });
   const assigneeOptions = computed(() => {
     const options = props.members
@@ -201,7 +207,6 @@
     }
     const assigneeMemberId = assignee.value === none ? null : assignee.value;
     const parentTaskId = parent.value === none ? null : parent.value;
-    const sourceMessageSeq = source.value ? Number(source.value) : null;
     const trimmed = title.value.trim();
     const descriptionText = description.value.trim() ? description.value : null;
     const noteText = note.value.trim() ? note.value : null;
@@ -214,7 +219,7 @@
         parentTaskId,
         dependsOnTaskIds: dependencies.value,
         note: noteText,
-        sourceMessageSeq,
+        sourceMessageSeq: source.value ? Number(source.value) : null,
       });
       return;
     }
@@ -230,9 +235,6 @@
     }
     if (status.value !== original.status) {
       patch.status = status.value;
-    }
-    if (sourceMessageSeq !== original.sourceMessageSeq) {
-      patch.sourceMessageSeq = sourceMessageSeq;
     }
     if (assigneeMemberId !== original.assigneeMemberId) {
       if (assigneeMemberId) {
@@ -260,8 +262,24 @@
 </script>
 
 <style scoped>
-  .task-dependency-options {
-    max-height: 10rem;
-    overflow: auto;
+  :global(.app-dialog.task-edit-dialog) {
+    width: min(720px, calc(100vw - 32px));
+  }
+
+  .task-edit-assignment {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+
+  :deep(#task-description),
+  :deep(#task-note) {
+    min-height: 0;
+  }
+
+  @media (min-width: 600px) {
+    .task-edit-assignment {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
 </style>

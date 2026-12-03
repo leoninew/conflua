@@ -590,7 +590,14 @@
     () => snapshot.value?.members.filter((member) => !member.deletedAt) ?? [],
   );
   const visibleMessages = computed(() => snapshot.value?.messages ?? []);
-  const roomPanel = useRoomPanel(() => visibleMessages.value);
+  const taskChannelId = computed(() => {
+    const id = currentChannelId.value;
+    return active.value && (!props.channelId || props.channelId === id) ? id : undefined;
+  });
+  const roomPanel = useRoomPanel(
+    () => visibleMessages.value,
+    () => taskChannelId.value,
+  );
   const {
     selectedMemberId,
     selectedGroupId,
@@ -600,10 +607,6 @@
     mainTab: activeMainTab,
     queueScope,
   } = roomPanel;
-  const taskChannelId = computed(() => {
-    const id = currentChannelId.value;
-    return active.value && (!props.channelId || props.channelId === id) ? id : undefined;
-  });
   const {
     tasks,
     loading: taskLoading,
@@ -2020,6 +2023,7 @@
     if (saving.value) {
       return;
     }
+    const memberListWasEmpty = activeAgents.value.length === 0;
     saving.value = true;
     setupError.value = null;
     const submitted =
@@ -2040,7 +2044,14 @@
       await nextTick();
       if (current()) {
         setupMode.value = undefined;
-        await selectMember(added.id);
+        if (
+          memberListWasEmpty &&
+          activeAgents.value.length === 1 &&
+          activeAgents.value[0]?.id === added.id &&
+          !selectedMemberId.value
+        ) {
+          await selectMember(added.id);
+        }
       }
     } catch (caught) {
       if (

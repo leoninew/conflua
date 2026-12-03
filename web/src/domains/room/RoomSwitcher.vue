@@ -1,8 +1,17 @@
 <template>
   <div ref="roomNavigation" class="room-navigation">
     <div class="room-navigation-rooms">
+      <MobileRoomPicker
+        v-if="mobile && !loading && !loadError"
+        :rooms="rooms"
+        :active-room-id="activeRoomId"
+        :has-activity="roomHasActivity"
+        @create="startCreate"
+        @edit="startEdit"
+        @remove="startDelete"
+      />
       <NavigationMenuRoot
-        v-if="!loading && !loadError && roomsStore.rooms.length"
+        v-else-if="!loading && !loadError && roomsStore.rooms.length"
         class="room-navigation-menu"
         :disable-hover-trigger="true"
         :aria-label="t('navigation.rooms')"
@@ -170,7 +179,7 @@
     NavigationMenuList,
     NavigationMenuRoot,
   } from "reka-ui";
-  import { computed, nextTick, onMounted, ref, watch } from "vue";
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { RouterLink, useRoute, useRouter } from "vue-router";
   import { VueDraggable } from "vue-draggable-plus";
   import { useI18n } from "vue-i18n";
@@ -179,6 +188,7 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import { useStoredOrder } from "@/composables/useStoredOrder";
+  import MobileRoomPicker from "@/domains/room/MobileRoomPicker.vue";
   import RoomDeleteDialog from "@/domains/room/RoomDeleteDialog.vue";
   import { useRoomDeletion } from "@/domains/room/roomDeleteDialog";
   import RoomSetupDialog from "@/domains/room/RoomSetupDialog.vue";
@@ -194,6 +204,11 @@
   const route = useRoute();
   const router = useRouter();
   const roomNavigation = ref<HTMLElement>();
+  const mobileQuery = window.matchMedia("(max-width: 720px)");
+  const mobile = ref(mobileQuery.matches);
+  function syncViewport(): void {
+    mobile.value = mobileQuery.matches;
+  }
   const roomsStore = useRoomsStore();
   const activity = useNavigationActivity();
   const activeRoomId = computed(() =>
@@ -305,6 +320,10 @@
         `.room-tab-menu-button[data-room-id="${CSS.escape(room.id)}"]`,
       )
       ?.focus();
+    startEdit(room);
+  }
+
+  function startEdit(room: Room): void {
     renameError.value = null;
     editingRoom.value = room;
   }
@@ -343,10 +362,12 @@
   }
 
   onMounted(() => {
+    mobileQuery.addEventListener("change", syncViewport);
     void load();
   });
+  onBeforeUnmount(() => mobileQuery.removeEventListener("change", syncViewport));
   watch(
-    [() => activeRoomId.value, () => rooms.value.map((room) => room.id).join(",")],
+    [mobile, activeRoomId, () => rooms.value.map((room) => room.id).join(",")],
     async () => {
       await nextTick();
       roomNavigation.value

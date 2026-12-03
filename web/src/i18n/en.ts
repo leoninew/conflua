@@ -1,6 +1,8 @@
 export default {
   tasks: {
     panel: "Tasks",
+    dependencyColumn: "Dependencies",
+    actions: "Actions",
     details: "Task details",
     selectHint: "Select a task to view details.",
     creator: "Created by",
@@ -24,6 +26,7 @@ export default {
     noParent: "No parent",
     belongsTo: "Subtask of T{seq}",
     dependencies: "Prerequisites",
+    noDependencies: "No prerequisites",
     note: "Note",
     rowNote: "Note: {note}",
     blockerNote: "Blocker: {note}",
@@ -214,6 +217,9 @@ export default {
     backToDefault: "Back to default channel",
   },
   navigation: {
+    projects: "Switch project",
+    noProjects: "No projects yet",
+    createProject: "New project",
     newMessages: "New messages",
     rooms: "Rooms",
     switchRoom: "Switch room: {name}",
@@ -547,6 +553,7 @@ export default {
     mcp_tools_unavailable: "MCP tools are unavailable.",
   },
   common: {
+    removeSelection: "Remove {label}",
     retry: "Retry",
     requestId: "Request ID: {requestId}",
     cancel: "Cancel",

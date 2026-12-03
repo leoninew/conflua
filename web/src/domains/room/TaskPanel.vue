@@ -13,7 +13,7 @@
         </button>
       </div>
     </div>
-    <div class="task-list">
+    <div ref="taskList" class="task-list">
       <div v-if="loadError" role="alert" class="field-error">
         {{ translateMessage(loadError) }}
         <button type="button" class="detail-action-link" @click="emit('refresh')">
@@ -25,106 +25,139 @@
       <p v-else-if="!loadError && !rows.length" class="task-meta">
         {{ tasks.length ? t("tasks.noMatches") : t("tasks.empty") }}
       </p>
-      <ol class="task-tree">
-        <li
-          v-for="{ task, depth, hiddenParentId, hasChildren } in rows"
-          :key="task.id"
-          class="task-row"
-          :class="{ 'is-active': task.id === selectedTaskId }"
-          :style="{ marginInlineStart: `${Math.min(depth, 5) * 20}px` }"
-          @click="emit('select', task.id)"
-        >
-          <button
-            v-if="hasChildren"
-            type="button"
-            class="icon-button task-chevron"
-            :aria-label="t('tasks.toggleChildren')"
-            :aria-expanded="!collapsedIds.has(task.id)"
-            @click.stop="toggleChildren(task.id)"
+      <table v-if="rows.length" class="task-tree" :aria-label="t('tasks.panel')">
+        <colgroup>
+          <col class="task-title-col" />
+          <col span="4" />
+        </colgroup>
+        <thead>
+          <tr>
+            <th scope="col">{{ t("tasks.title") }}</th>
+            <th scope="col">{{ t("tasks.assignee") }}</th>
+            <th scope="col">{{ t("tasks.status") }}</th>
+            <th scope="col">{{ t("tasks.dependencyColumn") }}</th>
+            <th scope="col">{{ t("tasks.actions") }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="{ task, depth, hiddenParentId, hasChildren } in rows"
+            :key="task.id"
+            class="task-row"
+            :class="{ 'is-active': task.id === selectedTaskId }"
+            @click="emit('select', task.id)"
           >
-            <AppIcon name="chevron" />
-          </button>
-          <span v-else class="task-chevron" aria-hidden="true" />
-          <button
-            type="button"
-            class="task-row-label"
-            :aria-current="task.id === selectedTaskId ? 'true' : undefined"
-            :title="task.title"
-            @click.stop="emit('select', task.id)"
-          >
-            <span class="task-seq">T{{ task.seq }}</span>
-            <span class="task-title">{{ task.title }}</span>
-          </button>
-          <div class="task-row-meta">
-            <span v-if="hiddenParentId" class="task-tag" :title="parentLabel(hiddenParentId)">
-              {{ parentLabel(hiddenParentId) }}
-            </span>
-            <span
-              v-for="id in task.dependsOnTaskIds"
-              :key="id"
-              class="task-tag task-dependency"
-              :class="byId.get(id)?.status === 'done' ? 'task-done' : 'task-warning'"
-              :title="dependencyTitle(id)"
-            >
-              ← T{{ byId.get(id)?.seq ?? id }}
-            </span>
-            <span
-              v-if="task.assigneeMemberId"
-              class="task-owner"
-              :title="memberName(task.assigneeMemberId)"
-            >
-              {{ memberName(task.assigneeMemberId) }}
-            </span>
-          </div>
-          <div class="task-status-col">
-            <DropdownMenuRoot>
-              <DropdownMenuTrigger as-child :disabled="saving">
+            <td>
+              <div
+                class="task-name-cell"
+                :style="{ paddingInlineStart: `min(${Math.min(depth, 5) * 20}px, 30%)` }"
+              >
+                <button
+                  v-if="hasChildren"
+                  type="button"
+                  class="icon-button task-chevron"
+                  :aria-label="t('tasks.toggleChildren')"
+                  :aria-expanded="!collapsedIds.has(task.id)"
+                  @click.stop="toggleChildren(task.id)"
+                >
+                  <AppIcon name="chevron" />
+                </button>
+                <span v-else class="task-chevron" aria-hidden="true" />
                 <button
                   type="button"
-                  class="task-status-badge"
-                  :data-status="task.status"
-                  :aria-label="`${t('tasks.changeStatus', { seq: task.seq })} · ${t(`tasks.states.${task.status}`)}`"
-                  :title="t('tasks.changeStatus', { seq: task.seq })"
-                  @click.stop
+                  class="task-row-label"
+                  :data-task-id="task.id"
+                  :aria-current="task.id === selectedTaskId ? 'true' : undefined"
+                  :title="task.title"
+                  @click.stop="emit('select', task.id)"
                 >
-                  {{ t(`tasks.states.${task.status}`) }}
+                  <span class="task-seq">T{{ task.seq }}</span>
+                  <span class="task-title">{{ task.title }}</span>
                 </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuPortal>
-                <DropdownMenuContent class="app-select-content task-status-menu" :side-offset="4">
-                  <DropdownMenuRadioGroup
-                    :model-value="task.status"
-                    @update:model-value="(status) => changeStatus(task, status)"
+                <span v-if="hiddenParentId" class="task-tag" :title="parentLabel(hiddenParentId)">
+                  {{ parentLabel(hiddenParentId) }}
+                </span>
+              </div>
+            </td>
+            <td>
+              <span
+                class="task-owner"
+                :title="task.assigneeMemberId ? memberName(task.assigneeMemberId) : undefined"
+                >{{
+                  task.assigneeMemberId ? memberName(task.assigneeMemberId) : t("tasks.unassigned")
+                }}</span
+              >
+            </td>
+            <td>
+              <DropdownMenuRoot>
+                <DropdownMenuTrigger as-child :disabled="saving">
+                  <button
+                    type="button"
+                    class="task-status-badge"
+                    :data-status="task.status"
+                    :aria-label="`${t('tasks.changeStatus', { seq: task.seq })} · ${t(`tasks.states.${task.status}`)}`"
+                    :title="t('tasks.changeStatus', { seq: task.seq })"
+                    @click.stop
                   >
-                    <DropdownMenuRadioItem
-                      v-for="status in taskStatuses"
-                      :key="status"
-                      :value="status"
-                      class="app-select-item"
+                    {{ t(`tasks.states.${task.status}`) }}
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuPortal>
+                  <DropdownMenuContent class="app-select-content task-status-menu" :side-offset="4">
+                    <DropdownMenuRadioGroup
+                      :model-value="task.status"
+                      @update:model-value="(status) => changeStatus(task, status)"
                     >
-                      {{ t(`tasks.states.${status}`) }}
-                    </DropdownMenuRadioItem>
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenuPortal>
-            </DropdownMenuRoot>
-          </div>
-          <div class="task-row-actions">
-            <button
-              v-for="action in rowActions"
-              :key="action.icon"
-              type="button"
-              class="icon-button"
-              :disabled="saving"
-              :aria-label="t(action.label)"
-              :title="t(action.label)"
-              @click.stop="action.run(task)"
-            >
-              <AppIcon :name="action.icon" />
-            </button>
-          </div>
-        </li>
-      </ol>
+                      <DropdownMenuRadioItem
+                        v-for="status in taskStatuses"
+                        :key="status"
+                        :value="status"
+                        class="app-select-item"
+                      >
+                        {{ t(`tasks.states.${status}`) }}
+                      </DropdownMenuRadioItem>
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuContent>
+                </DropdownMenuPortal>
+              </DropdownMenuRoot>
+            </td>
+            <td>
+              <div v-if="task.dependsOnTaskIds.length" class="task-dependencies">
+                <button
+                  v-for="id in task.dependsOnTaskIds"
+                  :key="id"
+                  type="button"
+                  class="task-tag"
+                  :class="byId.get(id)?.status === 'done' ? 'task-done' : 'task-warning'"
+                  :title="dependencyTitle(id)"
+                  :aria-label="dependencyTitle(id)"
+                  :disabled="!byId.has(id)"
+                  @click.stop="selectDependency(id)"
+                >
+                  T{{ byId.get(id)?.seq ?? id }}
+                </button>
+              </div>
+              <span v-else class="task-meta">—</span>
+            </td>
+            <td>
+              <div class="task-row-actions">
+                <button
+                  v-for="action in rowActions"
+                  :key="action.icon"
+                  type="button"
+                  class="icon-button"
+                  :disabled="saving"
+                  :aria-label="t(action.label)"
+                  :title="t(action.label)"
+                  @click.stop="action.run(task)"
+                >
+                  <AppIcon :name="action.icon" />
+                </button>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   </section>
 </template>
@@ -138,7 +171,7 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, ref } from "vue";
+  import { computed, nextTick, ref } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -166,6 +199,7 @@
   }>();
   const { t } = useI18n();
   const statusFilter = ref<TaskStatus | "all">("all");
+  const taskList = ref<HTMLElement>();
   const collapsedIds = ref(new Set<string>());
   const byId = computed(() => new Map(props.tasks.map((task) => [task.id, task])));
   const memberNames = computed(
@@ -200,6 +234,50 @@
     if (!collapsedIds.value.delete(id)) {
       collapsedIds.value.add(id);
     }
+  }
+
+  async function selectDependency(id: string): Promise<void> {
+    const target = byId.value.get(id);
+    if (!target) {
+      return;
+    }
+    if (statusFilter.value !== "all" && statusFilter.value !== target.status) {
+      statusFilter.value = "all";
+    }
+    const seen = new Set<string>([id]);
+    let parentId = target.parentTaskId;
+    while (parentId && !seen.has(parentId)) {
+      seen.add(parentId);
+      collapsedIds.value.delete(parentId);
+      parentId = byId.value.get(parentId)?.parentTaskId ?? null;
+    }
+    emit("select", id);
+    await nextTick();
+    const list = taskList.value;
+    const label = Array.from(
+      list?.querySelectorAll<HTMLButtonElement>(".task-row-label") ?? [],
+    ).find((button) => button.dataset.taskId === id);
+    if (!list || !label || !list.isConnected) {
+      return;
+    }
+    const row = label.closest("tr");
+    if (row) {
+      const rowRect = row.getBoundingClientRect();
+      const listRect = list.getBoundingClientRect();
+      if (rowRect.top < listRect.top) {
+        list.scrollTop += rowRect.top - listRect.top;
+      } else if (rowRect.bottom > listRect.bottom) {
+        list.scrollTop += rowRect.bottom - listRect.bottom;
+      }
+    }
+    const labelRect = label.getBoundingClientRect();
+    const listRect = list.getBoundingClientRect();
+    if (labelRect.left < listRect.left) {
+      list.scrollLeft += labelRect.left - listRect.left;
+    } else if (labelRect.right > listRect.right) {
+      list.scrollLeft += Math.min(labelRect.left - listRect.left, labelRect.right - listRect.right);
+    }
+    label.focus({ preventScroll: true });
   }
 
   function changeStatus(task: Task, status: unknown): void {
@@ -267,14 +345,16 @@
   .task-filter-bar,
   .task-meta,
   .task-seq,
-  .task-row-meta {
+  .task-owner,
+  .task-tag,
+  .task-tree th {
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
   }
   .task-list {
     flex: 1 1 0;
     min-height: 0;
-    overflow-y: auto;
+    overflow: auto;
     overscroll-behavior: contain;
     padding: 4px 8px;
   }
@@ -282,12 +362,33 @@
   .task-list > [role="alert"] {
     padding: 6px 8px;
   }
-  .task-row {
+  .task-tree {
+    width: 100%;
+    min-width: 48rem;
+    table-layout: fixed;
+    border-collapse: collapse;
+  }
+  .task-title-col {
+    width: 56%;
+  }
+  .task-tree th,
+  .task-tree td {
+    padding: 4px 6px;
+    text-align: start;
+    vertical-align: middle;
+  }
+  .task-tree th {
+    font-weight: 500;
+    color: hsl(var(--muted-foreground));
+    border-bottom: 1px solid hsl(var(--border));
+  }
+  .task-name-cell {
     display: flex;
     align-items: center;
     gap: 6px;
-    min-height: 42px;
-    padding: 0 6px;
+  }
+  .task-row {
+    height: 42px;
     border-inline-start: 1px solid hsl(var(--border));
     border-bottom: 1px solid hsl(var(--border) / 0.45);
     border-radius: 4px;
@@ -322,13 +423,6 @@
   .task-row .icon-button svg {
     width: 14px;
     height: 14px;
-  }
-  .task-status-col {
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: center;
-    min-width: 60px;
   }
   .task-status-badge {
     display: inline-flex;
@@ -397,12 +491,12 @@
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
   }
-  .task-row-meta {
+  .task-dependencies {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 4px;
     min-width: 0;
-    max-width: 43%;
     color: hsl(var(--muted-foreground));
   }
   .task-tag {
@@ -416,8 +510,12 @@
   .task-tag.task-done {
     background: hsl(var(--success) / 0.09);
   }
+  button.task-tag:hover:not(:disabled) {
+    text-decoration: underline;
+  }
   .task-owner {
-    max-width: 8ch;
+    display: block;
+    color: hsl(var(--muted-foreground));
   }
   .task-row-actions {
     display: flex;
@@ -435,20 +533,12 @@
       transition: opacity 120ms ease;
     }
     .task-row:hover .task-row-actions,
-    .task-row:focus-within .task-row-actions {
+    .task-row:focus-within .task-row-actions,
+    .task-row.is-active .task-row-actions {
       opacity: 1;
     }
   }
   @container task-workspace (max-width: 420px) {
-    .task-row {
-      gap: 4px;
-    }
-    .task-row-meta {
-      max-width: 25%;
-    }
-    .task-status-col {
-      min-width: auto;
-    }
     .task-row :is(.task-chevron, .icon-button) {
       width: 20px;
     }

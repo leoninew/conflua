@@ -1,6 +1,8 @@
 export default {
   tasks: {
     panel: "任务",
+    dependencyColumn: "依赖",
+    actions: "操作",
     details: "任务详情",
     selectHint: "选择一条任务查看详情。",
     creator: "创建人",
@@ -24,6 +26,7 @@ export default {
     noParent: "无父任务",
     belongsTo: "属于 T{seq}",
     dependencies: "前置依赖",
+    noDependencies: "无前置依赖",
     note: "备注",
     rowNote: "备注：{note}",
     blockerNote: "阻塞原因：{note}",
@@ -212,6 +215,9 @@ export default {
     backToDefault: "返回默认频道",
   },
   navigation: {
+    projects: "切换项目",
+    noProjects: "暂无项目",
+    createProject: "新建项目",
     newMessages: "有新消息",
     rooms: "聊天室",
     switchRoom: "切换聊天室：{name}",
@@ -511,6 +517,7 @@ export default {
     mcp_tools_unavailable: "MCP 工具不可用。",
   },
   common: {
+    removeSelection: "移除 {label}",
     retry: "重试",
     requestId: "请求 ID：{requestId}",
     cancel: "取消",
