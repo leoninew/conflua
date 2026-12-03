@@ -20,6 +20,7 @@ export default {
     titleRequired: "请输入任务标题。",
     description: "描述",
     status: "状态",
+    elapsed: "耗时",
     assignee: "负责人",
     unassigned: "未指派",
     parent: "父任务",

@@ -462,7 +462,13 @@ def test_task_history_retains_member_references_when_scope_is_soft_deleted(
 ) -> None:
     repos = SQLAlchemyRepositories(session)
     task = _task("handoff", 1).model_copy(
-        update={"assignee_member_id": "worker", "created_by_member_id": "worker", "status": "done"}
+        update={
+            "assignee_member_id": "worker",
+            "created_by_member_id": "worker",
+            "status": "done",
+            "started_at": NOW,
+            "finished_at": NOW + timedelta(minutes=40),
+        }
     )
     repos.tasks.save(task)
 

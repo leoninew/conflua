@@ -50,6 +50,8 @@ class SQLAlchemyTaskRepository(SQLAlchemyRepository):
                     "source_message_seq": record.source_message_seq,
                     "created_at": record.created_at,
                     "updated_at": record.updated_at or record.created_at,
+                    "started_at": record.started_at,
+                    "finished_at": record.finished_at,
                 }
             )
             for record in records

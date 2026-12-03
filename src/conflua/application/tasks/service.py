@@ -94,6 +94,8 @@ class TaskService:
                 created_by_member_id=creator_id,
                 created_at=now,
                 updated_at=now,
+                started_at=now if request.status == "in_progress" else None,
+                finished_at=now if request.status in CLOSED_STATUSES else None,
                 **request.model_dump(),
             )
             validate_task_graph(tasks, task)
@@ -117,7 +119,15 @@ class TaskService:
             task = original.model_copy(update=changes)
             if task != original:
                 validate_task_graph(tasks, task)
-                task.updated_at = datetime.now(UTC)
+                now = datetime.now(UTC)
+                task.updated_at = now
+                if task.status != original.status:
+                    if task.status == "in_progress" and task.started_at is None:
+                        task.started_at = now
+                    if original.status in CLOSED_STATUSES and task.status not in CLOSED_STATUSES:
+                        task.finished_at = None
+                    elif original.status not in CLOSED_STATUSES and task.status in CLOSED_STATUSES:
+                        task.finished_at = now
                 repos.tasks.save(task)
                 repos.events.append(room_id, self.channel_id, "task", task_id)
             return task

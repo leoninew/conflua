@@ -384,6 +384,8 @@ class TaskRecord(ScopedEntity, SoftDelete, Base):
     source_message_seq: Mapped[int | None] = mapped_column(
         BigInteger().with_variant(Integer(), "sqlite")
     )
+    started_at: Mapped[datetime | None] = mapped_column(ISODateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(ISODateTime)
 
     __table_args__ = (
         PrimaryKeyConstraint("room_id", "id", "channel_id"),

@@ -17,6 +17,8 @@ export function taskFixture(seq = 1, overrides: Partial<Task> = {}): Task {
     sourceMessageSeq: null,
     createdAt: "2026-12-02T00:00:00Z",
     updatedAt: "2026-12-02T00:00:00Z",
+    startedAt: null,
+    finishedAt: null,
     ...overrides,
   };
 }

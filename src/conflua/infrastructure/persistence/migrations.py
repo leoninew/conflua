@@ -10,10 +10,10 @@ from sqlalchemy.engine import Connection
 
 from conflua.resources import resource_root
 
-MIGRATION_HEAD = "sqlite_channel_tasks_20261202"
-POSTGRESQL_MIGRATION_HEAD = "postgresql_tasks_20261202"
-_SQLITE_PREVIOUS_HEAD = "relax_session_runtime_20261129"
-_POSTGRESQL_PREVIOUS_HEAD = "postgresql_baseline_20261201"
+MIGRATION_HEAD = "sqlite_task_timing_20261203"
+POSTGRESQL_MIGRATION_HEAD = "postgresql_task_timing_20261203"
+_SQLITE_UPGRADE_REVISIONS = {"relax_session_runtime_20261129", "sqlite_channel_tasks_20261202"}
+_POSTGRESQL_UPGRADE_REVISIONS = {"postgresql_baseline_20261201", "postgresql_tasks_20261202"}
 POSTGRESQL_SCHEMA = "public"
 
 # Relations owned by extensions (for example pg_stat_statements on managed services)
@@ -42,7 +42,7 @@ def check_database_revision(connection: Connection, *, for_migration: bool = Fal
         schema = POSTGRESQL_SCHEMA
         objects = set(connection.scalars(_POSTGRESQL_SCHEMA_OBJECTS, {"schema": schema}))
         head = POSTGRESQL_MIGRATION_HEAD
-        previous_head = _POSTGRESQL_PREVIOUS_HEAD
+        upgrade_revisions = _POSTGRESQL_UPGRADE_REVISIONS
     else:
         objects = set(
             connection.exec_driver_sql(
@@ -50,7 +50,7 @@ def check_database_revision(connection: Connection, *, for_migration: bool = Fal
             ).scalars()
         )
         head = MIGRATION_HEAD
-        previous_head = _SQLITE_PREVIOUS_HEAD
+        upgrade_revisions = _SQLITE_UPGRADE_REVISIONS
     if not objects:
         if for_migration:
             return
@@ -60,7 +60,9 @@ def check_database_revision(connection: Connection, *, for_migration: bool = Fal
         revisions = list(connection.scalars(select(version.c.version_num)))
     else:
         revisions = []
-    if revisions == [head] or (for_migration and revisions == [previous_head]):
+    if revisions == [head] or (
+        for_migration and len(revisions) == 1 and revisions[0] in upgrade_revisions
+    ):
         return
     raise RuntimeError(
         f"Room database revisions are {revisions!r}; expected {head!r}. "

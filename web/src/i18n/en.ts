@@ -20,6 +20,7 @@ export default {
     titleRequired: "Enter a task title.",
     description: "Description",
     status: "Status",
+    elapsed: "Elapsed",
     assignee: "Assignee",
     unassigned: "Unassigned",
     parent: "Parent task",

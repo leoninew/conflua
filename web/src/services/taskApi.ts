@@ -19,6 +19,8 @@ export type Task = {
   sourceMessageSeq: number | null;
   createdAt: string;
   updatedAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
 };
 
 export type CreateTask = Pick<Task, "title"> &

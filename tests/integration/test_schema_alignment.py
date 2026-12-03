@@ -11,7 +11,7 @@ from conflua.infrastructure.persistence.migrations import (
 )
 from conflua.infrastructure.persistence.orm.base import Base
 from conflua.infrastructure.persistence.orm.dialect import create_sqlite_engine
-from conflua.infrastructure.persistence.schema.models import RoomRecord
+from conflua.infrastructure.persistence.schema.models import ChannelRecord, RoomRecord, TaskRecord
 
 pytestmark = pytest.mark.integration
 
@@ -35,6 +35,31 @@ def test_sqlite_migration_matches_orm() -> None:
                 )
             )
             connection.commit()
+            run_migrations(
+                migration_path, connection=connection, revision="sqlite_channel_tasks_20261202"
+            )
+            connection.execute(
+                ChannelRecord.__table__.insert().values(
+                    room_id="room",
+                    id="main",
+                    name="Main",
+                    is_default=True,
+                    status="active",
+                    workspace_kind="existing",
+                )
+            )
+            task_table = TaskRecord.__table__
+            connection.execute(
+                task_table.insert().values(
+                    room_id="room",
+                    channel_id="main",
+                    id="task",
+                    seq=1,
+                    title="Existing task",
+                    status="done",
+                )
+            )
+            connection.commit()
             run_migrations(migration_path, connection=connection)
             run_migrations(migration_path, connection=connection)
             check_database_revision(connection)
@@ -46,6 +71,13 @@ def test_sqlite_migration_matches_orm() -> None:
             revisions = connection.exec_driver_sql("SELECT version_num FROM alembic_version")
             assert revisions.scalars().all() == [MIGRATION_HEAD]
             assert connection.execute(room_table.select()).one().id == "room"
+            task = connection.execute(task_table.select()).one()
+            assert (task.title, task.status, task.started_at, task.finished_at) == (
+                "Existing task",
+                "done",
+                None,
+                None,
+            )
             assert [tuple(row) for row in connection.exec_driver_sql("PRAGMA integrity_check")] == [
                 ("ok",)
             ]

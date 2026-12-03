@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import ANY, MagicMock, Mock, call
 
@@ -12,6 +13,7 @@ from conflua.application.members.groups import MemberGroupService
 from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.rooms.service import RoomService
+from conflua.application.tasks import service as task_service
 from conflua.application.tasks.ports import TaskRepository
 from conflua.application.tasks.service import TaskService
 from conflua.domain.rooms.models import MemberGroup, RoomState
@@ -69,6 +71,53 @@ def test_status_updates_and_partial_edits_emit_only_task_events(
         *[call(ROOM, CHANNEL, "task", task.id)] * (len(statuses) + 3),
     ]
     assert repositories.messages.mock_calls == repositories.deliveries.mock_calls == []
+
+
+def test_task_timing_starts_once_and_records_each_closure(
+    service: TaskService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created_at = datetime(2026, 12, 3, tzinfo=UTC)
+    started_at = created_at + timedelta(hours=1)
+    finished_at = started_at + timedelta(minutes=40)
+    reopened_at = finished_at + timedelta(hours=1)
+    reclosed_at = reopened_at + timedelta(minutes=20)
+    clock = Mock()
+    clock.now.side_effect = [
+        created_at,
+        started_at,
+        started_at + timedelta(minutes=10),
+        finished_at,
+        finished_at + timedelta(minutes=5),
+        finished_at + timedelta(minutes=10),
+        reopened_at,
+        reclosed_at,
+    ]
+    monkeypatch.setattr(task_service, "datetime", clock)
+
+    task = service.create(ROOM, CreateTask(title="Implement"))
+    assert task.started_at is None and task.finished_at is None
+    started = service.update(ROOM, task.id, UpdateTask(status="in_progress"))
+    assert started.started_at == started_at and started.finished_at is None
+    blocked = service.update(ROOM, task.id, UpdateTask(status="blocked"))
+    assert blocked.started_at == started_at and blocked.finished_at is None
+
+    closed = service.update(ROOM, task.id, UpdateTask(status="done"))
+    edited = service.update(ROOM, task.id, UpdateTask(note="Confirmed"))
+    cancelled = service.update(ROOM, task.id, UpdateTask(status="cancelled"))
+    for ended in (closed, edited, cancelled):
+        assert ended.started_at == started_at and ended.finished_at == finished_at
+
+    reopened = service.update(ROOM, task.id, UpdateTask(status="in_progress"))
+    assert reopened.started_at == started_at and reopened.finished_at is None
+    reclosed = service.update(ROOM, task.id, UpdateTask(status="cancelled"))
+    assert reclosed.started_at == started_at and reclosed.finished_at == reclosed_at
+
+
+def test_task_timing_respects_status_on_creation(service: TaskService) -> None:
+    active = service.create(ROOM, CreateTask(title="Started", status="in_progress"))
+    assert active.started_at == active.created_at and active.finished_at is None
+    closed = service.create(ROOM, CreateTask(title="Cancelled", status="cancelled"))
+    assert closed.started_at is None and closed.finished_at == closed.created_at
 
 
 @pytest.mark.parametrize(

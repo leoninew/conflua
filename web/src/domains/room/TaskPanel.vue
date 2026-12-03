@@ -28,13 +28,14 @@
       <table v-if="rows.length" class="task-tree" :aria-label="t('tasks.panel')">
         <colgroup>
           <col class="task-title-col" />
-          <col span="4" />
+          <col span="5" />
         </colgroup>
         <thead>
           <tr>
             <th scope="col">{{ t("tasks.title") }}</th>
             <th scope="col">{{ t("tasks.assignee") }}</th>
             <th scope="col">{{ t("tasks.status") }}</th>
+            <th scope="col">{{ t("tasks.elapsed") }}</th>
             <th scope="col">{{ t("tasks.dependencyColumn") }}</th>
             <th scope="col">{{ t("tasks.actions") }}</th>
           </tr>
@@ -121,6 +122,7 @@
                 </DropdownMenuPortal>
               </DropdownMenuRoot>
             </td>
+            <td class="task-meta task-elapsed">{{ formatTaskElapsed(task, locale) }}</td>
             <td>
               <div v-if="task.dependsOnTaskIds.length" class="task-dependencies">
                 <button
@@ -175,6 +177,7 @@
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import { formatTaskElapsed } from "@/domains/room/taskElapsed";
   import { taskRows } from "@/domains/room/taskTree";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import type { Member } from "@/services/roomApi";
@@ -197,7 +200,7 @@
     delete: [task: Task];
     updateStatus: [taskId: string, status: TaskStatus];
   }>();
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const statusFilter = ref<TaskStatus | "all">("all");
   const taskList = ref<HTMLElement>();
   const collapsedIds = ref(new Set<string>());
@@ -364,12 +367,12 @@
   }
   .task-tree {
     width: 100%;
-    min-width: 48rem;
+    min-width: 54rem;
     table-layout: fixed;
     border-collapse: collapse;
   }
   .task-title-col {
-    width: 56%;
+    width: 50%;
   }
   .task-tree th,
   .task-tree td {
@@ -381,6 +384,10 @@
     font-weight: 500;
     color: hsl(var(--muted-foreground));
     border-bottom: 1px solid hsl(var(--border));
+  }
+  .task-elapsed {
+    color: hsl(var(--muted-foreground));
+    font-variant-numeric: tabular-nums;
   }
   .task-name-cell {
     display: flex;
