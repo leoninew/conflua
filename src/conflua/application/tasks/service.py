@@ -24,6 +24,18 @@ def require_active_member(
         raise RoomNotFoundError("频道成员不存在", code="member_not_found")
 
 
+def resolve_creator_id(
+    repos: Repositories, room_id: str, channel_id: str, created_by_member_id: str | None
+) -> str | None:
+    if created_by_member_id is not None:
+        require_active_member(repos, room_id, channel_id, created_by_member_id)
+        return created_by_member_id
+    for member in repos.members.list_members(room_id, channel_id):
+        if member.kind == "human" and member.deleted_at is None:
+            return member.id
+    return None
+
+
 class TaskService:
     def __init__(
         self, scope: RepositoryScope[Repositories], guard: OperationGuard, *, channel_id: str
@@ -72,14 +84,14 @@ class TaskService:
         with self.guard.room(room_id), self.scope.write() as repos:
             tasks = self._tasks(repos, room_id)
             require_active_member(repos, room_id, self.channel_id, request.assignee_member_id)
-            require_active_member(repos, room_id, self.channel_id, created_by_member_id)
+            creator_id = resolve_creator_id(repos, room_id, self.channel_id, created_by_member_id)
             now = datetime.now(UTC)
             task = Task(
                 id=new_tsid(),
                 room_id=room_id,
                 channel_id=self.channel_id,
                 seq=repos.tasks.next_seq(room_id, self.channel_id),
-                created_by_member_id=created_by_member_id,
+                created_by_member_id=creator_id,
                 created_at=now,
                 updated_at=now,
                 **request.model_dump(),

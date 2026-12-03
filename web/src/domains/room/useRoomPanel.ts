@@ -1,10 +1,11 @@
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 
 import type { MemberGroup, MessageQueueScope, RoomMessage } from "@/services/roomApi";
+import type { Task } from "@/services/taskApi";
 
 type PanelTarget =
-  | { kind: "tasks" }
   | { kind: "message"; message: RoomMessage }
+  | { kind: "task"; id: string }
   | { kind: "channel"; id: string }
   | { kind: "member"; id: string }
   | { kind: "group"; id: string | null };
@@ -16,6 +17,7 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
     target.value?.kind === "group" ? target.value.id : undefined,
   );
   const drawerOpen = ref(false);
+  const mainTab = ref<"chat" | "tasks">("chat");
   const queueScope = computed<MessageQueueScope>(() => {
     const selected = target.value;
     if (selected?.kind === "member") {
@@ -57,9 +59,23 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
     target.value = { kind: "channel", id: channelId };
   }
 
-  function openTasks(): void {
-    target.value = { kind: "tasks" };
-    openDrawer();
+  function selectTask(taskId: string): void {
+    target.value = { kind: "task", id: taskId };
+  }
+
+  function syncTasks(tasks: Task[], fallbackId?: string): void {
+    const current = target.value;
+    if (mainTab.value !== "tasks" || (current && current.kind !== "task")) {
+      return;
+    }
+    if (current && tasks.some((task) => task.id === current.id)) {
+      return;
+    }
+    if (fallbackId) {
+      selectTask(fallbackId);
+    } else {
+      closeDetails();
+    }
   }
 
   function changeChannel(): void {
@@ -87,6 +103,9 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
   }
 
   function followLatestMessage(latest: RoomMessage, previousLatestId?: string): void {
+    if (mainTab.value === "tasks") {
+      return;
+    }
     const current = target.value;
     if (
       current?.kind === "message" &&
@@ -101,13 +120,25 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
     selectedMemberId.value = undefined;
     target.value = undefined;
     drawerOpen.value = false;
+    mainTab.value = "chat";
   }
+
+  watch(
+    mainTab,
+    (tab) => {
+      if (tab === "chat" && target.value?.kind === "task") {
+        closeDetails();
+      }
+    },
+    { flush: "sync" },
+  );
 
   return {
     selectedMemberId,
     selectedGroupId,
     target,
     drawerOpen,
+    mainTab,
     message,
     queueScope,
     selectMember,
@@ -115,9 +146,10 @@ export function useRoomPanel(messages: () => RoomMessage[]) {
     selectGroup,
     selectMessage,
     selectChannel,
+    selectTask,
+    syncTasks,
     changeChannel,
     openDrawer,
-    openTasks,
     closeDetails,
     syncMessages,
     followLatestMessage,

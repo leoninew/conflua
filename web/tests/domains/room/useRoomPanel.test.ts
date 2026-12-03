@@ -6,16 +6,50 @@ import { useRoomPanel } from "@/domains/room/useRoomPanel";
 import type { RoomMessage } from "@/services/roomApi";
 
 import { roomFixture } from "../../fixtures/room";
+import { taskFixture } from "../../fixtures/task";
 
 describe("room panel", () => {
-  it("opens tasks alongside the filtered timeline and drops the task target on channel change", () => {
+  it("selects a default task and falls back when the current task is removed", () => {
+    const panel = useRoomPanel(() => roomFixture().messages);
+    const first = taskFixture(1);
+    const next = taskFixture(2);
+    panel.mainTab.value = "tasks";
+
+    panel.syncTasks([first, next], first.id);
+    expect(panel.target.value).toEqual({ kind: "task", id: first.id });
+    panel.selectTask(next.id);
+    panel.syncTasks([first, next], first.id);
+    expect(panel.target.value).toEqual({ kind: "task", id: next.id });
+    panel.syncTasks([first], first.id);
+    expect(panel.target.value).toEqual({ kind: "task", id: first.id });
+    panel.syncTasks([]);
+    expect(panel.target.value).toBeUndefined();
+  });
+
+  it("preserves explicit details during task refresh and clears the task when returning to chat", () => {
+    const messages = roomFixture().messages;
+    const panel = useRoomPanel(() => messages);
+    const task = taskFixture();
+    panel.mainTab.value = "tasks";
+    panel.selectChannel("channel");
+
+    panel.syncTasks([task], task.id);
+    expect(panel.target.value).toEqual({ kind: "channel", id: "channel" });
+    panel.selectTask(task.id);
+    expect(panel.target.value).toEqual({ kind: "task", id: task.id });
+    panel.mainTab.value = "chat";
+    expect(panel.target.value).toBeUndefined();
+    expect(panel.message.value).toEqual(messages.at(-1));
+  });
+
+  it("preserves the selected main tab when switching channels and clears channel details", () => {
     const panel = useRoomPanel(() => roomFixture().messages);
     panel.selectMember("worker");
-    panel.openTasks();
-    expect(panel.drawerOpen.value).toBe(true);
-    expect(panel.selectedMemberId.value).toBe("worker");
-    expect(panel.target.value).toEqual({ kind: "tasks" });
+    panel.mainTab.value = "tasks";
+
     panel.changeChannel();
+
+    expect(panel.mainTab.value).toBe("tasks");
     expect(panel.target.value).toBeUndefined();
     expect(panel.selectedMemberId.value).toBeUndefined();
   });
@@ -278,5 +312,51 @@ describe("room panel", () => {
     expect(panel.message.value).toBeUndefined();
     expect(panel.selectedMemberId.value).toBeUndefined();
     expect(panel.drawerOpen.value).toBe(false);
+  });
+
+  it("switches main tabs independently of the details drawer and resets to chat", () => {
+    const messages = roomFixture().messages;
+    const panel = useRoomPanel(() => messages);
+    expect(panel.mainTab.value).toBe("chat");
+    panel.selectMessage(messages[0]);
+
+    panel.mainTab.value = "tasks";
+
+    expect(panel.drawerOpen.value).toBe(false);
+    expect(panel.message.value).toEqual(messages[0]);
+
+    panel.openDrawer();
+    panel.mainTab.value = "chat";
+    expect(panel.drawerOpen.value).toBe(true);
+    expect(panel.message.value).toEqual(messages[0]);
+
+    panel.mainTab.value = "tasks";
+    panel.reset();
+
+    expect(panel.mainTab.value).toBe("chat");
+    expect(panel.drawerOpen.value).toBe(false);
+    expect(panel.target.value).toBeUndefined();
+  });
+
+  it("stays on the tasks tab and keeps the selected task when new messages arrive", () => {
+    const [older, previousLatest] = roomFixture().messages;
+    const newest = {
+      ...previousLatest,
+      id: "msg-incoming-on-tasks",
+      seq: previousLatest.seq + 1,
+      content: "新消息到达",
+    };
+    const messages = ref([older, previousLatest]);
+    const panel = useRoomPanel(() => messages.value);
+
+    panel.mainTab.value = "tasks";
+    panel.selectTask("task-7");
+
+    messages.value = [older, previousLatest, newest];
+    panel.syncMessages(messages.value);
+    panel.followLatestMessage(newest, previousLatest.id);
+
+    expect(panel.mainTab.value).toBe("tasks");
+    expect(panel.target.value).toEqual({ kind: "task", id: "task-7" });
   });
 });

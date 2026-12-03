@@ -6,6 +6,11 @@ from pydantic import AfterValidator, Field, PositiveInt, StringConstraints
 from conflua.domain.rooms.models.base import RoomModel
 from conflua.domain.rooms.text import NulFreeText, validate_nul_free_text
 
+
+def normalize_blank_text(value: str) -> str | None:
+    return value if value.strip() else None
+
+
 TaskStatus = Literal["todo", "in_progress", "blocked", "done", "cancelled"]
 CLOSED_STATUSES: tuple[TaskStatus, ...] = ("done", "cancelled")
 TaskTitle = Annotated[
@@ -13,8 +18,10 @@ TaskTitle = Annotated[
     StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
     AfterValidator(validate_nul_free_text),
 ]
-TaskDescription = Annotated[NulFreeText, Field(max_length=4000)]
-TaskNote = Annotated[NulFreeText, Field(max_length=2000)]
+TaskDescription = Annotated[
+    NulFreeText, Field(max_length=4000), AfterValidator(normalize_blank_text)
+]
+TaskNote = Annotated[NulFreeText, Field(max_length=2000), AfterValidator(normalize_blank_text)]
 SourceMessageSeq = Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]
 ReferenceId = Annotated[NulFreeText, Field(min_length=1, max_length=128)]
 

@@ -153,3 +153,50 @@ def test_room_lifecycle_does_not_mutate_tasks(
 
     repositories.tasks.save.assert_not_called()
     repositories.tasks.delete.assert_not_called()
+
+
+def test_blank_text_normalization_and_creator_fallback(
+    service: TaskService, repositories: Mock, room_state: RoomState
+) -> None:
+    web_created = service.create(
+        ROOM,
+        CreateTask(title="Web task", description="", note="   \n\t  "),
+    )
+    assert (web_created.created_by_member_id, web_created.description, web_created.note) == (
+        "user",
+        None,
+        None,
+    )
+
+    repositories.tasks.reset_mock()
+    repositories.events.reset_mock()
+    unchanged = service.update(ROOM, web_created.id, UpdateTask(description="   ", note=""))
+    assert unchanged == web_created
+    repositories.tasks.save.assert_not_called()
+    repositories.events.append.assert_not_called()
+
+    multiline_description = "  第一行\n\t第二行  "
+    multiline_note = "  备注一\n备注二  "
+    formatted = service.update(
+        ROOM,
+        web_created.id,
+        UpdateTask(description=multiline_description, note=multiline_note),
+    )
+    assert (formatted.description, formatted.note) == (multiline_description, multiline_note)
+
+    cleared = service.update(ROOM, web_created.id, UpdateTask(description="\n", note="  "))
+    assert cleared.description is None and cleared.note is None
+
+    explicit = service.create(
+        ROOM,
+        CreateTask(title="Agent task", description=multiline_description),
+        created_by_member_id="backend-worker",
+    )
+    assert (explicit.created_by_member_id, explicit.description) == (
+        "backend-worker",
+        multiline_description,
+    )
+
+    room_state.members[:] = [member for member in room_state.members if member.kind != "human"]
+    without_human = service.create(ROOM, CreateTask(title="No human task"))
+    assert without_human.created_by_member_id is None

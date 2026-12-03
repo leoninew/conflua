@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ref } from "vue";
 
 import { fetchTasks, type Task } from "@/services/taskApi";
 import { useChannelTasks } from "@/stores/tasks";
@@ -60,5 +61,43 @@ describe("task panel state", () => {
     expect(previous.tasks.value).toEqual([]);
     expect(current.tasks.value).toEqual([next]);
     expect(fetchTasks).toHaveBeenCalledTimes(2);
+  });
+
+  it("loads the active channel and clears the list when no channel is active", async () => {
+    const channelId = ref<string>();
+    const task = taskFixture(1);
+    vi.mocked(fetchTasks).mockResolvedValue([task]);
+    const state = useChannelTasks(() => channelId.value);
+
+    expect(fetchTasks).not.toHaveBeenCalled();
+    channelId.value = "channel";
+    await vi.waitFor(() => expect(state.tasks.value).toEqual([task]));
+
+    channelId.value = undefined;
+    expect(state.tasks.value).toEqual([]);
+    expect(state.loading.value).toBe(false);
+    expect(fetchTasks).toHaveBeenCalledOnce();
+    state.dispose();
+  });
+
+  it("aborts the previous channel read and refreshes the new channel", async () => {
+    const channelId = ref("previous");
+    const next = taskFixture(2, { channelId: "next" });
+    let finishLoad!: (tasks: Task[]) => void;
+    vi.mocked(fetchTasks)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishLoad = resolve;
+        }),
+      )
+      .mockResolvedValueOnce([next]);
+    const state = useChannelTasks(() => channelId.value);
+
+    channelId.value = "next";
+    expect(vi.mocked(fetchTasks).mock.calls[0][2]?.aborted).toBe(true);
+    expect(fetchTasks).toHaveBeenLastCalledWith("next", {}, expect.any(AbortSignal));
+    finishLoad([taskFixture()]);
+    await vi.waitFor(() => expect(state.tasks.value).toEqual([next]));
+    state.dispose();
   });
 });

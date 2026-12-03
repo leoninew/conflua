@@ -152,7 +152,7 @@
 
 <script setup lang="ts">
   import CapabilityTags from "@/domains/room/CapabilityTags.vue";
-  import { computed, ref } from "vue";
+  import { computed, onBeforeUnmount, ref } from "vue";
   import { constrainMessageClickSelection } from "@/domains/room/messageTextSelection";
   import { useI18n } from "vue-i18n";
 
@@ -369,12 +369,71 @@
     return Boolean(element && element.scrollHeight - element.scrollTop - element.clientHeight <= 2);
   }
 
-  function scrollToMessage(messageId: string): void {
-    const index = props.messages.findIndex((message) => message.id === messageId);
-    const article = timeline.value?.querySelectorAll<HTMLElement>("article")[index];
-    article?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-    article?.focus({ preventScroll: true });
+  let scrollRequest = 0;
+
+  function centerMessage(messageId: string): boolean {
+    const element = timeline.value;
+    if (!element) {
+      return false;
+    }
+    const article = Array.from(element.querySelectorAll<HTMLElement>("article")).find(
+      (item) => item.dataset.messageId === messageId,
+    );
+    if (!article) {
+      return false;
+    }
+    if (element.clientHeight > 0) {
+      const elementRect = element.getBoundingClientRect();
+      const articleRect = article.getBoundingClientRect();
+      const targetTop =
+        element.scrollTop +
+        (articleRect.top - elementRect.top) -
+        (element.clientHeight - articleRect.height) / 2;
+      const maxScroll = Math.max(0, element.scrollHeight - element.clientHeight);
+      element.scrollTop = Math.min(Math.max(0, targetTop), maxScroll);
+    } else {
+      article.scrollIntoView?.({ behavior: "auto", block: "center" });
+    }
+    article.focus({ preventScroll: true });
+    return element.clientHeight > 0;
   }
+
+  function scrollToMessage(messageId: string): void {
+    const token = ++scrollRequest;
+    const positioned = centerMessage(messageId);
+    if (typeof requestAnimationFrame !== "function") {
+      return;
+    }
+    requestAnimationFrame(() => {
+      if (token !== scrollRequest) {
+        return;
+      }
+      if (!positioned) {
+        centerMessage(messageId);
+        return;
+      }
+      const element = timeline.value;
+      if (!element) {
+        return;
+      }
+      const article = Array.from(element.querySelectorAll<HTMLElement>("article")).find(
+        (item) => item.dataset.messageId === messageId,
+      );
+      if (!article) {
+        return;
+      }
+      const elementRect = element.getBoundingClientRect();
+      const articleRect = article.getBoundingClientRect();
+      const visible = articleRect.bottom > elementRect.top && articleRect.top < elementRect.bottom;
+      if (!visible) {
+        centerMessage(messageId);
+      }
+    });
+  }
+
+  onBeforeUnmount(() => {
+    scrollRequest++;
+  });
 
   defineExpose({
     scrollToEnd,

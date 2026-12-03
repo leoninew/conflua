@@ -69,9 +69,9 @@
             :disabled="saving"
             class="task-dependency-options"
           >
-            <AppCheckbox v-for="option in dependencyOptions" :key="option.id" :value="option.id"
-              >T#{{ option.seq }} · {{ option.title }}</AppCheckbox
-            >
+            <AppCheckbox v-for="option in dependencyOptions" :key="option.id" :value="option.id">
+              T{{ option.seq }} · {{ option.title }} · {{ t(`tasks.states.${option.status}`) }}
+            </AppCheckbox>
           </AppCheckboxGroup>
         </fieldset>
         <div class="setup-field">
@@ -130,6 +130,7 @@
 
   const props = defineProps<{
     task?: Task;
+    initialParentTaskId?: string;
     tasks: Task[];
     members: Member[];
     saving: boolean;
@@ -147,7 +148,7 @@
   const description = ref(original?.description ?? "");
   const status = ref(original?.status ?? "todo");
   const assignee = ref(original?.assigneeMemberId ?? none);
-  const parent = ref(original?.parentTaskId ?? none);
+  const parent = ref((original ? original.parentTaskId : props.initialParentTaskId) ?? none);
   const dependencies = ref([...(original?.dependsOnTaskIds ?? [])]);
   const note = ref(original?.note ?? "");
   const source = ref(original?.sourceMessageSeq?.toString() ?? "");
@@ -169,7 +170,7 @@
         .filter(({ task }) => !excluded.has(task.id))
         .map(({ task, depth }) => ({
           value: task.id,
-          label: `T#${task.seq} · ${task.title}`,
+          label: `T${task.seq} · ${task.title}`,
           depth,
         })),
     ];
@@ -202,15 +203,17 @@
     const parentTaskId = parent.value === none ? null : parent.value;
     const sourceMessageSeq = source.value ? Number(source.value) : null;
     const trimmed = title.value.trim();
+    const descriptionText = description.value.trim() ? description.value : null;
+    const noteText = note.value.trim() ? note.value : null;
     if (!original) {
       emit("create", {
         title: trimmed,
-        description: description.value,
+        description: descriptionText,
         status: status.value,
         assigneeMemberId,
         parentTaskId,
         dependsOnTaskIds: dependencies.value,
-        note: note.value,
+        note: noteText,
         sourceMessageSeq,
       });
       return;
@@ -219,11 +222,11 @@
     if (trimmed !== original.title) {
       patch.title = trimmed;
     }
-    if (description.value !== (original.description ?? "")) {
-      patch.description = description.value;
+    if (descriptionText !== original.description) {
+      patch.description = descriptionText;
     }
-    if (note.value !== (original.note ?? "")) {
-      patch.note = note.value;
+    if (noteText !== original.note) {
+      patch.note = noteText;
     }
     if (status.value !== original.status) {
       patch.status = status.value;

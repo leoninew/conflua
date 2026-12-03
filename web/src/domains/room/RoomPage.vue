@@ -81,13 +81,18 @@
     </template>
 
     <section class="conversation-panel" :aria-label="t('room.title')">
-      <div class="conversation-messages">
-        <header class="room-panel-heading conversation-heading">
+      <TabsRoot v-model="activeMainTab" class="conversation-messages">
+        <header
+          class="room-panel-heading conversation-heading"
+          :class="{ 'conversation-heading-tasks': activeMainTab === 'tasks' }"
+        >
           <div class="conversation-title">
-            <h2 class="room-panel-title">{{ t("room.title") }}</h2>
-            <button type="button" class="detail-action-link" @click="roomPanel.openTasks">
-              {{ t("tasks.panel") }}
-            </button>
+            <TabsList class="conversation-tabs" :aria-label="t('room.mainTabs')">
+              <TabsTrigger value="chat" class="conversation-tab">{{ t("room.title") }}</TabsTrigger>
+              <TabsTrigger value="tasks" class="conversation-tab">{{
+                t("tasks.panel")
+              }}</TabsTrigger>
+            </TabsList>
             <AppButton
               variant="plain"
               class="details-toggle"
@@ -99,7 +104,7 @@
               <AppIcon name="panel-right-open" />
             </AppButton>
           </div>
-          <div class="conversation-actions">
+          <div v-if="activeMainTab === 'chat'" class="conversation-actions">
             <form
               class="conversation-search"
               role="search"
@@ -142,36 +147,67 @@
               {{ t("room.clear") }}
             </AppButton>
           </div>
+          <div v-else class="conversation-actions task-heading-actions">
+            <AppButton
+              variant="primary"
+              class="task-create-button"
+              :disabled="!taskChannelId || taskSaving"
+              @click="openTaskDialog({ kind: 'create' })"
+            >
+              {{ t("tasks.create") }}
+            </AppButton>
+          </div>
         </header>
-        <div v-if="loadError" class="room-alert" role="alert">
-          <span>{{ translateMessage(loadError) }}</span>
-          <button type="button" @click="loadRoom()">{{ t("common.retry") }}</button>
-        </div>
-        <MessageTimeline
-          ref="timeline"
-          :messages="messagesCurrent ? visibleMessages : []"
-          :has-more="snapshot.hasMore"
-          :has-newer="snapshot.hasNewer"
-          :loading-older="loadingOlder"
-          :unavailable="loadError !== null && !messagesCurrent"
-          :members="orderedMembers"
-          :sessions="snapshot.sessions"
-          :skill-descriptions="skillDescriptions"
-          :selected-message-id="detailMessage?.id"
-          :details-open="drawerOpen"
-          :loading="loading && !messagesCurrent"
-          :skeleton-visible="skeletonVisible"
-          :refreshing="loading && messagesCurrent"
-          :searching="Boolean(keyword)"
-          @load-older="loadOlder"
-          @latest="loadLatest"
-          @reply="quoteMessage"
-          @reference="showReference"
-          @select="selectMessage"
-          @view-details="viewMessageDetails"
-          @select-member="selectTimelineMember"
-        />
-      </div>
+        <TabsContent value="chat" class="conversation-tab-content">
+          <div v-if="loadError" class="room-alert" role="alert">
+            <span>{{ translateMessage(loadError) }}</span>
+            <button type="button" @click="loadRoom()">{{ t("common.retry") }}</button>
+          </div>
+          <MessageTimeline
+            ref="timeline"
+            :messages="messagesCurrent ? visibleMessages : []"
+            :has-more="snapshot.hasMore"
+            :has-newer="snapshot.hasNewer"
+            :loading-older="loadingOlder"
+            :unavailable="loadError !== null && !messagesCurrent"
+            :members="orderedMembers"
+            :sessions="snapshot.sessions"
+            :skill-descriptions="skillDescriptions"
+            :selected-message-id="detailMessage?.id"
+            :details-open="drawerOpen"
+            :loading="loading && !messagesCurrent"
+            :skeleton-visible="skeletonVisible"
+            :refreshing="loading && messagesCurrent"
+            :searching="Boolean(keyword)"
+            @load-older="loadOlder"
+            @latest="loadLatest"
+            @reply="quoteMessage"
+            @reference="showReference"
+            @select="selectMessage"
+            @view-details="viewMessageDetails"
+            @select-member="selectTimelineMember"
+          />
+        </TabsContent>
+        <TabsContent value="tasks" class="conversation-tab-content">
+          <TaskPanel
+            v-if="taskChannelId"
+            :key="taskChannelId"
+            :tasks="tasks"
+            :selected-task-id="selectedTask?.id"
+            :members="orderedMembers"
+            :loading="taskLoading"
+            :saving="taskSaving"
+            :load-error="taskLoadError"
+            :write-error="taskDialog ? undefined : taskWriteError"
+            @select="selectTask"
+            @refresh="refreshTasks"
+            @add-subtask="addSubtask"
+            @edit="editTask"
+            @delete="confirmTaskDelete"
+            @update-status="changeTaskStatus"
+          />
+        </TabsContent>
+      </TabsRoot>
       <RoomComposer
         :key="`${snapshot.room.id}:${currentChannelId}`"
         ref="composer"
@@ -194,19 +230,19 @@
     </section>
 
     <template #details="{ collapse }">
-      <TaskPanel
-        v-if="
-          detailTarget?.kind === 'tasks' &&
-          currentChannelId &&
-          (!props.channelId || props.channelId === currentChannelId) &&
-          active
-        "
-        :key="currentChannelId"
-        :channel-id="currentChannelId"
+      <TaskDetails
+        v-if="activeMainTab === 'tasks' && (!detailTarget || detailTarget.kind === 'task')"
+        :task="selectedTask"
+        :tasks="tasks"
         :members="orderedMembers"
-        :revision="taskRevision"
-        @close="roomPanel.closeDetails"
+        :saving="taskSaving || !taskChannelId"
+        :write-error="taskDialog ? undefined : taskWriteError"
+        :name-max-length="sessionNameMaxLength"
         @collapse="collapse"
+        @open-source-message="openSourceMessage"
+        @edit="editTask"
+        @delete="confirmTaskDelete"
+        @create="openTaskDialog({ kind: 'create' })"
       />
       <MessageDetails
         v-else
@@ -249,6 +285,46 @@
       </MessageDetails>
     </template>
   </RoomWorkbench>
+  <TaskEditDialog
+    v-if="taskDialog?.kind === 'edit' || taskDialog?.kind === 'create'"
+    :task="taskDialog.kind === 'edit' ? taskDialog.task : undefined"
+    :initial-parent-task-id="taskDialog.kind === 'create' ? taskDialog.parentTaskId : undefined"
+    :tasks="tasks"
+    :members="orderedMembers"
+    :saving="taskSaving"
+    :error="taskWriteError"
+    @close="closeTaskDialog"
+    @create="(request) => saveTask((channelId) => createTask(channelId, request))"
+    @update="(id, request) => saveTask((channelId) => updateTask(channelId, id, request))"
+  />
+  <AppDialog
+    v-if="taskDialog?.kind === 'delete'"
+    :open="true"
+    :busy="taskSaving"
+    :title="t('tasks.deleteTitle', { seq: taskDialog.task.seq })"
+    initial-focus="#task-confirm-cancel"
+    @close="closeTaskDialog"
+  >
+    <div class="setup-form-content">
+      <p>{{ t("tasks.deletePrompt", { title: taskDialog.task.title }) }}</p>
+      <p v-if="taskWriteError" class="field-error" role="alert">
+        {{ translateMessage(taskWriteError) }}
+      </p>
+    </div>
+    <footer class="dialog-actions">
+      <AppButton
+        id="task-confirm-cancel"
+        variant="secondary"
+        :disabled="taskSaving"
+        @click="closeTaskDialog"
+      >
+        {{ t("common.cancel") }}
+      </AppButton>
+      <AppButton variant="warning" :loading="taskSaving" @click="confirmTaskRemoval">
+        {{ t("common.delete") }}
+      </AppButton>
+    </footer>
+  </AppDialog>
   <ChannelCreateDialog
     :open="channelCreateOpen"
     :room-id="currentRoomId"
@@ -344,6 +420,7 @@
 </template>
 
 <script setup lang="ts">
+  import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui";
   import {
     computed,
     nextTick,
@@ -361,6 +438,7 @@
   import type { MessageDescriptor } from "@/i18n";
 
   import AppButton from "@/components/AppButton.vue";
+  import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
   import ChannelBar from "@/domains/channel/ChannelBar.vue";
@@ -396,7 +474,10 @@
   import { draftSnapshot, useRoomDraft } from "@/domains/room/useRoomDraft";
   import { useRoomResourceOrder } from "@/domains/room/useRoomResourceOrder";
   import { createNewSessionSelectionStorage } from "@/domains/room/useSessionModels";
+  import TaskDetails from "@/domains/room/TaskDetails.vue";
+  import TaskEditDialog from "@/domains/room/TaskEditDialog.vue";
   import TaskPanel from "@/domains/room/TaskPanel.vue";
+  import { pickDefaultTask } from "@/domains/room/taskTree";
   import { loadRoomEventUpdates, tasksChanged } from "@/domains/room/roomEventUpdates";
   import { messageQueryKey, mergeRefreshedSnapshot } from "@/domains/room/roomMessageQuery";
   import {
@@ -442,15 +523,25 @@
   import { canOpenMemberTerminal } from "@/services/memberTerminal";
   import { subscribeRoomEvents } from "@/services/roomEvents";
   import { fetchChannel, type Channel, type UpdateChannel } from "@/services/channelApi";
+  import {
+    createTask,
+    deleteTask,
+    updateTask,
+    type Task,
+    type TaskStatus,
+  } from "@/services/taskApi";
   import { useRoomsStore } from "@/stores/rooms";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useChannelsStore } from "@/stores/channels";
   import { useSessionModelsStore } from "@/stores/sessionModels";
+  import { useChannelTasks } from "@/stores/tasks";
   import { useToastsStore } from "@/stores/toasts";
 
   import "./room.css";
 
   type ResourceDeleteTarget = Exclude<DeleteTarget, { kind: "room" }>;
+  type TaskDialog =
+    { kind: "edit" | "delete"; task: Task } | { kind: "create"; parentTaskId?: string };
 
   const props = defineProps<{ roomId?: string; channelId?: string }>();
   const { t } = useI18n();
@@ -506,8 +597,45 @@
     target: detailTarget,
     message: detailMessage,
     drawerOpen,
+    mainTab: activeMainTab,
     queueScope,
   } = roomPanel;
+  const taskChannelId = computed(() => {
+    const id = currentChannelId.value;
+    return active.value && (!props.channelId || props.channelId === id) ? id : undefined;
+  });
+  const {
+    tasks,
+    loading: taskLoading,
+    saving: taskSaving,
+    loadError: taskLoadError,
+    writeError: taskWriteError,
+    refresh: refreshTasks,
+    mutate: mutateTasks,
+    dispose: disposeTasks,
+  } = useChannelTasks(() => taskChannelId.value);
+  const taskDialog = ref<TaskDialog>();
+  const tasksById = computed(() => new Map(tasks.value.map((task) => [task.id, task])));
+  const selectedTask = computed(() => {
+    const target = detailTarget.value;
+    return target?.kind === "task" ? tasksById.value.get(target.id) : undefined;
+  });
+  watch(taskRevision, () => refreshTasks());
+  watch(taskChannelId, () => {
+    taskDialog.value = undefined;
+  });
+  watch([tasks, activeMainTab, detailTarget], () => {
+    roomPanel.syncTasks(tasks.value, pickDefaultTask(tasks.value)?.id);
+  });
+  watch(tasksById, (index) => {
+    const dialog = taskDialog.value;
+    const taskId = dialog && "task" in dialog ? dialog.task.id : undefined;
+    const parentId = dialog?.kind === "create" ? dialog.parentTaskId : undefined;
+    if ((taskId && !index.has(taskId)) || (parentId && !index.has(parentId))) {
+      closeTaskDialog();
+    }
+  });
+  onBeforeUnmount(disposeTasks);
   const loadedQueryKey = ref<string>();
   const currentQueryKey = computed(() =>
     messageQueryKey(currentRoomId.value, currentChannelId.value, filters()),
@@ -586,6 +714,53 @@
   const replyTo = ref<RoomMessage>();
   const composer = ref<InstanceType<typeof RoomComposer>>();
   const timeline = ref<InstanceType<typeof MessageTimeline>>();
+  let pendingScrollMessageId: string | undefined;
+  let savedChatPosition: ReturnType<InstanceType<typeof MessageTimeline>["capturePosition"]>;
+  let savedChatQuery: string | undefined;
+
+  function scrollTimelineToMessage(messageId: string): void {
+    const instance = timeline.value;
+    if (instance && activeMainTab.value === "chat") {
+      pendingScrollMessageId = undefined;
+      instance.scrollToMessage(messageId);
+      return;
+    }
+    pendingScrollMessageId = messageId;
+  }
+
+  watch([currentRoomId, currentChannelId], () => {
+    pendingScrollMessageId = undefined;
+    savedChatPosition = undefined;
+    savedChatQuery = undefined;
+  });
+
+  watch(activeMainTab, (tab) => {
+    if (tab === "tasks") {
+      pendingScrollMessageId = undefined;
+      savedChatPosition = timeline.value?.capturePosition();
+      savedChatQuery = loadedQueryKey.value;
+    }
+  });
+  watch(
+    timeline,
+    (instance) => {
+      if (!instance || activeMainTab.value !== "chat") {
+        return;
+      }
+      if (pendingScrollMessageId) {
+        const messageId = pendingScrollMessageId;
+        pendingScrollMessageId = undefined;
+        instance.scrollToMessage(messageId);
+        return;
+      }
+      if (savedChatPosition && savedChatQuery === loadedQueryKey.value) {
+        instance.restorePosition(savedChatPosition);
+      } else if (visibleMessages.value.length) {
+        instance.scrollToEnd();
+      }
+    },
+    { flush: "post" },
+  );
   const activity = useNavigationActivity();
   watchPostEffect(() => {
     const roomId = currentRoomId.value;
@@ -596,6 +771,7 @@
       !roomId ||
       !channelId ||
       channelId !== props.channelId ||
+      activeMainTab.value !== "chat" ||
       !timeline.value ||
       loading.value ||
       loadError.value ||
@@ -779,16 +955,14 @@
         }
         if (page.resyncRequired) {
           queueCursor.reset();
-          if (detailTarget.value?.kind !== "tasks") {
-            roomPanel.closeDetails();
-          }
+          roomPanel.closeDetails();
           replyTo.value = undefined;
           messageQueue.reset();
           await loadRoom();
           return;
         }
         const events = page.events.filter((event) => event.eventId > current.eventId);
-        if (tasksChanged(page.events)) {
+        if (tasksChanged(events)) {
           taskRevision.value++;
         }
         if (!events.length) {
@@ -853,7 +1027,9 @@
         current.eventId = page.nextEventId;
         const newest = current.messages.at(-1);
         if (newest && newest.seq > previousSeq) {
-          roomPanel.followLatestMessage(newest, previousLast?.id);
+          if (activeMainTab.value !== "tasks") {
+            roomPanel.followLatestMessage(newest, previousLast?.id);
+          }
           if (wasAtEnd) {
             await nextTick();
             if (version === loadVersion) {
@@ -911,7 +1087,7 @@
     const endSeq = previous?.messages.at(-1)?.seq;
     const beforeSeq =
       options.beforeSeq ??
-      (endSeq !== undefined && !timeline.value?.isAtEnd() ? endSeq + 1 : undefined);
+      (endSeq !== undefined && timeline.value?.isAtEnd() === false ? endSeq + 1 : undefined);
     const version = cancelQueries();
     loading.value = true;
     loadError.value = null;
@@ -1301,9 +1477,104 @@
     roomPanel.openDrawer();
   }
 
-  function selectQueueMessage(messageId: string): void {
+  async function selectQueueMessage(messageId: string): Promise<void> {
     selectMessage(messageId);
-    timeline.value?.scrollToMessage(messageId);
+    if (
+      activeMainTab.value === "tasks" &&
+      visibleMessages.value.some(({ id }) => id === messageId)
+    ) {
+      savedChatPosition = undefined;
+      savedChatQuery = undefined;
+      pendingScrollMessageId = messageId;
+      activeMainTab.value = "chat";
+      await nextTick();
+    }
+    if (activeMainTab.value === "chat") {
+      scrollTimelineToMessage(messageId);
+    }
+  }
+
+  function selectTask(taskId: string): void {
+    roomPanel.selectTask(taskId);
+    roomPanel.openDrawer();
+  }
+
+  function openTaskDialog(dialog: TaskDialog): void {
+    if (taskChannelId.value && !taskSaving.value) {
+      taskWriteError.value = undefined;
+      taskDialog.value = dialog;
+    }
+  }
+
+  function closeTaskDialog(): void {
+    if (!taskSaving.value) {
+      taskDialog.value = undefined;
+      taskWriteError.value = undefined;
+    }
+  }
+
+  function addSubtask(parentTaskId: string): void {
+    openTaskDialog({ kind: "create", parentTaskId });
+  }
+
+  function editTask(task: Task): void {
+    openTaskDialog({ kind: "edit", task });
+  }
+
+  function confirmTaskDelete(task: Task): void {
+    openTaskDialog({ kind: "delete", task });
+  }
+
+  function changeTaskStatus(taskId: string, status: TaskStatus): void {
+    void mutateTasks((channelId) => updateTask(channelId, taskId, { status }));
+  }
+
+  async function saveTask(operation: (channelId: string) => Promise<unknown>): Promise<void> {
+    if (await mutateTasks(operation)) {
+      closeTaskDialog();
+    }
+  }
+
+  async function confirmTaskRemoval(): Promise<void> {
+    const dialog = taskDialog.value;
+    if (dialog?.kind === "delete") {
+      await saveTask((channelId) => deleteTask(channelId, dialog.task.id));
+    }
+  }
+
+  async function openSourceMessage(seq: number): Promise<void> {
+    const channelId = currentChannelId.value;
+    drawerOpen.value = false;
+    savedChatPosition = undefined;
+    savedChatQuery = undefined;
+    let found = visibleMessages.value.find((message) => message.seq === seq);
+    if (found) {
+      roomPanel.selectMessage(found);
+      pendingScrollMessageId = found.id;
+      activeMainTab.value = "chat";
+      await nextTick();
+      if (pendingScrollMessageId === found.id && timeline.value) {
+        scrollTimelineToMessage(found.id);
+      }
+      return;
+    }
+    pendingScrollMessageId = undefined;
+    activeMainTab.value = "chat";
+    if (channelId) {
+      selectedMemberId.value = undefined;
+      resetSearch();
+      if (!(await loadRoom({ beforeSeq: seq + 1 })) || channelId !== currentChannelId.value) {
+        return;
+      }
+      found = visibleMessages.value.find((message) => message.seq === seq);
+    }
+    if (!found) {
+      toasts.error({ key: "tasks.sourceUnavailable", params: { seq } });
+      return;
+    }
+    roomPanel.selectMessage(found);
+    await nextTick();
+    scrollTimelineToMessage(found.id);
   }
 
   function quoteMessage(message: RoomMessage): void {
@@ -1342,11 +1613,16 @@
       if (!current()) {
         return;
       }
-      roomPanel.selectMessage(sentMessage);
+      if (activeMainTab.value !== "tasks") {
+        roomPanel.selectMessage(sentMessage);
+      } else {
+        savedChatPosition = undefined;
+        savedChatQuery = undefined;
+      }
       selectedMemberId.value = undefined;
       await loadRoom({ preservePosition: false });
       const latest = visibleMessages.value.at(-1);
-      if (current() && latest && latest.seq > sentMessage.seq) {
+      if (current() && activeMainTab.value !== "tasks" && latest && latest.seq > sentMessage.seq) {
         roomPanel.followLatestMessage(latest, sentMessage.id);
       }
     } finally {
