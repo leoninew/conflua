@@ -30,6 +30,7 @@ function orderedMessages(messages: RoomMessage[]): RoomMessage[] {
 
 export const useRoomsStore = defineStore("rooms", () => {
   const rooms = ref<Room[]>([]);
+  const loadFailed = ref(false);
   const recentRoomId = ref<string>();
   const createOpen = ref(false);
   const snapshots = ref<Record<string, RoomSnapshot>>({});
@@ -41,6 +42,10 @@ export const useRoomsStore = defineStore("rooms", () => {
     pending ??= fetchRooms();
     try {
       rooms.value = await pending;
+      loadFailed.value = false;
+    } catch (caught) {
+      loadFailed.value = true;
+      throw caught;
     } finally {
       pending = undefined;
     }
@@ -199,6 +204,7 @@ export const useRoomsStore = defineStore("rooms", () => {
 
   return {
     rooms,
+    loadFailed,
     recentRoomId,
     createOpen,
     snapshots,

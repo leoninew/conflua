@@ -533,6 +533,7 @@
   import { useRoomsStore } from "@/stores/rooms";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useChannelsStore } from "@/stores/channels";
+  import { usePreferencesStore } from "@/stores/preferences";
   import { useSessionModelsStore } from "@/stores/sessionModels";
   import { useChannelTasks } from "@/stores/tasks";
   import { useToastsStore } from "@/stores/toasts";
@@ -548,6 +549,7 @@
   const router = useRouter();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
+  const preferencesStore = usePreferencesStore();
   const sessionModelsStore = useSessionModelsStore();
   const active = ref(true);
   let activatedBefore = false;
@@ -1395,6 +1397,9 @@
   }
 
   async function retry(): Promise<void> {
+    if (preferencesStore.error) {
+      void preferencesStore.load();
+    }
     if (currentRoomId.value && !currentChannelId.value) {
       await openRoom(currentRoomId.value, props.channelId);
     } else if (currentRoomId.value) {

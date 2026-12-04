@@ -10,7 +10,11 @@
       </nav>
       <AppMenu />
     </header>
-    <div v-if="preferences.error" class="preferences-alert" role="status">
+    <div
+      v-if="preferences.error && currentRoute.name === 'preferences'"
+      class="preferences-alert"
+      role="status"
+    >
       <span>{{ translateMessage(preferences.error) }}</span>
       <button type="button" @click="preferences.load">{{ t("common.retry") }}</button>
     </div>

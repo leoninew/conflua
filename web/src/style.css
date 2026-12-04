@@ -323,12 +323,6 @@
   font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
 }
-.room-navigation-retry {
-  padding: 0;
-  color: hsl(var(--primary));
-  font-size: inherit;
-  line-height: inherit;
-}
 .room-navigation-action {
   display: inline-flex;
   align-items: center;

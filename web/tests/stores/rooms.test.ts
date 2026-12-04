@@ -73,11 +73,13 @@ describe("room state", () => {
     const second = { ...first, id: "other" };
     vi.mocked(fetchRooms).mockResolvedValueOnce([first]).mockResolvedValueOnce([first, second]);
     const store = useRoomsStore();
+    expect(store.loadFailed).toBe(false);
 
     await store.load();
     await store.load();
 
     expect(fetchRooms).toHaveBeenCalledTimes(2);
+    expect(store.loadFailed).toBe(false);
     expect(store.rooms).toEqual([first, second]);
   });
 

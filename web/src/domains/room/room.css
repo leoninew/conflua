@@ -1710,7 +1710,7 @@
 }
 .room-initial-state {
   display: flex;
-  min-height: calc(100dvh - var(--app-header-height));
+  min-height: 100%;
   flex-direction: column;
   align-items: center;
   justify-content: center;

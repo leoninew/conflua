@@ -2,7 +2,7 @@
   <div ref="roomNavigation" class="room-navigation">
     <div class="room-navigation-rooms">
       <MobileRoomPicker
-        v-if="mobile && !loading && !loadError"
+        v-if="mobile && !loading && !loadFailed"
         :rooms="rooms"
         :active-room-id="activeRoomId"
         :has-activity="roomHasActivity"
@@ -11,7 +11,7 @@
         @remove="startDelete"
       />
       <NavigationMenuRoot
-        v-else-if="!loading && !loadError && roomsStore.rooms.length"
+        v-else-if="!loading && !loadFailed && roomsStore.rooms.length"
         class="room-navigation-menu"
         :disable-hover-trigger="true"
         :aria-label="t('navigation.rooms')"
@@ -127,13 +127,7 @@
       <p v-else-if="loading" class="room-navigation-state" role="status">
         {{ t("common.loading") }}
       </p>
-      <div v-else-if="loadError" class="room-navigation-state">
-        <span role="alert">{{ translateMessage(loadError) }}</span>
-        <button type="button" class="room-navigation-retry" @click="load">
-          {{ t("common.retry") }}
-        </button>
-      </div>
-      <div v-else class="room-navigation-state">
+      <div v-else-if="!loadFailed" class="room-navigation-state">
         <span>{{ t("navigation.noRooms") }}</span>
         <button
           type="button"
@@ -183,7 +177,6 @@
   import { RouterLink, useRoute, useRouter } from "vue-router";
   import { VueDraggable } from "vue-draggable-plus";
   import { useI18n } from "vue-i18n";
-  import { translateMessage } from "@/i18n";
   import type { MessageDescriptor } from "@/i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -228,7 +221,7 @@
   const toasts = useToastsStore();
   const loading = ref(false);
   const saving = ref(false);
-  const loadError = ref<MessageDescriptor | null>(null);
+  const loadFailed = computed(() => roomsStore.loadFailed && roomsStore.rooms.length === 0);
   const createError = ref<MessageDescriptor | null>(null);
   const editingRoom = ref<Room>();
   let pendingRoomEditId: string | undefined;
@@ -268,11 +261,10 @@
 
   async function load(): Promise<void> {
     loading.value = true;
-    loadError.value = null;
     try {
       await roomsStore.load();
-    } catch (caught) {
-      loadError.value = describeApiError(caught, "errors.roomLoad");
+    } catch {
+      // RoomPage surfaces the central reload prompt when initial room loading fails.
     } finally {
       loading.value = false;
     }
