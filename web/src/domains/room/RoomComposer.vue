@@ -228,7 +228,11 @@
     type MemberMentionRange,
   } from "@/domains/room/composerMemberMention";
   import { createComposerHistory, humanHistoryMessages } from "@/domains/room/composerHistory";
-  import type { ComposerQuery } from "@/domains/room/composerQuery";
+  import {
+    composerPickerKeyAction,
+    shouldOpenComposerPicker,
+    type ComposerQuery,
+  } from "@/domains/room/composerQuery";
   import { createComposerRouting } from "@/domains/room/composerRecipients";
   import { evaluateComposerValidation } from "@/domains/room/composerValidation";
   import RoomModelPicker from "@/domains/room/RoomModelPicker.vue";
@@ -331,7 +335,16 @@
   const uploading = ref(false);
   const query = ref<ComposerQuery>();
   const activeIndex = ref(0);
-  const pickerOpen = computed(() => Boolean(query.value && props.ready && !props.sending));
+  const pickerOpen = computed(() =>
+    shouldOpenComposerPicker({
+      query: query.value,
+      ready: props.ready,
+      sending: props.sending,
+      optionCount: options.value.length,
+      skillsLoading: props.catalog?.skillsLoading,
+      hasSkillIssues: Boolean(props.catalog?.issues.length),
+    }),
+  );
   const memberPicker = computed(() => query.value?.kind === "member");
   const options = computed(() => {
     const search = query.value?.text.toLocaleLowerCase() ?? "";
@@ -579,33 +592,33 @@
     if (composing.value || event.isComposing || event.keyCode === 229 || event.shiftKey) {
       return;
     }
-    if (pickerOpen.value) {
-      if (event.key === "Escape") {
-        event.preventDefault();
+    const pickerAction = composerPickerKeyAction({
+      pickerOpen: pickerOpen.value,
+      kind: query.value?.kind,
+      optionCount: options.value.length,
+      key: event.key,
+    });
+    if (pickerAction) {
+      event.preventDefault();
+      if (pickerAction === "dismiss") {
         editor.value?.dismissQuery();
         query.value = undefined;
-        return;
-      }
-      if (["ArrowDown", "ArrowUp"].includes(event.key)) {
-        event.preventDefault();
+      } else if (pickerAction === "move") {
         activeIndex.value =
           (activeIndex.value + (event.key === "ArrowDown" ? 1 : -1) + options.value.length) %
-          (options.value.length || 1);
+          options.value.length;
         void nextTick(() =>
           document
             .getElementById(`capability-${activeIndex.value}`)
             ?.scrollIntoView?.({ block: "nearest" }),
         );
-        return;
-      }
-      if (event.key === "Enter" || (event.key === "Tab" && options.value.length)) {
-        event.preventDefault();
+      } else if (pickerAction === "select") {
         const option = options.value[activeIndex.value];
         if (option) {
           selectOption(option);
         }
-        return;
       }
+      return;
     }
     if (
       (event.key === "ArrowUp" || event.key === "ArrowDown") &&

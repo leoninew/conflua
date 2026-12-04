@@ -121,7 +121,11 @@
     },
   });
   const showQuery = (value: { query: string; text: string }) => {
-    emit("query", { kind: value.text.startsWith("@") ? "member" : "skill", text: value.query });
+    emit("query", {
+      kind: value.text.startsWith("@") ? "member" : "skill",
+      text: value.query,
+      bare: value.text === "/",
+    });
   };
   const Doc = Node.create({ name: "doc", topNode: true, content: "messageBody" });
   const Body = Node.create({

@@ -17,9 +17,10 @@ const fix: SkillReference = { type: "skill", id: "skill-fix", name: "dev-fix" };
 describe("skill picker query", () => {
   it.each([
     { content: "/", before: "", text: "" },
-    { content: "请检查消息(/", before: "请检查消息(", text: "" },
-    { content: "message！/dev-check", before: "message！", text: "dev-check" },
-    { content: "🙂/", before: "🙂", text: "" },
+    { content: "/dev-check", before: "", text: "dev-check" },
+    { content: "请检查消息 /", before: "请检查消息 ", text: "" },
+    { content: "第一行\n/dev-check", before: "第一行\n", text: "dev-check" },
+    { content: "第一行\t/dev", before: "第一行\t", text: "dev" },
     { content: "第一行\n第二行 /dev", before: "第一行\n第二行 ", text: "dev" },
   ])("opens at a valid boundary and preserves it: $content", ({ content, before, text }) => {
     const query = skillQueryAt(content, content.length);
@@ -30,10 +31,16 @@ describe("skill picker query", () => {
   });
 
   it("replaces the whole query when the caret is inside its name", () => {
-    const content = "正文：/dev-check 后面的消息";
-    const query = skillQueryAt(content, "正文：/dev".length);
-    expect(query).toEqual({ start: 3, end: "正文：/dev-check".length, text: "dev" });
-    expect(content.slice(0, query!.start) + content.slice(query!.end)).toBe("正文： 后面的消息");
+    const content = "正文 /dev-check 后面的消息";
+    const query = skillQueryAt(content, "正文 /dev".length);
+    expect(query).toEqual({ start: 3, end: "正文 /dev-check".length, text: "dev" });
+    expect(content.slice(0, query!.start) + content.slice(query!.end)).toBe("正文  后面的消息");
+  });
+
+  it("does not trigger between double slashes", () => {
+    expect(skillQueryAt("//", 1)).toBeUndefined();
+    expect(skillQueryAt("//dev", 1)).toBeUndefined();
+    expect(skillQueryAt("正文 //dev", "正文 /".length)).toBeUndefined();
   });
 
   it.each([
@@ -44,8 +51,22 @@ describe("skill picker query", () => {
     "$dev",
     "https://example.com",
     "https://example.com/path",
+    "https://example.com/{id}/path",
     "C:/Users/dev",
     "//comment",
+    "tenant/{tenant_code}/question",
+    "请检查消息(/",
+    "message！/dev-check",
+    "正文：/dev",
+    "🙂/",
+    "./script",
+    "../path",
+    "~/dir",
+    "</div>",
+    "items[0]/name",
+    "foo_bar/baz",
+    "foo-bar/baz",
+    '"/etc/hosts"',
   ])("does not open a skill query for %s", (content) => {
     expect(skillQueryAt(content, content.length)).toBeUndefined();
   });

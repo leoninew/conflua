@@ -7,17 +7,19 @@ export function isInlineTriggerPrefix(content: string, start: number): boolean {
   return start === 0 || /[\s\p{P}\p{S}]$/u.test(content.slice(0, start));
 }
 
+export function isSkillTriggerPrefix(content: string, start: number): boolean {
+  return start === 0 || /\s$/u.test(content.slice(0, start));
+}
+
 export function skillQueryAt(content: string, position: number): SkillQuery | undefined {
   const prefix = content.slice(0, position).match(/\/([\p{L}\p{N}_:.@-]*)$/u);
   if (!prefix) {
     return undefined;
   }
   const start = position - prefix[1].length - 1;
-  const before = content.slice(0, start);
   if (
-    !isInlineTriggerPrefix(content, start) ||
-    before.endsWith("/") ||
-    /[A-Za-z]:$/.test(before) ||
+    content[start + 1] === "/" ||
+    !isSkillTriggerPrefix(content, start) ||
     !isSourcePosition(content, start)
   ) {
     return undefined;
