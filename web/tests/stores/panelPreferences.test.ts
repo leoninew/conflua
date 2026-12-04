@@ -21,18 +21,24 @@ describe("panel preferences", () => {
     setActivePinia(createPinia());
   });
 
-  it("restores each panel's last state in a new session", () => {
+  it("restores each panel's last state and task view mode in a new session", () => {
     const store = usePanelPreferencesStore();
+    expect(store.taskView).toBe("list");
     store.setCollapsed("navigation", true);
     store.setCollapsed("details", true);
     store.setCollapsed("navigation", false);
+    store.setTaskView("dag");
 
     setActivePinia(createPinia());
-    expect(usePanelPreferencesStore().collapsed).toEqual({ navigation: false, details: true });
+    const restored = usePanelPreferencesStore();
+    expect(restored.collapsed).toEqual({ navigation: false, details: true });
+    expect(restored.taskView).toBe("dag");
   });
 
   it("ignores invalid stored values", () => {
-    saved.set(appCacheKey("panels"), '{"navigation":"false","details":true}');
-    expect(usePanelPreferencesStore().collapsed).toEqual({ navigation: false, details: true });
+    saved.set(appCacheKey("panels"), '{"navigation":"false","details":true,"taskView":"board"}');
+    const store = usePanelPreferencesStore();
+    expect(store.collapsed).toEqual({ navigation: false, details: true });
+    expect(store.taskView).toBe("list");
   });
 });

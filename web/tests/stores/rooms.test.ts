@@ -112,6 +112,10 @@ describe("room state", () => {
       channels.loadedRooms[roomCacheKey(roomId, "channels")] = true;
       channels.byRoom[roomCacheKey(roomId, "channels")] = [];
       local.setItem(channelCacheKey(roomId, "unopened", "members-order"), '["member"]');
+      local.setItem(
+        channelCacheKey(roomId, "unopened", "task-dag-positions"),
+        '{"t1":{"x":10,"y":20}}',
+      );
       session.setItem(channelCacheKey(roomId, "unopened", "draft"), "draft");
       session.setItem(channelCacheKey(roomId, "unopened", "publication"), "pending");
       session.setItem(channelCacheKey(roomId, "unopened", "channel-creation"), "creating");
@@ -122,11 +126,15 @@ describe("room state", () => {
 
     await store.remove(room.id);
 
-    expect(local.length).toBe(5);
+    expect(local.length).toBe(6);
     expect(session.length).toBe(3);
     expect(local.getItem(roomCacheKey(room.id, "selected-channel"))).toBeNull();
+    expect(local.getItem(channelCacheKey(room.id, "unopened", "task-dag-positions"))).toBeNull();
     expect(session.getItem(channelCacheKey(room.id, "unopened", "draft"))).toBeNull();
     expect(local.getItem(channelCacheKey(otherId, "unopened", "members-order"))).toBe('["member"]');
+    expect(local.getItem(channelCacheKey(otherId, "unopened", "task-dag-positions"))).toBe(
+      '{"t1":{"x":10,"y":20}}',
+    );
     expect(session.getItem(channelCacheKey(otherId, "unopened", "publication"))).toBe("pending");
     expect(session.getItem(channelCacheKey(otherId, "unopened", "channel-creation"))).toBe(
       "creating",

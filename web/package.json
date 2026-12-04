@@ -19,6 +19,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@dagrejs/dagre": "^3.1.4",
     "@lucide/vue": "1.70.0",
     "@tiptap/core": "3.33.1",
     "@tiptap/extension-mention": "3.33.1",

@@ -1,6 +1,16 @@
 export default {
   tasks: {
     panel: "Tasks",
+    viewMode: "Task view",
+    viewList: "List",
+    viewDag: "DAG",
+    dagAria: "Task dependency graph",
+    dagIndependent: "Independent tasks",
+    dagNoDependencies: "No prerequisites set yet; showing tasks in a grid.",
+    dagZoomIn: "Zoom in",
+    dagZoomOut: "Zoom out",
+    dagFitView: "Fit to view",
+    dagResetLayout: "Reset layout",
     dependencyColumn: "Dependencies",
     actions: "Actions",
     details: "Task details",

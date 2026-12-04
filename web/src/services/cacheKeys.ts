@@ -7,7 +7,8 @@ type ChannelResource =
   | "groups-order"
   | "tree-order"
   | "channel-creation"
-  | "seen-seq";
+  | "seen-seq"
+  | "task-dag-positions";
 
 export function appCacheKey(
   resource:

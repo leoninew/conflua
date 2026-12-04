@@ -98,7 +98,8 @@
     .app-clear-button,
     .app-select-trigger,
     .conversation-search-button,
-    .model-more
+    .model-more,
+    .task-dag-node
   ):focus-visible {
   outline: 1px solid hsl(var(--muted-foreground) / 0.7);
   outline-offset: 3px;

@@ -1,25 +1,28 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 
-import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import { appCacheKey } from "@/services/cacheKeys";
+import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 
 const storageKey = appCacheKey("panels");
 type Panel = "navigation" | "details";
+export type TaskViewMode = "list" | "dag";
 type PanelPreferences = Record<Panel, boolean>;
+type StoredPreferences = PanelPreferences & { taskView: TaskViewMode };
 
-function loadPreferences(): PanelPreferences {
-  const defaults = { navigation: false, details: false };
+function loadPreferences(): StoredPreferences {
+  const defaults: StoredPreferences = { navigation: false, details: false, taskView: "list" };
   try {
     const storage = browserStorage();
     const saved = storage ? readJSON<unknown>(storage, storageKey, null) : null;
     if (!saved || typeof saved !== "object") {
       return defaults;
     }
-    const value = saved as Partial<Record<Panel, unknown>>;
+    const value = saved as Partial<Record<keyof StoredPreferences, unknown>>;
     return {
       navigation: typeof value.navigation === "boolean" ? value.navigation : false,
       details: typeof value.details === "boolean" ? value.details : false,
+      taskView: value.taskView === "dag" || value.taskView === "list" ? value.taskView : "list",
     };
   } catch {
     return defaults;
@@ -27,22 +30,42 @@ function loadPreferences(): PanelPreferences {
 }
 
 export const usePanelPreferencesStore = defineStore("panelPreferences", () => {
-  const collapsed = ref<PanelPreferences>(loadPreferences());
+  const initial = loadPreferences();
+  const collapsed = ref<PanelPreferences>({
+    navigation: initial.navigation,
+    details: initial.details,
+  });
+  const taskView = ref<TaskViewMode>(initial.taskView);
 
-  function setCollapsed(panel: Panel, value: boolean): void {
-    if (collapsed.value[panel] === value) {
-      return;
-    }
-    collapsed.value[panel] = value;
+  function persist(): void {
     try {
       const storage = browserStorage();
       if (storage) {
-        writeJSON(storage, storageKey, collapsed.value);
+        writeJSON(storage, storageKey, {
+          ...collapsed.value,
+          taskView: taskView.value,
+        });
       }
     } catch {
       // Keep the current session usable when browser storage is unavailable.
     }
   }
 
-  return { collapsed, setCollapsed };
+  function setCollapsed(panel: Panel, value: boolean): void {
+    if (collapsed.value[panel] === value) {
+      return;
+    }
+    collapsed.value[panel] = value;
+    persist();
+  }
+
+  function setTaskView(mode: TaskViewMode): void {
+    if (taskView.value === mode) {
+      return;
+    }
+    taskView.value = mode;
+    persist();
+  }
+
+  return { collapsed, taskView, setCollapsed, setTaskView };
 });

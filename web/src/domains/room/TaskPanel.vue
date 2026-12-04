@@ -12,8 +12,26 @@
           {{ option.label }} · {{ option.count }}
         </button>
       </div>
+      <div class="task-view-switch" role="group" :aria-label="t('tasks.viewMode')">
+        <button
+          type="button"
+          :aria-pressed="viewMode === 'list'"
+          @click="panelPreferences.setTaskView('list')"
+        >
+          <AppIcon name="list" />
+          <span>{{ t("tasks.viewList") }}</span>
+        </button>
+        <button
+          type="button"
+          :aria-pressed="viewMode === 'dag'"
+          @click="panelPreferences.setTaskView('dag')"
+        >
+          <AppIcon name="network" />
+          <span>{{ t("tasks.viewDag") }}</span>
+        </button>
+      </div>
     </div>
-    <div ref="taskList" class="task-list">
+    <div v-if="viewMode === 'list'" ref="taskList" class="task-list">
       <div v-if="loadError" role="alert" class="field-error">
         {{ translateMessage(loadError) }}
         <button type="button" class="detail-action-link" @click="emit('refresh')">
@@ -161,6 +179,31 @@
         </tbody>
       </table>
     </div>
+    <div v-else class="task-dag-container">
+      <div v-if="loadError || writeError" class="task-dag-alerts">
+        <div v-if="loadError" role="alert" class="field-error">
+          {{ translateMessage(loadError) }}
+          <button type="button" class="detail-action-link" @click="emit('refresh')">
+            {{ t("common.retry") }}
+          </button>
+        </div>
+        <p v-if="writeError" class="field-error" role="alert">{{ translateMessage(writeError) }}</p>
+      </div>
+      <div v-if="loading && !tasks.length" class="task-dag-empty" role="status">
+        {{ t("common.loading") }}
+      </div>
+      <div v-else-if="!loadError && !tasks.length" class="task-dag-empty task-meta">
+        {{ t("tasks.empty") }}
+      </div>
+      <TaskDagView
+        v-else-if="tasks.length"
+        :tasks="tasks"
+        :selected-task-id="selectedTaskId"
+        :members="members"
+        :status-filter="statusFilter"
+        @select="emit('select', $event)"
+      />
+    </div>
   </section>
 </template>
 
@@ -178,11 +221,13 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
+  import TaskDagView from "@/domains/room/TaskDagView.vue";
   import { formatTaskElapsed } from "@/domains/room/taskElapsed";
   import { taskRows } from "@/domains/room/taskTree";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import type { Member } from "@/services/roomApi";
   import { taskStatuses, type Task, type TaskStatus } from "@/services/taskApi";
+  import { usePanelPreferencesStore } from "@/stores/panelPreferences";
 
   const props = defineProps<{
     tasks: Task[];
@@ -203,6 +248,8 @@
   }>();
   const { locale, t } = useI18n();
   const displayMemberName = useMemberDisplayName();
+  const panelPreferences = usePanelPreferencesStore();
+  const viewMode = computed(() => panelPreferences.taskView);
   const statusFilter = ref<TaskStatus | "all">("all");
   const taskList = ref<HTMLElement>();
   const collapsedIds = ref(new Set<string>());
@@ -346,6 +393,55 @@
   .task-filters [aria-pressed="true"] {
     background: var(--selection-background);
     color: hsl(var(--primary));
+  }
+  .task-view-switch {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 6px;
+    background: hsl(var(--muted) / 0.6);
+  }
+  .task-view-switch button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    color: hsl(var(--muted-foreground));
+    white-space: nowrap;
+    transition:
+      background-color 140ms ease,
+      color 140ms ease;
+  }
+  .task-view-switch button svg {
+    width: 13px;
+    height: 13px;
+  }
+  .task-view-switch button:hover {
+    color: hsl(var(--foreground));
+  }
+  .task-view-switch button[aria-pressed="true"] {
+    background: hsl(var(--card));
+    color: hsl(var(--primary));
+    box-shadow: 0 1px 2px hsl(var(--foreground) / 0.08);
+  }
+  .task-dag-container {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+  }
+  .task-dag-alerts {
+    flex: none;
+    padding: 6px 12px;
+    border-bottom: 1px solid hsl(var(--border));
+  }
+  .task-dag-empty {
+    padding: 12px 16px;
   }
   .task-filter-bar,
   .task-meta,
@@ -532,7 +628,8 @@
     align-items: center;
   }
   .task-row button:focus-visible,
-  .task-filters button:focus-visible {
+  .task-filters button:focus-visible,
+  .task-view-switch button:focus-visible {
     outline: 2px solid hsl(var(--primary));
     outline-offset: -2px;
   }

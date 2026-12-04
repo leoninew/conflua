@@ -1,6 +1,16 @@
 export default {
   tasks: {
     panel: "任务",
+    viewMode: "任务视图",
+    viewList: "列表",
+    viewDag: "依赖图",
+    dagAria: "任务依赖图",
+    dagIndependent: "无依赖任务",
+    dagNoDependencies: "当前任务尚未设置前置依赖，按网格展示。",
+    dagZoomIn: "放大",
+    dagZoomOut: "缩小",
+    dagFitView: "适应画布",
+    dagResetLayout: "重置布局",
     dependencyColumn: "依赖",
     actions: "操作",
     details: "任务详情",
