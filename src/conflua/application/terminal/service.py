@@ -8,7 +8,7 @@ from conflua.application.errors.terminal import (
     TerminalCapacityExceededError,
     TerminalUnavailableError,
 )
-from conflua.application.persistence import Repositories, resolve_channel
+from conflua.application.persistence import Repositories, resolve_active_channel
 from conflua.application.terminal.ports import (
     TerminalStreamHub,
     TerminalStreamPrepare,
@@ -59,7 +59,7 @@ class SessionTerminalService:
 
     def open(self, room_id: str, channel_id: str, member_id: str) -> OpenedMemberTerminal:
         with self._transactions.read() as repos:
-            room, channel = resolve_channel(repos, room_id, channel_id)
+            room, channel = resolve_active_channel(repos, room_id, channel_id)
             member = repos.members.get_member(room.id, channel.id, member_id)
             if member is None or member.deleted_at is not None:
                 raise RoomNotFoundError("成员不存在或已被移除", code="member_not_found")

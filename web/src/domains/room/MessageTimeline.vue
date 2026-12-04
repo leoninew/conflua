@@ -121,6 +121,7 @@
                 <AppIcon name="copy" />
               </button>
               <button
+                v-if="!readonly"
                 type="button"
                 class="message-reply icon-button"
                 :aria-label="t('timeline.replyMessage', { seq: message.seq })"
@@ -172,6 +173,7 @@
 
   const props = withDefaults(
     defineProps<{
+      readonly?: boolean;
       messages: RoomMessage[];
       members: Member[];
       sessions: Session[];

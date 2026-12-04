@@ -3,7 +3,7 @@
     <header class="room-panel-heading message-details-heading">
       <div class="detail-heading-title">
         <h2 class="room-panel-title">{{ t("tasks.details") }}</h2>
-        <div v-if="task" class="detail-heading-actions">
+        <div v-if="task && !readonly" class="detail-heading-actions">
           <button
             type="button"
             class="detail-action-link"
@@ -39,7 +39,7 @@
         <p class="detail-empty">
           {{ tasks.length ? t("tasks.selectHint") : t("tasks.empty") }}
         </p>
-        <AppButton :disabled="saving" @click="emit('create')">
+        <AppButton v-if="!readonly" :disabled="saving" @click="emit('create')">
           {{ t("tasks.create") }}
         </AppButton>
       </div>
@@ -122,6 +122,7 @@
   import { formatDateTime } from "@/utils/time";
 
   const props = defineProps<{
+    readonly?: boolean;
     task?: Task;
     tasks: Task[];
     members: Member[];

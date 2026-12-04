@@ -10,6 +10,7 @@
 
 <script setup lang="ts">
   import {
+    Archive,
     AtSign,
     ArrowRight,
     BookOpen,
@@ -69,6 +70,7 @@
   defineProps<{ name: keyof typeof icons }>();
 
   const icons = {
+    archive: Archive,
     antigravity: AntigravityBrandIcon,
     "chevron-down": ChevronDown,
     arrow: ArrowRight,

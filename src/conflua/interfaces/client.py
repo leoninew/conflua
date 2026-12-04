@@ -24,7 +24,12 @@ from conflua.application.dto.preferences import (
     LanguagePreference,
     ThemePreference,
 )
-from conflua.domain.rooms.models import AgentRuntime, CapabilityReference, TaskStatus
+from conflua.domain.rooms.models import (
+    AgentRuntime,
+    CapabilityReference,
+    ChannelListStatus,
+    TaskStatus,
+)
 from conflua.interfaces.dto import ApiResult
 from conflua.interfaces.errors import ConfluaClientError
 from conflua.interfaces.timeouts import HttpTimeoutProfile, resolve_http_timeout
@@ -516,9 +521,26 @@ class ConfluaClient:
         """List the available chatrooms."""
         return self.request("GET", "/api/room")
 
-    def channel_list(self, room_id: str) -> ApiResult:
-        """List channels and their working directories."""
-        return self.request("GET", f"{_room_path(room_id)}/channel")
+    def channel_list(
+        self,
+        room_id: str,
+        status: ChannelListStatus = "active",
+        keyword: str | None = None,
+        limit: int | None = None,
+    ) -> ApiResult:
+        """List channels in a room by status, optional name keyword, and limit."""
+        params: dict[str, str | int | None] = {}
+        if status != "active":
+            params["status"] = status
+        if keyword is not None:
+            params["keyword"] = keyword
+        if limit is not None:
+            params["limit"] = limit
+        return self.request(
+            "GET",
+            f"{_room_path(room_id)}/channel",
+            params=params or None,
+        )
 
     def channel_get(self, channel_id: str) -> ApiResult:
         """Look up a channel without sending another create request."""
@@ -578,6 +600,18 @@ class ConfluaClient:
             timeout_profile=HttpTimeoutProfile.BATCH_RUNTIME
             if close_session
             else HttpTimeoutProfile.FAST,
+        )
+
+    def channel_unarchive(self, channel_id: str, name: str | None = None) -> ApiResult:
+        """Restore an archived non-default channel to active status, optionally renaming it.
+
+        Refuses to restore worktree channels whose working directory no longer exists.
+        Does not automatically restart or resume previously bound agent sessions.
+        """
+        return self.request(
+            "POST",
+            f"/api/channel/{_segment(channel_id)}/unarchive",
+            body={"name": name} if name is not None else None,
         )
 
     def channel_update(self, channel_id: str, name: str, description: str = "") -> ApiResult:

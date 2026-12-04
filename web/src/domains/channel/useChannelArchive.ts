@@ -10,7 +10,6 @@ export function canArchiveChannel(channel: Channel, currentChannelId: string | u
   return (
     Boolean(currentChannelId) &&
     !channel.isDefault &&
-    channel.id !== currentChannelId &&
     channel.status === "active" &&
     !channel.archivedAt
   );

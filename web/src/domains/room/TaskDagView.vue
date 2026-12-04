@@ -219,6 +219,7 @@
           <AppIcon name="fit-view" />
         </button>
         <button
+          v-if="!readonly"
           type="button"
           class="icon-button task-dag-control-button"
           :aria-label="t('tasks.dagResetLayout')"
@@ -258,6 +259,7 @@
   import type { Task, TaskStatus } from "@/services/taskApi";
 
   const props = defineProps<{
+    readonly?: boolean;
     tasks: Task[];
     selectedTaskId?: string;
     members: Member[];
@@ -481,7 +483,7 @@
   }
 
   function onNodePointerDown(node: TaskDagNode, event: PointerEvent): void {
-    if (event.button !== 0) {
+    if (props.readonly || event.button !== 0) {
       return;
     }
     const target = event.currentTarget;

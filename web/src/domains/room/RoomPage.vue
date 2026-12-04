@@ -18,7 +18,10 @@
       <aside class="room-sidebar" :aria-label="t('room.navigation')">
         <ChannelBar
           v-model:channels="sortableChannels"
+          :room-id="currentRoomId"
           :default-channel="defaultChannel"
+          :archived-channels="archivedChannels"
+          :archived-total="archivedTotal"
           :channel-id="currentChannelId"
           :disabled="saving || sending || clearing || archiving || !currentRoomId"
           @move="moveChannel"
@@ -34,6 +37,7 @@
         />
         <MemberPanel
           :key="composerScope"
+          :readonly="isArchivedChannel"
           :members="activeAgents"
           :groups="orderedGroups"
           :tree-order="treeOrder"
@@ -137,6 +141,7 @@
               </AppButton>
             </form>
             <AppButton
+              v-if="!isArchivedChannel"
               variant="warning"
               class="conversation-clear-button"
               :loading="clearing"
@@ -147,7 +152,7 @@
               {{ t("room.clear") }}
             </AppButton>
           </div>
-          <div v-else class="conversation-actions task-heading-actions">
+          <div v-else-if="!isArchivedChannel" class="conversation-actions task-heading-actions">
             <AppButton
               variant="primary"
               class="task-create-button"
@@ -165,6 +170,7 @@
           </div>
           <MessageTimeline
             ref="timeline"
+            :readonly="isArchivedChannel"
             :messages="messagesCurrent ? visibleMessages : []"
             :has-more="snapshot.hasMore"
             :has-newer="snapshot.hasNewer"
@@ -192,6 +198,7 @@
           <TaskPanel
             v-if="taskChannelId"
             :key="taskChannelId"
+            :readonly="isArchivedChannel"
             :tasks="tasks"
             :selected-task-id="selectedTask?.id"
             :members="orderedMembers"
@@ -208,7 +215,27 @@
           />
         </TabsContent>
       </TabsRoot>
+      <footer v-if="isArchivedChannel" class="archived-banner">
+        <AppIcon name="archive" class="archived-banner-icon" />
+        <span class="archived-banner-text">
+          <template v-if="archivedAt">{{
+            t("channel.archivedAtNotice", { time: formatDateTime(archivedAt) })
+          }}</template>
+          <template v-else>{{ t("channel.archived") }}</template>
+          <template v-if="currentChannel && !currentChannel.isDefault"
+            >{{ t("channel.archivedRestoreSeparator")
+            }}<button
+              type="button"
+              class="archived-restore-link"
+              @click="restoreTarget = currentChannel"
+            >
+              {{ t("channel.restoreAction") }}
+            </button></template
+          >
+        </span>
+      </footer>
       <RoomComposer
+        v-else
         :key="`${snapshot.room.id}:${currentChannelId}`"
         ref="composer"
         v-model:draft="drafts[composerScope]"
@@ -232,6 +259,7 @@
     <template #details="{ collapse }">
       <TaskDetails
         v-if="activeMainTab === 'tasks' && (!detailTarget || detailTarget.kind === 'task')"
+        :readonly="isArchivedChannel"
         :task="selectedTask"
         :tasks="tasks"
         :members="orderedMembers"
@@ -246,6 +274,7 @@
       />
       <MessageDetails
         v-else
+        :readonly="isArchivedChannel"
         :room-id="snapshot.room.id"
         :channel-id="currentChannelId!"
         :message="detailMessage"
@@ -259,6 +288,7 @@
         @close="roomPanel.closeDetails"
         @collapse="collapse"
         @edit-channel="editChannel"
+        @unarchive-channel="restoreTarget = $event"
         @delete-channel="openDelete({ kind: 'channel', node: $event })"
         @edit-member="editMember"
         @open-terminal="openMemberTerminal"
@@ -346,6 +376,13 @@
     :partial-result="archivePartial"
     @close="closeArchive"
     @confirm="archiveChannel"
+  />
+  <ChannelUnarchiveDialog
+    v-if="restoreTarget"
+    :key="restoreTarget.id"
+    :channel="restoreTarget"
+    @close="restoreTarget = undefined"
+    @restored="onRestored"
   />
   <RoomSetupDialog
     :mode="setupMode"
@@ -447,6 +484,8 @@
   } from "@/domains/channel/ChannelArchiveDialog.vue";
   import ChannelCreateDialog from "@/domains/channel/ChannelCreateDialog.vue";
   import ChannelEditDialog from "@/domains/channel/ChannelEditDialog.vue";
+  import ChannelUnarchiveDialog from "@/domains/channel/ChannelUnarchiveDialog.vue";
+  import { formatDateTime } from "@/utils/time";
   import { draftScope } from "@/domains/channel/channelRoutes";
   import { createMessagePublication } from "@/domains/room/messagePublication";
   import { useChannelOrder } from "@/domains/channel/useChannelOrder";
@@ -563,7 +602,7 @@
       ? roomsStore.snapshots[roomsStore.snapshotKey(currentRoomId.value, currentChannelId.value)]
       : undefined,
   );
-  const { defaultChannel, sortableChannels, availableChannels, moveChannel } = useChannelOrder(
+  const { defaultChannel, sortableChannels, moveChannel } = useChannelOrder(
     () => currentRoomId.value,
     () => (currentRoomId.value ? channelsStore.activeChannels(currentRoomId.value) : []),
   );
@@ -572,6 +611,20 @@
       ? channelsStore.channel(currentRoomId.value, currentChannelId.value)
       : undefined,
   );
+  const archivedChannels = computed(() =>
+    currentRoomId.value ? channelsStore.archivedChannels(currentRoomId.value) : [],
+  );
+  const archivedTotal = computed(() =>
+    currentRoomId.value ? channelsStore.archivedTotal(currentRoomId.value) : 0,
+  );
+  const isArchivedChannel = computed(
+    () => currentChannel.value?.status === "archived" || snapshot.value?.status === "archived",
+  );
+  const archivedAt = computed(() => currentChannel.value?.archivedAt ?? snapshot.value?.archivedAt);
+  const liveChannelId = computed(() =>
+    isArchivedChannel.value ? undefined : currentChannelId.value,
+  );
+  const restoreTarget = ref<Channel>();
   const composerScope = computed(() =>
     currentRoomId.value && currentChannelId.value
       ? draftScope(currentRoomId.value, currentChannelId.value)
@@ -677,7 +730,7 @@
   const messageQueue = useMessageQueue(
     () => (active.value ? currentRoomId.value : undefined),
     () => queueScope.value,
-    () => currentChannelId.value,
+    () => liveChannelId.value,
   );
   const queueCursor = messageQueue.followEvents();
   const {
@@ -697,8 +750,8 @@
   });
   const detailChannel = computed(() => {
     const target = detailTarget.value;
-    return target?.kind === "channel"
-      ? availableChannels.value.find((channel) => channel.id === target.id)
+    return target?.kind === "channel" && currentRoomId.value
+      ? channelsStore.channel(currentRoomId.value, target.id)
       : undefined;
   });
   const detailGroup = computed(() => {
@@ -772,6 +825,7 @@
     const channelId = currentChannelId.value;
     if (
       !active.value ||
+      isArchivedChannel.value ||
       !activity.visible ||
       !roomId ||
       !channelId ||
@@ -800,7 +854,7 @@
   });
   const capabilities = useRoomCapabilities(
     () => roomsStore.rooms.find((room) => room.id === currentRoomId.value),
-    () => currentChannelId.value,
+    () => liveChannelId.value,
   );
   const skillDescriptions = computed(
     () => new Map(capabilities.catalog.value.skills.map((skill) => [skill.id, skill.description])),
@@ -929,7 +983,7 @@
       return;
     }
     keyword.value = searchText.value.trim();
-    if (keyword.value) {
+    if (keyword.value || isArchivedChannel.value) {
       await loadLatest();
     } else {
       await refreshRoom();
@@ -948,14 +1002,14 @@
   function startEvents(scope: string, roomId: string, version: number): void {
     const current = roomsStore.snapshots[scope];
     const channelId = currentChannelId.value;
-    if (!current || !channelId || version !== loadVersion) {
+    if (isArchivedChannel.value || !current || !channelId || version !== loadVersion) {
       return;
     }
     stopEvents = subscribeRoomEvents(
       roomId,
       queueCursor.resume(current.eventId),
       async (page: RoomEventPage) => {
-        if (version !== loadVersion) {
+        if (version !== loadVersion || isArchivedChannel.value) {
           return;
         }
         if (page.resyncRequired) {
@@ -974,12 +1028,10 @@
           queueCursor.advance(page);
           return;
         }
-        const hasRoomEvent = events.some(
-          (event) => event.kind === "room" && event.entityId === channelId,
-        );
+        const hasRoomEvent = events.some((event) => event.kind === "room");
         if (hasRoomEvent) {
           await channelsStore.load(roomId, true);
-          if (version !== loadVersion) {
+          if (version !== loadVersion || isArchivedChannel.value) {
             return;
           }
         }
@@ -1241,14 +1293,11 @@
   }
 
   async function resolveRoomIdForChannel(channelId: string): Promise<string | undefined> {
-    if (
-      currentRoomId.value &&
-      channelsStore.activeChannels(currentRoomId.value).some((ch) => ch.id === channelId)
-    ) {
+    if (currentRoomId.value && channelsStore.resolveChannelId(currentRoomId.value, channelId)) {
       return currentRoomId.value;
     }
     for (const room of roomsStore.rooms) {
-      if (channelsStore.activeChannels(room.id).some((ch) => ch.id === channelId)) {
+      if (channelsStore.resolveChannelId(room.id, channelId)) {
         return room.id;
       }
     }
@@ -1334,9 +1383,22 @@
     if (version !== loadVersion || !active.value) {
       return;
     }
-    const channelId = requestedChannelId
+    let channelId = requestedChannelId
       ? channelsStore.resolveChannelId(roomId, requestedChannelId)
       : channelsStore.entryChannelId(roomId);
+    if (!channelId && requestedChannelId) {
+      try {
+        const lookedUp = await channelsStore.lookup(roomId, requestedChannelId);
+        if (version !== loadVersion || !active.value) {
+          return;
+        }
+        if (lookedUp.roomId === roomId) {
+          channelId = lookedUp.id;
+        }
+      } catch {
+        // Fall through to channel_not_found state.
+      }
+    }
     if (!channelId) {
       loadError.value = { key: "errors.channel_not_found" };
       loading.value = false;
@@ -1365,6 +1427,7 @@
     currentChannelId.value = channelId;
     queueCursor.reset();
     channelsStore.remember(roomId, channelId);
+    channelsStore.retainArchived(roomId, channelId);
     cancelQueries();
     const scope = roomsStore.snapshotKey(roomId, channelId);
     loadedQueryKey.value = undefined;
@@ -1381,7 +1444,7 @@
     sessionsLoading.value = false;
     sessionsError.value = null;
     roomPanel.changeChannel();
-    if (showDetails) {
+    if (showDetails || isArchivedChannel.value) {
       roomPanel.selectChannel(channelId);
     }
     messageQueue.reset();
@@ -1407,6 +1470,20 @@
     } else {
       await initialize();
     }
+  }
+
+  async function onRestored(channel: Channel): Promise<void> {
+    restoreTarget.value = undefined;
+    toasts.success({ key: "notice.channelRestored" });
+    if (channel.id !== currentChannelId.value || channel.roomId !== currentRoomId.value) {
+      return;
+    }
+    if (snapshot.value) {
+      snapshot.value.status = "active";
+      snapshot.value.archivedAt = null;
+    }
+    channelsStore.remember(channel.roomId, channel.id);
+    await loadRoom();
   }
 
   function openChannelCreate(): void {
@@ -1508,7 +1585,7 @@
   }
 
   function openTaskDialog(dialog: TaskDialog): void {
-    if (taskChannelId.value && !taskSaving.value) {
+    if (!isArchivedChannel.value && taskChannelId.value && !taskSaving.value) {
       taskWriteError.value = undefined;
       taskDialog.value = dialog;
     }
@@ -1534,10 +1611,16 @@
   }
 
   function changeTaskStatus(taskId: string, status: TaskStatus): void {
+    if (isArchivedChannel.value) {
+      return;
+    }
     void mutateTasks((channelId) => updateTask(channelId, taskId, { status }));
   }
 
   async function saveTask(operation: (channelId: string) => Promise<unknown>): Promise<void> {
+    if (isArchivedChannel.value) {
+      return;
+    }
     if (await mutateTasks(operation)) {
       closeTaskDialog();
     }
@@ -1607,7 +1690,15 @@
     const roomId = currentRoomId.value;
     const channelId = currentChannelId.value;
     const editing = scope ? drafts.value[scope] : undefined;
-    if (sending.value || clearing.value || !scope || !roomId || !channelId || !editing) {
+    if (
+      isArchivedChannel.value ||
+      sending.value ||
+      clearing.value ||
+      !scope ||
+      !roomId ||
+      !channelId ||
+      !editing
+    ) {
       return;
     }
     const current = () => scope === requestScope.value;
@@ -1745,9 +1836,27 @@
   }
 
   async function archiveChannel({ name, closeSession }: ChannelArchiveConfirm): Promise<void> {
-    if (await confirmArchive(name, closeSession)) {
+    const target = archiveTarget.value;
+    const archived = await confirmArchive(name, closeSession);
+    if (archived) {
       toasts.success({ key: "notice.channelArchived" });
     }
+    const current = currentChannel.value;
+    if (
+      !target ||
+      current?.id !== target.id ||
+      current.roomId !== target.roomId ||
+      current.status !== "archived" ||
+      (!archived && archivePartial.value?.channelId !== target.id)
+    ) {
+      return;
+    }
+    if (snapshot.value) {
+      snapshot.value.status = current.status;
+      snapshot.value.archivedAt = current.archivedAt ?? null;
+    }
+    channelsStore.retainArchived(current.roomId, current.id);
+    await loadRoom();
   }
 
   async function saveChannel(channelId: string, request: UpdateChannel): Promise<void> {
@@ -2339,7 +2448,7 @@
       if (
         currentRoomId.value &&
         channelsStore.loadedRooms[roomCacheKey(currentRoomId.value, "channels")] &&
-        channelsStore.activeChannels(currentRoomId.value).some((ch) => ch.id === channelId)
+        channelsStore.resolveChannelId(currentRoomId.value, channelId)
       ) {
         if (channelId !== currentChannelId.value) {
           void openChannel(currentRoomId.value, channelId);
@@ -2361,7 +2470,7 @@
       }
       return;
     }
-    if (!channelsStore.activeChannels(roomId).some((channel) => channel.id === channelId)) {
+    if (!channelsStore.resolveChannelId(roomId, channelId)) {
       cancelQueries();
       messageQueue.reset();
       roomPanel.reset();
@@ -2388,4 +2497,57 @@
     void loadAppConfig();
     void initialize();
   });
+
+  watch(currentChannelId, () => {
+    restoreTarget.value = undefined;
+  });
+  watch(isArchivedChannel, (archived) => {
+    if (!archived) {
+      return;
+    }
+    stopEvents?.();
+    stopEvents = undefined;
+    queueCursor.reset();
+    messageQueue.reset();
+    taskDialog.value = undefined;
+    editingChannel.value = undefined;
+    editingMember.value = undefined;
+    setupMode.value = undefined;
+    groupDialogOpen.value = false;
+    terminalMemberId.value = undefined;
+    clearOpen.value = false;
+    if (deleteTarget.value?.kind !== "channel") {
+      deleteTarget.value = undefined;
+    }
+  });
 </script>
+
+<style scoped>
+  .archived-banner {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 10px 16px;
+    border-top: 1px solid hsl(var(--border));
+    background: hsl(var(--muted));
+    color: hsl(var(--muted-foreground));
+  }
+  .archived-banner-icon {
+    flex-shrink: 0;
+  }
+  .archived-banner-text {
+    min-width: 0;
+  }
+  .archived-restore-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: hsl(var(--primary));
+    font: inherit;
+    cursor: pointer;
+  }
+  .archived-restore-link:hover {
+    text-decoration: underline;
+  }
+</style>

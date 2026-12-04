@@ -46,7 +46,7 @@
       <table v-if="rows.length" class="task-tree" :aria-label="t('tasks.panel')">
         <colgroup>
           <col class="task-title-col" />
-          <col span="5" />
+          <col :span="readonly ? 4 : 5" />
         </colgroup>
         <thead>
           <tr>
@@ -55,7 +55,7 @@
             <th scope="col">{{ t("tasks.status") }}</th>
             <th scope="col">{{ t("tasks.elapsed") }}</th>
             <th scope="col">{{ t("tasks.dependencyColumn") }}</th>
-            <th scope="col">{{ t("tasks.actions") }}</th>
+            <th v-if="!readonly" scope="col">{{ t("tasks.actions") }}</th>
           </tr>
         </thead>
         <tbody>
@@ -108,7 +108,10 @@
               >
             </td>
             <td>
-              <DropdownMenuRoot>
+              <span v-if="readonly" class="task-status-badge" :data-status="task.status">{{
+                t(`tasks.states.${task.status}`)
+              }}</span>
+              <DropdownMenuRoot v-else>
                 <DropdownMenuTrigger as-child :disabled="saving">
                   <button
                     type="button"
@@ -159,7 +162,7 @@
               </div>
               <span v-else class="task-meta">—</span>
             </td>
-            <td>
+            <td v-if="!readonly">
               <div class="task-row-actions">
                 <button
                   v-for="action in rowActions"
@@ -197,6 +200,7 @@
       </div>
       <TaskDagView
         v-else-if="tasks.length"
+        :readonly="readonly"
         :tasks="tasks"
         :selected-task-id="selectedTaskId"
         :members="members"
@@ -230,6 +234,7 @@
   import { usePanelPreferencesStore } from "@/stores/panelPreferences";
 
   const props = defineProps<{
+    readonly?: boolean;
     tasks: Task[];
     selectedTaskId?: string;
     members: Member[];
@@ -544,7 +549,7 @@
     cursor: pointer;
     transition: opacity 150ms;
   }
-  .task-status-badge:hover:not(:disabled) {
+  button.task-status-badge:hover:not(:disabled) {
     opacity: 0.78;
   }
   .task-status-badge:disabled {

@@ -3,11 +3,18 @@
     <header class="room-panel-heading message-details-heading">
       <div class="detail-heading-title">
         <h2 class="room-panel-title">{{ detailLabel }}</h2>
-        <div
-          v-if="channel && !channel.isDefault && !channel.archivedAt"
-          class="detail-heading-actions"
-        >
+        <div v-if="channel && !channel.isDefault" class="detail-heading-actions">
           <button
+            v-if="readonly || channel.status === 'archived'"
+            type="button"
+            class="detail-action-link"
+            :disabled="busy"
+            @click="$emit('unarchiveChannel', channel)"
+          >
+            {{ t("channel.restoreAction") }}
+          </button>
+          <button
+            v-else
             type="button"
             class="detail-action-link"
             :disabled="busy"
@@ -27,7 +34,7 @@
           </button>
         </div>
         <div
-          v-else-if="member?.kind === 'agent' && !member.deletedAt"
+          v-else-if="!readonly && member?.kind === 'agent' && !member.deletedAt"
           class="detail-heading-actions"
         >
           <button
@@ -49,7 +56,7 @@
             {{ t("common.delete") }}
           </button>
         </div>
-        <div v-else-if="group" class="detail-heading-actions">
+        <div v-else-if="group && !readonly" class="detail-heading-actions">
           <button
             type="button"
             class="detail-action-link"
@@ -108,6 +115,15 @@
             </dd>
             <dt>{{ t("details.description") }}</dt>
             <dd>{{ channel.description }}</dd>
+            <template v-if="readonly || channel.status === 'archived'">
+              <dt>{{ t("channel.archived") }}</dt>
+              <dd>
+                <time v-if="channel.archivedAt" :datetime="channel.archivedAt">{{
+                  formatDateTime(channel.archivedAt)
+                }}</time
+                ><span v-else>{{ t("channel.readonly") }}</span>
+              </dd>
+            </template>
             <template v-if="isWorktreeChannel(channel)">
               <dt>{{ t("details.workingPath") }}</dt>
               <dd class="detail-channel-working-path">
@@ -187,7 +203,7 @@
                   <AppIcon name="copy" />
                 </button>
               </dd>
-              <template v-if="canOpenMemberTerminal(member)">
+              <template v-if="!readonly && canOpenMemberTerminal(member)">
                 <dt>{{ t("terminal.label") }}</dt>
                 <dd>
                   <button
@@ -272,7 +288,7 @@
         </section>
       </template>
       <p v-else class="detail-empty">{{ t("details.empty") }}</p>
-      <slot name="queue" />
+      <slot v-if="!readonly" name="queue" />
     </div>
   </aside>
 </template>
@@ -306,6 +322,7 @@
 
   const props = withDefaults(
     defineProps<{
+      readonly?: boolean;
       roomId: string;
       channelId: string;
       message?: RoomMessage;
@@ -333,7 +350,7 @@
   const { catalog: memberModelCatalog, loading: memberModelLoading } = useSessionModels(
     () => props.roomId,
     () => props.channelId,
-    () => modelMember.value,
+    () => (props.readonly ? undefined : modelMember.value),
     { notifyOnReadError: false },
   );
   const memberModelSummary = computed(() =>
@@ -369,6 +386,7 @@
     collapse: [];
     deleteChannel: [channel: Channel];
     editChannel: [channel: Channel];
+    unarchiveChannel: [channel: Channel];
     editMember: [member: Member];
     openTerminal: [member: Member];
     editGroup: [group: MemberGroup];

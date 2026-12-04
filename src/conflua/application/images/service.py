@@ -10,7 +10,7 @@ class ImageService:
         self.channel_id = channel_id
 
     def upload(self, room_id: str, content: bytes) -> UploadedImage:
-        self.queries.metadata(room_id)
+        self.queries.require_active_channel(room_id)
         image = self.images.save(room_id, content)
         url = f"/api/channel/{self.channel_id}/image/{image.id}"
         return UploadedImage(

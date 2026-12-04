@@ -12,6 +12,7 @@ from conflua.application.persistence import (
     build_activity,
     build_metadata,
     enrich_messages,
+    resolve_active_channel,
     resolve_channel,
 )
 from conflua.application.rooms.ports import RoomQueries
@@ -35,6 +36,10 @@ class RoomReader(RoomQueries):
     def rooms(self) -> list[Room]:
         with self.scope.read() as repos:
             return repos.rooms.rooms()
+
+    def require_active_channel(self, room_id: str) -> None:
+        with self.scope.read() as repos:
+            resolve_active_channel(repos, room_id, self.channel_id)
 
     def channel_message_heads(self) -> list[ChannelMessageHead]:
         heads, _has_active_agents = self.channel_message_heads_summary()
@@ -237,5 +242,4 @@ class RoomReader(RoomQueries):
     def events(self, room_id: str, after_event_id: int, limit: int = 200) -> RoomEventPage:
         with self.scope.read() as repos:
             room, channel = resolve_channel(repos, room_id, self.channel_id)
-            repos.channels.working_path(room.id, channel.id, workspace_path=room.workspace_path)
             return repos.events.events(room.id, channel.id, after_event_id, limit)

@@ -2,13 +2,23 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import false, select, true, update
+from sqlalchemy import case, false, func, literal, select, true, update
+from sqlalchemy.sql.elements import ColumnElement
 
 from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
-from conflua.domain.rooms.models import Channel
+from conflua.domain.rooms.models import Channel, ChannelListStatus
+from conflua.infrastructure.persistence.orm.expressions import literal_contains
 from conflua.infrastructure.persistence.orm.repository import SQLAlchemyRepository
 from conflua.infrastructure.persistence.schema.mappers import channel_from_model
 from conflua.infrastructure.persistence.schema.models import ChannelRecord
+
+
+def _normalized_keyword(keyword: str | None) -> str:
+    return keyword.strip() if keyword else ""
+
+
+def _name_matches(keyword: str) -> ColumnElement[bool]:
+    return literal_contains(func.lower(ChannelRecord.name), func.lower(literal(keyword)))
 
 
 class SQLAlchemyChannelRepository(SQLAlchemyRepository):
@@ -64,21 +74,106 @@ class SQLAlchemyChannelRepository(SQLAlchemyRepository):
             raise RoomConflictError("频道工作目录不存在", code="channel_directory_missing")
         return channel.working_path
 
-    def list_active(self, room_id: str, *, workspace_path: str) -> list[Channel]:
-        return [
-            channel_from_model(record, workspace_path)
-            for record in self.scalars(
-                select(ChannelRecord)
-                .where(
-                    ChannelRecord.room_id == room_id,
-                    ChannelRecord.is_deleted == false(),
-                    ChannelRecord.status == "active",
-                )
-                .order_by(
-                    ChannelRecord.is_default.desc(), ChannelRecord.created_at, ChannelRecord.id
-                )
-            )
+    def _status_criteria(
+        self, room_id: str, status: ChannelListStatus
+    ) -> list[ColumnElement[bool]]:
+        criteria: list[ColumnElement[bool]] = [
+            ChannelRecord.room_id == room_id,
+            ChannelRecord.is_deleted == false(),
         ]
+        if status != "all":
+            criteria.append(ChannelRecord.status == status)
+        return criteria
+
+    def list_active(
+        self,
+        room_id: str,
+        *,
+        workspace_path: str,
+        keyword: str | None = None,
+        limit: int | None = None,
+    ) -> list[Channel]:
+        return self.list_by_status(
+            room_id,
+            workspace_path=workspace_path,
+            status="active",
+            keyword=keyword,
+            limit=limit,
+        )
+
+    def list_archived(
+        self,
+        room_id: str,
+        *,
+        workspace_path: str,
+        keyword: str | None = None,
+        limit: int | None = None,
+    ) -> list[Channel]:
+        return self.list_by_status(
+            room_id,
+            workspace_path=workspace_path,
+            status="archived",
+            keyword=keyword,
+            limit=limit,
+        )
+
+    def count_archived(self, room_id: str, *, keyword: str | None = None) -> int:
+        return self.count_by_status(room_id, status="archived", keyword=keyword)
+
+    def count_by_status(
+        self,
+        room_id: str,
+        *,
+        status: ChannelListStatus = "active",
+        keyword: str | None = None,
+    ) -> int:
+        trimmed = _normalized_keyword(keyword)
+        criteria = self._status_criteria(room_id, status)
+        statement = select(func.count()).select_from(ChannelRecord).where(*criteria)
+        if trimmed:
+            statement = statement.where(_name_matches(trimmed))
+        total = self.scalar(statement)
+        return int(total or 0)
+
+    def list_by_status(
+        self,
+        room_id: str,
+        *,
+        workspace_path: str,
+        status: ChannelListStatus = "active",
+        keyword: str | None = None,
+        limit: int | None = None,
+    ) -> list[Channel]:
+        trimmed = _normalized_keyword(keyword)
+        criteria = self._status_criteria(room_id, status)
+        statement = select(ChannelRecord).where(*criteria)
+        if trimmed:
+            statement = statement.where(_name_matches(trimmed))
+        if status == "active":
+            statement = statement.order_by(
+                ChannelRecord.is_default.desc(), ChannelRecord.created_at, ChannelRecord.id
+            )
+        elif status == "archived":
+            statement = statement.order_by(
+                ChannelRecord.archived_at.desc(), ChannelRecord.id.desc()
+            )
+        else:
+            statement = statement.order_by(
+                case((ChannelRecord.status == "active", 0), else_=1),
+                ChannelRecord.is_default.desc(),
+                case(
+                    (ChannelRecord.status == "active", ChannelRecord.created_at), else_=None
+                ).asc(),
+                case(
+                    (ChannelRecord.status == "archived", ChannelRecord.archived_at), else_=None
+                ).desc(),
+                case((ChannelRecord.status == "active", ChannelRecord.id), else_=None).asc(),
+                ChannelRecord.id.desc(),
+            )
+        if limit is not None:
+            statement = statement.limit(limit)
+        records = self.scalars(statement)
+        return [channel_from_model(record, workspace_path) for record in records]
 
     def list_active_for_rooms(self, room_workspaces: Mapping[str, str]) -> list[Channel]:
         if not room_workspaces:

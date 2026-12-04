@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
@@ -12,6 +13,7 @@ from conflua.application.errors.members import (
     SessionCloseRejectedError,
     SessionCloseUnknownError,
 )
+from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.domain.identifiers import is_tsid
 from conflua.domain.rooms.errors import RoomConflictError
@@ -366,3 +368,193 @@ def test_channel_archive_raises_partial_error_when_session_close_fails(
     assert isinstance(caught.value.failures[rejected_session], SessionCloseRejectedError)
     assert isinstance(caught.value.failures[unknown_session], SessionCloseUnknownError)
     repositories.channels.save.assert_called_once_with(caught.value.channel)
+
+
+def test_channel_list_routes_status_filter_to_repository(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    tmp_path: Path,
+) -> None:
+    active = Channel(
+        id="channel-default",
+        room_id=room_state.room.id,
+        name="默认",
+        description="",
+        working_path=room_state.working_path,
+        is_default=True,
+        status="active",
+        workspace_kind="existing",
+    )
+    archived = Channel(
+        id="channel-archived",
+        room_id=room_state.room.id,
+        name="Archived",
+        description="",
+        working_path=room_state.working_path,
+        is_default=False,
+        status="archived",
+        workspace_kind="existing",
+        archived_at=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    repositories.channels.list_active.side_effect = None
+    repositories.channels.list_active.return_value = [active]
+    repositories.channels.list_by_status.side_effect = None
+    repositories.channels.list_by_status.side_effect = (
+        lambda room_id, *, workspace_path, status, keyword=None, limit=None: (
+            [archived] if status == "archived" else [active, archived]
+        )
+    )
+    repositories.channels.count_by_status.return_value = 7
+
+    service = ChannelService(room_scope, operation_guard, Mock(spec=WorktreeDriver), tmp_path)
+    assert service.channels(room_state.room.id) == [active]
+    assert service.channels_summary(
+        room_state.room.id, status="archived", keyword="Arch", limit=5
+    ) == ([archived], 7)
+    assert service.channels(room_state.room.id, status="all") == [active, archived]
+    repositories.channels.list_active.assert_called_once_with(
+        room_state.room.id, workspace_path=room_state.room.workspace_path
+    )
+    repositories.channels.list_by_status.assert_any_call(
+        room_state.room.id,
+        workspace_path=room_state.room.workspace_path,
+        status="archived",
+        keyword="Arch",
+        limit=5,
+    )
+    repositories.channels.count_by_status.assert_called_once_with(
+        room_state.room.id, status="archived", keyword="Arch"
+    )
+    repositories.channels.list_by_status.assert_any_call(
+        room_state.room.id,
+        workspace_path=room_state.room.workspace_path,
+        status="all",
+        keyword=None,
+        limit=None,
+    )
+
+
+@pytest.mark.parametrize("workspace_kind", ["existing", "worktree"])
+def test_channel_unarchive_restores_channel_without_resuming_sessions(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    tmp_path: Path,
+    workspace_kind: str,
+) -> None:
+    archived = Channel(
+        id="channel-api",
+        room_id=room_state.room.id,
+        name="API",
+        description="",
+        working_path=str(tmp_path) if workspace_kind == "worktree" else room_state.working_path,
+        is_default=False,
+        status="archived",
+        workspace_kind="worktree" if workspace_kind == "worktree" else "existing",
+        archived_at=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    repositories.channels.channel.side_effect = None
+    repositories.channels.channel.return_value = archived
+    repositories.channels.active_names.return_value = ["默认", "API"]
+    git_driver = Mock(spec=WorktreeDriver)
+
+    service = ChannelService(room_scope, operation_guard, git_driver, tmp_path)
+    restored = service.unarchive(room_state.room.id, "channel-api", name="API-Restored")
+
+    assert restored.status == "active"
+    assert restored.archived_at is None
+    assert restored.name == "API-Restored"
+    operation_guard.room.assert_called_once_with(room_state.room.id)
+    repositories.channels.save.assert_called_once_with(restored)
+    repositories.events.append.assert_any_call(
+        room_state.room.id, "channel-api", "room", "channel-api"
+    )
+    repositories.events.append.assert_any_call(
+        room_state.room.id, "channel-default", "room", "channel-api"
+    )
+    if workspace_kind == "worktree":
+        repositories.channels.working_path.assert_called_once_with(
+            room_state.room.id, "channel-api", workspace_path=room_state.room.workspace_path
+        )
+    else:
+        repositories.channels.working_path.assert_not_called()
+    assert git_driver.mock_calls == []
+
+    repositories.channels.save.reset_mock()
+    repositories.events.append.reset_mock()
+    repositories.channels.channel.return_value = restored
+    idempotent = service.unarchive(room_state.room.id, "channel-api")
+    assert idempotent == restored
+    repositories.channels.save.assert_not_called()
+    repositories.events.append.assert_not_called()
+
+
+def test_channel_delete_soft_deletes_archived_channel(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    tmp_path: Path,
+) -> None:
+    archived = Channel(
+        id="channel-archived",
+        room_id=room_state.room.id,
+        name="Archived",
+        description="",
+        working_path=room_state.working_path,
+        is_default=False,
+        status="archived",
+        workspace_kind="existing",
+        archived_at=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    repositories.channels.channel.side_effect = None
+    repositories.channels.channel.return_value = archived
+
+    ChannelService(room_scope, operation_guard, Mock(spec=WorktreeDriver), tmp_path).delete(
+        room_state.room.id, "channel-archived"
+    )
+
+    repositories.channels.mark_deleted.assert_called_once()
+    mark_room_id, mark_channel_id, deleted_at = repositories.channels.mark_deleted.call_args.args
+    assert (mark_room_id, mark_channel_id) == (room_state.room.id, "channel-archived")
+    repositories.members.mark_agents_deleted.assert_called_once_with(
+        room_state.room.id, channel_id="channel-archived", deleted_at=deleted_at
+    )
+    repositories.deliveries.soft_delete_pending.assert_called_once_with(
+        room_state.room.id, channel_id="channel-archived", deleted_at=deleted_at
+    )
+    repositories.events.append.assert_any_call(
+        room_state.room.id, "channel-archived", "room", "channel-archived"
+    )
+
+
+def test_record_observations_preserves_archived_channel_history(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+) -> None:
+    archived = Channel(
+        id="channel-archived",
+        room_id=room_state.room.id,
+        name="Archived",
+        description="",
+        working_path=room_state.working_path,
+        is_default=False,
+        status="archived",
+        workspace_kind="existing",
+        archived_at=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    repositories.channels.channel.side_effect = None
+    repositories.channels.channel.return_value = archived
+    service = MemberService(
+        room_scope, operation_guard, Mock(spec=SessionDriver), channel_id=archived.id
+    )
+
+    service.record_observations(room_state.room.id, [], datetime(2026, 12, 4, 12, 0, tzinfo=UTC))
+
+    repositories.members.save_observation.assert_not_called()
+    repositories.events.append.assert_not_called()

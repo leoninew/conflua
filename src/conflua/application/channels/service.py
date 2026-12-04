@@ -14,10 +14,11 @@ from conflua.domain.rooms.channels import (
     ensure_channel_name_available,
     new_channel,
     rename_channel,
+    unarchive_channel,
     validate_channel_deletable,
 )
 from conflua.domain.rooms.errors import RoomConflictError
-from conflua.domain.rooms.models import Channel, RoomState
+from conflua.domain.rooms.models import Channel, ChannelListStatus, RoomState
 from conflua.domain.rooms.resources import new_room_state
 from conflua.domain.rooms.rules import ensure_workspace_available, normalize_workspace_path
 
@@ -35,10 +36,51 @@ class ChannelService(ChannelQueries):
         self.git = git
         self.root = root.resolve()
 
-    def channels(self, room_id: str) -> list[Channel]:
+    def channels(
+        self,
+        room_id: str,
+        status: ChannelListStatus = "active",
+        *,
+        keyword: str | None = None,
+        limit: int | None = None,
+    ) -> list[Channel]:
+        items, _total = self.channels_summary(room_id, status=status, keyword=keyword, limit=limit)
+        return items
+
+    def channels_summary(
+        self,
+        room_id: str,
+        status: ChannelListStatus = "active",
+        *,
+        keyword: str | None = None,
+        limit: int | None = None,
+    ) -> tuple[list[Channel], int]:
         with self.scope.read() as repos:
             room = repos.rooms.room(room_id)
-            return repos.channels.list_active(room.id, workspace_path=room.workspace_path)
+            if status == "active" and keyword is None and limit is None:
+                items = repos.channels.list_active(room.id, workspace_path=room.workspace_path)
+                return items, len(items)
+            items = repos.channels.list_by_status(
+                room.id,
+                workspace_path=room.workspace_path,
+                status=status,
+                keyword=keyword,
+                limit=limit,
+            )
+            if limit is None:
+                total = len(items)
+            else:
+                total = repos.channels.count_by_status(room.id, status=status, keyword=keyword)
+            return items, total
+
+    @staticmethod
+    def _record_directory_event(repos: Repositories, room_id: str, channel_id: str) -> None:
+        target_ids = {channel_id}
+        target_ids.update(
+            active_id for _, active_id in repos.channels.active_channel_ids([room_id])
+        )
+        for target_id in sorted(target_ids):
+            repos.events.append(room_id, target_id, "room", channel_id)
 
     def channel(self, room_id: str, channel_id: str) -> Channel:
         with self.scope.read() as repos:
@@ -136,14 +178,34 @@ class ChannelService(ChannelQueries):
                 room.id, channel_id, workspace_path=room.workspace_path
             )
             validate_channel_deletable(existing)
-            if existing.status == "archived":
-                return
             if repos.deliveries.has_submitting(room_id, channel_id=channel_id):
                 raise RoomConflictError("频道操作正在进行", code="channel_operation_busy")
             now = datetime.now(UTC)
             repos.channels.mark_deleted(room_id, channel_id, now)
             repos.members.mark_agents_deleted(room_id, channel_id=channel_id, deleted_at=now)
             repos.deliveries.soft_delete_pending(room_id, channel_id=channel_id, deleted_at=now)
+            self._record_directory_event(repos, room_id, channel_id)
+
+    def unarchive(
+        self,
+        room_id: str,
+        channel_id: str,
+        *,
+        name: str | None = None,
+    ) -> Channel:
+        with self.guard.room(room_id), self.scope.write() as repos:
+            room = repos.rooms.room(room_id)
+            existing = repos.channels.channel(
+                room.id, channel_id, workspace_path=room.workspace_path
+            )
+            if existing.status == "archived" and existing.workspace_kind == "worktree":
+                repos.channels.working_path(room.id, channel_id, workspace_path=room.workspace_path)
+            existing_names = repos.channels.active_names(room_id, exclude_channel_id=channel_id)
+            unarchived = unarchive_channel(existing, name=name, existing_names=existing_names)
+            if unarchived != existing:
+                repos.channels.save(unarchived)
+                self._record_directory_event(repos, room_id, channel_id)
+            return unarchived
 
     def archive(
         self,
@@ -174,7 +236,7 @@ class ChannelService(ChannelQueries):
                         )
                     )
                 repos.channels.save(archived)
-                repos.events.append(room_id, channel_id, "room", channel_id)
+                self._record_directory_event(repos, room_id, channel_id)
         if close_session and session_ids and driver is not None:
             members = MemberService(self.scope, self.guard, driver, channel_id=channel_id)
             failures = members.close_unreferenced_sessions(room_id, session_ids)

@@ -8,6 +8,8 @@ from conflua.domain.rooms.channels import (
     ensure_channel_name_available,
     new_channel,
     rename_channel,
+    require_active_channel,
+    unarchive_channel,
     validate_channel_deletable,
     validate_channel_editable,
 )
@@ -91,6 +93,24 @@ def test_channel_lifecycle_domain_invariants() -> None:
         created_at=NOW,
     )
     assert created.workspace_kind == "worktree" and created.branch == "conflua/room-1/ch-wt"
+
+
+def test_unarchive_channel_and_active_guard_domain_invariants() -> None:
+    active = _channel()
+    require_active_channel(active)
+    assert unarchive_channel(active) == active
+
+    archived = _channel(status="archived")
+    restored = unarchive_channel(archived, existing_names=["默认", "Other"])
+    assert restored.status == "active"
+    assert restored.archived_at is None
+    assert restored.name == archived.name
+    require_active_channel(restored)
+
+    renamed = unarchive_channel(archived, name="Restored API", existing_names=["默认", "API"])
+    assert renamed.status == "active"
+    assert renamed.archived_at is None
+    assert renamed.name == "Restored API"
 
 
 def test_member_lookup_and_session_binding_invariants() -> None:

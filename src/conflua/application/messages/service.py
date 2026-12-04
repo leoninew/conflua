@@ -15,6 +15,7 @@ from conflua.application.persistence import (
     enrich_messages,
     load_room_state,
     record_delivery_events,
+    resolve_active_channel,
     resolve_channel,
 )
 from conflua.application.transactions import RepositoryScope
@@ -72,7 +73,7 @@ class MessageService:
             raise RoomInputError(
                 f"消息内容不能超过 {max_content_length} 个字符", code="message_too_long"
             )
-        room, channel = resolve_channel(repos, room_id, channel_id)
+        room, channel = resolve_active_channel(repos, room_id, channel_id)
         members = repos.members.list_members(room.id, channel.id)
         sender = publisher_member(members, member_id)
         validate_sender_targets(sender, request.mentioned_member_ids)
@@ -152,7 +153,7 @@ class MessageService:
         member_id: str | None,
         message_id: str | None = None,
     ) -> tuple[str, int, list[str] | None]:
-        room, channel = resolve_channel(repos, room_id, self.channel_id)
+        room, channel = resolve_active_channel(repos, room_id, self.channel_id)
         if member_id is not None:
             active_member(repos.members.list_members(room.id, channel.id), member_id)
         if message_id is not None and not repos.messages.message_exists(

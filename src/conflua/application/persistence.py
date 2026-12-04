@@ -10,6 +10,7 @@ from conflua.application.members.ports import GroupRepository, MemberRepository
 from conflua.application.messages.ports import MessageRepository
 from conflua.application.rooms.ports import EventRepository, RoomRepository
 from conflua.application.tasks.ports import TaskRepository
+from conflua.domain.rooms.channels import require_active_channel
 from conflua.domain.rooms.models import Channel, Message, Room, RoomChangeKind, RoomState
 
 
@@ -43,12 +44,30 @@ def resolve_channel(
     return room, channel
 
 
+def resolve_active_channel(
+    repos: Repositories, room_id: str, channel_id: str | None = None
+) -> tuple[Room, Channel]:
+    room, channel = resolve_channel(repos, room_id, channel_id)
+    require_active_channel(channel)
+    return room, channel
+
+
 def resolve_channel_id(repos: Repositories, room_id: str, channel_id: str | None = None) -> str:
     return channel_id if channel_id is not None else repos.channels.default_channel_id(room_id)
 
 
-def load_room_state(repos: Repositories, room_id: str, channel_id: str | None = None) -> RoomState:
-    room, channel = resolve_channel(repos, room_id, channel_id)
+def load_room_state(
+    repos: Repositories,
+    room_id: str,
+    channel_id: str | None = None,
+    *,
+    active_only: bool = False,
+) -> RoomState:
+    room, channel = (
+        resolve_active_channel(repos, room_id, channel_id)
+        if active_only
+        else resolve_channel(repos, room_id, channel_id)
+    )
     members = repos.members.list_members(room.id, channel.id, include_deleted=True)
     sessions = repos.members.list_sessions(room.id, channel.id)
     return RoomState(

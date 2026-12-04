@@ -55,6 +55,7 @@ from conflua.application.persistence import (
     build_metadata,
     load_room_state,
     record_session_change,
+    resolve_active_channel,
     resolve_channel,
     save_room_state,
 )
@@ -123,7 +124,7 @@ class MemberService:
         self, room_id: str, *, runtime: AgentRuntime = "codex"
     ) -> list[SessionCandidate]:
         with self.scope.read() as repos:
-            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            room, channel = resolve_active_channel(repos, room_id, self.channel_id)
             working_path = repos.channels.working_path(
                 room.id, channel.id, workspace_path=room.workspace_path
             )
@@ -191,6 +192,8 @@ class MemberService:
         cutoff = observation_cutoff(observed_at, checkpoint=self._observation_checkpoint)
         with self.scope.write() as repos:
             room, channel = resolve_channel(repos, room_id, self.channel_id)
+            if channel.status != "active":
+                return
             members = repos.members.list_members(room.id, channel.id)
             active_bindings = active_session_bindings(members)
             stored_runtimes = (
@@ -281,7 +284,7 @@ class MemberService:
         update_group = "group_id" in request.model_fields_set
         scope = self.scope.write if request.name is not None or update_group else self.scope.read
         with scope() as repos:
-            state = load_room_state(repos, room_id, self.channel_id)
+            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
             original = deepcopy(state)
             member = (
                 editable_member(state, member_id)
@@ -317,7 +320,7 @@ class MemberService:
         if expected_session_id is not None:
             expected_session_id = canonical_session_id(expected_session_id)
         with self.scope.write() as repos:
-            state = load_room_state(repos, room_id, self.channel_id)
+            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
             original = deepcopy(state)
             member = retire_member(state, member_id, datetime.now(UTC))
             if expected_session_id is not None and not same_session_id(
@@ -416,7 +419,7 @@ class MemberService:
 
     def interrupt(self, room_id: str, member_id: str) -> MemberInterruptResult:
         with self.scope.read() as repos:
-            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            room, channel = resolve_active_channel(repos, room_id, self.channel_id)
             member = active_member(repos.members.list_members(room.id, channel.id), member_id)
             if member.kind != "agent" or not member.session_id:
                 raise RoomConflictError("该成员不支持打断", code="member_interrupt_unsupported")
@@ -429,7 +432,7 @@ class MemberService:
     def resume(self, room_id: str, member_id: str) -> ChangedMember:
         with self.scope.read() as repos:
             try:
-                room, channel = resolve_channel(repos, room_id, self.channel_id)
+                room, channel = resolve_active_channel(repos, room_id, self.channel_id)
                 member = active_member(repos.members.list_members(room.id, channel.id), member_id)
             except RoomNotFoundError as exc:
                 raise MemberResumeNotFoundError(
@@ -571,9 +574,15 @@ class MemberService:
                     runtime=info.runtime,
                 ) from exc
 
-    def _model_target(self, room_id: str, member_id: str) -> tuple[str, str, AgentRuntime]:
+    def _model_target(
+        self, room_id: str, member_id: str, *, active_only: bool = False
+    ) -> tuple[str, str, AgentRuntime]:
         with self.scope.read() as repos:
-            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            room, channel = (
+                resolve_active_channel(repos, room_id, self.channel_id)
+                if active_only
+                else resolve_channel(repos, room_id, self.channel_id)
+            )
             member = active_member(repos.members.list_members(room.id, channel.id), member_id)
             if member.kind != "agent" or not member.session_id:
                 raise RoomConflictError("该成员不支持模型切换", code="member_model_unsupported")
@@ -589,12 +598,18 @@ class MemberService:
         if not normalized:
             return
         with self.scope.write() as repos:
+            if self.channel_id is not None:
+                _room, channel = resolve_channel(repos, room_id, self.channel_id)
+                if channel.status != "active":
+                    return
             if not repos.members.update_session_model(room_id, session_id, normalized):
                 return
             record_session_change(repos, room_id, session_id)
 
     def model_catalog(self, room_id: str, member_id: str) -> SessionModelCatalog:
-        resolved_room_id, session_id, runtime = self._model_target(room_id, member_id)
+        resolved_room_id, session_id, runtime = self._model_target(
+            room_id, member_id, active_only=True
+        )
         try:
             catalog = self.driver.model_catalog(session_id)
         except SessionModelRejectedError as exc:
@@ -606,7 +621,9 @@ class MemberService:
     def update_model(
         self, room_id: str, member_id: str, request: UpdateSessionModel
     ) -> SessionModelCatalog:
-        resolved_room_id, session_id, runtime = self._model_target(room_id, member_id)
+        resolved_room_id, session_id, runtime = self._model_target(
+            room_id, member_id, active_only=True
+        )
         if session_id != request.session_id:
             raise RoomConflictError("成员会话已变化，请重新选择", code="session_binding_changed")
         allowed = self._allowed_models(runtime)
@@ -623,13 +640,15 @@ class MemberService:
 
     def add_member(self, room_id: str, request: AddMember) -> ChangedMember:
         if request.session.kind == "existing":
+            with self.scope.read() as repos:
+                resolve_active_channel(repos, room_id, self.channel_id)
             session_id = canonical_session_id(request.session.id)
             with self.guard.session(session_id):
                 info = self._binding_info(session_id, runtime=request.session.runtime)
                 return self._create_member(room_id, request, info)
 
         with self.scope.read() as repos:
-            state = load_room_state(repos, room_id, self.channel_id)
+            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
             validate_member(state, request.name)
             working_path = state.working_path
         info = self._create_session_info(
@@ -648,7 +667,7 @@ class MemberService:
         self, room_id: str, request: CreateMember | AddMember, info: SessionInfo | None = None
     ) -> ChangedMember:
         with self.scope.write() as repos:
-            state = load_room_state(repos, room_id, self.channel_id)
+            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
             original = deepcopy(state)
             validate_member(state, request.name)
             validate_member_group(repos, state.room.id, state.channel_id, request.group_id)
@@ -697,14 +716,14 @@ class MemberService:
 
     def _bind(self, room_id: str, member_id: str, request: BindMember) -> ChangedMember:
         with self.scope.read() as repos:
-            state = load_room_state(repos, room_id, self.channel_id)
+            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
             validate_member_bindable(state, member_id)
             working_path = repos.channels.working_path(
                 state.room.id, state.channel_id, workspace_path=state.room.workspace_path
             )
         info = self._binding_info(request.session_id, runtime=request.runtime)
         with self.scope.write() as repos:
-            state = load_room_state(repos, room_id, self.channel_id)
+            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
             if normalize_workspace_identity(state.working_path) != normalize_workspace_identity(
                 working_path
             ):
@@ -754,7 +773,7 @@ class MemberService:
 
     def unbind(self, room_id: str, member_id: str) -> ChangedMember:
         with self.scope.write() as repos:
-            state = load_room_state(repos, room_id, self.channel_id)
+            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
             original = deepcopy(state)
             target = unbind_member_session(state, member_id, at=datetime.now(UTC))
             save_room_state(repos, state, original)

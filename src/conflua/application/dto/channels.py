@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Annotated
 
 from pydantic import AfterValidator, ConfigDict, Field, field_validator
@@ -5,7 +6,7 @@ from pydantic import AfterValidator, ConfigDict, Field, field_validator
 from conflua.application.dto.messages import MessagePage
 from conflua.application.dto.rooms import RoomMetadata
 from conflua.domain.identifiers import TSID_BODY, require_tsid
-from conflua.domain.rooms.models import Channel, RoomModel
+from conflua.domain.rooms.models import Channel, ChannelStatus, RoomModel
 from conflua.domain.rooms.text import NulFreeText
 
 
@@ -45,6 +46,19 @@ class ArchiveChannel(RoomModel):
         return value
 
 
+class UnarchiveChannel(RoomModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: ChannelName | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _reject_explicit_null_name(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Channel name cannot be null")
+        return value
+
+
 class CreateChannel(UpdateChannel):
     channel_id: ChannelId
     use_worktree: bool = False
@@ -62,6 +76,15 @@ class ResolvedChannelRoom(RoomModel):
 class ChannelSnapshot(RoomMetadata, MessagePage):
     channel_id: str
     working_path: str
+    status: ChannelStatus = "active"
+    archived_at: datetime | None = None
 
 
-__all__ = ["ArchiveChannel", "Channel", "ChannelSnapshot", "CreateChannel", "UpdateChannel"]
+__all__ = [
+    "ArchiveChannel",
+    "Channel",
+    "ChannelSnapshot",
+    "CreateChannel",
+    "UnarchiveChannel",
+    "UpdateChannel",
+]

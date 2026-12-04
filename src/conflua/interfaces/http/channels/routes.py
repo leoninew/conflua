@@ -9,6 +9,7 @@ from conflua.application.dto.channels import (
     ChannelSnapshot,
     CreateChannel,
     IssuedChannelId,
+    UnarchiveChannel,
     UpdateChannel,
 )
 from conflua.application.dto.rooms import (
@@ -18,6 +19,7 @@ from conflua.application.dto.rooms import (
     RoomEventPage,
     RoomMetadata,
 )
+from conflua.domain.rooms.models import ChannelListStatus
 from conflua.domain.rooms.text import NulFreeText
 from conflua.interfaces.http.channels.dependencies import (
     ChannelArchiveServiceDependency,
@@ -36,8 +38,17 @@ router = APIRouter(tags=["channel"])
 
 
 @router.get("/room/{room_id}/channel")
-def list_channels(room_id: ChannelId, queries: ChannelQueriesDependency) -> list[Channel]:
-    return queries.channels(room_id)
+def list_channels(
+    room_id: ChannelId,
+    response: Response,
+    queries: ChannelQueriesDependency,
+    status: Annotated[ChannelListStatus, Query()] = "active",
+    keyword: Annotated[NulFreeText | None, Query(max_length=200)] = None,
+    limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+) -> list[Channel]:
+    items, total = queries.channels_summary(room_id, status=status, keyword=keyword, limit=limit)
+    response.headers["X-Conflua-Total-Count"] = str(total)
+    return items
 
 
 @router.post("/room/{room_id}/channel/issue-id")
@@ -104,6 +115,20 @@ def archive_channel(
     )
 
 
+@router.post("/channel/{channel_id}/unarchive")
+def unarchive_channel(
+    channel_id: ChannelId,
+    service: ChannelServiceDependency,
+    request: UnarchiveChannel | None = None,
+) -> Channel:
+    room_id = service.resolve_room_id(channel_id)
+    return service.unarchive(
+        room_id,
+        channel_id,
+        name=request.name if request else None,
+    )
+
+
 @router.get("/channel/{channel_id}/snapshot")
 def get_channel_snapshot(
     channel_id: ChannelId,
@@ -130,6 +155,8 @@ def get_channel_snapshot(
             **snapshot.model_dump(),
             channel_id=channel.id,
             working_path=channel.working_path,
+            status=channel.status,
+            archived_at=channel.archived_at,
         ),
     )
 

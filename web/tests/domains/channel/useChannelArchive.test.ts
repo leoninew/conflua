@@ -64,9 +64,9 @@ describe("channel archive confirmation", () => {
     return { archive, roomId, current, locked };
   }
 
-  it("offers archiving only for active non-default channels other than the current one", () => {
+  it("offers archiving for active non-default channels, including the selected one", () => {
     expect(canArchiveChannel(channel(), DEFAULT_CHANNEL_ID)).toBe(true);
-    expect(canArchiveChannel(channel(), "channel-api")).toBe(false);
+    expect(canArchiveChannel(channel(), "channel-api")).toBe(true);
     expect(canArchiveChannel(channel({ isDefault: true }), DEFAULT_CHANNEL_ID)).toBe(false);
     expect(canArchiveChannel(channel({ status: "archived" }), DEFAULT_CHANNEL_ID)).toBe(false);
     expect(canArchiveChannel(channel({ archivedAt: "2026-11-17" }), DEFAULT_CHANNEL_ID)).toBe(
@@ -89,7 +89,7 @@ describe("channel archive confirmation", () => {
     expect(archiveChannel).not.toHaveBeenCalled();
   });
 
-  it("confirms once, hides the archived channel and closes the dialog", async () => {
+  it("archives the selected channel in place and closes the dialog after confirmation", async () => {
     let finish!: (value: Channel) => void;
     vi.mocked(archiveChannel).mockImplementation(
       () =>
@@ -97,14 +97,20 @@ describe("channel archive confirmation", () => {
           finish = resolve;
         }),
     );
-    const { archive } = controller();
+    const { archive, current } = controller();
+    current.value = "channel-api";
     archive.open(channel());
     const result = archive.confirm("Finished API");
     expect(archive.busy.value).toBe(true);
     expect(await archive.confirm("Finished API")).toBe(false);
     archive.close();
     expect(archive.target.value).toBeDefined();
-    finish(channel({ name: "Finished API", status: "archived" }));
+    const archived = channel({
+      name: "Finished API",
+      status: "archived",
+      archivedAt: "2026-12-04T12:00:00Z",
+    });
+    finish(archived);
 
     expect(await result).toBe(true);
     expect(archiveChannel).toHaveBeenCalledOnce();
@@ -114,6 +120,8 @@ describe("channel archive confirmation", () => {
     expect(archive.busy.value).toBe(false);
     expect(archive.target.value).toBeUndefined();
     expect(archive.partialResult.value).toBeNull();
+    expect(current.value).toBe(archived.id);
+    expect(useChannelsStore().channel("room", archived.id)).toEqual(archived);
     expect(
       useChannelsStore()
         .activeChannels("room")
@@ -132,7 +140,7 @@ describe("channel archive confirmation", () => {
     });
   });
 
-  it("retains the dialog with partialResult and marks channel archived when session close fails", async () => {
+  it("keeps the partial result visible when the selected channel was archived", async () => {
     const archived = channel({ name: "Finished API", status: "archived" });
     const partial = {
       channelId: "channel-api",
@@ -154,13 +162,15 @@ describe("channel archive confirmation", () => {
         channelArchivePartial: partial,
       }),
     );
-    const { archive } = controller();
+    const { archive, current } = controller();
+    current.value = archived.id;
     archive.open(channel());
 
     expect(await archive.confirm("Finished API", true)).toBe(false);
     expect(archive.target.value?.id).toBe("channel-api");
     expect(archive.partialResult.value).toEqual(partial);
     expect(archive.error.value?.key).toBe("errors.channel_archive_partial");
+    expect(current.value).toBe(archived.id);
     expect(
       useChannelsStore()
         .activeChannels("room")
@@ -195,9 +205,7 @@ describe("channel archive confirmation", () => {
     expect(archive.target.value).toBeUndefined();
     expect(await archive.confirm("API")).toBe(false);
     archive.open(channel());
-    expect(archive.target.value).toBeUndefined();
-    current.value = DEFAULT_CHANNEL_ID;
-    archive.open(channel());
+    expect(archive.target.value?.id).toBe("channel-api");
     roomId.value = "other-room";
     expect(await archive.confirm("API")).toBe(false);
     expect(archiveChannel).not.toHaveBeenCalled();

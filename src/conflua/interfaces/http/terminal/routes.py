@@ -16,7 +16,7 @@ from conflua.application.errors.terminal import (
     TerminalUnavailableError,
 )
 from conflua.application.terminal.ports import TerminalSubscription
-from conflua.domain.rooms.errors import RoomNotFoundError
+from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
 from conflua.interfaces.http.terminal.dependencies import (
     TerminalServiceDependency,
     resolve_terminal_room_id,
@@ -41,6 +41,8 @@ async def stream_member_terminal(
             opened = await run_in_threadpool(service.open, room_id, channel_id, member_id)
         except RoomNotFoundError as exc:
             await _send_error(websocket, exc.code, str(exc), 4404)
+        except RoomConflictError as exc:
+            await _send_error(websocket, exc.code, str(exc), 4409)
         except MemberTerminalUnsupportedError as exc:
             await _send_error(websocket, exc.code, str(exc), 4400)
         except TerminalCapacityExceededError as exc:

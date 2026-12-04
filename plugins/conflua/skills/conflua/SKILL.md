@@ -23,7 +23,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 
 优先使用已连接的 Conflua MCP，也可使用 `conflua` CLI。CLI 默认输出文本，需机器读取 `{requestId, data|error}` 时显式加 `-o json`（可放命令路径前或末尾）。Skill 不注册额外工具，目录以 `tools/list` 为准；更新插件后重开会话生效。
 
-`channel_list(room_id)` 发现频道；catalog 的 `workspacePath` 是房间规范目录，`workingPath` 才是频道执行目录（`rawWorkspacePath` 仅用于查看/编辑）。普通频道沿用房间目录，仅 worktree 频道保存独立目录。同一会话可加入多频道，但在同一频道只能绑定一个活动成员。消息 `seq` 在各频道内独立递增；成员、消息、队列和图片均以频道为范围。
+`channel_list(room_id, status="active", keyword=None, limit=None)` 发现频道（`status` 可选 `"active"`、`"archived"` 或 `"all"`，默认 `"active"`，支持按名称关键词和数量上限筛选）；catalog 的 `workspacePath` 是房间规范目录，`workingPath` 才是频道执行目录（`rawWorkspacePath` 仅用于查看/编辑）。普通频道沿用房间目录，仅 worktree 频道保存独立目录。同一会话可加入多频道，但在同一频道只能绑定一个活动成员。消息 `seq` 在各频道内独立递增；成员、消息、队列和图片均以频道为范围。
 
 ## 管理成员与智能体会话
 
@@ -110,7 +110,7 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 
 通过 `channel_list(room_id)` 按 `isDefault: true` 找默认频道，用 `member_catalog(channel_id=CH)` 找 `kind: "human"` 的“用户”真实 ID。`channel_create`（MCP 与 CLI 均）自动领号并创建一次；结果未知时用 `error.channelId` 调 `channel_get` 核对，勿重复创建或自动清 Git 目录。
 
-`channel_archive` 只归档非默认频道，保留记录与目录。默认 `close_session=True`，关闭已无活跃频道绑定的关联会话。传 `close_session=False`（CLI `--no-close-session`）可保留会话。
+`channel_archive` 只归档非默认频道，保留记录与目录。默认 `close_session=True`，关闭已无活跃频道绑定的关联会话。传 `close_session=False`（CLI `--no-close-session`）可保留会话。已归档频道处于只读态（常规频道写操作与运行时会话查询返回 `channel_archived`，编辑频道元数据沿用兼容码 `channel_unavailable`），即使原 worktree 目录已移除仍可读取历史消息与任务；可用 `channel_delete` 直接软删除，或用 `channel_unarchive`（可选传 `name` 避开重名冲突）恢复为活跃状态（worktree 目录缺失时禁止恢复，返回 `channel_directory_missing`；恢复不会自动复活旧会话）。
 
 返回 `channel_archive_partial` 且 `outcome: partial` 时，频道已归档。按 `sessionCloseFailures` 逐个排查，`unknown` 先用 `session_get` 核对原会话。保持频道归档状态，单独处理未关闭的会话。
 
@@ -122,8 +122,8 @@ conflua member bind "$MEMBER_ID" --channel-id "$CHANNEL" --session-id "$SESSION_
 | --- | --- | --- |
 | 列出、创建与更新聊天室 | `room_list/create/update` | `conflua room list/create/update` |
 | 删除聊天室 | `room_delete(room_id=ROOM, close_session=True\|False)` | `conflua room delete ROOM [--no-close-session]` |
-| 频道生命周期与清理 | `channel_list/get/create/update/delete/clear` | `conflua channel list/create ROOM`，`get/update/delete CH`，`clear/snapshot/metadata/activity/events --channel-id CH` |
-| 归档非默认频道 | `channel_archive(channel_id=CH, close_session=True\|False)` | `conflua channel archive CH [--no-close-session]` |
+| 频道生命周期与清理 | `channel_list(room_id=ROOM, status=..., keyword=..., limit=...)` / `channel_get/create/update/delete/clear` | `conflua channel list ROOM [--status active\|archived\|all] [--keyword TEXT] [--limit N]`、`create ROOM`，`get/update/delete CH`，`clear/snapshot/metadata/activity/events --channel-id CH` |
+| 归档 / 恢复非默认频道 | `channel_archive(channel_id=CH, close_session=True\|False)` / `channel_unarchive(channel_id=CH, name=...)` | `conflua channel archive CH [--no-close-session]` / `conflua channel unarchive CH [--name NAME]` |
 | 同伴与自身可见上下文 | `member_catalog` / `member_context(message_id\|message_seq\|keyword\|before_seq\|after_seq)` | `conflua member catalog/context --channel-id CH` |
 | 查频道消息 / 单条与历史投递 | `message_list` / `message_get(message_id\|message_seq)`（含完整 `deliveries`） | `conflua message list/get [ID \| --message-seq SEQ]/updates --channel-id CH`、`delivery list/get` |
 | 队列查询 / 清空 / 删单条 | `queue_list` / `queue_clear(clear_codex=...)` / `queue_delete(message_id\|message_seq)` | `conflua queue list/clear [--clear-codex]/delete [ID \| --message-seq SEQ]` |

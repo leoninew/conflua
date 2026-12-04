@@ -12,6 +12,11 @@ def validate_channel_editable(channel: Channel) -> None:
         raise RoomConflictError("默认频道不能编辑", code="default_channel_read_only")
 
 
+def require_active_channel(channel: Channel) -> None:
+    if channel.status == "archived":
+        raise RoomConflictError("频道已归档，当前为只读", code="channel_archived")
+
+
 def rename_channel(channel: Channel, name: str, description: str) -> Channel:
     validate_channel_editable(channel)
     updated = channel.model_copy(deep=True)
@@ -40,6 +45,26 @@ def archive_channel(
         updated.name = name
     updated.status = "archived"
     updated.archived_at = at
+    return updated
+
+
+def unarchive_channel(
+    channel: Channel,
+    *,
+    name: str | None = None,
+    existing_names: Sequence[str] = (),
+) -> Channel:
+    if channel.status == "active":
+        if name is not None and name != channel.name:
+            raise RoomConflictError("频道已恢复", code="channel_unavailable")
+        return channel.model_copy(deep=True)
+    target_name = name if name is not None else channel.name
+    if target_name in existing_names:
+        raise RoomConflictError("频道名称已存在", code="channel_name_conflict")
+    updated = channel.model_copy(deep=True)
+    updated.name = target_name
+    updated.status = "active"
+    updated.archived_at = None
     return updated
 
 

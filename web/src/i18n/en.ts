@@ -202,6 +202,19 @@ export default {
     roomName: "Room name",
   },
   channel: {
+    archived: "Archived",
+    archivedCount: "Archived ({count})",
+    filterArchived: "Search archived channels",
+    noArchivedMatches: "No matching archived channels",
+    archivedAtNotice: "Archived on {time}",
+    archivedRestoreSeparator: ", ",
+    readonly: "Archived · Read only",
+    unarchive: "Restore channel",
+    restoreAction: "Restore",
+    restoreNameConflict:
+      "An active channel already uses this name. Choose another name to restore this channel.",
+    restoreDirectoryMissing:
+      "The worktree directory is missing. Restore the directory before restoring this channel.",
     label: "Channels",
     navigation: "Room channels",
     switch: "Switch to channel: {name}",
@@ -209,7 +222,7 @@ export default {
     archive: "Archive",
     archiveNamed: "Archive channel: {name}",
     archiveTitle: "Archive channel",
-    archiveConfirm: "The channel will be hidden from the list. Its contents will be kept.",
+    archiveConfirm: "The channel will move to Archived. Its history will be available to read.",
     archiveCloseSessions: "Close sessions not bound to other active channels",
     archivedPartial:
       "Channel archived, but some linked sessions could not be closed. Check their status below.",
@@ -356,6 +369,7 @@ export default {
   },
   notice: {
     channelArchived: "Channel archived.",
+    channelRestored: "Channel restored.",
     roomCreated: "Room created.",
     roomRenamed: "Room updated.",
     roomDeleted: "Room deleted.",
@@ -480,6 +494,8 @@ export default {
     channel_creation_conflict: "Channel creation parameters do not match.",
     channel_not_found: "Channel not found.",
     channel_unavailable: "This channel is unavailable.",
+    channel_archived: "This channel is archived and read only.",
+    channelUnarchive: "Could not restore the channel. Try again.",
     channel_directory_missing: "The channel working directory is missing.",
     channel_required: "Specify the channel this session belongs to.",
     channel_operation_busy: "A channel operation is in progress. Try again later.",

@@ -10,8 +10,10 @@ from conflua.domain.rooms.models.inline import InlineImage, InlineSkill
 from conflua.domain.rooms.models.messages import Message, MessageGroupMention
 from conflua.domain.rooms.models.rooms import (
     AGENT_RUNTIMES,
+    CHANNEL_LIST_STATUSES,
     AgentRuntime,
     Channel,
+    ChannelListStatus,
     ChannelStatus,
     Member,
     MemberGroup,
@@ -24,10 +26,12 @@ from conflua.domain.rooms.models.tasks import Task, TaskStatus
 
 __all__ = [
     "AGENT_RUNTIMES",
+    "CHANNEL_LIST_STATUSES",
     "AgentRuntime",
     "CapabilityReference",
     "CapabilityReferenceModel",
     "Channel",
+    "ChannelListStatus",
     "ChannelStatus",
     "Delivery",
     "InlineImage",

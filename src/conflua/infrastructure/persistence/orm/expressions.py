@@ -86,7 +86,9 @@ def _postgresql_substring_position(
     return f"strpos({compiler.process(element.clauses, **kwargs)})"
 
 
-def literal_contains(value: ColumnElement[str], keyword: str) -> ColumnElement[bool]:
+def literal_contains(
+    value: ColumnElement[str], keyword: str | ColumnElement[str]
+) -> ColumnElement[bool]:
     return _SubstringPosition(value, keyword) > 0
 
 

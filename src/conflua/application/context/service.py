@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 
 from conflua.application.dto.context import ContextMessage, ContextQuery, ContextResult
-from conflua.application.persistence import Repositories, enrich_messages, resolve_channel
+from conflua.application.persistence import Repositories, enrich_messages, resolve_active_channel
 from conflua.application.transactions import RepositoryScope
 from conflua.domain.identifiers import new_tsid
 from conflua.domain.rooms.errors import RoomNotFoundError
@@ -15,7 +15,7 @@ class ContextService:
 
     def provide(self, room_id: str, member_id: str, request: ContextQuery) -> ContextResult:
         with self.scope.write() as repos:
-            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            room, channel = resolve_active_channel(repos, room_id, self.channel_id)
             repos.channels.working_path(room.id, channel.id, workspace_path=room.workspace_path)
             if repos.members.get_member(room.id, channel.id, member_id) is None:
                 raise RoomNotFoundError("聊天室成员不存在", code="member_not_found")

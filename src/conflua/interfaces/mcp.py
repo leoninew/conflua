@@ -58,6 +58,7 @@ WRITE_TOOLS = frozenset(
         "room_delete",
         "channel_create",
         "channel_archive",
+        "channel_unarchive",
         "channel_update",
         "channel_delete",
         "channel_clear",
@@ -99,6 +100,7 @@ UNSCOPED_TOOLS = frozenset(
         "channel_get",
         "channel_create",
         "channel_archive",
+        "channel_unarchive",
         "channel_update",
         "channel_delete",
         "session_create",
@@ -204,6 +206,7 @@ class ConfluaMCPServer(MCPServer[None]):
             "preferences_apply_codex_proxy",
             "queue_clear",
             "channel_archive",
+            "channel_unarchive",
             "room_delete",
             "channel_skills",
             "member_mcp",
@@ -253,9 +256,12 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             "Use member_catalog to discover your room, workingPath, identity and active peers "
             "(including the human member named 用户), and member_tree to inspect groups and all "
             "members. "
-            "Use channel_list to discover channels; pass channel_id explicitly for channel "
-            "operations. channel_create issues a channel ID automatically when omitted; for an "
-            "unknown outcome, inspect error.channelId with channel_get instead of creating again. "
+            "Use channel_list to discover channels (pass status=active|archived|all); pass "
+            "channel_id explicitly for channel operations. Archived channels are read-only until "
+            "restored with channel_unarchive (supports optional name; worktree channels with "
+            "missing directories cannot be restored). channel_create issues a channel ID "
+            "automatically when omitted; for an unknown outcome, inspect error.channelId with "
+            "channel_get instead of creating again. "
             "Use preferences_get and preferences_update to read or configure language, theme, "
             "user_name, and runtime executable paths, permission modes, allowed models and "
             "HTTPS_PROXY. Pass an empty user_name to restore the default display name. "

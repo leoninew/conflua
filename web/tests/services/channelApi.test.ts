@@ -6,10 +6,12 @@ import {
   archiveChannel,
   createChannel,
   deleteChannel,
+  fetchArchivedChannels,
   fetchChannel,
   fetchChannelMessageHeadsSummary,
   fetchChannels,
   issueChannelId,
+  unarchiveChannel,
   updateChannel,
 } from "@/services/channelApi";
 
@@ -143,6 +145,34 @@ describe("channel API", () => {
     });
   });
 
+  it.each([{}, { name: "Restored API" }])(
+    "restores the channel using the supplied fields %j",
+    async (options) => {
+      const restored = {
+        id: "ch/api",
+        name: options.name ?? "API",
+        status: "active",
+        archivedAt: null,
+      };
+      const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+        config,
+        data: restored,
+        headers: { "content-type": "application/json" },
+        status: 200,
+        statusText: "OK",
+      }));
+      apiClient.defaults.adapter = adapter;
+      await expect(unarchiveChannel("room", restored.id, options)).resolves.toEqual(restored);
+      expect(adapter).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "post",
+          url: "/api/channel/ch%2Fapi/unarchive",
+          data: JSON.stringify(options),
+        }),
+      );
+    },
+  );
+
   it("applies fast, runtime, and batchRuntime timeout profiles across channel endpoints", async () => {
     const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
       config,
@@ -153,10 +183,34 @@ describe("channel API", () => {
     }));
     apiClient.defaults.adapter = adapter as AxiosAdapter;
 
-    await fetchChannels("room-1");
+    await fetchChannels("room-1", { status: "all" });
     expect(adapter).toHaveBeenLastCalledWith(
-      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast, params: { status: "all" } }),
     );
+
+    const archivedAdapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: [{ id: "ch-arch", name: "1203 Feature", status: "archived" }],
+      headers: {
+        "content-type": "application/json",
+        "x-conflua-total-count": "10",
+      },
+      status: 200,
+      statusText: "OK",
+    }));
+    apiClient.defaults.adapter = archivedAdapter as AxiosAdapter;
+    await expect(fetchArchivedChannels("room-1", { keyword: "1203", limit: 5 })).resolves.toEqual({
+      channels: [{ id: "ch-arch", name: "1203 Feature", status: "archived" }],
+      total: 10,
+    });
+    expect(archivedAdapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "get",
+        url: "/api/room/room-1/channel",
+        params: { status: "archived", keyword: "1203", limit: 5 },
+      }),
+    );
+    apiClient.defaults.adapter = adapter as AxiosAdapter;
 
     await fetchChannel("room-1", "ch-1");
     expect(adapter).toHaveBeenLastCalledWith(

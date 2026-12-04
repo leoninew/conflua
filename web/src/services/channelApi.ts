@@ -65,9 +65,51 @@ function channelPath(channelId: string): string {
   return `/api/channel/${encodeURIComponent(channelId)}`;
 }
 
-export async function fetchChannels(roomId: string, signal?: AbortSignal): Promise<Channel[]> {
-  const { data } = await apiClient.get<Channel[]>(channelBase(roomId), { signal });
+export type ChannelListQuery = {
+  status?: ChannelStatus | "all";
+  keyword?: string;
+  limit?: number;
+  signal?: AbortSignal;
+};
+
+export type ArchivedChannelsPage = {
+  channels: Channel[];
+  total: number;
+};
+
+export async function fetchChannels(
+  roomId: string,
+  { status, keyword, limit, signal }: ChannelListQuery = {},
+): Promise<Channel[]> {
+  const { data } = await apiClient.get<Channel[]>(channelBase(roomId), {
+    params: {
+      ...(status !== undefined ? { status } : {}),
+      ...(keyword ? { keyword } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    },
+    signal,
+  });
   return data;
+}
+
+export async function fetchArchivedChannels(
+  roomId: string,
+  { keyword, limit = 5, signal }: Omit<ChannelListQuery, "status"> = {},
+): Promise<ArchivedChannelsPage> {
+  const response = await apiClient.get<Channel[]>(channelBase(roomId), {
+    params: {
+      status: "archived",
+      ...(keyword ? { keyword } : {}),
+      limit,
+    },
+    signal,
+  });
+  const header = response.headers?.["x-conflua-total-count"];
+  const parsed = typeof header === "string" ? Number.parseInt(header, 10) : Number.NaN;
+  return {
+    channels: response.data,
+    total: Number.isFinite(parsed) && parsed >= 0 ? parsed : response.data.length,
+  };
 }
 
 export async function createChannel(roomId: string, request: CreateChannel): Promise<Channel> {
@@ -98,6 +140,15 @@ export async function fetchChannel(
 
 export async function deleteChannel(_roomId: string, channelId: string): Promise<void> {
   await apiClient.delete(channelPath(channelId));
+}
+
+export async function unarchiveChannel(
+  _roomId: string,
+  channelId: string,
+  options: { name?: string } = {},
+): Promise<Channel> {
+  const { data } = await apiClient.post<Channel>(`${channelPath(channelId)}/unarchive`, options);
+  return data;
 }
 
 export type ArchiveChannelOptions = {

@@ -1,5 +1,6 @@
 import { ApiClientError, HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 import type { SessionBinding } from "@/services/api";
+import type { ChannelStatus } from "@/services/channelApi";
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
 
 export type AgentRuntime = "codex" | "antigravity" | "grok" | "claude";
@@ -218,7 +219,11 @@ export type MessagePage = {
   hasNewer: boolean;
 };
 
-export type RoomSnapshot = RoomMetadata & MessagePage;
+export type RoomSnapshot = RoomMetadata &
+  MessagePage & {
+    status?: ChannelStatus;
+    archivedAt?: string | null;
+  };
 export type ChannelRoomSnapshot = RoomSnapshot & {
   channelId: string;
   workingPath: string;

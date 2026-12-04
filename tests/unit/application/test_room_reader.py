@@ -1,10 +1,15 @@
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from conflua.application.context.queries import ContextReader
 from conflua.application.dto.rooms import RoomActivity, RoomSummary
 from conflua.application.rooms.queries import RoomReader
+from conflua.application.tasks.ports import TaskRepository
+from conflua.application.tasks.service import TaskService
 from conflua.domain.rooms.errors import RoomNotFoundError
+from conflua.domain.rooms.models import Channel
 
 
 def test_snapshot_reads_metadata_and_filtered_messages_in_one_repository_scope(
@@ -103,3 +108,42 @@ def test_channel_message_heads_summary_reports_active_agent_session_flag(
     repositories.members.has_active_agent_sessions.return_value = True
     _heads, has_active_after = RoomReader(room_scope).channel_message_heads_summary()
     assert has_active_after is True
+
+
+def test_archived_worktree_reads_do_not_check_working_path_directory(
+    room_scope: MagicMock, repositories: Mock
+) -> None:
+    archived = Channel(
+        id="channel-archived",
+        room_id="conflua",
+        name="Archived Worktree",
+        description="",
+        working_path="d:/missing-worktree-dir",
+        is_default=False,
+        status="archived",
+        workspace_kind="worktree",
+        archived_at=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    repositories.channels.channel.side_effect = None
+    repositories.channels.channel.return_value = archived
+    repositories.tasks = Mock(spec=TaskRepository)
+    repositories.tasks.list_tasks.return_value = []
+    repositories.deliveries.active_message_ids.return_value = []
+
+    reader = RoomReader(room_scope, channel_id="channel-archived")
+    assert reader.snapshot("conflua").room.id == "conflua"
+    assert reader.metadata("conflua").room.id == "conflua"
+    assert reader.activity("conflua").event_id == 0
+    assert reader.member_tree("conflua").groups == []
+    assert reader.events("conflua", 0).events == []
+    assert reader.queue("conflua").messages == []
+    assert reader.page("conflua").messages == []
+    assert (
+        ContextReader(room_scope, "channel-archived").catalog("conflua", "user").working_path
+        == "d:/missing-worktree-dir"
+    )
+    assert (
+        TaskService(room_scope, MagicMock(), channel_id="channel-archived").list_tasks("conflua")
+        == []
+    )
+    repositories.channels.working_path.assert_not_called()

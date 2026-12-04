@@ -690,6 +690,10 @@
 .app-input-control::placeholder {
   color: hsl(var(--muted-foreground));
 }
+.app-input-control::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
 .app-input.is-multiline .app-input-control {
   min-height: 88px;
   max-height: 190px;

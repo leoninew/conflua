@@ -16,7 +16,7 @@ from conflua.application.persistence import (
     Repositories,
     build_metadata,
     load_room_state,
-    resolve_channel,
+    resolve_active_channel,
     save_room_state,
 )
 from conflua.application.transactions import OperationGuard, RepositoryScope
@@ -118,7 +118,7 @@ class RoomService:
 
     def clear_room(self, room_id: str, driver: SessionDriver) -> ClearedRoom:
         with self.scope.read() as repos:
-            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            room, channel = resolve_active_channel(repos, room_id, self.channel_id)
             members = repos.members.list_members(room.id, channel.id)
             bindings = active_session_bindings(members)
         unavailable: set[str] = set()
@@ -138,7 +138,7 @@ class RoomService:
                 if session_id not in reachable
             }
         with self.scope.write() as repos:
-            state = load_room_state(repos, room_id, self.channel_id)
+            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
             original = deepcopy(state)
             now = datetime.now(UTC)
             removed_members = 0

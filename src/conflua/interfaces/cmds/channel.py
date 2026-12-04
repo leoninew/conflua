@@ -2,7 +2,12 @@ from typing import cast
 
 import click
 
-from conflua.domain.rooms.models import AGENT_RUNTIMES, AgentRuntime
+from conflua.domain.rooms.models import (
+    AGENT_RUNTIMES,
+    CHANNEL_LIST_STATUSES,
+    AgentRuntime,
+    ChannelListStatus,
+)
 from conflua.interfaces.client import ConfluaClient
 from conflua.interfaces.cmds._options import channel_id_option, validate_keyword
 from conflua.interfaces.dto import ApiResult
@@ -15,9 +20,26 @@ def channel_commands() -> None:
 
 @channel_commands.command("list", help="列出指定聊天室的频道")
 @click.argument("room_id")
+@click.option(
+    "--status",
+    type=click.Choice(CHANNEL_LIST_STATUSES),
+    default="active",
+    show_default=True,
+    help="按频道状态筛选",
+)
+@click.option("--keyword", default=None, callback=validate_keyword, help="按频道名称关键词筛选")
+@click.option("--limit", type=click.IntRange(1, 200), default=None, help="最多返回的频道数量")
 @click.pass_obj
-def channel_list(client: ConfluaClient, room_id: str) -> ApiResult:
-    return client.channel_list(room_id)
+def channel_list(
+    client: ConfluaClient,
+    room_id: str,
+    status: str,
+    keyword: str | None,
+    limit: int | None,
+) -> ApiResult:
+    return client.channel_list(
+        room_id, status=cast(ChannelListStatus, status), keyword=keyword, limit=limit
+    )
 
 
 @channel_commands.command("create", help="在指定聊天室创建频道")
@@ -50,6 +72,14 @@ def channel_get(client: ConfluaClient, channel_id: str) -> ApiResult:
 @click.pass_obj
 def channel_archive(client: ConfluaClient, channel_id: str, close_session: bool) -> ApiResult:
     return client.channel_archive(channel_id, close_session=close_session)
+
+
+@channel_commands.command("unarchive", help="恢复已归档的非默认频道")
+@click.argument("channel_id")
+@click.option("--name", default=None, help="恢复时可选指定新的频道名称")
+@click.pass_obj
+def channel_unarchive(client: ConfluaClient, channel_id: str, name: str | None) -> ApiResult:
+    return client.channel_unarchive(channel_id, name=name)
 
 
 @channel_commands.command("update", help="修改频道名称和描述")

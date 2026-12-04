@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  fetchArchivedChannels,
   fetchChannelMessageHeadsSummary,
   fetchChannels,
   type Channel,
@@ -12,6 +13,7 @@ import { useNavigationActivity } from "@/stores/navigationActivity";
 import { roomFixture } from "../fixtures/room";
 
 vi.mock("@/services/channelApi", () => ({
+  fetchArchivedChannels: vi.fn(),
   fetchChannelMessageHeadsSummary: vi.fn(),
   fetchChannels: vi.fn(),
 }));
@@ -27,6 +29,7 @@ const summary = (heads: ReturnType<typeof head>[], hasActiveAgents = true) => ({
 });
 
 beforeEach(() => {
+  vi.mocked(fetchArchivedChannels).mockResolvedValue({ channels: [], total: 0 });
   const data = new Map<string, string>();
   vi.stubGlobal("window", {
     localStorage: {

@@ -23,6 +23,8 @@ def test_image_round_trip_uses_the_explicit_tsid_scope(tmp_path: Path) -> None:
     result = service.read(room_id, uploaded.id)
     (reference,) = inline_images(uploaded.markdown, room_id, channel_id)
 
+    queries.require_active_channel.assert_called_once_with(room_id)
+    queries.metadata.assert_called_once_with(room_id)
     assert uploaded.url == f"/api/channel/{channel_id}/image/{uploaded.id}"
     assert (
         result.path

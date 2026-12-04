@@ -5,7 +5,7 @@ from conflua.application.dto.groups import CreateMemberGroup, UpdateMemberGroup
 from conflua.application.persistence import (
     Repositories,
     load_room_state,
-    resolve_channel,
+    resolve_active_channel,
     save_room_state,
 )
 from conflua.application.transactions import OperationGuard, RepositoryScope
@@ -52,7 +52,7 @@ class MemberGroupService:
 
     def create(self, room_id: str, request: CreateMemberGroup) -> MemberGroup:
         with self.guard.room(room_id), self.scope.write() as repos:
-            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            room, channel = resolve_active_channel(repos, room_id, self.channel_id)
             groups = active_member_groups(repos, room.id, channel.id)
             validate_group_parent(groups, request.parent_group_id)
             group = MemberGroup(
@@ -69,7 +69,7 @@ class MemberGroupService:
 
     def update(self, room_id: str, group_id: str, request: UpdateMemberGroup) -> MemberGroup:
         with self.guard.room(room_id), self.scope.write() as repos:
-            room, channel = resolve_channel(repos, room_id, self.channel_id)
+            room, channel = resolve_active_channel(repos, room_id, self.channel_id)
             groups = active_member_groups(repos, room.id, channel.id)
             original = require_member_group(groups, group_id)
             group = original.model_copy(update=request.model_dump(exclude_unset=True))
@@ -84,7 +84,7 @@ class MemberGroupService:
         self, room_id: str, group_id: str, *, confirm_contents: bool = False
     ) -> list[Member]:
         with self.guard.room(room_id), self.scope.write() as repos:
-            state = load_room_state(repos, room_id, self.channel_id)
+            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
             groups = active_member_groups(repos, state.room.id, state.channel_id)
             require_member_group(groups, group_id)
             members = active_members(state.members)

@@ -110,7 +110,7 @@ describe("room state", () => {
     store.rooms = [room, { ...room, id: otherId }];
     for (const roomId of [room.id, otherId]) {
       local.setItem(roomCacheKey(roomId, "channels-order"), '["unopened"]');
-      channels.remember(roomId, "unopened");
+      local.setItem(roomCacheKey(roomId, "selected-channel"), JSON.stringify("unopened"));
       channels.loadedRooms[roomCacheKey(roomId, "channels")] = true;
       channels.byRoom[roomCacheKey(roomId, "channels")] = [];
       local.setItem(channelCacheKey(roomId, "unopened", "members-order"), '["member"]');

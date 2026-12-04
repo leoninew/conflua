@@ -514,3 +514,148 @@ def test_task_history_retains_member_references_when_scope_is_soft_deleted(
     repos.rooms.mark_deleted("room", NOW)
     session.expire_all()
     assert repos.tasks.list_tasks("room", "main") == [task]
+
+
+def test_channel_status_queries_ordering_soft_delete_and_unarchive(session: Session) -> None:
+    repos = SQLAlchemyRepositories(session)
+    session.add_all(
+        [
+            ChannelRecord(
+                room_id="other-room",
+                id="arch-older",
+                name="arch-older",
+                is_default=False,
+                status="archived",
+                workspace_kind="existing",
+                archived_at=NOW,
+            ),
+            ChannelRecord(
+                room_id="other-room",
+                id="arch-tie-a",
+                name="arch-tie-a",
+                is_default=False,
+                status="archived",
+                workspace_kind="existing",
+                archived_at=NOW + timedelta(minutes=5),
+            ),
+            ChannelRecord(
+                room_id="other-room",
+                id="arch-tie-z",
+                name="arch-tie-z",
+                is_default=False,
+                status="archived",
+                workspace_kind="existing",
+                archived_at=NOW + timedelta(minutes=5),
+            ),
+            ChannelRecord(
+                room_id="other-room",
+                id="arch-chinese",
+                name="1203 归档测试",
+                is_default=False,
+                status="archived",
+                workspace_kind="existing",
+                archived_at=NOW + timedelta(minutes=2),
+            ),
+            ChannelRecord(
+                room_id="other-room",
+                id="deleted-arch",
+                name="deleted-arch",
+                is_default=False,
+                status="archived",
+                workspace_kind="existing",
+                archived_at=NOW + timedelta(minutes=10),
+                is_deleted=True,
+                deleted_at=NOW + timedelta(minutes=11),
+            ),
+        ]
+    )
+    session.flush()
+
+    assert [
+        ch.id
+        for ch in repos.channels.list_active("other-room", workspace_path="/workspace/other-room")
+    ] == ["main"]
+    assert [
+        ch.id
+        for ch in repos.channels.list_archived("other-room", workspace_path="/workspace/other-room")
+    ] == ["arch-tie-z", "arch-tie-a", "arch-chinese", "arch-older"]
+    assert repos.channels.count_archived("other-room") == 4
+    assert repos.channels.count_by_status("other-room", status="all") == 5
+    assert [
+        ch.id
+        for ch in repos.channels.list_by_status(
+            "other-room", workspace_path="/workspace/other-room", status="all", limit=1
+        )
+    ] == ["main"]
+    assert [
+        ch.id
+        for ch in repos.channels.list_archived(
+            "other-room", workspace_path="/workspace/other-room", limit=2
+        )
+    ] == ["arch-tie-z", "arch-tie-a"]
+    assert [
+        ch.id
+        for ch in repos.channels.list_archived(
+            "other-room", workspace_path="/workspace/other-room", keyword="TIE", limit=5
+        )
+    ] == ["arch-tie-z", "arch-tie-a"]
+    assert repos.channels.count_archived("other-room", keyword="TIE") == 2
+    assert [
+        ch.id
+        for ch in repos.channels.list_archived(
+            "other-room", workspace_path="/workspace/other-room", keyword="归档", limit=5
+        )
+    ] == ["arch-chinese"]
+    assert repos.channels.count_archived("other-room", keyword="归档") == 1
+    assert [
+        ch.id
+        for ch in repos.channels.list_by_status(
+            "other-room",
+            workspace_path="/workspace/other-room",
+            status="all",
+            keyword="  ARCH  ",
+            limit=2,
+        )
+    ] == ["arch-tie-z", "arch-tie-a"]
+    assert repos.channels.count_by_status("other-room", status="all", keyword="  ARCH  ") == 3
+    assert [
+        ch.id
+        for ch in repos.channels.list_by_status(
+            "other-room",
+            workspace_path="/workspace/other-room",
+            status="all",
+            keyword="   ",
+            limit=2,
+        )
+    ] == ["main", "arch-tie-z"]
+    assert [
+        ch.id
+        for ch in repos.channels.list_by_status(
+            "other-room", workspace_path="/workspace/other-room", status="all"
+        )
+    ] == ["main", "arch-tie-z", "arch-tie-a", "arch-chinese", "arch-older"]
+
+    restored = repos.channels.channel(
+        "other-room", "arch-tie-a", workspace_path="/workspace/other-room"
+    ).model_copy(update={"status": "active", "archived_at": None})
+    repos.channels.save(restored)
+    repos.channels.mark_deleted("other-room", "arch-older", NOW + timedelta(minutes=20))
+    session.expire_all()
+
+    assert [
+        ch.id
+        for ch in repos.channels.list_active("other-room", workspace_path="/workspace/other-room")
+    ] == [
+        "main",
+        "arch-tie-a",
+    ]
+    assert [
+        ch.id
+        for ch in repos.channels.list_archived("other-room", workspace_path="/workspace/other-room")
+    ] == ["arch-tie-z", "arch-chinese"]
+    assert [
+        ch.id
+        for ch in repos.channels.list_by_status(
+            "other-room", workspace_path="/workspace/other-room", status="all"
+        )
+    ] == ["main", "arch-tie-a", "arch-tie-z", "arch-chinese"]

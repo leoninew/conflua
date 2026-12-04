@@ -7,11 +7,13 @@ import {
   archiveChannel,
   createChannel,
   deleteChannel,
+  fetchArchivedChannels,
   fetchChannel,
   fetchChannels,
+  unarchiveChannel,
   updateChannel,
 } from "@/services/channelApi";
-import { useChannelsStore } from "@/stores/channels";
+import { ARCHIVED_CHANNEL_LIMIT, useChannelsStore } from "@/stores/channels";
 import { roomCacheKey } from "@/services/cacheKeys";
 
 const DEFAULT_CHANNEL_ID = "0000000000123";
@@ -20,8 +22,10 @@ vi.mock("@/services/channelApi", () => ({
   archiveChannel: vi.fn(),
   createChannel: vi.fn(),
   deleteChannel: vi.fn(),
+  fetchArchivedChannels: vi.fn(),
   fetchChannel: vi.fn(),
   fetchChannels: vi.fn(),
+  unarchiveChannel: vi.fn(),
   updateChannel: vi.fn(),
 }));
 
@@ -43,6 +47,7 @@ function channel(overrides: Partial<Channel> = {}): Channel {
 describe("channel state", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(fetchArchivedChannels).mockResolvedValue({ channels: [], total: 0 });
     setActivePinia(createPinia());
   });
 
@@ -66,23 +71,66 @@ describe("channel state", () => {
     expect(store.entryChannelId("room-2")).toBe(otherDefault.id);
   });
 
-  it("loads channels once and excludes archived channels from selection", async () => {
-    vi.mocked(fetchChannels).mockResolvedValue([
-      channel(),
-      channel({ id: "archived", isDefault: false, status: "archived" }),
-      channel({ id: "deleted", isDefault: false, archivedAt: "2026-01-01T00:00:00Z" }),
-    ]);
+  it("loads active channels plus recent 5 archived channels and supports backend archived search", async () => {
+    const recent = channel({
+      id: "recent",
+      name: "1203 Recent",
+      isDefault: false,
+      status: "archived",
+      archivedAt: "2026-12-01T00:00:00Z",
+    });
+    const archived = channel({
+      id: "archived",
+      name: "1201 Older",
+      isDefault: false,
+      status: "archived",
+      archivedAt: "2026-01-01T00:00:00Z",
+    });
+    const olderMatch = channel({
+      id: "older-match",
+      name: "1203 Deep Archive",
+      isDefault: false,
+      status: "archived",
+      archivedAt: "2025-11-01T00:00:00Z",
+    });
+    vi.mocked(fetchChannels).mockResolvedValue([channel()]);
+    vi.mocked(fetchArchivedChannels)
+      .mockResolvedValueOnce({ channels: [recent, archived], total: 10 })
+      .mockResolvedValueOnce({ channels: [recent, olderMatch], total: 2 });
     const store = useChannelsStore();
 
     await store.load("room-1");
     await store.load("room-1");
 
     expect(fetchChannels).toHaveBeenCalledOnce();
+    expect(fetchChannels).toHaveBeenCalledWith("room-1", {
+      status: "active",
+      signal: expect.any(AbortSignal),
+    });
+    expect(fetchArchivedChannels).toHaveBeenCalledWith("room-1", {
+      limit: ARCHIVED_CHANNEL_LIMIT,
+      signal: expect.any(AbortSignal),
+    });
     expect(store.activeChannels("room-1").map((item) => item.id)).toEqual([DEFAULT_CHANNEL_ID]);
     expect(store.resolveChannelId("room-1", DEFAULT_CHANNEL_ID)).toBe(DEFAULT_CHANNEL_ID);
-    expect(store.resolveChannelId("room-1", "archived")).toBeUndefined();
+    expect(store.archivedChannels("room-1").map((item) => item.id)).toEqual(["recent", "archived"]);
+    expect(store.archivedTotal("room-1")).toBe(10);
+    expect(store.resolveChannelId("room-1", "archived")).toBe("archived");
+    store.remember("room-1", DEFAULT_CHANNEL_ID);
+    store.remember("room-1", "archived");
+    expect(store.preferredChannel("room-1")).toBe(DEFAULT_CHANNEL_ID);
     expect(store.resolveChannelId("room-1", "deleted")).toBeUndefined();
     expect(store.resolveChannelId("room-1", "missing")).toBeUndefined();
+
+    const hits = await store.searchArchived("room-1", "1203");
+    expect(fetchArchivedChannels).toHaveBeenLastCalledWith("room-1", {
+      keyword: "1203",
+      limit: ARCHIVED_CHANNEL_LIMIT,
+      signal: undefined,
+    });
+    expect(hits.map((item) => item.id)).toEqual(["recent", "older-match"]);
+    expect(store.channel("room-1", "older-match")).toEqual(olderMatch);
+    expect(store.archivedTotal("room-1")).toBe(10);
   });
 
   it("restores the selected channel per room after the store is recreated", () => {
@@ -95,6 +143,10 @@ describe("channel state", () => {
       },
     });
     const firstStore = useChannelsStore();
+    firstStore.byRoom[roomCacheKey("room-1", "channels")] = [channel({ id: "channel-api" })];
+    firstStore.byRoom[roomCacheKey("room-2", "channels")] = [
+      channel({ id: "channel-design", roomId: "room-2" }),
+    ];
     firstStore.remember("room-1", "channel-api");
     firstStore.remember("room-2", "channel-design");
 
@@ -112,7 +164,7 @@ describe("channel state", () => {
     vi.mocked(fetchChannels)
       .mockResolvedValueOnce([channel(), previous])
       .mockResolvedValueOnce([other])
-      .mockResolvedValueOnce([channel(), added]);
+      .mockResolvedValueOnce([channel(), added, { ...previous, status: "archived" }]);
     const store = useChannelsStore();
     await store.load("room-1");
     store.remember("room-1", previous.id);
@@ -232,7 +284,7 @@ describe("channel state", () => {
 
     expect(archiveChannel).toHaveBeenCalledWith("room-1", target.id, archived.name);
     expect(store.channel("room-1", target.id)).toEqual(archived);
-    expect(store.resolveChannelId("room-1", target.id)).toBeUndefined();
+    expect(store.resolveChannelId("room-1", target.id)).toBe(target.id);
     expect(store.preferredChannel("room-1")).toBe(DEFAULT_CHANNEL_ID);
     expect(store.activeChannels("room-2")).toHaveLength(1);
     expect(deleteChannel).not.toHaveBeenCalled();
@@ -290,7 +342,224 @@ describe("channel state", () => {
       store.archive("room-1", target.id, archived.name, { closeSession: true }),
     ).rejects.toBe(partialError);
     expect(store.channel("room-1", target.id)).toEqual(archived);
-    expect(store.resolveChannelId("room-1", target.id)).toBeUndefined();
+    expect(store.resolveChannelId("room-1", target.id)).toBe(target.id);
     expect(store.preferredChannel("room-1")).toBeUndefined();
+  });
+
+  it("restores a renamed channel and removes another archive while retaining the active entry", async () => {
+    const store = useChannelsStore();
+    const restored = channel({ id: "restore", isDefault: false, name: "API 2", archivedAt: null });
+    const archived = {
+      ...restored,
+      status: "archived",
+      name: "API",
+      archivedAt: "2026-12-01T12:00:00Z",
+    } as const;
+    vi.mocked(fetchChannels).mockResolvedValue([channel()]);
+    vi.mocked(fetchArchivedChannels).mockResolvedValueOnce({
+      channels: [archived, { ...archived, id: "remove" }],
+      total: 2,
+    });
+    vi.mocked(unarchiveChannel).mockResolvedValue(restored);
+    await store.load("room-1");
+    await store.unarchive("room-1", archived.id, restored.name);
+    store.remember("room-1", restored.id);
+    await store.remove("room-1", "remove");
+    expect(unarchiveChannel).toHaveBeenCalledWith("room-1", archived.id, { name: "API 2" });
+    expect(store.channel("room-1", restored.id)).toEqual(restored);
+    expect(store.archivedChannels("room-1")).toEqual([]);
+    expect(store.archivedTotal("room-1")).toBe(0);
+    expect(store.entryChannelId("room-1")).toBe(restored.id);
+  });
+
+  it("retains a looked-up older archived channel across room reloads so it stays restorable", async () => {
+    const older = channel({
+      id: "arch-6",
+      name: "Older Archive",
+      isDefault: false,
+      status: "archived",
+      archivedAt: "2026-01-01T00:00:00Z",
+    });
+    const recent = channel({
+      id: "arch-1",
+      name: "Recent Archive",
+      isDefault: false,
+      status: "archived",
+      archivedAt: "2026-12-01T00:00:00Z",
+    });
+    const restored: Channel = { ...older, status: "active", archivedAt: null };
+    vi.mocked(fetchChannels).mockResolvedValue([channel()]);
+    vi.mocked(fetchArchivedChannels).mockResolvedValue({ channels: [recent], total: 6 });
+    vi.mocked(fetchChannel).mockResolvedValue(older);
+    vi.mocked(unarchiveChannel).mockResolvedValue(restored);
+    const store = useChannelsStore();
+
+    await store.load("room-1");
+    await store.lookup("room-1", older.id);
+    await store.load("room-1", true);
+
+    expect(store.channel("room-1", older.id)).toEqual(older);
+    await store.unarchive("room-1", older.id);
+    expect(store.channel("room-1", older.id)).toEqual(restored);
+    expect(store.activeChannels("room-1").map((item) => item.id)).toContain(older.id);
+  });
+
+  it("discards stale out-of-order archived backfill responses after rapid mutations", async () => {
+    const archivedItems = Array.from({ length: 6 }, (_, index) =>
+      channel({
+        id: `arch-${index + 1}`,
+        name: `Archived ${index + 1}`,
+        isDefault: false,
+        status: "archived",
+        archivedAt: `2026-12-0${6 - index}T00:00:00Z`,
+      }),
+    );
+    const seventh = channel({
+      id: "arch-7",
+      name: "Archived 7",
+      isDefault: false,
+      status: "archived",
+      archivedAt: "2026-11-30T00:00:00Z",
+    });
+    let resolveFirstBackfill!: (value: { channels: Channel[]; total: number }) => void;
+    let resolveSecondBackfill!: (value: { channels: Channel[]; total: number }) => void;
+    const firstBackfill = new Promise<{ channels: Channel[]; total: number }>((resolve) => {
+      resolveFirstBackfill = resolve;
+    });
+    const secondBackfill = new Promise<{ channels: Channel[]; total: number }>((resolve) => {
+      resolveSecondBackfill = resolve;
+    });
+
+    vi.mocked(fetchChannels).mockResolvedValue([channel()]);
+    vi.mocked(fetchArchivedChannels)
+      .mockResolvedValueOnce({ channels: archivedItems.slice(0, 5), total: 7 })
+      .mockReturnValueOnce(firstBackfill)
+      .mockReturnValueOnce(secondBackfill);
+    vi.mocked(deleteChannel).mockResolvedValue();
+
+    const store = useChannelsStore();
+    await store.load("room-1");
+
+    await store.remove("room-1", "arch-1");
+    await store.remove("room-1", "arch-2");
+
+    resolveSecondBackfill({
+      channels: [...archivedItems.slice(2, 6), seventh],
+      total: 5,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    resolveFirstBackfill({
+      channels: archivedItems.slice(1, 6),
+      total: 6,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(store.archivedTotal("room-1")).toBe(5);
+    expect(store.archivedChannels("room-1").map((item) => item.id)).toEqual([
+      "arch-3",
+      "arch-4",
+      "arch-5",
+      "arch-6",
+      "arch-7",
+    ]);
+    expect(store.channel("room-1", "arch-2")).toBeUndefined();
+  });
+
+  it("drops searched archived channels after remote deletion and ignores stale search responses", async () => {
+    const remoteDeleted = channel({
+      id: "arch-remote",
+      name: "Remote Deleted",
+      isDefault: false,
+      status: "archived",
+      archivedAt: "2026-01-01T00:00:00Z",
+    });
+    const localDeleted = channel({
+      id: "arch-local",
+      name: "Local Deleted",
+      isDefault: false,
+      status: "archived",
+      archivedAt: "2026-02-01T00:00:00Z",
+    });
+    let resolveStaleSearch!: (value: { channels: Channel[]; total: number }) => void;
+    const staleSearch = new Promise<{ channels: Channel[]; total: number }>((resolve) => {
+      resolveStaleSearch = resolve;
+    });
+    let resolveStaleLookup!: (value: Channel) => void;
+    const staleLookup = new Promise<Channel>((resolve) => {
+      resolveStaleLookup = resolve;
+    });
+
+    vi.mocked(fetchChannels).mockResolvedValue([channel()]);
+    vi.mocked(fetchArchivedChannels)
+      .mockResolvedValueOnce({ channels: [localDeleted], total: 2 })
+      .mockResolvedValueOnce({ channels: [remoteDeleted], total: 1 })
+      .mockResolvedValueOnce({ channels: [], total: 0 })
+      .mockReturnValueOnce(staleSearch);
+    vi.mocked(fetchChannel).mockReturnValueOnce(staleLookup);
+    vi.mocked(deleteChannel).mockResolvedValue();
+
+    const store = useChannelsStore();
+    await store.load("room-1");
+    await store.searchArchived("room-1", "Remote");
+    expect(store.resolveChannelId("room-1", remoteDeleted.id)).toBe(remoteDeleted.id);
+
+    await store.load("room-1", true);
+    expect(store.archivedTotal("room-1")).toBe(0);
+    expect(store.resolveChannelId("room-1", remoteDeleted.id)).toBeUndefined();
+
+    const pendingSearch = store.searchArchived("room-1", "Local");
+    const pendingLookup = store.lookup("room-1", localDeleted.id);
+    await store.remove("room-1", localDeleted.id);
+    resolveStaleSearch({ channels: [localDeleted], total: 1 });
+    resolveStaleLookup(localDeleted);
+    await expect(pendingSearch).resolves.toEqual([]);
+    await expect(pendingLookup).resolves.toEqual(localDeleted);
+    expect(store.resolveChannelId("room-1", localDeleted.id)).toBeUndefined();
+  });
+
+  it("retains a searched older archive while it exists on reload and drops it once soft-deleted", async () => {
+    const recent = Array.from({ length: 5 }, (_, index) =>
+      channel({
+        id: `arch-${index + 1}`,
+        name: `Recent ${index + 1}`,
+        isDefault: false,
+        status: "archived",
+        archivedAt: `2026-12-0${5 - index}T00:00:00Z`,
+      }),
+    );
+    const older = channel({
+      id: "arch-6",
+      name: "Older Searched Archive",
+      isDefault: false,
+      status: "archived",
+      archivedAt: "2026-01-01T00:00:00Z",
+    });
+
+    vi.mocked(fetchChannels).mockResolvedValue([channel()]);
+    vi.mocked(fetchArchivedChannels)
+      .mockResolvedValueOnce({ channels: recent, total: 6 })
+      .mockResolvedValueOnce({ channels: [older], total: 1 })
+      .mockResolvedValueOnce({ channels: recent, total: 6 })
+      .mockResolvedValueOnce({ channels: recent, total: 5 });
+    vi.mocked(fetchChannel)
+      .mockResolvedValueOnce(older)
+      .mockRejectedValueOnce(new Error("Channel unavailable"));
+
+    const store = useChannelsStore();
+    await store.load("room-1");
+    await store.searchArchived("room-1", "Older");
+    store.retainArchived("room-1", older.id);
+
+    await store.load("room-1", true);
+    expect(store.resolveChannelId("room-1", older.id)).toBe(older.id);
+    expect(store.channel("room-1", older.id)).toEqual(older);
+
+    await store.load("room-1", true);
+    expect(store.archivedTotal("room-1")).toBe(5);
+    expect(store.resolveChannelId("room-1", older.id)).toBeUndefined();
+    expect(store.channel("room-1", older.id)).toBeUndefined();
   });
 });

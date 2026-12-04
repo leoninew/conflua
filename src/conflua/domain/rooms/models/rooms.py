@@ -9,6 +9,8 @@ from conflua.domain.rooms.models.base import RoomModel
 type AgentRuntime = Literal["codex", "antigravity", "grok", "claude"]
 AGENT_RUNTIMES: tuple[AgentRuntime, ...] = ("codex", "antigravity", "grok", "claude")
 type ChannelStatus = Literal["active", "archived"]
+type ChannelListStatus = Literal["active", "archived", "all"]
+CHANNEL_LIST_STATUSES: tuple[ChannelListStatus, ...] = ("active", "archived", "all")
 RoomChangeKind = Literal["room", "member", "session", "message", "delivery", "clear", "task"]
 
 

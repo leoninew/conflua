@@ -1,13 +1,14 @@
 <template>
   <RoomSidebarSection
     :title="t('sidebar.members')"
-    :action-label="t('sidebar.addMember')"
+    :action-label="readonly ? undefined : t('sidebar.addMember')"
     :aria-label="t('sidebar.roomMembers')"
     :busy="busy"
     @create="$emit('addMember')"
   >
     <template #actions>
       <button
+        v-if="!readonly"
         type="button"
         class="icon-button"
         :disabled="busy"
@@ -54,7 +55,7 @@
             :key="item._id"
             v-slot="{ isExpanded, handleToggle }"
             v-bind="item.bind"
-            :draggable="!busy && canDragPanelNode(item.value)"
+            :draggable="!readonly && !busy && canDragPanelNode(item.value)"
             class="sidebar-tree-item"
             :class="{
               'is-active': item._id === selectedKey,
@@ -103,6 +104,7 @@
                   <span class="member-name">{{ folderLabel(item.value) }}</span>
                 </span>
                 <button
+                  v-if="!readonly"
                   type="button"
                   class="sidebar-member-action-button sidebar-group-add-button"
                   :disabled="busy"
@@ -142,7 +144,7 @@
                     <MemberTreeTooltip
                       v-if="open && !draggingKey"
                       :room-id="snapshot.room.id"
-                      :channel-id="channelId"
+                      :channel-id="readonly ? undefined : channelId"
                       :member="item.value.member"
                       :runtime="
                         memberSessionRuntime(item.value.member, snapshot.members, snapshot.sessions)
@@ -170,7 +172,7 @@
                     {{ t(memberStatus(item.value.member).labelKey) }}
                   </span>
                   <span
-                    v-if="memberRowActions(item.value.member).length"
+                    v-if="!readonly && memberRowActions(item.value.member).length"
                     class="sidebar-member-actions"
                   >
                     <TooltipRoot
@@ -271,6 +273,7 @@
   const { t } = useI18n();
   const displayMemberName = useMemberDisplayName();
   const props = defineProps<{
+    readonly?: boolean;
     snapshot: RoomSnapshot;
     channelId?: string;
     members?: Member[];
@@ -456,7 +459,7 @@
   );
 
   watch(
-    () => props.busy,
+    () => props.busy || props.readonly,
     (busy) => {
       if (busy) {
         clearDragState();
@@ -470,7 +473,7 @@
   }
 
   function handleDragStart(event: DragEvent, node: PanelTreeNode): void {
-    if (props.busy || !canDragPanelNode(node)) {
+    if (props.readonly || props.busy || !canDragPanelNode(node)) {
       event.preventDefault();
       return;
     }
@@ -516,7 +519,7 @@
   }
 
   function handleDragOver(event: DragEvent, targetNode: PanelTreeNode): void {
-    if (props.busy) {
+    if (props.readonly || props.busy) {
       return;
     }
     const sourceNode = resolveDraggingNode(event);
@@ -563,6 +566,7 @@
         : resolveDropPlacement(event, targetNode);
     clearDragState();
     if (
+      props.readonly ||
       props.busy ||
       !sourceNode ||
       sourceNode.kind === "root" ||
