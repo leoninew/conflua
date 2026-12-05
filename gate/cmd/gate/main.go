@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -102,14 +103,27 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		}
 	})
 
+	logger := slog.New(slog.NewTextHandler(stdout, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	}))
+	slog.SetDefault(logger)
+
 	store, err := config.OpenInstanceStore(cfg.InstancesFile)
 	if err != nil {
+		slog.Error("open instances store failed", "path", cfg.InstancesFile, "err", err)
 		fmt.Fprintf(stderr, "open instances store: %v\n", err)
+		return 1
+	}
+
+	if err := cfg.Validate(); err != nil {
+		slog.Error("invalid gate config", "err", err)
+		fmt.Fprintf(stderr, "initialize gate: %v\n", err)
 		return 1
 	}
 
 	g, err := server.New(cfg, store)
 	if err != nil {
+		slog.Error("initialize gate failed", "err", err)
 		fmt.Fprintf(stderr, "initialize gate: %v\n", err)
 		return 1
 	}
@@ -117,11 +131,23 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	fmt.Fprintf(stdout, "Conflua Gate listening on %s\n", cfg.ListenAddr)
+	slog.Info("conflua gate starting",
+		"listen", cfg.ListenAddr,
+		"mode", cfg.Mode(),
+		"publicOrigin", cfg.PublicOrigin,
+		"allowHttp", cfg.AllowInsecureHTTP,
+		"autoRegister", cfg.AutoRegister,
+		"maxInstances", cfg.MaxRegisteredInstances,
+		"instancesCount", len(store.List()),
+		"instancesFile", cfg.InstancesFile,
+		"staticDir", cfg.StaticDir,
+	)
 	if err := g.ListenAndServe(ctx); err != nil {
+		slog.Error("conflua gate stopped with error", "err", err)
 		fmt.Fprintf(stderr, "gate server stopped with error: %v\n", err)
 		return 1
 	}
+	slog.Info("conflua gate stopped")
 	return 0
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -470,6 +471,7 @@ func (s *TunnelSession) heartbeatLoop(ctx context.Context) {
 			case <-pongWait:
 				timer.Stop()
 			case <-timer.C:
+				slog.Warn("tunnel heartbeat timeout", "instanceId", s.InstanceID, "generation", s.Generation)
 				s.Close(websocket.StatusGoingAway, "heartbeat timeout")
 				return
 			}
@@ -551,6 +553,7 @@ func (s *TunnelSession) handleFrame(ctx context.Context, frame v1.Frame) {
 		for _, st := range matched {
 			st.abort(string(v1.CodeGrantRevoked), "Device authorization revoked")
 		}
+		slog.Info("tunnel grant revoked", "instanceId", s.InstanceID, "grantId", payload.GrantID, "closedStreams", len(matched))
 		ack, _ := v1.EncodeJSONFrame(v1.FrameGrantRevokedAck, 0, v1.FlagFin, v1.GrantRevokedAckPayload{
 			GrantID: payload.GrantID,
 		})
@@ -685,11 +688,13 @@ func (r *Registry) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 	msgType, rawHello, err := conn.Read(authCtx)
 	cancelAuth()
 	if err != nil || msgType != websocket.MessageBinary {
+		slog.Warn("tunnel handshake rejected", "remoteAddr", req.RemoteAddr, "reason", "missing_auth_hello", "err", err)
 		_ = conn.Close(websocket.StatusPolicyViolation, "missing auth_hello")
 		return
 	}
 	helloFrame, err := v1.DecodeFrame(rawHello)
 	if err != nil || helloFrame.Type != v1.FrameAuthHello || helloFrame.StreamID != 0 {
+		slog.Warn("tunnel handshake rejected", "remoteAddr", req.RemoteAddr, "reason", "invalid_auth_frame")
 		r.rejectAuth(req.Context(), conn, "Expected auth.hello control frame")
 		return
 	}
@@ -716,14 +721,23 @@ func (r *Registry) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 		Generation: gen,
 	})
 	if err := session.SendControl(req.Context(), authOK); err != nil {
+		slog.Warn("tunnel auth_ok send failed", "instanceId", hello.InstanceID, "generation", gen, "err", err)
 		session.Close(websocket.StatusInternalError, "failed sending auth_ok")
 		r.removeIfMatch(hello.InstanceID, session)
 		return
 	}
 
+	slog.Info("tunnel connected",
+		"instanceId", hello.InstanceID,
+		"generation", gen,
+		"remoteAddr", req.RemoteAddr,
+		"replacedPrevious", previous != nil,
+	)
+
 	defer func() {
 		session.Close(websocket.StatusNormalClosure, "session ended")
 		r.removeIfMatch(hello.InstanceID, session)
+		slog.Info("tunnel disconnected", "instanceId", hello.InstanceID, "generation", gen)
 	}()
 
 	session.run(req.Context())

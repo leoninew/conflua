@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"strings"
@@ -152,12 +153,14 @@ func (b *Broker) HandlePairDecision(instanceID string, decision v1.PairDecisionP
 		rec.GrantID = decision.GrantID
 		rec.TokenBytes = []byte(decision.DeviceToken)
 		rec.ClaimExpiresAt = now.Add(b.cfg.ClaimMemoryTTL)
+		slog.Info("pairing decision received", "instanceId", instanceID, "requestId", decision.RequestID, "approved", true, "grantId", decision.GrantID)
 	} else if !decision.Approved {
 		rec.Status = v1.PairingRejected
 		if len(rec.TokenBytes) > 0 {
 			clear(rec.TokenBytes)
 			rec.TokenBytes = nil
 		}
+		slog.Info("pairing decision received", "instanceId", instanceID, "requestId", decision.RequestID, "approved", false)
 	}
 }
 
@@ -224,6 +227,7 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !b.cfg.OriginAllowed(r) {
+		slog.Warn("pairing rejected", "reason", v1.CodeOriginForbidden, "origin", r.Header.Get("Origin"), "clientIP", b.cfg.ClientIP(r))
 		v1.WriteError(w, r, v1.CodeOriginForbidden)
 		return
 	}
@@ -298,6 +302,7 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(attempts) >= b.cfg.PairRateLimitPerMinute || pendingCount >= b.cfg.PairMaxPendingPerInstance {
 		b.mu.Unlock()
+		slog.Warn("pairing rate limited", "instanceId", instanceID, "clientIP", clientIP, "ipAttempts", len(attempts), "pendingCount", pendingCount)
 		v1.WriteError(w, r, v1.CodePairingRateLimited, [2]string{"Retry-After", "30"})
 		return
 	}
@@ -325,10 +330,12 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 			delete(b.pairings, rec.RequestID)
 		}
 		b.mu.Unlock()
+		slog.Warn("pairing dispatch failed", "instanceId", instanceID, "requestId", rec.RequestID, "err", err)
 		v1.WriteError(w, r, v1.CodeInstanceOffline)
 		return
 	}
 
+	slog.Info("pairing created", "instanceId", instanceID, "requestId", rec.RequestID, "clientIP", clientIP)
 	b.setCookie(w, r, v1.ClaimCookieName, rec.ClaimSecret, int(b.cfg.PairingTTL.Seconds()))
 	writeJSON(w, http.StatusOK, rec.toTicket(now, true))
 }
@@ -378,6 +385,7 @@ func (b *Broker) HandleClaimPairing(w http.ResponseWriter, r *http.Request, requ
 		return
 	}
 	if !b.cfg.OriginAllowed(r) {
+		slog.Warn("pairing rejected", "reason", v1.CodeOriginForbidden, "origin", r.Header.Get("Origin"), "clientIP", b.cfg.ClientIP(r))
 		v1.WriteError(w, r, v1.CodeOriginForbidden)
 		return
 	}
@@ -426,6 +434,7 @@ func (b *Broker) HandleClaimPairing(w http.ResponseWriter, r *http.Request, requ
 	delete(b.pairings, requestID)
 	b.mu.Unlock()
 
+	slog.Info("pairing claimed", "instanceId", targetID, "requestId", requestID, "grantId", grantID, "clientIP", b.cfg.ClientIP(r))
 	b.setCookie(w, r, v1.ClaimCookieName, "", -1)
 	b.setCookie(w, r, v1.GrantCookiePrefix+targetID, deviceToken, v1.GrantMaxAgeSeconds)
 	writeJSON(w, http.StatusOK, v1.ClaimPairingResponse{

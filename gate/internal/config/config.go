@@ -233,6 +233,19 @@ func (c *Config) HasDirectTLS() bool {
 	return strings.TrimSpace(c.TLS.CertFile) != "" && strings.TrimSpace(c.TLS.KeyFile) != ""
 }
 
+func (c *Config) Mode() string {
+	if c.HasDirectTLS() {
+		return "direct_tls"
+	}
+	if c.AllowInsecureHTTP {
+		return "http"
+	}
+	if c.TrustedProxy {
+		return "trusted_proxy"
+	}
+	return "unconfigured"
+}
+
 func (c *Config) IsTrustedPeer(r *http.Request) bool {
 	if !c.TrustedProxy || r == nil {
 		return false

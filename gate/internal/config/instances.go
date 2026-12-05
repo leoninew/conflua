@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -309,6 +310,7 @@ func (s *InstanceStore) AuthenticateOrRegister(
 	maxInstances int,
 ) bool {
 	if !v1.IsValidInstanceID(instanceID) || secret == "" {
+		slog.Warn("tunnel auth rejected", "instanceId", instanceID, "reason", "invalid_request")
 		return false
 	}
 	candidate := sha256.Sum256([]byte(secret))
@@ -319,18 +321,31 @@ func (s *InstanceStore) AuthenticateOrRegister(
 		if rec.Revoked {
 			var dummy [sha256.Size]byte
 			_ = subtle.ConstantTimeCompare(candidate[:], dummy[:])
+			slog.Warn("tunnel auth rejected", "instanceId", instanceID, "reason", "instance_revoked")
 			return false
 		}
 		expectedBytes, err := parseDigestHex(rec.SecretHash)
 		if err != nil {
+			slog.Error("tunnel auth rejected", "instanceId", instanceID, "reason", "corrupt_digest", "err", err)
 			return false
 		}
-		return subtle.ConstantTimeCompare(candidate[:], expectedBytes) == 1
+		if subtle.ConstantTimeCompare(candidate[:], expectedBytes) != 1 {
+			slog.Warn("tunnel auth rejected", "instanceId", instanceID, "reason", "secret_mismatch")
+			return false
+		}
+		return true
 	}
 
-	if !autoRegister || len(strings.TrimSpace(secret)) < minAutoRegisterSecretLen {
+	if !autoRegister {
 		var dummy [sha256.Size]byte
 		_ = subtle.ConstantTimeCompare(candidate[:], dummy[:])
+		slog.Warn("tunnel auth rejected", "instanceId", instanceID, "reason", "auto_register_disabled")
+		return false
+	}
+	if len(strings.TrimSpace(secret)) < minAutoRegisterSecretLen {
+		var dummy [sha256.Size]byte
+		_ = subtle.ConstantTimeCompare(candidate[:], dummy[:])
+		slog.Warn("tunnel auth rejected", "instanceId", instanceID, "reason", "secret_too_short")
 		return false
 	}
 
@@ -342,6 +357,7 @@ func (s *InstanceStore) AuthenticateOrRegister(
 			}
 		}
 		if active >= maxInstances {
+			slog.Warn("tunnel auth rejected", "instanceId", instanceID, "reason", "max_instances_reached", "maxInstances", maxInstances)
 			return false
 		}
 	}
@@ -355,8 +371,10 @@ func (s *InstanceStore) AuthenticateOrRegister(
 	}
 	if err := s.saveLocked(); err != nil {
 		delete(s.instances, instanceID)
+		slog.Error("tunnel auto-register persist failed", "instanceId", instanceID, "path", s.path, "err", err)
 		return false
 	}
+	slog.Info("tunnel instance auto-registered", "instanceId", instanceID, "path", s.path)
 	return true
 }
 

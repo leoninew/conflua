@@ -97,11 +97,19 @@ def test_save_config_accepts_https_and_loopback_http(tmp_path: Path, gate_url: s
         assert store.get_config().instance_secret != "sec_value_1234"
         assert len(store.get_config().instance_secret) >= 32
 
-        # Saving with gateUrl alone keeps existing instanceId & secret
+        # Saving with gateUrl alone keeps existing instanceId & secret and auto-enables
         url_only = service.save_config(SaveRemoteConfigRequest(gate_url="http://192.168.1.20:8443"))
+        assert url_only.config.enabled is True
         assert url_only.config.gate_url == "http://192.168.1.20:8443"
         assert url_only.config.instance_id == "pc-work-02"
         assert url_only.config.has_instance_secret is True
+
+        # Clearing gate_url disables remote access while preserving instanceId & secret
+        cleared = service.save_config(SaveRemoteConfigRequest(gate_url=""))
+        assert cleared.config.enabled is False
+        assert cleared.config.gate_url == ""
+        assert cleared.config.instance_id == "pc-work-02"
+        assert cleared.config.has_instance_secret is True
     finally:
         store.close()
 
@@ -109,7 +117,7 @@ def test_save_config_accepts_https_and_loopback_http(tmp_path: Path, gate_url: s
 @pytest.mark.parametrize(
     ("gate_url", "instance_id"),
     [
-        ("", "pc-home-01"),
+        ("not-a-url", "pc-home-01"),
         ("ftp://gate.example.com", "pc-home-01"),
         ("https://user:pass@gate.example.com", "pc-home-01"),
         ("https://gate.example.com?foo=1", "pc-home-01"),

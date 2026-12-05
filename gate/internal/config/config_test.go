@@ -1,7 +1,9 @@
 package config_test
 
 import (
+	"bytes"
 	"crypto/tls"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -266,5 +268,36 @@ func TestInstanceStoreAutoRegisterTOFUAndRevokeLockout(t *testing.T) {
 	}
 	if store.AuthenticateOrRegister("pc-tofu-01", secret1, true, 16) {
 		t.Fatal("revoked instance must never re-authenticate or re-register")
+	}
+}
+
+func TestInstanceAuthLogsStructuredReasonsWithoutSecrets(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	dir := t.TempDir()
+	store, err := config.OpenInstanceStore(filepath.Join(dir, "instances.json"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	secret := "top_secret_never_logged_1234567890"
+	wrongSecret := "wrong_secret_never_logged_09876543"
+
+	store.AuthenticateOrRegister("pc-log-01", secret, false, 16)
+	store.AuthenticateOrRegister("pc-log-01", secret, true, 16)
+	store.AuthenticateOrRegister("pc-log-01", wrongSecret, true, 16)
+
+	logs := buf.String()
+	for _, want := range []string{"auto_register_disabled", "tunnel instance auto-registered", "secret_mismatch"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("expected slog output to contain %q, got:\n%s", want, logs)
+		}
+	}
+	for _, forbidden := range []string{secret, wrongSecret} {
+		if strings.Contains(logs, forbidden) {
+			t.Fatalf("slog output leaked plaintext secret %q:\n%s", forbidden, logs)
+		}
 	}
 }

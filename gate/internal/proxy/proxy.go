@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -128,17 +129,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) prepareProxy(r *http.Request, isWS bool) (*registry.TunnelSession, string, v1.ErrorCode, bool) {
 	if HasUnsafePath(r) {
+		slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "code", v1.CodeInvalidInstanceRouting, "reason", "unsafe_path", "clientIP", h.cfg.ClientIP(r))
 		return nil, "", v1.CodeInvalidInstanceRouting, false
 	}
 	instanceID, errCode, ok := v1.ResolveTargetInstance(r)
 	if !ok {
+		slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "code", errCode, "clientIP", h.cfg.ClientIP(r))
 		return nil, "", errCode, false
 	}
 	if !h.registry.HasInstance(instanceID) {
+		slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "instanceId", instanceID, "code", v1.CodeInstanceNotFound, "clientIP", h.cfg.ClientIP(r))
 		return nil, "", v1.CodeInstanceNotFound, false
 	}
 	if isWS || (r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions) {
 		if !h.cfg.OriginAllowed(r) {
+			slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "instanceId", instanceID, "code", v1.CodeOriginForbidden, "origin", r.Header.Get("Origin"), "clientIP", h.cfg.ClientIP(r))
 			return nil, "", v1.CodeOriginForbidden, false
 		}
 	}
@@ -148,6 +153,7 @@ func (h *Handler) prepareProxy(r *http.Request, isWS bool) (*registry.TunnelSess
 	}
 	tunnel := h.registry.Get(instanceID)
 	if tunnel == nil {
+		slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "instanceId", instanceID, "code", v1.CodeInstanceOffline)
 		return nil, "", v1.CodeInstanceOffline, false
 	}
 	return tunnel, cookie.Value, "", true
@@ -451,6 +457,7 @@ func (h *Handler) proxyWS(w http.ResponseWriter, r *http.Request) {
 		InsecureSkipVerify: true,
 	})
 	if err != nil {
+		slog.Warn("browser websocket accept failed", "instanceId", tunnel.InstanceID, "path", path, "err", err)
 		sendWSClose(tunnel, stream.ID, 1001, "Browser WebSocket handshake failed")
 		return
 	}

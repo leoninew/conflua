@@ -96,15 +96,21 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(tmp_path
         assert after_theme["remoteAccess"]["instanceId"] == auto_instance_id
         assert after_theme["remoteAccess"]["instanceSecret"] == auto_secret
 
-        # Saving only gateUrl works with the auto-generated identity
+        # Saving only gateUrl automatically enables remote access with the auto-generated identity
         url_only = bridge.remote_access_save_config({"gateUrl": "http://192.168.1.5:8443"})
         assert url_only["config"] == {
-            "enabled": False,
+            "enabled": True,
             "gateUrl": "http://192.168.1.5:8443",
             "instanceId": auto_instance_id,
             "hasInstanceSecret": True,
             "pairingUrl": f"http://192.168.1.5:8443/remote/pair?instance={auto_instance_id}",
         }
+
+        # Clearing gateUrl disables remote access
+        cleared = bridge.remote_access_save_config({"gateUrl": ""})
+        assert cleared["config"]["enabled"] is False
+        assert cleared["config"]["gateUrl"] == ""
+        assert cleared["config"]["pairingUrl"] is None
 
         saved = bridge.remote_access_save_config(
             {
