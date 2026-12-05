@@ -44,7 +44,7 @@ export interface RemoteAccessStateSnapshot {
 
 export interface RemoteAccessConfigInput {
   gateUrl: string;
-  instanceId: string;
+  instanceId?: string;
   instanceSecret?: string;
   enabled?: boolean;
 }

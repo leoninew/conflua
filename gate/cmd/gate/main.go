@@ -59,6 +59,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	tlsKey := fs.String("tls-key", "", "TLS private key file path")
 	trustedProxy := fs.Bool("trusted-proxy", false, "Run behind a TLS-terminating trusted reverse proxy")
 	allowInsecureHTTP := fs.Bool("allow-insecure-http", false, "Allow plain HTTP for local testing")
+	autoRegister := fs.Bool("auto-register", true, "Auto-register new PC instances on first connect (TOFU)")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -72,6 +73,10 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		cfg = loaded
+	}
+	if err := cfg.ApplyEnv(); err != nil {
+		fmt.Fprintf(stderr, "config env error: %v\n", err)
+		return 1
 	}
 
 	fs.Visit(func(f *flag.Flag) {
@@ -92,6 +97,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 			cfg.TrustedProxy = *trustedProxy
 		case "allow-insecure-http":
 			cfg.AllowInsecureHTTP = *allowInsecureHTTP
+		case "auto-register":
+			cfg.AutoRegister = *autoRegister
 		}
 	})
 

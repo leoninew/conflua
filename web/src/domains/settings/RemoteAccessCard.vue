@@ -1,38 +1,25 @@
 <template>
   <SettingsCard :title="t('remoteAccess.title')" :section-id="sectionId">
     <div v-if="bridge.snapshot.value" class="remote-access">
-      <p class="connection-status">
-        {{ t(`remoteAccess.status.${bridge.snapshot.value.connectionStatus}`) }}
-        <span v-if="bridge.snapshot.value.lastError"> · {{ bridge.snapshot.value.lastError }}</span>
-      </p>
-      <AppButton :disabled="busy" variant="secondary" @click="toggle">
-        {{
-          t(bridge.snapshot.value.config.enabled ? "remoteAccess.disable" : "remoteAccess.enable")
-        }}
-      </AppButton>
-      <form class="remote-form" novalidate @submit.prevent="save">
-        <label for="remote-config">{{ t("remoteAccess.importConfig") }}</label>
-        <AppInput
-          id="remote-config"
-          v-model="configText"
-          multiline
-          :clear-label="t('remoteAccess.clear')"
-          :invalid="Boolean(errors.config)"
-          :aria-describedby="errors.config ? 'remote-config-error' : undefined"
-          @update:model-value="delete errors.config"
-        />
-        <p v-if="errors.config" id="remote-config-error" class="field-error" role="alert">
-          {{ errors.config }}
+      <div class="remote-header">
+        <p class="connection-status">
+          {{ t(`remoteAccess.status.${bridge.snapshot.value.connectionStatus}`) }}
+          <span v-if="bridge.snapshot.value.lastError">
+            · {{ bridge.snapshot.value.lastError }}</span
+          >
         </p>
-        <AppButton variant="secondary" :disabled="busy" @click="importConfig">{{
-          t("remoteAccess.import")
-        }}</AppButton>
+        <p v-if="bridge.snapshot.value.config.instanceId" class="instance-meta">
+          {{ t("remoteAccess.instanceIdLabel", { id: bridge.snapshot.value.config.instanceId }) }}
+        </p>
+      </div>
+      <form class="remote-form" novalidate @submit.prevent="save">
         <label for="remote-gate-url"
           >{{ t("remoteAccess.gateUrl") }} <span class="required">*</span></label
         >
         <AppInput
           id="remote-gate-url"
           v-model="gateUrl"
+          :placeholder="t('remoteAccess.gateUrlPlaceholder')"
           :clear-label="t('remoteAccess.clear')"
           :invalid="Boolean(errors.gateUrl)"
           :aria-describedby="errors.gateUrl ? 'remote-gate-error' : undefined"
@@ -41,41 +28,18 @@
         <p v-if="errors.gateUrl" id="remote-gate-error" class="field-error" role="alert">
           {{ errors.gateUrl }}
         </p>
-        <label for="remote-instance-id"
-          >{{ t("remoteAccess.instanceId") }} <span class="required">*</span></label
-        >
-        <AppInput
-          id="remote-instance-id"
-          v-model="instanceId"
-          :clear-label="t('remoteAccess.clear')"
-          :invalid="Boolean(errors.instanceId)"
-          :aria-describedby="errors.instanceId ? 'remote-instance-error' : undefined"
-          @update:model-value="delete errors.instanceId"
-        />
-        <p v-if="errors.instanceId" id="remote-instance-error" class="field-error" role="alert">
-          {{ errors.instanceId }}
-        </p>
-        <label for="remote-secret"
-          >{{ t("remoteAccess.secret") }}
-          <span v-if="!canKeepSecret" class="required">*</span></label
-        >
-        <AppInput
-          id="remote-secret"
-          v-model="instanceSecret"
-          type="password"
-          autocomplete="new-password"
-          :clear-label="t('remoteAccess.clear')"
-          :invalid="Boolean(errors.secret)"
-          :aria-describedby="errors.secret ? 'remote-secret-error' : undefined"
-          @update:model-value="delete errors.secret"
-        />
-        <p v-if="errors.secret" id="remote-secret-error" class="field-error" role="alert">
-          {{ errors.secret }}
-        </p>
-        <p v-if="canKeepSecret" class="session-state">
-          {{ t("remoteAccess.secretRetained") }}
-        </p>
-        <AppButton type="submit" :disabled="busy">{{ t("settings.save") }}</AppButton>
+        <div class="actions">
+          <AppButton type="submit" :disabled="busy">{{ t("settings.save") }}</AppButton>
+          <AppButton type="button" :disabled="busy" variant="secondary" @click="toggle">
+            {{
+              t(
+                bridge.snapshot.value.config.enabled
+                  ? "remoteAccess.disable"
+                  : "remoteAccess.enable",
+              )
+            }}
+          </AppButton>
+        </div>
       </form>
       <div v-if="bridge.snapshot.value.config.pairingUrl" class="remote-section">
         <h3>{{ t("remoteAccess.pairingLink") }}</h3>
@@ -165,21 +129,10 @@
   const { t } = useI18n();
   const bridge = useRemoteAccessBridge();
   const gateUrl = ref("");
-  const instanceId = ref("");
-  const instanceSecret = ref("");
-  const configText = ref("");
-  const errors = reactive<Partial<Record<"config" | "gateUrl" | "instanceId" | "secret", string>>>(
-    {},
-  );
+  const errors = reactive<Partial<Record<"gateUrl", string>>>({});
   const busy = ref(false);
   const actionError = ref("");
   const now = ref(Date.now());
-  const canKeepSecret = computed(() =>
-    Boolean(
-      bridge.snapshot.value?.config.hasInstanceSecret &&
-      bridge.snapshot.value.config.instanceId === instanceId.value,
-    ),
-  );
   const qrPath = computed(() => encodePairingQr(bridge.snapshot.value?.config.pairingUrl ?? ""));
   const qrSize = computed(() => {
     const length = new TextEncoder().encode(bridge.snapshot.value?.config.pairingUrl ?? "").length;
@@ -192,7 +145,6 @@
     (state) => {
       if (!initialized && state) {
         gateUrl.value = state.config.gateUrl;
-        instanceId.value = state.config.instanceId;
         initialized = true;
       }
     },
@@ -223,71 +175,58 @@
       busy.value = false;
     }
   }
-  function importConfig() {
-    try {
-      const data: unknown = JSON.parse(configText.value);
-      if (!data || typeof data !== "object" || Array.isArray(data)) {
-        throw new Error();
-      }
-      const record = data as Record<string, unknown>;
-      const url = record.gateUrl ?? record.gate_url;
-      const id = record.instanceId ?? record.instance_id;
-      const secret = record.instanceSecret ?? record.instance_secret;
-      if (
-        typeof url !== "string" ||
-        typeof id !== "string" ||
-        (secret !== undefined && typeof secret !== "string")
-      ) {
-        throw new Error();
-      }
-      gateUrl.value = url;
-      instanceId.value = id;
-      instanceSecret.value = secret ?? "";
-      configText.value = "";
-      delete errors.config;
-    } catch {
-      errors.config = t("remoteAccess.invalidConfig");
-    }
-  }
-  function save() {
+  function validateGateUrlInput(): string | null {
     delete errors.gateUrl;
-    delete errors.instanceId;
-    delete errors.secret;
+    const trimmed = gateUrl.value.trim();
     try {
-      const url = new URL(gateUrl.value);
+      const url = new URL(trimmed);
       if (
         !["http:", "https:"].includes(url.protocol) ||
+        !url.hostname ||
         url.username ||
         url.password ||
         url.search ||
-        url.hash ||
-        (url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+        url.hash
       ) {
         throw new Error();
       }
+      return trimmed;
     } catch {
       errors.gateUrl = t("remoteAccess.invalidUrl");
+      return null;
     }
-    if (!/^[a-zA-Z0-9_-]{4,32}$/.test(instanceId.value)) {
-      errors.instanceId = t("remoteAccess.invalidInstance");
-    }
-    if (!instanceSecret.value && !canKeepSecret.value) {
-      errors.secret = t("remoteAccess.secretRequired");
-    }
-    if (errors.gateUrl || errors.instanceId || errors.secret) {
+  }
+  function save() {
+    const validUrl = validateGateUrlInput();
+    if (!validUrl) {
       return;
     }
     void run(async () => {
-      await bridge.saveConfig({
-        gateUrl: gateUrl.value.trim(),
-        instanceId: instanceId.value,
-        ...(instanceSecret.value ? { instanceSecret: instanceSecret.value } : {}),
-      });
-      instanceSecret.value = "";
+      await bridge.saveConfig({ gateUrl: validUrl });
     });
   }
   function toggle() {
-    void run(() => bridge.setEnabled(!bridge.snapshot.value?.config.enabled));
+    const currentlyEnabled = Boolean(bridge.snapshot.value?.config.enabled);
+    if (currentlyEnabled) {
+      void run(() => bridge.setEnabled(false));
+      return;
+    }
+    const trimmed = gateUrl.value.trim();
+    if (trimmed && trimmed !== (bridge.snapshot.value?.config.gateUrl ?? "")) {
+      const validUrl = validateGateUrlInput();
+      if (!validUrl) {
+        return;
+      }
+      void run(async () => {
+        await bridge.saveConfig({ gateUrl: validUrl, enabled: true });
+      });
+      return;
+    }
+    if (!trimmed) {
+      validateGateUrlInput();
+      return;
+    }
+    void run(() => bridge.setEnabled(true));
   }
   function copyLink() {
     const url = bridge.snapshot.value?.config.pairingUrl;
@@ -496,6 +435,18 @@
   .remote-section {
     display: grid;
     gap: 8px;
+  }
+  .remote-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .instance-meta {
+    margin: 0;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-small);
   }
   .remote-access {
     max-width: 42rem;

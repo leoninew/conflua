@@ -8,7 +8,9 @@ from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
+from conflua.application.dto.preferences import StoredRemoteAccessPreferences
 from conflua.application.dto.remote_access import DeviceGrant, RemoteInstanceConfig
+from conflua.infrastructure.preferences.store import FilePreferencesStore
 
 _DEFAULT_BUSY_TIMEOUT_MS = 30_000
 
@@ -49,9 +51,18 @@ def _is_posix() -> bool:
 
 
 class SqliteRemoteAccessStore:
-    def __init__(self, db_path: Path, *, busy_timeout_ms: int = _DEFAULT_BUSY_TIMEOUT_MS) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        busy_timeout_ms: int = _DEFAULT_BUSY_TIMEOUT_MS,
+        preferences_store: FilePreferencesStore | None = None,
+    ) -> None:
         self._db_path = Path(db_path).expanduser().resolve()
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._preferences_store = preferences_store or FilePreferencesStore(
+            self._db_path.parent / "preferences.json"
+        )
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(
             str(self._db_path),
@@ -84,19 +95,6 @@ class SqliteRemoteAccessStore:
 
     def _init_schema(self) -> None:
         with self._write() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS remote_instance_config (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    enabled INTEGER NOT NULL DEFAULT 0,
-                    gate_url TEXT NOT NULL DEFAULT '',
-                    instance_id TEXT NOT NULL DEFAULT '',
-                    instance_secret TEXT NOT NULL DEFAULT '',
-                    updated_at TEXT
-                )
-                """
-            )
-            conn.execute("INSERT OR IGNORE INTO remote_instance_config (id) VALUES (1)")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS remote_device_grants (
@@ -144,23 +142,15 @@ class SqliteRemoteAccessStore:
                 self._conn.execute("COMMIT")
 
     def get_config(self) -> RemoteInstanceConfig:
-        with self._read() as conn:
-            row = conn.execute(
-                """
-                SELECT enabled, gate_url, instance_id, instance_secret, updated_at
-                FROM remote_instance_config
-                WHERE id = 1
-                """
-            ).fetchone()
-            if row is None:
-                return RemoteInstanceConfig()
-            return RemoteInstanceConfig(
-                enabled=bool(row["enabled"]),
-                gate_url=str(row["gate_url"] or ""),
-                instance_id=str(row["instance_id"] or ""),
-                instance_secret=str(row["instance_secret"] or ""),
-                updated_at=_decode_dt(row["updated_at"]),
-            )
+        stored = self._preferences_store.get_remote_access()
+        if stored is None:
+            return RemoteInstanceConfig()
+        return RemoteInstanceConfig(
+            enabled=bool(stored.enabled),
+            gate_url=str(stored.gate_url or ""),
+            instance_id=str(stored.instance_id or ""),
+            instance_secret=str(stored.instance_secret or ""),
+        )
 
     def save_config(
         self,
@@ -172,22 +162,14 @@ class SqliteRemoteAccessStore:
         updated_at: datetime,
     ) -> RemoteInstanceConfig:
         encoded_updated = _encode_dt(updated_at)
-        with self._write() as conn:
-            conn.execute(
-                """
-                INSERT INTO remote_instance_config (
-                    id, enabled, gate_url, instance_id, instance_secret, updated_at
-                )
-                VALUES (1, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    enabled = excluded.enabled,
-                    gate_url = excluded.gate_url,
-                    instance_id = excluded.instance_id,
-                    instance_secret = excluded.instance_secret,
-                    updated_at = excluded.updated_at
-                """,
-                (1 if enabled else 0, gate_url, instance_id, instance_secret, encoded_updated),
+        self._preferences_store.update_remote_access(
+            StoredRemoteAccessPreferences(
+                enabled=enabled,
+                gateUrl=gate_url,
+                instanceId=instance_id,
+                instanceSecret=instance_secret,
             )
+        )
         return RemoteInstanceConfig(
             enabled=enabled,
             gate_url=gate_url,
@@ -197,30 +179,13 @@ class SqliteRemoteAccessStore:
         )
 
     def set_enabled(self, enabled: bool, *, updated_at: datetime) -> RemoteInstanceConfig:
-        encoded_updated = _encode_dt(updated_at)
-        with self._write() as conn:
-            conn.execute(
-                """
-                UPDATE remote_instance_config
-                SET enabled = ?, updated_at = ?
-                WHERE id = 1
-                """,
-                (1 if enabled else 0, encoded_updated),
-            )
-            row = conn.execute(
-                """
-                SELECT enabled, gate_url, instance_id, instance_secret, updated_at
-                FROM remote_instance_config
-                WHERE id = 1
-                """
-            ).fetchone()
-        assert row is not None
-        return RemoteInstanceConfig(
-            enabled=bool(row["enabled"]),
-            gate_url=str(row["gate_url"] or ""),
-            instance_id=str(row["instance_id"] or ""),
-            instance_secret=str(row["instance_secret"] or ""),
-            updated_at=_decode_dt(row["updated_at"]),
+        current = self.get_config()
+        return self.save_config(
+            enabled=enabled,
+            gate_url=current.gate_url,
+            instance_id=current.instance_id,
+            instance_secret=current.instance_secret,
+            updated_at=updated_at,
         )
 
     def create_grant(

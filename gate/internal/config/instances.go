@@ -298,6 +298,68 @@ func (s *InstanceStore) VerifySecret(instanceID, secret string) bool {
 	return subtle.ConstantTimeCompare(candidate[:], expectedBytes) == 1
 }
 
+const minAutoRegisterSecretLen = 16
+
+// AuthenticateOrRegister verifies credentials for an existing instance or, when
+// autoRegister is enabled and the instance ID is unseen, registers its SHA-256
+// digest on first connect (TOFU). Revoked instances are never re-registered.
+func (s *InstanceStore) AuthenticateOrRegister(
+	instanceID, secret string,
+	autoRegister bool,
+	maxInstances int,
+) bool {
+	if !v1.IsValidInstanceID(instanceID) || secret == "" {
+		return false
+	}
+	candidate := sha256.Sum256([]byte(secret))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if rec, ok := s.instances[instanceID]; ok {
+		if rec.Revoked {
+			var dummy [sha256.Size]byte
+			_ = subtle.ConstantTimeCompare(candidate[:], dummy[:])
+			return false
+		}
+		expectedBytes, err := parseDigestHex(rec.SecretHash)
+		if err != nil {
+			return false
+		}
+		return subtle.ConstantTimeCompare(candidate[:], expectedBytes) == 1
+	}
+
+	if !autoRegister || len(strings.TrimSpace(secret)) < minAutoRegisterSecretLen {
+		var dummy [sha256.Size]byte
+		_ = subtle.ConstantTimeCompare(candidate[:], dummy[:])
+		return false
+	}
+
+	if maxInstances > 0 {
+		active := 0
+		for _, rec := range s.instances {
+			if !rec.Revoked {
+				active++
+			}
+		}
+		if active >= maxInstances {
+			return false
+		}
+	}
+
+	now := time.Now().UTC()
+	s.instances[instanceID] = InstanceRecord{
+		InstanceID: instanceID,
+		SecretHash: HashSecret(secret),
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if err := s.saveLocked(); err != nil {
+		delete(s.instances, instanceID)
+		return false
+	}
+	return true
+}
+
 func (s *InstanceStore) saveLocked() error {
 	if s.path == "" {
 		return nil

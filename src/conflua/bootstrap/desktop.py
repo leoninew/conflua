@@ -50,6 +50,7 @@ from conflua.bootstrap.remote_access import (
 from conflua.bootstrap.settings import Settings
 from conflua.infrastructure.persistence.dependencies import create_repository_scope
 from conflua.infrastructure.persistence.orm.database import Database
+from conflua.infrastructure.preferences.store import FilePreferencesStore
 from conflua.infrastructure.preferences.system_language import detect_system_language
 
 logger = logging.getLogger("conflua.desktop")
@@ -628,6 +629,9 @@ def run_desktop(
             loop=active_loop,
             user_root=active_user_root,
             settings=configured,
+            preferences_store=(
+                preferences.store if isinstance(preferences.store, FilePreferencesStore) else None
+            ),
         )
         set_loop_shutdown = getattr(api_server, "set_on_loop_shutdown", None)
         if callable(set_loop_shutdown):

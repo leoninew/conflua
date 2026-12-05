@@ -42,6 +42,14 @@ def generate_device_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+def generate_instance_id() -> str:
+    return f"pc-{secrets.token_hex(4)}"
+
+
+def generate_instance_secret() -> str:
+    return secrets.token_urlsafe(32)
+
+
 def generate_grant_id() -> str:
     return f"grant_{uuid4().hex}"
 
@@ -90,21 +98,24 @@ class RemoteAccessService:
 
     def save_config(self, request: SaveRemoteConfigRequest) -> RemoteAccessSnapshot:
         gate_url = validate_gate_url(request.gate_url)
-        instance_id = validate_instance_id(request.instance_id)
         existing = self._store.get_config()
+        raw_instance_id = (request.instance_id or "").strip()
+        if raw_instance_id:
+            instance_id = validate_instance_id(raw_instance_id)
+        elif existing.instance_id:
+            instance_id = validate_instance_id(existing.instance_id)
+        else:
+            instance_id = generate_instance_id()
+
         incoming_secret = (request.instance_secret or "").strip()
         if incoming_secret:
             instance_secret = incoming_secret
         elif existing.instance_id == instance_id and existing.instance_secret:
             instance_secret = existing.instance_secret
         else:
-            instance_secret = ""
+            instance_secret = generate_instance_secret()
 
         next_enabled = existing.enabled if request.enabled is None else bool(request.enabled)
-        if next_enabled and not instance_secret:
-            raise InvalidRemoteConfigError(
-                "instanceSecret is required when remote access is enabled"
-            )
 
         saved = self._store.save_config(
             enabled=next_enabled,

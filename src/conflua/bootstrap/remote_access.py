@@ -15,8 +15,14 @@ from conflua.application.dto.remote_access import (
     RemoteAccessSnapshot,
     SaveRemoteConfigRequest,
 )
-from conflua.application.remote_access.service import RemoteAccessService
+from conflua.application.remote_access.service import (
+    RemoteAccessService,
+    generate_instance_id,
+    generate_instance_secret,
+)
+from conflua.bootstrap.preferences import resolve_preferences_path
 from conflua.bootstrap.settings import Settings
+from conflua.infrastructure.preferences.store import FilePreferencesStore
 from conflua.infrastructure.remote_access.asgi_dispatch import ASGIApp
 from conflua.infrastructure.remote_access.dependencies import (
     create_remote_access_service,
@@ -138,8 +144,10 @@ class DesktopRemoteAccessBridge:
         instance_id = payload.get("instanceId")
         instance_secret = payload.get("instanceSecret")
         enabled = payload.get("enabled")
-        if not isinstance(gate_url, str) or not isinstance(instance_id, str):
-            raise ValueError("gateUrl and instanceId must be strings")
+        if not isinstance(gate_url, str):
+            raise ValueError("gateUrl must be a string")
+        if instance_id is not None and not isinstance(instance_id, str):
+            raise ValueError("instanceId must be a string when provided")
         if instance_secret is not None and not isinstance(instance_secret, str):
             raise ValueError("instanceSecret must be a string when provided")
         if enabled is not None and not isinstance(enabled, bool):
@@ -233,10 +241,14 @@ def create_desktop_remote_access(
     user_root: Path,
     settings: Settings,
     db_path: Path | None = None,
+    preferences_store: FilePreferencesStore | None = None,
     connect_fn: ConnectFn | None = None,
 ) -> DesktopRemoteAccessRuntime:
     resolved_db = (db_path or (user_root / "remote_access.db")).resolve()
-    store = create_remote_access_store(resolved_db)
+    resolved_prefs = preferences_store or FilePreferencesStore(
+        resolve_preferences_path(settings, user_root=user_root)
+    )
+    store = create_remote_access_store(resolved_db, preferences_store=resolved_prefs)
     app_config = settings.to_app_config()
     service = create_remote_access_service(
         store,
@@ -247,21 +259,37 @@ def create_desktop_remote_access(
 
     existing = store.get_config()
     seed = settings.remote_access
+    seed_secret = seed.instance_secret.get_secret_value().strip() if seed.instance_secret else ""
+
+    gate_url = existing.gate_url or seed.gate_url
+    instance_id = existing.instance_id or seed.instance_id
+    instance_secret = existing.instance_secret or seed_secret
+    enabled = (
+        existing.enabled
+        if (existing.gate_url or existing.instance_id or existing.has_instance_secret)
+        else bool(seed.enabled)
+    )
+
+    needs_persist = False
+    if not instance_id:
+        instance_id = generate_instance_id()
+        needs_persist = True
+    if not instance_secret:
+        instance_secret = generate_instance_secret()
+        needs_persist = True
     if (
-        not existing.gate_url
-        and not existing.instance_id
-        and not existing.has_instance_secret
-        and (seed.gate_url or seed.instance_id or seed.instance_secret is not None)
+        needs_persist
+        or gate_url != existing.gate_url
+        or instance_id != existing.instance_id
+        or instance_secret != existing.instance_secret
+        or enabled != existing.enabled
     ):
-        secret_value = (
-            seed.instance_secret.get_secret_value().strip() if seed.instance_secret else ""
-        )
-        can_enable = bool(seed.enabled and seed.gate_url and seed.instance_id and secret_value)
+        can_enable = bool(enabled and gate_url and instance_id and instance_secret)
         store.save_config(
             enabled=can_enable,
-            gate_url=seed.gate_url,
-            instance_id=seed.instance_id,
-            instance_secret=secret_value,
+            gate_url=gate_url,
+            instance_id=instance_id,
+            instance_secret=instance_secret,
             updated_at=datetime.now(UTC),
         )
 

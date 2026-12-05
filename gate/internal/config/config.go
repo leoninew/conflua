@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +29,8 @@ type Config struct {
 	TrustedProxy              bool          `json:"trustedProxy"`
 	TrustedProxyCIDRs         []string      `json:"trustedProxyCidrs"`
 	AllowInsecureHTTP         bool          `json:"allowInsecureHttp"`
+	AutoRegister              bool          `json:"autoRegister"`
+	MaxRegisteredInstances    int           `json:"maxRegisteredInstances"`
 	HeartbeatInterval         time.Duration `json:"heartbeatInterval"`
 	HeartbeatTimeout          time.Duration `json:"heartbeatTimeout"`
 	UpstreamTimeout           time.Duration `json:"upstreamTimeout"`
@@ -48,6 +51,8 @@ func Default() Config {
 		ListenAddr:                ":8443",
 		StaticDir:                 "../web/dist",
 		InstancesFile:             "./gate-instances.json",
+		AutoRegister:              true,
+		MaxRegisteredInstances:    16,
 		HeartbeatInterval:         v1.HeartbeatInterval,
 		HeartbeatTimeout:          v1.HeartbeatTimeout,
 		UpstreamTimeout:           30 * time.Second,
@@ -85,6 +90,9 @@ func (c *Config) applyDefaults() {
 	if c.InstancesFile == "" {
 		c.InstancesFile = def.InstancesFile
 	}
+	if c.MaxRegisteredInstances <= 0 {
+		c.MaxRegisteredInstances = def.MaxRegisteredInstances
+	}
 	if c.HeartbeatInterval <= 0 {
 		c.HeartbeatInterval = def.HeartbeatInterval
 	}
@@ -120,6 +128,44 @@ func (c *Config) applyDefaults() {
 	}
 }
 
+func parseEnvBool(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true, nil
+	case "0", "false", "no", "off":
+		return false, nil
+	default:
+		return strconv.ParseBool(strings.TrimSpace(raw))
+	}
+}
+
+func (c *Config) ApplyEnv() error {
+	if raw, ok := os.LookupEnv("CONFLUA_GATE_PUBLIC_ORIGIN"); ok && strings.TrimSpace(raw) != "" {
+		c.PublicOrigin = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("CONFLUA_GATE_ALLOW_HTTP"); ok && strings.TrimSpace(raw) != "" {
+		val, err := parseEnvBool(raw)
+		if err != nil {
+			return fmt.Errorf("invalid CONFLUA_GATE_ALLOW_HTTP value %q: %w", raw, err)
+		}
+		c.AllowInsecureHTTP = val
+	}
+	if raw, ok := os.LookupEnv("CONFLUA_GATE_AUTO_REGISTER"); ok && strings.TrimSpace(raw) != "" {
+		val, err := parseEnvBool(raw)
+		if err != nil {
+			return fmt.Errorf("invalid CONFLUA_GATE_AUTO_REGISTER value %q: %w", raw, err)
+		}
+		c.AutoRegister = val
+	}
+	if raw, ok := os.LookupEnv("CONFLUA_GATE_TLS_CERT"); ok && strings.TrimSpace(raw) != "" {
+		c.TLS.CertFile = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("CONFLUA_GATE_TLS_KEY"); ok && strings.TrimSpace(raw) != "" {
+		c.TLS.KeyFile = strings.TrimSpace(raw)
+	}
+	return nil
+}
+
 func (c *Config) Validate() error {
 	c.applyDefaults()
 	c.PublicOrigin = strings.TrimRight(strings.TrimSpace(c.PublicOrigin), "/")
@@ -150,7 +196,11 @@ func (c *Config) Validate() error {
 		return errors.New("direct TLS and trustedProxy mode are mutually exclusive")
 	}
 	if !hasDirectTLS && !c.TrustedProxy && !c.AllowInsecureHTTP {
-		return errors.New("gate requires direct TLS, trustedProxy mode, or explicit allowInsecureHttp for local testing")
+		if c.PublicOrigin != "" {
+			c.TrustedProxy = true
+		} else {
+			return errors.New("gate requires CONFLUA_GATE_PUBLIC_ORIGIN (https://...), direct TLS certificates, or CONFLUA_GATE_ALLOW_HTTP=true")
+		}
 	}
 	if c.TrustedProxy && !c.AllowInsecureHTTP && c.PublicOrigin == "" {
 		return errors.New("trustedProxy mode requires publicOrigin with https:// scheme")

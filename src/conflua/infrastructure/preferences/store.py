@@ -15,6 +15,7 @@ from conflua.application.dto.preferences import (
     StoredCodexAgentPreferences,
     StoredGrokAgentPreferences,
     StoredPreferences,
+    StoredRemoteAccessPreferences,
     ThemePreference,
     UpdateAgentPreferences,
 )
@@ -51,9 +52,29 @@ class FilePreferencesStore:
                 theme=theme if theme is not None else stored.theme,
                 userName=validated_name or None,
                 agents=_merge_agents(stored.agents, agents),
+                remoteAccess=stored.remote_access,
             )
             self._save(merged)
             return merged
+
+    def get_remote_access(self) -> StoredRemoteAccessPreferences | None:
+        with self._lock:
+            return self._load().remote_access
+
+    def update_remote_access(
+        self, remote_access: StoredRemoteAccessPreferences
+    ) -> StoredRemoteAccessPreferences:
+        with self._lock:
+            stored = self._load()
+            merged = StoredPreferences(
+                language=stored.language,
+                theme=stored.theme,
+                userName=stored.user_name,
+                agents=stored.agents,
+                remoteAccess=remote_access,
+            )
+            self._save(merged)
+            return remote_access
 
     def _load(self) -> StoredPreferences:
         try:

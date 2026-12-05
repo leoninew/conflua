@@ -177,3 +177,94 @@ func TestInstanceStoreLifecycleAndZeroPlaintextPersistence(t *testing.T) {
 		t.Fatalf("unexpected instance summary list: %+v", list)
 	}
 }
+
+func TestConfigEnvOverridesAndSmartTrustedProxyDefault(t *testing.T) {
+	t.Setenv("CONFLUA_GATE_PUBLIC_ORIGIN", "https://conflua.example.com/")
+	t.Setenv("CONFLUA_GATE_ALLOW_HTTP", "false")
+	t.Setenv("CONFLUA_GATE_AUTO_REGISTER", "false")
+
+	cfg := config.Default()
+	if err := cfg.ApplyEnv(); err != nil {
+		t.Fatalf("ApplyEnv failed: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate with only CONFLUA_GATE_PUBLIC_ORIGIN failed: %v", err)
+	}
+	if !cfg.TrustedProxy {
+		t.Fatal("expected TrustedProxy=true to be inferred when only https CONFLUA_GATE_PUBLIC_ORIGIN is set")
+	}
+	if cfg.PublicOrigin != "https://conflua.example.com" {
+		t.Fatalf("unexpected publicOrigin: %s", cfg.PublicOrigin)
+	}
+	if cfg.AutoRegister {
+		t.Fatal("expected CONFLUA_GATE_AUTO_REGISTER=false to disable auto-register")
+	}
+
+	// HTTP toggle mode requires no PUBLIC_ORIGIN or TLS certs.
+	t.Setenv("CONFLUA_GATE_PUBLIC_ORIGIN", "")
+	t.Setenv("CONFLUA_GATE_ALLOW_HTTP", "true")
+	t.Setenv("CONFLUA_GATE_AUTO_REGISTER", "true")
+	httpCfg := config.Default()
+	if err := httpCfg.ApplyEnv(); err != nil {
+		t.Fatalf("ApplyEnv HTTP mode failed: %v", err)
+	}
+	if err := httpCfg.Validate(); err != nil {
+		t.Fatalf("Validate with CONFLUA_GATE_ALLOW_HTTP=true failed: %v", err)
+	}
+	if !httpCfg.AllowInsecureHTTP || !httpCfg.AutoRegister {
+		t.Fatalf("unexpected HTTP config: %+v", httpCfg)
+	}
+}
+
+func TestInstanceStoreAutoRegisterTOFUAndRevokeLockout(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "instances.json")
+
+	store, err := config.OpenInstanceStore(path)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	secret1 := "auto_generated_secret_token_1234567890"
+	// Weak secret rejected even when autoRegister=true.
+	if store.AuthenticateOrRegister("pc-tofu-01", "short", true, 2) {
+		t.Fatal("expected weak secret to be rejected")
+	}
+	// Disabled autoRegister rejects unseen instance.
+	if store.AuthenticateOrRegister("pc-tofu-01", secret1, false, 2) {
+		t.Fatal("expected unseen instance to be rejected when autoRegister=false")
+	}
+	// First connect registers SHA-256 digest on disk.
+	if !store.AuthenticateOrRegister("pc-tofu-01", secret1, true, 2) {
+		t.Fatal("expected first TOFU connect to succeed")
+	}
+	rawDisk, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read instances file: %v", err)
+	}
+	if strings.Contains(string(rawDisk), secret1) {
+		t.Fatal("plaintext secret must never be written to instances.json")
+	}
+	// Matching reconnect succeeds even with autoRegister=false.
+	if !store.AuthenticateOrRegister("pc-tofu-01", secret1, false, 2) {
+		t.Fatal("expected registered instance reconnect to succeed")
+	}
+	// Different secret for same ID must fail (anti-hijack).
+	if store.AuthenticateOrRegister("pc-tofu-01", "attacker_different_secret_987654321", true, 2) {
+		t.Fatal("expected mismatched secret for registered instance to fail")
+	}
+	// Max instances cap enforced.
+	if !store.AuthenticateOrRegister("pc-tofu-02", "second_machine_secret_token_12345678", true, 2) {
+		t.Fatal("expected second instance within cap to register")
+	}
+	if store.AuthenticateOrRegister("pc-tofu-03", "third_machine_secret_token_123456789", true, 2) {
+		t.Fatal("expected third instance exceeding maxInstances=2 to fail")
+	}
+	// Revoked ID cannot be re-registered even with autoRegister=true.
+	if err := store.Revoke("pc-tofu-01"); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if store.AuthenticateOrRegister("pc-tofu-01", secret1, true, 16) {
+		t.Fatal("revoked instance must never re-authenticate or re-register")
+	}
+}

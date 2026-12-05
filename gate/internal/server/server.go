@@ -43,11 +43,13 @@ func New(cfg config.Config, store *config.InstanceStore) (*Gate, error) {
 	g.registry = registry.NewRegistry(
 		store,
 		registry.RegistryConfig{
-			HeartbeatInterval:    cfg.HeartbeatInterval,
-			HeartbeatTimeout:     cfg.HeartbeatTimeout,
-			UpstreamTimeout:      cfg.UpstreamTimeout,
-			MaxConcurrentStreams: cfg.MaxConcurrentStreams,
-			StreamWindowBytes:    cfg.StreamWindowBytes,
+			HeartbeatInterval:      cfg.HeartbeatInterval,
+			HeartbeatTimeout:       cfg.HeartbeatTimeout,
+			UpstreamTimeout:        cfg.UpstreamTimeout,
+			MaxConcurrentStreams:   cfg.MaxConcurrentStreams,
+			StreamWindowBytes:      cfg.StreamWindowBytes,
+			AutoRegister:           cfg.AutoRegister,
+			MaxRegisteredInstances: cfg.MaxRegisteredInstances,
 		},
 		func(instanceID string, decision v1.PairDecisionPayload) {
 			g.broker.HandlePairDecision(instanceID, decision)

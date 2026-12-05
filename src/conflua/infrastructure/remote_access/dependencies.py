@@ -6,13 +6,18 @@ from pathlib import Path
 
 from conflua.application.config import RemoteAccessConfig
 from conflua.application.remote_access.service import RemoteAccessService
+from conflua.infrastructure.preferences.store import FilePreferencesStore
 from conflua.infrastructure.remote_access.asgi_dispatch import ASGIApp
 from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 from conflua.infrastructure.remote_access.tunnel import ConnectFn, RemoteAccessTunnelClient
 
 
-def create_remote_access_store(db_path: Path) -> SqliteRemoteAccessStore:
-    return SqliteRemoteAccessStore(db_path)
+def create_remote_access_store(
+    db_path: Path,
+    *,
+    preferences_store: FilePreferencesStore | None = None,
+) -> SqliteRemoteAccessStore:
+    return SqliteRemoteAccessStore(db_path, preferences_store=preferences_store)
 
 
 def create_remote_access_service(

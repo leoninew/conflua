@@ -40,19 +40,13 @@ def validate_gate_url(raw: str) -> str:
     parsed = urlsplit(value)
     scheme = parsed.scheme.lower()
     if scheme not in {"https", "http"}:
-        raise InvalidRemoteConfigError("gateUrl must use https:// or loopback http://")
+        raise InvalidRemoteConfigError("gateUrl must use https:// or http://")
     if not parsed.netloc or not parsed.hostname:
         raise InvalidRemoteConfigError("gateUrl must include a valid host")
     if parsed.username is not None or parsed.password is not None:
         raise InvalidRemoteConfigError("gateUrl cannot include credentials")
     if parsed.query or parsed.fragment:
         raise InvalidRemoteConfigError("gateUrl cannot include query parameters or fragments")
-    hostname = parsed.hostname.lower()
-    if scheme == "http" and hostname not in _LOOPBACK_HOSTS:
-        raise InvalidRemoteConfigError(
-            "Plain http:// gateUrl is only permitted for loopback hosts "
-            "(127.0.0.1, localhost, [::1])"
-        )
     normalized_path = parsed.path.rstrip("/")
     return urlunsplit((scheme, parsed.netloc, normalized_path, "", ""))
 
@@ -93,7 +87,7 @@ class RemoteInstanceConfig:
 @dataclass(frozen=True)
 class SaveRemoteConfigRequest:
     gate_url: str
-    instance_id: str
+    instance_id: str | None = None
     instance_secret: str | None = field(default=None, repr=False)
     enabled: bool | None = None
 

@@ -83,16 +83,25 @@ def test_save_config_accepts_https_and_loopback_http(tmp_path: Path, gate_url: s
         assert updated.config.enabled is True
         assert store.get_config().instance_secret == "sec_value_1234"
 
-        # Changing instanceId without providing a new secret clears secret and rejects enabled=True
-        with pytest.raises(InvalidRemoteConfigError):
-            service.save_config(
-                SaveRemoteConfigRequest(
-                    gate_url="https://gate2.example",
-                    instance_id="pc-work-02",
-                    instance_secret="",
-                    enabled=True,
-                )
+        # Changing instanceId without providing a new secret rotates to a fresh secret
+        rotated = service.save_config(
+            SaveRemoteConfigRequest(
+                gate_url="https://gate2.example",
+                instance_id="pc-work-02",
+                instance_secret="",
+                enabled=True,
             )
+        )
+        assert rotated.config.instance_id == "pc-work-02"
+        assert rotated.config.has_instance_secret is True
+        assert store.get_config().instance_secret != "sec_value_1234"
+        assert len(store.get_config().instance_secret) >= 32
+
+        # Saving with gateUrl alone keeps existing instanceId & secret
+        url_only = service.save_config(SaveRemoteConfigRequest(gate_url="http://192.168.1.20:8443"))
+        assert url_only.config.gate_url == "http://192.168.1.20:8443"
+        assert url_only.config.instance_id == "pc-work-02"
+        assert url_only.config.has_instance_secret is True
     finally:
         store.close()
 
@@ -100,7 +109,7 @@ def test_save_config_accepts_https_and_loopback_http(tmp_path: Path, gate_url: s
 @pytest.mark.parametrize(
     ("gate_url", "instance_id"),
     [
-        ("http://gate.example.com", "pc-home-01"),
+        ("", "pc-home-01"),
         ("ftp://gate.example.com", "pc-home-01"),
         ("https://user:pass@gate.example.com", "pc-home-01"),
         ("https://gate.example.com?foo=1", "pc-home-01"),

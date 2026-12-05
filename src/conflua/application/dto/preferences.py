@@ -222,6 +222,15 @@ class StoredAgentPreferences(BaseModel):
     claude: StoredClaudeAgentPreferences | None = None
 
 
+class StoredRemoteAccessPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    enabled: bool | None = None
+    gate_url: str | None = Field(default=None, alias="gateUrl")
+    instance_id: str | None = Field(default=None, alias="instanceId")
+    instance_secret: str | None = Field(default=None, alias="instanceSecret", repr=False)
+
+
 class StoredPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -229,6 +238,7 @@ class StoredPreferences(BaseModel):
     theme: ThemePreference | None = None
     user_name: _UserName | None = Field(default=None, alias="userName")
     agents: StoredAgentPreferences | None = None
+    remote_access: StoredRemoteAccessPreferences | None = Field(default=None, alias="remoteAccess")
 
 
 class UpdateCodexAgentPreferences(BaseModel):

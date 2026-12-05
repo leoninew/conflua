@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
@@ -14,6 +15,7 @@ from conflua.bootstrap.desktop import (
     DesktopWindowBridge,
     LocalApiServer,
 )
+from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.remote_access import create_desktop_remote_access
 from conflua.bootstrap.settings import Settings
 
@@ -57,12 +59,14 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(tmp_path
 
     try:
         initial = bridge.remote_access_get_state()
+        auto_instance_id = initial["config"]["instanceId"]
+        assert auto_instance_id.startswith("pc-")
         assert initial == {
             "config": {
                 "enabled": False,
                 "gateUrl": "",
-                "instanceId": "",
-                "hasInstanceSecret": False,
+                "instanceId": auto_instance_id,
+                "hasInstanceSecret": True,
                 "pairingUrl": None,
             },
             "connectionStatus": "disabled",
@@ -70,6 +74,36 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(tmp_path
             "connectedAt": None,
             "pendingPairings": [],
             "grants": [],
+        }
+
+        # Auto-generated identity is saved in preferences.json and hidden from public preferences
+        prefs_file = tmp_path / "preferences.json"
+        raw_prefs = json.loads(prefs_file.read_text(encoding="utf-8"))
+        assert raw_prefs["remoteAccess"]["instanceId"] == auto_instance_id
+        auto_secret = raw_prefs["remoteAccess"]["instanceSecret"]
+        assert len(auto_secret) >= 32
+        assert auto_secret not in str(initial)
+
+        prefs_service = create_preferences_service(settings, user_root=tmp_path)
+        public_prefs = prefs_service.get().model_dump(by_alias=True)
+        assert "remoteAccess" not in public_prefs
+        assert auto_secret not in str(public_prefs)
+
+        # Updating regular preferences preserves remoteAccess in preferences.json
+        prefs_service.update(theme="dark")
+        after_theme = json.loads(prefs_file.read_text(encoding="utf-8"))
+        assert after_theme["theme"] == "dark"
+        assert after_theme["remoteAccess"]["instanceId"] == auto_instance_id
+        assert after_theme["remoteAccess"]["instanceSecret"] == auto_secret
+
+        # Saving only gateUrl works with the auto-generated identity
+        url_only = bridge.remote_access_save_config({"gateUrl": "http://192.168.1.5:8443"})
+        assert url_only["config"] == {
+            "enabled": False,
+            "gateUrl": "http://192.168.1.5:8443",
+            "instanceId": auto_instance_id,
+            "hasInstanceSecret": True,
+            "pairingUrl": f"http://192.168.1.5:8443/remote/pair?instance={auto_instance_id}",
         }
 
         saved = bridge.remote_access_save_config(

@@ -26,14 +26,17 @@ var (
 type InstanceVerifier interface {
 	HasActiveInstance(instanceID string) bool
 	VerifySecret(instanceID, secret string) bool
+	AuthenticateOrRegister(instanceID, secret string, autoRegister bool, maxInstances int) bool
 }
 
 type RegistryConfig struct {
-	HeartbeatInterval    time.Duration
-	HeartbeatTimeout     time.Duration
-	UpstreamTimeout      time.Duration
-	MaxConcurrentStreams int
-	StreamWindowBytes    int
+	HeartbeatInterval      time.Duration
+	HeartbeatTimeout       time.Duration
+	UpstreamTimeout        time.Duration
+	MaxConcurrentStreams   int
+	StreamWindowBytes      int
+	AutoRegister           bool
+	MaxRegisteredInstances int
 }
 
 type StreamMessage struct {
@@ -691,7 +694,7 @@ func (r *Registry) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	hello, err := v1.DecodeJSONPayload[v1.AuthHelloPayload](helloFrame)
-	if err != nil || !r.verifier.VerifySecret(hello.InstanceID, hello.InstanceSecret) {
+	if err != nil || !r.verifier.AuthenticateOrRegister(hello.InstanceID, hello.InstanceSecret, r.cfg.AutoRegister, r.cfg.MaxRegisteredInstances) {
 		r.rejectAuth(req.Context(), conn, "Invalid instance credentials")
 		return
 	}
