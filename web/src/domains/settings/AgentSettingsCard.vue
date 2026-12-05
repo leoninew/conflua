@@ -542,10 +542,17 @@
   }
 
   .agent-models-action-btn {
-    padding: 0;
+    padding: 2px 6px;
+    margin-inline: -6px;
+    border-radius: 4px;
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
+    font-weight: 500;
     color: hsl(var(--primary));
+    text-decoration: none;
+  }
+  .agent-models-action-btn:hover:not(:disabled) {
+    background: hsl(var(--primary) / 0.1);
   }
 
   .agent-models-state {

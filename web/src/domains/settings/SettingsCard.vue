@@ -1,7 +1,10 @@
 <template>
   <section :id="sectionId" class="settings-section" :aria-labelledby="titleId" tabindex="-1">
     <header class="settings-card-header">
-      <h2 :id="titleId">{{ title }}</h2>
+      <div class="settings-card-heading">
+        <h2 :id="titleId">{{ title }}</h2>
+        <slot name="titleSuffix" />
+      </div>
       <slot name="actions" />
     </header>
     <div class="settings-card-body">
@@ -33,7 +36,13 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px 12px;
-    padding: 12px 0 8px;
+    padding: 16px 0 10px;
+  }
+  .settings-card-heading {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 10px;
   }
   .settings-card-header h2 {
     margin: 0;
@@ -42,6 +51,6 @@
     font-weight: 600;
   }
   .settings-card-body {
-    padding: 0 0 20px;
+    padding: 0 0 24px;
   }
 </style>

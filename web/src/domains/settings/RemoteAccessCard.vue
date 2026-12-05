@@ -1,21 +1,13 @@
 <template>
   <SettingsCard :title="t('remoteAccess.title')" :section-id="sectionId">
+    <template #titleSuffix>
+      <span v-if="bridge.snapshot.value?.config.instanceId" class="instance-id-meta">
+        {{ bridge.snapshot.value.config.instanceId }}
+      </span>
+    </template>
     <div v-if="bridge.snapshot.value" class="remote-access">
-      <div class="remote-header">
-        <p class="connection-status">
-          {{ t(`remoteAccess.status.${bridge.snapshot.value.connectionStatus}`) }}
-          <span v-if="bridge.snapshot.value.lastError">
-            · {{ bridge.snapshot.value.lastError }}</span
-          >
-        </p>
-        <p v-if="bridge.snapshot.value.config.instanceId" class="instance-meta">
-          {{ t("remoteAccess.instanceIdLabel", { id: bridge.snapshot.value.config.instanceId }) }}
-        </p>
-      </div>
       <form class="remote-form" novalidate @submit.prevent="save">
-        <label for="remote-gate-url"
-          >{{ t("remoteAccess.gateUrl") }} <span class="required">*</span></label
-        >
+        <label for="remote-gate-url">{{ t("remoteAccess.gateUrl") }}</label>
         <AppInput
           id="remote-gate-url"
           v-model="gateUrl"
@@ -23,40 +15,47 @@
           :clear-label="t('remoteAccess.clear')"
           :invalid="Boolean(errors.gateUrl)"
           :aria-describedby="errors.gateUrl ? 'remote-gate-error' : undefined"
-          @update:model-value="delete errors.gateUrl"
+          @update:model-value="scheduleSave"
+          @blur="flushSave"
         />
         <p v-if="errors.gateUrl" id="remote-gate-error" class="field-error" role="alert">
           {{ errors.gateUrl }}
         </p>
-        <div class="actions">
-          <AppButton type="submit" :disabled="busy">{{ t("settings.save") }}</AppButton>
-          <AppButton type="button" :disabled="busy" variant="secondary" @click="toggle">
-            {{
-              t(
-                bridge.snapshot.value.config.enabled
-                  ? "remoteAccess.disable"
-                  : "remoteAccess.enable",
-              )
-            }}
-          </AppButton>
-        </div>
+        <p v-if="bridge.snapshot.value.lastError" class="field-error" role="alert">
+          {{ bridge.snapshot.value.lastError }}
+        </p>
       </form>
       <div v-if="bridge.snapshot.value.config.pairingUrl" class="remote-section">
         <h3>{{ t("remoteAccess.pairingLink") }}</h3>
-        <p class="pairing-link">{{ bridge.snapshot.value.config.pairingUrl }}</p>
-        <svg
-          v-if="qrPath"
-          :aria-label="t('remoteAccess.qrLabel')"
-          role="img"
-          class="pairing-qr"
-          :viewBox="`-4 -4 ${qrSize + 8} ${qrSize + 8}`"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <rect x="-4" y="-4" :width="qrSize + 8" :height="qrSize + 8" fill="white" />
-          <path :d="qrPath" fill="black" />
-        </svg>
-        <p v-else class="field-error">{{ t("remoteAccess.qrTooLong") }}</p>
-        <AppButton variant="secondary" @click="copyLink">{{ t("remoteAccess.copy") }}</AppButton>
+        <div class="pairing-link-row">
+          <span class="pairing-link">{{ bridge.snapshot.value.config.pairingUrl }}</span>
+          <span class="pairing-link-actions">
+            <button type="button" class="remote-text-link" @click="copyLink">
+              {{ t(copied ? "remoteAccess.copied" : "remoteAccess.copy") }}
+            </button>
+            <AppTooltip>
+              <button type="button" class="remote-text-link">
+                {{ t("remoteAccess.qrCode") }}
+              </button>
+              <template #content>
+                <div class="pairing-qr-tip">
+                  <svg
+                    v-if="qrPath"
+                    :aria-label="t('remoteAccess.qrLabel')"
+                    role="img"
+                    class="pairing-qr"
+                    :viewBox="`-4 -4 ${qrSize + 8} ${qrSize + 8}`"
+                    xmlns="http://www.w3.org/2000/svg"
+                  >
+                    <rect x="-4" y="-4" :width="qrSize + 8" :height="qrSize + 8" fill="white" />
+                    <path :d="qrPath" fill="black" />
+                  </svg>
+                  <p v-else class="field-error">{{ t("remoteAccess.qrTooLong") }}</p>
+                </div>
+              </template>
+            </AppTooltip>
+          </span>
+        </div>
       </div>
       <div class="remote-section">
         <h3>{{ t("remoteAccess.pending") }}</h3>
@@ -91,24 +90,40 @@
       <div class="remote-section">
         <h3>{{ t("remoteAccess.devices") }}</h3>
         <p v-if="!bridge.snapshot.value.grants.length">{{ t("remoteAccess.noDevices") }}</p>
-        <ul class="remote-list">
-          <li v-for="grant in bridge.snapshot.value.grants" :key="grant.grantId">
-            <strong>{{ grant.deviceLabel }}</strong>
-            <span
-              >{{ grant.fingerprint }} · {{ t(`remoteAccess.grantStatus.${grant.status}`) }}</span
-            >
-            <span>{{ t("remoteAccess.created", { date: grant.createdAt }) }}</span>
-            <span>{{ t("remoteAccess.firstUsed", { date: grant.firstUsedAt ?? "—" }) }}</span>
-            <span>{{ t("remoteAccess.lastSeen", { date: grant.lastSeenAt ?? "—" }) }}</span>
-            <AppButton
-              v-if="grant.status === 'active'"
-              variant="secondary"
-              :disabled="busy"
-              @click="run(() => bridge.revoke(grant.grantId))"
-              >{{ t("remoteAccess.revoke") }}</AppButton
-            >
-          </li>
-        </ul>
+        <table v-else class="remote-devices-table" :aria-label="t('remoteAccess.devices')">
+          <thead>
+            <tr>
+              <th scope="col">{{ t("remoteAccess.deviceColumn") }}</th>
+              <th scope="col">{{ t("remoteAccess.authorizedAt") }}</th>
+              <th scope="col">{{ t("remoteAccess.lastUsedColumn") }}</th>
+              <th scope="col" class="remote-devices-actions">{{ t("remoteAccess.actions") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="grant in bridge.snapshot.value.grants" :key="grant.grantId">
+              <td :title="grant.fingerprint">
+                <span class="remote-device-label">{{ grant.deviceLabel }}</span>
+                <span v-if="grant.status !== 'active'" class="remote-device-revoked">
+                  {{ t(`remoteAccess.grantStatus.${grant.status}`) }}
+                </span>
+              </td>
+              <td>{{ formatTimestamp(grant.createdAt) }}</td>
+              <td>{{ formatTimestamp(grant.lastSeenAt ?? grant.firstUsedAt) }}</td>
+              <td class="remote-devices-actions">
+                <button
+                  v-if="grant.status === 'active'"
+                  type="button"
+                  class="remote-text-link remote-text-link-danger"
+                  :disabled="busy"
+                  @click="run(() => bridge.revoke(grant.grantId))"
+                >
+                  {{ t("remoteAccess.revoke") }}
+                </button>
+                <span v-else class="remote-device-revoked">—</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
     <p v-if="bridge.error.value || actionError" class="field-error" role="alert">
@@ -122,8 +137,10 @@
   import { useI18n } from "vue-i18n";
   import AppButton from "@/components/AppButton.vue";
   import AppInput from "@/components/AppInput.vue";
+  import AppTooltip from "@/components/AppTooltip.vue";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
+  import { formatDateTime } from "@/utils/time";
 
   defineProps<{ sectionId: string }>();
   const { t } = useI18n();
@@ -131,6 +148,7 @@
   const gateUrl = ref("");
   const errors = reactive<Partial<Record<"gateUrl", string>>>({});
   const busy = ref(false);
+  const copied = ref(false);
   const actionError = ref("");
   const now = ref(Date.now());
   const qrPath = computed(() => encodePairingQr(bridge.snapshot.value?.config.pairingUrl ?? ""));
@@ -139,6 +157,9 @@
     return length <= 106 ? 37 : length <= 271 ? 57 : length <= 858 ? 97 : 177;
   });
   let timer: ReturnType<typeof setInterval> | undefined;
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let savePending = false;
   let initialized = false;
   watch(
     bridge.snapshot,
@@ -156,8 +177,15 @@
     }, 1000);
   });
   onBeforeUnmount(() => {
+    if (savePending) {
+      flushSave();
+    }
+    clearTimeout(saveTimer);
     if (timer) {
       clearInterval(timer);
+    }
+    if (copiedTimer) {
+      clearTimeout(copiedTimer);
     }
   });
 
@@ -173,13 +201,46 @@
       actionError.value = caught instanceof Error ? caught.message : String(caught);
     } finally {
       busy.value = false;
+      if (savePending) {
+        flushSave();
+      }
     }
   }
-  function validateGateUrlInput(): string | null {
+  function scheduleSave() {
+    delete errors.gateUrl;
+    savePending = true;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(flushSave, 700);
+  }
+  function flushSave() {
+    clearTimeout(saveTimer);
+    save();
+  }
+  function save() {
+    if (busy.value) {
+      return;
+    }
+    savePending = false;
     delete errors.gateUrl;
     const trimmed = gateUrl.value.trim();
+    const normalized = trimmed.replace(/\/+$/, "");
+    if (normalized === (bridge.snapshot.value?.config.gateUrl ?? "")) {
+      if (gateUrl.value !== normalized) {
+        gateUrl.value = normalized;
+      }
+      return;
+    }
+    if (!normalized) {
+      void run(async () => {
+        await bridge.saveConfig({ gateUrl: "", enabled: false });
+        if (gateUrl.value.trim() === trimmed) {
+          gateUrl.value = bridge.snapshot.value?.config.gateUrl ?? "";
+        }
+      });
+      return;
+    }
     try {
-      const url = new URL(trimmed);
+      const url = new URL(normalized);
       if (
         !["http:", "https:"].includes(url.protocol) ||
         !url.hostname ||
@@ -190,49 +251,38 @@
       ) {
         throw new Error();
       }
-      return trimmed;
     } catch {
       errors.gateUrl = t("remoteAccess.invalidUrl");
-      return null;
-    }
-  }
-  function save() {
-    const validUrl = validateGateUrlInput();
-    if (!validUrl) {
       return;
     }
     void run(async () => {
-      await bridge.saveConfig({ gateUrl: validUrl });
-    });
-  }
-  function toggle() {
-    const currentlyEnabled = Boolean(bridge.snapshot.value?.config.enabled);
-    if (currentlyEnabled) {
-      void run(() => bridge.setEnabled(false));
-      return;
-    }
-    const trimmed = gateUrl.value.trim();
-    if (trimmed && trimmed !== (bridge.snapshot.value?.config.gateUrl ?? "")) {
-      const validUrl = validateGateUrlInput();
-      if (!validUrl) {
-        return;
+      await bridge.saveConfig({ gateUrl: normalized, enabled: true });
+      if (gateUrl.value.trim() === trimmed) {
+        gateUrl.value = bridge.snapshot.value?.config.gateUrl ?? normalized;
       }
-      void run(async () => {
-        await bridge.saveConfig({ gateUrl: validUrl, enabled: true });
-      });
-      return;
-    }
-    if (!trimmed) {
-      validateGateUrlInput();
-      return;
-    }
-    void run(() => bridge.setEnabled(true));
+    });
   }
   function copyLink() {
     const url = bridge.snapshot.value?.config.pairingUrl;
     if (url) {
-      void run(() => navigator.clipboard.writeText(url));
+      void run(async () => {
+        await navigator.clipboard.writeText(url);
+        copied.value = true;
+        if (copiedTimer) {
+          clearTimeout(copiedTimer);
+        }
+        copiedTimer = setTimeout(() => {
+          copied.value = false;
+        }, 1500);
+      });
     }
+  }
+  function formatTimestamp(value: string | null): string {
+    if (!value) {
+      return "—";
+    }
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? value : formatDateTime(value);
   }
 
   function encodePairingQr(value: string): string {
@@ -430,40 +480,34 @@
 </script>
 
 <style scoped>
-  .remote-access,
+  .remote-access {
+    display: grid;
+    gap: 16px;
+    max-width: 42rem;
+  }
   .remote-form,
   .remote-section {
     display: grid;
     gap: 8px;
   }
-  .remote-header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .instance-meta {
-    margin: 0;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-small);
-  }
-  .remote-access {
-    max-width: 42rem;
-  }
-  .remote-form,
-  .remote-section {
-    margin-top: 12px;
-  }
-  .remote-form :deep(button),
-  .remote-section :deep(button),
-  .remote-access > :deep(button) {
-    justify-self: start;
-  }
+  .remote-form label,
   .remote-section h3 {
     margin: 0;
     font-size: var(--font-size-body);
-    font-weight: 600;
+    line-height: var(--line-height-body);
+    font-weight: 500;
+  }
+  .remote-section p {
+    margin: 0;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .instance-id-meta {
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-variant-numeric: tabular-nums;
   }
   .remote-list {
     display: grid;
@@ -474,28 +518,125 @@
   }
   .remote-list li {
     display: grid;
-    gap: 4px;
+    gap: 6px;
     padding: 12px;
     border: 1px solid hsl(var(--border));
     border-radius: 6px;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
     overflow-wrap: anywhere;
   }
   .actions {
     display: flex;
     gap: 8px;
+    padding-top: 2px;
   }
   .confirm-code {
-    font-size: 1.3rem;
-    letter-spacing: 0.16em;
+    font-size: var(--font-size-title);
+    line-height: var(--line-height-title);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.14em;
+  }
+  .pairing-link-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 12px;
   }
   .pairing-link {
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
     overflow-wrap: anywhere;
   }
-  .pairing-qr {
-    width: min(200px, 100%);
-    height: auto;
+  .pairing-link-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
   }
-  .required {
+  .pairing-qr-tip {
+    padding: 2px;
+  }
+  .pairing-qr {
+    display: block;
+    width: 176px;
+    height: 176px;
+  }
+  .remote-text-link {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 6px;
+    margin-inline: -6px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: hsl(var(--primary));
+    font: inherit;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 500;
+    text-decoration: none;
+    cursor: pointer;
+  }
+  .remote-text-link:hover:not(:disabled) {
+    background: hsl(var(--primary) / 0.1);
+  }
+  .remote-text-link:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 1px;
+  }
+  .remote-text-link:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .remote-text-link-danger {
     color: hsl(var(--destructive));
+  }
+  .remote-text-link-danger:hover:not(:disabled) {
+    background: hsl(var(--destructive) / 0.1);
+  }
+  .remote-devices-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .remote-devices-table th,
+  .remote-devices-table td {
+    padding: 8px 8px;
+    text-align: left;
+    font-variant-numeric: tabular-nums;
+    vertical-align: middle;
+  }
+  .remote-devices-table th:first-child,
+  .remote-devices-table td:first-child {
+    padding-inline-start: 0;
+  }
+  .remote-devices-table th:last-child,
+  .remote-devices-table td:last-child {
+    padding-inline-end: 0;
+  }
+  .remote-devices-table th {
+    color: hsl(var(--muted-foreground));
+    font-weight: 500;
+  }
+  .remote-devices-table tbody tr {
+    border-top: 1px solid hsl(var(--border));
+  }
+  .remote-devices-table tbody tr:hover {
+    background: hsl(var(--muted) / 0.45);
+  }
+  .remote-devices-actions {
+    width: 64px;
+    text-align: right !important;
+    white-space: nowrap;
+  }
+  .remote-device-label {
+    font-weight: 500;
+  }
+  .remote-device-revoked {
+    margin-left: 6px;
+    color: hsl(var(--muted-foreground));
   }
 </style>

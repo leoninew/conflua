@@ -1,16 +1,16 @@
 <template>
-  <TooltipProvider v-if="text" :delay-duration="200">
+  <TooltipProvider v-if="text || slots.content" :delay-duration="200">
     <TooltipRoot>
       <TooltipTrigger as-child><slot /></TooltipTrigger>
       <TooltipPortal>
         <div class="app-tooltip-layer">
           <TooltipContent
             class="app-tooltip"
-            :aria-label="text"
+            :aria-label="text || undefined"
             :side-offset="6"
             :collision-padding="12"
           >
-            {{ text }}
+            <slot name="content">{{ text }}</slot>
             <TooltipArrow class="app-tooltip-arrow" />
           </TooltipContent>
         </div>
@@ -29,8 +29,10 @@
     TooltipRoot,
     TooltipTrigger,
   } from "reka-ui";
+  import { useSlots } from "vue";
 
   defineProps<{ text?: string }>();
+  const slots = useSlots();
 </script>
 
 <style>
