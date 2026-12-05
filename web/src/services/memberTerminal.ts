@@ -1,6 +1,15 @@
 import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from "vue";
 
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
+import {
+  appendRemoteInstanceQuery,
+  getActiveInstanceId,
+  getRemoteSessionGeneration,
+  notifyRemoteRevoked,
+  onRemoteInstanceChange,
+  onRemoteRevoked,
+  type RemoteRevocationTarget,
+} from "@/services/remoteContext";
 import type { AgentRuntime, Member } from "@/services/roomApi";
 import { isAgentRuntime } from "@/services/runtimeRegistry";
 import type { ResolvedTheme } from "@/theme";
@@ -273,6 +282,7 @@ export function buildMemberTerminalUrl(
   );
   const url = new URL(path, originBase);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  appendRemoteInstanceQuery(url);
   return url.toString();
 }
 
@@ -280,6 +290,7 @@ function parseControlFrame(
   raw: string,
   callbacks: MemberTerminalCallbacks,
   markError: () => void,
+  remoteTarget?: RemoteRevocationTarget,
 ): void {
   let payload: unknown;
   try {
@@ -310,6 +321,9 @@ function parseControlFrame(
     const message = typeof frame.message === "string" ? frame.message : "";
     markError();
     callbacks.onError?.(code, message);
+    if (code === "grant_revoked" || code === "grant_missing") {
+      notifyRemoteRevoked(code, remoteTarget);
+    }
     return;
   }
   if (frame.type === "pong" && typeof frame.nonce === "string") {
@@ -324,6 +338,15 @@ export function createMemberTerminalClient(
 ): MemberTerminalClient {
   let connectionGeneration = 0;
   let activeSocket: MemberTerminalSocket | undefined;
+  let unsubscribeRevoked: (() => void) | undefined;
+  let unsubscribeInstanceChange: (() => void) | undefined;
+
+  function clearRevokedListener(): void {
+    unsubscribeRevoked?.();
+    unsubscribeRevoked = undefined;
+    unsubscribeInstanceChange?.();
+    unsubscribeInstanceChange = undefined;
+  }
 
   function detachAndCloseSocket(socket: MemberTerminalSocket | undefined): void {
     if (!socket) {
@@ -344,9 +367,14 @@ export function createMemberTerminalClient(
 
   function connect(): void {
     const currentGeneration = ++connectionGeneration;
+    clearRevokedListener();
     detachAndCloseSocket(activeSocket);
     activeSocket = undefined;
 
+    const remoteTarget: RemoteRevocationTarget = {
+      instanceId: getActiveInstanceId(),
+      generation: getRemoteSessionGeneration(),
+    };
     const url = buildMemberTerminalUrl(
       target.roomId,
       target.channelId,
@@ -358,6 +386,12 @@ export function createMemberTerminalClient(
       : (new WebSocket(url) as unknown as MemberTerminalSocket);
     socket.binaryType = "arraybuffer";
     activeSocket = socket;
+    unsubscribeRevoked = onRemoteRevoked(() => {
+      close();
+    });
+    unsubscribeInstanceChange = onRemoteInstanceChange(() => {
+      close();
+    });
 
     let hadError = false;
     const isCurrent = () => currentGeneration === connectionGeneration && activeSocket === socket;
@@ -388,9 +422,14 @@ export function createMemberTerminalClient(
         return;
       }
       if (typeof data === "string") {
-        parseControlFrame(data, callbacks, () => {
-          hadError = true;
-        });
+        parseControlFrame(
+          data,
+          callbacks,
+          () => {
+            hadError = true;
+          },
+          remoteTarget,
+        );
       }
     };
 
@@ -411,6 +450,7 @@ export function createMemberTerminalClient(
       if (!isCurrent()) {
         return;
       }
+      clearRevokedListener();
       activeSocket = undefined;
       callbacks.onClose?.({
         code: typeof event?.code === "number" ? event.code : 1006,
@@ -418,6 +458,16 @@ export function createMemberTerminalClient(
         wasClean: Boolean(event?.wasClean),
         hadError,
       });
+      if (
+        event?.code === 4401 ||
+        event?.reason === "grant_revoked" ||
+        event?.reason === "grant_missing"
+      ) {
+        notifyRemoteRevoked(
+          event.reason === "grant_missing" ? "grant_missing" : "grant_revoked",
+          remoteTarget,
+        );
+      }
     };
   }
 
@@ -435,6 +485,7 @@ export function createMemberTerminalClient(
 
   function close(): void {
     connectionGeneration += 1;
+    clearRevokedListener();
     const previous = activeSocket;
     activeSocket = undefined;
     detachAndCloseSocket(previous);

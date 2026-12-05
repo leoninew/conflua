@@ -1,4 +1,5 @@
 import { appCacheKey } from "@/services/cacheKeys";
+import { isRemoteMode } from "@/services/remoteContext";
 
 function moveKey(storage: Storage, previous: string, current: string): void {
   const value = storage.getItem(previous);
@@ -12,6 +13,9 @@ function moveKey(storage: Storage, previous: string, current: string): void {
 }
 
 export function upgradeCacheStorage(): void {
+  if (isRemoteMode()) {
+    return;
+  }
   try {
     const local = window.localStorage;
     moveKey(local, "conflua-room-order", appCacheKey("rooms-order"));

@@ -1,11 +1,18 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ApiClientError } from "@/services/api";
 import {
   fetchArchivedChannels,
   fetchChannelMessageHeadsSummary,
   fetchChannels,
   type Channel,
 } from "@/services/channelApi";
+import {
+  enableRemoteMode,
+  onRemoteRevoked,
+  resetRemoteContextForTest,
+  selectInstance,
+} from "@/services/remoteContext";
 import { fetchRooms } from "@/services/roomApi";
 import { useChannelsStore } from "@/stores/channels";
 import { useRoomsStore } from "@/stores/rooms";
@@ -29,17 +36,20 @@ const summary = (heads: ReturnType<typeof head>[], hasActiveAgents = true) => ({
 });
 
 beforeEach(() => {
+  resetRemoteContextForTest();
   vi.mocked(fetchArchivedChannels).mockResolvedValue({ channels: [], total: 0 });
   const data = new Map<string, string>();
   vi.stubGlobal("window", {
     localStorage: {
       getItem: (key: string) => data.get(key) ?? null,
       setItem: (key: string, value: string) => data.set(key, value),
+      removeItem: (key: string) => void data.delete(key),
     },
   });
   setActivePinia(createPinia());
 });
 afterEach(() => {
+  resetRemoteContextForTest();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.resetAllMocks();
@@ -197,4 +207,62 @@ it("backs off to 30 seconds, then resets on changed heads or explicit wake", asy
   activity.wake();
   await expectNextAfter(5000);
   stop();
+});
+
+it("isolates initialized baseline and unread dots across remote instances after reset()", () => {
+  enableRemoteMode("pc-home-01");
+  const activity = useNavigationActivity();
+  activity.apply([head("shared-room", 5)]);
+  expect(activity.unread.size).toBe(0);
+
+  activity.apply([head("shared-room", 9)]);
+  expect(activity.unread.get("shared-room")).toEqual(new Set(["default"]));
+
+  selectInstance("pc-work-02");
+  activity.reset();
+
+  // First snapshot on pc-work-02 must re-baseline instead of inheriting pc-home-01 initialized flag
+  activity.apply([head("shared-room", 12)]);
+  expect(activity.unread.size).toBe(0);
+
+  activity.apply([head("shared-room", 15)]);
+  expect(activity.unread.get("shared-room")).toEqual(new Set(["default"]));
+});
+
+it("halts polling immediately on grant_revoked while keeping polling on instance_offline", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  enableRemoteMode("pc-home-01");
+  useRoomsStore().rooms = [{ ...roomFixture().room, id: "room" }];
+  const revoked: string[] = [];
+  const unsubscribe = onRemoteRevoked((code) => revoked.push(code));
+
+  const fetch = vi.mocked(fetchChannelMessageHeadsSummary);
+  fetch
+    .mockResolvedValueOnce(summary([head("room", 1)], true))
+    .mockRejectedValueOnce(
+      new ApiClientError("Offline", "http_error", { status: 503, code: "instance_offline" }),
+    )
+    .mockRejectedValueOnce(
+      new ApiClientError("Revoked", "http_error", { status: 401, code: "grant_revoked" }),
+    );
+
+  const activity = useNavigationActivity();
+  const stop = activity.subscribe();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(revoked).toEqual([]);
+
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(revoked).toEqual(["grant_revoked"]);
+
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(fetch).toHaveBeenCalledTimes(3);
+
+  stop();
+  unsubscribe();
 });

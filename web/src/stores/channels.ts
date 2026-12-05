@@ -59,6 +59,7 @@ export const useChannelsStore = defineStore("channels", () => {
   const controllers = new Map<string, AbortController>();
   const archivedControllers = new Map<string, AbortController>();
   const roomVersions = new Map<string, number>();
+  let storeGeneration = 0;
 
   function bumpRoomVersion(key: string): number {
     const next = (roomVersions.get(key) ?? 0) + 1;
@@ -292,8 +293,12 @@ export const useChannelsStore = defineStore("channels", () => {
   }
 
   async function create(roomId: string, request: CreateChannel): Promise<Channel> {
+    const gen = storeGeneration;
     const key = roomCacheKey(roomId, "channels");
     const created = await createChannelRequest(roomId, request);
+    if (gen !== storeGeneration) {
+      return created;
+    }
     bumpRoomVersion(key);
     byRoom.value[key] = [
       ...channels(roomId).filter((candidate) => candidate.id !== created.id),
@@ -304,10 +309,11 @@ export const useChannelsStore = defineStore("channels", () => {
   }
 
   async function lookup(roomId: string, channelId: string): Promise<Channel> {
+    const gen = storeGeneration;
     const key = roomCacheKey(roomId, "channels");
     const version = roomVersions.get(key) ?? 0;
     const found = await fetchChannel(roomId, channelId);
-    if ((roomVersions.get(key) ?? 0) === version) {
+    if (gen === storeGeneration && (roomVersions.get(key) ?? 0) === version) {
       retainLookedUp(key, [found]);
       byRoom.value[key] = [
         ...channels(roomId).filter((candidate) => candidate.id !== found.id),
@@ -318,8 +324,12 @@ export const useChannelsStore = defineStore("channels", () => {
   }
 
   async function update(roomId: string, channelId: string, request: UpdateChannel): Promise<void> {
+    const gen = storeGeneration;
     const key = roomCacheKey(roomId, "channels");
     const updated = await updateChannel(roomId, channelId, request);
+    if (gen !== storeGeneration) {
+      return;
+    }
     bumpRoomVersion(key);
     byRoom.value[key] = channels(roomId).map((candidate) =>
       candidate.id === channelId ? updated : candidate,
@@ -327,10 +337,14 @@ export const useChannelsStore = defineStore("channels", () => {
   }
 
   async function remove(roomId: string, channelId: string): Promise<void> {
+    const gen = storeGeneration;
     const key = roomCacheKey(roomId, "channels");
     const wasSelected = preferredChannel(roomId) === channelId;
     const wasArchived = channel(roomId, channelId)?.status === "archived";
     await deleteChannel(roomId, channelId);
+    if (gen !== storeGeneration) {
+      return;
+    }
     bumpRoomVersion(key);
     dropLookedUp(key, channelId);
     byRoom.value[key] = channels(roomId).filter((candidate) => candidate.id !== channelId);
@@ -387,14 +401,18 @@ export const useChannelsStore = defineStore("channels", () => {
     name: string,
     options?: ArchiveChannelOptions,
   ): Promise<void> {
+    const gen = storeGeneration;
     try {
       const updated =
         options === undefined
           ? await archiveChannel(roomId, channelId, name)
           : await archiveChannel(roomId, channelId, name, options);
-      applyArchived(roomId, channelId, updated);
+      if (gen === storeGeneration) {
+        applyArchived(roomId, channelId, updated);
+      }
     } catch (caught) {
       if (
+        gen === storeGeneration &&
         caught instanceof ApiClientError &&
         caught.channelArchivePartial?.channelId === channelId
       ) {
@@ -423,6 +441,7 @@ export const useChannelsStore = defineStore("channels", () => {
       delete recent.value[roomCacheKey(roomId, "selected-channel")];
       return;
     }
+    storeGeneration++;
     roomVersions.clear();
     controllers.forEach((controller) => controller.abort());
     controllers.clear();
@@ -440,9 +459,13 @@ export const useChannelsStore = defineStore("channels", () => {
   }
 
   async function unarchive(roomId: string, channelId: string, name?: string): Promise<void> {
+    const gen = storeGeneration;
     const key = roomCacheKey(roomId, "channels");
     const wasArchived = channel(roomId, channelId)?.status === "archived";
     const updated = await unarchiveChannel(roomId, channelId, name === undefined ? {} : { name });
+    if (gen !== storeGeneration) {
+      return;
+    }
     bumpRoomVersion(key);
     dropLookedUp(key, channelId);
     byRoom.value[key] = mergeChannels(channels(roomId), [updated]);

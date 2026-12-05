@@ -1,8 +1,32 @@
 import { fetchRoomEvents } from "@/services/roomApi";
 import type { RoomEventPage } from "@/services/roomApi";
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
+import {
+  appendRemoteInstanceQuery,
+  getActiveInstanceId,
+  getRemoteSessionGeneration,
+  isRemoteRevocationError,
+  notifyRemoteRevoked,
+  onRemoteInstanceChange,
+  onRemoteRevoked,
+  type RemoteRevocationCode,
+  type RemoteRevocationTarget,
+} from "@/services/remoteContext";
 
 export type SyncState = "connecting" | "connected" | "reconnecting";
+
+function revocationCodeFromClose(event?: CloseEvent): RemoteRevocationCode | undefined {
+  if (!event) {
+    return undefined;
+  }
+  if (event.reason === "grant_revoked" || event.reason === "grant_missing") {
+    return event.reason;
+  }
+  if (event.code === 4401) {
+    return "grant_revoked";
+  }
+  return undefined;
+}
 
 export function subscribeRoomEvents(
   roomId: string,
@@ -11,12 +35,40 @@ export function subscribeRoomEvents(
   status: ((state: SyncState) => void) | undefined,
   channelId: string,
 ): () => void {
+  const remoteTarget: RemoteRevocationTarget = {
+    instanceId: getActiveInstanceId(),
+    generation: getRemoteSessionGeneration(),
+  };
   let stopped = false;
   let socket: WebSocket | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const controller = new AbortController();
   let chain = Promise.resolve();
   let generation = 0;
+
+  function stop(): void {
+    if (stopped) {
+      return;
+    }
+    stopped = true;
+    generation++;
+    controller.abort();
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    unsubscribeRevoked();
+    unsubscribeInstanceChange();
+    socket?.close();
+    socket = undefined;
+  }
+
+  const unsubscribeRevoked = onRemoteRevoked(() => {
+    stop();
+  });
+  const unsubscribeInstanceChange = onRemoteInstanceChange(() => {
+    stop();
+  });
 
   async function consume(page: RoomEventPage): Promise<void> {
     if (stopped || (!page.resyncRequired && page.nextEventId <= afterEventId)) {
@@ -60,6 +112,7 @@ export function subscribeRoomEvents(
       );
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       url.searchParams.set("after_event_id", String(afterEventId));
+      appendRemoteInstanceQuery(url);
       const active = new WebSocket(url);
       socket = active;
       active.onopen = () => {
@@ -73,9 +126,18 @@ export function subscribeRoomEvents(
             if (stopped || currentGeneration !== generation) {
               return;
             }
-            await consume(JSON.parse(event.data) as RoomEventPage);
+            const parsed = JSON.parse(event.data) as RoomEventPage & { code?: unknown };
+            if (parsed.code === "grant_revoked" || parsed.code === "grant_missing") {
+              stop();
+              notifyRemoteRevoked(parsed.code, remoteTarget);
+              return;
+            }
+            await consume(parsed);
           })
           .catch(() => {
+            if (stopped) {
+              return;
+            }
             if (currentGeneration === generation) {
               generation++;
             }
@@ -83,22 +145,27 @@ export function subscribeRoomEvents(
             reconnect();
           });
       };
-      active.onclose = reconnect;
+      active.onclose = (event: CloseEvent) => {
+        const revoked = revocationCodeFromClose(event);
+        if (revoked) {
+          stop();
+          notifyRemoteRevoked(revoked, remoteTarget);
+          return;
+        }
+        reconnect();
+      };
       active.onerror = () => active.close();
-    } catch {
+    } catch (caught) {
+      if (isRemoteRevocationError(caught)) {
+        stop();
+        notifyRemoteRevoked(caught.code, remoteTarget);
+        return;
+      }
       reconnect();
     }
   }
 
   status?.("connecting");
   void connect();
-  return () => {
-    stopped = true;
-    generation++;
-    controller.abort();
-    if (timer) {
-      clearTimeout(timer);
-    }
-    socket?.close();
-  };
+  return stop;
 }

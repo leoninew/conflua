@@ -1,9 +1,14 @@
 import { createPinia, setActivePinia } from "pinia";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePanelPreferencesStore } from "@/stores/panelPreferences";
 import type * as storage from "@/services/storage";
 import { appCacheKey } from "@/services/cacheKeys";
+import {
+  enableRemoteMode,
+  resetRemoteContextForTest,
+  selectInstance,
+} from "@/services/remoteContext";
 
 const saved = vi.hoisted(() => new Map<string, string>());
 vi.mock("@/services/storage", async (importOriginal) => ({
@@ -17,8 +22,13 @@ vi.mock("@/services/storage", async (importOriginal) => ({
 
 describe("panel preferences", () => {
   beforeEach(() => {
+    resetRemoteContextForTest();
     saved.clear();
     setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    resetRemoteContextForTest();
   });
 
   it("restores each panel's last state and task view mode in a new session", () => {
@@ -40,5 +50,23 @@ describe("panel preferences", () => {
     const store = usePanelPreferencesStore();
     expect(store.collapsed).toEqual({ navigation: false, details: true });
     expect(store.taskView).toBe("list");
+  });
+
+  it("reloads instance-scoped panel preferences on switch and reset()", () => {
+    enableRemoteMode("pc-home-01");
+    const store = usePanelPreferencesStore();
+    store.setCollapsed("navigation", true);
+    store.setTaskView("dag");
+
+    selectInstance("pc-work-02");
+    store.reset();
+    expect(store.collapsed).toEqual({ navigation: false, details: false });
+    expect(store.taskView).toBe("list");
+
+    store.setCollapsed("details", true);
+    selectInstance("pc-home-01");
+    store.reset();
+    expect(store.collapsed).toEqual({ navigation: true, details: false });
+    expect(store.taskView).toBe("dag");
   });
 });

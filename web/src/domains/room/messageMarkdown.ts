@@ -1,6 +1,7 @@
 import MarkdownIt from "markdown-it";
 import { skillAt } from "@/domains/room/inlineSkills";
 import { skillIcon } from "@/domains/room/skillIcon";
+import { resolveRemoteApiUrl } from "@/services/remoteContext";
 import type { CapabilityReference, SkillReference } from "@/services/roomApi";
 
 type MessageEnvironment = {
@@ -13,6 +14,13 @@ type MessageEnvironment = {
 const markdown = new MarkdownIt({ breaks: true });
 const renderImage = markdown.renderer.rules.image!;
 markdown.renderer.rules.image = (tokens, index, options, environment, renderer) => {
+  const src = tokens[index].attrGet("src");
+  if (typeof src === "string") {
+    const resolved = resolveRemoteApiUrl(src);
+    if (resolved !== src) {
+      tokens[index].attrSet("src", resolved);
+    }
+  }
   tokens[index].attrSet("loading", "lazy");
   tokens[index].attrSet("decoding", "async");
   const image = renderImage(tokens, index, options, environment, renderer);

@@ -9,6 +9,7 @@ import {
   withoutInlineSkills,
 } from "@/domains/room/inlineSkills";
 import { renderMessage } from "@/domains/room/messageMarkdown";
+import { enableRemoteMode, resetRemoteContextForTest } from "@/services/remoteContext";
 import type { SkillReference } from "@/services/roomApi";
 
 const check: SkillReference = { type: "skill", id: "skill-check", name: "dev-check" };
@@ -175,5 +176,25 @@ describe("message skill rendering", () => {
     expect(rendered.html).toContain("<strong>加粗</strong>");
     expect(rendered.html).toContain("&lt;img");
     expect(rendered.html).not.toContain("<img");
+  });
+
+  it("appends ?instance= to rendered /api/ image src in remote mode without changing Markdown source", () => {
+    const source =
+      "截图 ![shot](/api/channel/01ABC23456789/image/img-0123456789abcdef0123456789abcdef) 与外链 ![ext](https://example.com/a.png)";
+    expect(renderMessage(source).html).toContain(
+      'src="/api/channel/01ABC23456789/image/img-0123456789abcdef0123456789abcdef"',
+    );
+
+    try {
+      enableRemoteMode("pc-home-01");
+      const remoteHtml = renderMessage(source).html;
+      expect(remoteHtml).toContain(
+        'src="/api/channel/01ABC23456789/image/img-0123456789abcdef0123456789abcdef?instance=pc-home-01"',
+      );
+      expect(remoteHtml).toContain('src="https://example.com/a.png"');
+      expect(source).not.toContain("instance=");
+    } finally {
+      resetRemoteContextForTest();
+    }
   });
 });

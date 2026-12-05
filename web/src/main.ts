@@ -6,10 +6,13 @@ import App from "./App.vue";
 import { i18n } from "./i18n";
 import { router } from "./router";
 import { upgradeCacheStorage } from "./services/cacheStorageUpgrade";
+import { isDesktopNative } from "./services/remoteContext";
 import { usePreferencesStore } from "./stores/preferences";
+import { bindRemoteStoreLifecycle } from "./stores/remoteSession";
 import { createSystemThemeMediaQuery, createThemeRuntime } from "./theme";
 
 const pinia = createPinia();
+bindRemoteStoreLifecycle(pinia);
 const preferences = usePreferencesStore(pinia);
 const themeRuntime = createThemeRuntime(document.documentElement, createSystemThemeMediaQuery());
 watch(
@@ -26,9 +29,10 @@ watch(
   { immediate: true },
 );
 function start(): void {
-  upgradeCacheStorage();
+  if (isDesktopNative()) {
+    upgradeCacheStorage();
+  }
   createApp(App).use(pinia).use(i18n).use(router).mount("#app");
-  void preferences.load();
 }
 
 start();

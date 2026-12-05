@@ -37,22 +37,53 @@ export const useRoomsStore = defineStore("rooms", () => {
   const metadataVersions: Record<string, number> = {};
   const activityVersions: Record<string, number> = {};
   let pending: Promise<Room[]> | undefined;
+  let loadGeneration = 0;
 
   async function load(): Promise<void> {
+    const version = loadGeneration;
     pending ??= fetchRooms();
     try {
-      rooms.value = await pending;
+      const loaded = await pending;
+      if (version !== loadGeneration) {
+        return;
+      }
+      rooms.value = loaded;
       loadFailed.value = false;
     } catch (caught) {
+      if (version !== loadGeneration) {
+        return;
+      }
       loadFailed.value = true;
       throw caught;
     } finally {
-      pending = undefined;
+      if (version === loadGeneration) {
+        pending = undefined;
+      }
+    }
+  }
+
+  function reset(): void {
+    loadGeneration++;
+    pending = undefined;
+    rooms.value = [];
+    loadFailed.value = false;
+    recentRoomId.value = undefined;
+    createOpen.value = false;
+    snapshots.value = {};
+    for (const key of Object.keys(metadataVersions)) {
+      delete metadataVersions[key];
+    }
+    for (const key of Object.keys(activityVersions)) {
+      delete activityVersions[key];
     }
   }
 
   async function create(request: CreateRoom): Promise<Room> {
+    const version = loadGeneration;
     const room = await createRoom(request);
+    if (version !== loadGeneration) {
+      return room;
+    }
     rooms.value.push(room);
     return room;
   }
@@ -82,19 +113,31 @@ export const useRoomsStore = defineStore("rooms", () => {
   }
 
   async function remove(roomId: string, options?: DeleteRoomOptions): Promise<void> {
+    const version = loadGeneration;
     try {
       await (options !== undefined ? deleteRoom(roomId, options) : deleteRoom(roomId));
     } catch (caught) {
-      if (caught instanceof ApiClientError && caught.roomDeletionPartial?.roomId === roomId) {
+      if (
+        version === loadGeneration &&
+        caught instanceof ApiClientError &&
+        caught.roomDeletionPartial?.roomId === roomId
+      ) {
         evictRoom(roomId);
       }
       throw caught;
+    }
+    if (version !== loadGeneration) {
+      return;
     }
     evictRoom(roomId);
   }
 
   async function update(roomId: string, request: UpdateRoom): Promise<Room> {
+    const version = loadGeneration;
     const room = await updateRoom(roomId, request);
+    if (version !== loadGeneration) {
+      return room;
+    }
     updateRoomName(room);
     for (const [scope, snapshot] of Object.entries(snapshots.value)) {
       if (scope.startsWith(`${roomCacheKey(room.id)}:channel:`)) {
@@ -105,7 +148,11 @@ export const useRoomsStore = defineStore("rooms", () => {
   }
 
   async function clear(roomId: string, channelId: string): Promise<ClearedRoom> {
+    const version = loadGeneration;
     const result = await clearRoom(roomId, channelId);
+    if (version !== loadGeneration) {
+      return result;
+    }
     sync(
       {
         ...result.metadata,
@@ -221,5 +268,6 @@ export const useRoomsStore = defineStore("rooms", () => {
     syncActivity,
     prependPage,
     applyMessages,
+    reset,
   };
 });

@@ -51,14 +51,13 @@ export function filterSessionModels(
 }
 
 export function createModelFilterStorage(storage: JSONStorage | null = browserStorage()) {
-  const key = appCacheKey("member-model-filter");
   return {
     load(): string {
       if (!storage) {
         return "";
       }
       try {
-        const saved = readJSON<unknown>(storage, key, "");
+        const saved = readJSON<unknown>(storage, appCacheKey("member-model-filter"), "");
         return typeof saved === "string" ? saved : "";
       } catch {
         return "";
@@ -68,6 +67,7 @@ export function createModelFilterStorage(storage: JSONStorage | null = browserSt
       if (!storage) {
         return;
       }
+      const key = appCacheKey("member-model-filter");
       try {
         if (query) {
           writeJSON(storage, key, query);
@@ -131,14 +131,15 @@ function normalizeSelection(value: unknown): CachedNewSessionSelection {
 }
 
 export function createNewSessionSelectionStorage(storage: JSONStorage | null = browserStorage()) {
-  const key = appCacheKey("member-new-session");
   return {
     load(): CachedNewSessionSelection {
       if (!storage) {
         return {};
       }
       try {
-        return normalizeSelection(readJSON<unknown>(storage, key, null));
+        return normalizeSelection(
+          readJSON<unknown>(storage, appCacheKey("member-new-session"), null),
+        );
       } catch {
         return {};
       }
@@ -147,6 +148,7 @@ export function createNewSessionSelectionStorage(storage: JSONStorage | null = b
       if (!storage) {
         return;
       }
+      const key = appCacheKey("member-new-session");
       const normalized = normalizeSelection(selection);
       try {
         if (normalized.runtime || normalized.runtimes) {

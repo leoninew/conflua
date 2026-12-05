@@ -756,7 +756,16 @@
     }
     uploads.destroy();
   });
-  defineExpose({ focus, insertSkill, insertMember, dismissQuery, clear });
+  function uploadImages(files: File[]): void {
+    const active = editor.value;
+    if (!active || !files.length || props.disabled || composing) {
+      return;
+    }
+    uploadError.value = undefined;
+    uploads.add(active.view, files);
+    focus();
+  }
+  defineExpose({ focus, insertSkill, insertMember, dismissQuery, clear, uploadImages });
 </script>
 
 <style scoped>
