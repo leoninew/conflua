@@ -2,32 +2,42 @@ import type { CapabilityReference, SkillReference } from "@/services/roomApi";
 
 export type InlineSkill = { start: number; end: number; id: string };
 export type SkillQuery = { start: number; end: number; text: string };
+export type SkillQueryOptions = { inlineBoundaryOffsets?: ReadonlySet<number> };
+
+const chineseSkillTriggerPrefixes = "、。，；：！？（【「『《〈“‘—…～";
+const skillTriggerPrefixPattern = new RegExp(`[\\s${chineseSkillTriggerPrefixes}]$`, "u");
 
 export function isInlineTriggerPrefix(content: string, start: number): boolean {
   return start === 0 || /[\s\p{P}\p{S}]$/u.test(content.slice(0, start));
 }
 
 export function isSkillTriggerPrefix(content: string, start: number): boolean {
-  return start === 0 || /\s$/u.test(content.slice(0, start));
+  return start === 0 || skillTriggerPrefixPattern.test(content.slice(0, start));
 }
 
-export function skillQueryAt(content: string, position: number): SkillQuery | undefined {
+export function skillQueryAt(
+  content: string,
+  position: number,
+  options?: SkillQueryOptions,
+): SkillQuery | undefined {
   const prefix = content.slice(0, position).match(/\/([\p{L}\p{N}_:.@-]*)$/u);
   if (!prefix) {
     return undefined;
   }
   const start = position - prefix[1].length - 1;
+  const suffix = content.slice(position).match(/^[\p{L}\p{N}_:.@-]*/u)?.[0] ?? "";
+  const end = position + suffix.length;
   if (
     content[start + 1] === "/" ||
-    !isSkillTriggerPrefix(content, start) ||
+    content[end] === "/" ||
+    (!isSkillTriggerPrefix(content, start) && !options?.inlineBoundaryOffsets?.has(start)) ||
     !isSourcePosition(content, start)
   ) {
     return undefined;
   }
-  const suffix = content.slice(position).match(/^[\p{L}\p{N}_:.@-]*/u)?.[0] ?? "";
   return {
     start,
-    end: position + suffix.length,
+    end,
     text: prefix[1],
   };
 }

@@ -38,6 +38,7 @@
     decodeMessage,
     documentMemberMentions,
     documentSkills,
+    inlineQueryBoundaryOffsets,
     messageSlice,
     nodeSource,
     reconcileReferences,
@@ -195,7 +196,12 @@
         }
         const source = nodeSource($position.doc);
         const offset = sourceOffset($position.doc, $position.pos);
-        const match = composerQueryAt(source, offset);
+        const inlineBoundaryOffsets = inlineQueryBoundaryOffsets(
+          $position,
+          before.text?.length ?? 0,
+          offset,
+        );
+        const match = composerQueryAt(source, offset, { inlineBoundaryOffsets });
         if (!match || offset - match.start > (before.text?.length ?? 0)) {
           return null;
         }

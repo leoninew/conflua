@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { composerQueryAt } from "@/domains/room/composerQuery";
 import { formatSkillReference, referencedCapabilities } from "@/domains/room/inlineSkills";
 import { skillEditorParts } from "@/domains/room/skillEditorModel";
 import { readMessageClipboard, writeMessageClipboard } from "@/domains/room/messageClipboard";
@@ -6,7 +7,10 @@ import {
   decodeMessage,
   documentMemberMentions,
   imageReferences,
+  inlineQueryBoundaryOffsets,
   messageSlice,
+  nodeSource,
+  sourceOffset,
 } from "@/domains/room/messageEditorCodec";
 import { Schema } from "@tiptap/pm/model";
 import { NodeSelection } from "@tiptap/pm/state";
@@ -61,6 +65,11 @@ const schema = new Schema({
     text: { group: "inline" },
     mention: { group: "inline", inline: true, attrs: { id: {}, label: {}, marker: {} } },
     memberMention: { group: "inline", inline: true, attrs: { id: {}, label: {} } },
+    imageReference: {
+      group: "inline",
+      inline: true,
+      attrs: { id: {}, url: {}, alt: {}, marker: {} },
+    },
     hardBreak: { group: "inline", inline: true, attrs: { raw: {} } },
   },
 });
@@ -161,5 +170,92 @@ describe("Message editor clipboard identity", () => {
     '{"version":1,"parts":[{"type":"skill","id":4}]}',
   ])("ignores invalid private clipboard payload %s", (value) => {
     expect(readMessageClipboard(value, [check], [])).toBeUndefined();
+  });
+
+  it("allows slash and mention queries immediately after inline atom nodes without a space", () => {
+    const roomId = "0000000000122";
+    const channelId = "0000000000123";
+    const imageUrl = roomResourcePath(
+      roomId,
+      channelId,
+      "/image/img-0123456789abcdef0123456789abcdef",
+    );
+    const imageMarker = `![图](${imageUrl})`;
+    const docAfterImage = schema.nodeFromJSON(
+      decodeMessage(`${imageMarker}/dev`, [], roomId, channelId),
+    );
+    const endPos = docAfterImage.content.size - 1;
+    const $end = docAfterImage.resolve(endPos);
+    const offsetAtEnd = sourceOffset(docAfterImage, endPos);
+    expect(
+      composerQueryAt(nodeSource(docAfterImage), offsetAtEnd, {
+        inlineBoundaryOffsets: inlineQueryBoundaryOffsets(
+          $end,
+          $end.nodeBefore!.text!.length,
+          offsetAtEnd,
+        ),
+      }),
+    ).toEqual({
+      kind: "skill",
+      text: "dev",
+      start: imageMarker.length,
+      end: imageMarker.length + 4,
+    });
+
+    const midPos = endPos - 2;
+    const $mid = docAfterImage.resolve(midPos);
+    const offsetAtMid = sourceOffset(docAfterImage, midPos);
+    expect(
+      composerQueryAt(nodeSource(docAfterImage), offsetAtMid, {
+        inlineBoundaryOffsets: inlineQueryBoundaryOffsets(
+          $mid,
+          $mid.nodeBefore!.text!.length,
+          offsetAtMid,
+        ),
+      }),
+    ).toEqual({
+      kind: "skill",
+      text: "d",
+      start: imageMarker.length,
+      end: imageMarker.length + 4,
+    });
+
+    const member = { id: "architect", name: "Worker" };
+    const docAfterMember = schema.nodeFromJSON(
+      decodeMessage("@Worker@Lead", [], roomId, channelId, [{ ...member, start: 0, end: 7 }]),
+    );
+    const memberEnd = docAfterMember.content.size - 1;
+    const $memberEnd = docAfterMember.resolve(memberEnd);
+    const memberOffset = sourceOffset(docAfterMember, memberEnd);
+    expect(
+      composerQueryAt(nodeSource(docAfterMember), memberOffset, {
+        inlineBoundaryOffsets: inlineQueryBoundaryOffsets(
+          $memberEnd,
+          $memberEnd.nodeBefore!.text!.length,
+          memberOffset,
+        ),
+      }),
+    ).toEqual({
+      kind: "member",
+      text: "Lead",
+      start: 7,
+      end: 12,
+    });
+
+    const docPlainPath = schema.nodeFromJSON(
+      decodeMessage(`${imageMarker}foo/dev`, [], roomId, channelId),
+    );
+    const pathEnd = docPlainPath.content.size - 1;
+    const $pathEnd = docPlainPath.resolve(pathEnd);
+    const pathOffset = sourceOffset(docPlainPath, pathEnd);
+    expect(
+      composerQueryAt(nodeSource(docPlainPath), pathOffset, {
+        inlineBoundaryOffsets: inlineQueryBoundaryOffsets(
+          $pathEnd,
+          $pathEnd.nodeBefore!.text!.length,
+          pathOffset,
+        ),
+      }),
+    ).toBeUndefined();
   });
 });

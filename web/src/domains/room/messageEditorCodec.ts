@@ -1,5 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
-import type { Node as EditorNode, Schema } from "@tiptap/pm/model";
+import type { Node as EditorNode, ResolvedPos, Schema } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
 import MarkdownIt from "markdown-it";
 import {
@@ -168,6 +168,21 @@ export function sourceOffset(doc: EditorNode, position: number): number {
     }
   }
   return nodeSource(doc).length;
+}
+
+const inlineReferenceNodeNames = new Set([memberMentionNodeName, "mention", "imageReference"]);
+
+export function inlineQueryBoundaryOffsets(
+  $position: ResolvedPos,
+  beforeTextLength: number,
+  offset: number,
+): ReadonlySet<number> | undefined {
+  const startPos = $position.pos - beforeTextLength;
+  const previous = $position.doc.resolve(startPos).nodeBefore;
+  if (!previous || !inlineReferenceNodeNames.has(previous.type.name)) {
+    return undefined;
+  }
+  return new Set([offset - beforeTextLength]);
 }
 
 function documentPosition(doc: EditorNode, offset: number): number {

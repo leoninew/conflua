@@ -51,8 +51,18 @@ describe("composer suggestions", () => {
     expect(composerQueryAt(content, content.length)).toBeUndefined(),
   );
 
-  it("does not open between double slashes", () => {
+  it("does not open between double slashes or inside multi-segment paths", () => {
     expect(composerQueryAt("//dev", 1)).toBeUndefined();
+    expect(composerQueryAt("/api/v1", "/api".length)).toBeUndefined();
+  });
+
+  it("opens after common Chinese punctuation", () => {
+    expect(composerQueryAt("请看下：/lead", "请看下：/lead".length)).toEqual({
+      kind: "skill",
+      text: "lead",
+      start: 4,
+      end: 9,
+    });
   });
 });
 

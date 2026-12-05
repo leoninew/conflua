@@ -1,4 +1,9 @@
-import { isInlineTriggerPrefix, isSourcePosition, skillQueryAt } from "@/domains/room/inlineSkills";
+import {
+  isInlineTriggerPrefix,
+  isSourcePosition,
+  skillQueryAt,
+  type SkillQueryOptions,
+} from "@/domains/room/inlineSkills";
 
 export type ComposerQuery = { kind: "skill" | "member"; text: string; bare?: boolean };
 
@@ -54,14 +59,19 @@ export function composerPickerKeyAction(input: {
 export function composerQueryAt(
   content: string,
   position: number,
+  options?: SkillQueryOptions,
 ): (ComposerQuery & { start: number; end: number }) | undefined {
-  const skill = skillQueryAt(content, position);
+  const skill = skillQueryAt(content, position, options);
   if (skill) {
     return { kind: "skill", ...skill };
   }
 
   const match = /@([\p{L}\p{M}\p{N}_-]*)$/u.exec(content.slice(0, position));
-  if (!match || !isInlineTriggerPrefix(content, match.index)) {
+  if (
+    !match ||
+    (!isInlineTriggerPrefix(content, match.index) &&
+      !options?.inlineBoundaryOffsets?.has(match.index))
+  ) {
     return undefined;
   }
   if (!isSourcePosition(content, match.index)) {

@@ -22,6 +22,20 @@ describe("skill picker query", () => {
     { content: "第一行\n/dev-check", before: "第一行\n", text: "dev-check" },
     { content: "第一行\t/dev", before: "第一行\t", text: "dev" },
     { content: "第一行\n第二行 /dev", before: "第一行\n第二行 ", text: "dev" },
+    { content: "请检查：/dev-check", before: "请检查：", text: "dev-check" },
+    { content: "好的，/dev-check", before: "好的，", text: "dev-check" },
+    { content: "先这样。/dev-check", before: "先这样。", text: "dev-check" },
+    { content: "message！/dev-check", before: "message！", text: "dev-check" },
+    { content: "用哪个？/dev-check", before: "用哪个？", text: "dev-check" },
+    { content: "第一步；/dev-check", before: "第一步；", text: "dev-check" },
+    { content: "或、/dev-check", before: "或、", text: "dev-check" },
+    { content: "请用（/dev-check", before: "请用（", text: "dev-check" },
+    { content: "按【/dev-check", before: "按【", text: "dev-check" },
+    { content: "推荐「/dev-check", before: "推荐「", text: "dev-check" },
+    { content: "使用“/dev-check", before: "使用“", text: "dev-check" },
+    { content: "下一步——/dev-check", before: "下一步——", text: "dev-check" },
+    { content: "等等……/dev-check", before: "等等……", text: "dev-check" },
+    { content: "好的～/dev-check", before: "好的～", text: "dev-check" },
   ])("opens at a valid boundary and preserves it: $content", ({ content, before, text }) => {
     const query = skillQueryAt(content, content.length);
     expect(query).toEqual({ start: before.length, end: content.length, text });
@@ -35,12 +49,22 @@ describe("skill picker query", () => {
     const query = skillQueryAt(content, "正文 /dev".length);
     expect(query).toEqual({ start: 3, end: "正文 /dev-check".length, text: "dev" });
     expect(content.slice(0, query!.start) + content.slice(query!.end)).toBe("正文  后面的消息");
+
+    const quoted = "推荐「/dev-check」给成员";
+    const quotedQuery = skillQueryAt(quoted, "推荐「/dev".length);
+    expect(quotedQuery).toEqual({ start: 3, end: "推荐「/dev-check".length, text: "dev" });
+    expect(quoted.slice(0, quotedQuery!.start) + quoted.slice(quotedQuery!.end)).toBe(
+      "推荐「」给成员",
+    );
   });
 
-  it("does not trigger between double slashes", () => {
+  it("does not trigger between double slashes or inside multi-segment paths", () => {
     expect(skillQueryAt("//", 1)).toBeUndefined();
     expect(skillQueryAt("//dev", 1)).toBeUndefined();
     expect(skillQueryAt("正文 //dev", "正文 /".length)).toBeUndefined();
+    expect(skillQueryAt("/api/v1/users", "/api".length)).toBeUndefined();
+    expect(skillQueryAt("请看 /api/v1/users", "请看 /api".length)).toBeUndefined();
+    expect(skillQueryAt("请看：/api/v1/users", "请看：/api".length)).toBeUndefined();
   });
 
   it.each([
@@ -56,8 +80,8 @@ describe("skill picker query", () => {
     "//comment",
     "tenant/{tenant_code}/question",
     "请检查消息(/",
-    "message！/dev-check",
-    "正文：/dev",
+    "（甲）/（乙）",
+    "“A”/“B”",
     "🙂/",
     "./script",
     "../path",
