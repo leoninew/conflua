@@ -1,3 +1,5 @@
+import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -61,20 +63,32 @@ def _resolve_database_url(database: DatabaseSettings, *, root: Path) -> Database
 def load_app_settings(*, user_root: Path | None = None, resources: Path | None = None) -> Settings:
     active_user_root = (user_root or user_data_root()).resolve()
     active_resources = (resources or resource_root()).resolve()
-    settings = load_settings(
-        active_user_root,
-        default_config=active_resources / "config" / "conflua.yaml",
-        profile="app",
-        override_file=active_user_root / ".env",
+    env_profile = (
+        "" if getattr(sys, "frozen", False) else os.environ.get("CONFLUA_PROFILE", "").strip()
     )
+    if env_profile:
+        settings = load_settings(
+            active_resources,
+            default_config=active_resources / "config" / "conflua.yaml",
+            profile=env_profile,
+        )
+        path_root = active_resources
+    else:
+        settings = load_settings(
+            active_user_root,
+            default_config=active_resources / "config" / "conflua.yaml",
+            profile="app",
+            override_file=active_user_root / ".env",
+        )
+        path_root = active_user_root
     return settings.model_copy(
         update={
             "static": settings.static.model_copy(
                 update={"directory": resolve_path(settings.static.directory, root=active_resources)}
             ),
-            "database": _resolve_database_url(settings.database, root=active_user_root),
+            "database": _resolve_database_url(settings.database, root=path_root),
             "data": settings.data.model_copy(
-                update={"directory": resolve_path(settings.data.directory, root=active_user_root)}
+                update={"directory": resolve_path(settings.data.directory, root=path_root)}
             ),
         }
     )

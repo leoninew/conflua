@@ -71,7 +71,7 @@ binary:
 	uv run --locked --no-sync pyinstaller --noconfirm --clean --distpath dist --workpath build/pyinstaller packaging/conflua.spec
 	uv run --locked --no-sync python scripts/binary.py
 
-migrate webapi: export CONFLUA_PROFILE = $(profile)
+desktop migrate webapi: export CONFLUA_PROFILE = $(profile)
 migrate:
 	uv run --locked --no-sync python -m conflua.migrate
 
