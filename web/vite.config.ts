@@ -38,6 +38,9 @@ export default defineConfig(async ({ command, mode, isPreview }) => {
           target: env.VITE_API_PROXY_TARGET || "http://127.0.0.1:9081",
           ws: true,
         },
+        "/local": {
+          target: env.VITE_API_PROXY_TARGET || "http://127.0.0.1:9081",
+        },
       },
     },
     resolve: {

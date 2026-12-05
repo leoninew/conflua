@@ -3,6 +3,7 @@ import { apiClient } from "@/services/api";
 export type AppInfo = {
   version: string | null;
   sessionNameMaxLength?: number;
+  remoteAccessVisible?: boolean;
 };
 
 export const DEFAULT_SESSION_NAME_MAX_LENGTH = 40;

@@ -1,5 +1,8 @@
 import { readonly, ref } from "vue";
 
+import { fetchAppInfo } from "@/services/appInfoApi";
+import { isRemoteMode } from "@/services/remoteContext";
+
 export type RemoteConnectionStatus =
   "disabled" | "disconnected" | "connecting" | "connected" | "auth_error" | "error";
 
@@ -64,11 +67,19 @@ declare global {
   }
 }
 
+type TransportMode = "none" | "native" | "http";
+
+const LOCAL_REMOTE_ACCESS_BASE = "/local/remote-access";
+const HTTP_POLL_INTERVAL_MS = 3000;
+
 const available = ref(false);
 const snapshot = ref<RemoteAccessStateSnapshot | null>(null);
 const error = ref<string | null>(null);
 let initialized = false;
 let version = 0;
+let transport: TransportMode = "none";
+let httpProbed = false;
+let httpPollTimer: ReturnType<typeof setInterval> | undefined;
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -138,7 +149,104 @@ function api() {
 }
 
 export function isRemoteAccessBridgeAvailable(): boolean {
-  return typeof api()?.remote_access_get_state === "function";
+  return typeof api()?.remote_access_get_state === "function" || transport === "http";
+}
+
+function stopHttpPolling(): void {
+  if (httpPollTimer !== undefined) {
+    clearInterval(httpPollTimer);
+    httpPollTimer = undefined;
+  }
+}
+
+function startHttpPolling(): void {
+  if (httpPollTimer !== undefined || typeof window === "undefined") {
+    return;
+  }
+  httpPollTimer = setInterval(() => {
+    if (transport !== "http") {
+      stopHttpPolling();
+      return;
+    }
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      return;
+    }
+    void refreshRemoteAccess();
+  }, HTTP_POLL_INTERVAL_MS);
+}
+
+async function requestLocalHttp(
+  path: string,
+  options: { method: "GET" | "PUT" | "POST"; body?: unknown },
+): Promise<unknown> {
+  if (typeof fetch !== "function") {
+    throw new Error("Remote access bridge is unavailable.");
+  }
+  const response = await fetch(`${LOCAL_REMOTE_ACCESS_BASE}${path}`, {
+    method: options.method,
+    credentials: "same-origin",
+    headers: options.body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok) {
+    const detail =
+      payload &&
+      typeof payload === "object" &&
+      "detail" in payload &&
+      typeof payload.detail === "string"
+        ? payload.detail
+        : `HTTP ${response.status}`;
+    throw new Error(detail);
+  }
+  return payload;
+}
+
+async function detectTransport(): Promise<TransportMode> {
+  if (isRemoteMode()) {
+    stopHttpPolling();
+    transport = "none";
+    return "none";
+  }
+  if (typeof api()?.remote_access_get_state === "function") {
+    stopHttpPolling();
+    transport = "native";
+    return "native";
+  }
+  if (transport === "http") {
+    return "http";
+  }
+  if (httpProbed || typeof fetch !== "function") {
+    return "none";
+  }
+  httpProbed = true;
+  try {
+    const appInfo = await fetchAppInfo();
+    if (typeof api()?.remote_access_get_state === "function") {
+      stopHttpPolling();
+      transport = "native";
+      return "native";
+    }
+    if (appInfo.remoteAccessVisible === true && !isRemoteMode()) {
+      transport = "http";
+      startHttpPolling();
+      return "http";
+    }
+  } catch {
+    // Non-local or mocked test environments without /api/app stay unavailable.
+  }
+  if (typeof api()?.remote_access_get_state === "function") {
+    stopHttpPolling();
+    transport = "native";
+    return "native";
+  }
+  transport = "none";
+  return "none";
 }
 
 async function apply(result: Promise<unknown> | unknown, current: number) {
@@ -151,14 +259,22 @@ async function apply(result: Promise<unknown> | unknown, current: number) {
 }
 
 export async function refreshRemoteAccess(): Promise<void> {
-  available.value = isRemoteAccessBridgeAvailable();
+  const current = ++version;
+  const activeTransport = await detectTransport();
+  if (current !== version) {
+    return;
+  }
+  available.value = activeTransport !== "none";
   if (!available.value) {
     snapshot.value = null;
     return;
   }
-  const current = ++version;
   try {
-    await apply(api()!.remote_access_get_state!(), current);
+    if (activeTransport === "native") {
+      await apply(api()!.remote_access_get_state!(), current);
+    } else {
+      await apply(requestLocalHttp("/state", { method: "GET" }), current);
+    }
   } catch (caught) {
     if (current === version) {
       error.value = caught instanceof Error ? caught.message : String(caught);
@@ -180,18 +296,31 @@ function initialize(): void {
   void refreshRemoteAccess();
 }
 
-async function invoke(method: keyof PyWebViewApi, argument: unknown): Promise<void> {
+async function invokeNative(method: keyof PyWebViewApi, argument: unknown): Promise<unknown> {
   const bridge = api();
   const fn = bridge?.[method];
-  if (!isRemoteAccessBridgeAvailable() || typeof fn !== "function") {
+  if (typeof api()?.remote_access_get_state !== "function" || typeof fn !== "function") {
+    throw new Error("Remote access bridge is unavailable.");
+  }
+  return (fn as (value: unknown) => Promise<unknown> | unknown).call(bridge, argument);
+}
+
+async function invoke(
+  method: keyof PyWebViewApi,
+  argument: unknown,
+  httpSpec: { path: string; method: "PUT" | "POST"; body?: unknown },
+): Promise<void> {
+  const activeTransport = await detectTransport();
+  if (activeTransport === "none") {
     throw new Error("Remote access bridge is unavailable.");
   }
   const current = ++version;
   try {
-    await apply(
-      (fn as (value: unknown) => Promise<unknown> | unknown).call(bridge, argument),
-      current,
-    );
+    const promise =
+      activeTransport === "native"
+        ? invokeNative(method, argument)
+        : requestLocalHttp(httpSpec.path, { method: httpSpec.method, body: httpSpec.body });
+    await apply(promise, current);
   } catch (caught) {
     if (current === version) {
       error.value = caught instanceof Error ? caught.message : String(caught);
@@ -207,10 +336,32 @@ export function useRemoteAccessBridge() {
     snapshot: readonly(snapshot),
     error: readonly(error),
     refresh: refreshRemoteAccess,
-    saveConfig: (payload: RemoteAccessConfigInput) => invoke("remote_access_save_config", payload),
-    setEnabled: (enabled: boolean) => invoke("remote_access_set_enabled", enabled),
-    approve: (requestId: string) => invoke("remote_access_approve_pairing", requestId),
-    reject: (requestId: string) => invoke("remote_access_reject_pairing", requestId),
-    revoke: (grantId: string) => invoke("remote_access_revoke_grant", grantId),
+    saveConfig: (payload: RemoteAccessConfigInput) =>
+      invoke("remote_access_save_config", payload, {
+        path: "/config",
+        method: "PUT",
+        body: payload,
+      }),
+    setEnabled: (enabled: boolean) =>
+      invoke("remote_access_set_enabled", enabled, {
+        path: "/enabled",
+        method: "POST",
+        body: { enabled },
+      }),
+    approve: (requestId: string) =>
+      invoke("remote_access_approve_pairing", requestId, {
+        path: `/pairings/${encodeURIComponent(requestId)}/approve`,
+        method: "POST",
+      }),
+    reject: (requestId: string) =>
+      invoke("remote_access_reject_pairing", requestId, {
+        path: `/pairings/${encodeURIComponent(requestId)}/reject`,
+        method: "POST",
+      }),
+    revoke: (grantId: string) =>
+      invoke("remote_access_revoke_grant", grantId, {
+        path: `/grants/${encodeURIComponent(grantId)}/revoke`,
+        method: "POST",
+      }),
   };
 }

@@ -110,4 +110,53 @@ describe("desktop remote access bridge", () => {
     expect(api.remote_access_reject_pairing).toHaveBeenCalledWith("pair-b");
     expect(api.remote_access_revoke_grant).toHaveBeenCalledWith("grant-a");
   });
+
+  it("uses local HTTP remote access endpoints when appInfo exposes remoteAccessVisible", async () => {
+    vi.useFakeTimers();
+    try {
+      const target = new EventTarget();
+      vi.stubGlobal("window", target);
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "/local/remote-access/state") {
+          return { ok: true, status: 200, json: async () => base };
+        }
+        if (url === "/local/remote-access/config" && init?.method === "PUT") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ...base, connectionStatus: "connected" }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({ detail: "Not found" }) };
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { apiClient } = await import("@/services/api");
+      const originalAdapter = apiClient.defaults.adapter;
+      apiClient.defaults.adapter = (async (config) => ({
+        config,
+        data: { version: "1.0.0", sessionNameMaxLength: 40, remoteAccessVisible: true },
+        headers: { "content-type": "application/json" },
+        status: 200,
+        statusText: "OK",
+      })) as typeof apiClient.defaults.adapter;
+
+      try {
+        const service = await import("@/services/remoteAccessBridge");
+        const bridge = service.useRemoteAccessBridge();
+        await vi.waitFor(() => expect(bridge.available.value).toBe(true));
+        await vi.waitFor(() => expect(bridge.snapshot.value).toEqual(base));
+        await bridge.saveConfig({ gateUrl: "http://127.0.0.1:9082", enabled: true });
+        expect(bridge.snapshot.value?.connectionStatus).toBe("connected");
+        expect(fetchMock).toHaveBeenCalledWith(
+          "/local/remote-access/config",
+          expect.objectContaining({ method: "PUT" }),
+        );
+      } finally {
+        apiClient.defaults.adapter = originalAdapter;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
