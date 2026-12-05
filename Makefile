@@ -10,7 +10,7 @@ RUFF_FORMAT_ARGS := $(if $(filter 1,$(fix)),.,--check .)
 WEB_LINT_SCRIPT := $(if $(filter 1,$(fix)),lint:fix,lint)
 WEB_FORMAT_SCRIPT := $(if $(filter 1,$(fix)),format:write,format)
 
-.PHONY: help deps install skill check test web doc desktop binary migrate webapi
+.PHONY: help deps install skill check test web doc desktop binary migrate webapi gate-test gate-build
 
 help:
 	@printf "Available targets:\n"
@@ -25,6 +25,8 @@ help:
 	@printf "  make binary           Build a native Windows x64 or macOS amd64/arm64 desktop ZIP\n"
 	@printf "  make migrate          Upgrade the configured database schema\n"
 	@printf "  make webapi           Start the FastAPI development server on port 9081\n"
+	@printf "  make gate-test        Run Go race tests and go vet for the public Gate proxy\n"
+	@printf "  make gate-build       Build the standalone Gate binary into build/\n"
 
 deps:
 	uv sync --all-groups --all-extras --locked
@@ -75,3 +77,14 @@ migrate:
 
 webapi:
 	uv run --locked --no-sync python -m conflua.server
+
+GATE_BIN_EXT := $(if $(filter Windows_NT,$(OS)),.exe,)
+GATE_CC ?= $(if $(filter Windows_NT,$(OS)),$(if $(shell command -v x86_64-w64-mingw32-gcc 2>/dev/null),x86_64-w64-mingw32-gcc,),)
+
+gate-test:
+	cd gate && $(if $(GATE_CC),CC=$(GATE_CC) CGO_ENABLED=1,) go test -race ./...
+	cd gate && go vet ./...
+
+gate-build:
+	mkdir -p build
+	cd gate && go build -o ../build/gate$(GATE_BIN_EXT) ./cmd/gate

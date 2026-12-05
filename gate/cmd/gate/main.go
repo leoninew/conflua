@@ -1,0 +1,236 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"conflua/gate/internal/config"
+	"conflua/gate/internal/server"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printUsage(stderr)
+		return 2
+	}
+	switch args[0] {
+	case "serve":
+		return runServe(args[1:], stdout, stderr)
+	case "instance":
+		return runInstance(args[1:], stdout, stderr)
+	case "-h", "--help", "help":
+		printUsage(stdout)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "unknown subcommand %q\n", args[0])
+		printUsage(stderr)
+		return 2
+	}
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage:")
+	fmt.Fprintln(w, "  gate serve [flags]")
+	fmt.Fprintln(w, "  gate instance <add|list|rotate|revoke> [flags]")
+}
+
+func runServe(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	configPath := fs.String("config", "", "Path to JSON config file")
+	listenAddr := fs.String("listen", "", "Listen address (e.g. :8443)")
+	publicOrigin := fs.String("public-origin", "", "Public origin (e.g. https://conflua.example.com)")
+	staticDir := fs.String("static-dir", "", "Path to built web/dist directory")
+	instancesFile := fs.String("instances-file", "", "Path to hashed instances JSON store")
+	tlsCert := fs.String("tls-cert", "", "TLS certificate file path")
+	tlsKey := fs.String("tls-key", "", "TLS private key file path")
+	trustedProxy := fs.Bool("trusted-proxy", false, "Run behind a TLS-terminating trusted reverse proxy")
+	allowInsecureHTTP := fs.Bool("allow-insecure-http", false, "Allow plain HTTP for local testing")
+
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	cfg := config.Default()
+	if *configPath != "" {
+		loaded, err := config.LoadFile(*configPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "config error: %v\n", err)
+			return 1
+		}
+		cfg = loaded
+	}
+
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "listen":
+			cfg.ListenAddr = *listenAddr
+		case "public-origin":
+			cfg.PublicOrigin = *publicOrigin
+		case "static-dir":
+			cfg.StaticDir = *staticDir
+		case "instances-file":
+			cfg.InstancesFile = *instancesFile
+		case "tls-cert":
+			cfg.TLS.CertFile = *tlsCert
+		case "tls-key":
+			cfg.TLS.KeyFile = *tlsKey
+		case "trusted-proxy":
+			cfg.TrustedProxy = *trustedProxy
+		case "allow-insecure-http":
+			cfg.AllowInsecureHTTP = *allowInsecureHTTP
+		}
+	})
+
+	store, err := config.OpenInstanceStore(cfg.InstancesFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "open instances store: %v\n", err)
+		return 1
+	}
+
+	g, err := server.New(cfg, store)
+	if err != nil {
+		fmt.Fprintf(stderr, "initialize gate: %v\n", err)
+		return 1
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	fmt.Fprintf(stdout, "Conflua Gate listening on %s\n", cfg.ListenAddr)
+	if err := g.ListenAndServe(ctx); err != nil {
+		fmt.Fprintf(stderr, "gate server stopped with error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runInstance(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "Usage: gate instance <add|list|rotate|revoke> [flags]")
+		return 2
+	}
+	action := args[0]
+	fs := flag.NewFlagSet("instance "+action, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	configPath := fs.String("config", "", "Path to JSON config file")
+	instancesFile := fs.String("instances-file", "", "Path to hashed instances JSON store")
+	instanceID := fs.String("id", "", "Instance ID matching ^[a-zA-Z0-9_-]{4,32}$")
+	publicOrigin := fs.String("public-origin", "", "Gate URL / public origin for client import JSON")
+	gateURL := fs.String("gate-url", "", "Alias for --public-origin")
+	jsonOutput := fs.Bool("json", false, "Format list output as JSON")
+
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+
+	cfg := config.Default()
+	if *configPath != "" {
+		loaded, err := config.LoadFile(*configPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "config error: %v\n", err)
+			return 1
+		}
+		cfg = loaded
+	}
+	if *instancesFile != "" {
+		cfg.InstancesFile = *instancesFile
+	}
+	origin := cfg.PublicOrigin
+	if strings.TrimSpace(*publicOrigin) != "" {
+		origin = strings.TrimSpace(*publicOrigin)
+	}
+	if strings.TrimSpace(*gateURL) != "" {
+		origin = strings.TrimSpace(*gateURL)
+	}
+	if origin == "" {
+		origin = "https://conflua.example.com"
+	}
+
+	store, err := config.OpenInstanceStore(cfg.InstancesFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "open instances store: %v\n", err)
+		return 1
+	}
+
+	switch action {
+	case "add":
+		if strings.TrimSpace(*instanceID) == "" {
+			fmt.Fprintln(stderr, "--id is required")
+			return 2
+		}
+		out, err := store.Add(*instanceID, origin)
+		if err != nil {
+			fmt.Fprintf(stderr, "add instance failed: %v\n", err)
+			return 1
+		}
+		return printJSON(stdout, stderr, out)
+
+	case "rotate":
+		if strings.TrimSpace(*instanceID) == "" {
+			fmt.Fprintln(stderr, "--id is required")
+			return 2
+		}
+		out, err := store.Rotate(*instanceID, origin)
+		if err != nil {
+			fmt.Fprintf(stderr, "rotate instance failed: %v\n", err)
+			return 1
+		}
+		return printJSON(stdout, stderr, out)
+
+	case "revoke":
+		if strings.TrimSpace(*instanceID) == "" {
+			fmt.Fprintln(stderr, "--id is required")
+			return 2
+		}
+		if err := store.Revoke(*instanceID); err != nil {
+			fmt.Fprintf(stderr, "revoke instance failed: %v\n", err)
+			return 1
+		}
+		return printJSON(stdout, stderr, map[string]string{
+			"instanceId": *instanceID,
+			"status":     "revoked",
+		})
+
+	case "list":
+		items := store.List()
+		if *jsonOutput {
+			return printJSON(stdout, stderr, items)
+		}
+		for _, item := range items {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", item.InstanceID, item.Status, item.UpdatedAt.Format("2006-01-02T15:04:05Z"), item.SecretDigestHint)
+		}
+		return 0
+
+	default:
+		if !errors.Is(nil, nil) {
+			return 2
+		}
+		fmt.Fprintf(stderr, "unknown instance subcommand %q\n", action)
+		return 2
+	}
+}
+
+func printJSON(stdout, stderr io.Writer, v any) int {
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		fmt.Fprintf(stderr, "encode json: %v\n", err)
+		return 1
+	}
+	return 0
+}
