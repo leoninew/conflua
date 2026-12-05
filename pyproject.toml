@@ -86,7 +86,7 @@ python_version = "3.12"
 explicit_package_bases = true
 strict = true
 warn_unused_configs = true
-mypy_path = "src"
+mypy_path = ["src", "tests"]
 
 [[tool.mypy.overrides]]
 module = ["dynaconf"]

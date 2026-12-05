@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
 
 import httpx2
 from fastapi import FastAPI, Request, WebSocket
@@ -12,6 +15,7 @@ from helpers.mock_gate import FIN, TYPES, MockGate, pack, unpack
 from starlette.websockets import WebSocketDisconnect
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosedError
+from websockets.typing import Origin
 
 from conflua.application.dto.remote_access import SaveRemoteConfigRequest
 from conflua.application.remote_access.service import RemoteAccessService
@@ -19,20 +23,20 @@ from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 from conflua.infrastructure.remote_access.tunnel import RemoteAccessTunnelClient
 
 
-def receive(socket, expected):
+def receive(socket: Any, expected: str) -> tuple[int, int, bytes]:
     kind, stream, flags, payload = unpack(socket.receive_bytes())
     assert kind == TYPES[expected]
     return stream, flags, payload
 
 
-def authorize(socket):
+def authorize(socket: Any) -> None:
     socket.send_bytes(
         pack("authHello", payload={"instanceId": "pc-test", "instanceSecret": "secret"}, flags=FIN)
     )
     assert json.loads(receive(socket, "authOk")[2])["instanceId"] == "pc-test"
 
 
-def test_fixture_frames_and_authentication():
+def test_fixture_frames_and_authentication() -> None:
     gate = MockGate({"pc-test": "secret"}, secure_cookies=False)
     with TestClient(gate.app) as client, client.websocket_connect("/tunnel/v1") as socket:
         authorize(socket)
@@ -42,7 +46,7 @@ def test_fixture_frames_and_authentication():
         assert json.loads(receive(socket, "grantRevokedAck")[2]) == {"grantId": "grant-a"}
 
 
-def test_pairing_access_and_http_proxy():
+def test_pairing_access_and_http_proxy() -> None:
     gate = MockGate({"pc-test": "secret"}, secure_cookies=False)
     origin = "http://testserver"
     headers = {"X-Conflua-Instance": "pc-test", "Origin": origin}
@@ -138,7 +142,7 @@ def test_pairing_access_and_http_proxy():
             assert "set-cookie" not in response.headers
 
 
-def test_invalid_routes_origin_and_offline():
+def test_invalid_routes_origin_and_offline() -> None:
     gate = MockGate({"pc-test": "secret"}, secure_cookies=False)
     with TestClient(gate.app) as client:
         assert (
@@ -164,13 +168,13 @@ def test_invalid_routes_origin_and_offline():
         assert client.get("/api/test?instance=pc-test").json()["code"] == "instance_offline"
 
 
-def test_websocket_proxy_and_revocation():
+def test_websocket_proxy_and_revocation() -> None:
     gate = MockGate({"pc-test": "secret"}, secure_cookies=False)
     with TestClient(gate.app) as client, client.websocket_connect("/tunnel/v1") as tunnel:
         authorize(tunnel)
         client.cookies.set("conflua_grant_pc-test", "token-a")
 
-        def run_browser():
+        def run_browser() -> int:
             with client.websocket_connect(
                 "/api/events?instance=pc-test&after=5", headers={"Origin": "http://testserver"}
             ) as browser:
@@ -195,7 +199,7 @@ def test_websocket_proxy_and_revocation():
             assert result.result(timeout=3) == 4401
 
 
-def test_static_files_and_spa_fallback(tmp_path):
+def test_static_files_and_spa_fallback(tmp_path: Path) -> None:
     (tmp_path / "index.html").write_text("app", encoding="utf-8")
     (tmp_path / "assets").mkdir()
     (tmp_path / "assets" / "main.js").write_text("asset", encoding="utf-8")
@@ -208,7 +212,7 @@ def test_static_files_and_spa_fallback(tmp_path):
         assert client.get("/static/assets/missing.js").status_code == 404
 
 
-def test_pairing_records_are_pruned_after_expiry():
+def test_pairing_records_are_pruned_after_expiry() -> None:
     gate = MockGate({"pc-test": "secret"}, secure_cookies=False)
     origin = "http://testserver"
     headers = {"X-Conflua-Instance": "pc-test", "Origin": origin}
@@ -226,20 +230,20 @@ def test_pairing_records_are_pruned_after_expiry():
         assert request_id not in gate.pairings
 
 
-def test_real_pc_tunnel_pairing_and_revocation(tmp_path):
-    async def run():
+def test_real_pc_tunnel_pairing_and_revocation(tmp_path: Path) -> None:
+    async def run() -> None:
         gate = MockGate({"pc-test": "secret"}, secure_cookies=False)
         origin = await gate.start()
         pc_app = FastAPI()
         release_stream = asyncio.Event()
 
         @pc_app.post("/api/echo")
-        async def echo(request: Request):
+        async def echo(request: Request) -> dict[str, str]:
             return {"body": (await request.body()).decode(), "query": request.url.query}
 
         @pc_app.get("/api/stream")
-        async def event_stream():
-            async def generate():
+        async def event_stream() -> StreamingResponse:
+            async def generate() -> AsyncIterator[bytes]:
                 yield b"first"
                 await release_stream.wait()
                 yield b"second"
@@ -247,7 +251,7 @@ def test_real_pc_tunnel_pairing_and_revocation(tmp_path):
             return StreamingResponse(generate())
 
         @pc_app.websocket("/api/events")
-        async def events(websocket: WebSocket):
+        async def events(websocket: WebSocket) -> None:
             await websocket.accept()
             try:
                 while True:
@@ -302,7 +306,7 @@ def test_real_pc_tunnel_pairing_and_revocation(tmp_path):
                 cookie = client.cookies.get("conflua_grant_pc-test")
                 async with connect(
                     origin.replace("http://", "ws://") + "/api/events?instance=pc-test",
-                    origin=origin,
+                    origin=Origin(origin),
                     additional_headers={"Cookie": f"conflua_grant_pc-test={cookie}"},
                 ) as browser:
                     await browser.send("hello websocket")

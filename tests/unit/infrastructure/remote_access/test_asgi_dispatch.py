@@ -1,5 +1,7 @@
 import asyncio
 import json
+from collections.abc import MutableMapping
+from typing import Any
 
 import pytest
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
@@ -69,7 +71,7 @@ async def test_asgi_http_dispatch_handles_json_headers_upload_and_flow_window() 
     async def send_get(raw: bytes) -> None:
         frames_get.append(raw)
 
-    recv_get: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+    recv_get: asyncio.Queue[MutableMapping[str, Any]] = asyncio.Queue()
     recv_get.put_nowait({"type": "http.request", "body": b"", "more_body": False})
     await dispatch_http_stream(
         app,
@@ -104,7 +106,7 @@ async def test_asgi_http_dispatch_handles_json_headers_upload_and_flow_window() 
     async def send_large(raw: bytes) -> None:
         frames_large.append(raw)
 
-    recv_large: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+    recv_large: asyncio.Queue[MutableMapping[str, Any]] = asyncio.Queue()
     recv_large.put_nowait({"type": "http.request", "body": b"", "more_body": False})
     window = StreamFlowWindow(65536)
 
@@ -142,7 +144,7 @@ async def test_asgi_websocket_dispatch_handles_text_binary_and_close() -> None:
     async def send_frame(raw: bytes) -> None:
         sent_frames.append(raw)
 
-    recv_ws: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+    recv_ws: asyncio.Queue[MutableMapping[str, Any]] = asyncio.Queue()
     recv_ws.put_nowait({"type": "websocket.connect"})
     recv_ws.put_nowait({"type": "websocket.receive", "text": "hi"})
     recv_ws.put_nowait({"type": "websocket.receive", "bytes": b"\x01\x02"})

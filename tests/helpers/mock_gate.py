@@ -10,6 +10,7 @@ import secrets
 import socket
 import struct
 import time
+from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -38,9 +39,12 @@ POLICY = PAIRING["cookiePolicy"]
 
 
 def pack(kind: str, stream: int = 0, payload: Any = b"", flags: int = 0) -> bytes:
-    if not isinstance(payload, bytes):
-        payload = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
-    return HEADER.pack(1, TYPES[kind], stream, flags) + payload
+    body: bytes = (
+        payload
+        if isinstance(payload, bytes)
+        else json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
+    )
+    return HEADER.pack(1, TYPES[kind], stream, flags) + body
 
 
 def unpack(data: bytes) -> tuple[int, int, int, bytes]:
@@ -487,7 +491,7 @@ class MockGate:
             await tunnel.send("pong", payload=payload, flags=FIN)
         elif kind == TYPES["pairDecision"]:
             body = json_payload(payload)
-            pair = self.pairings.get(body.get("requestId"))
+            pair = self.pairings.get(str(body.get("requestId")))
             if pair and pair.instance_id == instance_id and pair.state(True) == "pending":
                 if (
                     body.get("approved") is True
@@ -504,7 +508,7 @@ class MockGate:
                     self._schedule_pairing_cleanup(pair, pair.expires)
         elif kind == TYPES["accessResult"]:
             body = json_payload(payload)
-            future = tunnel.access.get(body.get("requestId"))
+            future = tunnel.access.get(str(body.get("requestId")))
             if future and not future.done():
                 future.set_result(body)
         elif kind == TYPES["grantRevoked"]:
@@ -515,11 +519,11 @@ class MockGate:
                     stream.updated.set()
             await tunnel.send("grantRevokedAck", payload={"grantId": grant_id}, flags=FIN)
         elif kind == TYPES["streamWindow"]:
-            stream = tunnel.streams.get(stream_id)
+            window_stream = tunnel.streams.get(stream_id)
             delta = json_payload(payload).get("deltaBytes")
-            if stream and isinstance(delta, int) and delta > 0:
-                stream.window += delta
-                stream.updated.set()
+            if window_stream and isinstance(delta, int) and delta > 0:
+                window_stream.window += delta
+                window_stream.updated.set()
         elif stream_id in tunnel.streams:
             stream = tunnel.streams[stream_id]
             if kind in (TYPES["httpRespHead"], TYPES["wsOpened"]):
@@ -613,7 +617,7 @@ class MockGate:
                 return gate_error("upstream_timeout")
             head = json_payload(payload)
 
-            async def response_body():
+            async def response_body() -> AsyncIterator[bytes]:
                 finished = False
                 try:
                     while True:

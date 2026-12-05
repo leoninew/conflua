@@ -7,6 +7,7 @@ import pytest
 
 from conflua.application.dto.remote_access import (
     INSTANCE_ID_PATTERN,
+    PairingApprovalResult,
     PendingPairing,
     SaveRemoteConfigRequest,
     TunnelStatus,
@@ -210,6 +211,7 @@ def test_pairing_approval_prevents_duplicates_rejects_expired_and_keeps_token_ou
         assert len(already) == 3
 
         approved = successes[0]
+        assert isinstance(approved, PairingApprovalResult)
         assert approved.approved is True
         assert approved.grant is not None
         assert approved.device_token is not None

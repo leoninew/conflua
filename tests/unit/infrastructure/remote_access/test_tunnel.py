@@ -1,8 +1,10 @@
 import asyncio
 import json
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI, Response
@@ -79,7 +81,7 @@ async def test_tunnel_auth_access_check_http_forwarding_and_live_revocation(tmp_
     socket = FakeGateSocket()
 
     @asynccontextmanager
-    async def connect_fn(_url: str):
+    async def connect_fn(_url: str) -> AsyncIterator[Any]:
         yield socket
 
     loop = asyncio.get_running_loop()
@@ -252,7 +254,7 @@ async def test_tunnel_stops_reconnecting_on_auth_error(tmp_path: Path) -> None:
     attempts = 0
 
     @asynccontextmanager
-    async def connect_fn(_url: str):
+    async def connect_fn(_url: str) -> AsyncIterator[Any]:
         nonlocal attempts
         attempts += 1
         socket = FakeGateSocket()
@@ -303,7 +305,7 @@ async def test_tunnel_control_frame_priority_and_heartbeat_timeout(tmp_path: Pat
     sockets: list[FakeGateSocket] = []
 
     @asynccontextmanager
-    async def connect_fn(_url: str):
+    async def connect_fn(_url: str) -> AsyncIterator[Any]:
         socket = FakeGateSocket()
         sockets.append(socket)
         await socket.push_from_gate(
@@ -380,7 +382,7 @@ async def test_tunnel_rapid_disable_then_enable_preserves_connected_state(tmp_pa
     sockets: list[FakeGateSocket] = []
 
     @asynccontextmanager
-    async def connect_fn(_url: str):
+    async def connect_fn(_url: str) -> AsyncIterator[Any]:
         nonlocal connect_calls
         connect_calls += 1
         call_index = connect_calls
