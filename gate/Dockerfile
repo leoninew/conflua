@@ -1,5 +1,18 @@
 # syntax=docker/dockerfile:1
 
+FROM node:22.23.4-alpine AS web-build
+WORKDIR /src/web
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+RUN npm install --global corepack@0.34.6
+
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/.npmrc ./
+RUN --mount=type=cache,id=pnpm10-store,target=/pnpm/store,sharing=locked \
+    corepack pnpm install --store-dir=/pnpm/store --frozen-lockfile
+
+COPY gate/protocol/v1/fixtures /src/gate/protocol/v1/fixtures
+COPY web/ ./
+RUN corepack pnpm build
+
 FROM golang:1.25-alpine AS builder
 WORKDIR /src/gate
 
@@ -15,7 +28,7 @@ RUN apk add --no-cache ca-certificates tzdata \
 
 WORKDIR /var/lib/conflua-gate
 COPY --from=builder /out/gate /usr/local/bin/gate
-COPY --chown=gate:gate web/dist /srv/conflua/web/dist
+COPY --from=web-build --chown=gate:gate /src/web/dist /srv/conflua/web/dist
 
 USER gate
 EXPOSE 8443
