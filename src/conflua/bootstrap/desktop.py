@@ -607,7 +607,12 @@ def run_desktop(
 
     storage_path = active_user_root / "webview"
     storage_path.mkdir(parents=True, exist_ok=True)
-    preferences = create_preferences_service(configured, user_root=active_user_root)
+    state_root = (
+        active_user_root
+        if user_root is not None or configured.profile != "dev"
+        else configured.data.directory.resolve()
+    )
+    preferences = create_preferences_service(configured, user_root=state_root)
     logger.info("Starting the desktop application")
     started_at = datetime.now(UTC)
     run_id = uuid4().hex
@@ -627,7 +632,7 @@ def run_desktop(
         remote_runtime = create_desktop_remote_access(
             app=api_server.app,
             loop=active_loop,
-            user_root=active_user_root,
+            user_root=state_root,
             settings=configured,
             preferences_store=(
                 preferences.store if isinstance(preferences.store, FilePreferencesStore) else None
@@ -667,6 +672,7 @@ def run_desktop(
                 handle_confirmed_close,
             )
             path_bridge = DesktopPathBridge(webview_api)
+            window_bridge = DesktopWindowBridge(exit_bridge, path_bridge, remote_runtime.bridge)
             window = webview_api.create_window(
                 title="Conflua",
                 url=f"{api_server.url}/static/",
@@ -677,7 +683,7 @@ def run_desktop(
                 hidden=True,
                 background_color=_initial_background_color(preferences, configured),
                 text_select=True,
-                js_api=DesktopWindowBridge(exit_bridge, path_bridge, remote_runtime.bridge),
+                js_api=window_bridge,
             )
             if window is None:
                 raise RuntimeError("PyWebView did not create the desktop window")

@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from conflua.application.dto.remote_access import (
+    INSTANCE_ID_PATTERN,
     PendingPairing,
     SaveRemoteConfigRequest,
     TunnelStatus,
@@ -17,7 +18,11 @@ from conflua.application.errors.remote_access import (
     PairingExpiredError,
     PairingNotFoundError,
 )
-from conflua.application.remote_access.service import RemoteAccessService, hash_token
+from conflua.application.remote_access.service import (
+    RemoteAccessService,
+    generate_instance_id,
+    hash_token,
+)
 from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 
 
@@ -269,3 +274,30 @@ def test_online_and_offline_grant_revocation(tmp_path: Path) -> None:
             service.revoke_grant("grant_missing")
     finally:
         store.close()
+
+
+@pytest.mark.parametrize(
+    ("hostname", "expected_prefix"),
+    [
+        ("Leon-MacBook.local", "leon-macbook"),
+        ("My Work PC!", "my-work-pc"),
+        ("workstation_01.corp.internal", "workstation_01"),
+        ("a-very-very-very-long1-workstation-hostname", "a-very-very-very-long1"),
+        ("办公室电脑", "pc"),
+        ("", "pc"),
+        (".local", "pc"),
+    ],
+)
+def test_generate_instance_id_uses_sanitized_hostname_with_random_suffix(
+    hostname: str, expected_prefix: str
+) -> None:
+    first = generate_instance_id(hostname)
+    second = generate_instance_id(hostname)
+
+    assert INSTANCE_ID_PATTERN.fullmatch(first) is not None
+    assert INSTANCE_ID_PATTERN.fullmatch(second) is not None
+    assert len(first) <= 32
+    assert first.startswith(f"{expected_prefix}-")
+    suffix = first.removeprefix(f"{expected_prefix}-")
+    assert len(suffix) == 8
+    assert first != second

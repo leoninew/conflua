@@ -1,12 +1,20 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from conflua import __version__
-from conflua.interfaces.http.dependencies import SessionConfigDependency
+from conflua.interfaces.http.dependencies import AppConfigDependency
 from conflua.interfaces.http.dto import AppInfo
 
 router = APIRouter(tags=["application"])
 
 
 @router.get("/app", response_model=AppInfo)
-def get_app_info(session: SessionConfigDependency) -> AppInfo:
-    return AppInfo(version=__version__, session_name_max_length=session.name_max_length)
+def get_app_info(request: Request, config: AppConfigDependency) -> AppInfo:
+    is_remote = bool(request.scope.get("conflua_remote"))
+    local_remote_access_enabled = (
+        getattr(request.app.state, "local_remote_access", None) is not None
+    )
+    return AppInfo(
+        version=__version__,
+        session_name_max_length=config.session.name_max_length,
+        remote_access_visible=local_remote_access_enabled and not is_remote,
+    )

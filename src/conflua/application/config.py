@@ -65,6 +65,7 @@ class AgentRuntimeSettingsConfig:
 
 @dataclass(frozen=True)
 class RemoteAccessConfig:
+    visible: bool = False
     enabled: bool = False
     gate_url: str = ""
     instance_id: str = ""

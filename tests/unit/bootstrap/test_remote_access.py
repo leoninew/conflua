@@ -1,13 +1,17 @@
 import asyncio
 import json
+from collections.abc import MutableMapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from pytest import MonkeyPatch
 
-from conflua.application.dto.remote_access import PendingPairing
+from conflua.application.dto.remote_access import INSTANCE_ID_PATTERN, PendingPairing
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.desktop import (
     DesktopExitBridge,
@@ -15,12 +19,23 @@ from conflua.bootstrap.desktop import (
     DesktopWindowBridge,
     LocalApiServer,
 )
+from conflua.bootstrap.http import build_app
 from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.remote_access import create_desktop_remote_access
-from conflua.bootstrap.settings import Settings
+from conflua.bootstrap.settings import DatabaseSettings, Settings
+from conflua.bootstrap.storage import open_database
+from conflua.infrastructure.remote_access.asgi_dispatch import build_http_scope
 
 
 def test_remote_access_settings_map_to_app_config(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.delenv("CONFLUA_PROFILE", raising=False)
+    monkeypatch.delenv("CONFLUA_REMOTE_ACCESS__VISIBLE", raising=False)
+    load_settings.cache_clear()
+    default_settings = load_settings()
+    assert default_settings.remote_access.visible is False
+    assert default_settings.to_app_config().remote_access.visible is False
+
+    monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__VISIBLE", "true")
     monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__ENABLED", "true")
     monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__GATE_URL", "https://gate.example/")
     monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__INSTANCE_ID", "pc-home-01")
@@ -31,9 +46,11 @@ def test_remote_access_settings_map_to_app_config(monkeypatch: MonkeyPatch) -> N
     settings = load_settings()
     config = settings.to_app_config()
 
+    assert settings.remote_access.visible is True
     assert settings.remote_access.enabled is True
     assert settings.remote_access.gate_url == "https://gate.example"
     assert settings.remote_access.instance_id == "pc-home-01"
+    assert config.remote_access.visible is True
     assert config.remote_access.enabled is True
     assert config.remote_access.gate_url == "https://gate.example"
     assert config.remote_access.instance_id == "pc-home-01"
@@ -60,7 +77,9 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(tmp_path
     try:
         initial = bridge.remote_access_get_state()
         auto_instance_id = initial["config"]["instanceId"]
-        assert auto_instance_id.startswith("pc-")
+        assert INSTANCE_ID_PATTERN.fullmatch(auto_instance_id) is not None
+        assert "-" in auto_instance_id
+        assert len(auto_instance_id.rsplit("-", 1)[1]) == 8
         assert initial == {
             "config": {
                 "enabled": False,
@@ -225,3 +244,140 @@ def test_local_api_server_captures_real_uvicorn_loop_and_runs_shutdown_hook(
 
     assert shutdown_called is True
     assert shutdown_loop is captured_loop
+
+
+def test_local_remote_access_http_visibility_and_tunnel_isolation(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CONFLUA_PROFILE", raising=False)
+    monkeypatch.delenv("CONFLUA_REMOTE_ACCESS__VISIBLE", raising=False)
+    load_settings.cache_clear()
+    base = load_settings()
+    db_file = tmp_path / "app.db"
+    db = open_database(DatabaseSettings(url=SecretStr(f"sqlite+pysqlite:///{db_file.as_posix()}")))
+    try:
+        hidden_app = build_app(
+            settings=base,
+            static_directory=tmp_path,
+            database=db,
+            session_driver=Mock(),
+            queue_driver=Mock(),
+            capability_driver=Mock(),
+            preferences_service=create_preferences_service(base, user_root=tmp_path / "hidden"),
+            enable_local_remote_access=True,
+            remote_user_root=tmp_path / "hidden",
+        )
+        with TestClient(hidden_app) as client:
+            app_resp = client.get("/api/app")
+            assert app_resp.status_code == 200
+            assert app_resp.json()["remoteAccessVisible"] is False
+            assert client.get("/local/remote-access/state").status_code == 404
+
+        visible_settings = base.model_copy(
+            update={"remote_access": base.remote_access.model_copy(update={"visible": True})}
+        )
+        visible_root = tmp_path / "visible"
+        visible_app = build_app(
+            settings=visible_settings,
+            static_directory=tmp_path,
+            database=db,
+            session_driver=Mock(),
+            queue_driver=Mock(),
+            capability_driver=Mock(),
+            preferences_service=create_preferences_service(
+                visible_settings, user_root=visible_root
+            ),
+            enable_local_remote_access=True,
+            remote_user_root=visible_root,
+        )
+        with TestClient(visible_app) as client:
+            assert client.get("/api/app").json()["remoteAccessVisible"] is True
+            state_resp = client.get("/local/remote-access/state")
+            assert state_resp.status_code == 200
+            assert (
+                INSTANCE_ID_PATTERN.fullmatch(state_resp.json()["config"]["instanceId"]) is not None
+            )
+
+            # Cross-origin write is rejected
+            bad_origin = client.put(
+                "/local/remote-access/config",
+                json={"gateUrl": "https://gate.example"},
+                headers={"Origin": "https://evil.example"},
+            )
+            assert bad_origin.status_code == 403
+
+            # Loopback write succeeds
+            saved = client.put(
+                "/local/remote-access/config",
+                json={"gateUrl": "http://127.0.0.1:9099", "enabled": False},
+                headers={"Origin": "http://localhost:9080"},
+            )
+            assert saved.status_code == 200
+            assert saved.json()["config"]["gateUrl"] == "http://127.0.0.1:9099"
+
+        # Requests dispatched through the remote tunnel ASGI scope are isolated
+        async def _call_asgi(path: str) -> tuple[int, bytes]:
+            scope = build_http_scope(method="GET", path=path, query="", headers=[])
+            status_code = 0
+            chunks: list[bytes] = []
+
+            async def receive() -> MutableMapping[str, Any]:
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send(message: MutableMapping[str, Any]) -> None:
+                nonlocal status_code
+                if message["type"] == "http.response.start":
+                    status_code = int(message["status"])
+                elif message["type"] == "http.response.body":
+                    chunks.append(bytes(message.get("body") or b""))
+
+            await visible_app(scope, receive, send)
+            return status_code, b"".join(chunks)
+
+        remote_app_status, remote_app_body = asyncio.run(_call_asgi("/api/app"))
+        assert remote_app_status == 200
+        assert json.loads(remote_app_body)["remoteAccessVisible"] is False
+
+        remote_admin_status, _ = asyncio.run(_call_asgi("/local/remote-access/state"))
+        assert remote_admin_status == 403
+
+        # Desktop-embedded FastAPI app (enable_local_remote_access=False) does not mount HTTP admin
+        embedded_app = build_app(
+            settings=visible_settings,
+            static_directory=tmp_path,
+            database=db,
+            session_driver=Mock(),
+            queue_driver=Mock(),
+            capability_driver=Mock(),
+            preferences_service=create_preferences_service(
+                visible_settings, user_root=tmp_path / "embedded"
+            ),
+            enable_local_remote_access=False,
+        )
+        with TestClient(embedded_app) as client:
+            assert client.get("/api/app").json()["remoteAccessVisible"] is False
+            assert client.get("/local/remote-access/state").status_code == 404
+
+        # Dev profile webapi stores remote_access.db inside data.directory instead of ~/.conflua
+        dev_data = tmp_path / "dev-data"
+        dev_settings = visible_settings.model_copy(
+            update={
+                "profile": "dev",
+                "data": visible_settings.data.model_copy(update={"directory": dev_data}),
+            }
+        )
+        dev_app = build_app(
+            settings=dev_settings,
+            static_directory=tmp_path,
+            database=db,
+            session_driver=Mock(),
+            queue_driver=Mock(),
+            capability_driver=Mock(),
+            enable_local_remote_access=True,
+        )
+        with TestClient(dev_app) as client:
+            assert client.get("/api/app").json()["remoteAccessVisible"] is True
+            assert client.get("/local/remote-access/state").status_code == 200
+            assert (dev_data / "remote_access.db").is_file()
+    finally:
+        db.close()

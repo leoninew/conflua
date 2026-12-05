@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
+import socket
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
@@ -32,6 +34,13 @@ from conflua.application.remote_access.ports import (
 )
 
 _MAX_DECIDED_HISTORY = 512
+_INSTANCE_ID_MAX_LENGTH = 32
+_INSTANCE_SUFFIX_LENGTH = 8
+_INSTANCE_SUFFIX_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
+_INSTANCE_PREFIX_MAX_LENGTH = _INSTANCE_ID_MAX_LENGTH - 1 - _INSTANCE_SUFFIX_LENGTH
+_INSTANCE_PREFIX_FALLBACK = "pc"
+_INVALID_PREFIX_CHARS = re.compile(r"[^a-z0-9_-]+")
+_COLLAPSE_HYPHENS = re.compile(r"-{2,}")
 
 
 def hash_token(token: str) -> str:
@@ -42,8 +51,27 @@ def generate_device_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-def generate_instance_id() -> str:
-    return f"pc-{secrets.token_hex(4)}"
+def _normalize_instance_prefix(hostname: str | None) -> str:
+    raw = hostname
+    if raw is None:
+        try:
+            raw = socket.gethostname()
+        except OSError:
+            raw = ""
+    short_host = raw.strip().split(".", 1)[0].lower()
+    cleaned = _INVALID_PREFIX_CHARS.sub("-", short_host)
+    cleaned = _COLLAPSE_HYPHENS.sub("-", cleaned).strip("-_")
+    if len(cleaned) > _INSTANCE_PREFIX_MAX_LENGTH:
+        cleaned = cleaned[:_INSTANCE_PREFIX_MAX_LENGTH].rstrip("-_")
+    return cleaned or _INSTANCE_PREFIX_FALLBACK
+
+
+def generate_instance_id(hostname: str | None = None) -> str:
+    prefix = _normalize_instance_prefix(hostname)
+    suffix = "".join(
+        secrets.choice(_INSTANCE_SUFFIX_ALPHABET) for _ in range(_INSTANCE_SUFFIX_LENGTH)
+    )
+    return validate_instance_id(f"{prefix}-{suffix}")
 
 
 def generate_instance_secret() -> str:
@@ -97,7 +125,8 @@ class RemoteAccessService:
         return self._store.get_config()
 
     def save_config(self, request: SaveRemoteConfigRequest) -> RemoteAccessSnapshot:
-        gate_url = validate_gate_url(request.gate_url)
+        raw_gate_url = request.gate_url.strip()
+        gate_url = validate_gate_url(raw_gate_url) if raw_gate_url else ""
         existing = self._store.get_config()
         raw_instance_id = (request.instance_id or "").strip()
         if raw_instance_id:
@@ -115,7 +144,12 @@ class RemoteAccessService:
         else:
             instance_secret = generate_instance_secret()
 
-        next_enabled = existing.enabled if request.enabled is None else bool(request.enabled)
+        if not gate_url:
+            next_enabled = False
+        elif request.enabled is None:
+            next_enabled = True
+        else:
+            next_enabled = bool(request.enabled)
 
         saved = self._store.save_config(
             enabled=next_enabled,

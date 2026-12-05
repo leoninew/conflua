@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -20,8 +21,12 @@ from conflua.application.runtimes.ports import TerminalEventSupport
 from conflua.application.terminal.service import SessionTerminalService
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.dependencies import create_http_dependencies, create_terminal_service
-from conflua.bootstrap.paths import LocalStoragePaths
+from conflua.bootstrap.paths import LocalStoragePaths, user_data_root
 from conflua.bootstrap.preferences import create_preferences_service
+from conflua.bootstrap.remote_access import (
+    DesktopRemoteAccessRuntime,
+    create_desktop_remote_access,
+)
 from conflua.bootstrap.settings import Settings
 from conflua.bootstrap.storage import open_database
 from conflua.domain.rooms.models import AgentRuntime
@@ -37,11 +42,13 @@ from conflua.infrastructure.grok.driver import GrokRuntimeAdapter
 from conflua.infrastructure.persistence.dependencies import create_repository_scope
 from conflua.infrastructure.persistence.guards import FileOperationGuard
 from conflua.infrastructure.persistence.orm.database import Database
+from conflua.infrastructure.preferences.store import FilePreferencesStore
 from conflua.infrastructure.runtimes.router import RuntimeRouter
 from conflua.interfaces.http.exception_handlers import (
     register_exception_handlers,
     unexpected_exception_handler,
 )
+from conflua.interfaces.http.local_remote_access import router as local_remote_access_router
 from conflua.interfaces.http.middleware import (
     RequestLoggingMiddleware,
     RequestTransactionMiddleware,
@@ -70,6 +77,8 @@ def create_app(
     capability_driver: CapabilityDriver | None = None,
     preferences_service: PreferencesService | None = None,
     terminal_service: SessionTerminalService | None = None,
+    enable_local_remote_access: bool = False,
+    remote_user_root: Path | None = None,
 ) -> FastAPI:
     configured = settings if settings is not None else load_settings()
     owned = database is None
@@ -86,6 +95,8 @@ def create_app(
             capability_driver=capability_driver,
             preferences_service=preferences_service,
             terminal_service=terminal_service,
+            enable_local_remote_access=enable_local_remote_access,
+            remote_user_root=remote_user_root,
         )
     except BaseException:
         if owned:
@@ -105,6 +116,8 @@ def _configure_app(
     capability_driver: CapabilityDriver | None,
     preferences_service: PreferencesService | None,
     terminal_service: SessionTerminalService | None,
+    enable_local_remote_access: bool,
+    remote_user_root: Path | None,
 ) -> FastAPI:
     app_config = configured.to_app_config()
     preferences = (
@@ -201,6 +214,8 @@ def _configure_app(
         dispatch=app_config.dispatch,
     )
 
+    remote_runtime: DesktopRemoteAccessRuntime | None = None
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
@@ -208,7 +223,16 @@ def _configure_app(
             try:
                 presence_runner.start()
                 try:
-                    yield
+                    if remote_runtime is not None:
+                        if remote_runtime.tunnel is not None:
+                            remote_runtime.tunnel.attach_loop(asyncio.get_running_loop())
+                        remote_runtime.start()
+                    try:
+                        yield
+                    finally:
+                        if remote_runtime is not None:
+                            await remote_runtime.close_async()
+                            await run_in_threadpool(remote_runtime.close)
                 finally:
                     await run_in_threadpool(presence_runner.close)
             finally:
@@ -226,6 +250,27 @@ def _configure_app(
                         await run_in_threadpool(database.close)
 
     app = FastAPI(title="Conflua", lifespan=lifespan)
+    if enable_local_remote_access and configured.remote_access.visible:
+        effective_remote_root = (
+            remote_user_root.resolve()
+            if remote_user_root is not None
+            else (
+                configured.data.directory.resolve()
+                if configured.profile == "dev"
+                else user_data_root().resolve()
+            )
+        )
+        remote_runtime = create_desktop_remote_access(
+            app=app,
+            loop=None,
+            user_root=effective_remote_root,
+            settings=configured,
+            preferences_store=(
+                preferences.store if isinstance(preferences.store, FilePreferencesStore) else None
+            ),
+        )
+        app.state.local_remote_access = remote_runtime.bridge
+        app.state.remote_access_runtime = remote_runtime
     app.state.logger = logger
     app.state.config = app_config
     app.state.database = database
@@ -252,6 +297,8 @@ def _configure_app(
     app.add_middleware(RequestLoggingMiddleware, exception_handler=unexpected_exception_handler)
     register_exception_handlers(app)
     app.include_router(api_router)
+    if remote_runtime is not None:
+        app.include_router(local_remote_access_router)
     mount_static_files(app, directory=static_directory or configured.static.directory)
     return app
 
@@ -266,6 +313,8 @@ def build_app(
     capability_driver: CapabilityDriver | None = None,
     preferences_service: PreferencesService | None = None,
     terminal_service: SessionTerminalService | None = None,
+    enable_local_remote_access: bool = False,
+    remote_user_root: Path | None = None,
 ) -> FastAPI:
     return create_app(
         logging.getLogger("conflua.http"),
@@ -277,4 +326,6 @@ def build_app(
         capability_driver=capability_driver,
         preferences_service=preferences_service,
         terminal_service=terminal_service,
+        enable_local_remote_access=enable_local_remote_access,
+        remote_user_root=remote_user_root,
     )

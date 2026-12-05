@@ -41,3 +41,4 @@ class AppInfo(BaseModel):
     session_name_max_length: int = Field(
         default=DEFAULT_SESSION_NAME_MAX_LENGTH, serialization_alias="sessionNameMaxLength"
     )
+    remote_access_visible: bool = Field(default=False, serialization_alias="remoteAccessVisible")

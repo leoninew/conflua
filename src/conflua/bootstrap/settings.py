@@ -214,6 +214,7 @@ class LoggingSettings(BaseModel):
 
 class RemoteAccessSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    visible: bool = False
     enabled: bool = False
     gate_url: str = ""
     instance_id: str = ""
@@ -324,6 +325,7 @@ class Settings(BaseModel):
                 claude_config_dir=self.claude.resolved_config_dir(),
             ),
             remote_access=RemoteAccessConfig(
+                visible=self.remote_access.visible,
                 enabled=self.remote_access.enabled,
                 gate_url=self.remote_access.gate_url,
                 instance_id=self.remote_access.instance_id,

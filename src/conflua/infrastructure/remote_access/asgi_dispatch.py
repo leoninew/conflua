@@ -114,6 +114,7 @@ def build_http_scope(
         "headers": _encode_asgi_headers(headers),
         "client": ("127.0.0.1", 0),
         "server": ("conflua.remote", 443),
+        "conflua_remote": True,
     }
 
 
@@ -137,6 +138,7 @@ def build_websocket_scope(
         "client": ("127.0.0.1", 0),
         "server": ("conflua.remote", 443),
         "subprotocols": [],
+        "conflua_remote": True,
     }
 
 

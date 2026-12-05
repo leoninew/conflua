@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+from typing import Annotated, Any, Protocol
+from urllib.parse import urlparse
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
+
+from conflua.application.errors.remote_access import (
+    GrantNotFoundError,
+    InvalidRemoteConfigError,
+    PairingAlreadyDecidedError,
+    PairingExpiredError,
+    PairingNotFoundError,
+    RemoteAccessError,
+)
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+
+
+class LocalRemoteAccessController(Protocol):
+    def remote_access_get_state(self) -> dict[str, Any]: ...
+    def remote_access_save_config(self, payload: dict[str, Any]) -> dict[str, Any]: ...
+    def remote_access_set_enabled(self, enabled: bool) -> dict[str, Any]: ...
+    def remote_access_approve_pairing(self, request_id: str) -> dict[str, Any]: ...
+    def remote_access_reject_pairing(self, request_id: str) -> dict[str, Any]: ...
+    def remote_access_revoke_grant(self, grant_id: str) -> dict[str, Any]: ...
+
+
+class _SaveRemoteConfigBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    gate_url: str = Field(alias="gateUrl")
+    instance_id: str | None = Field(default=None, alias="instanceId")
+    instance_secret: str | None = Field(default=None, alias="instanceSecret")
+    enabled: bool | None = None
+
+
+class _SetEnabledBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+def _is_loopback_origin(origin: str) -> bool:
+    parsed = urlparse(origin.strip())
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    return (parsed.hostname or "").lower() in {"127.0.0.1", "::1", "localhost"}
+
+
+def _require_local_controller(request: Request) -> LocalRemoteAccessController:
+    if request.scope.get("conflua_remote"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Remote access administration is restricted to local sessions.",
+        )
+    client_host = (request.client.host if request.client else "").strip().lower()
+    if client_host not in _LOOPBACK_HOSTS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Remote access administration requires a local loopback connection.",
+        )
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        origin = request.headers.get("origin")
+        if origin is not None and not _is_loopback_origin(origin):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-origin remote access administration is forbidden.",
+            )
+    controller: LocalRemoteAccessController | None = getattr(
+        request.app.state, "local_remote_access", None
+    )
+    if controller is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Local remote access administration is disabled.",
+        )
+    return controller
+
+
+def _map_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, (PairingNotFoundError, GrantNotFoundError)):
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    if isinstance(exc, (PairingExpiredError, PairingAlreadyDecidedError)):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if isinstance(exc, (InvalidRemoteConfigError, RemoteAccessError, ValueError)):
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    raise exc
+
+
+LocalRemoteAccessDependency = Annotated[
+    LocalRemoteAccessController, Depends(_require_local_controller)
+]
+
+router = APIRouter(prefix="/local/remote-access", tags=["local-remote-access"])
+
+
+@router.get("/state")
+async def get_local_remote_access_state(
+    controller: LocalRemoteAccessDependency,
+) -> dict[str, Any]:
+    return await run_in_threadpool(controller.remote_access_get_state)
+
+
+@router.put("/config")
+async def save_local_remote_access_config(
+    body: _SaveRemoteConfigBody,
+    controller: LocalRemoteAccessDependency,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"gateUrl": body.gate_url}
+    if body.instance_id is not None:
+        payload["instanceId"] = body.instance_id
+    if body.instance_secret is not None:
+        payload["instanceSecret"] = body.instance_secret
+    if body.enabled is not None:
+        payload["enabled"] = body.enabled
+    try:
+        return await run_in_threadpool(controller.remote_access_save_config, payload)
+    except Exception as exc:
+        raise _map_error(exc) from None
+
+
+@router.post("/enabled")
+async def set_local_remote_access_enabled(
+    body: _SetEnabledBody,
+    controller: LocalRemoteAccessDependency,
+) -> dict[str, Any]:
+    try:
+        return await run_in_threadpool(controller.remote_access_set_enabled, body.enabled)
+    except Exception as exc:
+        raise _map_error(exc) from None
+
+
+@router.post("/pairings/{request_id}/approve")
+async def approve_local_remote_access_pairing(
+    request_id: str,
+    controller: LocalRemoteAccessDependency,
+) -> dict[str, Any]:
+    try:
+        return await run_in_threadpool(controller.remote_access_approve_pairing, request_id)
+    except Exception as exc:
+        raise _map_error(exc) from None
+
+
+@router.post("/pairings/{request_id}/reject")
+async def reject_local_remote_access_pairing(
+    request_id: str,
+    controller: LocalRemoteAccessDependency,
+) -> dict[str, Any]:
+    try:
+        return await run_in_threadpool(controller.remote_access_reject_pairing, request_id)
+    except Exception as exc:
+        raise _map_error(exc) from None
+
+
+@router.post("/grants/{grant_id}/revoke")
+async def revoke_local_remote_access_grant(
+    grant_id: str,
+    controller: LocalRemoteAccessDependency,
+) -> dict[str, Any]:
+    try:
+        return await run_in_threadpool(controller.remote_access_revoke_grant, grant_id)
+    except Exception as exc:
+        raise _map_error(exc) from None

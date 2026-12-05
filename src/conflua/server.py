@@ -12,7 +12,7 @@ from conflua.bootstrap.settings import ServerSettings
 
 def create_server_app() -> FastAPI:
     configure_logging()
-    return build_app()
+    return build_app(enable_local_remote_access=True)
 
 
 def main() -> None:
