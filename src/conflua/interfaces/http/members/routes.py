@@ -31,10 +31,12 @@ from conflua.interfaces.http.message_output import MessageOutputDependency
 from conflua.interfaces.http.persistence import (
     ContextQueriesDependency,
     ContextServiceDependency,
-    IndependentRoomIdDependency,
+    IndependentManagementRoomIdDependency,
+    RequestManagementRoomIdDependency,
     RequestRoomIdDependency,
 )
 from conflua.interfaces.http.rooms.dependencies import (
+    ManagementRoomQueriesDependency,
     MessageServiceDependency,
     RoomQueriesDependency,
 )
@@ -44,7 +46,7 @@ router = APIRouter(prefix="/channel/{channel_id}", tags=["member"])
 
 @router.get("/session")
 def list_sessions(
-    room_id: IndependentRoomIdDependency,
+    room_id: IndependentManagementRoomIdDependency,
     service: MemberServiceDependency,
     runtime: Annotated[AgentRuntime, Query()] = "codex",
 ) -> list[SessionCandidate]:
@@ -61,14 +63,16 @@ def get_session_member(
 
 
 @router.get("/member/tree")
-def get_member_tree(room_id: RequestRoomIdDependency, queries: RoomQueriesDependency) -> MemberTree:
+def get_member_tree(
+    room_id: RequestManagementRoomIdDependency, queries: ManagementRoomQueriesDependency
+) -> MemberTree:
     return queries.member_tree(room_id)
 
 
 @router.post("/member/group", status_code=201)
 def create_member_group(
     request: CreateMemberGroup,
-    room_id: RequestRoomIdDependency,
+    room_id: RequestManagementRoomIdDependency,
     service: MemberGroupServiceDependency,
 ) -> MemberGroupNode:
     return MemberGroupNode.model_validate(service.create(room_id, request))
@@ -78,7 +82,7 @@ def create_member_group(
 def update_member_group(
     group_id: str,
     request: UpdateMemberGroup,
-    room_id: RequestRoomIdDependency,
+    room_id: RequestManagementRoomIdDependency,
     service: MemberGroupServiceDependency,
 ) -> MemberGroupNode:
     return MemberGroupNode.model_validate(service.update(room_id, group_id, request))
@@ -87,7 +91,7 @@ def update_member_group(
 @router.delete("/member/group/{group_id}", status_code=204)
 def delete_member_group(
     group_id: str,
-    room_id: IndependentRoomIdDependency,
+    room_id: IndependentManagementRoomIdDependency,
     service: MemberServiceDependency,
     confirm_contents: bool = False,
     close_session: bool = True,
@@ -100,7 +104,7 @@ def delete_member_group(
 @router.post("/member/add", status_code=201)
 def add_member(
     request: AddMember,
-    room_id: IndependentRoomIdDependency,
+    room_id: IndependentManagementRoomIdDependency,
     service: MemberServiceDependency,
 ) -> ChangedMember:
     return service.add_member(room_id, request)
@@ -109,7 +113,7 @@ def add_member(
 @router.post("/member", status_code=201)
 def create_member(
     request: CreateMember,
-    room_id: IndependentRoomIdDependency,
+    room_id: IndependentManagementRoomIdDependency,
     service: MemberServiceDependency,
 ) -> ChangedMember:
     return service.create_member(room_id, request)
@@ -119,7 +123,7 @@ def create_member(
 def update_member(
     member_id: str,
     request: UpdateMember,
-    room_id: IndependentRoomIdDependency,
+    room_id: IndependentManagementRoomIdDependency,
     service: MemberServiceDependency,
 ) -> ChangedMember:
     return service.update_member(room_id, member_id, request)
@@ -128,7 +132,7 @@ def update_member(
 @router.post("/member/{member_id}/interrupt")
 def interrupt_member(
     member_id: str,
-    room_id: IndependentRoomIdDependency,
+    room_id: IndependentManagementRoomIdDependency,
     service: MemberServiceDependency,
 ) -> MemberInterruptResult:
     return service.interrupt(room_id, member_id)
@@ -137,7 +141,7 @@ def interrupt_member(
 @router.post("/member/{member_id}/resume")
 def resume_member(
     member_id: str,
-    room_id: IndependentRoomIdDependency,
+    room_id: IndependentManagementRoomIdDependency,
     service: MemberServiceDependency,
 ) -> ChangedMember:
     return service.resume(room_id, member_id)
@@ -146,7 +150,7 @@ def resume_member(
 @router.get("/member/{member_id}/model")
 def get_member_models(
     member_id: str,
-    room_id: IndependentRoomIdDependency,
+    room_id: IndependentManagementRoomIdDependency,
     service: MemberServiceDependency,
 ) -> SessionModelCatalog:
     return service.model_catalog(room_id, member_id)
@@ -156,7 +160,7 @@ def get_member_models(
 def update_member_model(
     member_id: str,
     request: UpdateSessionModel,
-    room_id: IndependentRoomIdDependency,
+    room_id: IndependentManagementRoomIdDependency,
     service: MemberServiceDependency,
 ) -> SessionModelCatalog:
     return service.update_model(room_id, member_id, request)
@@ -165,7 +169,7 @@ def update_member_model(
 @router.delete("/member/{member_id}")
 def delete_member(
     member_id: str,
-    room_id: IndependentRoomIdDependency,
+    room_id: IndependentManagementRoomIdDependency,
     service: MemberServiceDependency,
 ) -> ChangedMember:
     return service.delete_member(room_id, member_id)
@@ -175,7 +179,7 @@ def delete_member(
 def remove_member(
     member_id: str,
     request: RemoveMemberRequest,
-    room_id: IndependentRoomIdDependency,
+    room_id: IndependentManagementRoomIdDependency,
     service: MemberServiceDependency,
 ) -> MemberRemovalResult:
     return service.remove_member(room_id, member_id, request)
@@ -185,7 +189,7 @@ def remove_member(
 def bind_member(
     member_id: str,
     request: BindMember,
-    room_id: IndependentRoomIdDependency,
+    room_id: IndependentManagementRoomIdDependency,
     service: MemberServiceDependency,
 ) -> ChangedMember:
     return service.bind(room_id, member_id, request)
@@ -194,7 +198,7 @@ def bind_member(
 @router.post("/member/{member_id}/unbind")
 def unbind_member(
     member_id: str,
-    room_id: IndependentRoomIdDependency,
+    room_id: IndependentManagementRoomIdDependency,
     service: MemberServiceDependency,
 ) -> ChangedMember:
     return service.unbind(room_id, member_id)

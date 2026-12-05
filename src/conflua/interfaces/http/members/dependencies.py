@@ -11,9 +11,9 @@ from conflua.interfaces.http.dependencies import SessionConfigDependency, get_ht
 from conflua.interfaces.http.persistence import (
     ChannelIdDependency,
     GlobalScopeDependency,
-    IndependentScopeDependency,
+    IndependentManagementScopeDependency,
     OperationGuardDependency,
-    RequestScopeDependency,
+    RequestManagementScopeDependency,
 )
 
 
@@ -33,7 +33,7 @@ SessionNameMaxLengthDependency = Annotated[int, Depends(get_session_name_max_len
 
 def get_member_service(
     connection: HTTPConnection,
-    scope: IndependentScopeDependency,
+    scope: IndependentManagementScopeDependency,
     guard: OperationGuardDependency,
     driver: SessionDriverDependency,
     channel_id: ChannelIdDependency,
@@ -67,7 +67,7 @@ SessionServiceDependency = Annotated[MemberService, Depends(get_session_service)
 
 
 def get_member_group_service(
-    scope: RequestScopeDependency,
+    scope: RequestManagementScopeDependency,
     guard: OperationGuardDependency,
     channel_id: ChannelIdDependency,
 ) -> MemberGroupService:

@@ -14,6 +14,7 @@ from conflua.interfaces.http.persistence import (
     ChannelIdDependency,
     IndependentScopeDependency,
     OperationGuardDependency,
+    RequestManagementScopeDependency,
     RequestScopeDependency,
 )
 
@@ -84,6 +85,15 @@ def get_room_queries(scope: RequestScopeDependency, channel_id: ChannelIdDepende
 
 
 RoomQueriesDependency = Annotated[RoomQueries, Depends(get_room_queries)]
+
+
+def get_management_room_queries(
+    scope: RequestManagementScopeDependency, channel_id: ChannelIdDependency
+) -> RoomQueries:
+    return RoomReader(scope, channel_id=channel_id)
+
+
+ManagementRoomQueriesDependency = Annotated[RoomQueries, Depends(get_management_room_queries)]
 
 
 def get_event_queries(

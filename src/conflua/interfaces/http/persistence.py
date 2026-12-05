@@ -52,9 +52,19 @@ def get_operation_guard(connection: HTTPConnection) -> OperationGuard:
 OperationGuardDependency = Annotated[OperationGuard, Depends(get_operation_guard)]
 
 
+def get_independent_management_scope(connection: HTTPConnection) -> RepositoryScope[Repositories]:
+    """Short-lived repository scope for channel management endpoints without caller check."""
+    return get_http_dependencies(connection).scope
+
+
+IndependentManagementScopeDependency = Annotated[
+    RepositoryScope[Repositories], Depends(get_independent_management_scope)
+]
+
+
 def get_independent_scope(connection: HTTPConnection) -> RepositoryScope[Repositories]:
     """Short-lived repository scope for RPC-orchestrated endpoints and long-lived streams."""
-    scope = get_http_dependencies(connection).scope
+    scope = get_independent_management_scope(connection)
     validate_caller(connection, scope, get_channel_id(connection))
     return scope
 
@@ -72,9 +82,19 @@ def get_global_scope(connection: HTTPConnection) -> RepositoryScope[Repositories
 GlobalScopeDependency = Annotated[RepositoryScope[Repositories], Depends(get_global_scope)]
 
 
-def get_request_scope(request: Request) -> RepositoryScope[Repositories]:
+def get_request_management_scope(request: Request) -> RepositoryScope[Repositories]:
+    """Request-scoped transaction repository scope for channel management endpoints."""
     transaction = cast(RequestTransaction, request.state.database_transaction)
-    scope = get_http_dependencies(request).request_scope(transaction)
+    return get_http_dependencies(request).request_scope(transaction)
+
+
+RequestManagementScopeDependency = Annotated[
+    RepositoryScope[Repositories], Depends(get_request_management_scope)
+]
+
+
+def get_request_scope(request: Request) -> RepositoryScope[Repositories]:
+    scope = get_request_management_scope(request)
     validate_caller(request, scope, get_channel_id(request))
     return scope
 
@@ -82,20 +102,40 @@ def get_request_scope(request: Request) -> RepositoryScope[Repositories]:
 RequestScopeDependency = Annotated[RepositoryScope[Repositories], Depends(get_request_scope)]
 
 
+def _resolve_path_room_id(connection: HTTPConnection, scope: RepositoryScope[Repositories]) -> str:
+    return resolve_channel_room_id(connection, scope, connection.path_params["channel_id"])
+
+
 def get_request_room_id(request: Request, scope: RequestScopeDependency) -> str:
-    channel_id = request.path_params["channel_id"]
-    return resolve_channel_room_id(request, scope, channel_id)
+    return _resolve_path_room_id(request, scope)
 
 
 RequestRoomIdDependency = Annotated[str, Depends(get_request_room_id)]
 
 
+def get_request_management_room_id(
+    request: Request, scope: RequestManagementScopeDependency
+) -> str:
+    return _resolve_path_room_id(request, scope)
+
+
+RequestManagementRoomIdDependency = Annotated[str, Depends(get_request_management_room_id)]
+
+
 def get_independent_room_id(connection: HTTPConnection, scope: IndependentScopeDependency) -> str:
-    channel_id = connection.path_params["channel_id"]
-    return resolve_channel_room_id(connection, scope, channel_id)
+    return _resolve_path_room_id(connection, scope)
 
 
 IndependentRoomIdDependency = Annotated[str, Depends(get_independent_room_id)]
+
+
+def get_independent_management_room_id(
+    connection: HTTPConnection, scope: IndependentManagementScopeDependency
+) -> str:
+    return _resolve_path_room_id(connection, scope)
+
+
+IndependentManagementRoomIdDependency = Annotated[str, Depends(get_independent_management_room_id)]
 
 
 def get_context_service(request: Request, scope: RequestScopeDependency) -> ContextService:

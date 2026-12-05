@@ -40,7 +40,7 @@ def session_member(members: Sequence[Member], session_id: str) -> Member:
     for member in members:
         if member.deleted_at is None and member.session_id == session_id:
             return member
-    raise RoomNotFoundError("该 Codex 会话尚未加入此频道", code="session_not_joined")
+    raise RoomNotFoundError("当前会话尚未加入此频道", code="session_not_joined")
 
 
 def active_session_bindings(members: Sequence[Member]) -> dict[str, str]:

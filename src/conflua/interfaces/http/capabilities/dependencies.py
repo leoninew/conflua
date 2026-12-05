@@ -8,7 +8,7 @@ from conflua.application.capabilities.service import CapabilityService
 from conflua.interfaces.http.dependencies import get_http_dependencies
 from conflua.interfaces.http.persistence import (
     ChannelIdDependency,
-    IndependentScopeDependency,
+    IndependentManagementScopeDependency,
 )
 
 
@@ -20,7 +20,7 @@ CapabilityDriverDependency = Annotated[CapabilityDriver, Depends(get_capability_
 
 
 def get_capability_service(
-    scope: IndependentScopeDependency,
+    scope: IndependentManagementScopeDependency,
     driver: CapabilityDriverDependency,
     channel_id: ChannelIdDependency,
 ) -> CapabilityService:
