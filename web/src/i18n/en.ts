@@ -235,6 +235,11 @@ export default {
     description: "Channel description",
     clearName: "Clear channel name",
     worktreeOption: "Create Git worktree",
+    worktreeName: "Worktree slug",
+    worktreeNamePlaceholder: "e.g. ai-mcp (auto-generated if blank)",
+    clearWorktreeName: "Clear worktree slug",
+    worktreePreview: "Target path: {path}",
+    worktreeEstimatedPreview: "Estimated path: {path}",
     createAction: "Create channel",
     creating: "Creating...",
     unknownHint: "The creation result is unconfirmed.",
@@ -365,6 +370,9 @@ export default {
     content: "Enter a message.",
     contentTooLong: "Message content and skill references must not exceed 6000 characters.",
     skillReference: "Invalid skill reference. Select the skill again from the / list.",
+    worktreeName:
+      "Use 1-48 ASCII letters, numbers, hyphens, or underscores, starting and ending with a letter or number.",
+    worktreeNameReserved: "Cannot use a Windows reserved device name (such as CON, NUL, AUX, PRN).",
     recipients: "Choose at least one member or group.",
   },
   notice: {
@@ -512,6 +520,16 @@ export default {
     worktree_path_exists: "The worktree directory already exists.",
     worktree_branch_exists: "The worktree branch already exists.",
     worktree_repository_root_required: "Creating a worktree requires the repository root.",
+    worktree_name_invalid:
+      "Invalid worktree slug. Use ASCII letters, numbers, hyphens, or underscores.",
+    worktree_name_requires_worktree: "Worktree slug can only be set when creating a worktree.",
+    worktree_parent_required:
+      "Cannot create a sibling worktree when the repository is at the filesystem root.",
+    worktree_branch_invalid: "Invalid Git branch name for the worktree.",
+    worktree_operation_uncertain:
+      "Worktree creation timed out and its state is uncertain. Check Git and the channel before retrying.",
+    worktree_identity_mismatch:
+      "Worktree verification did not match. Check Git and the channel before retrying.",
     member_not_found: "Member not found.",
     member_group_not_found: "The group is unavailable in this channel. Choose another group.",
     member_group_name_conflict: "A sibling group already has this name. Choose a different name.",

@@ -72,6 +72,6 @@ class GitWorktrees:
             or normalize_workspace_identity(str(Path(root).resolve()))
             != normalize_workspace_identity(str(Path(path).resolve()))
             or self._run(path, "rev-parse", "HEAD") != commit
-            or self._run(path, "symbolic-ref", "--short", "HEAD") != branch
+            or self._run(path, "symbolic-ref", "HEAD") != f"refs/heads/{branch}"
         ):
             raise RoomConflictError("Worktree 身份不匹配", code="worktree_identity_mismatch")

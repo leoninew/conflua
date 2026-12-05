@@ -359,6 +359,10 @@
     :open="channelCreateOpen"
     :room-id="currentRoomId"
     :source-channel-id="currentChannelId"
+    :workspace-path="
+      snapshot?.room.workspacePath ??
+      roomsStore.rooms.find((room) => room.id === currentRoomId)?.workspacePath
+    "
     @close="channelCreateOpen = false"
     @created="openCreatedChannel"
   />

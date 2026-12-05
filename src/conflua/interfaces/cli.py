@@ -24,6 +24,7 @@ from conflua.interfaces.cmds.queue import queue_commands
 from conflua.interfaces.cmds.room import room_commands
 from conflua.interfaces.cmds.session import session_commands
 from conflua.interfaces.cmds.task import task_commands
+from conflua.interfaces.cmds.worktree import worktree_commands
 from conflua.interfaces.dto import ApiResult
 from conflua.interfaces.errors import ConfluaClientError
 from conflua.interfaces.transport import RequestOpener
@@ -90,6 +91,7 @@ def _resolve_base_url(base_url: str | None) -> str:
         preferences_commands,
         codex_commands,
         agy_commands,
+        worktree_commands,
         room_commands,
         channel_commands,
         member_commands,
@@ -157,7 +159,7 @@ def cli(
         opener=cast(RequestOpener | None, context.obj),
         session_id=session_id,
         channel_id=channel_id,
-        validate_url=context.invoked_subcommand not in {"codex", "agy"},
+        validate_url=context.invoked_subcommand not in {"codex", "agy", "worktree"},
     )
 
 

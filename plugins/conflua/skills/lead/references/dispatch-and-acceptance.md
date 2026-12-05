@@ -14,7 +14,8 @@ git worktree list
 
 - 工作区干净时直接按模块分工开干。
 - 发现已有他人未提交改动时，在派发消息里顺带提醒避开那些文件即可，不要随手覆盖或清理他人改动。
-- 多数情况在同一工作区靠模块边界就能高效并行；只有两条互相踩脚的重改动需要长期并行时，再用 `channel_create(..., use_worktree=True)` 拉独立 worktree 隔离。
+- 多数情况在同一工作区靠模块边界就能高效并行；只有两条互相踩脚的重改动需要长期并行时，再用 `channel_create(..., use_worktree=True, worktree_name=英文短名)` 在主仓同级创建 `<parent>/<repo>-<slug>` 隔离（手工建 worktree 也统一放同级 `<parent>/<repo>-<slug>`，不放用户目录或仓内，可选用 `conflua worktree create <slug>`）。
+  - **Worktree 新频道交接**：建完 worktree 频道后，**不要**把当前会话以 `existing` 加入或直接向新频道发消息；直接跨频道用 `member_add(channel_id=新频道, ..., session={"kind": "new", ...})` 在新目录拉起新成员，然后回到**原频道**贴出可复制的交接提示词（含新频道、分支、`workingPath`、目标与约束），由用户切到新频道粘贴并 `@` 新成员开工。
 
 ## 2. 实用派发写法
 

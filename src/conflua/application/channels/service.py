@@ -17,10 +17,21 @@ from conflua.domain.rooms.channels import (
     unarchive_channel,
     validate_channel_deletable,
 )
-from conflua.domain.rooms.errors import RoomConflictError
+from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
 from conflua.domain.rooms.models import Channel, ChannelListStatus, RoomState
 from conflua.domain.rooms.resources import new_room_state
-from conflua.domain.rooms.rules import ensure_workspace_available, normalize_workspace_path
+from conflua.domain.rooms.rules import (
+    ensure_workspace_available,
+    normalize_workspace_path,
+    workspace_in_use,
+)
+from conflua.domain.rooms.worktrees import (
+    candidate_worktree_slugs,
+    derive_worktree_slug,
+    normalize_worktree_name,
+    sibling_worktree_path,
+    worktree_branch_name,
+)
 
 
 class ChannelService(ChannelQueries):
@@ -100,6 +111,13 @@ class ChannelService(ChannelQueries):
 
     def create(self, room_id: str, request: CreateChannel) -> Channel:
         channel_id = request.channel_id
+        raw_worktree_name = request.worktree_name.strip() if request.worktree_name else ""
+        if raw_worktree_name and not request.use_worktree:
+            raise RoomInputError(
+                "仅在创建 worktree 时可指定短名",
+                code="worktree_name_requires_worktree",
+            )
+        explicit_slug = normalize_worktree_name(raw_worktree_name) if raw_worktree_name else None
         with self.guard.room(room_id):
             with self.scope.read() as repos:
                 room = repos.rooms.room(room_id)
@@ -107,24 +125,97 @@ class ChannelService(ChannelQueries):
                     raise RoomConflictError("频道编号已被使用", code="channel_id_conflict")
                 ensure_channel_name_available(request.name, repos.channels.active_names(room_id))
                 source = room.workspace_path
-                path = normalize_workspace_path(
-                    str(self.root / room_id / channel_id) if request.use_worktree else source
-                )
-                branch = f"conflua/{room_id}/{channel_id}" if request.use_worktree else None
-                if branch:
+                existing_paths: list[str] = []
+                candidate_targets: list[tuple[str, str]] = []
+                if request.use_worktree:
                     existing_paths = [
                         *repos.rooms.workspace_paths(),
                         *repos.channels.worktree_paths(),
                     ]
-                    ensure_workspace_available(
-                        path, existing_paths, message="该目录已被使用", code="worktree_path_exists"
-                    )
+                    if explicit_slug is not None:
+                        explicit_path = sibling_worktree_path(source, explicit_slug)
+                        ensure_workspace_available(
+                            explicit_path,
+                            existing_paths,
+                            message="该目录已被使用",
+                            code="worktree_path_exists",
+                        )
+                        candidate_targets = [(explicit_path, worktree_branch_name(explicit_slug))]
+                    else:
+                        base_slug = derive_worktree_slug(request.name)
+                        for slug in candidate_worktree_slugs(base_slug):
+                            candidate_path = sibling_worktree_path(source, slug)
+                            if not workspace_in_use(candidate_path, existing_paths):
+                                candidate_targets.append(
+                                    (candidate_path, worktree_branch_name(slug))
+                                )
+                        if not candidate_targets:
+                            raise RoomConflictError("该目录已被使用", code="worktree_path_exists")
+            path = normalize_workspace_path(source)
+            branch: str | None = None
             commit: str | None = None
-            if branch is not None:
+            if request.use_worktree:
                 commit = self.git.inspect(source)
-                self.git.available(source, path, branch)
-                self.git.create(source, path, branch, commit)
-                self.git.verify(source, path, branch, commit)
+                selected_path: str | None = None
+                selected_branch: str | None = None
+                last_conflict: RoomConflictError | None = None
+                for candidate_path, candidate_branch in candidate_targets:
+                    try:
+                        self.git.available(source, candidate_path, candidate_branch)
+                    except RoomConflictError as exc:
+                        if explicit_slug is not None or exc.code not in {
+                            "worktree_path_exists",
+                            "worktree_branch_exists",
+                        }:
+                            raise
+                        last_conflict = exc
+                        continue
+                    try:
+                        self.git.create(source, candidate_path, candidate_branch, commit)
+                    except RoomConflictError as exc:
+                        if exc.code == "worktree_operation_uncertain":
+                            raise RoomConflictError(
+                                f"Git 操作超时，目标目录 {candidate_path} 或分支 "
+                                f"{candidate_branch} 状态不确定，请先核对 Git 与频道状态",
+                                code=exc.code,
+                            ) from exc
+                        raise
+                    except RoomInputError as exc:
+                        if explicit_slug is not None or exc.code != "worktree_git_failed":
+                            raise
+                        try:
+                            self.git.available(source, candidate_path, candidate_branch)
+                        except RoomConflictError as conflict:
+                            if conflict.code not in {
+                                "worktree_path_exists",
+                                "worktree_branch_exists",
+                            }:
+                                raise
+                            last_conflict = conflict
+                            continue
+                        raise
+                    selected_path = candidate_path
+                    selected_branch = candidate_branch
+                    break
+                if selected_path is None or selected_branch is None:
+                    if last_conflict is not None:
+                        raise last_conflict
+                    raise RoomConflictError("该目录已被使用", code="worktree_path_exists")
+                try:
+                    self.git.verify(source, selected_path, selected_branch, commit)
+                except RoomConflictError as exc:
+                    if exc.code in {
+                        "worktree_operation_uncertain",
+                        "worktree_identity_mismatch",
+                    }:
+                        raise RoomConflictError(
+                            f"Worktree 校验未确认（目录 {selected_path}，分支 "
+                            f"{selected_branch}），请先核对 Git 与频道状态",
+                            code=exc.code,
+                        ) from exc
+                    raise
+                path = selected_path
+                branch = selected_branch
             created_at = datetime.now(UTC)
             channel = new_channel(
                 room,

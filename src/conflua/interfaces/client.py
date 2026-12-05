@@ -553,11 +553,15 @@ class ConfluaClient:
         use_worktree: bool = False,
         description: str = "",
         channel_id: str | None = None,
+        worktree_name: str | None = None,
     ) -> ApiResult:
-        """Create a channel, optionally with a worktree from current HEAD.
+        """Create a channel, optionally with a sibling worktree from current HEAD.
 
         Automatically issues a channel ID when omitted; if the outcome is unknown, look up the
-        returned error.channelId with channel_get instead of creating again.
+        returned error.channelId with channel_get instead of creating again. Worktree channels use
+        a sibling directory (<parent>/<repo>-<slug>, branch conflua/<slug>) with optional English
+        worktree_name: add members with member_add(kind="new") instead of existing sessions
+        from another directory.
         """
         path = f"{_room_path(room_id)}/channel"
         resolved_id = channel_id
@@ -570,16 +574,19 @@ class ConfluaClient:
                 raise ConfluaClientError(
                     4, "invalid_response", "Conflua 未返回频道编号", request_id=issued.request_id
                 )
+        body: dict[str, object] = {
+            "name": name,
+            "description": description,
+            "useWorktree": use_worktree,
+            "channelId": resolved_id,
+        }
+        if worktree_name is not None:
+            body["worktreeName"] = worktree_name
         try:
             return self.request(
                 "POST",
                 path,
-                body={
-                    "name": name,
-                    "description": description,
-                    "useWorktree": use_worktree,
-                    "channelId": resolved_id,
-                },
+                body=body,
                 timeout_profile=HttpTimeoutProfile.RUNTIME
                 if use_worktree
                 else HttpTimeoutProfile.FAST,
@@ -864,12 +871,12 @@ class ConfluaClient:
         | None = None,
         group_id: str | None = None,
     ) -> ApiResult:
-        """Add an agent member for Codex/Antigravity, or an unbound member if session is omitted.
+        """Add an agent member (Codex/Antigravity/Grok/Claude) or an unbound member.
 
         Choose session={kind: new, model, runtime?, reasoningEffort?} or
-        {kind: existing, id, runtime?}. runtime defaults to codex. New sessions use
-        the target channel directory; existing sessions do not accept model or reasoningEffort.
-        Omit session to create an unbound member. Returns the member, its sessionId and metadata.
+        {kind: existing, id, runtime?}. runtime defaults to codex. New sessions start in
+        the target channel workingPath; existing sessions must have cwd == target workingPath
+        and do not accept model or reasoningEffort. Works cross-channel without joining first.
         """
         if session is None:
             return self.member_create(name, group_id=group_id)

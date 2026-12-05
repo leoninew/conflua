@@ -6,7 +6,7 @@
 
 先调 `member_tree(channel_id=CH)` 摸清频道现有成员：
 
-- **能复用直接派**：已有合适且空闲的成员直接派活；Antigravity / Grok 显示 `offline` 时先调 `member_resume(channel_id=CH, member_id=M)` 唤醒，原会话失效再考虑新建。
+- **能复用直接派**：已有合适且空闲的成员直接派活；Antigravity / Grok / Claude Code 显示 `offline` 时先调 `member_resume(channel_id=CH, member_id=M)` 唤醒，原会话失效再考虑新建。
 - **需要就加人**：出现可并行模块、需要独立测试/审查角色或现有成员正忙于长任务时，按需补齐角色即可，以推进效率为准，不设死板的人数上限。
 - **小活不扩编**：1–2 个文件能直接闭环的改动，主责自己或单人完成更快。
 
@@ -15,9 +15,9 @@
 调 `member_add` 新建会话（`session={"kind": "new", ...}`）时按以下规则处理：
 
 - **Agent（`runtime`）与 `model`**：
-  - 用户已同时说明 Agent（`codex` / `antigravity` / `grok`）与 `model`：用 `session_models(runtime=RUNTIME)` 核对可用后直接 `member_add`。
+  - 用户已同时说明 Agent（`codex` / `antigravity` / `grok` / `claude`）与 `model`：用 `session_models(runtime=RUNTIME)` 核对可用后直接 `member_add`。
   - **用户未提及 Agent 或未提及 `model`**：先查 `session_models` 拿到实际可用选项，一次性向用户确认拟增角色与所选 Agent/模型，收到答复后立即创建。
-  - 若已有可复用的历史会话（`member_sessions`）且用户希望复用，改用 `session={"kind": "existing", "id": SESSION_ID, "runtime": RUNTIME}`（不传 `model` 与 `reasoningEffort`）。
+  - 若已有可复用的历史会话（`member_sessions`）且用户希望复用，改用 `session={"kind": "existing", "id": SESSION_ID, "runtime": RUNTIME}`（不传 `model` 与 `reasoningEffort`；仅限与目标频道同一 `workingPath` 的会话）。
 - **推理强度（`reasoningEffort`）**：
   - 用户明确指定时，核对 `supportedReasoningEfforts` 后传入。
   - **用户未提及时，默认 `"high"`**：

@@ -48,6 +48,7 @@ export type CreateChannel = {
   description: string;
   channelId: string;
   useWorktree: boolean;
+  worktreeName?: string;
 };
 
 export type UpdateChannel = Pick<Channel, "name" | "description">;

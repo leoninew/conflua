@@ -10,6 +10,26 @@ import { useChannelsStore } from "@/stores/channels";
 
 export type ChannelCreationStep = "form" | "creating" | "unknown";
 
+const UNCERTAIN_CREATION_CODES = new Set([
+  "worktree_operation_uncertain",
+  "worktree_identity_mismatch",
+]);
+
+function isUncertainCreationError(caught: unknown): boolean {
+  if (!(caught instanceof ApiClientError)) {
+    return true;
+  }
+  if (caught.code && UNCERTAIN_CREATION_CODES.has(caught.code)) {
+    return true;
+  }
+  return !(
+    caught.kind === "http_error" &&
+    caught.status !== undefined &&
+    caught.status >= 400 &&
+    caught.status < 500
+  );
+}
+
 type PendingCreation = CreateChannel & { roomId: string };
 
 export function useChannelCreation(
@@ -23,6 +43,7 @@ export function useChannelCreation(
   const name = ref("");
   const description = ref("");
   const useWorktree = ref(false);
+  const worktreeName = ref("");
   const step = ref<ChannelCreationStep>("form");
   const channelId = ref<string>();
   const error = ref<string>();
@@ -45,6 +66,7 @@ export function useChannelCreation(
     name.value = "";
     description.value = "";
     useWorktree.value = false;
+    worktreeName.value = "";
     step.value = "form";
     channelId.value = undefined;
     error.value = undefined;
@@ -68,6 +90,7 @@ export function useChannelCreation(
       name.value = saved.name;
       description.value = saved.description;
       useWorktree.value = saved.useWorktree;
+      worktreeName.value = typeof saved.worktreeName === "string" ? saved.worktreeName : "";
       step.value = "unknown";
     }
   }
@@ -81,10 +104,12 @@ export function useChannelCreation(
     if (!room || !sourceChannel || !name.value.trim()) {
       return false;
     }
-    const form = {
+    const normalizedWorktreeName = useWorktree.value ? worktreeName.value.trim().toLowerCase() : "";
+    const form: Omit<CreateChannel, "channelId"> = {
       name: name.value.trim(),
       description: description.value.trim(),
       useWorktree: useWorktree.value,
+      ...(normalizedWorktreeName ? { worktreeName: normalizedWorktreeName } : {}),
     };
     step.value = "creating";
     error.value = undefined;
@@ -105,14 +130,7 @@ export function useChannelCreation(
       return true;
     } catch (caught) {
       error.value = errorKey(caught, "errors.channelCreate");
-      step.value =
-        caught instanceof ApiClientError &&
-        caught.kind === "http_error" &&
-        caught.status &&
-        caught.status >= 400 &&
-        caught.status < 500
-          ? "form"
-          : "unknown";
+      step.value = isUncertainCreationError(caught) ? "unknown" : "form";
       if (step.value === "form") {
         savePending(room, sourceChannel);
       }
@@ -151,6 +169,7 @@ export function useChannelCreation(
     name,
     description,
     useWorktree,
+    worktreeName,
     step,
     channelId,
     error,

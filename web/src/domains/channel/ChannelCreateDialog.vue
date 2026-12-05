@@ -46,6 +46,39 @@
             {{ t("channel.worktreeOption") }}
           </AppCheckbox>
         </div>
+        <div v-if="useWorktree" class="setup-field">
+          <label for="channel-worktree-name">{{ t("channel.worktreeName") }}</label>
+          <AppInput
+            id="channel-worktree-name"
+            v-model="worktreeName"
+            :maxlength="WORKTREE_NAME_MAX_LENGTH"
+            :placeholder="t('channel.worktreeNamePlaceholder')"
+            :disabled="busy || step === 'unknown'"
+            :invalid="!!worktreeNameError"
+            :clear-label="t('channel.clearWorktreeName')"
+            :aria-describedby="
+              worktreeNameError
+                ? 'channel-worktree-name-error'
+                : worktreePreviewPath
+                  ? 'channel-worktree-preview'
+                  : undefined
+            "
+            autocomplete="off"
+          />
+          <p v-if="worktreeNameError" id="channel-worktree-name-error" class="field-error">
+            {{ t(worktreeNameError) }}
+          </p>
+          <p v-else-if="worktreePreviewPath" id="channel-worktree-preview" class="channel-preview">
+            {{
+              t(
+                worktreeName.trim()
+                  ? "channel.worktreePreview"
+                  : "channel.worktreeEstimatedPreview",
+                { path: worktreePreviewPath },
+              )
+            }}
+          </p>
+        </div>
         <p v-if="error" class="field-error" role="alert">
           {{ t(error) }}
         </p>
@@ -82,11 +115,17 @@
   import AppDialog from "@/components/AppDialog.vue";
   import AppInput from "@/components/AppInput.vue";
   import { useChannelCreation } from "@/domains/channel/useChannelCreation";
+  import {
+    WORKTREE_NAME_MAX_LENGTH,
+    previewSiblingWorktreePath,
+    validateWorktreeName,
+  } from "@/domains/channel/worktreeName";
 
   const props = defineProps<{
     open: boolean;
     roomId?: string;
     sourceChannelId?: string;
+    workspacePath?: string;
   }>();
   const emit = defineEmits<{
     close: [];
@@ -101,6 +140,7 @@
     name,
     description,
     useWorktree,
+    worktreeName,
     step,
     channelId,
     error,
@@ -111,6 +151,14 @@
   } = creation;
   const submitted = ref(false);
   const nameError = computed(() => submitted.value && !name.value.trim());
+  const worktreeNameError = computed(() =>
+    submitted.value && useWorktree.value ? validateWorktreeName(worktreeName.value) : undefined,
+  );
+  const worktreePreviewPath = computed(() =>
+    useWorktree.value
+      ? previewSiblingWorktreePath(props.workspacePath, name.value, worktreeName.value)
+      : undefined,
+  );
 
   watch(
     () => props.open,
@@ -134,7 +182,7 @@
       return;
     }
     submitted.value = true;
-    if (!name.value.trim()) {
+    if (!name.value.trim() || (useWorktree.value && validateWorktreeName(worktreeName.value))) {
       return;
     }
     if (await createChannel()) {
@@ -160,6 +208,12 @@
   .channel-worktree-option:focus-visible {
     outline: 2px solid hsl(var(--primary));
     outline-offset: 2px;
+  }
+  .channel-preview {
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    word-break: break-all;
   }
   .channel-unknown {
     color: hsl(var(--warning));

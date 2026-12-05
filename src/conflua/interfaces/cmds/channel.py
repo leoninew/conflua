@@ -47,11 +47,21 @@ def channel_list(
 @click.option("--name", required=True)
 @click.option("--description", default="")
 @click.option("--worktree/--no-worktree", default=False)
+@click.option(
+    "--worktree-name",
+    default=None,
+    help="启用 --worktree 时可选的英文短名（生成同级目录 <repo>-<name> 与分支 conflua/<name>）",
+)
 @click.pass_obj
 def channel_create(
-    client: ConfluaClient, room_id: str, name: str, description: str, worktree: bool
+    client: ConfluaClient,
+    room_id: str,
+    name: str,
+    description: str,
+    worktree: bool,
+    worktree_name: str | None,
 ) -> ApiResult:
-    return client.channel_create(room_id, name, worktree, description)
+    return client.channel_create(room_id, name, worktree, description, worktree_name=worktree_name)
 
 
 @channel_commands.command("get", help="读取频道信息")

@@ -16,7 +16,7 @@ from conflua.application.errors.members import (
 from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.domain.identifiers import is_tsid
-from conflua.domain.rooms.errors import RoomConflictError
+from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
 from conflua.domain.rooms.models import Channel, Member, RoomState
 
 
@@ -67,7 +67,8 @@ def test_channel_creation_supplies_initial_resources_to_persistence(
     assert original_members == []
     assert is_tsid(saved_members[0].id)
     if use_worktree:
-        assert channel.working_path == (tmp_path / room_state.room.id / channel.id).as_posix()
+        assert channel.working_path == "d:/project-api"
+        assert channel.branch == "conflua/api"
         driver.inspect.assert_called_once_with(room_state.room.workspace_path)
         driver.create.assert_called_once_with(
             room_state.room.workspace_path, channel.working_path, channel.branch, "current-head"
@@ -96,19 +97,82 @@ def test_worktree_path_collision_is_rejected_before_git(
     operation_guard: MagicMock,
     tmp_path: Path,
 ) -> None:
-    expected_path = (tmp_path.resolve() / room_state.room.id / "0000000000123").as_posix()
-    repositories.channels.worktree_paths.return_value = [expected_path]
+    repositories.channels.worktree_paths.return_value = ["d:/project-api"]
     driver = Mock(spec=WorktreeDriver)
 
     with pytest.raises(RoomConflictError) as error:
         ChannelService(room_scope, operation_guard, driver, tmp_path).create(
             room_state.room.id,
-            CreateChannel(name="API", channel_id="0000000000123", use_worktree=True),
+            CreateChannel(
+                name="API",
+                channel_id="0000000000123",
+                use_worktree=True,
+                worktree_name="api",
+            ),
         )
     assert error.value.code == "worktree_path_exists"
     room_scope.write.assert_not_called()
     repositories.channels.insert.assert_not_called()
     driver.inspect.assert_not_called()
+
+
+def test_sibling_worktree_uses_explicit_slug_and_avoids_auto_collisions(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    tmp_path: Path,
+) -> None:
+    driver = Mock(spec=WorktreeDriver)
+    driver.inspect.return_value = "head-sha"
+    service = ChannelService(room_scope, operation_guard, driver, tmp_path)
+
+    explicit = service.create(
+        room_state.room.id,
+        CreateChannel(
+            name="1205 题目 AI-MCP",
+            channel_id="0000000000124",
+            use_worktree=True,
+            worktree_name=" AI-MCP ",
+        ),
+    )
+    assert explicit.working_path == "d:/project-ai-mcp"
+    assert explicit.branch == "conflua/ai-mcp"
+
+    repositories.channels.worktree_paths.return_value = ["d:/project-api"]
+    auto_channel = service.create(
+        room_state.room.id,
+        CreateChannel(
+            name="API",
+            channel_id="0000000000125",
+            use_worktree=True,
+        ),
+    )
+    assert auto_channel.working_path == "d:/project-api-2"
+    assert auto_channel.branch == "conflua/api-2"
+
+    repositories.channels.worktree_paths.return_value = []
+    race_driver = Mock(spec=WorktreeDriver)
+    race_driver.inspect.return_value = "head-sha"
+    race_driver.available.side_effect = [
+        None,
+        RoomConflictError("Worktree 目录已存在", code="worktree_path_exists"),
+        None,
+    ]
+    race_driver.create.side_effect = [
+        RoomInputError("Git 操作失败，请核对仓库状态", code="worktree_git_failed"),
+        None,
+    ]
+    raced = ChannelService(room_scope, operation_guard, race_driver, tmp_path).create(
+        room_state.room.id,
+        CreateChannel(
+            name="API",
+            channel_id="0000000000126",
+            use_worktree=True,
+        ),
+    )
+    assert raced.working_path == "d:/project-api-2"
+    assert raced.branch == "conflua/api-2"
 
 
 def test_channel_creation_never_replays_an_existing_id(

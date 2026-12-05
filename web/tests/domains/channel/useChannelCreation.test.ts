@@ -73,6 +73,7 @@ describe("channel creation", () => {
     );
     creation.name.value = "API";
     creation.useWorktree.value = true;
+    creation.worktreeName.value = " AI-MCP ";
 
     expect(await creation.submit()).toBe(true);
     expect(createChannel).toHaveBeenCalledOnce();
@@ -81,6 +82,7 @@ describe("channel creation", () => {
       description: "",
       channelId: creation.channelId.value,
       useWorktree: true,
+      worktreeName: "ai-mcp",
     });
   });
 
@@ -101,6 +103,35 @@ describe("channel creation", () => {
     expect(creation.step.value).toBe("form");
     expect(creation.busy.value).toBe(false);
     expect(creation.error.value).toBe("errors.channel_name_conflict");
+  });
+
+  it("keeps uncertain worktree 409 outcomes in unknown state to avoid duplicate worktrees", async () => {
+    const saved = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
+    };
+    vi.mocked(createChannel).mockRejectedValue(
+      new ApiClientError("Git timeout", "http_error", {
+        code: "worktree_operation_uncertain",
+        status: 409,
+      }),
+    );
+    const creation = useChannelCreation(
+      () => "room-1",
+      () => SOURCE_CHANNEL_ID,
+      storage,
+    );
+    creation.name.value = "API";
+    creation.useWorktree.value = true;
+
+    expect(await creation.submit()).toBe(false);
+    expect(creation.step.value).toBe("unknown");
+    expect(creation.error.value).toBe("errors.worktree_operation_uncertain");
+    expect(saved.size).toBe(1);
+    expect(await creation.submit()).toBe(false);
+    expect(createChannel).toHaveBeenCalledOnce();
   });
 
   it("restores an unknown request and looks up the same ID without sending another create", async () => {

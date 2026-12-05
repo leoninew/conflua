@@ -62,6 +62,7 @@ class UnarchiveChannel(RoomModel):
 class CreateChannel(UpdateChannel):
     channel_id: ChannelId
     use_worktree: bool = False
+    worktree_name: NulFreeText | None = None
 
 
 class IssuedChannelId(RoomModel):
