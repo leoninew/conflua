@@ -34,7 +34,7 @@ def service(room_scope: MagicMock, operation_guard: MagicMock, repositories: Moc
 
 
 def test_status_updates_and_partial_edits_emit_only_task_events(
-    service: TaskService, repositories: Mock
+    service: TaskService, repositories: Mock, operation_guard: MagicMock
 ) -> None:
     root = service.create(ROOM, CreateTask(title="Plan"))
     task = service.create(
@@ -71,6 +71,7 @@ def test_status_updates_and_partial_edits_emit_only_task_events(
         *[call(ROOM, CHANNEL, "task", task.id)] * (len(statuses) + 3),
     ]
     assert repositories.messages.mock_calls == repositories.deliveries.mock_calls == []
+    operation_guard.room.assert_not_called()
 
 
 def test_task_timing_starts_once_and_records_each_closure(

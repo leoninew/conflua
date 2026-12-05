@@ -453,3 +453,80 @@ def test_acp_runtime_adapter_invalidates_model_cache_when_launch_config_changes(
         assert dialect.cli_calls == 3
     finally:
         adapter.close()
+
+
+def test_acp_runtime_adapter_serializes_concurrent_open_and_falls_back_to_offline(
+    tmp_path: Path,
+) -> None:
+    from threading import Event, Thread
+
+    session_id = "55555555-5555-5555-5555-555555555555"
+    resume_entered = Event()
+    release_resume = Event()
+    worker_rpcs: list[ScriptedGenericRpc] = []
+
+    class BlockingResumeRpc(ScriptedGenericRpc):
+        def call(
+            self, method: str, params: dict[str, Any], *, timeout: float | None = None
+        ) -> dict[str, Any]:
+            if method == "session/list":
+                return {
+                    "sessions": [
+                        {"sessionId": session_id, "cwd": str(tmp_path), "title": "Main Worker"}
+                    ]
+                }
+            if method == "session/resume":
+                worker_rpcs.append(self)
+                resume_entered.set()
+                release_resume.wait(timeout=2.0)
+            return super().call(method, params, timeout=timeout)
+
+    adapter = AcpRuntimeAdapter(
+        StubAdapterDialect(),
+        launch_provider=lambda: AcpLaunchConfig(
+            base_command=("demo-cli", "acp"),
+            worker_command=("demo-cli", "acp", "--worker"),
+            timeout=5.0,
+        ),
+        conflua_url="http://127.0.0.1:9081",
+        rpc_factory=BlockingResumeRpc,  # type: ignore[arg-type]
+    )
+    results: list[object] = []
+
+    def run_resume() -> None:
+        results.append(adapter.resume_session(session_id, cwd=str(tmp_path)))
+
+    def run_submit() -> None:
+        assert resume_entered.wait(timeout=2.0)
+        results.append(
+            adapter.submit(
+                session_id,
+                "client-1",
+                QueueRequest(text="hello", workspace_path=str(tmp_path)),
+            )
+        )
+
+    try:
+        t1 = Thread(target=run_resume)
+        t2 = Thread(target=run_submit)
+        t1.start()
+        t2.start()
+        assert resume_entered.wait(timeout=2.0)
+        release_resume.set()
+        t1.join(timeout=3.0)
+        t2.join(timeout=3.0)
+
+        assert len(worker_rpcs) == 1
+        assert any(isinstance(item, DirectReceipt) for item in results)
+        assert worker_rpcs[0].is_alive
+
+        # Once the worker dies, inspect_sessions/find_session fall back cleanly to offline.
+        worker_rpcs[0].alive = False
+        inspected = adapter.inspect_sessions([session_id])
+        info = inspected[session_id]
+        assert not isinstance(info, Exception) and info.status == "offline"
+        found = adapter.find_session(session_id)
+        assert found is not None and found.status == "offline"
+        assert adapter.connected_sessions(frozenset({session_id})) == []
+    finally:
+        adapter.close()

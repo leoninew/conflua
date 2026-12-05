@@ -51,7 +51,7 @@ class MemberGroupService:
         self.channel_id = channel_id
 
     def create(self, room_id: str, request: CreateMemberGroup) -> MemberGroup:
-        with self.guard.room(room_id), self.scope.write() as repos:
+        with self.scope.write() as repos:
             room, channel = resolve_active_channel(repos, room_id, self.channel_id)
             groups = active_member_groups(repos, room.id, channel.id)
             validate_group_parent(groups, request.parent_group_id)
@@ -68,7 +68,7 @@ class MemberGroupService:
             return group
 
     def update(self, room_id: str, group_id: str, request: UpdateMemberGroup) -> MemberGroup:
-        with self.guard.room(room_id), self.scope.write() as repos:
+        with self.scope.write() as repos:
             room, channel = resolve_active_channel(repos, room_id, self.channel_id)
             groups = active_member_groups(repos, room.id, channel.id)
             original = require_member_group(groups, group_id)
@@ -83,7 +83,7 @@ class MemberGroupService:
     def delete(
         self, room_id: str, group_id: str, *, confirm_contents: bool = False
     ) -> list[Member]:
-        with self.guard.room(room_id), self.scope.write() as repos:
+        with self.scope.write() as repos:
             state = load_room_state(repos, room_id, self.channel_id, active_only=True)
             groups = active_member_groups(repos, state.room.id, state.channel_id)
             require_member_group(groups, group_id)

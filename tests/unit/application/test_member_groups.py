@@ -55,6 +55,7 @@ def test_delete_empty_group_without_contents_confirmation(
     saved = repositories.groups.save_group.call_args.args[0]
     assert saved.id == target.id and saved.deleted_at is not None
     repositories.members.save_members.assert_not_called()
+    operation_guard.room.assert_not_called()
 
 
 def test_delete_nonempty_group_requires_contents_confirmation(

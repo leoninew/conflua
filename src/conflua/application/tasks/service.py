@@ -88,7 +88,7 @@ class TaskService:
     def create(
         self, room_id: str, request: CreateTask, *, created_by_member_id: str | None = None
     ) -> Task:
-        with self.guard.room(room_id), self.scope.write() as repos:
+        with self.scope.write() as repos:
             tasks = self._tasks(repos, room_id, active_only=True)
             require_active_member(repos, room_id, self.channel_id, request.assignee_member_id)
             creator_id = resolve_creator_id(repos, room_id, self.channel_id, created_by_member_id)
@@ -111,7 +111,7 @@ class TaskService:
             return task
 
     def update(self, room_id: str, task_id: str, request: UpdateTask) -> Task:
-        with self.guard.room(room_id), self.scope.write() as repos:
+        with self.scope.write() as repos:
             tasks = self._tasks(repos, room_id, active_only=True)
             original = require_task(tasks, task_id)
             changes = request.model_dump(
@@ -140,14 +140,14 @@ class TaskService:
             return task
 
     def delete(self, room_id: str, task_id: str) -> None:
-        with self.guard.room(room_id), self.scope.write() as repos:
+        with self.scope.write() as repos:
             require_task(self._tasks(repos, room_id, active_only=True), task_id)
             repos.tasks.delete(room_id, self.channel_id, {task_id}, datetime.now(UTC))
             repos.events.append(room_id, self.channel_id, "task", task_id)
 
     def clear(self, room_id: str, statuses: Sequence[TaskStatus] | None = None) -> int:
         selected = set(CLOSED_STATUSES if statuses is None else statuses)
-        with self.guard.room(room_id), self.scope.write() as repos:
+        with self.scope.write() as repos:
             ids = {
                 task.id
                 for task in self._tasks(repos, room_id, active_only=True)

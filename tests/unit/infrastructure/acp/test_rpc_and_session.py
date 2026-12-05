@@ -617,3 +617,34 @@ def test_managed_acp_session_cancel_model_updates_and_permission_rejection() -> 
     assert interrupted.status == "interrupted"
     assert interrupted.turn_id == turn
     assert session.status == "idle"
+
+
+def test_managed_acp_idle_disconnect_notifies_activity_change() -> None:
+    activity_events: list[str] = []
+    created: list[FakeAcpRpcClient] = []
+
+    def factory(*args: Any, **kwargs: Any) -> FakeAcpRpcClient:
+        rpc = FakeAcpRpcClient(*args, **kwargs)
+        created.append(rpc)
+        return rpc
+
+    session = ManagedAcpSession(
+        "sid-idle-close",
+        "/work",
+        ["fake-acp"],
+        timeout=5.0,
+        dialect=StubDialect(),
+        mcp_server={"name": "conflua", "command": "conflua", "args": ["mcp"], "env": []},
+        rpc_factory=factory,  # type: ignore[arg-type]
+        on_activity_change=activity_events.append,
+    )
+    session.open()
+    assert session.snapshot().status == "idle"
+    assert activity_events == []
+
+    rpc = created[0]
+    rpc.alive = False
+    assert rpc.on_close is not None
+    rpc.on_close()
+    assert activity_events == ["sid-idle-close"]
+    assert session.snapshot().status == "unavailable"

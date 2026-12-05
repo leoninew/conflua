@@ -100,6 +100,7 @@ class AcpRuntimeAdapter:
         self._on_terminal_event: Callable[[str, str, dict[str, Any]], None] | None = None
 
         self._lock = Lock()
+        self._session_locks: dict[str, Lock] = {}
         self._workers: dict[str, ManagedAcpSession] = {}
         self._worker_launch_keys: dict[str, _ModelCacheKey] = {}
         self._known_cwds: dict[str, str] = {}
@@ -238,21 +239,37 @@ class AcpRuntimeAdapter:
             previous.close(close_remote=False)
         return worker
 
+    def _session_lock(self, session_id: str) -> Lock:
+        with self._lock:
+            return self._session_locks.setdefault(session_id, Lock())
+
+    @staticmethod
+    def _live_snapshot(worker: ManagedAcpSession | None) -> SessionInfo | None:
+        if worker is None:
+            return None
+        snapshot = worker.snapshot()
+        return None if snapshot.status == "unavailable" else snapshot
+
     def _ensure_worker(self, session_id: str, cwd: str | None = None) -> ManagedAcpSession:
         with self._lock:
             existing = self._workers.get(session_id)
             if existing is not None and existing.is_alive:
                 return existing
-            resolved_cwd = cwd or self._known_cwds.get(session_id)
-        if resolved_cwd is None:
-            summary = self._find_summary(session_id)
-            if summary is None or summary.cwd is None:
-                raise SessionUnavailableError(
-                    f"无法定位 {self._dialect.display_name} 会话工作目录",
-                    code="session_not_found",
-                )
-            resolved_cwd = summary.cwd
-        return self._open_worker(session_id, resolved_cwd)
+        with self._session_lock(session_id):
+            with self._lock:
+                existing = self._workers.get(session_id)
+                if existing is not None and existing.is_alive:
+                    return existing
+                resolved_cwd = cwd or self._known_cwds.get(session_id)
+            if resolved_cwd is None:
+                summary = self._find_summary(session_id)
+                if summary is None or summary.cwd is None:
+                    raise SessionUnavailableError(
+                        f"无法定位 {self._dialect.display_name} 会话工作目录",
+                        code="session_not_found",
+                    )
+                resolved_cwd = summary.cwd
+            return self._open_worker(session_id, resolved_cwd)
 
     def _find_summary(self, session_id: str) -> AcpSessionSummary | None:
         for summary in self._list_summaries(None):
@@ -268,9 +285,9 @@ class AcpRuntimeAdapter:
         with self._lock:
             workers = dict(self._workers)
         for summary in summaries:
-            worker = workers.get(summary.session_id)
-            if worker is not None and worker.is_alive:
-                result[summary.session_id] = worker.snapshot()
+            live = self._live_snapshot(workers.get(summary.session_id))
+            if live is not None:
+                result[summary.session_id] = live
             else:
                 result[summary.session_id] = SessionInfo(
                     id=summary.session_id,
@@ -285,9 +302,11 @@ class AcpRuntimeAdapter:
             normalize_workspace_identity(working_path) if working_path is not None else None
         )
         for sid, worker in workers.items():
-            if sid in result or not worker.is_alive:
+            if sid in result:
                 continue
-            info = worker.snapshot()
+            info = self._live_snapshot(worker)
+            if info is None:
+                continue
             if expected_cwd is not None and (
                 info.cwd is None or normalize_workspace_identity(info.cwd) != expected_cwd
             ):
@@ -298,8 +317,9 @@ class AcpRuntimeAdapter:
     def find_session(self, session_id: str) -> SessionInfo | None:
         with self._lock:
             worker = self._workers.get(session_id)
-        if worker is not None and worker.is_alive:
-            return worker.snapshot()
+        live = self._live_snapshot(worker)
+        if live is not None:
+            return live
         summary = self._find_summary(session_id)
         if summary is None:
             return None
@@ -320,9 +340,9 @@ class AcpRuntimeAdapter:
         with self._lock:
             workers = dict(self._workers)
         for sid in sorted(session_ids):
-            worker = workers.get(sid)
-            if worker is not None and worker.is_alive:
-                result.append(worker.snapshot())
+            live = self._live_snapshot(workers.get(sid))
+            if live is not None:
+                result.append(live)
         return result
 
     def active_worker_session_ids(self) -> list[str]:
@@ -341,10 +361,11 @@ class AcpRuntimeAdapter:
         try:
             attempted = True
             session_id = self._allocate_session(working_path)
-            worker = self._open_worker(
-                session_id, working_path, model=model, reasoning_effort=reasoning_effort
-            )
-            return worker.snapshot()
+            with self._session_lock(session_id):
+                worker = self._open_worker(
+                    session_id, working_path, model=model, reasoning_effort=reasoning_effort
+                )
+                return worker.snapshot()
         except (SessionCreationRejectedError, SessionCreationUnknownError):
             raise
         except AcpRejectedError as exc:
@@ -377,34 +398,35 @@ class AcpRuntimeAdapter:
         raise SessionRenameUnsupportedError()
 
     def close_session(self, session_id: str) -> ClosedSession:
-        with self._lock:
-            worker = self._workers.pop(session_id, None)
-            self._worker_launch_keys.pop(session_id, None)
-        try:
-            if worker is not None:
-                worker.close(close_remote=True)
+        with self._session_lock(session_id):
+            with self._lock:
+                worker = self._workers.pop(session_id, None)
+                self._worker_launch_keys.pop(session_id, None)
+            try:
+                if worker is not None:
+                    worker.close(close_remote=True)
+                    return ClosedSession(session_id=session_id, status="closed")
+                summary = self._find_summary(session_id)
+                if summary is None:
+                    raise SessionCloseRejectedError(
+                        f"{self._dialect.display_name} 中不存在该会话或会话已失效",
+                        session_id=session_id,
+                        code="session_not_found",
+                    )
                 return ClosedSession(session_id=session_id, status="closed")
-            summary = self._find_summary(session_id)
-            if summary is None:
+            except (SessionCloseRejectedError, SessionCloseUnknownError):
+                raise
+            except (AcpConfigurationError, FileNotFoundError, PermissionError) as exc:
                 raise SessionCloseRejectedError(
-                    f"{self._dialect.display_name} 中不存在该会话或会话已失效",
+                    f"{self._dialect.display_name} CLI 启动配置不可用",
                     session_id=session_id,
-                    code="session_not_found",
-                )
-            return ClosedSession(session_id=session_id, status="closed")
-        except (SessionCloseRejectedError, SessionCloseUnknownError):
-            raise
-        except (AcpConfigurationError, FileNotFoundError, PermissionError) as exc:
-            raise SessionCloseRejectedError(
-                f"{self._dialect.display_name} CLI 启动配置不可用",
-                session_id=session_id,
-                code=self._dialect.unavailable_error_code,
-            ) from exc
-        except Exception as exc:
-            raise SessionCloseUnknownError(
-                f"{self._dialect.display_name} 会话关闭结果待确认，请先查询原会话",
-                session_id=session_id,
-            ) from exc
+                    code=self._dialect.unavailable_error_code,
+                ) from exc
+            except Exception as exc:
+                raise SessionCloseUnknownError(
+                    f"{self._dialect.display_name} 会话关闭结果待确认，请先查询原会话",
+                    session_id=session_id,
+                ) from exc
 
     def inspect(self, session_id: str) -> SessionInfo:
         info = self.find_session(session_id)
@@ -429,9 +451,9 @@ class AcpRuntimeAdapter:
         with self._lock:
             workers = dict(self._workers)
         for sid in unique_ids:
-            worker = workers.get(sid)
-            if worker is not None and worker.is_alive:
-                results[sid] = worker.snapshot()
+            live = self._live_snapshot(workers.get(sid))
+            if live is not None:
+                results[sid] = live
             else:
                 missing.append(sid)
         if not missing or (cancelled is not None and cancelled()):
@@ -481,59 +503,66 @@ class AcpRuntimeAdapter:
     def resume_session(self, session_id: str, *, cwd: str | None = None) -> SessionInfo:
         with self._lock:
             worker = self._workers.get(session_id)
-        if worker is not None and worker.is_alive:
-            return worker.snapshot()
-        phase = "acp_lookup"
-        try:
-            summary = self._find_summary(session_id)
-            if summary is None:
+        live = self._live_snapshot(worker)
+        if live is not None:
+            return live
+        with self._session_lock(session_id):
+            with self._lock:
+                worker = self._workers.get(session_id)
+            live = self._live_snapshot(worker)
+            if live is not None:
+                return live
+            phase = "acp_lookup"
+            try:
+                summary = self._find_summary(session_id)
+                if summary is None:
+                    raise SessionResumeRejectedError(
+                        f"{self._dialect.display_name} 中不存在该会话或会话已失效",
+                        code="session_not_found",
+                        phase=phase,
+                        session_id=session_id,
+                        runtime=self.runtime,
+                    )
+                resolved_cwd = cwd or summary.cwd
+                if resolved_cwd is None:
+                    raise SessionResumeRejectedError(
+                        f"无法定位 {self._dialect.display_name} 会话工作目录",
+                        code="session_not_found",
+                        phase=phase,
+                        session_id=session_id,
+                        runtime=self.runtime,
+                    )
+                phase = "acp_open"
+                worker = self._open_worker(session_id, resolved_cwd)
+                return worker.snapshot()
+            except (SessionResumeRejectedError, SessionUnavailableError):
+                raise
+            except AcpRejectedError as exc:
                 raise SessionResumeRejectedError(
-                    f"{self._dialect.display_name} 中不存在该会话或会话已失效",
-                    code="session_not_found",
+                    f"{self._dialect.display_name} 拒绝恢复会话",
+                    code="session_resume_rejected",
                     phase=phase,
                     session_id=session_id,
                     runtime=self.runtime,
-                )
-            resolved_cwd = cwd or summary.cwd
-            if resolved_cwd is None:
-                raise SessionResumeRejectedError(
-                    f"无法定位 {self._dialect.display_name} 会话工作目录",
-                    code="session_not_found",
+                ) from exc
+            except (AcpConfigurationError, FileNotFoundError, PermissionError) as exc:
+                raise SessionUnavailableError(
+                    f"{self._dialect.display_name} CLI 启动配置不可用",
+                    code=self._dialect.unavailable_error_code,
                     phase=phase,
                     session_id=session_id,
                     runtime=self.runtime,
-                )
-            phase = "acp_open"
-            worker = self._open_worker(session_id, resolved_cwd)
-            return worker.snapshot()
-        except (SessionResumeRejectedError, SessionUnavailableError):
-            raise
-        except AcpRejectedError as exc:
-            raise SessionResumeRejectedError(
-                f"{self._dialect.display_name} 拒绝恢复会话",
-                code="session_resume_rejected",
-                phase=phase,
-                session_id=session_id,
-                runtime=self.runtime,
-            ) from exc
-        except (AcpConfigurationError, FileNotFoundError, PermissionError) as exc:
-            raise SessionUnavailableError(
-                f"{self._dialect.display_name} CLI 启动配置不可用",
-                code=self._dialect.unavailable_error_code,
-                phase=phase,
-                session_id=session_id,
-                runtime=self.runtime,
-            ) from exc
-        except Exception as exc:
-            raise SessionUnavailableError(
-                f"无法确认 {self._dialect.display_name} 会话恢复结果，请先刷新核查",
-                code="session_resume_unknown",
-                recovery="refresh_session",
-                outcome="unknown",
-                phase=phase,
-                session_id=session_id,
-                runtime=self.runtime,
-            ) from exc
+                ) from exc
+            except Exception as exc:
+                raise SessionUnavailableError(
+                    f"无法确认 {self._dialect.display_name} 会话恢复结果，请先刷新核查",
+                    code="session_resume_unknown",
+                    recovery="refresh_session",
+                    outcome="unknown",
+                    phase=phase,
+                    session_id=session_id,
+                    runtime=self.runtime,
+                ) from exc
 
     # -- AgentRuntimeAdapter: Models ---------------------------------------
 

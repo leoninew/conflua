@@ -399,12 +399,10 @@ class ManagedAcpSession:
 
     def _on_rpc_closed(self) -> None:
         with self._lock:
-            had_prompts = self._has_prompts_locked()
             self._sending_prompts.clear()
             self._pending_prompts.clear()
             self._lock.notify_all()
-        if had_prompts:
-            self._notify_activity_change()
+        self._notify_activity_change()
 
 
 def monotonic_now() -> float:
