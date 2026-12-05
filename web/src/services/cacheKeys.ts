@@ -1,3 +1,5 @@
+import { getActiveInstanceId } from "@/services/remoteContext";
+
 type RoomResource = "channels" | "channels-order" | "selected-channel";
 type ChannelResource =
   | "draft"
@@ -10,6 +12,11 @@ type ChannelResource =
   | "seen-seq"
   | "task-dag-positions";
 
+function cacheNamespacePrefix(): string {
+  const activeInstanceId = getActiveInstanceId();
+  return activeInstanceId ? `conflua:i:${encodeURIComponent(activeInstanceId)}:` : "conflua:";
+}
+
 export function appCacheKey(
   resource:
     | "appearance"
@@ -19,11 +26,11 @@ export function appCacheKey(
     | "member-model-filter"
     | "member-new-session",
 ): string {
-  return `conflua:app:${resource}`;
+  return `${cacheNamespacePrefix()}app:${resource}`;
 }
 
 export function roomCacheKey(roomId: string, resource?: RoomResource): string {
-  const scope = `conflua:room:${encodeURIComponent(roomId)}`;
+  const scope = `${cacheNamespacePrefix()}room:${encodeURIComponent(roomId)}`;
   return resource ? `${scope}:${resource}` : scope;
 }
 

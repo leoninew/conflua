@@ -4,6 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createAppI18n } from "@/i18n";
 import { ApiClientError, HTTP_TIMEOUT_MS, apiClient, describeApiError } from "@/services/api";
+import {
+  INSTANCE_HEADER,
+  enableRemoteMode,
+  onRemoteRevoked,
+  resetRemoteContextForTest,
+} from "@/services/remoteContext";
 import { fetchSessionModels } from "@/services/roomApi";
 
 const adapterMock = vi.fn();
@@ -67,6 +73,7 @@ describe("apiClient", () => {
     ).toEqual({ key: "errors.codex_daemon_unavailable", requestId: "req4" });
   });
   beforeEach(() => {
+    resetRemoteContextForTest();
     adapterMock.mockReset();
     originalAdapter = apiClient.defaults.adapter;
     apiClient.defaults.adapter = adapterMock as AxiosAdapter;
@@ -74,6 +81,7 @@ describe("apiClient", () => {
 
   afterEach(() => {
     apiClient.defaults.adapter = originalAdapter;
+    resetRemoteContextForTest();
   });
 
   it.each([
@@ -431,5 +439,72 @@ describe("apiClient", () => {
         "errors.remove",
       ),
     ).toEqual({ key: "errors.room_delete_partial", requestId: "req_room_delete_partial" });
+  });
+
+  it("injects X-Conflua-Instance in remote mode without altering /api/* URLs and notifies on 401 revocation", async () => {
+    adapterMock.mockResolvedValueOnce(mockResponse([{ id: "room-local" }]));
+    await apiClient.get("/api/room");
+    const localConfig = adapterMock.mock.calls[0][0] as InternalAxiosRequestConfig;
+    expect(axios.AxiosHeaders.from(localConfig.headers).has(INSTANCE_HEADER)).toBe(false);
+
+    enableRemoteMode("pc-home-01");
+    adapterMock.mockResolvedValueOnce(mockResponse([{ id: "room-remote" }]));
+    await apiClient.get("/api/room");
+    const remoteConfig = adapterMock.mock.calls[1][0] as InternalAxiosRequestConfig;
+    expect(remoteConfig.url).toBe("/api/room");
+    expect(axios.AxiosHeaders.from(remoteConfig.headers).get(INSTANCE_HEADER)).toBe("pc-home-01");
+
+    const revoked: string[] = [];
+    const unsubscribe = onRemoteRevoked((code) => revoked.push(code));
+
+    const offlineResponse = mockResponse(
+      { code: "instance_offline", error: "Offline", requestId: "req_off" },
+      503,
+    );
+    offlineResponse.config = { url: "/api/room" } as InternalAxiosRequestConfig;
+    adapterMock.mockRejectedValueOnce(
+      new axios.AxiosError(
+        "Offline",
+        undefined,
+        offlineResponse.config,
+        undefined,
+        offlineResponse,
+      ),
+    );
+    await expect(apiClient.get("/api/room")).rejects.toMatchObject({ code: "instance_offline" });
+    expect(revoked).toEqual([]);
+
+    for (const code of ["grant_revoked", "grant_missing"] as const) {
+      const revokedResponse = mockResponse(
+        { code, error: "Revoked", requestId: `req_${code}` },
+        401,
+      );
+      revokedResponse.config = { url: "/api/room" } as InternalAxiosRequestConfig;
+      adapterMock.mockRejectedValueOnce(
+        new axios.AxiosError(
+          "Unauthorized",
+          undefined,
+          revokedResponse.config,
+          undefined,
+          revokedResponse,
+        ),
+      );
+      await expect(apiClient.get("/api/room")).rejects.toMatchObject({ code, status: 401 });
+    }
+    expect(revoked).toEqual(["grant_revoked", "grant_missing"]);
+
+    // /gate/* control endpoints do not trigger global workbench revocation loops
+    const gateResponse = mockResponse(
+      { code: "grant_revoked", error: "Revoked", requestId: "req_gate" },
+      401,
+    );
+    gateResponse.config = { url: "/gate/access" } as InternalAxiosRequestConfig;
+    adapterMock.mockRejectedValueOnce(
+      new axios.AxiosError("Unauthorized", undefined, gateResponse.config, undefined, gateResponse),
+    );
+    await expect(apiClient.get("/gate/access")).rejects.toMatchObject({ code: "grant_revoked" });
+    expect(revoked).toEqual(["grant_revoked", "grant_missing"]);
+
+    unsubscribe();
   });
 });

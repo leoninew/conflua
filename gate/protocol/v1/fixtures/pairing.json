@@ -1,0 +1,90 @@
+{
+  "version": "v1",
+  "endpoints": {
+    "access": "GET /gate/access",
+    "createPairing": "POST /gate/pairing",
+    "pairingStatus": "GET /gate/pairing/{requestId}",
+    "claimPairing": "POST /gate/pairing/{requestId}/claim"
+  },
+  "cookiePolicy": {
+    "grantPrefix": "conflua_grant_",
+    "claimCookie": "conflua_claim",
+    "sameSite": "Lax",
+    "httpOnly": true,
+    "secure": true,
+    "path": "/",
+    "grantMaxAgeSeconds": 15552000,
+    "pairingTtlSeconds": 120,
+    "claimMemoryTtlSeconds": 60
+  },
+  "accessResponses": [
+    {
+      "state": "authorized",
+      "instanceId": "pc-home-01"
+    },
+    {
+      "state": "unpaired",
+      "instanceId": "pc-home-01"
+    },
+    {
+      "state": "revoked",
+      "instanceId": "pc-home-01"
+    },
+    {
+      "state": "offline",
+      "instanceId": "pc-home-01"
+    }
+  ],
+  "createPairingRequest": {
+    "deviceLabel": "iPhone Safari"
+  },
+  "createPairingResponse": {
+    "requestId": "pair_01JFX9Q8A2K3M4N5P6Q7R8S9",
+    "instanceId": "pc-home-01",
+    "confirmCode": "482917",
+    "status": "pending",
+    "expiresAt": "2026-12-05T02:00:00Z"
+  },
+  "pairingStatusSamples": [
+    {
+      "requestId": "pair_01JFX9Q8A2K3M4N5P6Q7R8S9",
+      "instanceId": "pc-home-01",
+      "confirmCode": "482917",
+      "status": "pending",
+      "expiresAt": "2026-12-05T02:00:00Z"
+    },
+    {
+      "requestId": "pair_01JFX9Q8A2K3M4N5P6Q7R8S9",
+      "instanceId": "pc-home-01",
+      "confirmCode": "482917",
+      "status": "approved",
+      "expiresAt": "2026-12-05T02:00:00Z"
+    },
+    {
+      "requestId": "pair_01JFX9Q8A2K3M4N5P6Q7R8S9",
+      "instanceId": "pc-home-01",
+      "confirmCode": "482917",
+      "status": "rejected",
+      "expiresAt": "2026-12-05T02:00:00Z"
+    },
+    {
+      "requestId": "pair_01JFX9Q8A2K3M4N5P6Q7R8S9",
+      "instanceId": "pc-home-01",
+      "confirmCode": "482917",
+      "status": "expired",
+      "expiresAt": "2026-12-05T02:00:00Z"
+    },
+    {
+      "requestId": "pair_01JFX9Q8A2K3M4N5P6Q7R8S9",
+      "instanceId": "pc-home-01",
+      "confirmCode": "482917",
+      "status": "offline",
+      "expiresAt": "2026-12-05T02:00:00Z"
+    }
+  ],
+  "claimPairingResponse": {
+    "status": "claimed",
+    "instanceId": "pc-home-01",
+    "grantId": "grant_01JFX9R1B2C3D4E5F6G7H8J9"
+  }
+}

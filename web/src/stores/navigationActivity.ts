@@ -2,6 +2,14 @@ import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 import { appCacheKey, channelCacheKey, roomCacheKey } from "@/services/cacheKeys";
 import { fetchChannelMessageHeadsSummary, type ChannelMessageHead } from "@/services/channelApi";
+import {
+  getActiveInstanceId,
+  getRemoteSessionGeneration,
+  isRemoteRevocationError,
+  notifyRemoteRevoked,
+  onRemoteRevoked,
+  type RemoteRevocationTarget,
+} from "@/services/remoteContext";
 import { browserStorage } from "@/services/storage";
 import { useChannelsStore } from "@/stores/channels";
 import { useRoomsStore } from "@/stores/rooms";
@@ -14,15 +22,32 @@ function sameIds(entries: { id: string }[], expected: ReadonlySet<string>): bool
 }
 
 export const useNavigationActivity = defineStore("navigationActivity", () => {
-  const storage = browserStorage();
-  const initializedKey = appCacheKey("message-dots-initialized");
-  let initialized = storage?.getItem(initializedKey) === "1";
+  const initializedFallback = new Set<string>();
   const heads = ref<ChannelMessageHead[]>([]);
   const seen = ref<Record<string, number>>({});
   const visible = ref(false);
+  let activeGeneration = 0;
   let wakeCallback: (() => void) | undefined;
+  let stopActiveSubscription: (() => void) | undefined;
+
+  function isInitialized(): boolean {
+    const key = appCacheKey("message-dots-initialized");
+    const storage = browserStorage();
+    return storage ? storage.getItem(key) === "1" : initializedFallback.has(key);
+  }
+
+  function markInitialized(): void {
+    const key = appCacheKey("message-dots-initialized");
+    const storage = browserStorage();
+    if (storage) {
+      storage.setItem(key, "1");
+    } else {
+      initializedFallback.add(key);
+    }
+  }
 
   function advance(key: string, seq: number) {
+    const storage = browserStorage();
     const stored = Number(storage?.getItem(key)) || 0;
     const next = Math.max(stored, seen.value[key] ?? 0, seq);
     if (next !== seen.value[key]) {
@@ -34,7 +59,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
   }
 
   function apply(rows: ChannelMessageHead[]) {
-    initialized ||= storage?.getItem(initializedKey) === "1";
+    const initialized = isInitialized();
     for (const row of rows) {
       advance(
         channelCacheKey(row.roomId, row.channelId, "seen-seq"),
@@ -42,8 +67,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       );
     }
     if (!initialized) {
-      initialized = true;
-      storage?.setItem(initializedKey, "1");
+      markInitialized();
     }
     heads.value = rows;
   }
@@ -71,15 +95,25 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     wakeCallback?.();
   }
 
+  function reset(): void {
+    activeGeneration++;
+    stopActiveSubscription?.();
+    heads.value = [];
+    seen.value = {};
+    initializedFallback.clear();
+  }
+
   function subscribe() {
     const rooms = useRoomsStore();
     const channels = useChannelsStore();
+    const subscriptionGeneration = activeGeneration;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let request: AbortController | undefined;
     let shouldPoll = false;
     let inFlight = false;
     let pollMs = fastPollMs;
     let wakePending = false;
+    let terminated = false;
     function reconcileDirectory(rows: ChannelMessageHead[]) {
       const byRoom = new Map<string, Set<string>>();
       for (const { roomId, channelId } of rows) {
@@ -101,18 +135,47 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       }
       return Promise.allSettled(loads);
     }
+    function stop() {
+      clearTimeout(timer);
+      timer = undefined;
+      request?.abort();
+      request = undefined;
+      inFlight = false;
+      wakePending = false;
+      visible.value = false;
+    }
+    function terminate() {
+      terminated = true;
+      shouldPoll = false;
+      stop();
+    }
+    const unsubscribeRevoked = onRemoteRevoked(() => {
+      terminate();
+    });
+    stopActiveSubscription = stop;
     async function refresh(reset = false) {
+      if (terminated || subscriptionGeneration !== activeGeneration) {
+        return;
+      }
       clearTimeout(timer);
       timer = undefined;
       if (reset) {
         pollMs = fastPollMs;
       }
+      const remoteTarget: RemoteRevocationTarget = {
+        instanceId: getActiveInstanceId(),
+        generation: getRemoteSessionGeneration(),
+      };
       const controller = new AbortController();
       request = controller;
       inFlight = true;
       try {
         const summary = await fetchChannelMessageHeadsSummary(controller.signal);
-        if (!controller.signal.aborted) {
+        if (
+          !terminated &&
+          subscriptionGeneration === activeGeneration &&
+          !controller.signal.aborted
+        ) {
           const stable =
             !reset &&
             summary.heads.length === heads.value.length &&
@@ -129,14 +192,27 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
           apply(summary.heads);
           void reconcileDirectory(summary.heads);
         }
-      } catch {
+      } catch (caught) {
+        if (
+          !terminated &&
+          subscriptionGeneration === activeGeneration &&
+          isRemoteRevocationError(caught)
+        ) {
+          terminate();
+          notifyRemoteRevoked(caught.code, remoteTarget);
+        }
         // Keep the last successful summary and polling state until the next wake/poll.
       } finally {
         if (request === controller) {
           inFlight = false;
           request = undefined;
         }
-        if (!controller.signal.aborted && visible.value) {
+        if (
+          !terminated &&
+          subscriptionGeneration === activeGeneration &&
+          !controller.signal.aborted &&
+          visible.value
+        ) {
           if (wakePending) {
             wakePending = false;
             void refresh(true);
@@ -146,16 +222,10 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
         }
       }
     }
-    function stop() {
-      clearTimeout(timer);
-      timer = undefined;
-      request?.abort();
-      request = undefined;
-      inFlight = false;
-      wakePending = false;
-      visible.value = false;
-    }
     function visibilityChanged() {
+      if (terminated) {
+        return;
+      }
       stop();
       visible.value = document.visibilityState === "visible";
       if (visible.value) {
@@ -163,6 +233,9 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       }
     }
     wakeCallback = () => {
+      if (terminated || subscriptionGeneration !== activeGeneration) {
+        return;
+      }
       if (visible.value) {
         if (inFlight) {
           wakePending = true;
@@ -174,10 +247,15 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     document.addEventListener("visibilitychange", visibilityChanged);
     visibilityChanged();
     return () => {
+      terminated = true;
       wakeCallback = undefined;
+      if (stopActiveSubscription === stop) {
+        stopActiveSubscription = undefined;
+      }
+      unsubscribeRevoked();
       stop();
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }
-  return { unread, visible, presented, subscribe, apply, wake };
+  return { unread, visible, presented, subscribe, apply, wake, reset };
 });

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import errno
 import importlib
 import logging
@@ -8,8 +9,8 @@ import socket
 import sys
 import threading
 import time
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,10 @@ from conflua.bootstrap.logging import configure_logging
 from conflua.bootstrap.paths import load_app_settings, resource_root, user_data_root
 from conflua.bootstrap.plugin_sync import start_plugin_sync
 from conflua.bootstrap.preferences import create_preferences_service
+from conflua.bootstrap.remote_access import (
+    DesktopRemoteAccessBridge,
+    create_desktop_remote_access,
+)
 from conflua.bootstrap.settings import Settings
 from conflua.infrastructure.persistence.dependencies import create_repository_scope
 from conflua.infrastructure.persistence.orm.database import Database
@@ -121,11 +126,44 @@ class LocalApiServer:
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None
         self._error: BaseException | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._on_loop_shutdown: Callable[[], Awaitable[None]] | None = None
         self.preferences_service = preferences_service
 
     @property
     def app(self) -> FastAPI | None:
         return self._app
+
+    @property
+    def loop(self) -> asyncio.AbstractEventLoop | None:
+        return self._loop
+
+    def set_on_loop_shutdown(self, callback: Callable[[], Awaitable[None]] | None) -> None:
+        self._on_loop_shutdown = callback
+
+    def _wrap_app_lifespan(self, app: FastAPI) -> None:
+        router = getattr(app, "router", None)
+        original_lifespan = getattr(router, "lifespan_context", None)
+        if router is None or original_lifespan is None:
+            return
+
+        server_ref = self
+
+        @asynccontextmanager
+        async def _capture_loop_lifespan(target_app: FastAPI) -> AsyncIterator[None]:
+            server_ref._loop = asyncio.get_running_loop()
+            async with original_lifespan(target_app):
+                try:
+                    yield
+                finally:
+                    callback = server_ref._on_loop_shutdown
+                    if callback is not None:
+                        try:
+                            await callback()
+                        except Exception:
+                            logger.exception("Local API loop shutdown callback failed")
+
+        router.lifespan_context = _capture_loop_lifespan
 
     def start(self) -> str:
         listener, port = _bind_local_listener(
@@ -151,6 +189,8 @@ class LocalApiServer:
                     else {}
                 ),
             )
+            if self._app is not None:
+                self._wrap_app_lifespan(self._app)
             self._server = uvicorn.Server(
                 uvicorn.Config(
                     self._app,
@@ -435,9 +475,15 @@ class DesktopPathBridge:
 
 
 class DesktopWindowBridge:
-    def __init__(self, exit_bridge: DesktopExitBridge, path_bridge: DesktopPathBridge) -> None:
+    def __init__(
+        self,
+        exit_bridge: DesktopExitBridge,
+        path_bridge: DesktopPathBridge,
+        remote_bridge: DesktopRemoteAccessBridge | None = None,
+    ) -> None:
         self._exit_bridge = exit_bridge
         self._path_bridge = path_bridge
+        self._remote_bridge = remote_bridge
 
     def confirm_exit(self, close_sessions: bool = False) -> dict[str, Any]:
         return self._exit_bridge.confirm_exit(close_sessions)
@@ -453,6 +499,29 @@ class DesktopWindowBridge:
 
     def pick_file(self, initial_path: str = "") -> dict[str, str | None]:
         return self._path_bridge.pick_file(initial_path)
+
+    def remote_access_get_state(self) -> dict[str, Any]:
+        return self._require_remote_bridge().remote_access_get_state()
+
+    def remote_access_save_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._require_remote_bridge().remote_access_save_config(payload)
+
+    def remote_access_set_enabled(self, enabled: bool) -> dict[str, Any]:
+        return self._require_remote_bridge().remote_access_set_enabled(enabled)
+
+    def remote_access_approve_pairing(self, request_id: str) -> dict[str, Any]:
+        return self._require_remote_bridge().remote_access_approve_pairing(request_id)
+
+    def remote_access_reject_pairing(self, request_id: str) -> dict[str, Any]:
+        return self._require_remote_bridge().remote_access_reject_pairing(request_id)
+
+    def remote_access_revoke_grant(self, grant_id: str) -> dict[str, Any]:
+        return self._require_remote_bridge().remote_access_revoke_grant(grant_id)
+
+    def _require_remote_bridge(self) -> DesktopRemoteAccessBridge:
+        if self._remote_bridge is None:
+            raise RuntimeError("Remote access bridge is unavailable")
+        return self._remote_bridge
 
 
 def _active_exit_session_ids(app: FastAPI | None) -> list[str]:
@@ -552,6 +621,18 @@ def run_desktop(
     ):
         write_runtime_endpoint(active_user_root, api_server.url)
         reveal_timer: threading.Timer | None = None
+        raw_loop = getattr(api_server, "loop", None)
+        active_loop = raw_loop if isinstance(raw_loop, asyncio.AbstractEventLoop) else None
+        remote_runtime = create_desktop_remote_access(
+            app=api_server.app,
+            loop=active_loop,
+            user_root=active_user_root,
+            settings=configured,
+        )
+        set_loop_shutdown = getattr(api_server, "set_on_loop_shutdown", None)
+        if callable(set_loop_shutdown):
+            set_loop_shutdown(remote_runtime.close_async)
+
         try:
             app = api_server.app
 
@@ -570,11 +651,16 @@ def run_desktop(
                     except Exception:
                         logger.exception("Unable to finish desktop exit notifications")
 
+            def handle_confirmed_close() -> None:
+                remote_runtime.close()
+                if on_confirmed_close is not None:
+                    on_confirmed_close()
+
             exit_bridge = DesktopExitBridge(
                 app,
                 lambda: _desktop_language(preferences, configured),
                 notify_offline,
-                on_confirmed_close,
+                handle_confirmed_close,
             )
             path_bridge = DesktopPathBridge(webview_api)
             window = webview_api.create_window(
@@ -587,12 +673,14 @@ def run_desktop(
                 hidden=True,
                 background_color=_initial_background_color(preferences, configured),
                 text_select=True,
-                js_api=DesktopWindowBridge(exit_bridge, path_bridge),
+                js_api=DesktopWindowBridge(exit_bridge, path_bridge, remote_runtime.bridge),
             )
             if window is None:
                 raise RuntimeError("PyWebView did not create the desktop window")
             exit_bridge._window = window
             path_bridge._window = window
+            remote_runtime.attach_window(window)
+            remote_runtime.start()
             if getattr(sys, "frozen", False):
                 start_plugin_sync(
                     preferences,
@@ -650,6 +738,7 @@ def run_desktop(
         finally:
             if reveal_timer is not None:
                 reveal_timer.cancel()
+            remote_runtime.close()
             clear_runtime_endpoint(active_user_root)
     logger.info("Desktop window closed")
 

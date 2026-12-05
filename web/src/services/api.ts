@@ -3,6 +3,15 @@ import type { RawAxiosHeaders } from "axios";
 import type { MessageDescriptor } from "@/i18n";
 import type { Channel } from "@/services/channelApi";
 import type { ChangedMember } from "@/services/roomApi";
+import {
+  INSTANCE_HEADER,
+  getActiveInstanceId,
+  getRemoteSessionGeneration,
+  isRemoteMode,
+  isRemoteRevocationError,
+  notifyRemoteRevoked,
+  type RemoteRevocationTarget,
+} from "@/services/remoteContext";
 import en from "@/i18n/en";
 
 export type ApiClientErrorKind =
@@ -155,6 +164,39 @@ export const apiClient = axios.create({
   transitional: { silentJSONParsing: false },
 });
 
+const requestRemoteTargets = new WeakMap<object, RemoteRevocationTarget>();
+
+apiClient.interceptors.request.use((config) => {
+  if (!isRemoteMode()) {
+    return config;
+  }
+  const headers = axios.AxiosHeaders.from(config.headers);
+  const explicitHeader = headers.get(INSTANCE_HEADER);
+  const targetInstanceId =
+    typeof explicitHeader === "string" && explicitHeader.trim()
+      ? explicitHeader.trim()
+      : getActiveInstanceId();
+  if (!targetInstanceId) {
+    return config;
+  }
+  if (!headers.has(INSTANCE_HEADER)) {
+    headers.set(INSTANCE_HEADER, targetInstanceId);
+  }
+  config.headers = headers;
+  requestRemoteTargets.set(config, {
+    instanceId: targetInstanceId,
+    generation: getRemoteSessionGeneration(),
+  });
+  return config;
+});
+
+function isGateControlUrl(url: unknown): boolean {
+  return (
+    typeof url === "string" &&
+    (url === "/gate" || url.startsWith("/gate/") || /^https?:\/\/[^/]+\/gate(\/|$)/.test(url))
+  );
+}
+
 apiClient.interceptors.response.use(
   (response) => {
     if (
@@ -175,7 +217,26 @@ apiClient.interceptors.response.use(
       }),
     );
   },
-  (caught: unknown) => Promise.reject(normalizeApiError(caught)),
+  (caught: unknown) => {
+    const normalized = normalizeApiError(caught);
+    const requestConfig = axios.isAxiosError(caught) ? caught.config : undefined;
+    const requestUrl = requestConfig?.url;
+    if (
+      isRemoteMode() &&
+      normalized.kind === "http_error" &&
+      isRemoteRevocationError(normalized) &&
+      !isGateControlUrl(requestUrl)
+    ) {
+      const target =
+        (requestConfig ? requestRemoteTargets.get(requestConfig) : undefined) ??
+        (() => {
+          const headerInstance = headerValue(requestConfig?.headers, INSTANCE_HEADER);
+          return headerInstance ? { instanceId: headerInstance } : undefined;
+        })();
+      notifyRemoteRevoked(normalized.code, target);
+    }
+    return Promise.reject(normalized);
+  },
 );
 
 function normalizeApiError(caught: unknown): ApiClientError {

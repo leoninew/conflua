@@ -1,9 +1,43 @@
-import { createRouter, createWebHistory, type RouteRecordRaw } from "vue-router";
+import {
+  createMemoryHistory,
+  createRouter,
+  createWebHistory,
+  type Router,
+  type RouteRecordRaw,
+  type RouterHistory,
+} from "vue-router";
 
+import InstancePickerView from "@/domains/remote/InstancePickerView.vue";
+import PairingView from "@/domains/remote/PairingView.vue";
+import {
+  buildAuthorizedTarget,
+  ensureRemoteModeDetected,
+  sanitizeRedirectTarget,
+  verifyRemoteAccess,
+} from "@/domains/remote/remoteNavigation";
 import RoomPage from "@/domains/room/RoomPage.vue";
 import SettingsPage from "@/domains/settings/SettingsPage.vue";
+import {
+  INSTANCE_QUERY_PARAM,
+  getActiveInstanceId,
+  isDesktopNative,
+  isRemotePath,
+  isValidInstanceId,
+  onRemoteRevoked,
+  useRemoteContext,
+} from "@/services/remoteContext";
 
-const routes: RouteRecordRaw[] = [
+export const routes: RouteRecordRaw[] = [
+  {
+    path: "/remote",
+    name: "remote-picker",
+    component: InstancePickerView,
+  },
+  {
+    path: "/remote/pair",
+    name: "remote-pair",
+    component: PairingView,
+  },
   {
     path: "/preferences",
     name: "preferences",
@@ -28,7 +62,136 @@ const routes: RouteRecordRaw[] = [
   },
 ];
 
-export const router = createRouter({
-  history: createWebHistory(import.meta.env.BASE_URL),
-  routes,
-});
+export function attachRemoteRouterGuard(appRouter: Router): () => void {
+  const remote = useRemoteContext();
+
+  appRouter.beforeEach(async (to) => {
+    if (isDesktopNative()) {
+      if (to.name === "remote-picker" || to.name === "remote-pair") {
+        return { name: "room", replace: true };
+      }
+      return true;
+    }
+
+    const remoteActive = await ensureRemoteModeDetected(to);
+    if (!remoteActive) {
+      return true;
+    }
+
+    const hasInstanceParam = INSTANCE_QUERY_PARAM in to.query;
+    const rawInstance = Array.isArray(to.query[INSTANCE_QUERY_PARAM])
+      ? to.query[INSTANCE_QUERY_PARAM][0]
+      : to.query[INSTANCE_QUERY_PARAM];
+
+    if (hasInstanceParam) {
+      if (!isValidInstanceId(rawInstance)) {
+        remote.setErrorCode("invalid_instance_routing");
+        return {
+          name: "remote-picker",
+          query: { error: "invalid_instance_routing" },
+          replace: true,
+        };
+      }
+      if (remote.instanceId.value !== rawInstance) {
+        remote.selectInstance(rawInstance);
+      }
+    } else {
+      if (to.name === "remote-picker") {
+        return true;
+      }
+      const activeId = remote.instanceId.value;
+      if (!activeId) {
+        const redirect = sanitizeRedirectTarget(to.fullPath);
+        return {
+          name: "remote-picker",
+          ...(redirect ? { query: { redirect } } : {}),
+          replace: true,
+        };
+      }
+      return {
+        path: to.path,
+        query: { ...to.query, [INSTANCE_QUERY_PARAM]: activeId },
+        hash: to.hash,
+        replace: true,
+      };
+    }
+
+    const targetInstanceId = rawInstance as string;
+
+    if (to.name === "remote-picker") {
+      return true;
+    }
+
+    if (to.name === "remote-pair") {
+      if (remote.authState.value === "unknown") {
+        const access = await verifyRemoteAccess(targetInstanceId);
+        if (access === "authorized") {
+          return {
+            ...buildAuthorizedTarget(targetInstanceId, to.query.redirect),
+            replace: true,
+          };
+        }
+      } else if (remote.authState.value === "authorized") {
+        return {
+          ...buildAuthorizedTarget(targetInstanceId, to.query.redirect),
+          replace: true,
+        };
+      }
+      return true;
+    }
+
+    if (remote.authState.value !== "authorized") {
+      const access = await verifyRemoteAccess(targetInstanceId);
+      if (access !== "authorized") {
+        const redirect = sanitizeRedirectTarget(to.fullPath);
+        return {
+          name: "remote-pair",
+          query: {
+            [INSTANCE_QUERY_PARAM]: targetInstanceId,
+            ...(redirect ? { redirect } : {}),
+          },
+          replace: true,
+        };
+      }
+    }
+
+    return true;
+  });
+
+  return onRemoteRevoked(() => {
+    const current = appRouter.currentRoute.value;
+    if (current.name === "remote-pair" || current.name === "remote-picker") {
+      return;
+    }
+    const activeId = getActiveInstanceId();
+    if (!activeId) {
+      void appRouter.replace({ name: "remote-picker" });
+      return;
+    }
+    const redirect = !isRemotePath(current.path)
+      ? sanitizeRedirectTarget(current.fullPath)
+      : undefined;
+    void appRouter.replace({
+      name: "remote-pair",
+      query: {
+        [INSTANCE_QUERY_PARAM]: activeId,
+        ...(redirect ? { redirect } : {}),
+      },
+    });
+  });
+}
+
+export function createAppRouter(
+  history: RouterHistory = typeof window === "undefined"
+    ? createMemoryHistory(import.meta.env.BASE_URL)
+    : createWebHistory(import.meta.env.BASE_URL),
+): Router {
+  const appRouter = createRouter({
+    history,
+    routes,
+  });
+  attachRemoteRouterGuard(appRouter);
+  return appRouter;
+}
+
+export const router = createAppRouter();

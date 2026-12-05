@@ -64,6 +64,21 @@ class AgentRuntimeSettingsConfig:
 
 
 @dataclass(frozen=True)
+class RemoteAccessConfig:
+    enabled: bool = False
+    gate_url: str = ""
+    instance_id: str = ""
+    heartbeat_interval_seconds: int = 20
+    heartbeat_timeout_seconds: int = 10
+    reconnect_base_seconds: float = 1.0
+    reconnect_max_seconds: float = 30.0
+    last_seen_throttle_seconds: float = 60.0
+    max_concurrent_streams: int = 64
+    stream_window_bytes: int = 512 * 1024
+    max_chunk_bytes: int = 64 * 1024
+
+
+@dataclass(frozen=True)
 class LoggingConfig:
     body_limit: int = 4096
     request_begin: str = "Request begin request_id=%s method=%s path=%s"
@@ -84,4 +99,5 @@ class AppConfig:
     plugin_sync: PluginSyncConfig = PluginSyncConfig()
     desktop: DesktopConfig = DesktopConfig()
     agents: AgentRuntimeSettingsConfig = AgentRuntimeSettingsConfig()
+    remote_access: RemoteAccessConfig = RemoteAccessConfig()
     logging: LoggingConfig = LoggingConfig()

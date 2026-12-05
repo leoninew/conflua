@@ -1,0 +1,95 @@
+{
+  "version": "v1",
+  "contentType": "application/json",
+  "requestIdHeader": "X-Request-Id",
+  "instanceHeader": "X-Conflua-Instance",
+  "instanceQueryParam": "instance",
+  "instanceIdPattern": "^[a-zA-Z0-9_-]{4,32}$",
+  "cookieNamePrefix": "conflua_grant_",
+  "errors": [
+    {
+      "code": "invalid_instance_routing",
+      "httpStatus": 400,
+      "body": {
+        "code": "invalid_instance_routing",
+        "error": "Conflicting or invalid target instance identifier.",
+        "requestId": "req-fixture-400"
+      }
+    },
+    {
+      "code": "grant_missing",
+      "httpStatus": 401,
+      "body": {
+        "code": "grant_missing",
+        "error": "Device authorization cookie is missing.",
+        "requestId": "req-fixture-401-missing"
+      }
+    },
+    {
+      "code": "grant_revoked",
+      "httpStatus": 401,
+      "body": {
+        "code": "grant_revoked",
+        "error": "Device authorization has been revoked or is invalid.",
+        "requestId": "req-fixture-401-revoked"
+      }
+    },
+    {
+      "code": "origin_forbidden",
+      "httpStatus": 403,
+      "body": {
+        "code": "origin_forbidden",
+        "error": "Cross-origin request is not permitted.",
+        "requestId": "req-fixture-403"
+      }
+    },
+    {
+      "code": "instance_not_found",
+      "httpStatus": 404,
+      "body": {
+        "code": "instance_not_found",
+        "error": "Target instance does not exist.",
+        "requestId": "req-fixture-404"
+      }
+    },
+    {
+      "code": "pairing_expired",
+      "httpStatus": 410,
+      "body": {
+        "code": "pairing_expired",
+        "error": "Pairing request has expired.",
+        "requestId": "req-fixture-410"
+      }
+    },
+    {
+      "code": "pairing_rate_limited",
+      "httpStatus": 429,
+      "headers": {
+        "Retry-After": "30"
+      },
+      "body": {
+        "code": "pairing_rate_limited",
+        "error": "Too many pairing requests; retry later.",
+        "requestId": "req-fixture-429"
+      }
+    },
+    {
+      "code": "instance_offline",
+      "httpStatus": 503,
+      "body": {
+        "code": "instance_offline",
+        "error": "Target PC instance is currently offline.",
+        "requestId": "req-fixture-503"
+      }
+    },
+    {
+      "code": "upstream_timeout",
+      "httpStatus": 504,
+      "body": {
+        "code": "upstream_timeout",
+        "error": "Target PC instance timed out before responding.",
+        "requestId": "req-fixture-504"
+      }
+    }
+  ]
+}

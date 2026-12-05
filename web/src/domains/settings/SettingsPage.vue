@@ -25,6 +25,7 @@
       <div class="settings-content">
         <UserNameSettingsCard section-id="settings-user-name" />
         <LanguageSettingsCard section-id="settings-language" />
+        <RemoteAccessCard v-if="remoteAccess.available.value" section-id="settings-remote-access" />
         <AgentSettingsCard
           v-for="runtime in AGENT_RUNTIMES"
           :key="runtime.id"
@@ -38,7 +39,7 @@
 
 <script setup lang="ts">
   import { ArrowLeft } from "@lucide/vue";
-  import { onMounted, ref, watch } from "vue";
+  import { computed, nextTick, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import { useRoute, useRouter } from "vue-router";
 
@@ -46,13 +47,16 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AgentSettingsCard from "@/domains/settings/AgentSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
+  import RemoteAccessCard from "@/domains/settings/RemoteAccessCard.vue";
   import UserNameSettingsCard from "@/domains/settings/UserNameSettingsCard.vue";
+  import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 
   const { t } = useI18n();
   const route = useRoute();
   const router = useRouter();
-  const sections = [
+  const remoteAccess = useRemoteAccessBridge();
+  const baseSections = [
     { id: "user-name", icon: "user", label: "settings.userName" },
     { id: "language", icon: "language", label: "settings.language" },
     ...AGENT_RUNTIMES.map(({ id, icon, settingsSectionKey }) => ({
@@ -61,7 +65,13 @@
       label: settingsSectionKey,
     })),
   ] as const;
-  type SectionId = (typeof sections)[number]["id"];
+  type SectionId = (typeof baseSections)[number]["id"] | "remote-access";
+  const sections = computed(() => [
+    ...baseSections,
+    ...(remoteAccess.available.value
+      ? [{ id: "remote-access" as const, icon: "network" as const, label: "remoteAccess.title" }]
+      : []),
+  ]);
   const activeSection = ref<SectionId>("user-name");
 
   function goToSection(id: SectionId): void {
@@ -75,7 +85,7 @@
   }
 
   function syncHash(hash: string): void {
-    const entry = sections.find(({ id }) => hash === `#settings-${id}`);
+    const entry = sections.value.find(({ id }) => hash === `#settings-${id}`);
     if (entry) {
       goToSection(entry.id);
     }
@@ -99,6 +109,12 @@
       syncHash(hash);
     },
   );
+
+  watch(remoteAccess.available, (available) => {
+    if (available) {
+      void nextTick(() => syncHash(route.hash));
+    }
+  });
 </script>
 
 <style scoped>

@@ -4,7 +4,6 @@ import { ref } from "vue";
 import { appCacheKey } from "@/services/cacheKeys";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 
-const storageKey = appCacheKey("panels");
 type Panel = "navigation" | "details";
 export type TaskViewMode = "list" | "dag";
 type PanelPreferences = Record<Panel, boolean>;
@@ -14,7 +13,7 @@ function loadPreferences(): StoredPreferences {
   const defaults: StoredPreferences = { navigation: false, details: false, taskView: "list" };
   try {
     const storage = browserStorage();
-    const saved = storage ? readJSON<unknown>(storage, storageKey, null) : null;
+    const saved = storage ? readJSON<unknown>(storage, appCacheKey("panels"), null) : null;
     if (!saved || typeof saved !== "object") {
       return defaults;
     }
@@ -41,7 +40,7 @@ export const usePanelPreferencesStore = defineStore("panelPreferences", () => {
     try {
       const storage = browserStorage();
       if (storage) {
-        writeJSON(storage, storageKey, {
+        writeJSON(storage, appCacheKey("panels"), {
           ...collapsed.value,
           taskView: taskView.value,
         });
@@ -67,5 +66,14 @@ export const usePanelPreferencesStore = defineStore("panelPreferences", () => {
     persist();
   }
 
-  return { collapsed, taskView, setCollapsed, setTaskView };
+  function reset(): void {
+    const next = loadPreferences();
+    collapsed.value = {
+      navigation: next.navigation,
+      details: next.details,
+    };
+    taskView.value = next.taskView;
+  }
+
+  return { collapsed, taskView, setCollapsed, setTaskView, reset };
 });

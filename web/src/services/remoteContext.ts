@@ -1,0 +1,480 @@
+import { computed, readonly, ref } from "vue";
+
+import { browserStorage, readJSON, writeJSON } from "@/services/storage";
+
+export const INSTANCE_HEADER = "X-Conflua-Instance";
+export const INSTANCE_QUERY_PARAM = "instance";
+export const INSTANCE_ID_PATTERN = /^[a-zA-Z0-9_-]{4,32}$/;
+
+export const GATE_ERROR_CODES = new Set([
+  "invalid_instance_routing",
+  "grant_missing",
+  "grant_revoked",
+  "origin_forbidden",
+  "instance_not_found",
+  "pairing_expired",
+  "pairing_rate_limited",
+  "instance_offline",
+  "upstream_timeout",
+]);
+
+export type RemoteAuthState = "unknown" | "authorized" | "unpaired" | "revoked" | "offline";
+export type RemoteRevocationCode = "grant_revoked" | "grant_missing";
+export type RemoteRevocationTarget = {
+  instanceId?: string;
+  generation?: number;
+};
+
+export type RemoteInstanceRecord = {
+  instanceId: string;
+  label?: string;
+  lastUsedAt: string;
+};
+
+type InstanceChangeListener = (nextId: string | undefined, prevId: string | undefined) => void;
+type RevokedListener = (code: RemoteRevocationCode) => void;
+
+const KNOWN_INSTANCES_STORAGE_KEY = "conflua:remote:instances";
+const CURRENT_INSTANCE_STORAGE_KEY = "conflua:remote:current-instance";
+const MAX_KNOWN_INSTANCES = 20;
+
+const remoteMode = ref(false);
+const instanceId = ref<string | undefined>(undefined);
+const authState = ref<RemoteAuthState>("unknown");
+const lastErrorCode = ref<string | undefined>(undefined);
+const knownInstances = ref<RemoteInstanceRecord[]>([]);
+const gateAvailable = ref<boolean | undefined>(undefined);
+let sessionGeneration = 0;
+
+const instanceChangeListeners = new Set<InstanceChangeListener>();
+const revokedListeners = new Set<RevokedListener>();
+
+export function getRemoteSessionGeneration(): number {
+  return sessionGeneration;
+}
+
+export function isValidInstanceId(value: unknown): value is string {
+  return typeof value === "string" && INSTANCE_ID_PATTERN.test(value);
+}
+
+export function normalizeInstanceId(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return INSTANCE_ID_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
+export function isDesktopNative(): boolean {
+  return (
+    typeof window !== "undefined" && Boolean((window as Window & { pywebview?: unknown }).pywebview)
+  );
+}
+
+function stripBasePath(pathname: string): string {
+  const baseUrl = import.meta.env.BASE_URL || "/";
+  const normalizedBase = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
+  if (normalizedBase && normalizedBase !== "/" && pathname.startsWith(normalizedBase)) {
+    const rest = pathname.slice(normalizedBase.length);
+    return rest.startsWith("/") ? rest : `/${rest}`;
+  }
+  return pathname;
+}
+
+export function isRemotePath(pathname: string): boolean {
+  const relative = stripBasePath(pathname);
+  return relative === "/remote" || relative.startsWith("/remote/");
+}
+
+export function isRemoteEntryLocation(
+  location: { pathname?: string; search?: string } | undefined = typeof window !== "undefined"
+    ? window.location
+    : undefined,
+): boolean {
+  if (!location || isDesktopNative()) {
+    return false;
+  }
+  if (location.pathname && isRemotePath(location.pathname)) {
+    return true;
+  }
+  if (location.search) {
+    const params = new URLSearchParams(location.search);
+    if (params.has(INSTANCE_QUERY_PARAM)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function safeStorage() {
+  try {
+    return browserStorage();
+  } catch {
+    return null;
+  }
+}
+
+function normalizeKnownRecord(value: unknown): RemoteInstanceRecord | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const raw = value as Record<string, unknown>;
+  const id = normalizeInstanceId(raw.instanceId);
+  if (!id) {
+    return undefined;
+  }
+  const label = typeof raw.label === "string" && raw.label.trim() ? raw.label.trim() : undefined;
+  const lastUsedAt =
+    typeof raw.lastUsedAt === "string" && raw.lastUsedAt.trim()
+      ? raw.lastUsedAt
+      : new Date(0).toISOString();
+  return {
+    instanceId: id,
+    ...(label ? { label } : {}),
+    lastUsedAt,
+  };
+}
+
+function readKnownInstancesFromStorage(): RemoteInstanceRecord[] {
+  const storage = safeStorage();
+  if (!storage) {
+    return [];
+  }
+  try {
+    const raw = readJSON<unknown>(storage, KNOWN_INSTANCES_STORAGE_KEY, []);
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    const deduped = new Map<string, RemoteInstanceRecord>();
+    for (const entry of raw) {
+      const normalized = normalizeKnownRecord(entry);
+      if (normalized && !deduped.has(normalized.instanceId)) {
+        deduped.set(normalized.instanceId, normalized);
+      }
+    }
+    return [...deduped.values()]
+      .sort((left, right) => right.lastUsedAt.localeCompare(left.lastUsedAt))
+      .slice(0, MAX_KNOWN_INSTANCES);
+  } catch {
+    return [];
+  }
+}
+
+function writeKnownInstancesToStorage(records: readonly RemoteInstanceRecord[]): void {
+  const storage = safeStorage();
+  if (!storage) {
+    return;
+  }
+  try {
+    writeJSON(storage, KNOWN_INSTANCES_STORAGE_KEY, records);
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+function readCurrentInstanceFromStorage(): string | undefined {
+  const storage = safeStorage();
+  if (!storage) {
+    return undefined;
+  }
+  try {
+    return normalizeInstanceId(storage.getItem(CURRENT_INSTANCE_STORAGE_KEY));
+  } catch {
+    return undefined;
+  }
+}
+
+function writeCurrentInstanceToStorage(id: string | undefined): void {
+  const storage = safeStorage();
+  if (!storage) {
+    return;
+  }
+  try {
+    if (id) {
+      storage.setItem(CURRENT_INSTANCE_STORAGE_KEY, id);
+    } else {
+      storage.removeItem(CURRENT_INSTANCE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+export function rememberInstance(id: string, label?: string): boolean {
+  const normalized = normalizeInstanceId(id);
+  if (!normalized) {
+    return false;
+  }
+  const existing = knownInstances.value.find((entry) => entry.instanceId === normalized);
+  const trimmedLabel = label?.trim();
+  const nextRecord: RemoteInstanceRecord = {
+    instanceId: normalized,
+    ...(trimmedLabel ? { label: trimmedLabel } : existing?.label ? { label: existing.label } : {}),
+    lastUsedAt: new Date().toISOString(),
+  };
+  const next = [
+    nextRecord,
+    ...knownInstances.value.filter((entry) => entry.instanceId !== normalized),
+  ].slice(0, MAX_KNOWN_INSTANCES);
+  knownInstances.value = next;
+  writeKnownInstancesToStorage(next);
+  return true;
+}
+
+export function forgetInstance(id: string): void {
+  const normalized = normalizeInstanceId(id);
+  if (!normalized) {
+    return;
+  }
+  const next = knownInstances.value.filter((entry) => entry.instanceId !== normalized);
+  knownInstances.value = next;
+  writeKnownInstancesToStorage(next);
+  if (instanceId.value === normalized) {
+    selectInstance(undefined);
+  }
+}
+
+export function selectInstance(nextId: string | undefined, label?: string): boolean {
+  if (nextId !== undefined && !isValidInstanceId(nextId)) {
+    return false;
+  }
+  const previous = instanceId.value;
+  instanceId.value = nextId;
+  writeCurrentInstanceToStorage(nextId);
+  if (nextId) {
+    rememberInstance(nextId, label);
+  }
+  if (previous !== nextId) {
+    sessionGeneration++;
+    authState.value = "unknown";
+    lastErrorCode.value = undefined;
+    for (const listener of instanceChangeListeners) {
+      listener(nextId, previous);
+    }
+  }
+  return true;
+}
+
+export function isRemoteMode(): boolean {
+  return remoteMode.value && !isDesktopNative();
+}
+
+export function getActiveInstanceId(): string | undefined {
+  return isRemoteMode() ? instanceId.value : undefined;
+}
+
+export function isRemoteAuthorized(): boolean {
+  return isRemoteMode() && Boolean(instanceId.value) && authState.value === "authorized";
+}
+
+export function enableRemoteMode(preferredInstanceId?: string): void {
+  if (isDesktopNative()) {
+    return;
+  }
+  if (!knownInstances.value.length) {
+    knownInstances.value = readKnownInstancesFromStorage();
+  }
+  remoteMode.value = true;
+  if (preferredInstanceId && isValidInstanceId(preferredInstanceId)) {
+    selectInstance(preferredInstanceId);
+  } else if (!instanceId.value) {
+    const stored = readCurrentInstanceFromStorage();
+    if (stored) {
+      instanceId.value = stored;
+      rememberInstance(stored);
+    }
+  }
+}
+
+export function setGateAvailable(available: boolean): void {
+  if (isDesktopNative()) {
+    gateAvailable.value = false;
+    remoteMode.value = false;
+    return;
+  }
+  gateAvailable.value = available;
+  if (available) {
+    enableRemoteMode();
+  }
+}
+
+export function markAuthorized(targetInstanceId?: string): void {
+  if (targetInstanceId && isValidInstanceId(targetInstanceId)) {
+    if (instanceId.value !== targetInstanceId) {
+      selectInstance(targetInstanceId);
+    } else {
+      rememberInstance(targetInstanceId);
+    }
+  }
+  authState.value = "authorized";
+  lastErrorCode.value = undefined;
+}
+
+export function markUnpaired(errorCode?: string): void {
+  authState.value = "unpaired";
+  lastErrorCode.value = errorCode;
+}
+
+export function markOffline(errorCode = "instance_offline"): void {
+  authState.value = "offline";
+  lastErrorCode.value = errorCode;
+}
+
+export function notifyRemoteRevoked(
+  code: RemoteRevocationCode = "grant_revoked",
+  target?: RemoteRevocationTarget,
+): boolean {
+  if (!isRemoteMode()) {
+    return false;
+  }
+  if (target?.instanceId !== undefined && target.instanceId !== instanceId.value) {
+    return false;
+  }
+  if (target?.generation !== undefined && target.generation !== sessionGeneration) {
+    return false;
+  }
+  authState.value = code === "grant_missing" ? "unpaired" : "revoked";
+  lastErrorCode.value = code;
+  for (const listener of revokedListeners) {
+    listener(code);
+  }
+  return true;
+}
+
+export function onRemoteRevoked(listener: RevokedListener): () => void {
+  revokedListeners.add(listener);
+  return () => {
+    revokedListeners.delete(listener);
+  };
+}
+
+export function onRemoteInstanceChange(listener: InstanceChangeListener): () => void {
+  instanceChangeListeners.add(listener);
+  return () => {
+    instanceChangeListeners.delete(listener);
+  };
+}
+
+export function isRemoteRevocationError(
+  caught: unknown,
+): caught is { status: number; code: RemoteRevocationCode } {
+  if (!caught || typeof caught !== "object") {
+    return false;
+  }
+  const error = caught as { status?: unknown; code?: unknown };
+  return error.status === 401 && (error.code === "grant_revoked" || error.code === "grant_missing");
+}
+
+export function appendRemoteInstanceQuery(url: URL): URL {
+  const activeId = getActiveInstanceId();
+  if (activeId) {
+    url.searchParams.set(INSTANCE_QUERY_PARAM, activeId);
+  }
+  return url;
+}
+
+export function resolveRemoteApiUrl(rawUrl: string): string {
+  const activeId = getActiveInstanceId();
+  if (!activeId || !rawUrl) {
+    return rawUrl;
+  }
+  if (rawUrl.startsWith("/api/")) {
+    const parsed = new URL(rawUrl, "http://conflua.local");
+    if (parsed.origin === "http://conflua.local" && parsed.pathname.startsWith("/api/")) {
+      parsed.searchParams.set(INSTANCE_QUERY_PARAM, activeId);
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+    return rawUrl;
+  }
+  if (typeof window !== "undefined" && /^https?:\/\//i.test(rawUrl)) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.origin === window.location.origin && parsed.pathname.startsWith("/api/")) {
+        parsed.searchParams.set(INSTANCE_QUERY_PARAM, activeId);
+        return parsed.toString();
+      }
+    } catch {
+      return rawUrl;
+    }
+  }
+  return rawUrl;
+}
+
+export function initializeRemoteContextFromLocation(
+  location: { pathname?: string; search?: string } | undefined = typeof window !== "undefined"
+    ? window.location
+    : undefined,
+): void {
+  if (isDesktopNative()) {
+    remoteMode.value = false;
+    instanceId.value = undefined;
+    authState.value = "unknown";
+    lastErrorCode.value = undefined;
+    knownInstances.value = [];
+    gateAvailable.value = false;
+    return;
+  }
+  knownInstances.value = readKnownInstancesFromStorage();
+  if (!isRemoteEntryLocation(location)) {
+    return;
+  }
+  remoteMode.value = true;
+  const params = new URLSearchParams(location?.search ?? "");
+  const queryId = normalizeInstanceId(params.get(INSTANCE_QUERY_PARAM));
+  if (queryId) {
+    selectInstance(queryId);
+    return;
+  }
+  if (params.has(INSTANCE_QUERY_PARAM)) {
+    lastErrorCode.value = "invalid_instance_routing";
+    return;
+  }
+  const stored = readCurrentInstanceFromStorage();
+  if (stored && !isRemotePath(location?.pathname ?? "")) {
+    instanceId.value = stored;
+    rememberInstance(stored);
+  } else if (stored && location?.pathname?.includes("/remote/pair")) {
+    instanceId.value = stored;
+    rememberInstance(stored);
+  }
+}
+
+export function resetRemoteContextForTest(): void {
+  remoteMode.value = false;
+  instanceId.value = undefined;
+  authState.value = "unknown";
+  lastErrorCode.value = undefined;
+  knownInstances.value = [];
+  gateAvailable.value = undefined;
+  sessionGeneration = 0;
+  instanceChangeListeners.clear();
+  revokedListeners.clear();
+}
+
+export function useRemoteContext() {
+  return {
+    remoteMode: readonly(remoteMode),
+    instanceId: readonly(instanceId),
+    authState: readonly(authState),
+    lastErrorCode: readonly(lastErrorCode),
+    knownInstances: readonly(knownInstances),
+    gateAvailable: readonly(gateAvailable),
+    isAuthorized: computed(() => isRemoteAuthorized()),
+    selectInstance,
+    rememberInstance,
+    forgetInstance,
+    markAuthorized,
+    markUnpaired,
+    markOffline,
+    markRevoked: notifyRemoteRevoked,
+    setGateAvailable,
+    enableRemoteMode,
+    setErrorCode: (code: string | undefined) => {
+      lastErrorCode.value = code;
+    },
+    onInstanceChange: onRemoteInstanceChange,
+    onRevoked: onRemoteRevoked,
+  };
+}
+
+initializeRemoteContextFromLocation();

@@ -1,0 +1,303 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	v1 "conflua/gate/protocol/v1"
+)
+
+type TLSConfig struct {
+	CertFile string `json:"certFile"`
+	KeyFile  string `json:"keyFile"`
+}
+
+type Config struct {
+	ListenAddr                string        `json:"listenAddr"`
+	PublicOrigin              string        `json:"publicOrigin"`
+	StaticDir                 string        `json:"staticDir"`
+	InstancesFile             string        `json:"instancesFile"`
+	TLS                       TLSConfig     `json:"tls"`
+	TrustedProxy              bool          `json:"trustedProxy"`
+	TrustedProxyCIDRs         []string      `json:"trustedProxyCidrs"`
+	AllowInsecureHTTP         bool          `json:"allowInsecureHttp"`
+	HeartbeatInterval         time.Duration `json:"heartbeatInterval"`
+	HeartbeatTimeout          time.Duration `json:"heartbeatTimeout"`
+	UpstreamTimeout           time.Duration `json:"upstreamTimeout"`
+	MaxConcurrentStreams      int           `json:"maxConcurrentStreams"`
+	StreamWindowBytes         int           `json:"streamWindowBytes"`
+	MaxBodyBytes              int           `json:"maxBodyBytes"`
+	MaxUploadBytes            int           `json:"maxUploadBytes"`
+	PairRateLimitPerMinute    int           `json:"pairRateLimitPerMinute"`
+	PairMaxPendingPerInstance int           `json:"pairMaxPendingPerInstance"`
+	PairingTTL                time.Duration `json:"pairingTtl"`
+	ClaimMemoryTTL            time.Duration `json:"claimMemoryTtl"`
+
+	parsedTrustedCIDRs []*net.IPNet
+}
+
+func Default() Config {
+	return Config{
+		ListenAddr:                ":8443",
+		StaticDir:                 "../web/dist",
+		InstancesFile:             "./gate-instances.json",
+		HeartbeatInterval:         v1.HeartbeatInterval,
+		HeartbeatTimeout:          v1.HeartbeatTimeout,
+		UpstreamTimeout:           30 * time.Second,
+		MaxConcurrentStreams:      v1.MaxConcurrentStreams,
+		StreamWindowBytes:         v1.StreamWindowBytes,
+		MaxBodyBytes:              v1.MaxBodyBytes,
+		MaxUploadBytes:            v1.MaxUploadBytes,
+		PairRateLimitPerMinute:    10,
+		PairMaxPendingPerInstance: 5,
+		PairingTTL:                time.Duration(v1.PairingTTLSeconds) * time.Second,
+		ClaimMemoryTTL:            time.Duration(v1.ClaimMemoryTTLSeconds) * time.Second,
+	}
+}
+
+func LoadFile(path string) (Config, error) {
+	cfg := Default()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return cfg, fmt.Errorf("read config file: %w", err)
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return cfg, fmt.Errorf("parse config file: %w", err)
+	}
+	return cfg, nil
+}
+
+func (c *Config) applyDefaults() {
+	def := Default()
+	if c.ListenAddr == "" {
+		c.ListenAddr = def.ListenAddr
+	}
+	if c.StaticDir == "" {
+		c.StaticDir = def.StaticDir
+	}
+	if c.InstancesFile == "" {
+		c.InstancesFile = def.InstancesFile
+	}
+	if c.HeartbeatInterval <= 0 {
+		c.HeartbeatInterval = def.HeartbeatInterval
+	}
+	if c.HeartbeatTimeout <= 0 {
+		c.HeartbeatTimeout = def.HeartbeatTimeout
+	}
+	if c.UpstreamTimeout <= 0 {
+		c.UpstreamTimeout = def.UpstreamTimeout
+	}
+	if c.MaxConcurrentStreams <= 0 {
+		c.MaxConcurrentStreams = def.MaxConcurrentStreams
+	}
+	if c.StreamWindowBytes <= 0 {
+		c.StreamWindowBytes = def.StreamWindowBytes
+	}
+	if c.MaxBodyBytes <= 0 {
+		c.MaxBodyBytes = def.MaxBodyBytes
+	}
+	if c.MaxUploadBytes <= 0 {
+		c.MaxUploadBytes = def.MaxUploadBytes
+	}
+	if c.PairRateLimitPerMinute <= 0 {
+		c.PairRateLimitPerMinute = def.PairRateLimitPerMinute
+	}
+	if c.PairMaxPendingPerInstance <= 0 {
+		c.PairMaxPendingPerInstance = def.PairMaxPendingPerInstance
+	}
+	if c.PairingTTL <= 0 {
+		c.PairingTTL = def.PairingTTL
+	}
+	if c.ClaimMemoryTTL <= 0 {
+		c.ClaimMemoryTTL = def.ClaimMemoryTTL
+	}
+}
+
+func (c *Config) Validate() error {
+	c.applyDefaults()
+	c.PublicOrigin = strings.TrimRight(strings.TrimSpace(c.PublicOrigin), "/")
+	if c.PublicOrigin != "" {
+		parsed, err := url.Parse(c.PublicOrigin)
+		if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+			return errors.New("publicOrigin must be a bare origin (e.g. https://conflua.example.com)")
+		}
+		switch strings.ToLower(parsed.Scheme) {
+		case "https":
+		case "http":
+			if !c.AllowInsecureHTTP {
+				return errors.New("publicOrigin must use https:// unless allowInsecureHttp is enabled")
+			}
+		default:
+			return errors.New("publicOrigin scheme must be https or http")
+		}
+		c.PublicOrigin = strings.ToLower(parsed.Scheme) + "://" + parsed.Host
+	}
+
+	hasCert := strings.TrimSpace(c.TLS.CertFile) != ""
+	hasKey := strings.TrimSpace(c.TLS.KeyFile) != ""
+	if hasCert != hasKey {
+		return errors.New("tls.certFile and tls.keyFile must both be provided")
+	}
+	hasDirectTLS := hasCert && hasKey
+	if hasDirectTLS && c.TrustedProxy {
+		return errors.New("direct TLS and trustedProxy mode are mutually exclusive")
+	}
+	if !hasDirectTLS && !c.TrustedProxy && !c.AllowInsecureHTTP {
+		return errors.New("gate requires direct TLS, trustedProxy mode, or explicit allowInsecureHttp for local testing")
+	}
+	if c.TrustedProxy && !c.AllowInsecureHTTP && c.PublicOrigin == "" {
+		return errors.New("trustedProxy mode requires publicOrigin with https:// scheme")
+	}
+
+	c.parsedTrustedCIDRs = nil
+	for _, rawCIDR := range c.TrustedProxyCIDRs {
+		cidr := strings.TrimSpace(rawCIDR)
+		if cidr == "" {
+			continue
+		}
+		_, ipNet, err := net.ParseCIDR(cidr)
+		if err != nil {
+			if ip := net.ParseIP(cidr); ip != nil {
+				maskBits := 32
+				if ip.To4() == nil {
+					maskBits = 128
+				}
+				ipNet = &net.IPNet{IP: ip, Mask: net.CIDRMask(maskBits, maskBits)}
+			} else {
+				return fmt.Errorf("invalid trustedProxyCidrs entry %q: %w", cidr, err)
+			}
+		}
+		c.parsedTrustedCIDRs = append(c.parsedTrustedCIDRs, ipNet)
+	}
+	return nil
+}
+
+func (c *Config) HasDirectTLS() bool {
+	return strings.TrimSpace(c.TLS.CertFile) != "" && strings.TrimSpace(c.TLS.KeyFile) != ""
+}
+
+func (c *Config) IsTrustedPeer(r *http.Request) bool {
+	if !c.TrustedProxy || r == nil {
+		return false
+	}
+	if len(c.parsedTrustedCIDRs) == 0 {
+		return true
+	}
+	host := extractHostIP(r.RemoteAddr)
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	for _, cidr := range c.parsedTrustedCIDRs {
+		if cidr.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Config) IsSecureRequest(r *http.Request) bool {
+	if r != nil && r.TLS != nil {
+		return true
+	}
+	if !c.AllowInsecureHTTP {
+		return true
+	}
+	if c.IsTrustedPeer(r) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		return true
+	}
+	return false
+}
+
+func (c *Config) OriginAllowed(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return false
+	}
+	if c.TrustedProxy && !c.AllowInsecureHTTP && r.TLS == nil {
+		if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" && !strings.EqualFold(proto, "https") {
+			return false
+		}
+	}
+	if c.PublicOrigin != "" {
+		return strings.EqualFold(origin, c.PublicOrigin)
+	}
+	scheme := "http"
+	if r.TLS != nil || (c.IsTrustedPeer(r) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")) {
+		scheme = "https"
+	}
+	host := r.Host
+	if c.IsTrustedPeer(r) {
+		if xfHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfHost != "" {
+			host = xfHost
+		}
+	}
+	if host == "" {
+		return false
+	}
+	return strings.EqualFold(origin, scheme+"://"+host)
+}
+
+func (c *Config) ClientIP(r *http.Request) string {
+	if r == nil {
+		return "unknown"
+	}
+	peer := extractHostIP(r.RemoteAddr)
+	if c.IsTrustedPeer(r) {
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-Ip")); realIP != "" {
+			if parsed := net.ParseIP(realIP); parsed != nil {
+				return parsed.String()
+			}
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand := strings.TrimSpace(parts[i])
+				if parsed := net.ParseIP(cand); parsed != nil {
+					if !c.isIPInTrustedCIDRs(parsed) {
+						return parsed.String()
+					}
+				}
+			}
+			for _, part := range parts {
+				if parsed := net.ParseIP(strings.TrimSpace(part)); parsed != nil {
+					return parsed.String()
+				}
+			}
+		}
+	}
+	if peer == "" {
+		return "unknown"
+	}
+	return peer
+}
+
+func (c *Config) isIPInTrustedCIDRs(ip net.IP) bool {
+	for _, cidr := range c.parsedTrustedCIDRs {
+		if cidr.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractHostIP(remoteAddr string) string {
+	if remoteAddr == "" {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err == nil {
+		return host
+	}
+	return remoteAddr
+}

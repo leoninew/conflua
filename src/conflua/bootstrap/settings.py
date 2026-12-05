@@ -14,6 +14,7 @@ from conflua.application.config import (
     LimitsConfig,
     LoggingConfig,
     PluginSyncConfig,
+    RemoteAccessConfig,
     SessionConfig,
     TerminalConfig,
 )
@@ -29,6 +30,8 @@ from conflua.application.dto.preferences import (
     LanguagePreference,
     ThemePreference,
 )
+from conflua.application.dto.remote_access import validate_gate_url, validate_instance_id
+from conflua.application.errors.remote_access import InvalidRemoteConfigError
 from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
 
 
@@ -209,6 +212,53 @@ class LoggingSettings(BaseModel):
     response: ResponseLogMessages
 
 
+class RemoteAccessSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    enabled: bool = False
+    gate_url: str = ""
+    instance_id: str = ""
+    instance_secret: SecretStr | None = None
+    heartbeat_interval_seconds: int = Field(default=20, ge=1, le=300)
+    heartbeat_timeout_seconds: int = Field(default=10, ge=1, le=120)
+    reconnect_base_seconds: float = Field(default=1.0, gt=0, le=60)
+    reconnect_max_seconds: float = Field(default=30.0, gt=0, le=600)
+    last_seen_throttle_seconds: float = Field(default=60.0, ge=0, le=3600)
+    max_concurrent_streams: int = Field(default=64, ge=1, le=1024)
+    stream_window_bytes: int = Field(default=512 * 1024, ge=4096, le=8 * 1024 * 1024)
+    max_chunk_bytes: int = Field(default=64 * 1024, ge=1024, le=1024 * 1024)
+
+    @field_validator("gate_url")
+    @classmethod
+    def validate_optional_gate_url(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            return ""
+        try:
+            return validate_gate_url(stripped)
+        except InvalidRemoteConfigError as exc:
+            raise ValueError(str(exc)) from None
+
+    @field_validator("instance_id")
+    @classmethod
+    def validate_optional_instance_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            return ""
+        try:
+            return validate_instance_id(stripped)
+        except InvalidRemoteConfigError as exc:
+            raise ValueError(str(exc)) from None
+
+    @model_validator(mode="after")
+    def validate_timing_bounds(self) -> Self:
+        if self.reconnect_max_seconds < self.reconnect_base_seconds:
+            raise ValueError(
+                "remote_access.reconnect_max_seconds must be >= "
+                "remote_access.reconnect_base_seconds"
+            )
+        return self
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
     profile: str
@@ -229,6 +279,7 @@ class Settings(BaseModel):
     desktop: DesktopSettings = Field(default_factory=DesktopSettings)
     logging: LoggingSettings
     preferences: PreferencesSettings = Field(default_factory=PreferencesSettings)
+    remote_access: RemoteAccessSettings = Field(default_factory=RemoteAccessSettings)
 
     def to_app_config(self) -> AppConfig:
         return AppConfig(
@@ -271,6 +322,19 @@ class Settings(BaseModel):
                 claude_rpc_timeout=self.claude.rpc_timeout,
                 claude_cache_ttl_seconds=self.claude.cache_ttl_seconds,
                 claude_config_dir=self.claude.resolved_config_dir(),
+            ),
+            remote_access=RemoteAccessConfig(
+                enabled=self.remote_access.enabled,
+                gate_url=self.remote_access.gate_url,
+                instance_id=self.remote_access.instance_id,
+                heartbeat_interval_seconds=self.remote_access.heartbeat_interval_seconds,
+                heartbeat_timeout_seconds=self.remote_access.heartbeat_timeout_seconds,
+                reconnect_base_seconds=self.remote_access.reconnect_base_seconds,
+                reconnect_max_seconds=self.remote_access.reconnect_max_seconds,
+                last_seen_throttle_seconds=self.remote_access.last_seen_throttle_seconds,
+                max_concurrent_streams=self.remote_access.max_concurrent_streams,
+                stream_window_bytes=self.remote_access.stream_window_bytes,
+                max_chunk_bytes=self.remote_access.max_chunk_bytes,
             ),
             logging=LoggingConfig(
                 body_limit=self.logging.body.limit,

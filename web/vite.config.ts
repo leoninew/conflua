@@ -6,8 +6,20 @@ import { defineConfig, loadEnv } from "vite";
 
 const workspaceRoot = fileURLToPath(new URL("..", import.meta.url));
 
-export default defineConfig(({ command, mode }) => {
+export default defineConfig(async ({ command, mode, isPreview }) => {
   const env = loadEnv(mode, workspaceRoot, "VITE_");
+  const dev = command === "serve" && !isPreview;
+  const plugins = [tailwindcss(), vue()];
+  if (dev) {
+    const { createViteRemoteGateMock } = await import(
+      new URL("./scripts/viteRemoteGateMock.ts", import.meta.url).href
+    );
+    plugins.push(
+      createViteRemoteGateMock(env.VITE_REMOTE_GATE_INSTANCES, undefined, {
+        autoDetect: env.VITE_REMOTE_GATE_MOCK === "1",
+      }),
+    );
+  }
   const logLevel =
     (["info", "warn", "error", "silent"] as const).find((level) => level === env.VITE_LOG_LEVEL) ??
     "info";
@@ -16,10 +28,10 @@ export default defineConfig(({ command, mode }) => {
     base: command === "build" ? "/static/" : "/",
     envDir: workspaceRoot,
     logLevel,
-    plugins: [tailwindcss(), vue()],
+    plugins,
     server: {
-      host: "localhost",
-      port: 9080,
+      host: (dev && env.VITE_DEV_HOST) || "localhost",
+      port: dev && env.VITE_DEV_PORT ? Number(env.VITE_DEV_PORT) : 9080,
       strictPort: true,
       proxy: {
         "/api": {

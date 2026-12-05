@@ -2,6 +2,7 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 
 import { ApiClientError, describeApiError } from "@/services/api";
+import { getActiveInstanceId } from "@/services/remoteContext";
 import { fetchMemberModels, updateMemberModel } from "@/services/roomApi";
 import type { SessionModelCatalog } from "@/services/roomApi";
 import { useToastsStore } from "@/stores/toasts";
@@ -24,7 +25,16 @@ export type SessionModelSubscriptionOptions = {
 };
 
 export function sessionModelScopeKey(target: SessionModelTarget): string {
-  return JSON.stringify([target.roomId, target.channelId, target.memberId, target.sessionId]);
+  const activeInstanceId = getActiveInstanceId();
+  return activeInstanceId
+    ? JSON.stringify([
+        activeInstanceId,
+        target.roomId,
+        target.channelId,
+        target.memberId,
+        target.sessionId,
+      ])
+    : JSON.stringify([target.roomId, target.channelId, target.memberId, target.sessionId]);
 }
 
 function validateCatalog(result: SessionModelCatalog, sessionId: string): SessionModelCatalog {
@@ -45,6 +55,7 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
   const notifySubscribers = new Map<string, number>();
   const generations = new Map<string, number>();
   const readSequences = new Map<string, number>();
+  let storeGeneration = 0;
 
   function ensureEntry(key: string): SessionModelEntry {
     if (!entries.value[key]) {
@@ -114,6 +125,7 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
       return;
     }
     const version = generations.get(key) ?? 0;
+    const currentStoreGen = storeGeneration;
     const sequence = (readSequences.get(key) ?? 0) + 1;
     readSequences.set(key, sequence);
     entry.loading = true;
@@ -121,6 +133,7 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
     try {
       const result = await fetchMemberModels(target.roomId, target.memberId, target.channelId);
       if (
+        storeGeneration !== currentStoreGen ||
         (subscribers.get(key) ?? 0) <= 0 ||
         (generations.get(key) ?? 0) !== version ||
         readSequences.get(key) !== sequence
@@ -130,6 +143,7 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
       entry.catalog = validateCatalog(result, target.sessionId);
     } catch (caught) {
       if (
+        storeGeneration === currentStoreGen &&
         (subscribers.get(key) ?? 0) > 0 &&
         (generations.get(key) ?? 0) === version &&
         readSequences.get(key) === sequence &&
@@ -138,7 +152,11 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
         toasts.error(describeApiError(caught, "errors.memberModels"));
       }
     } finally {
-      if ((generations.get(key) ?? 0) === version && readSequences.get(key) === sequence) {
+      if (
+        storeGeneration === currentStoreGen &&
+        (generations.get(key) ?? 0) === version &&
+        readSequences.get(key) === sequence
+      ) {
         entry.loading = false;
       }
     }
@@ -176,6 +194,7 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
       }
     }
     const version = generations.get(key) ?? 0;
+    const currentStoreGen = storeGeneration;
     let failed = false;
     entry.updating = true;
     try {
@@ -184,7 +203,11 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
         model,
         ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
       });
-      if ((subscribers.get(key) ?? 0) <= 0 || (generations.get(key) ?? 0) !== version) {
+      if (
+        storeGeneration !== currentStoreGen ||
+        (subscribers.get(key) ?? 0) <= 0 ||
+        (generations.get(key) ?? 0) !== version
+      ) {
         return;
       }
       const confirmed = validateCatalog(result, target.sessionId);
@@ -196,7 +219,11 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
       }
       entry.catalog = confirmed;
     } catch (caught) {
-      if ((subscribers.get(key) ?? 0) <= 0 || (generations.get(key) ?? 0) !== version) {
+      if (
+        storeGeneration !== currentStoreGen ||
+        (subscribers.get(key) ?? 0) <= 0 ||
+        (generations.get(key) ?? 0) !== version
+      ) {
         return;
       }
       const rejected =
@@ -213,11 +240,16 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
       failed = true;
       entry.catalog = undefined;
     } finally {
-      entry.updating = false;
-      if ((subscribers.get(key) ?? 0) > 0 && ((generations.get(key) ?? 0) !== version || failed)) {
-        await refresh(target);
-      } else if ((subscribers.get(key) ?? 0) <= 0) {
-        entry.catalog = undefined;
+      if (storeGeneration === currentStoreGen) {
+        entry.updating = false;
+        if (
+          (subscribers.get(key) ?? 0) > 0 &&
+          ((generations.get(key) ?? 0) !== version || failed)
+        ) {
+          await refresh(target);
+        } else if ((subscribers.get(key) ?? 0) <= 0) {
+          entry.catalog = undefined;
+        }
       }
     }
   }
@@ -249,6 +281,16 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
     }
   }
 
+  function reset(): void {
+    storeGeneration++;
+    entries.value = {};
+    targets.clear();
+    subscribers.clear();
+    notifySubscribers.clear();
+    generations.clear();
+    readSequences.clear();
+  }
+
   return {
     entries,
     subscribe,
@@ -257,5 +299,6 @@ export const useSessionModelsStore = defineStore("sessionModels", () => {
     select,
     refreshChannel,
     invalidateAll,
+    reset,
   };
 });

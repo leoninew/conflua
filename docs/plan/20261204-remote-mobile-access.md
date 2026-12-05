@@ -4,9 +4,9 @@
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
-按频道 `0SDZVDPWM030V` 用户指令（`seq:19`–`seq:21`）完成 `R2` 聚焦重写（3 阶段顺序交付：`T01 Web → T02 PC → T03 Gate`），待用户确认后标为 `Accepted` 并授权启动 `T01`。
+按频道 `0SDZVDPWM030V` 用户指令（`seq:19`–`seq:25`）确认为 `R2 Accepted`，于独立 worktree `D:/SourceCodes/mywork/conflua-remote-access`（分支 `feat/20261204-remote-mobile-access`，基线 `703e57e`）推进 3 阶段交付，动态执行状态维护在频道 `0SDZVDPWM030V` 的任务面板（`T1`–`T9`）。
 
 ## Intent basis / 意图依据
 

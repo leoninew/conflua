@@ -1,0 +1,199 @@
+{
+  "version": 1,
+  "headerFormat": "big-endian: [version:1B][type:1B][streamId:4B][flags:2B][payload:bytes]",
+  "headerSizeBytes": 8,
+  "limits": {
+    "maxChunkBytes": 65536,
+    "streamWindowBytes": 524288,
+    "maxConcurrentStreams": 64,
+    "maxBodyBytes": 262144,
+    "maxUploadBytes": 10485760,
+    "heartbeatIntervalSeconds": 20,
+    "heartbeatTimeoutSeconds": 10
+  },
+  "flags": {
+    "none": 0,
+    "fin": 1,
+    "binary": 2
+  },
+  "frameTypes": {
+    "authHello": 1,
+    "authOk": 2,
+    "authError": 3,
+    "ping": 4,
+    "pong": 5,
+    "pairRequest": 10,
+    "pairDecision": 11,
+    "grantRevoked": 12,
+    "grantRevokedAck": 13,
+    "accessCheck": 14,
+    "accessResult": 15,
+    "httpReqHead": 20,
+    "httpReqBody": 21,
+    "httpRespHead": 22,
+    "httpRespBody": 23,
+    "wsOpen": 30,
+    "wsOpened": 31,
+    "wsMsg": 32,
+    "wsClose": 33,
+    "streamWindow": 40,
+    "streamReset": 41
+  },
+  "samples": [
+    {
+      "name": "auth_hello",
+      "version": 1,
+      "type": 1,
+      "streamId": 0,
+      "flags": 1,
+      "payload": {
+        "instanceId": "pc-home-01",
+        "instanceSecret": "sec_fixture_secret_value"
+      }
+    },
+    {
+      "name": "auth_ok",
+      "version": 1,
+      "type": 2,
+      "streamId": 0,
+      "flags": 1,
+      "payload": {
+        "instanceId": "pc-home-01",
+        "generation": 1
+      }
+    },
+    {
+      "name": "pair_request",
+      "version": 1,
+      "type": 10,
+      "streamId": 0,
+      "flags": 1,
+      "payload": {
+        "requestId": "pair_01JFX9Q8A2K3M4N5P6Q7R8S9",
+        "instanceId": "pc-home-01",
+        "deviceLabel": "iPhone Safari",
+        "fingerprint": "a1b2c3d4",
+        "confirmCode": "482917",
+        "expiresAt": "2026-12-05T02:00:00Z"
+      }
+    },
+    {
+      "name": "pair_decision_approved",
+      "version": 1,
+      "type": 11,
+      "streamId": 0,
+      "flags": 1,
+      "payload": {
+        "requestId": "pair_01JFX9Q8A2K3M4N5P6Q7R8S9",
+        "approved": true,
+        "grantId": "grant_01JFX9R1B2C3D4E5F6G7H8J9",
+        "deviceToken": "tok_fixture_random_256bit_token"
+      }
+    },
+    {
+      "name": "grant_revoked",
+      "version": 1,
+      "type": 12,
+      "streamId": 0,
+      "flags": 1,
+      "payload": {
+        "grantId": "grant_01JFX9R1B2C3D4E5F6G7H8J9"
+      }
+    },
+    {
+      "name": "access_check",
+      "version": 1,
+      "type": 14,
+      "streamId": 0,
+      "flags": 1,
+      "payload": {
+        "requestId": "req-access-01",
+        "grantToken": "tok_fixture_random_256bit_token"
+      }
+    },
+    {
+      "name": "access_result",
+      "version": 1,
+      "type": 15,
+      "streamId": 0,
+      "flags": 1,
+      "payload": {
+        "requestId": "req-access-01",
+        "authorized": true,
+        "grantId": "grant_01JFX9R1B2C3D4E5F6G7H8J9"
+      }
+    },
+    {
+      "name": "http_req_head",
+      "version": 1,
+      "type": 20,
+      "streamId": 1,
+      "flags": 1,
+      "payload": {
+        "requestId": "req-http-01",
+        "method": "GET",
+        "path": "/api/room",
+        "query": "",
+        "headers": [["accept", "application/json"]],
+        "grantToken": "tok_fixture_random_256bit_token"
+      }
+    },
+    {
+      "name": "http_resp_head",
+      "version": 1,
+      "type": 22,
+      "streamId": 1,
+      "flags": 0,
+      "payload": {
+        "status": 200,
+        "grantId": "grant_01JFX9R1B2C3D4E5F6G7H8J9",
+        "headers": [["content-type", "application/json"]]
+      }
+    },
+    {
+      "name": "ws_open",
+      "version": 1,
+      "type": 30,
+      "streamId": 2,
+      "flags": 0,
+      "payload": {
+        "requestId": "req-ws-01",
+        "path": "/api/channel/0SD1234567890/event/stream",
+        "query": "after_event_id=0",
+        "headers": [],
+        "grantToken": "tok_fixture_random_256bit_token"
+      }
+    },
+    {
+      "name": "ws_opened",
+      "version": 1,
+      "type": 31,
+      "streamId": 2,
+      "flags": 0,
+      "payload": {
+        "grantId": "grant_01JFX9R1B2C3D4E5F6G7H8J9"
+      }
+    },
+    {
+      "name": "stream_window",
+      "version": 1,
+      "type": 40,
+      "streamId": 1,
+      "flags": 0,
+      "payload": {
+        "deltaBytes": 65536
+      }
+    },
+    {
+      "name": "stream_reset",
+      "version": 1,
+      "type": 41,
+      "streamId": 2,
+      "flags": 1,
+      "payload": {
+        "code": "grant_revoked",
+        "reason": "Device authorization revoked"
+      }
+    }
+  ]
+}

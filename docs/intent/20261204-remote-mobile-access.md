@@ -4,9 +4,9 @@
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
-基于频道 `0SDZVDPWM030V` 讨论与聚焦定案（`seq:1`–`seq:21`）重写，待用户审查后标为 `Accepted`。原 `0c19510` 提交的 12 份未实施 `20261202-*` 文档已按用户指令（`seq:21`）删除。
+频道 `0SDZVDPWM030V` 用户在 `seq:25` 授权于独立 worktree（`D:/SourceCodes/mywork/conflua-remote-access`）推进实施。原 `0c19510` 提交的 12 份未实施 `20261202-*` 文档已删除。
 
 ## Background and goals / 背景与目标
 

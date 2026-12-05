@@ -87,5 +87,10 @@ export function useRoomDraft(storage = createMessageDraftStorage()) {
     return true;
   }
 
-  return { drafts, open, finish };
+  function reset(): void {
+    currentScope.value = undefined;
+    drafts.value = {};
+  }
+
+  return { drafts, open, finish, reset };
 }

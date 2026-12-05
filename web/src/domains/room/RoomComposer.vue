@@ -181,26 +181,51 @@
             </div>
           </div>
         </div>
-        <AppTooltip :text="sendDisabledReason ?? t('composer.sendHint')">
-          <span
-            class="composer-send-trigger"
-            :tabindex="sendDisabledReason ? 0 : undefined"
-            :aria-label="sendDisabledReason"
-          >
+        <div class="composer-actions">
+          <input
+            :key="channelId"
+            ref="imageInput"
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            multiple
+            hidden
+            @change="uploadSelectedImages"
+          />
+          <AppTooltip :text="t('composer.uploadImage')">
             <AppButton
-              type="submit"
-              class="composer-send-button"
-              aria-keyshortcuts="Enter"
-              :aria-label="t(sending ? 'composer.sending' : 'composer.sendMessage')"
-              :loading="sending"
-              :disabled="validation.sendDisabled"
-              :loading-label="t('composer.sending')"
+              class="icon-button composer-upload-button"
+              variant="plain"
+              :aria-label="t('composer.uploadImage')"
+              :disabled="!ready || sending || composing"
+              @mousedown.prevent
+              @click="imageInput?.click()"
             >
-              <template #icon><AppIcon name="enter" /></template>
-              <span class="composer-send-label">{{ t("composer.send") }}</span>
+              <template #icon
+                ><ImagePlus :size="20" :stroke-width="1.7" aria-hidden="true"
+              /></template>
             </AppButton>
-          </span>
-        </AppTooltip>
+          </AppTooltip>
+          <AppTooltip :text="sendDisabledReason ?? t('composer.sendHint')">
+            <span
+              class="composer-send-trigger"
+              :tabindex="sendDisabledReason ? 0 : undefined"
+              :aria-label="sendDisabledReason"
+            >
+              <AppButton
+                type="submit"
+                class="composer-send-button"
+                aria-keyshortcuts="Enter"
+                :aria-label="t(sending ? 'composer.sending' : 'composer.sendMessage')"
+                :loading="sending"
+                :disabled="validation.sendDisabled"
+                :loading-label="t('composer.sending')"
+              >
+                <template #icon><AppIcon name="enter" /></template>
+                <span class="composer-send-label">{{ t("composer.send") }}</span>
+              </AppButton>
+            </span>
+          </AppTooltip>
+        </div>
       </div>
       <p v-if="showContentError" id="content-error" class="field-error" role="alert">
         {{ contentError }}
@@ -210,6 +235,7 @@
 </template>
 
 <script setup lang="ts">
+  import { ImagePlus } from "@lucide/vue";
   import { computed, nextTick, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import { translateMessage } from "@/i18n";
@@ -331,6 +357,7 @@
   const history = createComposerHistory();
   const historyMessages = computed(() => humanHistoryMessages(props.messages, props.members));
   const editor = ref<InstanceType<typeof SkillMessageEditor>>();
+  const imageInput = ref<HTMLInputElement>();
   const composing = ref(false);
   const uploading = ref(false);
   const query = ref<ComposerQuery>();
@@ -569,6 +596,19 @@
     editor.value?.focus();
   }
 
+  function uploadSelectedImages(event: Event): void {
+    const input = event.currentTarget;
+    if (!(input instanceof HTMLInputElement)) {
+      return;
+    }
+    const files = Array.from(input.files ?? []);
+    input.value = "";
+    if (!files.length || !props.ready || props.sending || composing.value) {
+      return;
+    }
+    editor.value?.uploadImages(files);
+  }
+
   function submit(): void {
     if (!validation.value.shouldRecordAttempt) {
       return;
@@ -677,6 +717,15 @@
 </script>
 
 <style scoped>
+  .composer-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .composer-upload-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
   .capability-input {
     position: relative;
     flex: 1;

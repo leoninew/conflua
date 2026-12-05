@@ -1,0 +1,24 @@
+import type { Pinia } from "pinia";
+
+import { onRemoteInstanceChange } from "@/services/remoteContext";
+import { useChannelsStore } from "@/stores/channels";
+import { useNavigationActivity } from "@/stores/navigationActivity";
+import { usePanelPreferencesStore } from "@/stores/panelPreferences";
+import { usePreferencesStore } from "@/stores/preferences";
+import { useRoomsStore } from "@/stores/rooms";
+import { useSessionModelsStore } from "@/stores/sessionModels";
+
+export function resetInstanceStores(pinia?: Pinia): void {
+  useNavigationActivity(pinia).reset();
+  useRoomsStore(pinia).reset();
+  useChannelsStore(pinia).reset();
+  usePanelPreferencesStore(pinia).reset();
+  useSessionModelsStore(pinia).reset();
+  usePreferencesStore(pinia).reset();
+}
+
+export function bindRemoteStoreLifecycle(pinia?: Pinia): () => void {
+  return onRemoteInstanceChange(() => {
+    resetInstanceStores(pinia);
+  });
+}

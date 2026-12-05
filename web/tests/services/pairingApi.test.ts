@@ -1,0 +1,157 @@
+import axios from "axios";
+import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from "axios";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import errorsFixture from "../../../gate/protocol/v1/fixtures/errors.json";
+import pairingFixture from "../../../gate/protocol/v1/fixtures/pairing.json";
+import { createAppI18n } from "@/i18n";
+import { ApiClientError, apiClient, describeApiError } from "@/services/api";
+import {
+  checkGateAccess,
+  claimPairing,
+  createPairing,
+  fetchPairingStatus,
+  probeGateAccess,
+} from "@/services/pairingApi";
+import { INSTANCE_HEADER, resetRemoteContextForTest } from "@/services/remoteContext";
+
+const adapterMock = vi.fn();
+let originalAdapter: typeof apiClient.defaults.adapter;
+
+function mockResponse<T>(
+  data: T,
+  status = 200,
+  headers: Record<string, string> = { "content-type": "application/json" },
+): AxiosResponse<T> {
+  return {
+    config: {} as InternalAxiosRequestConfig,
+    data,
+    headers,
+    status,
+    statusText: "",
+  };
+}
+
+describe("pairingApi", () => {
+  beforeEach(() => {
+    resetRemoteContextForTest();
+    adapterMock.mockReset();
+    originalAdapter = apiClient.defaults.adapter;
+    apiClient.defaults.adapter = adapterMock as AxiosAdapter;
+  });
+
+  afterEach(() => {
+    apiClient.defaults.adapter = originalAdapter;
+    resetRemoteContextForTest();
+  });
+
+  it.each(pairingFixture.accessResponses)(
+    "decodes GET /gate/access fixture response state=$state",
+    async (sample) => {
+      adapterMock.mockResolvedValueOnce(mockResponse(sample));
+
+      await expect(checkGateAccess(sample.instanceId)).resolves.toEqual(sample);
+      const config = adapterMock.mock.calls[0][0] as InternalAxiosRequestConfig;
+      expect(config.url).toBe("/gate/access");
+      expect(config.method).toBe("get");
+      expect(axios.AxiosHeaders.from(config.headers).get(INSTANCE_HEADER)).toBe(sample.instanceId);
+    },
+  );
+
+  it("creates, polls, and claims pairing matching frozen fixtures", async () => {
+    adapterMock
+      .mockResolvedValueOnce(mockResponse(pairingFixture.createPairingResponse))
+      .mockResolvedValueOnce(mockResponse(pairingFixture.pairingStatusSamples[0]))
+      .mockResolvedValueOnce(mockResponse(pairingFixture.pairingStatusSamples[1]))
+      .mockResolvedValueOnce(mockResponse(pairingFixture.claimPairingResponse));
+
+    const created = await createPairing("pc-home-01", pairingFixture.createPairingRequest);
+    expect(created).toEqual(pairingFixture.createPairingResponse);
+    const postConfig = adapterMock.mock.calls[0][0] as InternalAxiosRequestConfig;
+    expect(postConfig.url).toBe("/gate/pairing");
+    expect(postConfig.method).toBe("post");
+    expect(axios.AxiosHeaders.from(postConfig.headers).get(INSTANCE_HEADER)).toBe("pc-home-01");
+
+    for (const expectedStatus of [
+      pairingFixture.pairingStatusSamples[0],
+      pairingFixture.pairingStatusSamples[1],
+    ]) {
+      const polled = await fetchPairingStatus("pc-home-01", created.requestId);
+      expect(polled).toEqual(expectedStatus);
+    }
+
+    const claimed = await claimPairing("pc-home-01", created.requestId);
+    expect(claimed).toEqual(pairingFixture.claimPairingResponse);
+    const claimConfig = adapterMock.mock.calls[3][0] as InternalAxiosRequestConfig;
+    expect(claimConfig.url).toBe(`/gate/pairing/${created.requestId}/claim`);
+    expect(claimConfig.method).toBe("post");
+    expect(axios.AxiosHeaders.from(claimConfig.headers).get(INSTANCE_HEADER)).toBe("pc-home-01");
+  });
+
+  it("probes /gate/access and distinguishes Gate responses from SPA HTML fallback", async () => {
+    adapterMock.mockResolvedValueOnce(mockResponse(pairingFixture.accessResponses[1]));
+    await expect(probeGateAccess("pc-home-01")).resolves.toEqual({
+      available: true,
+      access: pairingFixture.accessResponses[1],
+    });
+
+    const gateError = errorsFixture.errors.find(
+      (item) => item.code === "invalid_instance_routing",
+    )!;
+    const gateErrResponse = mockResponse(gateError.body, gateError.httpStatus, {
+      "content-type": "application/json",
+      "X-Request-Id": gateError.body.requestId,
+    });
+    adapterMock.mockRejectedValueOnce(
+      new axios.AxiosError(
+        "Bad Request",
+        undefined,
+        gateErrResponse.config,
+        undefined,
+        gateErrResponse,
+      ),
+    );
+    const probeError = await probeGateAccess();
+    expect(probeError.available).toBe(true);
+    if (probeError.available) {
+      expect(probeError.error?.code).toBe("invalid_instance_routing");
+    }
+
+    adapterMock.mockResolvedValueOnce(
+      mockResponse("<!doctype html><html></html>", 200, { "content-type": "text/html" }),
+    );
+    await expect(probeGateAccess()).resolves.toEqual({ available: false });
+  });
+
+  it("localizes every frozen Gate error code from errors.json", async () => {
+    const zh = createAppI18n("zh-CN");
+    const en = createAppI18n("en");
+
+    for (const fixtureError of errorsFixture.errors) {
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        "X-Request-Id": fixtureError.body.requestId,
+        ...(fixtureError.headers ?? {}),
+      };
+      const response = mockResponse(fixtureError.body, fixtureError.httpStatus, headers);
+      adapterMock.mockRejectedValueOnce(
+        new axios.AxiosError("Gate Error", undefined, response.config, undefined, response),
+      );
+
+      const caught = await checkGateAccess("pc-home-01").catch((error: unknown) => error);
+      expect(caught).toBeInstanceOf(ApiClientError);
+      const apiError = caught as ApiClientError;
+      expect(apiError.code).toBe(fixtureError.code);
+      expect(apiError.status).toBe(fixtureError.httpStatus);
+      expect(apiError.requestId).toBe(fixtureError.body.requestId);
+      if (fixtureError.code === "pairing_rate_limited") {
+        expect(apiError.retryAfter).toBe("30");
+      }
+
+      const descriptor = describeApiError(apiError, "errors.save");
+      expect(descriptor.key).toBe(`errors.${fixtureError.code}`);
+      expect(zh.global.t(descriptor.key)).not.toBe(descriptor.key);
+      expect(en.global.t(descriptor.key)).not.toBe(descriptor.key);
+    }
+  });
+});

@@ -12,6 +12,11 @@ import {
   resolveReadonlyTerminalTheme,
   type MemberTerminalSocket,
 } from "@/services/memberTerminal";
+import {
+  enableRemoteMode,
+  onRemoteRevoked,
+  resetRemoteContextForTest,
+} from "@/services/remoteContext";
 
 class FakeSocket implements MemberTerminalSocket {
   binaryType: BinaryType = "blob";
@@ -299,5 +304,40 @@ describe("memberTerminal service", () => {
     secondOnClose?.({ code: 1000, reason: "", wasClean: true } as CloseEvent);
     expect(onOutput).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("appends ?instance= in remote mode and closes on grant revocation", () => {
+    try {
+      enableRemoteMode("pc-home-01");
+      expect(
+        buildMemberTerminalUrl("room-1", "ch-2", "member-2", "https://gate.example/rooms/1"),
+      ).toBe(
+        "wss://gate.example/api/channel/ch-2/member/member-2/terminal/stream?instance=pc-home-01",
+      );
+
+      const sockets: FakeSocket[] = [];
+      const revoked: string[] = [];
+      const unsubscribe = onRemoteRevoked((code) => revoked.push(code));
+      connectMemberTerminal(
+        { roomId: "room-1", channelId: "ch-2", memberId: "member-2" },
+        {},
+        {
+          baseUrl: "https://gate.example/",
+          createSocket: (url) => {
+            const socket = new FakeSocket(url);
+            sockets.push(socket);
+            return socket;
+          },
+        },
+      );
+      sockets[0].emitOpen();
+      sockets[0].emitMessage(JSON.stringify({ type: "error", code: "grant_revoked", message: "" }));
+
+      expect(revoked).toEqual(["grant_revoked"]);
+      expect(sockets[0].closeCalls).toBe(1);
+      unsubscribe();
+    } finally {
+      resetRemoteContextForTest();
+    }
   });
 });

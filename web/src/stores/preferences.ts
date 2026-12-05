@@ -269,6 +269,20 @@ export const usePreferencesStore = defineStore("preferences", () => {
     codexProxyBeforeChange.value = savedCodexProxy.value === proxy ? null : proxy;
   }
 
+  function reset(): void {
+    generation++;
+    const cached = readCachedAppearance();
+    language.value = "system";
+    resolvedLanguage.value = cached.resolvedLanguage;
+    theme.value = cached.theme;
+    userName.value = "";
+    agents.value = cloneDefaultAgents();
+    loading.value = false;
+    saving.value = false;
+    error.value = null;
+    codexProxyBeforeChange.value = null;
+  }
+
   return {
     language,
     resolvedLanguage,
@@ -285,5 +299,6 @@ export const usePreferencesStore = defineStore("preferences", () => {
     saveUserName,
     saveAgents,
     restartCodexForProxy,
+    reset,
   };
 });

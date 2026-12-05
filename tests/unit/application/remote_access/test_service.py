@@ -1,0 +1,254 @@
+import threading
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from conflua.application.dto.remote_access import (
+    PendingPairing,
+    SaveRemoteConfigRequest,
+    TunnelStatus,
+)
+from conflua.application.errors.remote_access import (
+    GrantNotFoundError,
+    InvalidRemoteConfigError,
+    PairingAlreadyDecidedError,
+    PairingExpiredError,
+    PairingNotFoundError,
+)
+from conflua.application.remote_access.service import RemoteAccessService, hash_token
+from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
+
+
+class FakeClock:
+    def __init__(self, current: datetime) -> None:
+        self.current = current
+
+    def __call__(self) -> datetime:
+        return self.current
+
+    def advance(self, seconds: float) -> None:
+        self.current += timedelta(seconds=seconds)
+
+
+def _make_tunnel_mock(status: TunnelStatus | None = None) -> Mock:
+    tunnel = Mock()
+    tunnel.status.return_value = status or TunnelStatus(connection_status="connected")
+    return tunnel
+
+
+@pytest.mark.parametrize(
+    "gate_url",
+    [
+        "https://gate.conflua.example/",
+        "http://127.0.0.1:9090",
+        "http://localhost:8080/",
+        "http://[::1]:8080",
+    ],
+)
+def test_save_config_accepts_https_and_loopback_http(tmp_path: Path, gate_url: str) -> None:
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    tunnel = _make_tunnel_mock()
+    service = RemoteAccessService(store, tunnel=tunnel)
+    try:
+        snapshot = service.save_config(
+            SaveRemoteConfigRequest(
+                gate_url=gate_url,
+                instance_id="pc-home-01",
+                instance_secret="sec_value_1234",
+                enabled=True,
+            )
+        )
+        assert snapshot.config.enabled is True
+        assert snapshot.config.has_instance_secret is True
+        assert (
+            snapshot.config.pairing_url == f"{gate_url.rstrip('/')}/remote/pair?instance=pc-home-01"
+        )
+        tunnel.apply_config.assert_called_once()
+        # Secrets must never appear in repr()
+        assert "sec_value_1234" not in repr(snapshot.config)
+        assert "sec_value_1234" not in repr(snapshot)
+
+        # Updating gate_url on the same instanceId with blank secret preserves existing secret
+        updated = service.save_config(
+            SaveRemoteConfigRequest(
+                gate_url="https://gate2.example",
+                instance_id="pc-home-01",
+                instance_secret="",
+                enabled=None,
+            )
+        )
+        assert updated.config.has_instance_secret is True
+        assert updated.config.enabled is True
+        assert store.get_config().instance_secret == "sec_value_1234"
+
+        # Changing instanceId without providing a new secret clears secret and rejects enabled=True
+        with pytest.raises(InvalidRemoteConfigError):
+            service.save_config(
+                SaveRemoteConfigRequest(
+                    gate_url="https://gate2.example",
+                    instance_id="pc-work-02",
+                    instance_secret="",
+                    enabled=True,
+                )
+            )
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("gate_url", "instance_id"),
+    [
+        ("http://gate.example.com", "pc-home-01"),
+        ("ftp://gate.example.com", "pc-home-01"),
+        ("https://user:pass@gate.example.com", "pc-home-01"),
+        ("https://gate.example.com?foo=1", "pc-home-01"),
+        ("https://gate.example.com", "bad"),
+        ("https://gate.example.com", "bad/id"),
+    ],
+)
+def test_save_config_rejects_invalid_gate_url_or_instance_id(
+    tmp_path: Path, gate_url: str, instance_id: str
+) -> None:
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    service = RemoteAccessService(store)
+    try:
+        with pytest.raises(InvalidRemoteConfigError):
+            service.save_config(
+                SaveRemoteConfigRequest(
+                    gate_url=gate_url,
+                    instance_id=instance_id,
+                    instance_secret="sec_value",
+                    enabled=True,
+                )
+            )
+    finally:
+        store.close()
+
+
+def test_pairing_approval_prevents_duplicates_rejects_expired_and_keeps_token_out_of_db(
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock(datetime(2026, 12, 5, 10, 0, tzinfo=UTC))
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    tunnel = _make_tunnel_mock()
+    service = RemoteAccessService(store, tunnel=tunnel, now_fn=clock)
+    try:
+        service.save_config(
+            SaveRemoteConfigRequest(
+                gate_url="https://gate.example",
+                instance_id="pc-home-01",
+                instance_secret="sec_value",
+                enabled=True,
+            )
+        )
+        pending_ok = PendingPairing(
+            request_id="pair_ok",
+            instance_id="pc-home-01",
+            device_label="iPhone Safari",
+            fingerprint="fp-1",
+            confirm_code="482917",
+            received_at=clock(),
+            expires_at=clock() + timedelta(seconds=120),
+        )
+        pending_exp = PendingPairing(
+            request_id="pair_exp",
+            instance_id="pc-home-01",
+            device_label="Android Chrome",
+            fingerprint="fp-2",
+            confirm_code="112233",
+            received_at=clock(),
+            expires_at=clock() + timedelta(seconds=30),
+        )
+        assert service.register_pair_request(pending_ok) is True
+        assert service.register_pair_request(pending_exp) is True
+        assert len(service.get_snapshot().pending_pairings) == 2
+
+        # Concurrent approval race on pair_ok: exactly one wins
+        results: list[object] = []
+        barrier = threading.Barrier(4)
+
+        def try_approve() -> None:
+            barrier.wait(timeout=5)
+            try:
+                results.append(service.approve_pairing("pair_ok"))
+            except PairingAlreadyDecidedError as exc:
+                results.append(exc)
+
+        workers = [threading.Thread(target=try_approve) for _ in range(4)]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join(timeout=5)
+
+        successes = [r for r in results if not isinstance(r, Exception)]
+        already = [r for r in results if isinstance(r, PairingAlreadyDecidedError)]
+        assert len(successes) == 1
+        assert len(already) == 3
+
+        approved = successes[0]
+        assert approved.approved is True
+        assert approved.grant is not None
+        assert approved.device_token is not None
+        assert len(approved.device_token) >= 40
+        assert approved.device_token not in repr(approved)
+        assert store.verify_grant_token(
+            instance_id="pc-home-01",
+            token_hash=hash_token(approved.device_token),
+            now=clock(),
+            last_seen_throttle_seconds=60.0,
+        )
+        tunnel.send_pair_decision.assert_called_once_with(approved)
+
+        # Unknown request raises PairingNotFoundError
+        with pytest.raises(PairingNotFoundError):
+            service.approve_pairing("pair_unknown")
+
+        # Expired request raises PairingExpiredError without creating a grant
+        clock.advance(40)
+        with pytest.raises(PairingExpiredError):
+            service.approve_pairing("pair_exp")
+        assert len(store.list_grants("pc-home-01")) == 1
+    finally:
+        store.close()
+
+
+def test_online_and_offline_grant_revocation(tmp_path: Path) -> None:
+    clock = FakeClock(datetime(2026, 12, 5, 10, 0, tzinfo=UTC))
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    tunnel = _make_tunnel_mock(TunnelStatus(connection_status="disconnected"))
+    service = RemoteAccessService(store, tunnel=tunnel, now_fn=clock)
+    try:
+        service.save_config(
+            SaveRemoteConfigRequest(
+                gate_url="https://gate.example",
+                instance_id="pc-home-01",
+                instance_secret="sec_value",
+                enabled=True,
+            )
+        )
+        service.register_pair_request(
+            PendingPairing(
+                request_id="pair_1",
+                instance_id="pc-home-01",
+                device_label="iPhone",
+                fingerprint="fp-1",
+                confirm_code="123456",
+                received_at=clock(),
+                expires_at=clock() + timedelta(seconds=120),
+            )
+        )
+        approved = service.approve_pairing("pair_1")
+        assert approved.grant is not None and approved.device_token is not None
+
+        # Offline revocation persists to SQLite and still notifies tunnel handler safely
+        revoked = service.revoke_grant(approved.grant.grant_id)
+        assert revoked.status == "revoked"
+        tunnel.revoke_grant_streams.assert_called_once_with(approved.grant.grant_id)
+        assert service.verify_grant_token("pc-home-01", approved.device_token) is None
+
+        with pytest.raises(GrantNotFoundError):
+            service.revoke_grant("grant_missing")
+    finally:
+        store.close()
