@@ -13,23 +13,6 @@
         <RoomSwitcher />
       </nav>
       <div v-else class="app-navigation-spacer" />
-      <button
-        v-if="remote.remoteMode.value"
-        type="button"
-        class="remote-instance-button"
-        :aria-label="
-          remote.instanceId.value
-            ? t('remote.currentInstance', { instanceId: remote.instanceId.value })
-            : t('remote.switchInstance')
-        "
-        :title="t('remote.switchInstance')"
-        @click="openInstancePicker"
-      >
-        <AppIcon name="network" />
-        <span class="remote-instance-id">{{
-          remote.instanceId.value ?? t("remote.selectInstance")
-        }}</span>
-      </button>
       <AppMenu v-if="canRunWorkspaceSession" />
     </header>
     <div
@@ -70,15 +53,8 @@
 <script setup lang="ts">
   import { computed, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
-  import {
-    RouterLink,
-    RouterView,
-    useRoute,
-    useRouter,
-    type RouteLocationNormalizedLoaded,
-  } from "vue-router";
+  import { RouterLink, RouterView, useRoute, type RouteLocationNormalizedLoaded } from "vue-router";
 
-  import AppIcon from "@/components/AppIcon.vue";
   import AppMenu from "@/components/AppMenu.vue";
   import AppToasts from "@/components/AppToasts.vue";
   import DesktopExitDialog from "@/components/DesktopExitDialog.vue";
@@ -92,7 +68,6 @@
 
   const { t } = useI18n();
   const currentRoute = useRoute();
-  const router = useRouter();
   const preferences = usePreferencesStore();
   const activity = useNavigationActivity();
   const remote = useRemoteContext();
@@ -126,10 +101,6 @@
       return `preferences${instanceSuffix}`;
     }
     return `room-workbench${instanceSuffix}`;
-  }
-
-  function openInstancePicker(): void {
-    void router.push({ name: "remote-picker" });
   }
 
   onMounted(() => {
@@ -179,34 +150,6 @@
     flex: 1 1 auto;
     min-width: 0;
   }
-  .remote-instance-button {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex: none;
-    max-width: 160px;
-    min-height: 32px;
-    padding: 0 10px;
-    border: 1px solid hsl(var(--border));
-    border-radius: 6px;
-    background: hsl(var(--background));
-    color: hsl(var(--foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-  }
-  .remote-instance-button:hover {
-    background: hsl(var(--muted));
-  }
-  .remote-instance-button :deep(svg) {
-    flex: none;
-    width: 16px;
-    height: 16px;
-  }
-  .remote-instance-id {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
   main {
     flex: 1;
     min-height: 0;
@@ -222,7 +165,8 @@
     color: hsl(var(--warning));
   }
   .preferences-alert button {
-    text-decoration: underline;
+    font-weight: 500;
+    text-decoration: none;
   }
   .pairing-alert {
     display: flex;
@@ -234,12 +178,8 @@
     color: hsl(var(--foreground));
   }
   .pairing-alert a {
-    text-decoration: underline;
-  }
-  @media (max-width: 480px) {
-    .remote-instance-button {
-      max-width: 120px;
-      padding: 0 8px;
-    }
+    color: hsl(var(--primary));
+    font-weight: 500;
+    text-decoration: none;
   }
 </style>

@@ -39,7 +39,42 @@
 }
 
 .room-sidebar-panel > .room-panel-footer {
+  align-items: center;
   justify-content: flex-end;
+  gap: 8px;
+}
+
+.remote-instance-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+  text-align: left;
+}
+
+.remote-instance-button:hover {
+  background: hsl(var(--muted));
+}
+
+.remote-instance-button svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.remote-instance-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .room-resize-handle {
@@ -1767,6 +1802,15 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+.room-navigation-drawer:has(> .room-navigation-footer) > .room-sidebar {
+  padding-bottom: 12px;
+}
+.room-navigation-footer {
+  display: flex;
+  flex-shrink: 0;
+  padding: 8px 12px max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid hsl(var(--border));
 }
 .room-details-drawer .message-details-content {
   overscroll-behavior: contain;

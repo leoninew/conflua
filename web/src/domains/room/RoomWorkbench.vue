@@ -36,6 +36,7 @@
         <template v-else>
           <slot name="sidebar" :close-navigation="closeNavigation" />
           <div class="room-panel-footer">
+            <RemoteInstanceButton @mousedown.stop @touchstart.stop />
             <AppTooltip :text="t('sidebar.collapseLeft')">
               <button
                 type="button"
@@ -135,6 +136,9 @@
               </DialogClose>
             </header>
             <slot name="sidebar" :close-navigation="closeNavigation" />
+            <div v-if="remote.remoteMode.value" class="room-navigation-footer">
+              <RemoteInstanceButton @select="closeNavigation" />
+            </div>
           </DialogContent>
         </DialogPortal>
       </DialogRoot>
@@ -174,9 +178,12 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
+  import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
+  import { useRemoteContext } from "@/services/remoteContext";
   import { usePanelPreferencesStore } from "@/stores/panelPreferences";
 
   const { t } = useI18n();
+  const remote = useRemoteContext();
   const props = defineProps<{ detailsOpen: boolean }>();
   const emit = defineEmits<{ collapseDetails: [] }>();
   const initialNavigationWidth = 240;
