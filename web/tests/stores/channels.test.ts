@@ -71,7 +71,7 @@ describe("channel state", () => {
     expect(store.entryChannelId("room-2")).toBe(otherDefault.id);
   });
 
-  it("loads active channels plus recent 5 archived channels and supports backend archived search", async () => {
+  it("loads only active channels initially, lazy-loads archived channels on demand, and supports backend archived search", async () => {
     const recent = channel({
       id: "recent",
       name: "1203 Recent",
@@ -107,12 +107,20 @@ describe("channel state", () => {
       status: "active",
       signal: expect.any(AbortSignal),
     });
+    expect(fetchArchivedChannels).not.toHaveBeenCalled();
+    expect(store.archivedLoaded("room-1")).toBe(false);
+    expect(store.activeChannels("room-1").map((item) => item.id)).toEqual([DEFAULT_CHANNEL_ID]);
+    expect(store.resolveChannelId("room-1", DEFAULT_CHANNEL_ID)).toBe(DEFAULT_CHANNEL_ID);
+
+    await Promise.all([store.loadArchived("room-1"), store.loadArchived("room-1")]);
+    expect(fetchArchivedChannels).toHaveBeenCalledOnce();
     expect(fetchArchivedChannels).toHaveBeenCalledWith("room-1", {
       limit: ARCHIVED_CHANNEL_LIMIT,
       signal: expect.any(AbortSignal),
     });
-    expect(store.activeChannels("room-1").map((item) => item.id)).toEqual([DEFAULT_CHANNEL_ID]);
-    expect(store.resolveChannelId("room-1", DEFAULT_CHANNEL_ID)).toBe(DEFAULT_CHANNEL_ID);
+    expect(store.archivedLoaded("room-1")).toBe(true);
+    expect(store.archivedLoading("room-1")).toBe(false);
+    expect(store.archivedError("room-1")).toBeNull();
     expect(store.archivedChannels("room-1").map((item) => item.id)).toEqual(["recent", "archived"]);
     expect(store.archivedTotal("room-1")).toBe(10);
     expect(store.resolveChannelId("room-1", "archived")).toBe("archived");
@@ -131,6 +139,34 @@ describe("channel state", () => {
     expect(hits.map((item) => item.id)).toEqual(["recent", "older-match"]);
     expect(store.channel("room-1", "older-match")).toEqual(olderMatch);
     expect(store.archivedTotal("room-1")).toBe(10);
+  });
+
+  it("tracks archived load errors, allows retry, and skips backfill when archived list is unloaded", async () => {
+    const target = channel({ id: "arch-only", isDefault: false, status: "archived" });
+    vi.mocked(fetchChannels).mockResolvedValue([channel()]);
+    vi.mocked(fetchChannel).mockResolvedValueOnce(target);
+    vi.mocked(deleteChannel).mockResolvedValueOnce();
+    vi.mocked(fetchArchivedChannels)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ channels: [], total: 0 });
+    const store = useChannelsStore();
+
+    await store.load("room-1");
+    await store.lookup("room-1", target.id);
+    await store.remove("room-1", target.id);
+    expect(fetchArchivedChannels).not.toHaveBeenCalled();
+
+    await expect(store.loadArchived("room-1")).rejects.toThrow("offline");
+    expect(store.archivedLoaded("room-1")).toBe(false);
+    expect(store.archivedError("room-1")).not.toBeNull();
+
+    await store.loadArchived("room-1", true);
+    expect(store.archivedLoaded("room-1")).toBe(true);
+    expect(store.archivedError("room-1")).toBeNull();
+
+    store.reset("room-1");
+    expect(store.archivedLoaded("room-1")).toBe(false);
+    expect(store.archivedError("room-1")).toBeNull();
   });
 
   it("restores the selected channel per room after the store is recreated", () => {
@@ -362,6 +398,7 @@ describe("channel state", () => {
     });
     vi.mocked(unarchiveChannel).mockResolvedValue(restored);
     await store.load("room-1");
+    await store.loadArchived("room-1");
     await store.unarchive("room-1", archived.id, restored.name);
     store.remember("room-1", restored.id);
     await store.remove("room-1", "remove");
@@ -397,6 +434,7 @@ describe("channel state", () => {
     await store.load("room-1");
     await store.lookup("room-1", older.id);
     await store.load("room-1", true);
+    await store.loadArchived("room-1", true);
 
     expect(store.channel("room-1", older.id)).toEqual(older);
     await store.unarchive("room-1", older.id);
@@ -439,6 +477,7 @@ describe("channel state", () => {
 
     const store = useChannelsStore();
     await store.load("room-1");
+    await store.loadArchived("room-1");
 
     await store.remove("room-1", "arch-1");
     await store.remove("room-1", "arch-2");
@@ -503,10 +542,11 @@ describe("channel state", () => {
 
     const store = useChannelsStore();
     await store.load("room-1");
+    await store.loadArchived("room-1");
     await store.searchArchived("room-1", "Remote");
     expect(store.resolveChannelId("room-1", remoteDeleted.id)).toBe(remoteDeleted.id);
 
-    await store.load("room-1", true);
+    await store.loadArchived("room-1", true);
     expect(store.archivedTotal("room-1")).toBe(0);
     expect(store.resolveChannelId("room-1", remoteDeleted.id)).toBeUndefined();
 
@@ -550,14 +590,15 @@ describe("channel state", () => {
 
     const store = useChannelsStore();
     await store.load("room-1");
+    await store.loadArchived("room-1");
     await store.searchArchived("room-1", "Older");
     store.retainArchived("room-1", older.id);
 
-    await store.load("room-1", true);
+    await store.loadArchived("room-1", true);
     expect(store.resolveChannelId("room-1", older.id)).toBe(older.id);
     expect(store.channel("room-1", older.id)).toEqual(older);
 
-    await store.load("room-1", true);
+    await store.loadArchived("room-1", true);
     expect(store.archivedTotal("room-1")).toBe(5);
     expect(store.resolveChannelId("room-1", older.id)).toBeUndefined();
     expect(store.channel("room-1", older.id)).toBeUndefined();

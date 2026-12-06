@@ -1373,7 +1373,7 @@
     roomsStore.recentRoomId = roomId;
     channelCreateOpen.value = false;
     try {
-      await channelsStore.load(roomId, true);
+      await channelsStore.load(roomId);
     } catch {
       if (version !== loadVersion || !active.value) {
         return;

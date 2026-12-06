@@ -240,7 +240,7 @@ export default {
   },
   channel: {
     archived: "Archived",
-    archivedCount: "Archived ({count})",
+    noArchived: "No archived channels",
     filterArchived: "Search archived channels",
     noArchivedMatches: "No matching archived channels",
     archivedAtNotice: "Archived on {time}",

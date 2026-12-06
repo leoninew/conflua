@@ -90,7 +90,7 @@
           </button>
         </div>
       </VueDraggable>
-      <div v-if="archivedCount > 0" class="archived-section">
+      <div v-if="effectiveRoomId" class="archived-section">
         <button
           type="button"
           class="sidebar-list-item archived-toggle"
@@ -98,7 +98,7 @@
           @click="expanded = !expanded"
         >
           <AppIcon :name="expanded ? 'chevron-down' : 'chevron'" class="sidebar-item-icon" />
-          <span>{{ t("channel.archivedCount", { count: archivedCount }) }}</span>
+          <span>{{ t("channel.archived") }}</span>
         </button>
         <template v-if="expanded">
           <div v-if="showArchivedFilter" class="archived-filter">
@@ -114,11 +114,28 @@
               @clear="clearSearch"
             />
           </div>
-          <p v-if="searching && !displayedArchived.length" class="archived-empty" role="status">
+          <p
+            v-if="(archivedLoading || searching) && !displayedArchived.length"
+            class="archived-empty"
+            role="status"
+          >
             {{ t("common.loading") }}
           </p>
+          <div
+            v-else-if="archivedError && !displayedArchived.length"
+            class="archived-error"
+            role="alert"
+          >
+            <span>{{ translateMessage(archivedError) }}</span>
+            <button type="button" class="archived-retry" @click="retryArchived">
+              {{ t("common.retry") }}
+            </button>
+          </div>
           <p v-else-if="isFiltering && !displayedArchived.length" class="archived-empty">
             {{ t("channel.noArchivedMatches") }}
+          </p>
+          <p v-else-if="archivedLoaded && !displayedArchived.length" class="archived-empty">
+            {{ t("channel.noArchived") }}
           </p>
           <RouterLink
             v-for="item in displayedArchived"
@@ -155,6 +172,7 @@
   import AppInput from "@/components/AppInput.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
+  import { translateMessage } from "@/i18n";
   import {
     channelIconName,
     channelWorktreeTooltip,
@@ -186,12 +204,22 @@
   const effectiveRoomId = computed(
     () => props.roomId ?? props.defaultChannel?.roomId ?? props.archivedChannels[0]?.roomId,
   );
+  const archivedLoaded = computed(() =>
+    effectiveRoomId.value ? channelsStore.archivedLoaded(effectiveRoomId.value) : false,
+  );
+  const archivedLoading = computed(() =>
+    effectiveRoomId.value ? channelsStore.archivedLoading(effectiveRoomId.value) : false,
+  );
+  const archivedError = computed(() =>
+    effectiveRoomId.value ? channelsStore.archivedError(effectiveRoomId.value) : null,
+  );
   const archivedCount = computed(() =>
     Math.max(props.archivedTotal ?? 0, props.archivedChannels.length),
   );
   const isFiltering = computed(() => filter.value.trim().length > 0);
   const showArchivedFilter = computed(
-    () => archivedCount.value > ARCHIVED_CHANNEL_LIMIT || isFiltering.value,
+    () =>
+      (archivedLoaded.value && archivedCount.value > ARCHIVED_CHANNEL_LIMIT) || isFiltering.value,
   );
   const currentArchivedChannel = computed(() => {
     const roomId = effectiveRoomId.value;
@@ -287,6 +315,23 @@
     }, 200);
   });
 
+  function retryArchived(): void {
+    const roomId = effectiveRoomId.value;
+    if (roomId) {
+      void channelsStore.loadArchived(roomId, true).catch(() => {});
+    }
+  }
+
+  watch(
+    () => [expanded.value, effectiveRoomId.value] as const,
+    ([isExpanded, roomId]) => {
+      if (isExpanded && roomId) {
+        void channelsStore.loadArchived(roomId).catch(() => {});
+      }
+    },
+    { immediate: true },
+  );
+
   watch(effectiveRoomId, () => {
     clearSearch();
     expanded.value = Boolean(currentArchivedChannel.value);
@@ -351,6 +396,23 @@
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
+  }
+  .archived-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px 4px 28px;
+    color: hsl(var(--destructive));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .archived-retry {
+    padding: 0;
+    color: hsl(var(--primary));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 500;
   }
   .channel-item {
     text-decoration: none;

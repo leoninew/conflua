@@ -239,7 +239,7 @@ export default {
   },
   channel: {
     archived: "已归档",
-    archivedCount: "已归档 ({count})",
+    noArchived: "暂无归档频道",
     filterArchived: "搜索归档频道",
     noArchivedMatches: "未找到匹配的归档频道",
     archivedAtNotice: "归档于 {time}",
