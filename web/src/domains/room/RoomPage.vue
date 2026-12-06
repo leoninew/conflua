@@ -255,6 +255,7 @@
         :ready="true"
         :catalog="capabilities.catalog.value"
         :skill-descriptions="skillDescriptions"
+        @ensure-capabilities="capabilities.ensureLoaded"
         @refresh-capabilities="capabilities.refresh"
         @send="sendMessage"
         @cancel-reply="cancelReply"
@@ -874,6 +875,20 @@
   const capabilities = useRoomCapabilities(
     () => roomsStore.rooms.find((room) => room.id === currentRoomId.value),
     () => liveChannelId.value,
+  );
+  watch(
+    () =>
+      liveChannelId.value &&
+      (visibleMessages.value.some((message) => (message.capabilities?.length ?? 0) > 0) ||
+        (drafts.value[composerScope.value]?.capabilities?.length ?? 0) > 0)
+        ? liveChannelId.value
+        : undefined,
+    (channelId) => {
+      if (channelId) {
+        capabilities.ensureLoaded();
+      }
+    },
+    { immediate: true },
   );
   const skillDescriptions = computed(
     () => new Map(capabilities.catalog.value.skills.map((skill) => [skill.id, skill.description])),

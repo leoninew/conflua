@@ -310,6 +310,7 @@
   const emit = defineEmits<{
     send: [message: MessageDraft];
     cancelReply: [];
+    ensureCapabilities: [];
     refreshCapabilities: [];
   }>();
 
@@ -404,6 +405,20 @@
       )
       .map((option, index) => ({ ...option, index }));
   });
+  const skillQueryActive = computed(
+    () =>
+      (pickerOpen.value && !memberPicker.value) ||
+      Boolean(props.ready && !props.sending && query.value?.kind === "skill"),
+  );
+  watch(
+    skillQueryActive,
+    (active) => {
+      if (active) {
+        emit("ensureCapabilities");
+      }
+    },
+    { immediate: true },
+  );
   watch(options, () => {
     activeIndex.value = 0;
   });

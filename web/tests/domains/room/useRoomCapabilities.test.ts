@@ -41,36 +41,70 @@ describe("room skill loading", () => {
     return result;
   }
 
-  it("preloads skills, isolates the room catalog and refreshes explicitly", async () => {
+  it("loads skills lazily on ensureLoaded, isolates the room catalog, and refreshes explicitly", async () => {
     const { room, capabilities } = setup();
     await setImmediate();
+    expect(fetchRoomSkills).not.toHaveBeenCalled();
+
+    capabilities.ensureLoaded();
+    await setImmediate();
     expect(fetchRoomSkills).toHaveBeenCalledTimes(1);
+    expect(capabilities.catalog.value.skills).toHaveLength(3);
+
+    // Calling ensureLoaded again while cache is warm does not refetch
+    capabilities.ensureLoaded();
+    await setImmediate();
+    expect(fetchRoomSkills).toHaveBeenCalledTimes(1);
+
     room.value = { ...room.value, id: "same-project" };
+    await setImmediate();
+    expect(fetchRoomSkills).toHaveBeenCalledTimes(1);
+    expect(capabilities.catalog.value.skills).toEqual([]);
+
+    capabilities.ensureLoaded();
     await setImmediate();
     expect(fetchRoomSkills).toHaveBeenCalledTimes(2);
     expect(capabilities.catalog.value.skills).toHaveLength(3);
+
     capabilities.refresh();
     await setImmediate();
     expect(fetchRoomSkills).toHaveBeenCalledTimes(3);
     expect(vi.mocked(fetchRoomSkills).mock.calls[2].slice(0, 2)).toEqual(["same-project", true]);
   });
 
-  it("loads the current project catalog when the room changes", async () => {
+  it("clears the catalog on room change and loads the new room only when requested", async () => {
     const { room, capabilities } = setup();
+    capabilities.ensureLoaded();
     await setImmediate();
+    expect(capabilities.catalog.value.skills).toHaveLength(3);
+
     vi.mocked(fetchRoomSkills).mockResolvedValueOnce({ skills: [], errors: [] });
     room.value = { ...room.value, id: "other", workspacePath: "D:/other" };
     await setImmediate();
+    expect(fetchRoomSkills).toHaveBeenCalledTimes(1);
+    expect(capabilities.catalog.value.skills).toEqual([]);
+    expect(capabilities.catalog.value.skillsLoading).toBe(false);
+
+    capabilities.ensureLoaded();
+    await setImmediate();
+    expect(fetchRoomSkills).toHaveBeenCalledTimes(2);
     expect(capabilities.catalog.value.skills).toEqual([]);
     expect(capabilities.catalog.value.skillsLoading).toBe(false);
   });
 
-  it("keeps catalogs separate per channel and reuses that channel's cached result", async () => {
+  it("keeps catalogs separate per channel and automatically hydrates a cached channel on return", async () => {
     const { channel, capabilities } = setup();
+    capabilities.ensureLoaded();
     await setImmediate();
     vi.mocked(fetchRoomSkills).mockResolvedValueOnce({ skills: [], errors: [] });
     channel.value = "channel-other";
     await setImmediate();
+    expect(fetchRoomSkills).toHaveBeenCalledTimes(1);
+    expect(capabilities.catalog.value.skills).toEqual([]);
+
+    capabilities.ensureLoaded();
+    await setImmediate();
+    expect(fetchRoomSkills).toHaveBeenCalledTimes(2);
     expect(capabilities.catalog.value.skills).toEqual([]);
 
     channel.value = "channel-default";
@@ -80,28 +114,38 @@ describe("room skill loading", () => {
     expect(capabilities.catalog.value.skills).toHaveLength(3);
   });
 
-  it("reloads a channel catalog when its workspace path changes", async () => {
+  it("invalidates cached skills when the workspace path changes and reloads on next request", async () => {
     const { room, capabilities } = setup();
+    capabilities.ensureLoaded();
     await setImmediate();
     vi.mocked(fetchRoomSkills).mockResolvedValueOnce({ skills: [], errors: [] });
     room.value = { ...room.value, workspacePath: "D:/changed" };
     await setImmediate();
+    expect(fetchRoomSkills).toHaveBeenCalledTimes(1);
+    expect(capabilities.catalog.value.skills).toEqual([]);
 
+    capabilities.ensureLoaded();
+    await setImmediate();
     expect(fetchRoomSkills).toHaveBeenCalledTimes(2);
     expect(capabilities.catalog.value.skills).toEqual([]);
   });
 
-  it("pauses read requests while inactive and reloads on resume", async () => {
-    const { room, capabilities } = setup();
+  it("only reloads on resume when capabilities were already requested", async () => {
+    const { capabilities } = setup();
     await setImmediate();
     capabilities.pause();
-    room.value = { ...room.value, id: "other", workspacePath: "D:/other" };
+    capabilities.resume();
+    await setImmediate();
+    expect(fetchRoomSkills).not.toHaveBeenCalled();
+
+    capabilities.ensureLoaded();
     await setImmediate();
     expect(fetchRoomSkills).toHaveBeenCalledTimes(1);
+
+    capabilities.pause();
     capabilities.resume();
     await setImmediate();
     expect(fetchRoomSkills).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(fetchRoomSkills).mock.calls[1][0]).toBe("other");
   });
 
   it("keeps partial skill results distinct from failure and allows an explicit retry", async () => {
@@ -110,6 +154,7 @@ describe("room skill loading", () => {
       errors: [{ code: "skill_load_failed", error: "部分技能加载失败" }],
     });
     const { capabilities } = setup();
+    capabilities.ensureLoaded();
     await setImmediate();
     expect(capabilities.catalog.value.skills).toHaveLength(3);
     expect(capabilities.catalog.value.issues).toEqual([{ key: "errors.skill_load_failed" }]);
