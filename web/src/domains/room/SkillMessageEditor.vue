@@ -792,6 +792,7 @@
     content: attr(data-placeholder);
     position: absolute;
     color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-body);
     pointer-events: none;
   }
   .skill-message-editor :deep(.editor-reference) {
@@ -866,9 +867,11 @@
     }
   }
 
-  @media (max-width: 720px) {
-    .skill-message-editor :deep(.tiptap) {
-      font-size: 16px;
+  @supports (-webkit-touch-callout: none) {
+    @media (max-width: 720px) {
+      .skill-message-editor :deep(.tiptap) {
+        font-size: 16px;
+      }
     }
   }
 </style>
