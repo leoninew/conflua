@@ -87,22 +87,24 @@ export function subscribeRoomEvents(
     status?.("reconnecting");
     timer = setTimeout(() => {
       timer = undefined;
-      void connect();
+      void connect(true);
     }, 1000);
   }
 
-  async function connect(): Promise<void> {
+  async function connect(recover = false): Promise<void> {
     const currentGeneration = ++generation;
     try {
-      await chain;
-      let page: RoomEventPage;
-      do {
-        page = await fetchRoomEvents(roomId, afterEventId, controller.signal, channelId);
+      if (recover) {
+        await chain;
         if (stopped) {
           return;
         }
-        await consume(page);
-      } while (!stopped && page.hasMore && !page.resyncRequired);
+        let page: RoomEventPage;
+        do {
+          page = await fetchRoomEvents(roomId, afterEventId, controller.signal, channelId);
+          await consume(page);
+        } while (!stopped && page.hasMore && !page.resyncRequired);
+      }
       if (stopped) {
         return;
       }

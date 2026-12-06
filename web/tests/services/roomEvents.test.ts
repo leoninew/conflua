@@ -53,18 +53,11 @@ describe("roomEvents remote mode & revocation", () => {
     vi.resetAllMocks();
   });
 
-  it("attaches ?instance= to WS URL in remote mode and omits it in local mode", async () => {
-    vi.mocked(fetchRoomEvents).mockResolvedValue({
-      events: [],
-      nextEventId: 10,
-      hasMore: false,
-      resyncRequired: false,
-    });
-
+  it("connects directly with the supplied cursor and only adds ?instance= in remote mode", async () => {
     const stopLocal = subscribeRoomEvents("room-1", 5, async () => {}, undefined, "ch-1");
     await vi.advanceTimersByTimeAsync(0);
     expect(FakeWebSocket.instances[0].url.toString()).toBe(
-      "wss://gate.example/api/channel/ch-1/event/stream?after_event_id=10",
+      "wss://gate.example/api/channel/ch-1/event/stream?after_event_id=5",
     );
     stopLocal();
 
@@ -72,68 +65,79 @@ describe("roomEvents remote mode & revocation", () => {
     const stopRemote = subscribeRoomEvents("room-1", 5, async () => {}, undefined, "ch-1");
     await vi.advanceTimersByTimeAsync(0);
     expect(FakeWebSocket.instances[1].url.toString()).toBe(
-      "wss://gate.example/api/channel/ch-1/event/stream?after_event_id=10&instance=pc-home-01",
+      "wss://gate.example/api/channel/ch-1/event/stream?after_event_id=5&instance=pc-home-01",
     );
+    expect(fetchRoomEvents).not.toHaveBeenCalled();
     stopRemote();
   });
 
-  it("stops reconnecting immediately on grant_revoked while retrying on instance_offline", async () => {
+  it("retries an offline HTTP backfill after a WS disconnect and reconnects at the recovered cursor", async () => {
     enableRemoteMode("pc-home-01");
-    const revokedCodes: string[] = [];
-    const unsubscribe = onRemoteRevoked((code) => revokedCodes.push(code));
-    const statuses: string[] = [];
+    const revoked = vi.fn();
+    const unsubscribe = onRemoteRevoked(revoked);
+    const firstPage = { events: [], nextEventId: 4, hasMore: false, resyncRequired: false };
+    const backfill = { ...firstPage, nextEventId: 6, hasMore: true };
+    const lastPage = { ...firstPage, nextEventId: 8 };
+    const fetch = vi
+      .mocked(fetchRoomEvents)
+      .mockRejectedValueOnce(
+        new ApiClientError("Offline", "http_error", { status: 503, code: "instance_offline" }),
+      )
+      .mockResolvedValueOnce(backfill)
+      .mockResolvedValueOnce(lastPage);
+    const apply = vi.fn(async () => {});
+    const status = vi.fn();
+    const stop = subscribeRoomEvents("room-1", 1, apply, status, "ch-1");
+    await vi.advanceTimersByTimeAsync(0);
+    const initialSocket = FakeWebSocket.instances[0];
+    initialSocket.onmessage?.(new MessageEvent("message", { data: JSON.stringify(firstPage) }));
+    initialSocket.onclose?.({ code: 1006 } as CloseEvent);
+    expect(status).toHaveBeenLastCalledWith("reconnecting");
 
-    vi.mocked(fetchRoomEvents).mockRejectedValueOnce(
-      new ApiClientError("Offline", "http_error", { status: 503, code: "instance_offline" }),
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(revoked).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetch.mock.calls.map(([, cursor]) => cursor)).toEqual([4, 4, 6]);
+    expect(apply.mock.calls).toEqual([[firstPage], [backfill], [lastPage]]);
+    expect(FakeWebSocket.instances[1].url.toString()).toBe(
+      "wss://gate.example/api/channel/ch-1/event/stream?after_event_id=8&instance=pc-home-01",
     );
-
-    const stopOffline = subscribeRoomEvents(
-      "room-1",
-      1,
-      async () => {},
-      (state) => statuses.push(state),
-      "ch-1",
-    );
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(statuses).toContain("reconnecting");
-    expect(revokedCodes).toEqual([]);
-    stopOffline();
-
-    statuses.length = 0;
-    vi.mocked(fetchRoomEvents).mockRejectedValueOnce(
-      new ApiClientError("Revoked", "http_error", { status: 401, code: "grant_revoked" }),
-    );
-    const stopRevoked = subscribeRoomEvents(
-      "room-1",
-      1,
-      async () => {},
-      (state) => statuses.push(state),
-      "ch-1",
-    );
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(revokedCodes).toEqual(["grant_revoked"]);
-    expect(statuses).not.toContain("reconnecting");
-
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(fetchRoomEvents).toHaveBeenCalledTimes(2);
-
-    stopRevoked();
+    stop();
     unsubscribe();
   });
 
-  it("stops immediately when WebSocket closes with 4401 grant_revoked", async () => {
+  it("stops retrying when HTTP backfill reports grant_revoked", async () => {
+    enableRemoteMode("pc-home-01");
+    const revoked = vi.fn();
+    const unsubscribe = onRemoteRevoked(revoked);
+    vi.mocked(fetchRoomEvents).mockRejectedValueOnce(
+      new ApiClientError("Revoked", "http_error", { status: 401, code: "grant_revoked" }),
+    );
+    const stop = subscribeRoomEvents("room-1", 1, async () => {}, undefined, "ch-1");
+    await vi.advanceTimersByTimeAsync(0);
+    FakeWebSocket.instances[0].onclose?.({ code: 1006 } as CloseEvent);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(revoked).toHaveBeenCalledWith("grant_revoked");
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetchRoomEvents).toHaveBeenCalledOnce();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    stop();
+    unsubscribe();
+  });
+
+  it.each([
+    { code: 4401, reason: "" },
+    { code: 1008, reason: "grant_revoked" },
+  ])("stops immediately on WS close $code with reason '$reason'", async (close) => {
     enableRemoteMode("pc-home-01");
     const revokedCodes: string[] = [];
     const unsubscribe = onRemoteRevoked((code) => revokedCodes.push(code));
-    vi.mocked(fetchRoomEvents).mockResolvedValue({
-      events: [],
-      nextEventId: 5,
-      hasMore: false,
-      resyncRequired: false,
-    });
-
     const statuses: string[] = [];
     const stop = subscribeRoomEvents(
       "room-1",
@@ -144,16 +148,13 @@ describe("roomEvents remote mode & revocation", () => {
     );
     await vi.advanceTimersByTimeAsync(0);
 
-    FakeWebSocket.instances[0].onclose?.({
-      code: 4401,
-      reason: "grant_revoked",
-      wasClean: true,
-    } as CloseEvent);
+    FakeWebSocket.instances[0].onclose?.(close as CloseEvent);
 
     expect(revokedCodes).toEqual(["grant_revoked"]);
     expect(statuses).not.toContain("reconnecting");
     await vi.advanceTimersByTimeAsync(5000);
-    expect(fetchRoomEvents).toHaveBeenCalledTimes(1);
+    expect(fetchRoomEvents).not.toHaveBeenCalled();
+    expect(FakeWebSocket.instances).toHaveLength(1);
 
     stop();
     unsubscribe();
