@@ -100,4 +100,49 @@ describe("task panel state", () => {
     await vi.waitFor(() => expect(state.tasks.value).toEqual([next]));
     state.dispose();
   });
+
+  it("defers loading until enabled, avoids redundant tab switches, and respects markStale", async () => {
+    const channelId = ref("channel-1");
+    const enabled = ref(false);
+    const first = taskFixture(1, { channelId: "channel-1" });
+    const updated = taskFixture(2, { channelId: "channel-1", status: "done" });
+    const secondChannel = taskFixture(3, { channelId: "channel-2" });
+    vi.mocked(fetchTasks)
+      .mockResolvedValueOnce([first])
+      .mockResolvedValueOnce([updated])
+      .mockResolvedValueOnce([secondChannel]);
+
+    const state = useChannelTasks(() => channelId.value, { enabled: () => enabled.value });
+    expect(fetchTasks).not.toHaveBeenCalled();
+
+    state.markStale();
+    expect(fetchTasks).not.toHaveBeenCalled();
+
+    enabled.value = true;
+    await vi.waitFor(() => expect(state.tasks.value).toEqual([first]));
+    expect(fetchTasks).toHaveBeenCalledTimes(1);
+
+    // Toggling off and back on without markStale does not refetch
+    enabled.value = false;
+    enabled.value = true;
+    expect(fetchTasks).toHaveBeenCalledTimes(1);
+
+    // Marking stale while disabled defers refresh until re-enabled
+    enabled.value = false;
+    state.markStale();
+    expect(fetchTasks).toHaveBeenCalledTimes(1);
+    enabled.value = true;
+    await vi.waitFor(() => expect(state.tasks.value).toEqual([updated]));
+    expect(fetchTasks).toHaveBeenCalledTimes(2);
+
+    // Switching channel while disabled clears tasks and waits until enabled
+    enabled.value = false;
+    channelId.value = "channel-2";
+    expect(state.tasks.value).toEqual([]);
+    expect(fetchTasks).toHaveBeenCalledTimes(2);
+    enabled.value = true;
+    await vi.waitFor(() => expect(state.tasks.value).toEqual([secondChannel]));
+    expect(fetchTasks).toHaveBeenCalledTimes(3);
+    state.dispose();
+  });
 });

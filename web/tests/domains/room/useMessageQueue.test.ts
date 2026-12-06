@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { effectScope, nextTick } from "vue";
+import { effectScope, nextTick, ref } from "vue";
 
 import { useMessageQueue } from "@/domains/room/useMessageQueue";
 import { deleteQueueMessage, fetchMessageQueue } from "@/services/roomApi";
@@ -303,5 +303,61 @@ describe("message queue", () => {
     await queue.remove("message");
     expect(fetchQueue).not.toHaveBeenCalled();
     expect(deleteMessage).not.toHaveBeenCalled();
+  });
+
+  it("defers queue refreshes while disabled and reloads when visible again if dirty", async () => {
+    const effects = effectScope();
+    const enabled = ref(false);
+    const queue = useMessageQueue(
+      () => "room",
+      () => ({}),
+      () => "channel",
+      () => enabled.value,
+    );
+    const cursor = effects.run(queue.followEvents)!;
+    fetchQueue.mockResolvedValue(page());
+    try {
+      cursor.resume(10);
+      await nextTick();
+      expect(fetchQueue).not.toHaveBeenCalled();
+
+      cursor.advance({
+        nextEventId: 11,
+        hasMore: false,
+        resyncRequired: false,
+        events: [{ eventId: 11, kind: "delivery", entityId: "d1", messageId: "m1" }],
+      });
+      await nextTick();
+      expect(fetchQueue).not.toHaveBeenCalled();
+
+      enabled.value = true;
+      await nextTick();
+      expect(fetchQueue).toHaveBeenCalledTimes(1);
+
+      // Hiding and re-showing without new queue events avoids redundant requests
+      enabled.value = false;
+      await nextTick();
+      enabled.value = true;
+      await nextTick();
+      expect(fetchQueue).toHaveBeenCalledTimes(1);
+
+      // A delivery event while hidden marks dirty and triggers refresh upon becoming visible
+      enabled.value = false;
+      await nextTick();
+      cursor.advance({
+        nextEventId: 12,
+        hasMore: false,
+        resyncRequired: false,
+        events: [{ eventId: 12, kind: "delivery", entityId: "d2", messageId: "m2" }],
+      });
+      await nextTick();
+      expect(fetchQueue).toHaveBeenCalledTimes(1);
+
+      enabled.value = true;
+      await nextTick();
+      expect(fetchQueue).toHaveBeenCalledTimes(2);
+    } finally {
+      effects.stop();
+    }
   });
 });

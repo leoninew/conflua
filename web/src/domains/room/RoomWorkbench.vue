@@ -173,7 +173,7 @@
     SplitterPanel,
     SplitterResizeHandle,
   } from "reka-ui";
-  import { nextTick, onBeforeUnmount, onDeactivated, ref, watch } from "vue";
+  import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -185,7 +185,10 @@
   const { t } = useI18n();
   const remote = useRemoteContext();
   const props = defineProps<{ detailsOpen: boolean }>();
-  const emit = defineEmits<{ collapseDetails: [] }>();
+  const emit = defineEmits<{
+    collapseDetails: [];
+    detailsVisibilityChange: [visible: boolean];
+  }>();
   const initialNavigationWidth = 240;
   const initialDetailsWidth = 300;
   const panelPreferences = usePanelPreferencesStore();
@@ -196,8 +199,21 @@
   const compactQuery = window.matchMedia("(max-width: 1150px)");
   const mobile = ref(mobileQuery.matches);
   const compact = ref(compactQuery.matches);
+  const detailsVisible = computed(() =>
+    compact.value
+      ? props.detailsOpen
+      : !(detailsPanel.value?.isCollapsed ?? panelPreferences.collapsed.details),
+  );
   let previousDetailsFocus: HTMLElement | null = null;
   let changingViewport = false;
+
+  watch(
+    detailsVisible,
+    (visible) => {
+      emit("detailsVisibilityChange", visible);
+    },
+    { immediate: true },
+  );
 
   function syncViewport(): void {
     if (mobile.value === mobileQuery.matches && compact.value === compactQuery.matches) {

@@ -13,7 +13,12 @@
       <AppButton @click="roomsStore.createOpen = true">{{ t("room.create") }}</AppButton>
     </template>
   </div>
-  <RoomWorkbench v-else :details-open="drawerOpen" @collapse-details="drawerOpen = false">
+  <RoomWorkbench
+    v-else
+    :details-open="drawerOpen"
+    @collapse-details="drawerOpen = false"
+    @details-visibility-change="detailsVisible = $event"
+  >
     <template #sidebar="{ closeNavigation }">
       <aside class="room-sidebar" :aria-label="t('room.navigation')">
         <ChannelBar
@@ -599,7 +604,6 @@
   const toasts = useToastsStore();
   const currentRoomId = ref<string>();
   const currentChannelId = ref<string>();
-  const taskRevision = ref(0);
   const channelCreateOpen = ref(false);
   const snapshot = computed(() =>
     currentRoomId.value && currentChannelId.value
@@ -673,16 +677,18 @@
     loadError: taskLoadError,
     writeError: taskWriteError,
     refresh: refreshTasks,
+    markStale: markTasksStale,
     mutate: mutateTasks,
     dispose: disposeTasks,
-  } = useChannelTasks(() => taskChannelId.value);
+  } = useChannelTasks(() => taskChannelId.value, {
+    enabled: () => activeMainTab.value === "tasks",
+  });
   const taskDialog = ref<TaskDialog>();
   const tasksById = computed(() => new Map(tasks.value.map((task) => [task.id, task])));
   const selectedTask = computed(() => {
     const target = detailTarget.value;
     return target?.kind === "task" ? tasksById.value.get(target.id) : undefined;
   });
-  watch(taskRevision, () => refreshTasks());
   watch(taskChannelId, () => {
     taskDialog.value = undefined;
   });
@@ -731,10 +737,19 @@
       roomsStore.syncMetadata(metadata, channelId);
     },
   );
+  const detailsVisible = ref(false);
+  const queueEnabled = computed(
+    () =>
+      active.value &&
+      detailsVisible.value &&
+      activeMainTab.value !== "tasks" &&
+      !isArchivedChannel.value,
+  );
   const messageQueue = useMessageQueue(
     () => (active.value ? currentRoomId.value : undefined),
     () => queueScope.value,
     () => liveChannelId.value,
+    () => queueEnabled.value,
   );
   const queueCursor = messageQueue.followEvents();
   const {
@@ -1026,7 +1041,7 @@
         }
         const events = page.events.filter((event) => event.eventId > current.eventId);
         if (tasksChanged(events)) {
-          taskRevision.value++;
+          markTasksStale();
         }
         if (!events.length) {
           queueCursor.advance(page);
@@ -1131,7 +1146,7 @@
   }
 
   async function loadRoom(
-    options: { beforeSeq?: number; preservePosition?: boolean } = {},
+    options: { beforeSeq?: number; preservePosition?: boolean; initial?: boolean } = {},
   ): Promise<boolean> {
     const roomId = currentRoomId.value;
     const channelId = currentChannelId.value;
@@ -1164,7 +1179,9 @@
       }
       const position = previous ? timeline.value?.capturePosition() : undefined;
       roomsStore.sync(previous ? mergeRefreshedSnapshot(previous, result) : result, channelId);
-      taskRevision.value++;
+      if (!options.initial) {
+        markTasksStale();
+      }
       loadedQueryKey.value = queryKey;
       roomPanel.syncMessages(result.messages);
       if (position) {
@@ -1454,7 +1471,7 @@
     messageQueue.reset();
     replyTo.value = undefined;
     openDraft(scope);
-    if (!(await loadRoom())) {
+    if (!(await loadRoom({ initial: true }))) {
       return;
     }
     await nextTick();

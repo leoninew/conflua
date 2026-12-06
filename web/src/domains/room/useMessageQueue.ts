@@ -15,6 +15,7 @@ export function useMessageQueue(
   roomId: () => string | undefined,
   scope: () => MessageQueueScope,
   channelId: () => string | undefined,
+  enabled: () => boolean = () => true,
 ) {
   const messages = ref<RoomMessage[]>([]);
   const hasMore = ref(false);
@@ -46,21 +47,41 @@ export function useMessageQueue(
   function followEvents() {
     const revision = ref(0);
     let eventCursor: number | undefined;
+    let loaded = false;
+    let dirty = false;
     watch([() => scope().memberId, revision], ([member], [previousMember]) => {
       if (member !== previousMember) {
         reset();
+        loaded = false;
+        dirty = true;
       }
       if (eventCursor !== undefined && roomId() && channelId()) {
+        if (enabled()) {
+          loaded = true;
+          dirty = false;
+          void refresh();
+        } else {
+          dirty = true;
+        }
+      }
+    });
+    watch(enabled, (active) => {
+      if (active && eventCursor !== undefined && (!loaded || dirty) && roomId() && channelId()) {
+        loaded = true;
+        dirty = false;
         void refresh();
       }
     });
     return {
       reset() {
         eventCursor = undefined;
+        loaded = false;
+        dirty = false;
       },
       resume(snapshotEventId: number) {
         if (eventCursor === undefined) {
           eventCursor = snapshotEventId;
+          dirty = true;
           revision.value++;
         }
         return Math.min(eventCursor, snapshotEventId);
@@ -70,6 +91,7 @@ export function useMessageQueue(
           return;
         }
         if (queueChangedSince(page.events, eventCursor)) {
+          dirty = true;
           revision.value++;
         }
         eventCursor = Math.max(eventCursor, page.nextEventId);
@@ -84,6 +106,9 @@ export function useMessageQueue(
   }
 
   async function refresh(): Promise<void> {
+    if (!enabled()) {
+      return;
+    }
     const currentRoom = roomId();
     if (!currentRoom) {
       return;
