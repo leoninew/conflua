@@ -9,12 +9,14 @@
           :aria-pressed="statusFilter === option.value"
           @click="statusFilter = option.value"
         >
-          {{ option.label }} · {{ option.count }}
+          {{ option.label }}
         </button>
       </div>
       <div class="task-view-switch" role="group" :aria-label="t('tasks.viewMode')">
         <button
           type="button"
+          :aria-label="t('tasks.viewList')"
+          :title="t('tasks.viewList')"
           :aria-pressed="viewMode === 'list'"
           @click="panelPreferences.setTaskView('list')"
         >
@@ -23,6 +25,8 @@
         </button>
         <button
           type="button"
+          :aria-label="t('tasks.viewDag')"
+          :title="t('tasks.viewDag')"
           :aria-pressed="viewMode === 'dag'"
           @click="panelPreferences.setTaskView('dag')"
         >
@@ -284,11 +288,10 @@
     () => new Map(props.members.map((member) => [member.id, displayMemberName(member, member.id)])),
   );
   const filters = computed(() => [
-    { value: "all" as const, label: t("tasks.all"), count: props.tasks.length },
+    { value: "all" as const, label: t("tasks.all") },
     ...taskStatuses.map((value) => ({
       value,
       label: t(`tasks.states.${value}`),
-      count: props.tasks.filter((task) => task.status === value).length,
     })),
   ]);
   const rows = computed(() =>
@@ -675,17 +678,30 @@
   }
   @media (max-width: 720px) {
     .task-filter-bar {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 4px;
-      padding-block: 4px;
+      gap: 6px;
+      padding: 4px 8px;
     }
     .task-filters {
-      flex: none;
-      width: 100%;
       scrollbar-width: none;
     }
     .task-filters::-webkit-scrollbar {
+      display: none;
+    }
+    .task-filters button {
+      min-height: 32px;
+      padding: 4px 8px;
+    }
+    .task-view-switch button {
+      justify-content: center;
+      width: 32px;
+      height: 32px;
+      padding: 0;
+    }
+    .task-view-switch button svg {
+      width: 15px;
+      height: 15px;
+    }
+    .task-view-switch button span {
       display: none;
     }
     .task-tree,
@@ -739,7 +755,6 @@
     .task-row .icon-button {
       width: 36px;
     }
-    .task-filter-bar button,
     .task-row button {
       min-width: 36px;
       min-height: 36px;
