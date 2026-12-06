@@ -53,7 +53,7 @@ check:
 	cd web && $(PNPM) run $(WEB_FORMAT_SCRIPT)
 
 test:
-	uv run --locked --no-sync pytest
+	uv run --locked --no-sync pytest tests/unit
 	cd web && $(PNPM) run test
 
 web:

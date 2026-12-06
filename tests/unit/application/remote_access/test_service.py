@@ -1,4 +1,3 @@
-import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
@@ -188,29 +187,9 @@ def test_pairing_approval_prevents_duplicates_rejects_expired_and_keeps_token_ou
         assert service.register_pair_request(pending_exp) is True
         assert len(service.get_snapshot().pending_pairings) == 2
 
-        # Concurrent approval race on pair_ok: exactly one wins
-        results: list[object] = []
-        barrier = threading.Barrier(4)
-
-        def try_approve() -> None:
-            barrier.wait(timeout=5)
-            try:
-                results.append(service.approve_pairing("pair_ok"))
-            except PairingAlreadyDecidedError as exc:
-                results.append(exc)
-
-        workers = [threading.Thread(target=try_approve) for _ in range(4)]
-        for w in workers:
-            w.start()
-        for w in workers:
-            w.join(timeout=5)
-
-        successes = [r for r in results if not isinstance(r, Exception)]
-        already = [r for r in results if isinstance(r, PairingAlreadyDecidedError)]
-        assert len(successes) == 1
-        assert len(already) == 3
-
-        approved = successes[0]
+        approved = service.approve_pairing("pair_ok")
+        with pytest.raises(PairingAlreadyDecidedError):
+            service.approve_pairing("pair_ok")
         assert isinstance(approved, PairingApprovalResult)
         assert approved.approved is True
         assert approved.grant is not None

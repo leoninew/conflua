@@ -7,4 +7,4 @@
 
 禁止添加 HTTP、WebSocket、CLI、MCP 接口测试，包括 `TestClient` 和协议替身。禁止启动外部子进程、访问网络、运行 Git、执行打包或端到端流程。领域规则和应用编排在 `tests/unit/` 使用局部替身验证。禁止专门构造非法输入、冲突或故障来断言拒绝和错误响应。
 
-持久层集成测试仅使用内存 SQLite（`:memory:`），禁止创建任何磁盘数据库文件或连接真实 PostgreSQL。夹具保持独立且最小。全目录用例执行耗时须少于 1 秒，合计 pytest 的准备、执行和清理阶段。用例标记为 `integration`，随默认 `pytest` 和 `make test` 执行。单独运行时使用 `uv run --locked pytest tests/integration`。
+持久层集成测试仅使用内存 SQLite（`:memory:`），禁止创建任何磁盘数据库文件或连接真实 PostgreSQL。夹具保持独立且最小。全目录用例执行耗时须少于 1 秒，合计 pytest 的准备、执行和清理阶段。用例标记为 `integration`，不随默认 `pytest` 和 `make test` 执行，按需使用 `uv run --locked pytest tests/integration` 单独运行。

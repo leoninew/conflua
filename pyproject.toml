@@ -75,11 +75,14 @@ indent-style = "space"
 line-ending = "lf"
 
 [tool.pytest.ini_options]
-testpaths = ["tests/unit", "tests/integration"]
+testpaths = ["tests/unit"]
 python_files = ["test_*.py"]
 pythonpath = ["src", "tests"]
 addopts = "-ra"
-markers = ["integration: minimal persistence-only SQL and schema alignment checks"]
+markers = [
+  "integration: minimal persistence-only SQL and schema alignment checks",
+  "thread: backend concurrency and race-condition tests",
+]
 
 [tool.mypy]
 python_version = "3.12"

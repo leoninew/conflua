@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from dataclasses import replace
 from threading import Event, Thread
 from typing import Any, TextIO
@@ -461,47 +461,6 @@ def test_serialized_prompt_waits_without_submitting_again() -> None:
 
     rpc.prompt_futures[0].set_result({"stopReason": "end_turn"})
     assert session.submit_prompt(blocks, allow_busy=False) == "acp-2"
-
-
-def test_serialized_prompt_defers_during_write_and_cancel_waits_for_registration(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session, rpc = _open_session([])
-    writing = Event()
-    finish_write = Event()
-    send_request = rpc.send_request
-    notify = rpc.notify
-
-    def send(method: str, params: dict[str, Any]) -> tuple[int, Future[dict[str, Any]]]:
-        writing.set()
-        assert finish_write.wait(3)
-        return send_request(method, params)
-
-    def cancel_prompt(method: str, params: dict[str, Any]) -> None:
-        notify(method, params)
-        rpc.prompt_futures[0].set_result({"stopReason": "cancelled"})
-
-    monkeypatch.setattr(rpc, "send_request", send)
-    monkeypatch.setattr(rpc, "notify", cancel_prompt)
-    blocks = [{"type": "text", "text": "Message"}]
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        submitted = executor.submit(session.submit_prompt, blocks, allow_busy=False)
-        try:
-            assert writing.wait(2)
-            assert session.status == session.snapshot().status == "active"
-            with pytest.raises(SubmissionDeferredError):
-                session.submit_prompt(blocks, allow_busy=False)
-            with pytest.raises(TimeoutError, match="session/cancel confirmation"):
-                session.cancel(timeout=0.1)
-            assert not rpc.notifications
-            cancellation = executor.submit(session.cancel, timeout=2.0)
-        finally:
-            finish_write.set()
-        result = cancellation.result(timeout=3)
-        assert result.status == "interrupted"
-        assert result.turn_id == submitted.result(timeout=3) == "acp-1"
-    assert len(rpc.prompt_futures) == 1
-    assert session.snapshot().status == "idle"
 
 
 def test_prompt_releases_sending_state_after_write_error_and_immediate_completion(

@@ -1,4 +1,3 @@
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -12,19 +11,6 @@ def test_canonical_tsid_vectors_cover_the_sqlite_schema_range() -> None:
     for encoded, number in vectors.items():
         assert require_tsid(encoded) == encoded
         assert str(TSID(number)) == encoded
-
-
-def test_tsid_source_shares_counter_across_threads_and_separates_nodes() -> None:
-    primary = TsidSource()
-    secondary = TsidSource(node=1023)
-    with ThreadPoolExecutor(max_workers=4) as workers:
-        generated = set(workers.map(lambda _: primary.next(), range(512)))
-    assert len(generated) == 512
-    assert all(
-        is_tsid(item) and (TSID.from_string(item).number >> 12) & 1023 == 0 for item in generated
-    )
-    other = secondary.next()
-    assert is_tsid(other) and (TSID.from_string(other).number >> 12) & 1023 == 1023
 
 
 def test_tsid_sources_issue_ordered_unique_ids_at_a_fixed_time(

@@ -1,6 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from threading import Event
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -82,36 +80,6 @@ def test_default_connection_limit_is_released_by_idempotent_close(
     assert all(subscription.get(timeout=0) is None for subscription in opened)
     with pytest.raises(TerminalUnavailableError):
         service.open(*args)
-
-
-def test_in_flight_prepare_reserves_capacity_and_cannot_open_after_shutdown(
-    room_scope: MagicMock, repositories: Mock, room_state: RoomState
-) -> None:
-    repositories.members.session_runtime.return_value = "codex"
-    started = Event()
-    release = Event()
-
-    def prepare(session_id: str) -> None:
-        assert session_id == "test-worker-session"
-        started.set()
-        assert release.wait(2)
-
-    hub = SessionTerminalHub()
-    service = SessionTerminalService(
-        room_scope, hub, prepares={"codex": prepare}, max_subscriptions=1
-    )
-    args = (room_state.room.id, room_state.channel_id, "test-worker")
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(service.open, *args)
-        try:
-            assert started.wait(2)
-            with pytest.raises(TerminalCapacityExceededError):
-                service.open(*args)
-            service.close_all()
-        finally:
-            release.set()
-        with pytest.raises(TerminalUnavailableError):
-            pending.result(timeout=2)
 
 
 def test_prepare_failure_does_not_leak_capacity(
