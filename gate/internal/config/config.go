@@ -266,6 +266,12 @@ func (c *Config) IsTrustedPeer(r *http.Request) bool {
 	return false
 }
 
+func isSecureForwardedProto(raw string) bool {
+	first, _, _ := strings.Cut(raw, ",")
+	proto := strings.TrimSpace(first)
+	return strings.EqualFold(proto, "https") || strings.EqualFold(proto, "wss")
+}
+
 func (c *Config) IsSecureRequest(r *http.Request) bool {
 	if r != nil && r.TLS != nil {
 		return true
@@ -273,7 +279,7 @@ func (c *Config) IsSecureRequest(r *http.Request) bool {
 	if !c.AllowInsecureHTTP {
 		return true
 	}
-	if c.IsTrustedPeer(r) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+	if c.IsTrustedPeer(r) && isSecureForwardedProto(r.Header.Get("X-Forwarded-Proto")) {
 		return true
 	}
 	return false
@@ -288,7 +294,7 @@ func (c *Config) OriginAllowed(r *http.Request) bool {
 		return false
 	}
 	if c.TrustedProxy && !c.AllowInsecureHTTP && r.TLS == nil {
-		if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" && !strings.EqualFold(proto, "https") {
+		if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" && !isSecureForwardedProto(proto) {
 			return false
 		}
 	}
@@ -296,7 +302,7 @@ func (c *Config) OriginAllowed(r *http.Request) bool {
 		return strings.EqualFold(origin, c.PublicOrigin)
 	}
 	scheme := "http"
-	if r.TLS != nil || (c.IsTrustedPeer(r) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")) {
+	if r.TLS != nil || (c.IsTrustedPeer(r) && isSecureForwardedProto(r.Header.Get("X-Forwarded-Proto"))) {
 		scheme = "https"
 	}
 	host := r.Host

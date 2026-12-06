@@ -143,7 +143,7 @@ func (h *Handler) prepareProxy(r *http.Request, isWS bool) (*registry.TunnelSess
 	}
 	if isWS || (r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions) {
 		if !h.cfg.OriginAllowed(r) {
-			slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "instanceId", instanceID, "code", v1.CodeOriginForbidden, "origin", r.Header.Get("Origin"), "clientIP", h.cfg.ClientIP(r))
+			slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "instanceId", instanceID, "code", v1.CodeOriginForbidden, "origin", r.Header.Get("Origin"), "xfProto", r.Header.Get("X-Forwarded-Proto"), "clientIP", h.cfg.ClientIP(r))
 			return nil, "", v1.CodeOriginForbidden, false
 		}
 	}

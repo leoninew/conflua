@@ -92,6 +92,29 @@ func TestConfigValidationModes(t *testing.T) {
 		t.Fatal("expected cross-origin request to be rejected")
 	}
 
+	// Traefik / reverse proxies set X-Forwarded-Proto: wss (or comma-separated wss,https) on TLS WebSocket upgrades.
+	wsReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8443/api/channel/c1/event/stream", nil)
+	wsReq.RemoteAddr = "10.1.2.3:50001"
+	wsReq.Header.Set("Origin", "https://gate.example.com")
+	wsReq.Header.Set("X-Forwarded-Proto", "wss")
+	if !proxyOK.OriginAllowed(wsReq) {
+		t.Fatal("expected matching origin with X-Forwarded-Proto: wss to be allowed")
+	}
+	wsReqMulti := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8443/api/channel/c1/event/stream", nil)
+	wsReqMulti.RemoteAddr = "10.1.2.3:50002"
+	wsReqMulti.Header.Set("Origin", "https://gate.example.com")
+	wsReqMulti.Header.Set("X-Forwarded-Proto", "wss, https")
+	if !proxyOK.OriginAllowed(wsReqMulti) {
+		t.Fatal("expected matching origin with X-Forwarded-Proto: wss, https to be allowed")
+	}
+	wsReqInsecure := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8443/api/channel/c1/event/stream", nil)
+	wsReqInsecure.RemoteAddr = "10.1.2.3:50003"
+	wsReqInsecure.Header.Set("Origin", "https://gate.example.com")
+	wsReqInsecure.Header.Set("X-Forwarded-Proto", "ws")
+	if proxyOK.OriginAllowed(wsReqInsecure) {
+		t.Fatal("expected insecure X-Forwarded-Proto: ws to be rejected in trustedProxy HTTPS mode")
+	}
+
 	// Direct TLS request origin check without PublicOrigin.
 	directLocal := direct
 	tlsReq := httptest.NewRequest(http.MethodPost, "https://localhost:8443/api/room", nil)
