@@ -26,11 +26,12 @@ conflua
 │  └─ delete        删除聊天室
 │
 ├─ channel
-│  ├─ list          列出频道
-│  ├─ create        创建频道，可使用 Git worktree
+│  ├─ list          列出频道（支持 --status active|archived|all）
+│  ├─ create        创建频道，可使用 Git worktree（--worktree / --worktree-name）
 │  ├─ get           读取频道
 │  ├─ update        修改频道名称和描述
 │  ├─ archive       归档频道
+│  ├─ unarchive     恢复已归档的非默认频道（可选 --name）
 │  ├─ delete        删除频道
 │  ├─ snapshot      读取频道资源快照和消息页
 │  ├─ metadata      读取频道资源和统计
@@ -38,6 +39,9 @@ conflua
 │  ├─ events        补取频道事件
 │  ├─ clear         清理当前频道消息和不可用成员
 │  └─ skills        查询频道可用的技能目录（支持 --runtime）
+│
+├─ worktree                     # 按同级目录规范管理本机 Git worktree（不连 Conflua 服务）
+│  └─ create        在主仓库同级目录创建 <repo>-<name> worktree（可选 --repo / --branch）
 │
 ├─ member
 │  ├─ list          列出当前频道成员
@@ -70,7 +74,7 @@ conflua
 │
 ├─ preferences
 │  ├─ get           读取全局偏好与各智能体运行时的配置
-│  ├─ update        更新语言、主题或指定运行时的路径、权限、模型和代理
+│  ├─ update        更新语言、主题、显示名称或指定运行时的路径、权限、模型和代理
 │  └─ apply-codex-proxy  重启共享 Codex daemon 以应用代理
 │
 ├─ codex                        # 本机共享 Codex daemon 诊断（不连 Conflua 服务）
@@ -133,12 +137,23 @@ conflua task update --channel-id "$CHANNEL" --task-seq 1 --status in_progress
 
 `task delete` 删除一项任务。`task clear` 默认删除本频道全部 `done` 和 `cancelled` 任务，可重复传 `--status` 指定要删除的状态。两种操作都会移除与已删任务相连的依赖。保留的子任务会上移到最近保留的祖先，没有祖先时移到顶层。
 
+## 频道归档与 Worktree
+
+```bash
+conflua channel list "$ROOM_ID" --status archived
+conflua channel unarchive "$CHANNEL_ID" --name '新频道名'
+conflua worktree create ai-mcp --repo . --branch conflua/ai-mcp
+```
+
+`worktree create` 不依赖正在运行的 Conflua 服务，会在主仓库同级目录生成 `<repo>-<name>`。如果目标仓库是已存在的 worktree 子目录，命令会解析其 Git 仓库信息并基于当前 `HEAD` 创建同级目录。
+
 ## 全局参数
 
 全局参数放在命令路径前。`-o json` 可放在命令末尾，频道命令也可在子命令后传 `--channel-id`。
 
 | 参数 | 用途与默认值 |
 | --- | --- |
+| `--version` | 显示当前版本号并退出。 |
 | `--channel-id ID` | 频道 ID，默认频道也须指定。可用 `CONFLUA_CHANNEL_ID` 设置。 |
 | `--session-id UUID` | 调用者会话 ID，依次回退到 `CONFLUA_SESSION_ID`、`CODEX_THREAD_ID`、`ANTIGRAVITY_CONVERSATION_ID`。 |
 | `--base-url URL` | 服务地址，也可用 `CONFLUA_URL` 设置。未设置时，桌面版 CLI 优先使用发现的实例地址，回退地址为 `http://127.0.0.1:9081`。 |

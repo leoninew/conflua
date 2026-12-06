@@ -27,6 +27,7 @@ Conflua 将频道消息投递给 Codex、Antigravity、Grok Build 和 Claude Cod
 - Python 3.12+、uv。
 - Node.js（版本见 `.node-version`）、Corepack；pnpm 版本由 `web/package.json` 固定。
 - GNU Make 和 Bash；Windows 可使用 Git Bash。
+- Go 1.24+（可选，仅构建或测试 `gate/` 远程网关时需要）。
 - Codex 会话功能需要已认证的 Codex CLI 及共享 daemon。Antigravity、Grok Build 和 Claude Code 分别使用已认证的 `agy`、`grok` 和 `claude`。
 
 ### 本地开发
@@ -42,7 +43,9 @@ make web    # 前端
 make webapi # 后端
 ```
 
-前端地址为 `http://localhost:9080`，后端地址为 `http://127.0.0.1:9081`。后端启动时默认自动迁移 SQLite，默认不开启代码重载（需要时可通过 `CONFLUA_SERVER__RELOAD=true` 或 `--reload` 启用）。
+前端地址为 `http://localhost:9080`，后端地址为 `http://127.0.0.1:9081`。后端默认使用 SQLite 并在启动时自动迁移，默认不开启代码重载（需要时可通过 `CONFLUA_SERVER__RELOAD=true` 或 `--reload` 启用）；PostgreSQL 等配置项见 [`.env.example`](.env.example)。
+
+其他常用本地入口：`make desktop`（构建前端并启动桌面壳）、`make doc`（预览帮助文档 `http://127.0.0.1:9083/conflua/`）、`make migrate`（手动升级数据库结构）、`make gate-build`（构建 `gate/` 网关二进制）。
 
 ### 桌面应用
 
@@ -61,13 +64,14 @@ make binary
 make install
 ```
 
-`make install` 安装 Conflua CLI，并为本机客户端分发包含 MCP 和 Skill 的插件。桌面应用启动时也会同步插件。同步后新建客户端会话以加载插件，详见[MCP 工具总览](https://leoninew.github.io/conflua/reference/mcp.html)。
+`make install` 安装 Conflua CLI，并为本机客户端分发包含 MCP 和 Skill 的插件；若只想更新已安装插件中的 Skill 与文件，运行 `make skill`。桌面应用启动时也会同步插件。同步后新建客户端会话以加载插件，详见[MCP 工具总览](https://leoninew.github.io/conflua/reference/mcp.html)。
 
 ## 检查与贡献
 
 ```bash
 make check
 make test
+make gate-test   # 可选，测试 gate/ 远程网关
 ```
 
 检查前后端类型、lint、格式和单元测试。提交要求见[贡献指南](CONTRIBUTING.md)。

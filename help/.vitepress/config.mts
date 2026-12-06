@@ -20,6 +20,7 @@ export default defineConfig({
           { text: '架构与概念', link: '/' },
           { text: '快速开始', link: '/guide/quickstart.html' },
           { text: '进阶操作', link: '/guide/advanced.html' },
+          { text: '远程访问与移动端', link: '/guide/remote-access.html' },
         ],
       },
       {

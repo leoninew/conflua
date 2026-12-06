@@ -31,3 +31,19 @@ Conflua 默认通过 `codex app-server proxy` 连接共享 daemon。没有运行
 ## 发出去的消息一直没回音
 
 在原消息的「查看详情」里找被点名的成员。显示「已接收」后仍没有回信，就在成员终端查看活动。如果它只在会话里回答，请它把答案发给频道里的「用户」。确认频道里出现该成员署名的新消息，且正文回答了请求。其他状态见[进阶操作 · 消息](../guide/advanced.md#消息)。
+
+## 已归档频道无法恢复
+
+- **工作目录缺失（`channel_directory_missing`）**：如果归档的是独立 Git worktree 频道且磁盘目录已被删除，需先在原位置恢复对应 worktree 目录，再执行「恢复频道」。
+- **频道名称冲突（`channel_name_conflict`）**：当前已有活跃频道占用该名称时，请在恢复对话框或 CLI（`conflua channel unarchive CHANNEL_ID --name 新名称`）中更换新名称。
+
+## 数据库连接或迁移失败
+
+- 默认使用 SQLite（`~/.conflua/data/conflua.db`），启动服务时自动执行数据库迁移。
+- 切换为单实例 PostgreSQL 时，可在配置中设置 `CONFLUA_DATABASE__URL`（例如 `postgresql+psycopg://conflua@localhost/conflua`）；源码开发下也可手动执行 `make migrate` 或 `uv run python -m conflua.migrate` 检查表结构迁移。
+
+## 远程访问连接异常或设备授权失效
+
+- **「设置」里找不到「连接」卡片**：检查 `~/.conflua/.env` 或服务环境中是否已设置 `CONFLUA_REMOTE_ACCESS__VISIBLE=true` 并重启应用。
+- **桌面端持续报远程隧道连接中断或 TLS 握手重置**：核对本机是否启用了 `HTTP_PROXY` / `HTTPS_PROXY` 或系统代理拦截了 `wss://` 隧道流量，并确认配置的远程 Gate 地址有效且网络可达；若暂不使用远程访问，可在「设置 → 连接」清空「远程地址」以停用隧道。
+- **手机端提示实例离线或授权被撤销**：确认电脑端处于开机联网状态且隧道显示「已连接」；若在电脑端撤销了设备授权，手机端需重新发起配对并批准 6 位确认码。更多步骤见[远程访问与移动端](../guide/remote-access.md)。
