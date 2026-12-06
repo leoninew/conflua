@@ -1,0 +1,12 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Conflua</string>
+    <string name="title_activity_main">Conflua</string>
+    <string name="package_name">cn.preflite.conflua</string>
+    <string name="custom_url_scheme">cn.preflite.conflua</string>
+    <string name="press_back_to_exit">再按一次退出 Conflua</string>
+    <string name="no_external_browser">找不到可以打开此链接的浏览器</string>
+    <string name="gate_network_error">网络连接失败（%1$s）</string>
+    <string name="gate_http_error">Gate 返回 HTTP %1$d，暂时无法加载页面。</string>
+    <string name="gate_certificate_error">Gate 的 HTTPS 证书无法验证。</string>
+</resources>

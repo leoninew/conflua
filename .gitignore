@@ -38,3 +38,15 @@ build/
 logs/
 *.log
 *.tmp
+
+# Android / Capacitor build and signing artifacts
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/app/release/
+mobile/android/capacitor-cordova-android-plugins/build/
+mobile/android/.cxx/
+mobile/android/local.properties
+mobile/android/keystore.properties
+*.keystore
+*.jks

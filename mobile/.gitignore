@@ -1,0 +1,13 @@
+node_modules/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/release/
+android/capacitor-cordova-android-plugins/build/
+android/.cxx/
+android/local.properties
+android/keystore.properties
+android/.idea/
+*.keystore
+*.jks
+*.iml

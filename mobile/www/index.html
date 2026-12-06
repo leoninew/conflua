@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#ffffff" />
+    <title>Conflua</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f5f7fb;
+        --card: #ffffff;
+        --fg: #111827;
+        --muted: #64748b;
+        --border: #e2e8f0;
+        --primary: #2563eb;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0f131a;
+          --card: #171b21;
+          --fg: #f1f5f9;
+          --muted: #94a3b8;
+          --border: #2a3140;
+          --primary: #3b82f6;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        font-family: Roboto, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      main {
+        min-height: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: max(24px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+          max(24px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+      }
+      .card {
+        width: 100%;
+        max-width: 420px;
+        padding: 24px;
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        background: var(--card);
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        font-weight: 600;
+      }
+      p {
+        margin: 0 0 18px;
+        font-size: 14px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+      button,
+      input {
+        min-height: 44px;
+        padding: 8px 12px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        font: inherit;
+      }
+      button {
+        background: var(--card);
+        color: var(--fg);
+      }
+      .primary {
+        border-color: transparent;
+        background: var(--primary);
+        color: #ffffff;
+      }
+      form {
+        display: grid;
+        gap: 10px;
+        margin-top: 22px;
+        padding-top: 18px;
+        border-top: 1px solid var(--border);
+      }
+      input {
+        width: 100%;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .gate-address {
+        overflow-wrap: anywhere;
+      }
+      #origin-error {
+        margin: 0;
+        color: #b91c1c;
+      }
+      @media (prefers-color-scheme: dark) {
+        #origin-error {
+          color: #fca5a5;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section class="card">
+        <h1>无法连接到 Conflua</h1>
+        <p id="reason" role="status">请检查网络连接后重试。</p>
+        <p class="gate-address">当前 Gate：<span id="current-origin"></span></p>
+        <button id="retry" class="primary" type="button">重新连接</button>
+        <form id="settings" novalidate>
+          <label for="gate-origin">Gate 地址</label>
+          <input
+            id="gate-origin"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            aria-describedby="origin-error"
+            required
+          />
+          <p id="origin-error" role="alert" hidden>请输入 HTTPS 地址，只填写域名和可选端口。</p>
+          <div class="actions">
+            <button type="submit">保存并连接</button>
+            <button id="restore" type="button">恢复默认地址</button>
+          </div>
+        </form>
+      </section>
+    </main>
+    <script>
+      const input = document.getElementById("gate-origin");
+      const error = document.getElementById("origin-error");
+      const navigate = (action) => window.location.assign(`https://conflua-settings.invalid/${action}`);
+
+      window.showGateError = (origin, reason) => {
+        document.getElementById("current-origin").textContent = origin;
+        document.getElementById("reason").textContent = reason;
+        input.value = origin;
+      };
+
+      window.showInvalidGateOrigin = () => {
+        input.setAttribute("aria-invalid", "true");
+        error.hidden = false;
+        input.focus();
+      };
+
+      input.addEventListener("input", () => {
+        input.removeAttribute("aria-invalid");
+        error.hidden = true;
+      });
+      document.getElementById("retry").addEventListener("click", () => navigate("retry"));
+      document.getElementById("restore").addEventListener("click", () => navigate("restore"));
+      document.getElementById("settings").addEventListener("submit", (event) => {
+        event.preventDefault();
+        navigate(`save?origin=${encodeURIComponent(input.value)}`);
+      });
+    </script>
+  </body>
+</html>

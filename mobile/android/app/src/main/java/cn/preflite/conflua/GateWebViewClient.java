@@ -1,0 +1,91 @@
+package cn.preflite.conflua;
+
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.net.http.SslError;
+import android.webkit.SslErrorHandler;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+import com.getcapacitor.Bridge;
+import com.getcapacitor.BridgeWebViewClient;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+
+final class GateWebViewClient extends BridgeWebViewClient {
+
+    private final String gateOrigin;
+    private final Consumer<Uri> openExternal;
+    private final BiConsumer<String, String> showOffline;
+    private String pendingPageUrl;
+
+    GateWebViewClient(Bridge bridge, String gateOrigin, Consumer<Uri> openExternal, BiConsumer<String, String> showOffline) {
+        super(bridge);
+        this.gateOrigin = gateOrigin;
+        this.openExternal = openExternal;
+        this.showOffline = showOffline;
+    }
+
+    @Override
+    public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+        Uri url = request.getUrl();
+        return switch (GateUrlPolicy.classify(url.toString(), gateOrigin)) {
+            case GATE -> super.shouldOverrideUrlLoading(view, request);
+            case EXTERNAL -> {
+                if (request.isForMainFrame()) {
+                    openExternal.accept(url);
+                }
+                yield true;
+            }
+            case BLOCKED -> true;
+        };
+    }
+
+    @Override
+    public void onPageStarted(WebView view, String url, Bitmap favicon) {
+        pendingPageUrl = url;
+        super.onPageStarted(view, url, favicon);
+    }
+
+    @Override
+    public void onPageFinished(WebView view, String url) {
+        if (url.equals(pendingPageUrl)) {
+            pendingPageUrl = null;
+        }
+        super.onPageFinished(view, url);
+    }
+
+    @Override
+    public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+        super.onReceivedError(view, request, error);
+        if (request.isForMainFrame()) {
+            String reason = view.getContext().getString(R.string.gate_network_error, error.getDescription());
+            showGateError(request.getUrl().toString(), reason);
+        }
+    }
+
+    @Override
+    public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+        super.onReceivedHttpError(view, request, response);
+        if (request.isForMainFrame()) {
+            String reason = view.getContext().getString(R.string.gate_http_error, response.getStatusCode());
+            showGateError(request.getUrl().toString(), reason);
+        }
+    }
+
+    @Override
+    public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+        handler.cancel();
+        String url = error.getUrl();
+        if (url != null && url.equals(pendingPageUrl)) {
+            showGateError(url, view.getContext().getString(R.string.gate_certificate_error));
+        }
+    }
+
+    private void showGateError(String url, String reason) {
+        if (GateUrlPolicy.classify(url, gateOrigin) == GateUrlPolicy.Navigation.GATE) {
+            showOffline.accept(url, reason);
+        }
+    }
+}

@@ -1,0 +1,256 @@
+name: Build Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional existing version tag (vX.Y.Z) to build and publish to GitHub Release
+        required: false
+        type: string
+  push:
+    branches:
+      - develop
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name || '') }}
+
+concurrency:
+  group: ${{ (inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')) && format('android-release-{0}', inputs.tag || github.ref_name) || format('android-ci-{0}', github.ref_name) }}
+  cancel-in-progress: ${{ !(inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')) }}
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      has_release_apk: ${{ steps.signing.outputs.has_signing }}
+      release_apk_name: ${{ steps.version.outputs.release_apk_name }}
+      debug_apk_name: ${{ steps.version.outputs.debug_apk_name }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || '' }}
+          fetch-depth: 0
+
+      - name: Verify release tag and resolve Android version
+        id: version
+        run: |
+          set -euo pipefail
+          if [[ -n "$RELEASE_TAG" ]]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              printf 'Invalid release tag: %s\n' "$RELEASE_TAG" >&2
+              exit 1
+            fi
+            git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"
+            test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$(git rev-parse HEAD)"
+
+            major="${BASH_REMATCH[1]}"
+            minor="${BASH_REMATCH[2]}"
+            patch="${BASH_REMATCH[3]}"
+            version="${RELEASE_TAG#v}"
+            version_code=$(( 10#$major * 1000000 + 10#$minor * 1000 + 10#$patch ))
+            if (( version_code < 1 )); then
+              version_code=1
+            fi
+            {
+              printf 'CONFLUA_ANDROID_VERSION_NAME=%s\n' "$version"
+              printf 'CONFLUA_ANDROID_VERSION_CODE=%s\n' "$version_code"
+            } >> "$GITHUB_ENV"
+            {
+              printf 'release_apk_name=conflua-%s-android.apk\n' "$version"
+              printf 'debug_apk_name=conflua-%s-android-debug.apk\n' "$version"
+            } >> "$GITHUB_OUTPUT"
+          else
+            short_sha="$(git rev-parse --short HEAD)"
+            {
+              printf 'release_apk_name=conflua-%s-android-release.apk\n' "$short_sha"
+              printf 'debug_apk_name=conflua-%s-android-debug.apk\n' "$short_sha"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Corepack and pnpm
+        working-directory: mobile
+        run: |
+          test -x "$(command -v corepack)" || npm install --global corepack
+          corepack enable
+          corepack prepare pnpm@10.34.9 --activate
+          corepack pnpm --version
+
+      - name: Install Android SDK Platform 37 and Build-Tools 37.0.0
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk_root" "$sdk_root" >> "$GITHUB_ENV"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null || true
+          platform_pkg="platforms;android-37.0"
+          if ! "$sdkmanager" --sdk_root="$sdk_root" --list 2>/dev/null | grep -Fq "$platform_pkg"; then
+            platform_pkg="platforms;android-37"
+          fi
+          "$sdkmanager" --sdk_root="$sdk_root" "$platform_pkg" "build-tools;37.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install mobile dependencies and sync Capacitor
+        working-directory: mobile
+        run: |
+          corepack pnpm install --frozen-lockfile
+          corepack pnpm run cap:sync
+
+      - name: Build Debug APK
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Verify Debug APK metadata
+        run: |
+          set -euo pipefail
+          aapt2="$ANDROID_HOME/build-tools/37.0.0/aapt2"
+          apk="mobile/android/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk"
+          "$aapt2" dump badging "$apk" | grep -E "package:|application-label:|sdkVersion:|targetSdkVersion:"
+          mkdir -p build/android
+          cp "$apk" "build/android/${{ steps.version.outputs.debug_apk_name }}"
+
+      - name: Check Release signing secrets
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASSWORD" && -n "$KEY_ALIAS" && -n "$KEY_PASSWORD" ]]; then
+            printf 'has_signing=true\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'has_signing=false\n' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Decode Release keystore
+        if: steps.signing.outputs.has_signing == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          keystore_path="$RUNNER_TEMP/conflua-release.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$keystore_path"
+          chmod 600 "$keystore_path"
+          test -s "$keystore_path"
+          printf 'CONFLUA_ANDROID_KEYSTORE_PATH=%s\n' "$keystore_path" >> "$GITHUB_ENV"
+
+      - name: Build signed Release APK
+        if: steps.signing.outputs.has_signing == 'true'
+        working-directory: mobile/android
+        env:
+          CONFLUA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          CONFLUA_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          CONFLUA_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease
+
+      - name: Verify signed Release APK
+        if: steps.signing.outputs.has_signing == 'true'
+        run: |
+          set -euo pipefail
+          aapt2="$ANDROID_HOME/build-tools/37.0.0/aapt2"
+          apksigner="$ANDROID_HOME/build-tools/37.0.0/apksigner"
+          apk="mobile/android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$apk"
+          "$aapt2" dump badging "$apk" | grep -E "package:|application-label:|sdkVersion:|targetSdkVersion:"
+          "$apksigner" verify --verbose "$apk"
+          mkdir -p build/android
+          cp "$apk" "build/android/${{ steps.version.outputs.release_apk_name }}"
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/conflua-release.jks"
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version.outputs.debug_apk_name }}
+          path: build/android/${{ steps.version.outputs.debug_apk_name }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload signed Release APK artifact
+        if: steps.signing.outputs.has_signing == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version.outputs.release_apk_name }}
+          path: build/android/${{ steps.version.outputs.release_apk_name }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Warn when Release signing secrets are missing on tag
+        if: env.RELEASE_TAG != '' && steps.signing.outputs.has_signing != 'true'
+        run: |
+          {
+            printf '## Android release skipped\n\n'
+            printf 'Tag `%s` built Debug APK (`%s`), but skipped signed Release APK upload because one or more Keystore Secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) are not configured.\n' \
+              "$RELEASE_TAG" "${{ steps.version.outputs.debug_apk_name }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Publish Android APK to GitHub Release
+    if: (inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')) && needs.build.outputs.has_release_apk == 'true'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download signed Release APK
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ needs.build.outputs.release_apk_name }}
+          path: dist
+
+      - name: Upload Release APK to GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="dist/${{ needs.build.outputs.release_apk_name }}"
+          test -s "$apk"
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$apk" \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            if gh release create "$RELEASE_TAG" "$apk" \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+              --title "Conflua $RELEASE_TAG" --draft; then
+              gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+            else
+              gh release upload "$RELEASE_TAG" "$apk" \
+                --repo "$GITHUB_REPOSITORY" --clobber
+            fi
+          fi
+          release_url="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url --jq '.url')"
+          printf '## Android release\n\n[%s](%s) · `%s`\n' \
+            "$RELEASE_TAG" "$release_url" "${{ needs.build.outputs.release_apk_name }}" >> "$GITHUB_STEP_SUMMARY"
