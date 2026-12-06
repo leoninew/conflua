@@ -67,11 +67,11 @@
   }
 
   html {
-    @apply min-h-full bg-background;
+    @apply h-full overflow-hidden bg-background;
   }
 
   body {
-    @apply m-0 min-h-screen bg-background font-sans text-sm text-foreground antialiased;
+    @apply m-0 h-full overflow-hidden bg-background font-sans text-sm text-foreground antialiased;
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
     font-feature-settings:
@@ -80,7 +80,7 @@
   }
 
   #app {
-    @apply min-h-screen;
+    @apply h-full overflow-hidden;
   }
 
   button:not(:disabled),

@@ -7,6 +7,7 @@
     class="message-timeline"
     :aria-busy="loading || refreshing || loadingOlder"
     :aria-label="t('timeline.label')"
+    @scroll="sticky.syncPinned"
     @error.capture="onImageError"
   >
     <MessageTimelineSkeleton v-if="loading" :visible="skeletonVisible" />
@@ -155,8 +156,9 @@
 
 <script setup lang="ts">
   import CapabilityTags from "@/domains/room/CapabilityTags.vue";
-  import { computed, onBeforeUnmount, ref } from "vue";
+  import { computed, onBeforeUnmount, onMounted, ref } from "vue";
   import { constrainMessageClickSelection } from "@/domains/room/messageTextSelection";
+  import { isTimelineAtEnd, useTimelineStickyBottom } from "@/domains/room/useTimelineStickyBottom";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -210,6 +212,7 @@
   }>();
 
   const timeline = ref<HTMLElement>();
+  const sticky = useTimelineStickyBottom(() => timeline.value, scrollToEnd);
   const { t } = useI18n();
   const displayMemberName = useMemberDisplayName();
   const toasts = useToastsStore();
@@ -249,6 +252,7 @@
   function restoreScroll(): void {
     if (timeline.value) {
       timeline.value.scrollTop = previousScroll + timeline.value.scrollHeight - previousHeight;
+      sticky.markPinned(isAtEnd());
     }
   }
 
@@ -284,8 +288,10 @@
     if (anchor) {
       element.scrollTop +=
         anchor.getBoundingClientRect().top - element.getBoundingClientRect().top - position.offset;
+      sticky.markPinned(isAtEnd());
     } else {
       element.scrollTop = position.scrollTop;
+      sticky.markPinned(isAtEnd());
     }
   }
 
@@ -366,12 +372,12 @@
   function scrollToEnd(): void {
     if (timeline.value) {
       timeline.value.scrollTop = timeline.value.scrollHeight;
+      sticky.markPinned(true);
     }
   }
 
   function isAtEnd(): boolean {
-    const element = timeline.value;
-    return Boolean(element && element.scrollHeight - element.scrollTop - element.clientHeight <= 2);
+    return isTimelineAtEnd(timeline.value);
   }
 
   let scrollRequest = 0;
@@ -400,6 +406,7 @@
       article.scrollIntoView?.({ behavior: "auto", block: "center" });
     }
     article.focus({ preventScroll: true });
+    sticky.markPinned(isAtEnd());
     return element.clientHeight > 0;
   }
 
@@ -436,7 +443,12 @@
     });
   }
 
+  onMounted(() => {
+    sticky.observe();
+  });
+
   onBeforeUnmount(() => {
+    sticky.disconnect();
     scrollRequest++;
   });
 

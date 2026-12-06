@@ -2184,6 +2184,9 @@
     flex-basis: 100%;
     max-width: none;
   }
+  .conversation-search .app-input-control {
+    font-size: 16px;
+  }
   .room-details-drawer {
     width: 100%;
     border: 0;

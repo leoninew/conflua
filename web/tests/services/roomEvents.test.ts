@@ -14,11 +14,16 @@ vi.mock("@/services/roomApi", () => ({
 }));
 
 class FakeWebSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
   static instances: FakeWebSocket[] = [];
   onopen: (() => void) | null = null;
   onmessage: ((event: MessageEvent<string>) => void) | null = null;
   onclose: ((event: CloseEvent) => void) | null = null;
   onerror: (() => void) | null = null;
+  readyState = FakeWebSocket.OPEN;
   closed = false;
 
   constructor(readonly url: URL) {
@@ -27,23 +32,37 @@ class FakeWebSocket {
 
   close(): void {
     this.closed = true;
+    this.readyState = FakeWebSocket.CLOSED;
   }
 }
 
+class FakeWindow extends EventTarget {
+  location = { href: "https://gate.example/channel/ch-1?instance=pc-home-01" };
+  localStorage = {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  };
+}
+
+class FakeDocument extends EventTarget {
+  visibilityState: "visible" | "hidden" = "visible";
+}
+
 describe("roomEvents remote mode & revocation", () => {
+  let fakeWindow: FakeWindow;
+  let fakeDocument: FakeDocument;
+
   beforeEach(() => {
     FakeWebSocket.instances = [];
     resetRemoteContextForTest();
     vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T00:00:00.000Z"));
+    fakeWindow = new FakeWindow();
+    fakeDocument = new FakeDocument();
     vi.stubGlobal("WebSocket", FakeWebSocket);
-    vi.stubGlobal("window", {
-      location: { href: "https://gate.example/channel/ch-1?instance=pc-home-01" },
-      localStorage: {
-        getItem: () => null,
-        setItem: () => {},
-        removeItem: () => {},
-      },
-    });
+    vi.stubGlobal("window", fakeWindow);
+    vi.stubGlobal("document", fakeDocument);
   });
 
   afterEach(() => {
@@ -158,5 +177,153 @@ describe("roomEvents remote mode & revocation", () => {
 
     stop();
     unsubscribe();
+  });
+
+  it("cancels reconnect backoff at 0ms on visibility visible, pageshow persisted, or online", async () => {
+    const emptyPage = { events: [], nextEventId: 5, hasMore: false, resyncRequired: false };
+    vi.mocked(fetchRoomEvents).mockResolvedValue(emptyPage);
+    const status = vi.fn();
+    const stop = subscribeRoomEvents("room-1", 5, async () => {}, status, "ch-1");
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Trigger normal 1000ms reconnect backoff
+    FakeWebSocket.instances[0].onclose?.({ code: 1006 } as CloseEvent);
+    expect(status).toHaveBeenLastCalledWith("reconnecting");
+
+    // Foreground visibility restores immediately without waiting 1000ms
+    fakeDocument.visibilityState = "visible";
+    fakeDocument.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchRoomEvents).toHaveBeenCalledTimes(1);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    // Trigger backoff again and verify pageshow (persisted) reconnects at 0ms
+    FakeWebSocket.instances[1].onclose?.({ code: 1006 } as CloseEvent);
+    const persistedShow = new Event("pageshow") as Event & { persisted: boolean };
+    persistedShow.persisted = true;
+    fakeWindow.dispatchEvent(persistedShow);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchRoomEvents).toHaveBeenCalledTimes(2);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+
+    // Trigger backoff again and verify online reconnects at 0ms
+    FakeWebSocket.instances[2].onclose?.({ code: 1006 } as CloseEvent);
+    fakeWindow.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchRoomEvents).toHaveBeenCalledTimes(3);
+    expect(FakeWebSocket.instances).toHaveLength(4);
+
+    stop();
+  });
+
+  it("replaces an apparently OPEN socket after >=3000ms background dwell and ignores stale socket callbacks", async () => {
+    const page = { events: [], nextEventId: 6, hasMore: false, resyncRequired: false };
+    vi.mocked(fetchRoomEvents).mockResolvedValue(page);
+    const status = vi.fn();
+    const stop = subscribeRoomEvents("room-1", 5, async () => {}, status, "ch-1");
+    await vi.advanceTimersByTimeAsync(0);
+
+    const first = FakeWebSocket.instances[0];
+    first.onopen?.();
+    expect(status).toHaveBeenLastCalledWith("connected");
+
+    // Short background hide (< 3000ms) keeps healthy open socket
+    fakeDocument.visibilityState = "hidden";
+    fakeDocument.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(1500);
+    fakeDocument.visibilityState = "visible";
+    fakeDocument.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(first.closed).toBe(false);
+
+    // Long background hide (>= 3000ms) replaces the stale socket immediately
+    fakeDocument.visibilityState = "hidden";
+    fakeDocument.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(3000);
+    fakeDocument.visibilityState = "visible";
+    fakeDocument.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(first.closed).toBe(true);
+    expect(fetchRoomEvents).toHaveBeenCalledTimes(1);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    // Ghost callbacks on the replaced socket are ignored
+    const statusCountBeforeGhost = status.mock.calls.length;
+    first.onopen?.();
+    first.onerror?.();
+    first.onclose?.({ code: 1006 } as CloseEvent);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(status.mock.calls.length).toBe(statusCountBeforeGhost);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    stop();
+  });
+
+  it("probes half-open foreground sockets after >6000ms silence and cleans up listeners on stop()", async () => {
+    const emptyPage = { events: [], nextEventId: 5, hasMore: false, resyncRequired: false };
+    vi.mocked(fetchRoomEvents).mockResolvedValue(emptyPage);
+    const stop = subscribeRoomEvents("room-1", 5, async () => {}, undefined, "ch-1");
+    await vi.advanceTimersByTimeAsync(0);
+
+    const first = FakeWebSocket.instances[0];
+    first.onopen?.();
+
+    // Heartbeat message at 4s keeps the connection alive past 6s
+    await vi.advanceTimersByTimeAsync(4000);
+    first.onmessage?.(new MessageEvent("message", { data: JSON.stringify(emptyPage) }));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    // Silence exceeding >6000ms triggers watchdog replacement on next 3s check
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(first.closed).toBe(true);
+    expect(fetchRoomEvents).toHaveBeenCalledTimes(1);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    // After stop(), foreground events and watchdog no longer trigger reconnects
+    stop();
+    fakeDocument.visibilityState = "hidden";
+    fakeDocument.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(4000);
+    fakeDocument.visibilityState = "visible";
+    fakeDocument.dispatchEvent(new Event("visibilitychange"));
+    fakeWindow.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(fetchRoomEvents).toHaveBeenCalledTimes(1);
+  });
+
+  it("forces immediate replacement on online or persisted pageshow even with <3000ms idle OPEN socket", async () => {
+    const emptyPage = { events: [], nextEventId: 5, hasMore: false, resyncRequired: false };
+    vi.mocked(fetchRoomEvents).mockResolvedValue(emptyPage);
+    const stop = subscribeRoomEvents("room-1", 5, async () => {}, undefined, "ch-1");
+    await vi.advanceTimersByTimeAsync(0);
+
+    const first = FakeWebSocket.instances[0];
+    first.onopen?.();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    // Quick Wi-Fi -> 5G switch (<3000ms) fires online and replaces OPEN socket immediately
+    fakeWindow.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.closed).toBe(true);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    const second = FakeWebSocket.instances[1];
+    second.onopen?.();
+    await vi.advanceTimersByTimeAsync(500);
+
+    // bfcache restore (<3000ms) replaces OPEN socket immediately
+    const persistedShow = new Event("pageshow") as Event & { persisted: boolean };
+    persistedShow.persisted = true;
+    fakeWindow.dispatchEvent(persistedShow);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second.closed).toBe(true);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    expect(fetchRoomEvents).toHaveBeenCalledTimes(2);
+
+    stop();
   });
 });

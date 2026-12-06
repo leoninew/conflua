@@ -865,4 +865,10 @@
       max-height: min(6lh, 20dvh);
     }
   }
+
+  @media (max-width: 720px) {
+    .skill-message-editor :deep(.tiptap) {
+      font-size: 16px;
+    }
+  }
 </style>

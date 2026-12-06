@@ -145,9 +145,14 @@
 
 <style scoped>
   .app-shell {
+    position: fixed;
+    top: var(--app-viewport-offset-top, 0px);
+    right: 0;
+    left: 0;
     display: flex;
     flex-direction: column;
     height: var(--app-viewport-height, 100dvh);
+    overflow: hidden;
   }
   .app-header {
     flex-shrink: 0;
