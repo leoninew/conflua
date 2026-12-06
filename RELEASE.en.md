@@ -2,6 +2,27 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-05
+
+- Added remote mobile access: a desktop instance connects outbound to a standalone Go Gate proxy, and a phone browser can access it after pairing. Pairing is confirmed on the desktop, and authorized devices can be reviewed and revoked under Connection in Settings. The Gate URL can be set in Settings or through environment variables, and an instance registers automatically on its first Gate connection. The Web interface adds a remote instance switcher, pairing pages, and a mobile photo picker, with caches and drafts isolated per instance. The feature is hidden by default and must be enabled through the development configuration.
+- Worktree channels are now created as readable sibling directories next to the source repository, with an optional worktree name. A new offline CLI command creates worktrees.
+- Channel member management and capability discovery no longer require the caller to be a member of that channel, so they work across channels. Membership checks for session binding and collaboration routes are unchanged.
+- The composer opens the `/` skill picker and `@` mentions right after Chinese punctuation, inline tags, and uploaded images, and no longer triggers inside multi-segment paths.
+- Settings uses two-level navigation with agents grouped under Agents, and the display name saves automatically.
+- Fixed competing ACP session launches and slow presence refresh after disconnects, and let task and group writes queue through database transactions.
+- Container images now build the Web assets.
+
+Commits: `53f1cc3`, `1e8d14e`, `1374825`, `3d8ab5d`, `1a1d405`, `6674c12`, `3d7eaf1`, `4802d26`, `fffc3e9`, `0722597`, `ce6ae2e`, `adaa4f0`, `6c4360c`, `5c6cc45`.
+
+## 2026-12-04
+
+- The task panel adds a read-only dependency graph view that toggles with the list view and remembers the preference. It supports pan, zoom, dependency-chain highlighting, and per-channel card dragging.
+- Archived channels can be searched and browsed without changing the active channel. Archived history is read-only and can be restored or soft-deleted. The API, CLI, and MCP support archive filters and restoration.
+- The composer's `/` skill suggestions trigger only at text boundaries to avoid path and template matches, hide when nothing matches, and keep editing keys available.
+- When a room fails to load, only one retry prompt remains, without a duplicate error or a false empty state.
+
+Commits: `0fd25d5`, `4d529db`, `51cf6ff`, `048e468`.
+
 ## 2026-12-03
 
 - Web, CLI, and MCP users can create and assign channel tasks, update their status, and organize subtasks and prerequisites. The Web task view links to prerequisites and source messages. For completed or cancelled tasks with timing data, it shows the elapsed time from the first start to the latest closure.
