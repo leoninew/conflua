@@ -224,14 +224,14 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, nextTick, ref } from "vue";
+  import { computed, nextTick, onBeforeUnmount, ref } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import TaskDagView from "@/domains/room/TaskDagView.vue";
   import { formatTaskElapsed } from "@/domains/room/taskElapsed";
-  import { taskRows } from "@/domains/room/taskTree";
+  import { resolveCollapsedTaskIds, taskRows } from "@/domains/room/taskTree";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import type { Member } from "@/services/roomApi";
   import { taskStatuses, type Task, type TaskStatus } from "@/services/taskApi";
@@ -261,7 +261,24 @@
   const viewMode = computed(() => panelPreferences.taskView);
   const statusFilter = ref<TaskStatus | "all">("all");
   const taskList = ref<HTMLElement>();
-  const collapsedIds = ref(new Set<string>());
+  const mobileQuery =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 720px)")
+      : undefined;
+  const mobile = ref(mobileQuery?.matches ?? false);
+  const collapsedOverrides = ref(new Map<string, boolean>());
+  const collapsedIds = computed(() =>
+    resolveCollapsedTaskIds(props.tasks, mobile.value, collapsedOverrides.value),
+  );
+  function syncViewport(): void {
+    if (mobileQuery) {
+      mobile.value = mobileQuery.matches;
+    }
+  }
+  mobileQuery?.addEventListener("change", syncViewport);
+  onBeforeUnmount(() => {
+    mobileQuery?.removeEventListener("change", syncViewport);
+  });
   const byId = computed(() => new Map(props.tasks.map((task) => [task.id, task])));
   const memberNames = computed(
     () => new Map(props.members.map((member) => [member.id, displayMemberName(member, member.id)])),
@@ -292,9 +309,7 @@
   }
 
   function toggleChildren(id: string): void {
-    if (!collapsedIds.value.delete(id)) {
-      collapsedIds.value.add(id);
-    }
+    collapsedOverrides.value.set(id, !collapsedIds.value.has(id));
   }
 
   async function selectDependency(id: string): Promise<void> {
@@ -309,7 +324,7 @@
     let parentId = target.parentTaskId;
     while (parentId && !seen.has(parentId)) {
       seen.add(parentId);
-      collapsedIds.value.delete(parentId);
+      collapsedOverrides.value.set(parentId, false);
       parentId = byId.value.get(parentId)?.parentTaskId ?? null;
     }
     emit("select", id);

@@ -1,6 +1,12 @@
 import { expect, it } from "vitest";
 
-import { blockedChoices, pickDefaultTask, taskRelations, taskRows } from "@/domains/room/taskTree";
+import {
+  blockedChoices,
+  pickDefaultTask,
+  resolveCollapsedTaskIds,
+  taskRelations,
+  taskRows,
+} from "@/domains/room/taskTree";
 import { taskFixture } from "../../fixtures/task";
 
 it("groups rows by parent and excludes only the cycle-forming choices for each relation", () => {
@@ -114,4 +120,50 @@ it("resolves parent, ordered prerequisites, children, and dependents", () => {
     children: [],
     dependents: [],
   });
+});
+
+it("collapses parent tasks by default only when defaultCollapsed is enabled and honors overrides", () => {
+  const root = taskFixture(1);
+  const child = taskFixture(2, { parentTaskId: root.id });
+  const nested = taskFixture(3, { parentTaskId: child.id });
+  const standalone = taskFixture(4);
+  const tasks = [root, child, nested, standalone];
+
+  expect(resolveCollapsedTaskIds(tasks, false, new Map())).toEqual(new Set());
+  expect(resolveCollapsedTaskIds(tasks, false, new Map([[root.id, true]]))).toEqual(
+    new Set([root.id]),
+  );
+
+  expect(resolveCollapsedTaskIds(tasks, true, new Map())).toEqual(new Set([root.id, child.id]));
+  expect(
+    resolveCollapsedTaskIds(
+      tasks,
+      true,
+      new Map([
+        [root.id, false],
+        [child.id, true],
+      ]),
+    ),
+  ).toEqual(new Set([child.id]));
+
+  const collapsedDefaultRows = taskRows(
+    tasks,
+    () => true,
+    resolveCollapsedTaskIds(tasks, true, new Map()),
+  );
+  expect(collapsedDefaultRows.map(({ task, hasChildren }) => [task.seq, hasChildren])).toEqual([
+    [1, true],
+    [4, false],
+  ]);
+
+  const expandedRootRows = taskRows(
+    tasks,
+    () => true,
+    resolveCollapsedTaskIds(tasks, true, new Map([[root.id, false]])),
+  );
+  expect(expandedRootRows.map(({ task, hasChildren }) => [task.seq, hasChildren])).toEqual([
+    [1, true],
+    [2, true],
+    [4, false],
+  ]);
 });

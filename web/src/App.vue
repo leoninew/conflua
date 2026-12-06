@@ -58,6 +58,7 @@
   import AppMenu from "@/components/AppMenu.vue";
   import AppToasts from "@/components/AppToasts.vue";
   import DesktopExitDialog from "@/components/DesktopExitDialog.vue";
+  import { useVisualViewport } from "@/composables/useVisualViewport";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
   import { translateMessage } from "@/i18n";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
@@ -73,6 +74,8 @@
   const remote = useRemoteContext();
   const remoteAccess = useRemoteAccessBridge();
   const mounted = ref(false);
+
+  useVisualViewport();
 
   const remoteReady = computed(
     () => isDesktopNative() || remote.remoteMode.value || remote.gateAvailable.value !== undefined,
@@ -144,7 +147,7 @@
   .app-shell {
     display: flex;
     flex-direction: column;
-    height: 100dvh;
+    height: var(--app-viewport-height, 100dvh);
   }
   .app-header {
     flex-shrink: 0;

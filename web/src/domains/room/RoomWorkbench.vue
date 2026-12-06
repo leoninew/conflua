@@ -121,9 +121,12 @@
     </SplitterGroup>
     <template v-else>
       <DialogRoot v-model:open="mobileNavigationOpen">
-        <DialogTrigger class="room-mobile-navigation-toggle">
+        <DialogTrigger
+          class="room-mobile-navigation-toggle"
+          :aria-label="`${currentChannelName || t('room.navigation')} · ${t('sidebar.openNavigation')}`"
+        >
           <AppIcon name="panel-left-open" />
-          <span>{{ t("room.navigation") }}</span>
+          <span>{{ currentChannelName || t("room.navigation") }}</span>
           <AppIcon name="chevron" class="room-mobile-navigation-chevron" />
         </DialogTrigger>
         <DialogPortal>
@@ -184,7 +187,7 @@
 
   const { t } = useI18n();
   const remote = useRemoteContext();
-  const props = defineProps<{ detailsOpen: boolean }>();
+  const props = defineProps<{ detailsOpen: boolean; currentChannelName?: string }>();
   const emit = defineEmits<{
     collapseDetails: [];
     detailsVisibilityChange: [visible: boolean];
@@ -330,3 +333,15 @@
     compactQuery.removeEventListener("change", syncViewport);
   });
 </script>
+
+<style scoped>
+  .room-mobile-navigation-toggle > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .room-mobile-navigation-toggle > :deep(svg) {
+    flex: none;
+  }
+</style>

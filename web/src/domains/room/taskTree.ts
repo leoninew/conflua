@@ -80,6 +80,33 @@ export function taskRows(
   return rows;
 }
 
+export function resolveCollapsedTaskIds(
+  tasks: readonly Task[],
+  defaultCollapsed: boolean,
+  overrides: ReadonlyMap<string, boolean>,
+): Set<string> {
+  const collapsed = new Set<string>();
+  if (defaultCollapsed) {
+    const parentIds = new Set<string>();
+    for (const task of tasks) {
+      if (task.parentTaskId) {
+        parentIds.add(task.parentTaskId);
+      }
+    }
+    for (const id of parentIds) {
+      if (overrides.get(id) !== false) {
+        collapsed.add(id);
+      }
+    }
+  }
+  for (const [id, isCollapsed] of overrides) {
+    if (isCollapsed) {
+      collapsed.add(id);
+    }
+  }
+  return collapsed;
+}
+
 export function pickDefaultTask(tasks: Task[]): Task | undefined {
   const rows = taskRows(tasks);
   if (!rows.length) {
