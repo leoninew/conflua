@@ -1,6 +1,37 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { registerServiceWorker } from "@/services/pwa";
+import { isCapacitorNative, registerServiceWorker } from "@/services/pwa";
+
+describe("isCapacitorNative", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("returns true when Capacitor reports a native platform", () => {
+    vi.stubGlobal("window", {
+      Capacitor: { isNativePlatform: () => true },
+    });
+
+    expect(isCapacitorNative()).toBe(true);
+  });
+
+  it("returns false in plain browsers, Capacitor web mode, or when detection throws", () => {
+    vi.stubGlobal("window", {});
+    expect(isCapacitorNative()).toBe(false);
+
+    vi.stubGlobal("window", {
+      Capacitor: { isNativePlatform: () => false },
+    });
+    expect(isCapacitorNative()).toBe(false);
+
+    vi.stubGlobal("window", {
+      Capacitor: {
+        isNativePlatform: () => {
+          throw new Error("bridge unavailable");
+        },
+      },
+    });
+    expect(isCapacitorNative()).toBe(false);
+  });
+});
 
 describe("registerServiceWorker", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -15,8 +46,25 @@ describe("registerServiceWorker", () => {
     expect(register.mock.calls).toEqual([["/sw.js", { scope: "/" }]]);
   });
 
+  it("still registers when Capacitor is present in non-native web mode", async () => {
+    const register = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("window", {
+      isSecureContext: true,
+      Capacitor: { isNativePlatform: () => false },
+    });
+    vi.stubGlobal("navigator", { serviceWorker: { register } });
+
+    await registerServiceWorker();
+
+    expect(register.mock.calls).toEqual([["/sw.js", { scope: "/" }]]);
+  });
+
   it.each([
     ["a desktop WebView", { isSecureContext: true, pywebview: {} }],
+    [
+      "a Capacitor native shell",
+      { isSecureContext: true, Capacitor: { isNativePlatform: () => true } },
+    ],
     ["an insecure origin", { isSecureContext: false }],
   ])("skips registration in %s", async (_label, browserWindow) => {
     const register = vi.fn();

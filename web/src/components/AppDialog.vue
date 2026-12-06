@@ -45,6 +45,7 @@
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import { useBackHandler } from "@/services/mobileBack";
 
   const { t } = useI18n();
   const props = defineProps<{
@@ -76,6 +77,11 @@
       emit("close");
     }
   }
+
+  useBackHandler(
+    () => props.open,
+    () => updateOpen(false),
+  );
 
   function preventBusyClose(event: Event): void {
     if (props.busy) {

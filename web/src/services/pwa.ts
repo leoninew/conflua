@@ -1,9 +1,27 @@
 import { isDesktopNative } from "@/services/remoteContext";
 
+type CapacitorWindow = Window & {
+  Capacitor?: {
+    isNativePlatform?: () => boolean;
+  };
+};
+
+export function isCapacitorNative(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  try {
+    return Boolean((window as CapacitorWindow).Capacitor?.isNativePlatform?.());
+  } catch {
+    return false;
+  }
+}
+
 export async function registerServiceWorker(): Promise<void> {
   if (
     typeof window === "undefined" ||
     isDesktopNative() ||
+    isCapacitorNative() ||
     !window.isSecureContext ||
     !("serviceWorker" in navigator)
   ) {

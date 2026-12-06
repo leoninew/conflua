@@ -182,6 +182,7 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
+  import { useBackHandler } from "@/services/mobileBack";
   import { useRemoteContext } from "@/services/remoteContext";
   import { usePanelPreferencesStore } from "@/stores/panelPreferences";
 
@@ -324,6 +325,14 @@
 
   mobileQuery.addEventListener("change", syncViewport);
   compactQuery.addEventListener("change", syncViewport);
+  useBackHandler(
+    () => mobile.value && mobileNavigationOpen.value,
+    () => closeNavigation(),
+  );
+  useBackHandler(
+    () => compact.value && props.detailsOpen,
+    () => emit("collapseDetails"),
+  );
   onDeactivated(() => {
     closeNavigation();
     emit("collapseDetails");

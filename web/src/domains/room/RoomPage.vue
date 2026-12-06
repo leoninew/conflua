@@ -573,6 +573,7 @@
     normalizeSessionNameMaxLength,
   } from "@/services/appInfoApi";
   import { roomCacheKey } from "@/services/cacheKeys";
+  import { useBackHandler } from "@/services/mobileBack";
   import {
     addRoomMember,
     fetchRoom,
@@ -2633,6 +2634,17 @@
     void loadAppConfig();
     void initialize();
   });
+
+  useBackHandler(
+    () => active.value && activeMainTab.value === "chat" && searchExpanded.value,
+    () => closeSearch(),
+  );
+  useBackHandler(
+    () =>
+      active.value &&
+      Boolean(terminalMember.value && currentRoomId.value && currentChannelId.value),
+    () => closeMemberTerminal(),
+  );
 
   watch(currentChannelId, () => {
     restoreTarget.value = undefined;
