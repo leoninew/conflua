@@ -22,7 +22,11 @@ from conflua.infrastructure.remote_access.protocol import (
     encode_frame,
 )
 from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
-from conflua.infrastructure.remote_access.tunnel import RemoteAccessTunnelClient
+from conflua.infrastructure.remote_access.tunnel import (
+    RemoteAccessTunnelClient,
+    _default_connect,
+    _TunnelClientConnection,
+)
 
 
 class FakeGateSocket:
@@ -453,3 +457,95 @@ async def test_tunnel_rapid_disable_then_enable_preserves_connected_state(tmp_pa
         allow_first_cleanup.set()
         await tunnel.close_async()
         store.close()
+
+
+@pytest.mark.anyio
+async def test_tunnel_client_connection_handles_connection_lost_before_connection_made() -> None:
+    from websockets.client import ClientProtocol
+    from websockets.protocol import CLOSED
+    from websockets.uri import parse_uri
+
+    protocol = ClientProtocol(parse_uri("wss://gate.example/tunnel/v1"))
+    connection = _TunnelClientConnection(protocol, ping_interval=None, ping_timeout=None)
+    assert not hasattr(connection, "recv_messages")
+
+    exc = ConnectionResetError("proxy reset")
+    connection.connection_lost(exc)
+
+    assert protocol.state is CLOSED
+    assert connection.connection_exc is exc
+    assert connection.connection_lost_waiter.done()
+
+
+@pytest.mark.anyio
+async def test_default_connect_falls_back_to_direct_when_proxy_handshake_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import conflua.infrastructure.remote_access.tunnel as tunnel_mod
+
+    proxy_calls: list[bool | None] = []
+    direct_socket = FakeGateSocket()
+
+    @asynccontextmanager
+    async def fake_open_ws(url: str, *, proxy: bool | None) -> AsyncIterator[Any]:
+        assert url == "wss://gate.example/tunnel/v1"
+        proxy_calls.append(proxy)
+        if proxy is True:
+            raise ConnectionResetError("proxy TLS reset")
+        yield direct_socket
+
+    monkeypatch.setattr(tunnel_mod, "get_proxy", lambda _uri: "http://127.0.0.1:7890")
+    monkeypatch.setattr(tunnel_mod, "_open_ws_connection", fake_open_ws)
+
+    async with _default_connect("wss://gate.example/tunnel/v1") as ws:
+        assert ws is direct_socket
+
+    assert proxy_calls == [True, None]
+
+
+@pytest.mark.anyio
+async def test_default_connect_does_not_retry_direct_on_session_error_after_proxy_connect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import conflua.infrastructure.remote_access.tunnel as tunnel_mod
+
+    proxy_calls: list[bool | None] = []
+    proxy_socket = FakeGateSocket()
+
+    @asynccontextmanager
+    async def fake_open_ws(_url: str, *, proxy: bool | None) -> AsyncIterator[Any]:
+        proxy_calls.append(proxy)
+        yield proxy_socket
+
+    monkeypatch.setattr(tunnel_mod, "get_proxy", lambda _uri: "http://127.0.0.1:7890")
+    monkeypatch.setattr(tunnel_mod, "_open_ws_connection", fake_open_ws)
+
+    with pytest.raises(TimeoutError, match="heartbeat"):
+        async with _default_connect("wss://gate.example/tunnel/v1") as ws:
+            assert ws is proxy_socket
+            raise TimeoutError("heartbeat")
+
+    assert proxy_calls == [True]
+
+
+@pytest.mark.anyio
+async def test_default_connect_skips_proxy_probe_when_no_proxy_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import conflua.infrastructure.remote_access.tunnel as tunnel_mod
+
+    proxy_calls: list[bool | None] = []
+    direct_socket = FakeGateSocket()
+
+    @asynccontextmanager
+    async def fake_open_ws(_url: str, *, proxy: bool | None) -> AsyncIterator[Any]:
+        proxy_calls.append(proxy)
+        yield direct_socket
+
+    monkeypatch.setattr(tunnel_mod, "get_proxy", lambda _uri: None)
+    monkeypatch.setattr(tunnel_mod, "_open_ws_connection", fake_open_ws)
+
+    async with _default_connect("wss://gate.example/tunnel/v1") as ws:
+        assert ws is direct_socket
+
+    assert proxy_calls == [None]

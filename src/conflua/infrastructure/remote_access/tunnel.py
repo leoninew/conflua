@@ -10,10 +10,13 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import websockets.asyncio.client as ws_client
-from websockets.exceptions import ConnectionClosed
+from websockets.asyncio.messages import Assembler
+from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidProxy
+from websockets.proxy import get_proxy
+from websockets.uri import parse_uri
 
 from conflua.application.dto.remote_access import (
     ConnectionStatus,
@@ -61,13 +64,70 @@ logger = logging.getLogger("conflua.remote_access.tunnel")
 ConnectFn = Callable[[str], AbstractAsyncContextManager[Any]]
 
 
-def _default_connect(url: str) -> AbstractAsyncContextManager[Any]:
+class _TunnelClientConnection(ws_client.ClientConnection):
+    """Guard against websockets calling connection_lost before connection_made."""
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        if not hasattr(self, "recv_messages"):
+            self.recv_messages = Assembler(self.max_queue_high, self.max_queue_low)
+        super().connection_lost(exc)
+
+
+def _open_ws_connection(url: str, *, proxy: Literal[True] | None) -> ws_client.connect:
     return ws_client.connect(
         url,
         ping_interval=None,
         ping_timeout=None,
         max_size=16 * 1024 * 1024,
+        proxy=proxy,
+        create_connection=_TunnelClientConnection,
     )
+
+
+class _TunnelConnectContext(AbstractAsyncContextManager[Any]):
+    """Connect through the configured proxy when present, falling back to direct on failure."""
+
+    def __init__(self, url: str) -> None:
+        self._url = url
+        self._active_cm: AbstractAsyncContextManager[Any] | None = None
+
+    async def __aenter__(self) -> Any:
+        has_proxy = get_proxy(parse_uri(self._url)) is not None
+        if has_proxy:
+            proxy_cm = _open_ws_connection(self._url, proxy=True)
+            try:
+                ws = await proxy_cm.__aenter__()
+            except asyncio.CancelledError:
+                raise
+            except (OSError, TimeoutError, InvalidHandshake, InvalidProxy, ImportError) as exc:
+                logger.warning(
+                    "Remote tunnel proxy connection failed (%s); retrying direct connection",
+                    type(exc).__name__,
+                )
+            else:
+                self._active_cm = proxy_cm
+                return ws
+
+        direct_cm = _open_ws_connection(self._url, proxy=None)
+        ws = await direct_cm.__aenter__()
+        self._active_cm = direct_cm
+        return ws
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: Any,
+    ) -> bool | None:
+        active_cm = self._active_cm
+        self._active_cm = None
+        if active_cm is None:
+            return None
+        return await active_cm.__aexit__(exc_type, exc_value, traceback)
+
+
+def _default_connect(url: str) -> AbstractAsyncContextManager[Any]:
+    return _TunnelConnectContext(url)
 
 
 def _parse_iso_dt(raw: object) -> datetime:
