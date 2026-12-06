@@ -13,7 +13,7 @@
       @wheel.prevent="onWheel"
     >
       <div
-        v-if="dagLayout.nodes.length"
+        v-if="hasRenderableDag"
         class="task-dag-stage"
         :style="{
           width: `${dagLayout.width}px`,
@@ -21,6 +21,50 @@
           transform: stageTransform,
         }"
       >
+        <section
+          v-for="group in dagLayout.groups"
+          :key="group.id"
+          class="task-dag-group"
+          :data-group-id="group.id"
+          :data-status="group.task.status"
+          :class="groupClasses(group)"
+          :style="{
+            left: `${group.x}px`,
+            top: `${group.y}px`,
+            width: `${group.width}px`,
+            height: `${group.height}px`,
+          }"
+          :aria-label="groupAriaLabel(group)"
+        >
+          <button
+            type="button"
+            class="task-dag-group-header"
+            :class="groupHeaderClasses(group)"
+            :style="{ height: `${group.headerHeight}px` }"
+            :aria-current="group.id === selectedTaskId ? 'true' : undefined"
+            :title="group.task.title"
+            @click="emit('select', group.id)"
+            @pointerdown.stop
+            @pointerenter="focusedNodeId = group.id"
+            @pointerleave="clearFocus(group.id)"
+            @focus="focusedNodeId = group.id"
+            @blur="clearFocus(group.id)"
+          >
+            <span class="task-dag-seq">T{{ group.task.seq }}</span>
+            <span class="task-dag-group-title">{{ group.task.title }}</span>
+            <span class="task-dag-status" :data-status="group.task.status">
+              {{ t(`tasks.states.${group.task.status}`) }}
+            </span>
+            <span class="task-dag-group-owner">
+              {{
+                group.task.assigneeMemberId
+                  ? memberName(group.task.assigneeMemberId)
+                  : t("tasks.unassigned")
+              }}
+            </span>
+          </button>
+        </section>
+
         <div
           v-if="dagLayout.isolatedSectionY !== null"
           class="task-dag-section-divider"
@@ -159,11 +203,11 @@
           <div class="task-dag-node-header">
             <span class="task-dag-seq">T{{ node.task.seq }}</span>
             <span
-              v-if="node.task.parentTaskId && byId.has(node.task.parentTaskId)"
+              v-if="showParentBadge(node)"
               class="task-dag-parent"
-              :title="parentLabel(node.task.parentTaskId)"
+              :title="parentLabel(node.task.parentTaskId!)"
             >
-              {{ parentLabel(node.task.parentTaskId) }}
+              {{ parentLabel(node.task.parentTaskId!) }}
             </span>
             <span class="task-dag-status" :data-status="node.task.status">
               {{ t(`tasks.states.${node.task.status}`) }}
@@ -186,7 +230,7 @@
         {{ statusNotice }}
       </div>
 
-      <div v-if="dagLayout.nodes.length" class="task-dag-controls">
+      <div v-if="hasRenderableDag" class="task-dag-controls">
         <button
           type="button"
           class="icon-button task-dag-control-button"
@@ -251,6 +295,7 @@
     saveTaskDagPositions,
     taskDagLineage,
     type TaskDagEdge,
+    type TaskDagGroup,
     type TaskDagNode,
     type TaskDagPositions,
     type TaskDagTransform,
@@ -307,6 +352,18 @@
     () => new Map(props.members.map((member) => [member.id, displayMemberName(member, member.id)])),
   );
   const dagLayout = computed(() => buildTaskDagLayout(props.tasks, customPositions.value));
+  const hasRenderableDag = computed(
+    () => dagLayout.value.groups.length > 0 || dagLayout.value.nodes.length > 0,
+  );
+  const nodeGroupId = computed(() => {
+    const map = new Map<string, string>();
+    for (const group of dagLayout.value.groups) {
+      for (const nodeId of group.nodeIds) {
+        map.set(nodeId, group.id);
+      }
+    }
+    return map;
+  });
   const hasCustomPositions = computed(() =>
     props.tasks.some((task) => customPositions.value[task.id] !== undefined),
   );
@@ -364,8 +421,24 @@
     return t("tasks.belongsTo", { seq: byId.value.get(id)?.seq ?? id });
   }
 
+  function showParentBadge(node: TaskDagNode): boolean {
+    const parentId = node.task.parentTaskId;
+    if (!parentId || !byId.value.has(parentId)) {
+      return false;
+    }
+    return nodeGroupId.value.get(node.id) !== parentId;
+  }
+
+  function taskAriaSummary(task: Task): string {
+    return `T${task.seq} · ${task.title} · ${t(`tasks.states.${task.status}`)}`;
+  }
+
+  function groupAriaLabel(group: TaskDagGroup): string {
+    return taskAriaSummary(group.task);
+  }
+
   function nodeAriaLabel(node: TaskDagNode): string {
-    const base = `T${node.task.seq} · ${node.task.title} · ${t(`tasks.states.${node.task.status}`)}`;
+    const base = taskAriaSummary(node.task);
     if (
       node.pendingDependencies &&
       node.task.status !== "done" &&
@@ -425,11 +498,46 @@
     return markerId(edge.satisfied ? "satisfied" : "pending");
   }
 
+  function isIdInFocusChain(id: string): boolean {
+    const focus = activeFocus.value;
+    if (!focus) {
+      return false;
+    }
+    return id === focus.id || focus.ancestors.has(id) || focus.descendants.has(id);
+  }
+
+  function groupClasses(group: TaskDagGroup): Record<string, boolean> {
+    const focus = activeFocus.value;
+    const anyMemberInChain = focus
+      ? isIdInFocusChain(group.id) || group.nodeIds.some((id) => isIdInFocusChain(id))
+      : false;
+    const anyMemberMatches =
+      matchedIds.value.has(group.id) || group.nodeIds.some((id) => matchedIds.value.has(id));
+    const filterDimmed = filterActive.value && !anyMemberMatches;
+    const dimmed = focus ? !anyMemberInChain : filterDimmed;
+    return {
+      "is-selected": group.id === props.selectedTaskId,
+      "is-dimmed": dimmed,
+      "is-filter-miss": filterActive.value && !matchedIds.value.has(group.id),
+    };
+  }
+
+  function groupHeaderClasses(group: TaskDagGroup): Record<string, boolean> {
+    const focus = activeFocus.value;
+    const inChain = focus ? isIdInFocusChain(group.id) : false;
+    const filterDimmed = filterActive.value && !matchedIds.value.has(group.id);
+    const dimmed = focus
+      ? !inChain && !group.nodeIds.some((id) => isIdInFocusChain(id))
+      : filterDimmed;
+    return {
+      "is-dimmed": dimmed,
+      "is-filter-miss": filterDimmed,
+    };
+  }
+
   function nodeClasses(node: TaskDagNode): Record<string, boolean> {
     const focus = activeFocus.value;
-    const inChain = focus
-      ? node.id === focus.id || focus.ancestors.has(node.id) || focus.descendants.has(node.id)
-      : false;
+    const inChain = isIdInFocusChain(node.id);
     const filterDimmed = filterActive.value && !matchedIds.value.has(node.id);
     const dimmed = focus ? !inChain : filterDimmed;
     return {
@@ -449,7 +557,7 @@
 
   function fitView(): void {
     const { width, height } = viewportSize.value;
-    if (!dagLayout.value.nodes.length || width <= 0 || height <= 0) {
+    if (!hasRenderableDag.value || width <= 0 || height <= 0) {
       return;
     }
     transform.value = computeFitTransform(dagLayout.value.bounds, width, height);
@@ -573,7 +681,7 @@
 
   function onWheel(event: WheelEvent): void {
     const viewport = viewportRef.value;
-    if (!viewport || !dagLayout.value.nodes.length) {
+    if (!viewport || !hasRenderableDag.value) {
       return;
     }
     const rect = viewport.getBoundingClientRect();
@@ -634,7 +742,7 @@
       width: viewport.clientWidth,
       height: viewport.clientHeight,
     };
-    if (!hasFitted.value && dagLayout.value.nodes.length) {
+    if (!hasFitted.value && hasRenderableDag.value) {
       fitView();
     }
   }
@@ -659,7 +767,7 @@
   });
 
   watch(
-    () => dagLayout.value.nodes.length,
+    () => dagLayout.value.groups.length + dagLayout.value.nodes.length,
     (count) => {
       if (count === 0) {
         hasFitted.value = false;
@@ -817,6 +925,101 @@
     .task-dag-edge.is-active {
       animation: none;
     }
+  }
+
+  .task-dag-group {
+    position: absolute;
+    border: 1px solid hsl(var(--border) / 0.85);
+    border-radius: 12px;
+    background: color-mix(in srgb, hsl(var(--muted)) 58%, hsl(var(--card) / 0.6));
+    pointer-events: none;
+    transition:
+      opacity 140ms ease,
+      border-color 140ms ease,
+      background-color 140ms ease;
+  }
+
+  .task-dag-group.is-selected {
+    border-color: hsl(var(--primary) / 0.8);
+    background: color-mix(in srgb, hsl(var(--primary)) 7%, hsl(var(--muted) / 0.55));
+  }
+
+  .task-dag-group.is-dimmed {
+    opacity: 0.35;
+  }
+
+  .task-dag-group.is-filter-miss {
+    border-style: dashed;
+  }
+
+  .task-dag-group-header {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 0 14px;
+    border: 0;
+    border-bottom: 1px solid hsl(var(--border) / 0.72);
+    border-radius: 11px 11px 0 0;
+    background: hsl(var(--card) / 0.78);
+    color: hsl(var(--foreground));
+    text-align: start;
+    cursor: pointer;
+    overflow: hidden;
+    transition:
+      opacity 140ms ease,
+      border-color 140ms ease,
+      background-color 140ms ease;
+  }
+
+  .task-dag-group-header:hover {
+    background: hsl(var(--card) / 0.96);
+  }
+
+  .task-dag-group-header:focus-visible {
+    outline: 1.5px solid hsl(var(--primary));
+    outline-offset: -1.5px;
+  }
+
+  .task-dag-group.is-selected .task-dag-group-header {
+    background: var(--selection-background);
+    border-bottom-color: hsl(var(--primary) / 0.35);
+  }
+
+  .task-dag-group-header.is-dimmed {
+    opacity: 0.45;
+  }
+
+  .task-dag-group-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    font-size: var(--font-size-body);
+    color: hsl(var(--foreground));
+  }
+
+  .task-dag-group[data-status="cancelled"] .task-dag-group-title {
+    color: hsl(var(--muted-foreground));
+    text-decoration: line-through;
+  }
+
+  .task-dag-group-header .task-dag-status {
+    margin-inline-start: 0;
+    font-size: var(--font-size-caption);
+  }
+
+  .task-dag-group-owner {
+    flex: 0 1 auto;
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-caption);
+    color: hsl(var(--muted-foreground));
   }
 
   .task-dag-section-divider {

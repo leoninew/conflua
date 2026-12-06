@@ -43,30 +43,31 @@
       <p v-else-if="!loadError && !rows.length" class="task-meta">
         {{ tasks.length ? t("tasks.noMatches") : t("tasks.empty") }}
       </p>
-      <table v-if="rows.length" class="task-tree" :aria-label="t('tasks.panel')">
+      <table v-if="rows.length" class="task-tree" role="table" :aria-label="t('tasks.panel')">
         <colgroup>
           <col class="task-title-col" />
           <col :span="readonly ? 4 : 5" />
         </colgroup>
-        <thead>
-          <tr>
-            <th scope="col">{{ t("tasks.title") }}</th>
-            <th scope="col">{{ t("tasks.assignee") }}</th>
-            <th scope="col">{{ t("tasks.status") }}</th>
-            <th scope="col">{{ t("tasks.elapsed") }}</th>
-            <th scope="col">{{ t("tasks.dependencyColumn") }}</th>
-            <th v-if="!readonly" scope="col">{{ t("tasks.actions") }}</th>
+        <thead role="rowgroup">
+          <tr role="row">
+            <th scope="col" role="columnheader">{{ t("tasks.title") }}</th>
+            <th scope="col" role="columnheader">{{ t("tasks.assignee") }}</th>
+            <th scope="col" role="columnheader">{{ t("tasks.status") }}</th>
+            <th scope="col" role="columnheader">{{ t("tasks.elapsed") }}</th>
+            <th scope="col" role="columnheader">{{ t("tasks.dependencyColumn") }}</th>
+            <th v-if="!readonly" scope="col" role="columnheader">{{ t("tasks.actions") }}</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           <tr
             v-for="{ task, depth, hiddenParentId, hasChildren } in rows"
             :key="task.id"
             class="task-row"
+            role="row"
             :class="{ 'is-active': task.id === selectedTaskId }"
             @click="emit('select', task.id)"
           >
-            <td>
+            <td class="task-title-cell" role="cell">
               <div
                 class="task-name-cell"
                 :style="{ paddingInlineStart: `min(${Math.min(depth, 5) * 20}px, 30%)` }"
@@ -98,7 +99,7 @@
                 </span>
               </div>
             </td>
-            <td>
+            <td class="task-owner-cell" role="cell">
               <span
                 class="task-owner"
                 :title="task.assigneeMemberId ? memberName(task.assigneeMemberId) : undefined"
@@ -107,7 +108,7 @@
                 }}</span
               >
             </td>
-            <td>
+            <td role="cell">
               <span v-if="readonly" class="task-status-badge" :data-status="task.status">{{
                 t(`tasks.states.${task.status}`)
               }}</span>
@@ -143,8 +144,10 @@
                 </DropdownMenuPortal>
               </DropdownMenuRoot>
             </td>
-            <td class="task-meta task-elapsed">{{ formatTaskElapsed(task, locale) }}</td>
-            <td>
+            <td class="task-meta task-elapsed" role="cell">
+              {{ formatTaskElapsed(task, locale) }}
+            </td>
+            <td class="task-dependencies-cell" role="cell">
               <div v-if="task.dependsOnTaskIds.length" class="task-dependencies">
                 <button
                   v-for="id in task.dependsOnTaskIds"
@@ -162,13 +165,14 @@
               </div>
               <span v-else class="task-meta">—</span>
             </td>
-            <td v-if="!readonly">
+            <td v-if="!readonly" class="task-actions-cell" role="cell">
               <div class="task-row-actions">
                 <button
                   v-for="action in rowActions"
                   :key="action.icon"
                   type="button"
                   class="icon-button"
+                  :data-action="action.icon"
                   :disabled="saving"
                   :aria-label="t(action.label)"
                   :title="t(action.label)"
@@ -638,7 +642,7 @@
     outline: 2px solid hsl(var(--primary));
     outline-offset: -2px;
   }
-  @media (hover: hover) and (pointer: fine) {
+  @media (width > 720px) and (hover: hover) and (pointer: fine) {
     .task-row-actions {
       opacity: 0;
       transition: opacity 120ms ease;
@@ -652,6 +656,78 @@
   @container task-workspace (max-width: 420px) {
     .task-row :is(.task-chevron, .icon-button) {
       width: 20px;
+    }
+  }
+  @media (max-width: 720px) {
+    .task-filter-bar {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+      padding-block: 4px;
+    }
+    .task-filters {
+      flex: none;
+      width: 100%;
+      scrollbar-width: none;
+    }
+    .task-filters::-webkit-scrollbar {
+      display: none;
+    }
+    .task-tree,
+    .task-tree tbody {
+      display: block;
+      min-width: 0;
+    }
+    .task-tree colgroup {
+      display: none;
+    }
+    .task-tree thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    .task-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      column-gap: 8px;
+      height: auto;
+      padding: 4px 6px;
+    }
+    .task-tree td {
+      min-width: 0;
+      max-width: 100%;
+      padding: 0;
+    }
+    .task-title-cell {
+      flex: 0 0 100%;
+    }
+    .task-name-cell .task-tag,
+    .task-tree .task-owner-cell {
+      max-width: 30%;
+    }
+    .task-dependencies-cell {
+      flex: 1 1 48px;
+    }
+    .task-actions-cell {
+      margin-inline-start: auto;
+    }
+    .task-row-actions button[data-action="plus"] {
+      display: none;
+    }
+    .task-dependencies .task-tag {
+      max-width: 100%;
+    }
+    .task-row .task-chevron,
+    .task-row .icon-button {
+      width: 36px;
+    }
+    .task-filter-bar button,
+    .task-row button {
+      min-width: 36px;
+      min-height: 36px;
     }
   }
 </style>

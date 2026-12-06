@@ -39,7 +39,12 @@
         <p class="detail-empty">
           {{ tasks.length ? t("tasks.selectHint") : t("tasks.empty") }}
         </p>
-        <AppButton v-if="!readonly" :disabled="saving" @click="emit('create')">
+        <AppButton
+          v-if="!readonly"
+          class="task-create-action"
+          :disabled="saving"
+          @click="emit('create')"
+        >
           {{ t("tasks.create") }}
         </AppButton>
       </div>
@@ -235,5 +240,10 @@
     border-radius: 0 6px 6px 0;
     padding: 8px 10px;
     background: hsl(var(--warning) / 0.1);
+  }
+  @media (max-width: 720px) {
+    .task-create-action {
+      display: none;
+    }
   }
 </style>

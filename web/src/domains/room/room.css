@@ -2011,6 +2011,9 @@
     margin-top: 8px;
     border-top: 1px solid hsl(var(--border));
   }
+  .task-heading-actions {
+    display: none;
+  }
   .room-details-drawer {
     width: 100%;
     border: 0;

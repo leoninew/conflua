@@ -198,6 +198,46 @@
             @view-details="viewMessageDetails"
             @select-member="selectTimelineMember"
           />
+          <footer v-if="isArchivedChannel" class="archived-banner">
+            <AppIcon name="archive" class="archived-banner-icon" />
+            <span class="archived-banner-text">
+              <template v-if="archivedAt">{{
+                t("channel.archivedAtNotice", { time: formatDateTime(archivedAt) })
+              }}</template>
+              <template v-else>{{ t("channel.archived") }}</template>
+              <template v-if="currentChannel && !currentChannel.isDefault"
+                >{{ t("channel.archivedRestoreSeparator")
+                }}<button
+                  type="button"
+                  class="archived-restore-link"
+                  @click="restoreTarget = currentChannel"
+                >
+                  {{ t("channel.restoreAction") }}
+                </button></template
+              >
+            </span>
+          </footer>
+          <RoomComposer
+            v-else
+            :key="`${snapshot.room.id}:${currentChannelId}`"
+            ref="composer"
+            v-model:draft="drafts[composerScope]"
+            :channel-id="currentChannelId!"
+            :room-id="snapshot.room.id"
+            :members="orderedMembers"
+            :groups="orderedGroups"
+            :messages="messagesCurrent ? visibleMessages : []"
+            :sessions="snapshot.sessions"
+            :reply-to="replyTo"
+            :sending="sending || clearing"
+            :ready="true"
+            :catalog="capabilities.catalog.value"
+            :skill-descriptions="skillDescriptions"
+            @ensure-capabilities="capabilities.ensureLoaded"
+            @refresh-capabilities="capabilities.refresh"
+            @send="sendMessage"
+            @cancel-reply="cancelReply"
+          />
         </TabsContent>
         <TabsContent value="tasks" class="conversation-tab-content">
           <TaskPanel
@@ -220,46 +260,6 @@
           />
         </TabsContent>
       </TabsRoot>
-      <footer v-if="isArchivedChannel" class="archived-banner">
-        <AppIcon name="archive" class="archived-banner-icon" />
-        <span class="archived-banner-text">
-          <template v-if="archivedAt">{{
-            t("channel.archivedAtNotice", { time: formatDateTime(archivedAt) })
-          }}</template>
-          <template v-else>{{ t("channel.archived") }}</template>
-          <template v-if="currentChannel && !currentChannel.isDefault"
-            >{{ t("channel.archivedRestoreSeparator")
-            }}<button
-              type="button"
-              class="archived-restore-link"
-              @click="restoreTarget = currentChannel"
-            >
-              {{ t("channel.restoreAction") }}
-            </button></template
-          >
-        </span>
-      </footer>
-      <RoomComposer
-        v-else
-        :key="`${snapshot.room.id}:${currentChannelId}`"
-        ref="composer"
-        v-model:draft="drafts[composerScope]"
-        :channel-id="currentChannelId!"
-        :room-id="snapshot.room.id"
-        :members="orderedMembers"
-        :groups="orderedGroups"
-        :messages="messagesCurrent ? visibleMessages : []"
-        :sessions="snapshot.sessions"
-        :reply-to="replyTo"
-        :sending="sending || clearing"
-        :ready="true"
-        :catalog="capabilities.catalog.value"
-        :skill-descriptions="skillDescriptions"
-        @ensure-capabilities="capabilities.ensureLoaded"
-        @refresh-capabilities="capabilities.refresh"
-        @send="sendMessage"
-        @cancel-reply="cancelReply"
-      />
     </section>
 
     <template #details="{ collapse }">
@@ -1925,6 +1925,7 @@
 
   async function messageTerminalMember(member: Member): Promise<void> {
     closeMemberTerminal();
+    activeMainTab.value = "chat";
     await nextTick();
     await composer.value?.focusMember(member.id);
   }
