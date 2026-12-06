@@ -173,6 +173,50 @@ it("pauses polling when no active agent sessions exist and resumes on wake", asy
   stop();
 });
 
+it("reuses the in-flight message heads request on a route wake", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  const fetch = vi.mocked(fetchChannelMessageHeadsSummary).mockResolvedValue(summary([], false));
+  const activity = useNavigationActivity();
+  const stop = activity.subscribe();
+
+  activity.wake({ minIntervalMs: 2000 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledOnce();
+  stop();
+});
+
+it("skips route wakes until 2 seconds after a successful response", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  const fetch = vi.mocked(fetchChannelMessageHeadsSummary).mockResolvedValue(summary([], false));
+  const activity = useNavigationActivity();
+  const stop = activity.subscribe();
+  await vi.advanceTimersByTimeAsync(0);
+
+  await vi.advanceTimersByTimeAsync(1999);
+  activity.wake({ minIntervalMs: 2000 });
+  expect(fetch).toHaveBeenCalledOnce();
+
+  await vi.advanceTimersByTimeAsync(1);
+  activity.wake({ minIntervalMs: 2000 });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  stop();
+});
+
+it("refreshes immediately on an explicit wake inside the route cooldown", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  const fetch = vi.mocked(fetchChannelMessageHeadsSummary).mockResolvedValue(summary([], false));
+  const activity = useNavigationActivity();
+  const stop = activity.subscribe();
+  await vi.advanceTimersByTimeAsync(0);
+
+  activity.wake();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  stop();
+});
+
 it("backs off to 30 seconds, then resets on changed heads or explicit wake", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));

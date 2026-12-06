@@ -17,6 +17,10 @@ import { useRoomsStore } from "@/stores/rooms";
 const fastPollMs = 5000;
 const maxPollMs = 30000;
 
+interface WakeOptions {
+  minIntervalMs?: number;
+}
+
 function sameIds(entries: { id: string }[], expected: ReadonlySet<string>): boolean {
   return entries.length === expected.size && entries.every(({ id }) => expected.has(id));
 }
@@ -27,7 +31,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
   const seen = ref<Record<string, number>>({});
   const visible = ref(false);
   let activeGeneration = 0;
-  let wakeCallback: (() => void) | undefined;
+  let wakeCallback: ((options?: WakeOptions) => void) | undefined;
   let stopActiveSubscription: (() => void) | undefined;
 
   function isInitialized(): boolean {
@@ -91,8 +95,8 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     }
   }
 
-  function wake() {
-    wakeCallback?.();
+  function wake(options?: WakeOptions) {
+    wakeCallback?.(options);
   }
 
   function reset(): void {
@@ -114,6 +118,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     let pollMs = fastPollMs;
     let wakePending = false;
     let terminated = false;
+    let lastSuccessAt: number | undefined;
     function reconcileDirectory(rows: ChannelMessageHead[]) {
       const byRoom = new Map<string, Set<string>>();
       for (const { roomId, channelId } of rows) {
@@ -176,6 +181,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
           subscriptionGeneration === activeGeneration &&
           !controller.signal.aborted
         ) {
+          lastSuccessAt = Date.now();
           const stable =
             !reset &&
             summary.heads.length === heads.value.length &&
@@ -232,17 +238,24 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
         void refresh(true);
       }
     }
-    wakeCallback = () => {
-      if (terminated || subscriptionGeneration !== activeGeneration) {
+    wakeCallback = ({ minIntervalMs } = {}) => {
+      if (terminated || subscriptionGeneration !== activeGeneration || !visible.value) {
         return;
       }
-      if (visible.value) {
-        if (inFlight) {
+      if (inFlight) {
+        if (minIntervalMs === undefined) {
           wakePending = true;
-        } else {
-          void refresh(true);
         }
+        return;
       }
+      if (
+        minIntervalMs !== undefined &&
+        lastSuccessAt !== undefined &&
+        Date.now() - lastSuccessAt < minIntervalMs
+      ) {
+        return;
+      }
+      void refresh(true);
     };
     document.addEventListener("visibilitychange", visibilityChanged);
     visibilityChanged();

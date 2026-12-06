@@ -128,8 +128,11 @@
   watch(
     () => currentRoute.fullPath,
     () => {
+      if (currentRoute.name === "room" || currentRoute.name === "room-entry") {
+        return;
+      }
       if (canRunWorkspaceSession.value) {
-        activity.wake();
+        activity.wake({ minIntervalMs: 2000 });
       }
     },
   );
