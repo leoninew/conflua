@@ -592,4 +592,55 @@ describe("preferences", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("hydrates remote instance appearance cache on cold start before remote mode activates", () => {
+    const entries = new Map<string, string>([
+      ["conflua:remote:current-instance", "pc-home-01"],
+      [
+        "conflua:i:pc-home-01:app:appearance",
+        JSON.stringify({ theme: "dark", resolvedLanguage: "zh-CN" }),
+      ],
+    ]);
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => entries.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          entries.set(key, value);
+        },
+        removeItem: (key: string) => {
+          entries.delete(key);
+        },
+      },
+      navigator: { language: "en-US", languages: ["en-US"] },
+    });
+    try {
+      const store = usePreferencesStore();
+      expect(store.theme).toBe("dark");
+      expect(store.resolvedLanguage).toBe("zh-CN");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("defaults to zh-CN when no appearance cache exists on a Chinese browser", () => {
+    const entries = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => entries.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          entries.set(key, value);
+        },
+        removeItem: (key: string) => {
+          entries.delete(key);
+        },
+      },
+      navigator: { language: "zh-CN", languages: ["zh-CN", "en-US"] },
+    });
+    try {
+      const store = usePreferencesStore();
+      expect(store.resolvedLanguage).toBe("zh-CN");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

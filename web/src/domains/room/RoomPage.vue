@@ -832,7 +832,7 @@
   const loading = ref(true);
   const skeletonVisible = useDelayedSkeleton(
     () => active.value && loading.value && !messagesCurrent.value,
-    () => currentQueryKey.value,
+    () => (snapshot.value ? currentQueryKey.value : "initial"),
   );
   const refreshingSessions = ref(false);
   const loadingOlder = ref(false);

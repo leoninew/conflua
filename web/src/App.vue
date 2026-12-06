@@ -5,11 +5,7 @@
         <img class="brand-mark" :src="brandIconUrl" alt="" width="32" height="32" />
         <span>Conflua</span>
       </RouterLink>
-      <nav
-        v-if="canRunWorkspaceSession"
-        :aria-label="t('settings.navigation')"
-        class="app-navigation"
-      >
+      <nav v-if="showRoomNavigation" :aria-label="t('settings.navigation')" class="app-navigation">
         <RoomSwitcher />
       </nav>
       <div v-else class="app-navigation-spacer" />
@@ -46,6 +42,7 @@
       </RouterView>
     </main>
     <AppToasts />
+    <RemoteInstanceDialog />
     <DesktopExitDialog />
   </div>
 </template>
@@ -59,6 +56,8 @@
   import AppToasts from "@/components/AppToasts.vue";
   import DesktopExitDialog from "@/components/DesktopExitDialog.vue";
   import { useVisualViewport } from "@/composables/useVisualViewport";
+  import RemoteInstanceDialog from "@/domains/remote/RemoteInstanceDialog.vue";
+  import { closeInstanceSwitcher } from "@/domains/remote/instanceSwitcher";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
   import { translateMessage } from "@/i18n";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
@@ -86,11 +85,21 @@
       (!remote.remoteMode.value ||
         (Boolean(remote.instanceId.value) && remote.authState.value === "authorized")),
   );
+  const isRemoteRoute = computed(
+    () => currentRoute.name === "remote-picker" || currentRoute.name === "remote-pair",
+  );
+  const showRoomNavigation = computed(() => canRunWorkspaceSession.value && !isRemoteRoute.value);
   const homeLocation = computed(() =>
     remote.remoteMode.value && !canRunWorkspaceSession.value
       ? { name: "remote-picker" }
       : { name: "room" },
   );
+
+  watch(isRemoteRoute, (onRemoteRoute) => {
+    if (onRemoteRoute) {
+      closeInstanceSwitcher();
+    }
+  });
 
   function keepAliveKey(route: RouteLocationNormalizedLoaded): string {
     const instanceSuffix = remote.remoteMode.value ? `:${remote.instanceId.value ?? "none"}` : "";

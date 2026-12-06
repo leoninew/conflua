@@ -6,6 +6,10 @@
       :class="{ 'is-panning': panning }"
       role="region"
       :aria-label="t('tasks.dagAria')"
+      @pointerdown.capture="onViewportPointerDownCapture"
+      @pointermove.capture="onViewportPointerMoveCapture"
+      @pointerup.capture="onViewportPointerEndCapture"
+      @pointercancel.capture="onViewportPointerEndCapture"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="endPan"
@@ -43,7 +47,7 @@
             :style="{ height: `${group.headerHeight}px` }"
             :aria-current="group.id === selectedTaskId ? 'true' : undefined"
             :title="group.task.title"
-            @click="emit('select', group.id)"
+            @click="onGroupClick(group.id)"
             @pointerdown.stop
             @pointerenter="focusedNodeId = group.id"
             @pointerleave="clearFocus(group.id)"
@@ -288,6 +292,7 @@
     buildTaskDagLayout,
     clampDagScale,
     computeFitTransform,
+    computePinchTransform,
     DAG_MAX_SCALE,
     DAG_MIN_SCALE,
     loadTaskDagPositions,
@@ -297,6 +302,7 @@
     type TaskDagEdge,
     type TaskDagGroup,
     type TaskDagNode,
+    type TaskDagPosition,
     type TaskDagPositions,
     type TaskDagTransform,
   } from "@/domains/room/taskDag";
@@ -328,6 +334,7 @@
   const customPositions = ref<TaskDagPositions>({});
 
   const DRAG_THRESHOLD = 4;
+  const MIN_PINCH_DISTANCE = 8;
   let activePointerId: number | null = null;
   let panStartX = 0;
   let panStartY = 0;
@@ -339,8 +346,17 @@
   let dragStartClientY = 0;
   let dragStartNodeX = 0;
   let dragStartNodeY = 0;
+  let dragStartPositionsSnapshot: TaskDagPositions | null = null;
   let dragMoved = false;
   let suppressClickId: string | null = null;
+  let suppressPinchClick = false;
+  let suppressPinchClickTimer: number | undefined;
+  const touchPointers = new Map<number, TaskDagPosition>();
+  let pinchState: {
+    startTransform: TaskDagTransform;
+    startMidpoint: TaskDagPosition;
+    startDistance: number;
+  } | null = null;
   let resizeObserver: ResizeObserver | undefined;
 
   const byId = computed(() => new Map(props.tasks.map((task) => [task.id, task])));
@@ -582,7 +598,28 @@
     fitView();
   }
 
+  function markSuppressPinchClick(): void {
+    suppressPinchClick = true;
+    if (suppressPinchClickTimer !== undefined) {
+      window.clearTimeout(suppressPinchClickTimer);
+    }
+    suppressPinchClickTimer = window.setTimeout(() => {
+      suppressPinchClick = false;
+      suppressPinchClickTimer = undefined;
+    }, 300);
+  }
+
+  function onGroupClick(groupId: string): void {
+    if (suppressPinchClick) {
+      return;
+    }
+    emit("select", groupId);
+  }
+
   function onNodeClick(taskId: string): void {
+    if (suppressPinchClick) {
+      return;
+    }
     if (suppressClickId === taskId) {
       suppressClickId = null;
       return;
@@ -591,6 +628,9 @@
   }
 
   function onNodePointerDown(node: TaskDagNode, event: PointerEvent): void {
+    if (pinchState || touchPointers.size >= 2) {
+      return;
+    }
     if (props.readonly || event.button !== 0) {
       return;
     }
@@ -604,6 +644,7 @@
     dragStartClientY = event.clientY;
     dragStartNodeX = node.x;
     dragStartNodeY = node.y;
+    dragStartPositionsSnapshot = { ...customPositions.value };
     dragMoved = false;
     target.setPointerCapture(event.pointerId);
   }
@@ -634,8 +675,165 @@
   function clearDragState(): void {
     dragPointerId = null;
     dragCandidateId = null;
+    dragStartPositionsSnapshot = null;
     dragMoved = false;
     draggingNodeId.value = null;
+  }
+
+  function cancelNodeDragForPinch(): void {
+    if (dragPointerId === null) {
+      return;
+    }
+    if (dragMoved && dragStartPositionsSnapshot) {
+      customPositions.value = dragStartPositionsSnapshot;
+    }
+    clearDragState();
+  }
+
+  function clearTouchState(): void {
+    touchPointers.clear();
+    pinchState = null;
+    activePointerId = null;
+    panning.value = false;
+  }
+
+  function getPinchGeometry(): { midpoint: TaskDagPosition; distance: number } | null {
+    const viewport = viewportRef.value;
+    if (!viewport || touchPointers.size < 2) {
+      return null;
+    }
+    const iterator = touchPointers.values();
+    const first = iterator.next().value;
+    const second = iterator.next().value;
+    if (!first || !second) {
+      return null;
+    }
+    const rect = viewport.getBoundingClientRect();
+    return {
+      midpoint: {
+        x: (first.x + second.x) / 2 - rect.left,
+        y: (first.y + second.y) / 2 - rect.top,
+      },
+      distance: Math.hypot(second.x - first.x, second.y - first.y),
+    };
+  }
+
+  function startPinch(): void {
+    const geometry = getPinchGeometry();
+    if (!geometry || geometry.distance < MIN_PINCH_DISTANCE) {
+      return;
+    }
+    pinchState = {
+      startTransform: { ...transform.value },
+      startMidpoint: geometry.midpoint,
+      startDistance: geometry.distance,
+    };
+    panning.value = true;
+    activePointerId = null;
+  }
+
+  function safeCapturePointer(element: HTMLElement, pointerId: number): void {
+    try {
+      element.setPointerCapture(pointerId);
+    } catch {
+      // Ignore synthetic or already-released pointer capture errors.
+    }
+  }
+
+  function safeReleasePointer(element: HTMLElement, pointerId: number): void {
+    try {
+      if (element.hasPointerCapture(pointerId)) {
+        element.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // Ignore already-released pointer capture errors.
+    }
+  }
+
+  function onViewportPointerDownCapture(event: PointerEvent): void {
+    if (event.pointerType !== "touch" || !hasRenderableDag.value) {
+      return;
+    }
+    if (event.target instanceof Element && event.target.closest(".task-dag-controls")) {
+      return;
+    }
+    touchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (touchPointers.size >= 2) {
+      cancelNodeDragForPinch();
+      const viewport = viewportRef.value;
+      if (viewport) {
+        for (const pointerId of touchPointers.keys()) {
+          safeCapturePointer(viewport, pointerId);
+        }
+      }
+      startPinch();
+      markSuppressPinchClick();
+      event.stopPropagation();
+    }
+  }
+
+  function onViewportPointerMoveCapture(event: PointerEvent): void {
+    if (event.pointerType !== "touch" || !touchPointers.has(event.pointerId)) {
+      return;
+    }
+    touchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (touchPointers.size < 2) {
+      return;
+    }
+    if (!pinchState) {
+      startPinch();
+    }
+    const geometry = getPinchGeometry();
+    if (!pinchState || !geometry || geometry.distance < MIN_PINCH_DISTANCE) {
+      return;
+    }
+    transform.value = computePinchTransform(
+      pinchState.startTransform,
+      pinchState.startMidpoint,
+      pinchState.startDistance,
+      geometry.midpoint,
+      geometry.distance,
+    );
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  function onViewportPointerEndCapture(event: PointerEvent): void {
+    if (event.pointerType !== "touch" || !touchPointers.has(event.pointerId)) {
+      return;
+    }
+    touchPointers.delete(event.pointerId);
+    const viewport = viewportRef.value;
+    if (viewport) {
+      safeReleasePointer(viewport, event.pointerId);
+    }
+    if (!pinchState) {
+      return;
+    }
+    markSuppressPinchClick();
+    if (touchPointers.size >= 2) {
+      startPinch();
+      return;
+    }
+    pinchState = null;
+    if (touchPointers.size === 1) {
+      const remaining = touchPointers.entries().next().value;
+      if (remaining) {
+        const [remainingId, point] = remaining;
+        activePointerId = remainingId;
+        panStartX = point.x;
+        panStartY = point.y;
+        originX = transform.value.x;
+        originY = transform.value.y;
+        panning.value = true;
+        if (viewport) {
+          safeCapturePointer(viewport, remainingId);
+        }
+      }
+      return;
+    }
+    activePointerId = null;
+    panning.value = false;
   }
 
   function endNodeDrag(event: PointerEvent): void {
@@ -691,6 +889,9 @@
   }
 
   function onPointerDown(event: PointerEvent): void {
+    if (pinchState || touchPointers.size >= 2) {
+      return;
+    }
     if (event.button !== 0) {
       return;
     }
@@ -752,6 +953,7 @@
       storageScope.value ? `${storageScope.value.roomId}:${storageScope.value.channelId}` : "",
     () => {
       clearDragState();
+      clearTouchState();
       const scope = storageScope.value;
       customPositions.value = scope ? loadTaskDagPositions(scope.roomId, scope.channelId) : {};
       hasFitted.value = false;
@@ -790,6 +992,10 @@
 
   onBeforeUnmount(() => {
     clearDragState();
+    clearTouchState();
+    if (suppressPinchClickTimer !== undefined) {
+      window.clearTimeout(suppressPinchClickTimer);
+    }
     resizeObserver?.disconnect();
   });
 </script>

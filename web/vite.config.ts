@@ -24,8 +24,13 @@ export default defineConfig(async ({ command, mode, isPreview }) => {
     (["info", "warn", "error", "silent"] as const).find((level) => level === env.VITE_LOG_LEVEL) ??
     "info";
 
+  const buildTime = new Date().toISOString();
+
   return {
     base: command === "build" ? "/static/" : "/",
+    define: {
+      __APP_BUILD_TIME__: JSON.stringify(buildTime),
+    },
     envDir: workspaceRoot,
     logLevel,
     plugins,

@@ -267,6 +267,10 @@ export function isRemoteAuthorized(): boolean {
   return isRemoteMode() && Boolean(instanceId.value) && authState.value === "authorized";
 }
 
+export function readStoredCurrentInstanceId(): string | undefined {
+  return readCurrentInstanceFromStorage();
+}
+
 export function enableRemoteMode(preferredInstanceId?: string): void {
   if (isDesktopNative()) {
     return;
@@ -282,6 +286,9 @@ export function enableRemoteMode(preferredInstanceId?: string): void {
     if (stored) {
       instanceId.value = stored;
       rememberInstance(stored);
+      for (const listener of instanceChangeListeners) {
+        listener(stored, undefined);
+      }
     }
   }
 }

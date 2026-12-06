@@ -91,10 +91,18 @@
       <img :src="brandIconUrl" alt="" width="48" height="48" />
       <div class="about-brand">Conflua</div>
       <dl class="about-version">
-        <dt>{{ t("appMenu.version") }}</dt>
-        <dd>
-          {{ loadingVersion ? t("common.loading") : (version ?? t("appMenu.versionUnavailable")) }}
-        </dd>
+        <div class="about-meta-row">
+          <dt>{{ t("appMenu.version") }}</dt>
+          <dd>
+            {{
+              loadingVersion ? t("common.loading") : (version ?? t("appMenu.versionUnavailable"))
+            }}
+          </dd>
+        </div>
+        <div v-if="buildTimeDisplay" class="about-meta-row">
+          <dt>{{ t("appMenu.buildTime") }}</dt>
+          <dd>{{ buildTimeDisplay }}</dd>
+        </div>
       </dl>
     </div>
   </AppDialog>
@@ -118,6 +126,7 @@
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
   import { nextThemePreference } from "@/theme";
+  import { formatDateTime } from "@/utils/time";
 
   const { t } = useI18n();
   const route = useRoute();
@@ -129,6 +138,8 @@
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
   const version = ref<string | null>(null);
   const loadingVersion = ref(false);
+  const buildTimeIso = typeof __APP_BUILD_TIME__ === "string" ? __APP_BUILD_TIME__ : "";
+  const buildTimeDisplay = computed(() => (buildTimeIso ? formatDateTime(buildTimeIso) : ""));
   const brandIconUrl = `${import.meta.env.BASE_URL}conflua.png`;
   const githubRepositoryUrl = "https://github.com/leoninew/conflua";
   const themeIcons = { system: "monitor", light: "sun", dark: "moon" } as const;
@@ -240,11 +251,16 @@
     font-weight: 600;
   }
   .about-version {
+    display: grid;
+    gap: 4px;
+    justify-items: center;
+    margin: 8px 0 0;
+  }
+  .about-meta-row {
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
     column-gap: 8px;
-    margin: 6px 0 0;
   }
   .about-version dt {
     color: hsl(var(--muted-foreground));

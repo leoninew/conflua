@@ -7,6 +7,14 @@
       aria-hidden="true"
       inert
     >
+      <template #mobile-navigation>
+        <div class="room-mobile-navigation-toggle" aria-hidden="true">
+          <AppSkeleton class="room-skeleton-icon" />
+          <AppSkeleton class="room-skeleton-name" />
+          <AppSkeleton class="room-skeleton-icon room-mobile-navigation-chevron" />
+        </div>
+      </template>
+
       <template #sidebar>
         <aside class="room-sidebar">
           <section v-for="section in sections" :key="section.name" class="sidebar-section">

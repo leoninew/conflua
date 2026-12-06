@@ -4,10 +4,12 @@ import {
   buildEdgePath,
   buildTaskDagLayout,
   computeFitTransform,
+  computePinchTransform,
   DAG_GROUP_HEADER_HEIGHT,
   DAG_GROUP_PADDING_BOTTOM,
   DAG_GROUP_PADDING_TOP,
   DAG_GROUP_PADDING_X,
+  DAG_MAX_SCALE,
   DAG_MIN_SCALE,
   hasPendingDependencies,
   loadTaskDagPositions,
@@ -447,5 +449,38 @@ describe("taskDag", () => {
     expect(onlyLeaf.groups).toHaveLength(0);
     expect(onlyLeaf.nodes.map((node) => node.id)).toEqual([grandchild.id]);
     expect(onlyLeaf.isolatedSectionY).toBeNull();
+  });
+
+  it("computes two-finger pinch zoom anchored to midpoint with simultaneous pan and scale clamps", () => {
+    const start = { x: 20, y: 40, scale: 0.8 };
+    const zoomed = computePinchTransform(start, { x: 180, y: 200 }, 100, { x: 180, y: 200 }, 150);
+    expect(zoomed).toEqual({ x: -60, y: -40, scale: 1.2 });
+
+    const panned = computePinchTransform(start, { x: 180, y: 200 }, 100, { x: 210, y: 180 }, 150);
+    expect(panned).toEqual({ x: -30, y: -60, scale: 1.2 });
+
+    const maxClamped = computePinchTransform(
+      start,
+      { x: 100, y: 100 },
+      100,
+      { x: 100, y: 100 },
+      500,
+    );
+    expect(maxClamped.scale).toBe(DAG_MAX_SCALE);
+    const minClamped = computePinchTransform(
+      start,
+      { x: 100, y: 100 },
+      100,
+      { x: 100, y: 100 },
+      10,
+    );
+    expect(minClamped.scale).toBe(DAG_MIN_SCALE);
+
+    expect(computePinchTransform(start, { x: 100, y: 100 }, 0, { x: 120, y: 120 }, 150)).toEqual(
+      start,
+    );
+    expect(computePinchTransform(start, { x: 100, y: 100 }, 100, { x: 120, y: 120 }, -5)).toEqual(
+      start,
+    );
   });
 });

@@ -19,6 +19,7 @@ import type {
   PreferencesUpdate,
   ThemePreference,
 } from "@/services/preferencesApi";
+import { getActiveInstanceId, readStoredCurrentInstanceId } from "@/services/remoteContext";
 import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import { useSessionModelsStore } from "@/stores/sessionModels";
@@ -36,21 +37,46 @@ function isResolvedLanguage(value: unknown): value is ResolvedLanguage {
   return value === "zh-CN" || value === "en";
 }
 
+function detectDefaultLanguage(): ResolvedLanguage {
+  try {
+    const nav =
+      (typeof window !== "undefined" ? window.navigator : undefined) ??
+      (typeof navigator !== "undefined" ? navigator : undefined);
+    const primary =
+      Array.isArray(nav?.languages) && nav.languages.length > 0 ? nav.languages[0] : nav?.language;
+    if (typeof primary === "string" && /^zh\b/i.test(primary.trim())) {
+      return "zh-CN";
+    }
+  } catch {
+    // Ignore restricted navigator access.
+  }
+  return "en";
+}
+
 function readCachedAppearance(): { theme: ThemePreference; resolvedLanguage: ResolvedLanguage } {
+  const defaultLanguage = detectDefaultLanguage();
   try {
     const storage = browserStorage();
     if (!storage) {
-      return { theme: "system", resolvedLanguage: "en" };
+      return { theme: "system", resolvedLanguage: defaultLanguage };
     }
-    const cached = readJSON<CachedAppearance>(storage, appCacheKey("appearance"), {});
+    const primaryKey = appCacheKey("appearance");
+    let cached = readJSON<CachedAppearance | null>(storage, primaryKey, null);
+    if (!cached && !getActiveInstanceId()) {
+      const storedInstanceId = readStoredCurrentInstanceId();
+      if (storedInstanceId) {
+        const remoteKey = `conflua:i:${encodeURIComponent(storedInstanceId)}:app:appearance`;
+        cached = readJSON<CachedAppearance | null>(storage, remoteKey, null);
+      }
+    }
     return {
-      theme: isThemePreference(cached.theme) ? cached.theme : "system",
-      resolvedLanguage: isResolvedLanguage(cached.resolvedLanguage)
+      theme: isThemePreference(cached?.theme) ? cached.theme : "system",
+      resolvedLanguage: isResolvedLanguage(cached?.resolvedLanguage)
         ? cached.resolvedLanguage
-        : "en",
+        : defaultLanguage,
     };
   } catch {
-    return { theme: "system", resolvedLanguage: "en" };
+    return { theme: "system", resolvedLanguage: defaultLanguage };
   }
 }
 

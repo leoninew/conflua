@@ -6,8 +6,11 @@ export function useDelayedSkeleton(pending: () => boolean, queryKey: () => strin
   watch(
     [pending, queryKey],
     ([loading], _previous, onCleanup) => {
-      visible.value = false;
       if (!loading) {
+        visible.value = false;
+        return;
+      }
+      if (visible.value) {
         return;
       }
       const timer = setTimeout(() => {

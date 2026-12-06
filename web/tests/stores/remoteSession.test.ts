@@ -122,4 +122,18 @@ describe("remote instance store isolation & reset", () => {
     expect(prefs.resolvedLanguage).toBe("en");
     expect(models.entries).toEqual({});
   });
+
+  it("hydrates preferences when enableRemoteMode restores a stored instance", () => {
+    local.setItem("conflua:remote:current-instance", "pc-home-01");
+    local.setItem(
+      "conflua:i:pc-home-01:app:appearance",
+      JSON.stringify({ theme: "dark", resolvedLanguage: "zh-CN" }),
+    );
+    const prefs = usePreferencesStore();
+
+    enableRemoteMode();
+
+    expect(prefs.theme).toBe("dark");
+    expect(prefs.resolvedLanguage).toBe("zh-CN");
+  });
 });

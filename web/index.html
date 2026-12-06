@@ -19,9 +19,21 @@
       (() => {
         let dark = false;
         try {
-          const cached = JSON.parse(
-            window.localStorage.getItem("conflua:app:appearance") || "null",
-          );
+          const storage = window.localStorage;
+          let raw = storage.getItem("conflua:app:appearance");
+          if (!raw) {
+            const instanceParam = new URLSearchParams(window.location.search).get("instance");
+            const currentInstance =
+              (instanceParam && /^[a-zA-Z0-9_-]{4,32}$/.test(instanceParam.trim())
+                ? instanceParam.trim()
+                : null) || storage.getItem("conflua:remote:current-instance");
+            if (currentInstance && /^[a-zA-Z0-9_-]{4,32}$/.test(currentInstance.trim())) {
+              raw = storage.getItem(
+                `conflua:i:${encodeURIComponent(currentInstance.trim())}:app:appearance`,
+              );
+            }
+          }
+          const cached = JSON.parse(raw || "null");
           if (cached && cached.theme === "dark") {
             dark = true;
           } else if (cached && cached.theme === "light") {

@@ -70,6 +70,20 @@ describe("delayed room skeleton", () => {
     expect(visible.value).toBe(true);
   });
 
+  it("keeps an already-visible skeleton steady when the query changes while still loading", () => {
+    const { pending, queryKey, visible } = loadingState();
+    vi.advanceTimersByTime(150);
+    expect(visible.value).toBe(true);
+
+    queryKey.value = "room-a||";
+    expect(visible.value).toBe(true);
+    queryKey.value = "room-a|channel-a|";
+    expect(visible.value).toBe(true);
+
+    pending.value = false;
+    expect(visible.value).toBe(false);
+  });
+
   it("clears pending display when its scope is disposed", () => {
     const { visible } = loadingState();
 

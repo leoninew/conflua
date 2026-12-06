@@ -120,31 +120,33 @@
       </SplitterPanel>
     </SplitterGroup>
     <template v-else>
-      <DialogRoot v-model:open="mobileNavigationOpen">
-        <DialogTrigger
-          class="room-mobile-navigation-toggle"
-          :aria-label="`${currentChannelName || t('room.navigation')} · ${t('sidebar.openNavigation')}`"
-        >
-          <AppIcon name="panel-left-open" />
-          <span>{{ currentChannelName || t("room.navigation") }}</span>
-          <AppIcon name="chevron" class="room-mobile-navigation-chevron" />
-        </DialogTrigger>
-        <DialogPortal>
-          <DialogOverlay class="room-drawer-overlay" />
-          <DialogContent class="room-navigation-drawer" :aria-describedby="undefined">
-            <header class="room-panel-heading room-navigation-heading">
-              <DialogTitle class="room-panel-title">{{ t("room.navigation") }}</DialogTitle>
-              <DialogClose class="icon-button" :aria-label="t('sidebar.collapseLeft')">
-                <AppIcon name="close" />
-              </DialogClose>
-            </header>
-            <slot name="sidebar" :close-navigation="closeNavigation" />
-            <div v-if="remote.remoteMode.value" class="room-navigation-footer">
-              <RemoteInstanceButton @select="closeNavigation" />
-            </div>
-          </DialogContent>
-        </DialogPortal>
-      </DialogRoot>
+      <slot name="mobile-navigation">
+        <DialogRoot v-model:open="mobileNavigationOpen">
+          <DialogTrigger
+            class="room-mobile-navigation-toggle"
+            :aria-label="`${currentChannelName || t('room.navigation')} · ${t('sidebar.openNavigation')}`"
+          >
+            <AppIcon name="panel-left-open" />
+            <span>{{ currentChannelName || t("room.navigation") }}</span>
+            <AppIcon name="chevron" class="room-mobile-navigation-chevron" />
+          </DialogTrigger>
+          <DialogPortal>
+            <DialogOverlay class="room-drawer-overlay" />
+            <DialogContent class="room-navigation-drawer" :aria-describedby="undefined">
+              <header class="room-panel-heading room-navigation-heading">
+                <DialogTitle class="room-panel-title">{{ t("room.navigation") }}</DialogTitle>
+                <DialogClose class="icon-button" :aria-label="t('sidebar.collapseLeft')">
+                  <AppIcon name="close" />
+                </DialogClose>
+              </header>
+              <slot name="sidebar" :close-navigation="closeNavigation" />
+              <div v-if="remote.remoteMode.value" class="room-navigation-footer">
+                <RemoteInstanceButton @select="closeNavigation" />
+              </div>
+            </DialogContent>
+          </DialogPortal>
+        </DialogRoot>
+      </slot>
       <slot />
     </template>
     <DialogRoot v-if="compact" :open="detailsOpen" @update:open="updateDetailsOpen">

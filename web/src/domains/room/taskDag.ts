@@ -1010,6 +1010,33 @@ export function computeFitTransform(
   };
 }
 
+export function computePinchTransform(
+  startTransform: TaskDagTransform,
+  startMidpoint: TaskDagPosition,
+  startDistance: number,
+  currentMidpoint: TaskDagPosition,
+  currentDistance: number,
+): TaskDagTransform {
+  if (
+    !Number.isFinite(startDistance) ||
+    !Number.isFinite(currentDistance) ||
+    startDistance <= 0 ||
+    currentDistance <= 0 ||
+    !Number.isFinite(startTransform.scale) ||
+    startTransform.scale <= 0
+  ) {
+    return { ...startTransform };
+  }
+  const nextScale = clampDagScale(startTransform.scale * (currentDistance / startDistance));
+  const worldX = (startMidpoint.x - startTransform.x) / startTransform.scale;
+  const worldY = (startMidpoint.y - startTransform.y) / startTransform.scale;
+  return {
+    x: round(currentMidpoint.x - worldX * nextScale),
+    y: round(currentMidpoint.y - worldY * nextScale),
+    scale: roundScale(nextScale),
+  };
+}
+
 function round(value: number): number {
   return Math.round(value * 10) / 10;
 }
