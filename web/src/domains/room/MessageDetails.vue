@@ -1,87 +1,51 @@
 <template>
-  <aside class="message-details" :aria-label="detailLabel">
+  <aside class="message-details" :aria-label="panelLabel">
     <header class="room-panel-heading message-details-heading">
-      <div class="detail-heading-title">
-        <h2 class="room-panel-title">{{ detailLabel }}</h2>
-        <div v-if="channel && !channel.isDefault" class="detail-heading-actions">
-          <button
-            v-if="readonly || channel.status === 'archived'"
-            type="button"
-            class="detail-action-link"
-            :disabled="busy"
-            @click="$emit('unarchiveChannel', channel)"
-          >
-            {{ t("channel.restoreAction") }}
-          </button>
-          <button
-            v-else
-            type="button"
-            class="detail-action-link"
-            :disabled="busy"
-            :aria-label="t('details.editChannel', { name: channel.name })"
-            @click="$emit('editChannel', channel)"
-          >
-            {{ t("common.edit") }}
-          </button>
-          <button
-            type="button"
-            class="detail-action-link detail-delete-link"
-            :disabled="busy"
-            :aria-label="t('details.deleteChannel', { name: channel.name })"
-            @click="$emit('deleteChannel', channel)"
-          >
-            {{ t("common.delete") }}
-          </button>
-        </div>
-        <div
-          v-else-if="!readonly && member?.kind === 'agent' && !member.deletedAt"
-          class="detail-heading-actions"
+      <div
+        v-if="!readonly"
+        class="detail-mode-tabs"
+        role="tablist"
+        :aria-label="t('sidebar.details')"
+      >
+        <button
+          :id="detailsTabId"
+          ref="detailsTabButton"
+          type="button"
+          role="tab"
+          class="detail-mode-tab"
+          :tabindex="effectiveDetailsTab === 'details' ? 0 : -1"
+          :aria-selected="effectiveDetailsTab === 'details'"
+          :aria-controls="detailsPanelId"
+          :data-state="effectiveDetailsTab === 'details' ? 'active' : 'inactive'"
+          @click="$emit('selectDetailsTab', 'details')"
+          @keydown="onTabKeydown('details', $event)"
         >
-          <button
-            type="button"
-            class="detail-action-link"
-            :disabled="busy"
-            :aria-label="t('details.editMember', { name: member.name })"
-            @click="$emit('editMember', member)"
-          >
-            {{ t("common.edit") }}
-          </button>
-          <button
-            type="button"
-            class="detail-action-link detail-delete-link"
-            :disabled="busy"
-            :aria-label="t('details.deleteMember', { name: member.name })"
-            @click="$emit('deleteMember', member)"
-          >
-            {{ t("common.delete") }}
-          </button>
-        </div>
-        <div v-else-if="group && !readonly" class="detail-heading-actions">
-          <button
-            type="button"
-            class="detail-action-link"
-            :disabled="busy"
-            :aria-label="t('details.editGroup', { name: group.name })"
-            @click="$emit('editGroup', group)"
-          >
-            {{ t("common.edit") }}
-          </button>
-          <button
-            type="button"
-            class="detail-action-link detail-delete-link"
-            :disabled="busy"
-            :aria-label="t('details.deleteGroup', { name: group.name })"
-            @click="$emit('deleteGroup', group)"
-          >
-            {{ t("common.delete") }}
-          </button>
-        </div>
+          {{ t("room.details") }}
+        </button>
+        <button
+          :id="queueTabId"
+          ref="queueTabButton"
+          type="button"
+          role="tab"
+          class="detail-mode-tab"
+          :tabindex="effectiveDetailsTab === 'queue' ? 0 : -1"
+          :aria-selected="effectiveDetailsTab === 'queue'"
+          :aria-controls="detailsPanelId"
+          :data-state="effectiveDetailsTab === 'queue' ? 'active' : 'inactive'"
+          @click="$emit('selectDetailsTab', 'queue')"
+          @keydown="onTabKeydown('queue', $event)"
+        >
+          {{ t("queue.title") }}
+        </button>
       </div>
+      <h2 v-else class="room-panel-title">{{ detailLabel }}</h2>
       <div class="detail-panel-actions">
         <button
+          v-if="effectiveDetailsTab === 'details'"
           type="button"
-          class="icon-button"
+          class="icon-button detail-clear-selection"
           :aria-label="t('details.close', { details: detailLabel })"
+          :title="t('details.close', { details: detailLabel })"
           @click="$emit('close')"
         >
           <AppIcon name="close" />
@@ -90,16 +54,68 @@
           type="button"
           class="icon-button detail-drawer-close"
           :aria-label="t('details.collapse')"
+          :title="t('details.collapse')"
           @click="$emit('collapse')"
         >
-          <AppIcon name="chevron" />
+          <AppIcon name="close" />
         </button>
       </div>
     </header>
-    <div class="message-details-content">
-      <template v-if="channel">
+    <div
+      :id="readonly ? undefined : detailsPanelId"
+      :role="readonly ? undefined : 'tabpanel'"
+      :aria-labelledby="
+        readonly ? undefined : effectiveDetailsTab === 'queue' ? queueTabId : detailsTabId
+      "
+      class="message-details-content"
+    >
+      <slot v-if="effectiveDetailsTab === 'queue'" name="queue" />
+      <template v-else-if="channel">
         <section class="message-detail-section detail-object-summary">
-          <h3>{{ t("channel.label") }}</h3>
+          <div class="detail-section-header">
+            <h3>{{ detailLabel }}</h3>
+            <div v-if="!channel.isDefault" class="detail-heading-actions">
+              <template v-if="readonly || channel.status === 'archived'">
+                <button
+                  type="button"
+                  class="detail-action-link"
+                  :disabled="busy"
+                  @click="$emit('unarchiveChannel', channel)"
+                >
+                  {{ t("channel.restoreAction") }}
+                </button>
+              </template>
+              <template v-else>
+                <button
+                  type="button"
+                  class="detail-action-link"
+                  :disabled="busy"
+                  :aria-label="t('details.editChannel', { name: channel.name })"
+                  @click="$emit('editChannel', channel)"
+                >
+                  {{ t("common.edit") }}
+                </button>
+                <button
+                  type="button"
+                  class="detail-action-link"
+                  :disabled="busy"
+                  :aria-label="t('channel.archiveNamed', { name: channel.name })"
+                  @click="$emit('archiveChannel', channel)"
+                >
+                  {{ t("channel.archive") }}
+                </button>
+              </template>
+              <button
+                type="button"
+                class="detail-action-link detail-delete-link"
+                :disabled="busy"
+                :aria-label="t('details.deleteChannel', { name: channel.name })"
+                @click="$emit('deleteChannel', channel)"
+              >
+                {{ t("common.delete") }}
+              </button>
+            </div>
+          </div>
           <dl class="detail-message-meta">
             <dt>{{ t("details.name") }}</dt>
             <dd class="detail-channel-name">
@@ -139,7 +155,32 @@
       </template>
       <template v-else-if="member">
         <section class="message-detail-section detail-object-summary">
-          <h3>{{ t("sidebar.members") }}</h3>
+          <div class="detail-section-header">
+            <h3>{{ detailLabel }}</h3>
+            <div
+              v-if="!readonly && member.kind === 'agent' && !member.deletedAt"
+              class="detail-heading-actions"
+            >
+              <button
+                type="button"
+                class="detail-action-link"
+                :disabled="busy"
+                :aria-label="t('details.editMember', { name: member.name })"
+                @click="$emit('editMember', member)"
+              >
+                {{ t("common.edit") }}
+              </button>
+              <button
+                type="button"
+                class="detail-action-link detail-delete-link"
+                :disabled="busy"
+                :aria-label="t('details.deleteMember', { name: member.name })"
+                @click="$emit('deleteMember', member)"
+              >
+                {{ t("common.delete") }}
+              </button>
+            </div>
+          </div>
           <dl class="detail-message-meta">
             <dt>{{ t("details.name") }}</dt>
             <dd>
@@ -223,7 +264,29 @@
       </template>
       <template v-else-if="group || rootGroup">
         <section class="message-detail-section detail-object-summary">
-          <h3>{{ t("groups.label") }}</h3>
+          <div class="detail-section-header">
+            <h3>{{ detailLabel }}</h3>
+            <div v-if="group && !readonly" class="detail-heading-actions">
+              <button
+                type="button"
+                class="detail-action-link"
+                :disabled="busy"
+                :aria-label="t('details.editGroup', { name: group.name })"
+                @click="$emit('editGroup', group)"
+              >
+                {{ t("common.edit") }}
+              </button>
+              <button
+                type="button"
+                class="detail-action-link detail-delete-link"
+                :disabled="busy"
+                :aria-label="t('details.deleteGroup', { name: group.name })"
+                @click="$emit('deleteGroup', group)"
+              >
+                {{ t("common.delete") }}
+              </button>
+            </div>
+          </div>
           <dl class="detail-message-meta">
             <dt>{{ t("details.name") }}</dt>
             <dd>{{ group ? group.name : t("sidebar.allMembers") }}</dd>
@@ -288,13 +351,12 @@
         </section>
       </template>
       <p v-else class="detail-empty">{{ t("details.empty") }}</p>
-      <slot v-if="!readonly" name="queue" />
     </div>
   </aside>
 </template>
 
 <script setup lang="ts">
-  import { computed } from "vue";
+  import { computed, ref, useId } from "vue";
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
@@ -323,6 +385,7 @@
   const props = withDefaults(
     defineProps<{
       readonly?: boolean;
+      detailsTab?: "details" | "queue";
       roomId: string;
       channelId: string;
       message?: RoomMessage;
@@ -335,6 +398,7 @@
       busy?: boolean;
     }>(),
     {
+      detailsTab: "details",
       message: undefined,
       channel: undefined,
       member: undefined,
@@ -343,6 +407,7 @@
     },
   );
   const { t, te } = useI18n();
+  const effectiveDetailsTab = computed(() => (props.readonly ? "details" : props.detailsTab));
   const toasts = useToastsStore();
   const modelMember = computed(() =>
     isModelEligibleMember(props.member) ? props.member : undefined,
@@ -381,11 +446,13 @@
     }
     return t("models.unknown");
   });
-  defineEmits<{
+  const emit = defineEmits<{
+    selectDetailsTab: [tab: "details" | "queue"];
     close: [];
     collapse: [];
     deleteChannel: [channel: Channel];
     editChannel: [channel: Channel];
+    archiveChannel: [channel: Channel];
     unarchiveChannel: [channel: Channel];
     editMember: [member: Member];
     openTerminal: [member: Member];
@@ -394,6 +461,29 @@
     selectMember: [memberId: string];
     deleteMember: [member: Member];
   }>();
+  const tabIdPrefix = useId();
+  const detailsTabId = `${tabIdPrefix}-details-tab`;
+  const queueTabId = `${tabIdPrefix}-queue-tab`;
+  const detailsPanelId = `${tabIdPrefix}-panel`;
+  const detailsTabButton = ref<HTMLButtonElement>();
+  const queueTabButton = ref<HTMLButtonElement>();
+
+  function onTabKeydown(current: "details" | "queue", event: KeyboardEvent): void {
+    let next: "details" | "queue" | undefined;
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      next = current === "details" ? "queue" : "details";
+    } else if (event.key === "Home") {
+      next = "details";
+    } else if (event.key === "End") {
+      next = "queue";
+    }
+    if (!next || next === current) {
+      return;
+    }
+    event.preventDefault();
+    emit("selectDetailsTab", next);
+    (next === "details" ? detailsTabButton : queueTabButton).value?.focus();
+  }
 
   function sessionName(member: Pick<Member, "id">): string | undefined {
     return memberSessionName(member, props.members, props.sessions);
@@ -427,6 +517,9 @@
             ? "details.group"
             : "details.message",
     ),
+  );
+  const panelLabel = computed(() =>
+    effectiveDetailsTab.value === "queue" ? t("queue.title") : detailLabel.value,
   );
 
   const sender = computed(() => {

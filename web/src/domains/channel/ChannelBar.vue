@@ -6,7 +6,7 @@
     @create="$emit('create')"
   >
     <nav class="sidebar-list" :aria-label="t('channel.navigation')">
-      <div v-if="defaultChannel" class="sidebar-node sidebar-node-fixed">
+      <div v-if="defaultChannel" class="sidebar-node sidebar-node-fixed channel-node">
         <RouterLink
           v-slot="{ href }"
           :to="{ name: 'channel', params: { channelId: defaultChannel.id } }"
@@ -14,7 +14,7 @@
         >
           <a
             :href="href"
-            class="sidebar-list-item channel-item"
+            class="sidebar-list-item channel-item has-channel-menu"
             :class="{ 'is-active': defaultChannel.id === channelId }"
             :aria-current="defaultChannel.id === channelId ? 'page' : undefined"
             :aria-label="t('channel.switch', { name: t('channel.default') })"
@@ -33,6 +33,36 @@
             />
           </a>
         </RouterLink>
+        <DropdownMenuRoot :modal="false">
+          <DropdownMenuTrigger as-child>
+            <button
+              type="button"
+              class="channel-menu-button"
+              :aria-label="t('channel.manage', { name: t('channel.default') })"
+              :title="t('channel.manage', { name: t('channel.default') })"
+              :disabled="disabled"
+            >
+              <AppIcon name="more" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuPortal>
+            <DropdownMenuContent
+              class="room-switcher-menu"
+              :aria-label="t('channel.manage', { name: t('channel.default') })"
+              side="bottom"
+              align="end"
+              :side-offset="4"
+              :collision-padding="12"
+            >
+              <DropdownMenuItem
+                class="room-menu-action room-menu-danger"
+                @select="$emit('clear', defaultChannel)"
+              >
+                <AppIcon name="eraser" />{{ t("channel.clear") }}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenuPortal>
+        </DropdownMenuRoot>
       </div>
       <VueDraggable
         v-model="channels"
@@ -64,7 +94,7 @@
             <AppTooltip :text="channelWorktreeTooltip(item)">
               <a
                 :href="href"
-                class="sidebar-list-item channel-item"
+                class="sidebar-list-item channel-item has-channel-menu"
                 :class="{ 'is-active': item.id === channelId }"
                 :aria-current="item.id === channelId ? 'page' : undefined"
                 :aria-label="t('channel.switch', { name: item.name })"
@@ -78,16 +108,49 @@
               </a>
             </AppTooltip>
           </RouterLink>
-          <button
-            v-if="canArchiveChannel(item, channelId)"
-            type="button"
-            class="channel-archive-button"
-            :aria-label="t('channel.archiveNamed', { name: item.name })"
-            :disabled="disabled"
-            @click.stop="$emit('archive', item)"
-          >
-            {{ t("channel.archive") }}
-          </button>
+          <DropdownMenuRoot :modal="false">
+            <DropdownMenuTrigger as-child>
+              <button
+                type="button"
+                class="channel-menu-button"
+                :aria-label="t('channel.manage', { name: item.name })"
+                :title="t('channel.manage', { name: item.name })"
+                :disabled="disabled"
+              >
+                <AppIcon name="more" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuContent
+                class="room-switcher-menu"
+                :aria-label="t('channel.manage', { name: item.name })"
+                side="bottom"
+                align="end"
+                :side-offset="4"
+                :collision-padding="12"
+              >
+                <DropdownMenuItem class="room-menu-action" @select="$emit('edit', item)">
+                  <AppIcon name="edit" />{{ t("common.edit") }}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  v-if="canArchiveChannel(item, channelId)"
+                  class="room-menu-action"
+                  @select="$emit('archive', item)"
+                >
+                  <AppIcon name="archive" />{{ t("channel.archive") }}
+                </DropdownMenuItem>
+                <DropdownMenuItem class="room-menu-action" @select="$emit('clear', item)">
+                  <AppIcon name="eraser" />{{ t("channel.clear") }}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  class="room-menu-action room-menu-danger"
+                  @select="$emit('delete', item)"
+                >
+                  <AppIcon name="trash" />{{ t("common.delete") }}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenuRoot>
         </div>
       </VueDraggable>
       <div v-if="effectiveRoomId" class="archived-section">
@@ -137,25 +200,58 @@
           <p v-else-if="archivedLoaded && !displayedArchived.length" class="archived-empty">
             {{ t("channel.noArchived") }}
           </p>
-          <RouterLink
-            v-for="item in displayedArchived"
-            :key="item.id"
-            v-slot="{ href }"
-            :to="{ name: 'channel', params: { channelId: item.id } }"
-            custom
-          >
-            <a
-              :href="href"
-              class="sidebar-list-item channel-item"
-              :class="{ 'is-active': item.id === channelId }"
-              :aria-current="item.id === channelId ? 'page' : undefined"
-              :title="item.name"
-              @click.left.exact.prevent="$emit('select', item.id)"
+          <div v-for="item in displayedArchived" :key="item.id" class="sidebar-node channel-node">
+            <RouterLink
+              v-slot="{ href }"
+              :to="{ name: 'channel', params: { channelId: item.id } }"
+              custom
             >
-              <AppIcon name="archive" class="sidebar-item-icon" />
-              <span class="sidebar-node-name">{{ item.name }}</span>
-            </a>
-          </RouterLink>
+              <a
+                :href="href"
+                class="sidebar-list-item channel-item"
+                :class="{ 'is-active': item.id === channelId, 'has-channel-menu': !item.isDefault }"
+                :aria-current="item.id === channelId ? 'page' : undefined"
+                :title="item.name"
+                @click.left.exact.prevent="$emit('select', item.id)"
+              >
+                <AppIcon name="archive" class="sidebar-item-icon" />
+                <span class="sidebar-node-name">{{ item.name }}</span>
+              </a>
+            </RouterLink>
+            <DropdownMenuRoot v-if="!item.isDefault" :modal="false">
+              <DropdownMenuTrigger as-child>
+                <button
+                  type="button"
+                  class="channel-menu-button"
+                  :aria-label="t('channel.manage', { name: item.name })"
+                  :title="t('channel.manage', { name: item.name })"
+                  :disabled="disabled"
+                >
+                  <AppIcon name="more" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent
+                  class="room-switcher-menu"
+                  :aria-label="t('channel.manage', { name: item.name })"
+                  side="bottom"
+                  align="end"
+                  :side-offset="4"
+                  :collision-padding="12"
+                >
+                  <DropdownMenuItem class="room-menu-action" @select="$emit('unarchive', item)">
+                    <AppIcon name="refresh" />{{ t("channel.restoreAction") }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    class="room-menu-action room-menu-danger"
+                    @select="$emit('delete', item)"
+                  >
+                    <AppIcon name="trash" />{{ t("common.delete") }}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
+          </div>
         </template>
       </div>
     </nav>
@@ -163,6 +259,13 @@
 </template>
 
 <script setup lang="ts">
+  import {
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal,
+    DropdownMenuRoot,
+    DropdownMenuTrigger,
+  } from "reka-ui";
   import { VueDraggable } from "vue-draggable-plus";
   import { computed, onBeforeUnmount, ref, watch } from "vue";
   import { RouterLink } from "vue-router";
@@ -365,7 +468,11 @@
     create: [];
     select: [channelId: string];
     move: [channelId: string, offset: number];
+    edit: [channel: Channel];
     archive: [channel: Channel];
+    clear: [channel: Channel];
+    unarchive: [channel: Channel];
+    delete: [channel: Channel];
   }>();
   const channels = defineModel<Channel[]>("channels", { required: true });
 </script>
@@ -417,38 +524,54 @@
   .channel-item {
     text-decoration: none;
   }
+  .channel-item.has-channel-menu {
+    padding-right: 34px;
+  }
   .channel-node:hover > .channel-item:not(.is-active) {
     background: hsl(var(--foreground) / 0.04);
   }
-  .channel-archive-button {
+  .channel-menu-button {
     position: absolute;
     top: 50%;
-    right: 8px;
-    height: 28px;
+    right: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
     padding: 0;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: hsl(var(--muted-foreground) / 0.72);
     transform: translateY(-50%);
-    opacity: 0;
-    pointer-events: none;
+    transition:
+      background 150ms,
+      color 150ms;
   }
-  .channel-node:hover > .channel-archive-button,
-  .channel-node:has(> .channel-item:focus-visible) > .channel-archive-button,
-  .channel-archive-button:focus-visible {
-    opacity: 1;
-    pointer-events: auto;
+  .channel-menu-button svg {
+    width: 15px;
+    height: 15px;
   }
-  .channel-item.is-active ~ .channel-archive-button,
-  .channel-archive-button:is(:hover, :focus-visible):not(:disabled) {
+  .channel-item.is-active ~ .channel-menu-button {
+    color: hsl(var(--primary) / 0.85);
+  }
+  .channel-menu-button:is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
+    background: hsl(var(--foreground) / 0.08);
     color: hsl(var(--foreground));
   }
-  .channel-archive-button:is(:hover, :focus-visible):not(:disabled) {
-    text-decoration: underline;
+  .channel-menu-button:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
-  .channel-node:has(> .channel-archive-button):hover > .channel-item,
-  .channel-node:has(> .channel-archive-button) > .channel-item:focus-visible,
-  .channel-node:has(> .channel-archive-button:focus-visible) > .channel-item {
-    padding-right: 4rem;
+  @media (hover: none), (pointer: coarse) {
+    .channel-item.has-channel-menu {
+      padding-right: 40px;
+    }
+    .channel-menu-button {
+      width: 34px;
+      height: 34px;
+      color: hsl(var(--muted-foreground));
+    }
   }
 </style>

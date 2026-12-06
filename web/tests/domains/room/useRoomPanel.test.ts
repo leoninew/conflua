@@ -386,4 +386,51 @@ describe("room panel", () => {
     expect(panel.mainTab.value).toBe("tasks");
     expect(panel.target.value).toEqual({ kind: "task", id: "task-7" });
   });
+
+  it("manages details and queue tabs and returns to details on target selection or channel reset", () => {
+    const messages = roomFixture().messages;
+    const panel = useRoomPanel(() => messages);
+    expect(panel.detailsTab.value).toBe("details");
+
+    panel.selectDetailsTab("queue");
+    expect(panel.detailsTab.value).toBe("queue");
+    expect(panel.drawerOpen.value).toBe(false);
+
+    panel.selectMessage(messages[0]);
+    expect(panel.detailsTab.value).toBe("details");
+
+    panel.selectDetailsTab("queue");
+    panel.openDrawer();
+    expect(panel.detailsTab.value).toBe("queue");
+    expect(panel.drawerOpen.value).toBe(true);
+
+    panel.selectMember("worker");
+    expect(panel.detailsTab.value).toBe("details");
+
+    panel.selectDetailsTab("queue");
+    panel.inspectMember("worker-2");
+    expect(panel.detailsTab.value).toBe("details");
+
+    panel.selectDetailsTab("queue");
+    panel.selectGroup({ id: "group-1", name: "Core", parentGroupId: null });
+    expect(panel.detailsTab.value).toBe("details");
+
+    panel.selectDetailsTab("queue");
+    panel.selectChannel("channel-1");
+    expect(panel.detailsTab.value).toBe("details");
+
+    panel.selectDetailsTab("queue");
+    panel.selectTask("task-1");
+    expect(panel.detailsTab.value).toBe("details");
+
+    panel.selectDetailsTab("queue");
+    panel.changeChannel();
+    expect(panel.detailsTab.value).toBe("details");
+
+    panel.selectDetailsTab("queue");
+    panel.openDrawer();
+    panel.reset();
+    expect(panel.detailsTab.value).toBe("details");
+    expect(panel.drawerOpen.value).toBe(false);
+  });
 });

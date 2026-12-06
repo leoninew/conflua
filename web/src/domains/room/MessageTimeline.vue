@@ -78,15 +78,48 @@
                     />
                   </div>
                 </div>
-                <div
-                  v-if="status"
-                  class="message-delivery-summary"
-                  :class="{ 'is-complete': status.stage === 'received' }"
-                  :aria-label="t('timeline.delivery')"
-                >
-                  <span class="message-delivery-status" :data-tone="status.tone">
-                    {{ t(`delivery.${status.stage}`) }}
-                  </span>
+                <div class="message-heading-meta">
+                  <div
+                    v-if="status"
+                    class="message-delivery-summary"
+                    :class="{ 'is-complete': status.stage === 'received' }"
+                    :aria-label="t('timeline.delivery')"
+                  >
+                    <span class="message-delivery-status" :data-tone="status.tone">
+                      {{ t(`delivery.${status.stage}`) }}
+                    </span>
+                  </div>
+                  <div class="message-actions">
+                    <button
+                      type="button"
+                      class="message-copy icon-button"
+                      :aria-label="t('timeline.copyMessage', { seq: message.seq })"
+                      :title="t('timeline.copy')"
+                      @click.stop="copyMessage(message)"
+                    >
+                      <AppIcon name="copy" />
+                    </button>
+                    <button
+                      v-if="!readonly"
+                      type="button"
+                      class="message-reply icon-button"
+                      :aria-label="t('timeline.replyMessage', { seq: message.seq })"
+                      :title="t('timeline.reply')"
+                      @click.stop="$emit('reply', message)"
+                    >
+                      <AppIcon name="reply" />
+                    </button>
+                    <button
+                      type="button"
+                      class="message-details icon-button"
+                      :aria-label="t('queue.viewMessage', { seq: message.seq })"
+                      :aria-expanded="message.id === selectedMessageId && detailsOpen"
+                      :title="t('timeline.view')"
+                      @click.stop="$emit('viewDetails', message.id)"
+                    >
+                      <AppIcon name="info" />
+                    </button>
+                  </div>
                 </div>
               </div>
               <button
@@ -109,37 +142,6 @@
                 @click="constrainMessageClickSelection"
                 v-html="renderedContent"
               ></div>
-            </div>
-            <div class="message-actions">
-              <button
-                type="button"
-                class="message-copy icon-button"
-                :aria-label="t('timeline.copyMessage', { seq: message.seq })"
-                :title="t('timeline.copy')"
-                @click.stop="copyMessage(message)"
-              >
-                <AppIcon name="copy" />
-              </button>
-              <button
-                v-if="!readonly"
-                type="button"
-                class="message-reply icon-button"
-                :aria-label="t('timeline.replyMessage', { seq: message.seq })"
-                :title="t('timeline.reply')"
-                @click.stop="$emit('reply', message)"
-              >
-                <AppIcon name="reply" />
-              </button>
-              <button
-                type="button"
-                class="message-details icon-button"
-                :aria-label="t('queue.viewMessage', { seq: message.seq })"
-                :aria-expanded="message.id === selectedMessageId && detailsOpen"
-                :title="t('timeline.view')"
-                @click.stop="$emit('viewDetails', message.id)"
-              >
-                <AppIcon name="info" />
-              </button>
             </div>
           </div>
         </article>

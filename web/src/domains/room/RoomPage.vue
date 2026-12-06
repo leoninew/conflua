@@ -16,6 +16,7 @@
   <RoomWorkbench
     v-else
     :details-open="drawerOpen"
+    :current-channel-name="currentChannelDisplayName"
     @collapse-details="drawerOpen = false"
     @details-visibility-change="detailsVisible = $event"
   >
@@ -30,7 +31,26 @@
           :channel-id="currentChannelId"
           :disabled="saving || sending || clearing || archiving || !currentRoomId"
           @move="moveChannel"
-          @archive="openArchive"
+          @edit="
+            closeNavigation();
+            editChannel($event);
+          "
+          @archive="
+            closeNavigation();
+            openArchive($event);
+          "
+          @clear="
+            closeNavigation();
+            openClear($event);
+          "
+          @unarchive="
+            closeNavigation();
+            restoreTarget = $event;
+          "
+          @delete="
+            closeNavigation();
+            openDelete({ kind: 'channel', node: $event });
+          "
           @create="
             closeNavigation();
             openChannelCreate();
@@ -102,26 +122,52 @@
                 t("tasks.panel")
               }}</TabsTrigger>
             </TabsList>
-            <AppButton
-              variant="plain"
-              class="details-toggle"
-              :aria-label="t('sidebar.openRight')"
-              :title="t('sidebar.openDetails')"
-              :aria-expanded="drawerOpen"
-              @click="roomPanel.openDrawer"
-            >
-              <AppIcon name="panel-right-open" />
-            </AppButton>
+            <div class="conversation-title-actions">
+              <button
+                v-if="activeMainTab === 'chat' && !searchExpanded"
+                type="button"
+                class="icon-button search-toggle"
+                :aria-label="t('room.openSearch')"
+                :title="t('room.openSearch')"
+                aria-expanded="false"
+                @click="openSearch"
+              >
+                <AppIcon name="search" />
+              </button>
+              <AppButton
+                variant="plain"
+                class="icon-button details-toggle"
+                :aria-label="t('sidebar.openRight')"
+                :title="t('sidebar.openDetails')"
+                :aria-expanded="drawerOpen"
+                @click="roomPanel.openDrawer"
+              >
+                <AppIcon name="panel-right-open" />
+              </AppButton>
+            </div>
           </div>
-          <div v-if="activeMainTab === 'chat'" class="conversation-actions">
+          <div
+            v-if="activeMainTab === 'chat' && searchExpanded"
+            class="conversation-actions conversation-search-actions"
+          >
             <form
+              ref="searchForm"
               class="conversation-search"
               role="search"
               :aria-label="t('room.searchRoom')"
               @submit.prevent="submitSearch"
+              @focusout="onSearchFocusOut"
             >
               <div class="conversation-search-field">
-                <AppIcon name="search" />
+                <button
+                  type="submit"
+                  class="conversation-search-submit"
+                  :aria-label="searchText.trim() ? t('room.search') : t('room.refresh')"
+                  :title="searchText.trim() ? t('room.search') : t('room.refresh')"
+                  :disabled="loading || refreshingSessions || sending || clearing"
+                >
+                  <AppIcon name="search" />
+                </button>
                 <AppInput
                   v-model="searchText"
                   type="search"
@@ -131,33 +177,15 @@
                   :aria-label="t('room.search')"
                   :clear-label="t('room.clearSearch')"
                   autocomplete="off"
+                  @keydown.escape="closeSearch"
                 />
               </div>
-              <AppButton
-                type="submit"
-                variant="primary"
-                class="conversation-search-button"
-                :title="searchText.trim() ? t('room.search') : t('room.refresh')"
-                :loading="loading || refreshingSessions"
-                :loading-label="t('room.loadingShort')"
-                :disabled="sending || clearing"
-              >
-                {{ t("room.search") }}
-              </AppButton>
             </form>
-            <AppButton
-              v-if="!isArchivedChannel"
-              variant="warning"
-              class="conversation-clear-button"
-              :loading="clearing"
-              :loading-label="t('room.clearing')"
-              :disabled="loading || refreshingSessions || sending || saving"
-              @click="openClear"
-            >
-              {{ t("room.clear") }}
-            </AppButton>
           </div>
-          <div v-else-if="!isArchivedChannel" class="conversation-actions task-heading-actions">
+          <div
+            v-else-if="activeMainTab === 'tasks' && !isArchivedChannel"
+            class="conversation-actions task-heading-actions"
+          >
             <AppButton
               variant="primary"
               class="task-create-button"
@@ -264,7 +292,7 @@
 
     <template #details="{ collapse }">
       <TaskDetails
-        v-if="activeMainTab === 'tasks' && (!detailTarget || detailTarget.kind === 'task')"
+        v-if="showingTaskDetails"
         :readonly="isArchivedChannel"
         :task="selectedTask"
         :tasks="tasks"
@@ -281,6 +309,7 @@
       <MessageDetails
         v-else
         :readonly="isArchivedChannel"
+        :details-tab="detailsTab"
         :room-id="snapshot.room.id"
         :channel-id="currentChannelId!"
         :message="detailMessage"
@@ -291,9 +320,11 @@
         :members="orderedMembers"
         :sessions="snapshot.sessions"
         :busy="sending || saving || clearing"
+        @select-details-tab="roomPanel.selectDetailsTab"
         @close="roomPanel.closeDetails"
         @collapse="collapse"
         @edit-channel="editChannel"
+        @archive-channel="openArchive"
         @unarchive-channel="restoreTarget = $event"
         @delete-channel="openDelete({ kind: 'channel', node: $event })"
         @edit-member="editMember"
@@ -446,11 +477,11 @@
     @confirm="deleteNode"
   />
   <RoomClearDialog
-    :channel="clearOpen ? currentChannel : undefined"
+    :channel="clearTarget"
     :saving="clearing"
     :error="clearError"
-    @close="clearOpen = false"
-    @confirm="clearCurrentRoom"
+    @close="clearTarget = undefined"
+    @confirm="clearSelectedChannel"
   />
   <MemberTerminalDrawer
     :open="Boolean(terminalMember && currentRoomId && currentChannelId)"
@@ -620,6 +651,13 @@
       ? channelsStore.channel(currentRoomId.value, currentChannelId.value)
       : undefined,
   );
+  const currentChannelDisplayName = computed(() => {
+    const channel = currentChannel.value;
+    if (!channel) {
+      return undefined;
+    }
+    return channel.isDefault ? t("channel.default") : channel.name;
+  });
   const archivedChannels = computed(() =>
     currentRoomId.value ? channelsStore.archivedChannels(currentRoomId.value) : [],
   );
@@ -641,6 +679,9 @@
   );
   const searchText = ref("");
   const keyword = ref("");
+  const searchOpen = ref(false);
+  const searchExpanded = computed(() => searchOpen.value || Boolean(keyword.value));
+  const searchForm = ref<HTMLFormElement>();
   const {
     members: orderedMembers,
     activeAgents,
@@ -669,6 +710,7 @@
     message: detailMessage,
     drawerOpen,
     mainTab: activeMainTab,
+    detailsTab,
     queueScope,
   } = roomPanel;
   const {
@@ -739,11 +781,17 @@
     },
   );
   const detailsVisible = ref(false);
+  const showingTaskDetails = computed(
+    () =>
+      activeMainTab.value === "tasks" &&
+      (!detailTarget.value || detailTarget.value.kind === "task"),
+  );
   const queueEnabled = computed(
     () =>
       active.value &&
       detailsVisible.value &&
-      activeMainTab.value !== "tasks" &&
+      detailsTab.value === "queue" &&
+      !showingTaskDetails.value &&
       !isArchivedChannel.value,
   );
   const messageQueue = useMessageQueue(
@@ -814,6 +862,9 @@
 
   watch(activeMainTab, (tab) => {
     if (tab === "tasks") {
+      if (!keyword.value) {
+        searchOpen.value = false;
+      }
       pendingScrollMessageId = undefined;
       savedChatPosition = timeline.value?.capturePosition();
       savedChatQuery = loadedQueryKey.value;
@@ -950,7 +1001,7 @@
   const deleteTarget = ref<ResourceDeleteTarget>();
   const groupRemovalPartial = ref<GroupRemovalPartial>();
   const saving = ref(false);
-  const clearOpen = ref(false);
+  const clearTarget = ref<Channel>();
   const clearing = ref(false);
   const {
     target: archiveTarget,
@@ -1010,6 +1061,35 @@
   function resetSearch(): void {
     searchText.value = "";
     keyword.value = "";
+    searchOpen.value = false;
+  }
+
+  async function openSearch(): Promise<void> {
+    searchOpen.value = true;
+    await nextTick();
+    searchForm.value?.querySelector<HTMLInputElement>("input[type='search']")?.focus();
+  }
+
+  function onSearchFocusOut(event: FocusEvent): void {
+    const nextFocus = event.relatedTarget;
+    if (nextFocus instanceof Node && searchForm.value?.contains(nextFocus)) {
+      return;
+    }
+    if (!searchText.value.trim() && !keyword.value) {
+      searchOpen.value = false;
+    }
+  }
+
+  function closeSearch(): void {
+    searchOpen.value = false;
+    if (searchText.value || keyword.value) {
+      const hadKeyword = Boolean(keyword.value);
+      searchText.value = "";
+      keyword.value = "";
+      if (hadKeyword) {
+        void loadLatest();
+      }
+    }
   }
 
   async function submitSearch(): Promise<void> {
@@ -1472,7 +1552,7 @@
     editingMember.value = undefined;
     editingChannel.value = undefined;
     deleteTarget.value = undefined;
-    clearOpen.value = false;
+    clearTarget.value = undefined;
     clearError.value = null;
     sessionsVersion++;
     sessionsController?.abort();
@@ -1590,6 +1670,7 @@
       queueMessages.value.find((message) => message.id === messageId);
     if (message) {
       roomPanel.selectMessage(message);
+      composer.value?.selectSenderIfEmpty(message.senderId);
     }
   }
 
@@ -2065,32 +2146,48 @@
     deleteTarget.value = target;
   }
 
-  function openClear(): void {
-    clearError.value = null;
-    clearOpen.value = true;
-  }
-
-  async function clearCurrentRoom(): Promise<void> {
-    const roomId = currentRoomId.value;
-    const channelId = currentChannelId.value;
-    if (!roomId || !channelId || !clearOpen.value || saving.value || sending.value) {
+  function openClear(channel: Channel | undefined = currentChannel.value): void {
+    if (
+      !channel ||
+      channel.status === "archived" ||
+      clearing.value ||
+      saving.value ||
+      sending.value
+    ) {
       return;
     }
+    clearError.value = null;
+    clearTarget.value = channel;
+  }
+
+  async function clearSelectedChannel(): Promise<void> {
+    const roomId = currentRoomId.value;
+    const target = clearTarget.value;
+    if (!roomId || !target || target.roomId !== roomId || saving.value || sending.value) {
+      return;
+    }
+    const targetChannelId = target.id;
+    const isCurrent = targetChannelId === currentChannelId.value;
     clearing.value = true;
     saving.value = true;
     clearError.value = null;
-    const version = cancelQueries();
-    messageQueue.cancel();
+    const version = isCurrent ? cancelQueries() : loadVersion;
+    if (isCurrent) {
+      messageQueue.cancel();
+    }
     try {
-      const result = await roomsStore.clear(roomId, channelId);
+      const result = await roomsStore.clear(roomId, targetChannelId);
       toasts.success({
         key: "notice.cleared",
         params: { messages: result.removedMessages, members: result.removedMembers },
       });
-      if (currentRoomId.value !== roomId || currentChannelId.value !== channelId) {
+      if (currentRoomId.value !== roomId) {
         return;
       }
-      clearOpen.value = false;
+      clearTarget.value = undefined;
+      if (!isCurrent || currentChannelId.value !== targetChannelId) {
+        return;
+      }
       roomPanel.reset();
       queueCursor.reset();
       messageQueue.reset();
@@ -2099,10 +2196,12 @@
       await loadLatest();
     } catch (caught) {
       const message = describeApiError(caught, "errors.clear");
-      if (currentRoomId.value === roomId && currentChannelId.value === channelId) {
+      if (currentRoomId.value === roomId && clearTarget.value?.id === targetChannelId) {
         clearError.value = message;
-        startEvents(roomsStore.snapshotKey(roomId, channelId), roomId, version);
-        void messageQueue.refresh();
+        if (isCurrent && currentChannelId.value === targetChannelId) {
+          startEvents(roomsStore.snapshotKey(roomId, targetChannelId), roomId, version);
+          void messageQueue.refresh();
+        }
       }
       toasts.error(message);
     } finally {
@@ -2552,7 +2651,9 @@
     setupMode.value = undefined;
     groupDialogOpen.value = false;
     terminalMemberId.value = undefined;
-    clearOpen.value = false;
+    if (clearTarget.value?.id === currentChannelId.value) {
+      clearTarget.value = undefined;
+    }
     if (deleteTarget.value?.kind !== "channel") {
       deleteTarget.value = undefined;
     }

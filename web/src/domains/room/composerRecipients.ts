@@ -46,5 +46,12 @@ export function createComposerRouting(members: readonly Member[], groups: readon
     return { mentionedMemberIds, mentionedGroupIds };
   }
 
-  return { eligibleMembers, eligibleIds, resolve, editMembers };
+  function defaultSenderTarget(targets: Targets, senderId: string): Targets | undefined {
+    if (resolve(targets).recipientIds.length > 0 || !eligibleIds.has(senderId)) {
+      return undefined;
+    }
+    return { mentionedMemberIds: [senderId], mentionedGroupIds: [] };
+  }
+
+  return { eligibleMembers, eligibleIds, resolve, editMembers, defaultSenderTarget };
 }

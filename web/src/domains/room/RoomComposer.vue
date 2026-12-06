@@ -25,7 +25,6 @@
       <fieldset class="composer-routing" :disabled="sending">
         <legend class="sr-only">{{ t("composer.routing") }}</legend>
         <div class="routing-row">
-          <span class="routing-label">{{ t("composer.mentions") }}</span>
           <AppCheckboxGroup
             v-model="routingMemberIds"
             class="routing-options"
@@ -48,12 +47,6 @@
             </AppCheckbox>
           </AppCheckboxGroup>
         </div>
-        <RoomModelPicker
-          :room-id="roomId"
-          :channel-id="channelId"
-          :member="ready ? modelTarget(members, resolvedRouting.recipientIds) : undefined"
-          :disabled="sending"
-        />
       </fieldset>
       <CapabilityTags
         :capabilities="headerCapabilities"
@@ -181,50 +174,60 @@
             </div>
           </div>
         </div>
-        <div class="composer-actions">
-          <input
-            :key="channelId"
-            ref="imageInput"
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            multiple
-            hidden
-            @change="uploadSelectedImages"
-          />
-          <AppTooltip :text="t('composer.uploadImage')">
-            <AppButton
-              class="icon-button composer-upload-button"
-              variant="plain"
-              :aria-label="t('composer.uploadImage')"
-              :disabled="!ready || sending || composing"
-              @mousedown.prevent
-              @click="imageInput?.click()"
-            >
-              <template #icon
-                ><ImagePlus :size="20" :stroke-width="1.7" aria-hidden="true"
-              /></template>
-            </AppButton>
-          </AppTooltip>
-          <AppTooltip :text="sendDisabledReason ?? t('composer.sendHint')">
-            <span
-              class="composer-send-trigger"
-              :tabindex="sendDisabledReason ? 0 : undefined"
-              :aria-label="sendDisabledReason"
-            >
+        <div class="composer-toolbar">
+          <div class="composer-toolbar-meta">
+            <RoomModelPicker
+              :room-id="roomId"
+              :channel-id="channelId"
+              :member="ready ? modelTarget(members, resolvedRouting.recipientIds) : undefined"
+              :disabled="sending"
+            />
+          </div>
+          <div class="composer-actions">
+            <input
+              :key="channelId"
+              ref="imageInput"
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              multiple
+              hidden
+              @change="uploadSelectedImages"
+            />
+            <AppTooltip :text="t('composer.uploadImage')">
               <AppButton
-                type="submit"
-                class="composer-send-button"
-                aria-keyshortcuts="Enter"
-                :aria-label="t(sending ? 'composer.sending' : 'composer.sendMessage')"
-                :loading="sending"
-                :disabled="validation.sendDisabled"
-                :loading-label="t('composer.sending')"
+                class="icon-button composer-upload-button"
+                variant="plain"
+                :aria-label="t('composer.uploadImage')"
+                :disabled="!ready || sending || composing"
+                @mousedown.prevent
+                @click="imageInput?.click()"
               >
-                <template #icon><AppIcon name="enter" /></template>
-                <span class="composer-send-label">{{ t("composer.send") }}</span>
+                <template #icon
+                  ><ImagePlus :size="20" :stroke-width="1.7" aria-hidden="true"
+                /></template>
               </AppButton>
-            </span>
-          </AppTooltip>
+            </AppTooltip>
+            <AppTooltip :text="sendDisabledReason ?? t('composer.sendHint')">
+              <span
+                class="composer-send-trigger"
+                :tabindex="sendDisabledReason ? 0 : undefined"
+                :aria-label="sendDisabledReason"
+              >
+                <AppButton
+                  type="submit"
+                  class="composer-send-button"
+                  aria-keyshortcuts="Enter"
+                  :aria-label="t(sending ? 'composer.sending' : 'composer.sendMessage')"
+                  :loading="sending"
+                  :disabled="validation.sendDisabled"
+                  :loading-label="t('composer.sending')"
+                >
+                  <template #icon><AppIcon name="enter" /></template>
+                  <span class="composer-send-label">{{ t("composer.send") }}</span>
+                </AppButton>
+              </span>
+            </AppTooltip>
+          </div>
         </div>
       </div>
       <p v-if="showContentError" id="content-error" class="field-error" role="alert">
@@ -578,6 +581,20 @@
     replaceTargets(routing.value.eligibleIds.has(memberId) ? [memberId] : []);
   }
 
+  function selectSenderIfEmpty(memberId: string): void {
+    if (!props.ready || props.sending) {
+      return;
+    }
+    const nextTargets = routing.value.defaultSenderTarget(draft.value, memberId);
+    if (nextTargets) {
+      draft.value = {
+        ...draft.value,
+        mentionedMemberIds: nextTargets.mentionedMemberIds,
+        mentionedGroupIds: nextTargets.mentionedGroupIds,
+      };
+    }
+  }
+
   function clearMemberSelection(): void {
     replaceTargets([]);
   }
@@ -725,6 +742,7 @@
     quote,
     selectOnlyMember,
     selectMember,
+    selectSenderIfEmpty,
     clearMemberSelection,
     selectGroup,
     focusMember,

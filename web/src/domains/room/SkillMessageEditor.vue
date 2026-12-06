@@ -316,6 +316,7 @@
         role: props.pickerOpen ? "combobox" : "textbox",
         "aria-label": props.label,
         "aria-multiline": "true",
+        enterkeyhint: "send",
         "aria-disabled": String(Boolean(props.disabled)),
         "aria-invalid": String(Boolean(props.invalid)),
         "aria-placeholder": props.placeholder,

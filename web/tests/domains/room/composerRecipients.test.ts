@@ -99,4 +99,29 @@ describe("composer routing", () => {
       recipientIds: ["backend-worker"],
     });
   });
+
+  it("defaults to an eligible agent sender only when no recipients are currently selected", () => {
+    const routing = routingFixture();
+    const empty = { mentionedMemberIds: [], mentionedGroupIds: [] };
+
+    expect(routing.defaultSenderTarget(empty, "frontend-worker")).toEqual({
+      mentionedMemberIds: ["frontend-worker"],
+      mentionedGroupIds: [],
+    });
+    expect(routing.defaultSenderTarget(empty, "user")).toBeUndefined();
+    expect(routing.defaultSenderTarget(empty, "removed")).toBeUndefined();
+    expect(routing.defaultSenderTarget(empty, "unbound")).toBeUndefined();
+    expect(
+      routing.defaultSenderTarget(
+        { mentionedMemberIds: ["backend-worker"], mentionedGroupIds: [] },
+        "frontend-worker",
+      ),
+    ).toBeUndefined();
+    expect(
+      routing.defaultSenderTarget(
+        { mentionedMemberIds: [], mentionedGroupIds: ["child"] },
+        "frontend-worker",
+      ),
+    ).toBeUndefined();
+  });
 });

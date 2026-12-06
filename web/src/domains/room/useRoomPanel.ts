@@ -22,6 +22,7 @@ export function useRoomPanel(
   );
   const drawerOpen = ref(false);
   const mainTab = ref<"chat" | "tasks">("chat");
+  const detailsTab = ref<"details" | "queue">("details");
   const queueScope = computed<MessageQueueScope>(() => {
     const selected = target.value;
     if (selected?.kind === "member") {
@@ -41,26 +42,31 @@ export function useRoomPanel(
     const changed = selectedMemberId.value !== memberId;
     selectedMemberId.value = memberId;
     target.value = memberId === undefined ? undefined : { kind: "member", id: memberId };
+    detailsTab.value = "details";
     return changed;
   }
 
   function inspectMember(memberId: string): void {
     target.value = { kind: "member", id: memberId };
+    detailsTab.value = "details";
   }
 
   function selectGroup(group: MemberGroup | null): boolean {
     const memberCleared = selectedMemberId.value !== undefined;
     selectedMemberId.value = undefined;
     target.value = { kind: "group", id: group?.id ?? null };
+    detailsTab.value = "details";
     return memberCleared;
   }
 
   function selectMessage(selected: RoomMessage): void {
     target.value = { kind: "message", message: selected };
+    detailsTab.value = "details";
   }
 
   function selectChannel(channelId: string): void {
     target.value = { kind: "channel", id: channelId };
+    detailsTab.value = "details";
   }
 
   function selectTask(taskId: string): void {
@@ -69,6 +75,11 @@ export function useRoomPanel(
       selectedTaskIds.set(channelId, taskId);
     }
     target.value = { kind: "task", id: taskId };
+    detailsTab.value = "details";
+  }
+
+  function selectDetailsTab(tab: "details" | "queue"): void {
+    detailsTab.value = tab;
   }
 
   function syncTasks(tasks: Task[], fallbackId?: string): void {
@@ -92,6 +103,7 @@ export function useRoomPanel(
 
   function changeChannel(): void {
     selectedMemberId.value = undefined;
+    detailsTab.value = "details";
     closeDetails();
   }
 
@@ -133,6 +145,7 @@ export function useRoomPanel(
     target.value = undefined;
     drawerOpen.value = false;
     mainTab.value = "chat";
+    detailsTab.value = "details";
   }
 
   watch(
@@ -151,6 +164,7 @@ export function useRoomPanel(
     target,
     drawerOpen,
     mainTab,
+    detailsTab,
     message,
     queueScope,
     selectMember,
@@ -159,6 +173,7 @@ export function useRoomPanel(
     selectMessage,
     selectChannel,
     selectTask,
+    selectDetailsTab,
     syncTasks,
     changeChannel,
     openDrawer,
