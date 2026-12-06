@@ -1,3 +1,3 @@
 """Conflua application package."""
 
-__version__ = "0.121.1"
+__version__ = "0.125.5"
