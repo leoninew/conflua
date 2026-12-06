@@ -21,6 +21,7 @@ export type ThemeRuntime = {
 
 const systemThemeQuery = "(prefers-color-scheme: dark)";
 const themeCycle = { system: "light", light: "dark", dark: "system" } as const;
+const themeColors = { light: "#ffffff", dark: "#171b21" } as const;
 
 export type MatchMediaFactory = (query: string) => ThemeMediaQuery;
 
@@ -74,7 +75,11 @@ export function nextThemePreference(preference: ThemePreference): ThemePreferenc
   return themeCycle[preference];
 }
 
-export function createThemeRuntime(root: ThemeRoot, mediaQuery: ThemeMediaQuery): ThemeRuntime {
+export function createThemeRuntime(
+  root: ThemeRoot,
+  mediaQuery: ThemeMediaQuery,
+  themeColor?: Pick<HTMLMetaElement, "content"> | null,
+): ThemeRuntime {
   let preference: ThemePreference = "system";
 
   function apply(): void {
@@ -82,6 +87,9 @@ export function createThemeRuntime(root: ThemeRoot, mediaQuery: ThemeMediaQuery)
     root.classList.toggle("dark", resolved === "dark");
     root.dataset.theme = resolved;
     root.style.colorScheme = resolved;
+    if (themeColor) {
+      themeColor.content = themeColors[resolved];
+    }
   }
 
   function onSystemChange(): void {

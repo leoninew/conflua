@@ -109,14 +109,19 @@ describe("theme", () => {
   it("follows system changes only for the system preference", () => {
     const root = createRoot();
     const media = createMedia(false);
-    const runtime = createThemeRuntime(root, media);
+    const themeColor = { content: "" };
+    const runtime = createThemeRuntime(root, media, themeColor);
+    expect(themeColor.content).toBe("#ffffff");
+
     media.set(true);
     expect(root.dataset.theme).toBe("dark");
+    expect(themeColor.content).toBe("#171b21");
 
     runtime.setPreference("light");
     media.set(false);
     media.set(true);
     expect(root.dataset.theme).toBe("light");
+    expect(themeColor.content).toBe("#ffffff");
   });
 
   it("removes its listener when stopped", () => {

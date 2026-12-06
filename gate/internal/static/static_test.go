@@ -75,6 +75,38 @@ func TestStaticServingSPARefresh404MissingAssetAndStrictCSP(t *testing.T) {
 	}
 }
 
+func TestPWAStaticHeaders(t *testing.T) {
+	dir := t.TempDir()
+	for _, filename := range []string{"manifest.webmanifest", "sw.js"} {
+		if err := os.WriteFile(filepath.Join(dir, filename), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, err := static.NewHandler(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"/sw.js", "/static/sw.js", "/manifest.webmanifest", "/static/manifest.webmanifest"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			t.Run(method+route, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(method, route, nil))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("expected 200, got %d", rec.Code)
+				}
+				if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
+					t.Errorf("expected no-cache, got %q", got)
+				}
+				if strings.HasSuffix(route, ".webmanifest") {
+					if got := rec.Header().Get("Content-Type"); got != "application/manifest+json; charset=utf-8" {
+						t.Errorf("unexpected manifest Content-Type %q", got)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestBuiltWebDistSmokeIfPresent(t *testing.T) {
 	distDir := filepath.Join("..", "..", "..", "web", "dist")
 	if _, err := os.Stat(filepath.Join(distDir, "index.html")); err != nil {

@@ -898,7 +898,9 @@
 @media (max-width: 720px) {
   .app-header {
     gap: 8px;
-    padding: 0 max(8px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+    min-height: calc(var(--app-header-height) + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0
+      max(12px, env(safe-area-inset-left));
   }
   .app-brand {
     flex-shrink: 0;

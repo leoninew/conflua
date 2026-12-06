@@ -134,7 +134,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 				if strings.HasPrefix(rel, "assets/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-				} else if rel == "index.html" {
+				} else if rel == "index.html" || rel == "sw.js" || rel == "manifest.webmanifest" {
 					w.Header().Set("Cache-Control", "no-cache")
 				} else {
 					w.Header().Set("Cache-Control", "public, max-age=3600")
@@ -171,7 +171,10 @@ func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, filePath str
 		http.NotFound(w, r)
 		return
 	}
-	if ct := mime.TypeByExtension(filepath.Ext(filePath)); ct != "" {
+	extension := filepath.Ext(filePath)
+	if extension == ".webmanifest" {
+		w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+	} else if ct := mime.TypeByExtension(extension); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
