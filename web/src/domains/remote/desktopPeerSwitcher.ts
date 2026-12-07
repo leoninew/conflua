@@ -4,6 +4,7 @@ import { listPeers, type RemotePeerTargetView } from "@/services/remotePeersApi"
 interface DesktopPeerSwitcherState {
   available: Ref<boolean>;
   managing: Ref<boolean>;
+  removing: Ref<RemotePeerTargetView | undefined>;
   pairing: Ref<RemotePeerTargetView | undefined>;
   pairingAutoStart: Ref<boolean>;
   openPairing: (target: RemotePeerTargetView, autoStart?: boolean) => void;
@@ -20,6 +21,7 @@ export function provideDesktopPeerSwitcher(
 ) {
   const available = ref(false);
   const managing = ref(false);
+  const removing = ref<RemotePeerTargetView>();
   const pairing = ref<RemotePeerTargetView>();
   const pairingAutoStart = ref(false);
   watch(
@@ -45,9 +47,12 @@ export function provideDesktopPeerSwitcher(
   provide(key, {
     available,
     managing,
+    removing,
     pairing,
     pairingAutoStart,
     openPairing(target, autoStart = false) {
+      managing.value = false;
+      removing.value = undefined;
       pairing.value = target;
       pairingAutoStart.value = autoStart;
     },
@@ -57,6 +62,7 @@ export function provideDesktopPeerSwitcher(
     },
     select(target) {
       managing.value = false;
+      removing.value = undefined;
       pairing.value = undefined;
       pairingAutoStart.value = false;
       switchTarget(target);

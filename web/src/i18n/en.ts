@@ -8,8 +8,10 @@ export default {
     optionalName: "Host name (optional)",
     requiredName: "Enter a host name.",
     connection: "Connection type",
-    address: "Server address",
-    invalidAddress: "Enter a server origin without a path. Gate requires HTTPS.",
+    address: "Remote address",
+    invalidLanAddress: "Enter a local network URL from Settings, such as http://192.168.1.10:9082.",
+    invalidGateAddress:
+      "Paste an HTTPS gateway pairing link from Settings (including ?instance=...).",
     rename: "Rename {name}",
     remove: "Remove {name}",
     deleteConfirm: "Remove {name} and its saved authorization from this PC?",

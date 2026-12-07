@@ -15,7 +15,7 @@
         <span class="remote-instance-id">{{ activePeer?.label ?? t("peers.local") }}</span>
         <span class="remote-instance-action">
           <span class="remote-instance-action-label">{{ t("peers.switcher") }}</span>
-          <AppIcon name="chevron-down" class="peer-chevron" />
+          <ArrowLeftRight :size="14" :stroke-width="1.8" aria-hidden="true" />
         </span>
       </MenubarTrigger>
       <MenubarPortal :disabled="inDrawer">
@@ -35,17 +35,27 @@
             <AppIcon name="monitor" /><span class="remote-instance-id">{{ t("peers.local") }}</span
             ><AppIcon v-if="!activePeer" name="check" />
           </MenubarItem>
-          <MenubarItem
-            v-for="peer in targets"
-            :key="peer.targetId"
-            class="room-menu-action"
-            :aria-current="peer.targetId === activePeer?.targetId || undefined"
-            @select="connect(peer)"
-          >
-            <AppIcon name="monitor-cloud" /><span class="remote-instance-id">{{ peer.label }}</span
-            ><span class="peer-mode">{{ t(`remoteAccess.source.${peer.mode}`) }}</span
-            ><AppIcon v-if="peer.targetId === activePeer?.targetId" name="check" />
-          </MenubarItem>
+          <div v-for="peer in targets" :key="peer.targetId" class="peer-menu-row">
+            <MenubarItem
+              class="room-menu-action peer-menu-choice"
+              :aria-current="peer.targetId === activePeer?.targetId || undefined"
+              @select="connect(peer)"
+            >
+              <AppIcon name="monitor-cloud" /><span class="remote-instance-id">{{
+                peer.label
+              }}</span
+              ><span class="peer-mode">{{ t(`remoteAccess.source.${peer.mode}`) }}</span
+              ><AppIcon v-if="peer.targetId === activePeer?.targetId" name="check" />
+            </MenubarItem>
+            <MenubarItem
+              class="room-menu-action room-menu-danger peer-menu-delete"
+              :aria-label="t('peers.remove', { name: peer.label })"
+              :title="t('peers.remove', { name: peer.label })"
+              @select="remove(peer)"
+            >
+              <AppIcon name="trash" />
+            </MenubarItem>
+          </div>
           <MenubarSeparator class="peer-menu-separator" />
           <MenubarItem class="room-menu-action" @select="add"
             ><AppIcon name="plus" />{{ t("peers.add") }}</MenubarItem
@@ -57,6 +67,7 @@
 </template>
 
 <script setup lang="ts">
+  import { ArrowLeftRight } from "@lucide/vue";
   import {
     MenubarRoot,
     MenubarMenu,
@@ -78,7 +89,7 @@
   defineProps<{ inDrawer?: boolean }>();
   const emit = defineEmits<{ select: [] }>();
   const { t } = useI18n();
-  const { managing, openPairing, select } = useDesktopPeerSwitcher();
+  const { managing, removing, openPairing, select } = useDesktopPeerSwitcher();
   const toasts = useToastsStore();
   const targets = ref<RemotePeerTargetView[]>([]);
   const connecting = ref(false);
@@ -119,6 +130,11 @@
     managing.value = true;
   }
 
+  function remove(peer: RemotePeerTargetView) {
+    emit("select");
+    removing.value = peer;
+  }
+
   async function connect(peer: RemotePeerTargetView) {
     if (connecting.value) {
       return;
@@ -152,13 +168,36 @@
 
 <style scoped>
   .desktop-peer-menu {
+    max-width: min(260px, calc(100vw - 24px));
     max-height: var(--reka-menubar-content-available-height);
   }
   .desktop-peer-menu svg {
     flex-shrink: 0;
   }
-  .peer-chevron {
-    transform: rotate(180deg);
+  .peer-menu-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .peer-menu-choice {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .peer-menu-delete {
+    flex: none;
+    padding-inline: 8px;
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+  .peer-menu-row:hover .peer-menu-delete,
+  .peer-menu-row:focus-within .peer-menu-delete,
+  .peer-menu-delete[data-highlighted] {
+    opacity: 1;
+  }
+  @media (hover: none), (pointer: coarse) {
+    .peer-menu-delete {
+      opacity: 1;
+    }
   }
   .peer-mode {
     border-radius: 4px;

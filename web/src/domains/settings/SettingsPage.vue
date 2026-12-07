@@ -10,8 +10,8 @@
       </TabsList>
       <TabsContent value="system">
         <div id="settings-system" tabindex="-1">
-          <UserNameSettingsCard section-id="settings-user-name" />
           <LanguageSettingsCard section-id="settings-language" />
+          <UserNameSettingsCard section-id="settings-user-name" />
         </div>
       </TabsContent>
       <TabsContent v-if="remoteAccess.available.value" value="connection">
@@ -113,7 +113,7 @@
   });
 
   const sectionHashes: Record<SettingsTab, string[]> = {
-    system: ["#settings-system", "#settings-user-name", "#settings-language"],
+    system: ["#settings-system", "#settings-language", "#settings-user-name"],
     connection: [
       "#settings-connection",
       "#settings-remote-access",

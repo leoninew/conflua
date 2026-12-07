@@ -5,7 +5,7 @@
     :title="t('peers.pair', { name: target.label })"
     @close="leave(false)"
   >
-    <p v-if="target.status === 'revoked'">{{ t("remote.revokedNotice") }}</p>
+    <p v-if="target.status === 'revoked' && !error">{{ t("remote.revokedNotice") }}</p>
     <p v-else-if="!requesting && !ticket && !error">
       {{ t("peers.needsPairing", { name: target.label }) }}
     </p>
@@ -27,9 +27,11 @@
       <p v-else role="alert">{{ translateMessage(error) }}</p>
     </section>
     <div class="dialog-actions">
-      <AppButton variant="secondary" @click="leave(true)">{{ t("peers.backLocal") }}</AppButton>
+      <AppButton variant="secondary" @click="leave(Boolean(activePeer))">{{
+        t(activePeer ? "peers.backLocal" : "common.close")
+      }}</AppButton>
       <AppButton v-if="!requesting && (!ticket || error)" @click="start">{{
-        t(error ? "remote.requestAgain" : "remote.requestPairing")
+        t(error ? (ticket ? "remote.requestAgain" : "common.retry") : "remote.requestPairing")
       }}</AppButton>
     </div>
   </AppDialog>
@@ -43,6 +45,7 @@
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import { describeApiError } from "@/services/api";
   import type { PairingTicket } from "@/services/pairingApi";
+  import { activePeer } from "@/services/remoteContext";
   import {
     claimPeerPairing,
     pollPeerPairing,
