@@ -745,17 +745,36 @@ def test_inspect_sessions_batches_over_one_proxy_and_handles_per_session_or_tran
     history_rpc.call.side_effect = [
         {"thread": {"id": "s1", "modelProvider": "codex", "status": {"type": "idle"}}},
         RpcRejectedError("thread not loaded: s2", -32600),
+        RpcRejectedError("invalid params", -32602),
         TimeoutError("socket stalled"),
     ]
 
-    outcomes = CodexDriver(["unused"], 1).inspect_sessions(["s1", "s2", "s3", "s4", "s1"])
+    outcomes = CodexDriver(["unused"], 1).inspect_sessions(["s1", "s2", "s3", "s4", "s5", "s1"])
 
     assert created == 1
     assert isinstance(outcomes["s1"], SessionInfo) and outcomes["s1"].status == "idle"
-    assert isinstance(outcomes["s2"], RpcRejectedError)
-    assert isinstance(outcomes["s3"], TimeoutError)
-    assert outcomes["s4"] is outcomes["s3"]
-    assert history_rpc.call.call_count == 3
+    assert isinstance(outcomes["s2"], SessionNotFoundError)
+    assert isinstance(outcomes["s3"], RpcRejectedError)
+    assert isinstance(outcomes["s4"], TimeoutError)
+    assert outcomes["s5"] is outcomes["s4"]
+    assert history_rpc.call.call_count == 4
+
+
+def test_inspect_maps_thread_not_loaded_to_session_not_found(
+    history_rpc: Mock, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr("conflua.infrastructure.codex.driver.ProxyRpc", lambda *_args: history_rpc)
+    driver = CodexDriver(["unused"], 1)
+
+    history_rpc.call.side_effect = RpcRejectedError("thread not loaded: s1", -32600)
+    with pytest.raises(SessionNotFoundError):
+        driver.inspect("s1")
+
+    other_error = RpcRejectedError("thread not loaded: other", -32600)
+    history_rpc.call.side_effect = other_error
+    with pytest.raises(RpcRejectedError) as caught:
+        driver.inspect("s1")
+    assert caught.value is other_error
 
 
 def test_inspect_sessions_skips_rpc_when_empty_or_cancelled(monkeypatch: MonkeyPatch) -> None:

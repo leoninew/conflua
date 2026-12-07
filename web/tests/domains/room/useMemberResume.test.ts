@@ -115,6 +115,7 @@ describe("member session resume", () => {
 
   it.each([
     ["session_not_found", "rejected", "thread_read", undefined, 409, "session_not_found"],
+    ["session_not_found", "rejected", "thread_history", undefined, 409, "memberResumeSessionLost"],
     [
       "session_binding_changed",
       "partial",

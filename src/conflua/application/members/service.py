@@ -44,6 +44,7 @@ from conflua.application.errors.members import (
     SessionCreationRejectedError,
     SessionInterruptRejectedError,
     SessionModelRejectedError,
+    SessionNotFoundError,
     SessionRenameUnsupportedError,
     SessionResumeRejectedError,
     SessionUnavailableError,
@@ -86,6 +87,11 @@ from conflua.domain.rooms.rules import (
 )
 
 T = TypeVar("T")
+
+
+CODEX_SESSION_MISSING_ACTIVITY = (
+    "Codex 会话已不存在（未产生对话的会话不会持久化，重启后会自动清除且无法恢复），请解绑或新建会话"
+)
 
 
 class MemberService:
@@ -186,6 +192,7 @@ class MemberService:
         observed_at: datetime,
         *,
         runtime: AgentRuntime | None = None,
+        missing_sessions: frozenset[str] = frozenset(),
     ) -> None:
         """Refresh session metadata without changing member names or bindings."""
         by_id = {info.id: info for info in sessions}
@@ -212,16 +219,21 @@ class MemberService:
                     activity_source: str = info.runtime
                 else:
                     effective_runtime = session_runtime or runtime
-                    activity = {
-                        "antigravity": (
-                            "未能核验托管会话的当前状态；请检查 Antigravity CLI 配置后刷新"
-                        ),
-                        "grok": "未能核验托管会话的当前状态；请检查 Grok Build CLI 配置后刷新",
-                        "claude": "未能核验托管会话的当前状态；请检查 Claude Code CLI 配置后刷新",
-                    }.get(
-                        effective_runtime or "codex",
-                        "未能核验原会话的当前接入状态；请使用共享 daemon 打开后刷新",
-                    )
+                    if session_id in missing_sessions and (effective_runtime or "codex") == "codex":
+                        activity = CODEX_SESSION_MISSING_ACTIVITY
+                    else:
+                        activity = {
+                            "antigravity": (
+                                "未能核验托管会话的当前状态；请检查 Antigravity CLI 配置后刷新"
+                            ),
+                            "grok": "未能核验托管会话的当前状态；请检查 Grok Build CLI 配置后刷新",
+                            "claude": (
+                                "未能核验托管会话的当前状态；请检查 Claude Code CLI 配置后刷新"
+                            ),
+                        }.get(
+                            effective_runtime or "codex",
+                            "未能核验原会话的当前接入状态；请使用共享 daemon 打开后刷新",
+                        )
                     activity_source = effective_runtime or "unknown"
                 member_changed, session_changed = repos.members.save_observation(
                     room.id,
@@ -922,26 +934,30 @@ class MemberService:
         self.unavailable_presence_sessions.discard(session_id)
         return outcome
 
-    def _inspect_presence(self, session_id: str, logger: logging.Logger) -> SessionInfo | None:
+    def _inspect_presence(
+        self, session_id: str, logger: logging.Logger
+    ) -> tuple[SessionInfo | None, bool]:
         try:
             outcome: SessionInfo | Exception = self.driver.inspect(session_id)
         except Exception as exc:
             outcome = exc
-        return self._record_presence_result(session_id, outcome, logger)
+        info = self._record_presence_result(session_id, outcome, logger)
+        return info, isinstance(outcome, SessionNotFoundError)
 
     def _inspect_sessions_presence(
         self,
         session_ids: Sequence[str],
         logger: logging.Logger,
         cancelled: Callable[[], bool],
-    ) -> list[SessionInfo]:
+    ) -> tuple[list[SessionInfo], frozenset[str]]:
         try:
             outcomes = self.driver.inspect_sessions(session_ids, cancelled=cancelled)
         except Exception as exc:
             outcomes = {session_id: exc for session_id in session_ids}
         if cancelled():
-            return []
+            return [], frozenset()
         sessions: list[SessionInfo] = []
+        missing: set[str] = set()
         for session_id in session_ids:
             outcome = outcomes.get(
                 session_id,
@@ -952,16 +968,32 @@ class MemberService:
             info = self._record_presence_result(session_id, outcome, logger)
             if info is not None:
                 sessions.append(info)
-        return sessions
+            elif isinstance(outcome, SessionNotFoundError):
+                missing.add(session_id)
+        return sessions, frozenset(missing)
 
     def refresh_session_presence(self, session_id: str, logger: logging.Logger) -> None:
         observed_at = datetime.now(UTC)
-        info = self._inspect_presence(session_id, logger)
-        if info is None:
+        info, is_missing = self._inspect_presence(session_id, logger)
+        if info is None and not is_missing:
             return
         cutoff = observation_cutoff(observed_at, checkpoint=self._observation_checkpoint)
-        activity = self.activity(info)
         with self.scope.write() as repos:
+            session_runtime = repos.members.session_runtime(session_id) if info is None else None
+            if info is not None:
+                presence = info.presence
+                activity = self.activity(info)
+                session_name: str | None = info.name
+                session_model = info.model
+                activity_source: str = info.runtime
+            else:
+                if (session_runtime or "codex") != "codex":
+                    return
+                presence = "unknown"
+                activity = CODEX_SESSION_MISSING_ACTIVITY
+                session_name = None
+                session_model = None
+                activity_source = "codex"
             for room_id, channel_id, member_id, _name, bound_session_id in self._active_bindings(
                 repos
             ):
@@ -971,13 +1003,13 @@ class MemberService:
                         channel_id,
                         member_id,
                         session_id,
-                        info.presence,
+                        presence,
                         activity,
                         observed_at,
-                        info.name,
-                        session_model=info.model,
+                        session_name,
+                        session_model=session_model,
                         refresh_cutoff=cutoff,
-                        activity_source=info.runtime,
+                        activity_source=activity_source,
                     )
                     if member_changed:
                         repos.events.append(room_id, channel_id, "member", member_id)
@@ -995,7 +1027,7 @@ class MemberService:
         if not bindings or cancelled():
             return
         session_ids = list(dict.fromkeys(session_id for _, _, session_id in bindings))
-        sessions = self._inspect_sessions_presence(session_ids, logger, cancelled)
+        sessions, missing_sessions = self._inspect_sessions_presence(session_ids, logger, cancelled)
         if cancelled():
             return
         observed_at = datetime.now(UTC)
@@ -1011,4 +1043,6 @@ class MemberService:
                 channel_id=channel_id,
                 observation_checkpoint=self._observation_checkpoint,
             )
-            service.record_observations(room_id, sessions, observed_at)
+            service.record_observations(
+                room_id, sessions, observed_at, missing_sessions=missing_sessions
+            )

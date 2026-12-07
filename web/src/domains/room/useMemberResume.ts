@@ -38,6 +38,9 @@ function describeResumeError(caught: unknown) {
     }
     return { key: "errors.memberResumeUnknown", requestId };
   }
+  if (phase === "thread_history" && code === "session_not_found") {
+    return { key: "errors.memberResumeSessionLost", requestId };
+  }
   return describeApiError(caught, "errors.memberResume");
 }
 

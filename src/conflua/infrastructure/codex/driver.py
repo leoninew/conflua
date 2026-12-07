@@ -148,6 +148,15 @@ def _remaining_timeout(deadline: float, step: str) -> float:
     return remaining
 
 
+def _is_thread_not_loaded_error(exc: RpcRejectedError, thread_id: str) -> bool:
+    return exc.code == -32600 and str(exc) == f"thread not loaded: {thread_id}"
+
+
+_CODEX_SESSION_MISSING_MESSAGE = (
+    "Codex 会话已不存在（未产生对话的会话不会持久化，重启后会自动清除且无法恢复），请解绑或新建会话"
+)
+
+
 class CodexDriver:
     runtime: AgentRuntime = "codex"
 
@@ -912,7 +921,12 @@ class CodexDriver:
     ) -> SessionInfo:
         del runtime
         with self._rpc() as rpc:
-            info = self._read_thread_summary(rpc, thread_id)
+            try:
+                info = self._read_thread_summary(rpc, thread_id)
+            except RpcRejectedError as exc:
+                if _is_thread_not_loaded_error(exc, thread_id):
+                    raise SessionNotFoundError(_CODEX_SESSION_MISSING_MESSAGE) from exc
+                raise
             if not check_archived or info.id != thread_id:
                 return self._ensure_subscribed(rpc, thread_id, info, resume_unloaded=False)
             working_path = normalize_workspace_path(info.cwd) if info.cwd is not None else None
@@ -950,6 +964,12 @@ class CodexDriver:
                     for remaining_id in unique_ids[index:]:
                         results[remaining_id] = exc
                     break
+                except RpcRejectedError as exc:
+                    results[thread_id] = (
+                        SessionNotFoundError(_CODEX_SESSION_MISSING_MESSAGE)
+                        if _is_thread_not_loaded_error(exc, thread_id)
+                        else exc
+                    )
                 except Exception as exc:
                     results[thread_id] = exc
         return results
@@ -1261,7 +1281,7 @@ class CodexDriver:
                         rpc, thread_id, archived=False, deadline=deadline
                     ):
                         raise SessionResumeRejectedError(
-                            "Codex 中不存在该会话或会话已失效",
+                            _CODEX_SESSION_MISSING_MESSAGE,
                             code="session_not_found",
                             phase="thread_history",
                             session_id=thread_id,

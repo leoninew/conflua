@@ -1924,6 +1924,13 @@
 .detail-presence[data-presence="unknown"] {
   color: hsl(var(--muted-foreground));
 }
+.detail-presence-hint {
+  margin: 4px 0 0;
+  color: hsl(var(--warning));
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+  overflow-wrap: anywhere;
+}
 .detail-empty {
   margin-top: 8px;
   font-size: var(--font-size-caption);

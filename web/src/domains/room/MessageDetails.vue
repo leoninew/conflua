@@ -198,6 +198,9 @@
                 <span class="detail-presence" :data-presence="member.presence">
                   {{ t(`sidebar.${member.presence}`) }}
                 </span>
+                <p v-if="memberStatusHint" class="detail-presence-hint">
+                  {{ memberStatusHint }}
+                </p>
               </dd>
             </template>
           </dl>
@@ -370,6 +373,7 @@
   import { deliveryStage } from "@/domains/room/deliveryStage";
   import { useI18n } from "vue-i18n";
   import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
+  import { resolveMemberStatusHint } from "@/domains/room/memberStatusHint";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
   import {
     describeMemberModel,
@@ -410,6 +414,9 @@
   const { t, te } = useI18n();
   const effectiveDetailsTab = computed(() => (props.readonly ? "details" : props.detailsTab));
   const toasts = useToastsStore();
+  const memberStatusHint = computed(() =>
+    props.member ? resolveMemberStatusHint(props.member, t) : undefined,
+  );
   const modelMember = computed(() =>
     isModelEligibleMember(props.member) ? props.member : undefined,
   );

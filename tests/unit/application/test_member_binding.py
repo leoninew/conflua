@@ -20,9 +20,10 @@ from conflua.application.errors.members import (
     SessionCloseRejectedError,
     SessionCreationRejectedError,
     SessionCreationUnknownError,
+    SessionNotFoundError,
     SessionUnavailableError,
 )
-from conflua.application.members.service import MemberService
+from conflua.application.members.service import CODEX_SESSION_MISSING_ACTIVITY, MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
 from conflua.domain.rooms.models import Channel, Member, RoomState
@@ -632,3 +633,71 @@ def test_candidates_for_antigravity_does_not_mark_codex_members_unknown(
     assert len(candidates) == 1
     assert candidates[0].runtime == "antigravity"
     repositories.members.save_observation.assert_not_called()
+
+
+def test_targeted_presence_records_missing_codex_session_activity(
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    session_driver: Mock,
+) -> None:
+    repositories.channels.active_channel_ids.return_value = {("conflua", "channel-default")}
+    repositories.members.all_active_bindings.side_effect = None
+    repositories.members.all_active_bindings.return_value = [
+        ("conflua", "channel-default", "target-member", "Worker", "missing-codex")
+    ]
+    repositories.members.session_runtime.return_value = "codex"
+    session_driver.inspect.side_effect = SessionNotFoundError("missing")
+
+    service = MemberService(room_scope, operation_guard, session_driver)
+    service.refresh_session_presence("missing-codex", logging.getLogger("tests.member-presence"))
+
+    repositories.members.save_observation.assert_called_once()
+    saved = repositories.members.save_observation.call_args.args
+    assert saved[:6] == (
+        "conflua",
+        "channel-default",
+        "target-member",
+        "missing-codex",
+        "unknown",
+        CODEX_SESSION_MISSING_ACTIVITY,
+    )
+
+
+def test_refresh_presence_distinguishes_missing_codex_session_from_transport_failure(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    session_driver: Mock,
+) -> None:
+    repositories.channels.active_channel_ids.return_value = {("conflua", "channel-default")}
+    repositories.members.all_active_bindings.side_effect = None
+    repositories.members.all_active_bindings.return_value = [
+        ("conflua", "channel-default", "frontend-worker", "前端", "frontend-worker-session"),
+        ("conflua", "channel-default", "backend-worker", "后端", "backend-worker-session"),
+    ]
+    repositories.members.session_runtimes.return_value = {
+        "frontend-worker-session": "codex",
+        "backend-worker-session": "codex",
+    }
+    session_driver.inspect_sessions.return_value = {
+        "frontend-worker-session": SessionNotFoundError("missing"),
+        "backend-worker-session": TimeoutError("daemon timeout"),
+    }
+
+    service = MemberService(room_scope, operation_guard, session_driver)
+    service.refresh_presence(logging.getLogger("tests.member-presence"), lambda: False)
+
+    saved_by_session = {
+        call.args[3]: (call.args[4], call.args[5])
+        for call in repositories.members.save_observation.call_args_list
+    }
+    assert saved_by_session["frontend-worker-session"] == (
+        "unknown",
+        CODEX_SESSION_MISSING_ACTIVITY,
+    )
+    assert saved_by_session["backend-worker-session"] == (
+        "unknown",
+        "未能核验原会话的当前接入状态；请使用共享 daemon 打开后刷新",
+    )

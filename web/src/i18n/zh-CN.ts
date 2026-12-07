@@ -164,6 +164,7 @@ export default {
     sender: "发送人",
     sentAt: "发送时间",
     name: "名称",
+    statusHint: "说明",
     description: "描述",
     workingPath: "工作目录",
     empty: "暂无详情",
@@ -523,6 +524,8 @@ export default {
     memberResumeUnarchivedError: "会话已取消归档，但状态异常。请在原会话中排查后刷新。",
     memberResumeUnarchivedIdentity: "会话已取消归档，但身份未能核验。请刷新并核对原会话。",
     memberResumeUnarchivedRejected: "会话已取消归档，但 Codex 拒绝加载。请检查原会话后刷新。",
+    memberResumeSessionLost:
+      "Codex 中已不存在该会话（启动后未产生对话的会话不会持久化，重启后会自动清除且无法恢复），请解绑或新建会话。",
     session_resume_unarchive_unsupported:
       "当前 Codex 版本不支持取消归档。请更新 Codex 并检查原会话。",
     antigravity_unavailable: "Antigravity 不可用。请检查 agy 的可执行文件路径和执行权限。",
@@ -681,6 +684,14 @@ export default {
     you: "用户",
     session: "{name}",
     sessionUnavailable: "会话名称暂不可用",
+    statusHint: {
+      codexSessionMissing:
+        "Codex 会话已不存在（未产生对话的会话不会持久化，重启后会自动清除且无法恢复），请解绑或新建会话。",
+      sessionError: "原会话处于异常状态，请检查原会话或解绑后新建会话。",
+      sessionArchived: "原会话已归档，可尝试恢复会话或在原客户端取消归档后刷新。",
+      unbound: "当前成员未绑定会话，可重新绑定或删除成员。",
+      codexNotConnected: "未能核验会话接入状态，请确认 Codex 共享 daemon 已运行后刷新。",
+    },
   },
   session: {
     lookup: "查询会话",

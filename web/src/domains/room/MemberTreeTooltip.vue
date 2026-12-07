@@ -26,6 +26,7 @@
   import { useI18n } from "vue-i18n";
 
   import { truncateMemberName } from "@/domains/room/memberDisplayName";
+  import { resolveMemberStatusHint } from "@/domains/room/memberStatusHint";
   import {
     describeMemberModel,
     isModelEligibleMember,
@@ -83,6 +84,7 @@
     }
     return effort.state === "loading" ? t("common.loading") : t("models.unknown");
   });
+  const statusHint = computed(() => resolveMemberStatusHint(props.member, t));
   const fields = computed(() => [
     { label: t("setup.agentRuntime"), value: runtimeText.value },
     {
@@ -97,6 +99,7 @@
         (loading.value ? t("common.loading") : t("models.unknown")),
     },
     { label: t("models.reasoningEffort"), value: effortText.value },
+    ...(statusHint.value ? [{ label: t("details.statusHint"), value: statusHint.value }] : []),
   ]);
   const description = computed(() =>
     fields.value.map(({ label, value }) => `${label}: ${value}`).join(". "),

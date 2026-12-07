@@ -166,6 +166,7 @@ export default {
     sender: "Sender",
     sentAt: "Sent at",
     name: "Name",
+    statusHint: "Detail",
     description: "Description",
     workingPath: "Working directory",
     empty: "No details",
@@ -546,6 +547,8 @@ export default {
       "The session was unarchived, but its identity could not be verified. Refresh and check the original session.",
     memberResumeUnarchivedRejected:
       "The session was unarchived, but Codex declined to load it. Check the original session and refresh.",
+    memberResumeSessionLost:
+      "This Codex session no longer exists (sessions with no activity are not persisted and cannot be resumed after restart). Unbind or create a new session.",
     session_resume_unarchive_unsupported:
       "This Codex version cannot unarchive sessions. Update Codex and check the original session.",
     antigravity_unavailable:
@@ -731,6 +734,17 @@ export default {
     you: "User",
     session: "{name}",
     sessionUnavailable: "Session name unavailable",
+    statusHint: {
+      codexSessionMissing:
+        "This Codex session no longer exists (sessions with no activity are not persisted and cannot be resumed after restart). Unbind or create a new session.",
+      sessionError:
+        "The underlying session is in an error state. Inspect it or unbind and create a new session.",
+      sessionArchived:
+        "This session is archived. Resume it here or unarchive it in the client, then refresh.",
+      unbound: "No session is bound to this member. Bind a session or remove the member.",
+      codexNotConnected:
+        "Could not verify session connection. Ensure the shared Codex daemon is running and refresh.",
+    },
   },
   session: {
     lookup: "Check session",
