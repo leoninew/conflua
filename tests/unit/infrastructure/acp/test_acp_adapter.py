@@ -462,16 +462,17 @@ def test_acp_disconnect_after_prompt_attempt_preserves_unknown_delivery(tmp_path
 
 
 @pytest.mark.parametrize(
-    ("failure", "hint"),
+    ("failure", "recovery"),
     [
-        (FileNotFoundError("private path"), "请检查配置的可执行文件路径和执行权限"),
-        (PermissionError("private path"), "请检查配置的可执行文件路径和执行权限"),
-        ("Authentication required: private token", "请检查 CLI 登录状态"),
-        ("network error: private proxy", "无法读取 Grok Build 模型列表"),
+        (FileNotFoundError("private path"), "check_grok_cli"),
+        (PermissionError("private path"), "check_grok_cli"),
+        ("Authentication required: private token", "check_grok_login"),
+        ("file not found: private path", None),
+        ("network error: private proxy", None),
     ],
 )
 def test_grok_model_failures_return_actionable_public_messages(
-    failure: OSError | str, hint: str, monkeypatch: pytest.MonkeyPatch
+    failure: OSError | str, recovery: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         if isinstance(failure, OSError):
@@ -483,9 +484,10 @@ def test_grok_model_failures_return_actionable_public_messages(
         conflua_url="http://127.0.0.1:9081",
         config_provider=lambda: GrokRuntimeConfig(command=("grok", "agent"), timeout=5),
     )
-    with pytest.raises(SessionUnavailableError, match=hint) as caught:
+    with pytest.raises(SessionUnavailableError) as caught:
         adapter.list_models()
     assert caught.value.code == "session_model_unavailable"
+    assert caught.value.recovery == recovery
     assert "private" not in str(caught.value)
 
 
@@ -499,11 +501,7 @@ def test_acp_runtime_adapter_invalidates_model_cache_when_launch_config_changes(
             del timeout
             self.cli_calls += 1
             if command[0] == "broken-cli":
-                raise SessionUnavailableError(
-                    "无法启动 Grok Build CLI",
-                    code="session_model_unavailable",
-                    recovery="check_grok_cli",
-                )
+                raise FileNotFoundError(command[0])
             proxy = (env or {}).get("HTTPS_PROXY", "")
             return (AcpModelOption(model_id=f"{command[0]}:{proxy}", name="Model"),)
 
@@ -545,7 +543,7 @@ def test_acp_runtime_adapter_invalidates_model_cache_when_launch_config_changes(
         )
         with pytest.raises(SessionUnavailableError) as caught:
             adapter.list_models()
-        assert caught.value.recovery == "check_grok_cli"
+        assert caught.value.recovery == "check_antigravity_cli"
         assert dialect.cli_calls == 3
     finally:
         adapter.close()

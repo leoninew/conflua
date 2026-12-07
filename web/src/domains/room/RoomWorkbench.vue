@@ -36,7 +36,8 @@
         <template v-else>
           <slot name="sidebar" :close-navigation="closeNavigation" />
           <div class="room-panel-footer">
-            <RemoteInstanceButton @mousedown.stop @touchstart.stop />
+            <DesktopPeerSwitcher v-if="desktopPeerAvailable" @mousedown.stop @touchstart.stop />
+            <RemoteInstanceButton v-else @mousedown.stop @touchstart.stop />
             <AppTooltip :text="t('sidebar.collapseLeft')">
               <button
                 type="button"
@@ -140,8 +141,16 @@
                 </DialogClose>
               </header>
               <slot name="sidebar" :close-navigation="closeNavigation" />
-              <div v-if="remote.accessMode.value === 'gate'" class="room-navigation-footer">
-                <RemoteInstanceButton @select="closeNavigation" />
+              <div
+                v-if="desktopPeerAvailable || remote.accessMode.value === 'gate'"
+                class="room-navigation-footer"
+              >
+                <DesktopPeerSwitcher
+                  v-if="desktopPeerAvailable"
+                  in-drawer
+                  @select="closeNavigation"
+                />
+                <RemoteInstanceButton v-else @select="closeNavigation" />
               </div>
             </DialogContent>
           </DialogPortal>
@@ -183,6 +192,8 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
+  import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
+  import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
   import { useBackHandler } from "@/services/mobileBack";
   import { useRemoteContext } from "@/services/remoteContext";
@@ -190,6 +201,7 @@
 
   const { t } = useI18n();
   const remote = useRemoteContext();
+  const { available: desktopPeerAvailable } = useDesktopPeerSwitcher();
   const props = defineProps<{ detailsOpen: boolean; currentChannelName?: string }>();
   const emit = defineEmits<{
     collapseDetails: [];

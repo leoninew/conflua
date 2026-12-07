@@ -3,7 +3,7 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  padding: 4px 16px 16px;
+  padding: 4px 16px;
   overflow: hidden;
   background: hsl(var(--card));
 }
@@ -34,14 +34,21 @@
 
 .room-panel-footer {
   display: flex;
+  align-items: center;
   flex-shrink: 0;
-  padding: 0 6px 8px;
+  min-height: 36px;
+  padding: 0 6px;
 }
 
 .room-sidebar-panel > .room-panel-footer {
-  align-items: center;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.desktop-peer-menubar {
+  display: flex;
+  flex: 1;
+  min-width: 0;
 }
 
 .remote-instance-button {
@@ -52,26 +59,23 @@
   min-width: 0;
   min-height: 34px;
   padding: 0 10px;
-  border: 1px solid hsl(var(--border));
+  border: 0;
   border-radius: 7px;
-  background: hsl(var(--background));
+  background: transparent;
   color: hsl(var(--foreground));
   font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
   text-align: left;
   cursor: pointer;
-  transition:
-    background 150ms,
-    border-color 150ms,
-    color 150ms;
+  transition: background 150ms;
 }
 
-.remote-instance-button:hover {
-  border-color: hsl(var(--primary) / 0.35);
+.remote-instance-button:hover:not(:disabled),
+.remote-instance-button[data-state="open"] {
   background: hsl(var(--muted));
 }
 
-.remote-instance-button:active {
+.remote-instance-button:active:not(:disabled) {
   background: var(--selection-background);
 }
 
@@ -160,7 +164,6 @@
   justify-content: flex-end;
   flex-direction: column;
   min-width: 0;
-  padding-bottom: 8px;
 }
 
 .room-panel-restore {
@@ -218,10 +221,13 @@
   min-width: 0;
 }
 .sidebar-section > .sidebar-section-heading {
-  min-height: 40px;
   margin-bottom: 4px;
   padding: 4px 16px;
   border-bottom: 1px solid hsl(var(--border));
+}
+.sidebar-section + .sidebar-section > .sidebar-section-heading,
+.room-navigation-drawer .sidebar-section-heading {
+  min-height: 40px;
 }
 .sidebar-section-actions {
   display: flex;
@@ -514,8 +520,9 @@
 .message-details-heading {
   border-bottom: 1px solid hsl(var(--border));
 }
-.conversation-heading {
-  padding-block: 10px;
+.conversation-heading,
+.room-details-panel .message-details-heading {
+  padding-block: 8px;
 }
 .conversation-messages {
   display: flex;

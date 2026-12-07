@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { h, nextTick, type SetupContext } from "vue";
+import { h, inject, nextTick, provide, ref, type SetupContext } from "vue";
+import DesktopPeerModals from "@/domains/remote/DesktopPeerModals.vue";
 import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
+import {
+  provideDesktopPeerSwitcher,
+  useDesktopPeerSwitcher,
+} from "@/domains/remote/desktopPeerSwitcher";
 import {
   activePeer,
   captureRemoteTarget,
@@ -24,6 +29,62 @@ vi.mock("@/services/remotePeersApi", () => ({
   pollPeerPairing: vi.fn(),
   claimPeerPairing: vi.fn(),
 }));
+vi.mock("@/stores/toasts", () => ({ useToastsStore: () => ({ error: vi.fn() }) }));
+vi.mock("@/components/AppIcon.vue", () => ({
+  default: (props: { name: string }) => h("icon", { name: props.name }),
+}));
+vi.mock("reka-ui", () => {
+  const menu = Symbol();
+  const slot = (_: unknown, { slots }: SetupContext) => slots.default?.();
+  const useMenu = () => inject<{ open: { value: boolean }; toggle: () => void }>(menu)!;
+  return {
+    MenubarRoot: {
+      emits: ["update:modelValue"],
+      setup(_: unknown, { slots, emit }: SetupContext) {
+        const open = ref(false);
+        const toggle = () => {
+          open.value = !open.value;
+          emit("update:modelValue", open.value ? "peers" : "");
+        };
+        provide(menu, { open, toggle });
+        return () => h("menubar", slots.default?.());
+      },
+    },
+    MenubarMenu: slot,
+    MenubarPortal: slot,
+    MenubarTrigger: {
+      setup(_: unknown, { slots }: SetupContext) {
+        const { toggle } = useMenu();
+        return () => h("button", { onClick: toggle }, slots.default?.());
+      },
+    },
+    MenubarContent: {
+      setup(_: unknown, { slots }: SetupContext) {
+        const { open } = useMenu();
+        return () => (open.value ? h("menu", slots.default?.()) : null);
+      },
+    },
+    MenubarItem: {
+      emits: ["select"],
+      setup(_: unknown, { slots, emit }: SetupContext) {
+        const { toggle } = useMenu();
+        return () =>
+          h(
+            "button",
+            {
+              role: "menuitem",
+              onClick() {
+                emit("select");
+                toggle();
+              },
+            },
+            slots.default?.(),
+          );
+      },
+    },
+    MenubarSeparator: () => h("hr"),
+  };
+});
 vi.mock("@/components/AppDialog.vue", () => ({
   default: {
     setup(_: unknown, { slots }: SetupContext) {
@@ -54,9 +115,20 @@ const pending = {
 let unmount: (() => void) | undefined;
 
 function render() {
-  const view = mountComponent(DesktopPeerSwitcher, {
-    desktopShell: isDesktopShell(),
-    onSelect: selectDesktopPeer,
+  const workbench = {
+    setup() {
+      const { available } = useDesktopPeerSwitcher();
+      return () => (available.value ? h(DesktopPeerSwitcher) : null);
+    },
+  };
+  const view = mountComponent({
+    setup() {
+      provideDesktopPeerSwitcher(ref(true), ref(isDesktopShell()), selectDesktopPeer);
+      return () => [
+        !activePeer.value || activePeer.value.status === "authorized" ? h(workbench) : null,
+        h(DesktopPeerModals),
+      ];
+    },
   });
   unmount = view.unmount;
   const nodes = (tag: string) => findNodes(view.root, (node) => node.tag === tag);
@@ -90,12 +162,34 @@ it("shows the browser entry only after a successful local management probe", asy
   vi.mocked(peers.listPeers).mockRejectedValueOnce(new Error());
   const unavailable = render();
   await nextTick();
-  expect(unavailable.nodes("footer")).toHaveLength(0);
+  expect(unavailable.nodes("menubar")).toHaveLength(0);
   unavailable.unmount();
   const available = render();
   await nextTick();
   await nextTick();
   expect(textContent(available.root)).toContain("This PC");
+});
+
+it("refreshes the upward menu on open and marks the current host", async () => {
+  const view = render();
+  const items = () => view.nodes("button").filter((node) => node.props.role === "menuitem");
+  await view.click("Switch host");
+  expect(view.nodes("menu")[0].props).toMatchObject({ side: "top", align: "start" });
+  expect(items().map(textContent)).toEqual(["This PC", "Studio PCLAN", "Add a host"]);
+  const icons = () =>
+    items().map((item) =>
+      findNodes(item, (node) => node.tag === "icon").map((node) => node.props.name),
+    );
+  expect(icons()).toEqual([["monitor", "check"], ["monitor-cloud"], ["plus"]]);
+  await view.click("Switch host");
+  selectDesktopPeer(target);
+  vi.mocked(peers.listPeers).mockResolvedValue([desktopPeer({ ...target, label: "Updated" })]);
+  await view.click("Switch host");
+  expect(peers.listPeers).toHaveBeenCalledTimes(2);
+  expect(items().map(textContent)).toContain("UpdatedLAN");
+  expect(icons()).toEqual([["monitor"], ["monitor-cloud", "check"], ["plus"]]);
+  await dispatch(items()[0], "onClick");
+  expect(activePeer.value).toBeUndefined();
 });
 
 it("selects a paired host, renames it, then removes the active host and returns to local", async () => {
@@ -105,8 +199,10 @@ it("selects a paired host, renames it, then removes the active host and returns 
   await nextTick();
   await view.click("Studio PC");
   await nextTick();
-  expect(textContent(view.root)).toContain("Studio PCLAN");
+  expect(activePeer.value?.targetId).toBe(target.targetId);
+  expect(view.nodes("button").map(textContent)).not.toContain("Return to this PC");
   await view.click("Switch host");
+  await view.click("Add a host");
   await nextTick();
   await view.click("Rename Studio PC");
   await dispatch(view.nodes("input")[0], "onInput", "Lab");
@@ -118,6 +214,20 @@ it("selects a paired host, renames it, then removes the active host and returns 
   await view.submit();
   await nextTick();
   expect(peers.deletePeer).toHaveBeenCalledWith(target.targetId);
+  expect(activePeer.value).toBeUndefined();
+});
+
+it("starts pairing when the selected saved host needs authorization", async () => {
+  vi.useFakeTimers();
+  const gate = desktopPeer({ mode: "gate", status: "unpaired", hasGrant: false });
+  vi.mocked(peers.listPeers).mockResolvedValue([gate]);
+  vi.mocked(peers.checkPeerAccess).mockResolvedValue({ state: "unpaired", target: gate });
+  const view = render();
+  await view.click("Switch host");
+  await view.click("Studio PC");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(peers.checkPeerAccess).toHaveBeenCalledWith(gate.targetId, expect.any(AbortSignal));
+  expect(textContent(view.nodes("code")[0])).toBe("000419");
   expect(activePeer.value).toBeUndefined();
 });
 
@@ -152,8 +262,9 @@ it("validates Gate input, preserves a six-digit code, polls and selects the clai
     "pair-4",
     expect.any(AbortSignal),
   );
-  expect(textContent(view.root)).toContain("Studio PCGate");
-  await view.click("Return to this PC");
+  expect(activePeer.value).toMatchObject({ mode: "gate", targetId: gate.targetId });
+  await view.click("Switch host");
+  await view.click("This PC");
   expect(activePeer.value).toBeUndefined();
 });
 
@@ -169,6 +280,7 @@ it("opens pairing on revocation and ignores an approval arriving after return to
   );
   notifyRemoteRevoked("grant_revoked", captureRemoteTarget());
   await vi.advanceTimersByTimeAsync(1500);
+  expect(view.nodes("menubar")).toHaveLength(0);
   expect(textContent(view.root)).toContain("000419");
   await view.click("Return to this PC");
   approve({ ...pending, status: "approved" });

@@ -30,6 +30,7 @@ from conflua.application.errors.members import (
     SessionCreationRejectedError,
     SessionCreationUnknownError,
     SessionInterruptRejectedError,
+    SessionModelCliUnavailableError,
     SessionModelRejectedError,
     SessionRenameUnsupportedError,
     SessionResumeRejectedError,
@@ -634,7 +635,12 @@ class AcpRuntimeAdapter:
                 ):
                     self._models_cache = (cache_key, now, worker.available_models)
                     return worker.available_models
-        parsed = self._dialect.load_cli_models(launch.base_command, launch.timeout, env=launch.env)
+        try:
+            parsed = self._dialect.load_cli_models(
+                launch.base_command, launch.timeout, env=launch.env
+            )
+        except (AcpConfigurationError, OSError) as exc:
+            raise SessionModelCliUnavailableError(self.runtime) from exc
         with self._lock:
             self._models_cache = (cache_key, monotonic(), parsed)
         return parsed
