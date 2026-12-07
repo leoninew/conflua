@@ -564,6 +564,12 @@
     opacity: 0.4;
     cursor: default;
   }
+  @media (hover: hover) and (pointer: fine) {
+    .channel-node:not(:hover, :focus-within) > .channel-menu-button:not([data-state="open"]) {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
   @media (hover: none), (pointer: coarse) {
     .channel-item.has-channel-menu {
       padding-right: 40px;
