@@ -7,6 +7,7 @@ from conflua.application.runtimes.ports import AntigravityRuntimeConfig
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.acp.adapter import (
     MODEL_CACHE_TTL_SECONDS,
+    SUMMARY_CACHE_TTL_SECONDS,
     AcpLaunchConfig,
     AcpRuntimeAdapter,
 )
@@ -36,6 +37,7 @@ class AntigravityRuntimeAdapter(AcpRuntimeAdapter):
         rpc_factory: Callable[..., AcpRpcClient] = AcpRpcClient,
         on_activity_change: Callable[[str], None] | None = None,
         model_cache_ttl_seconds: float = MODEL_CACHE_TTL_SECONDS,
+        summary_cache_ttl_seconds: float = SUMMARY_CACHE_TTL_SECONDS,
     ) -> None:
         self.command = list(command)
         self.timeout = timeout
@@ -48,6 +50,7 @@ class AntigravityRuntimeAdapter(AcpRuntimeAdapter):
             rpc_factory=rpc_factory,
             on_activity_change=on_activity_change,
             model_cache_ttl_seconds=model_cache_ttl_seconds,
+            summary_cache_ttl_seconds=summary_cache_ttl_seconds,
         )
 
     def _active_config(self) -> AntigravityRuntimeConfig:

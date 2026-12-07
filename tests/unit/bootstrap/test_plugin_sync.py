@@ -48,7 +48,10 @@ def test_existing_plugin_that_does_not_need_upgrade_is_read_only(
     assert not stage_root.exists()
 
 
-def test_missing_codex_plugin_registers_and_installs_with_rendered_paths(tmp_path: Path) -> None:
+@pytest.mark.parametrize("has_cli", [False, True])
+def test_missing_codex_plugin_registers_and_installs_with_rendered_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_cli: bool
+) -> None:
     host = Mock()
     host.name = "codex"
     host.command_timeout = sync.COMMAND_TIMEOUT
@@ -59,11 +62,14 @@ def test_missing_codex_plugin_registers_and_installs_with_rendered_paths(tmp_pat
     ]
     stage_root = tmp_path / "plugin-stage"
     executable = tmp_path / "new package" / "conflua.exe"
+    cli = executable.parent / "_internal" / "conflua-cli.exe"
+    if has_cli:
+        cli.parent.mkdir(parents=True)
+        cli.touch()
+    monkeypatch.setattr(sys, "platform", "win32")
     resources = resource_root()
-    source_configs = {
-        name: (resources / sync.PLUGIN / name).read_bytes()
-        for name in (".mcp.json", "mcp_config.json")
-    }
+    config = resources / sync.PLUGIN / ".mcp.json"
+    raw = config.read_bytes()
 
     sync._sync_host(host, resources, stage_root, executable)
 
@@ -72,11 +78,11 @@ def test_missing_codex_plugin_registers_and_installs_with_rendered_paths(tmp_pat
         call("plugin", "marketplace", "add", str(stage), "--json"),
         call("plugin", "add", sync.SELECTOR, "--json"),
     ]
-    for name, raw in source_configs.items():
-        original = json.loads(raw)
-        original["mcpServers"]["conflua"]["command"] = str(executable)
-        assert json.loads((stage / sync.PLUGIN / name).read_bytes()) == original
-        assert (resources / sync.PLUGIN / name).read_bytes() == raw
+    original = json.loads(raw)
+    original["mcpServers"]["conflua"]["command"] = str(cli if has_cli else executable)
+    assert json.loads((stage / sync.PLUGIN / ".mcp.json").read_bytes()) == original
+    assert config.read_bytes() == raw
+    assert not (stage / sync.PLUGIN / "mcp_config.json").exists()
 
 
 def test_codex_updates_only_owned_marketplace_and_restores_disabled_state_after_failure(

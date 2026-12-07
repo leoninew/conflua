@@ -57,6 +57,7 @@ from conflua.infrastructure.runtimes.hosted import build_conflua_mcp_server
 logger = logging.getLogger(__name__)
 
 MODEL_CACHE_TTL_SECONDS = 30.0
+SUMMARY_CACHE_TTL_SECONDS = 300.0
 type _ModelCacheKey = tuple[tuple[str, ...], tuple[tuple[str, str], ...]]
 
 
@@ -85,6 +86,7 @@ class AcpRuntimeAdapter:
         report_allocated_session_on_rejection: bool = False,
         close_remote_on_shutdown: bool = False,
         model_cache_ttl_seconds: float = MODEL_CACHE_TTL_SECONDS,
+        summary_cache_ttl_seconds: float = SUMMARY_CACHE_TTL_SECONDS,
     ) -> None:
         self._dialect = dialect
         self.runtime: AgentRuntime = dialect.runtime
@@ -97,9 +99,12 @@ class AcpRuntimeAdapter:
         self._report_allocated_session_on_rejection = report_allocated_session_on_rejection
         self._close_remote_on_shutdown = close_remote_on_shutdown
         self._model_cache_ttl_seconds = model_cache_ttl_seconds
+        self._summary_cache_ttl_seconds = summary_cache_ttl_seconds
         self._on_terminal_event: Callable[[str, str, dict[str, Any]], None] | None = None
 
         self._lock = Lock()
+        self._summary_lock = Lock()
+        self._summaries_cache: tuple[float, dict[str, AcpSessionSummary]] | None = None
         self._session_locks: dict[str, Lock] = {}
         self._workers: dict[str, ManagedAcpSession] = {}
         self._worker_launch_keys: dict[str, _ModelCacheKey] = {}
@@ -271,8 +276,35 @@ class AcpRuntimeAdapter:
                 resolved_cwd = summary.cwd
             return self._open_worker(session_id, resolved_cwd)
 
-    def _find_summary(self, session_id: str) -> AcpSessionSummary | None:
-        for summary in self._list_summaries(None):
+    def _cached_summaries(self) -> dict[str, AcpSessionSummary] | None:
+        cached = self._summaries_cache
+        if cached is not None and monotonic() - cached[0] < self._summary_cache_ttl_seconds:
+            return cached[1]
+        return None
+
+    def _get_all_summaries(
+        self, *, refresh: bool = False, cancelled: Callable[[], bool] | None = None
+    ) -> dict[str, AcpSessionSummary]:
+        if not refresh and (cached := self._cached_summaries()) is not None:
+            return cached
+        with self._summary_lock:
+            if cancelled is not None and cancelled():
+                return {}
+            if not refresh and (cached := self._cached_summaries()) is not None:
+                return cached
+            summaries = {row.session_id: row for row in self._list_summaries(None)}
+            self._summaries_cache = (monotonic(), summaries)
+            return summaries
+
+    def _invalidate_summary_cache(self) -> None:
+        with self._summary_lock:
+            self._summaries_cache = None
+
+    def _find_summary(self, session_id: str, *, refresh: bool = False) -> AcpSessionSummary | None:
+        summaries = self._get_all_summaries(refresh=refresh)
+        if session_id in summaries:
+            return summaries[session_id]
+        for summary in summaries.values():
             if same_session_id(summary.session_id, session_id):
                 return summary
         return None
@@ -280,7 +312,11 @@ class AcpRuntimeAdapter:
     # -- AgentRuntimeAdapter: Sessions -------------------------------------
 
     def list_sessions(self, working_path: str | None = None) -> list[SessionInfo]:
-        summaries = self._list_summaries(working_path)
+        summaries = (
+            self._get_all_summaries(refresh=True).values()
+            if working_path is None
+            else self._list_summaries(working_path)
+        )
         result: dict[str, SessionInfo] = {}
         with self._lock:
             workers = dict(self._workers)
@@ -393,6 +429,8 @@ class AcpRuntimeAdapter:
                 f"{self._dialect.display_name} 会话创建结果待确认，请先查询会话，不要重复创建",
                 session_id=session_id,
             ) from exc
+        finally:
+            self._invalidate_summary_cache()
 
     def rename_session(self, session_id: str, name: str) -> SessionInfo:
         raise SessionRenameUnsupportedError()
@@ -404,9 +442,11 @@ class AcpRuntimeAdapter:
                 self._worker_launch_keys.pop(session_id, None)
             try:
                 if worker is not None:
+                    was_alive = worker.is_alive
                     worker.close(close_remote=True)
-                    return ClosedSession(session_id=session_id, status="closed")
-                summary = self._find_summary(session_id)
+                    if was_alive:
+                        return ClosedSession(session_id=session_id, status="closed")
+                summary = self._find_summary(session_id, refresh=True)
                 if summary is None:
                     raise SessionCloseRejectedError(
                         f"{self._dialect.display_name} 中不存在该会话或会话已失效",
@@ -427,6 +467,8 @@ class AcpRuntimeAdapter:
                     f"{self._dialect.display_name} 会话关闭结果待确认，请先查询原会话",
                     session_id=session_id,
                 ) from exc
+            finally:
+                self._invalidate_summary_cache()
 
     def inspect(self, session_id: str) -> SessionInfo:
         info = self.find_session(session_id)
@@ -459,10 +501,12 @@ class AcpRuntimeAdapter:
         if not missing or (cancelled is not None and cancelled()):
             return results
         try:
-            summaries = {s.session_id: s for s in self._list_summaries(None)}
+            summaries = self._get_all_summaries(cancelled=cancelled)
         except Exception as exc:
             for sid in missing:
                 results[sid] = exc
+            return results
+        if cancelled is not None and cancelled():
             return results
         for sid in missing:
             summary = summaries.get(sid)
@@ -514,7 +558,7 @@ class AcpRuntimeAdapter:
                 return live
             phase = "acp_lookup"
             try:
-                summary = self._find_summary(session_id)
+                summary = self._find_summary(session_id, refresh=True)
                 if summary is None:
                     raise SessionResumeRejectedError(
                         f"{self._dialect.display_name} 中不存在该会话或会话已失效",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from typing import Any
 
 CONFLUA_SYSTEM_PROMPT_APPEND = (
@@ -14,9 +15,18 @@ CONFLUA_SYSTEM_PROMPT_APPEND = (
 )
 
 
+def resolve_frozen_cli_executable(executable: Path | None = None) -> Path:
+    target = executable if executable is not None else Path(sys.executable)
+    if sys.platform == "win32" and target.name.lower() == "conflua.exe":
+        cli = target.parent / "_internal" / "conflua-cli.exe"
+        if cli.is_file():
+            return cli
+    return target
+
+
 def resolve_conflua_mcp_command() -> tuple[str, list[str]]:
     if getattr(sys, "frozen", False):
-        return sys.executable, ["mcp"]
+        return str(resolve_frozen_cli_executable()), ["mcp"]
     return sys.executable, ["-m", "conflua.cli", "mcp"]
 
 

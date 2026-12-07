@@ -12,6 +12,7 @@ import pytest
 
 from conflua.application.dto.delivery import DeliveryImage, DirectReceipt, QueueRequest
 from conflua.application.dto.preferences import AntigravityPermission
+from conflua.application.errors.members import SessionCloseRejectedError, SessionResumeRejectedError
 from conflua.application.runtimes.ports import AntigravityRuntimeConfig
 from conflua.domain.rooms.models import SkillReference
 from conflua.infrastructure.antigravity.driver import (
@@ -216,6 +217,42 @@ def test_create_session_injects_mcp_env_system_prompt_mode_and_model(tmp_path: P
     finally:
         adapter.close()
     assert not launched[-1].is_alive
+
+
+def test_presence_cache_tracks_create_close_and_authoritative_lookup(tmp_path: Path) -> None:
+    session_id = "22222222-2222-2222-2222-222222222222"
+    rows: list[dict[str, Any]] = []
+    launched: list[ScriptedAcpRpc] = []
+
+    def factory(command: Sequence[str], timeout: float, **kwargs: Any) -> ScriptedAcpRpc:
+        client = ScriptedAcpRpc(command, timeout, sessions_list=rows, **kwargs)
+        launched.append(client)
+        return client
+
+    adapter = AntigravityRuntimeAdapter(["agy"], 10.0, rpc_factory=factory)  # type: ignore[arg-type]
+    try:
+        assert adapter.find_session(session_id) is None
+        live = adapter.create_session(str(tmp_path), "gemini-3-pro")
+        worker = launched[-1]
+        rows.append({"sessionId": live.id, "title": "created", "cwd": str(tmp_path)})
+        assert adapter.inspect_sessions([live.id]) == {live.id: live}
+        assert len(launched) == 3
+        worker.alive = False
+        assert adapter.inspect(live.id).name == "created"
+        rows.clear()
+        with pytest.raises(SessionResumeRejectedError, match="不存在"):
+            adapter.resume_session(live.id)
+        rows.append({"sessionId": live.id, "title": "restored", "cwd": str(tmp_path)})
+        assert adapter.list_sessions()[0].name == "restored"
+        rows.clear()
+        with pytest.raises(SessionCloseRejectedError, match="不存在"):
+            adapter.close_session(live.id)
+        rows.append({"sessionId": live.id, "title": "restored", "cwd": str(tmp_path)})
+        assert adapter.close_session(live.id).status == "closed"
+        rows.clear()
+        assert adapter.find_session(live.id) is None
+    finally:
+        adapter.close()
 
 
 def test_submit_lazy_recovery_images_and_skills(tmp_path: Path) -> None:
@@ -460,7 +497,6 @@ def test_create_session_applies_config_options_model_and_thought_level(tmp_path:
 
 def test_unhosted_antigravity_sessions_report_offline_and_resume_explicitly(tmp_path: Path) -> None:
     from conflua.application.dto.members import SessionInfo
-    from conflua.application.errors.members import SessionResumeRejectedError
 
     existing_id = "55555555-5555-5555-5555-555555555555"
     missing_id = "66666666-6666-6666-6666-666666666666"

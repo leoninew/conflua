@@ -2,6 +2,7 @@ import asyncio
 import json
 import plistlib
 import shutil
+import struct
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import ModuleType
@@ -84,7 +85,6 @@ def create_package(root: Path, system: str, version: str = "0.48.2") -> Path:
         "resources/alembic.ini",
         "resources/migrations/sqlite/env.py",
         "resources/plugins/conflua/.mcp.json",
-        "resources/plugins/conflua/mcp_config.json",
         "conflua/logging.yaml",
         "webview/js/api.js",
     ):
@@ -114,6 +114,8 @@ def create_package(root: Path, system: str, version: str = "0.48.2") -> Path:
     executable.chmod(0o755)
     if not is_macos:
         (executables / "conflua.com").touch()
+        write_pe(executable, 2)
+        write_pe(runtime / "conflua-cli.exe", 3)
     if is_macos:
         resources = package / "Contents" / "Resources"
         resources.mkdir()
@@ -130,6 +132,17 @@ def create_package(root: Path, system: str, version: str = "0.48.2") -> Path:
                 output,
             )
     return package
+
+
+def write_pe(path: Path, subsystem: int, magic: int = 0x20B) -> None:
+    data = bytearray(128 + 24 + 240)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 60, 128)
+    data[128:132] = b"PE\0\0"
+    struct.pack_into("<H", data, 128 + 20, 240)
+    struct.pack_into("<H", data, 128 + 24, magic)
+    struct.pack_into("<H", data, 128 + 24 + 68, subsystem)
+    path.write_bytes(data)
 
 
 @pytest.mark.parametrize(
@@ -165,11 +178,33 @@ def test_validate_package_rejects_unexpected_windows_binaries(
         binary.validate_package(package, "windows", "x64", "0.48.2")
 
 
-def test_validate_package_requires_windows_cli_shim(binary: ModuleType, tmp_path: Path) -> None:
+@pytest.mark.parametrize("relative", ["conflua.com", "_internal/conflua-cli.exe"])
+def test_validate_package_requires_windows_cli_entries(
+    binary: ModuleType, tmp_path: Path, relative: str
+) -> None:
     package = create_package(tmp_path, "windows")
-    (package / "conflua.com").unlink()
+    (package / relative).unlink()
 
-    with pytest.raises(FileNotFoundError, match=r"conflua\.com"):
+    with pytest.raises(FileNotFoundError, match=Path(relative).name):
+        binary.validate_package(package, "windows", "x64", "0.48.2")
+
+
+@pytest.mark.parametrize(
+    ("relative", "wrong"), [("conflua.exe", 3), ("_internal/conflua-cli.exe", 2)]
+)
+def test_validate_package_rejects_wrong_subsystem(
+    binary: ModuleType, tmp_path: Path, relative: str, wrong: int
+) -> None:
+    package = create_package(tmp_path, "windows")
+    write_pe(package / relative, wrong, magic=0x10B)
+    with pytest.raises(ValueError, match="Expected PE subsystem"):
+        binary.validate_package(package, "windows", "x64", "0.48.2")
+
+
+def test_validate_package_rejects_legacy_mcp(binary: ModuleType, tmp_path: Path) -> None:
+    package = create_package(tmp_path, "windows")
+    (package / "_internal/resources/plugins/conflua/mcp_config.json").touch()
+    with pytest.raises(ValueError, match="mcp_config.json"):
         binary.validate_package(package, "windows", "x64", "0.48.2")
 
 
@@ -205,7 +240,6 @@ def test_validate_package_rejects_missing_resources(binary: ModuleType, tmp_path
     "relative",
     [
         "plugins/conflua/.mcp.json",
-        "plugins/conflua/mcp_config.json",
         "plugins/conflua/skills/conflua/SKILL.md",
         "plugins/conflua/skills/lead/SKILL.md",
         "plugins/conflua/skills/lead/references/role-staffing.md",
@@ -354,3 +388,34 @@ def test_smoke_mcp_surfaces_exit_code_and_stderr_on_early_eof(
         ),
     ):
         asyncio.run(binary.smoke_mcp(tmp_path / "conflua", tmp_path))
+
+
+def test_isolated_package_smokes_each_windows_entry(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    package = create_package(tmp_path / "isolated package", "windows")
+    cli = package / "_internal/conflua-cli.exe"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        binary.sys,
+        "argv",
+        ["binary.py", "--smoke", "--package", str(package.relative_to(tmp_path))],
+    )
+    monkeypatch.setattr(binary, "package_target", lambda: ("windows", "x64"))
+    monkeypatch.setattr(binary, "project_version", lambda: "0.48.2")
+    monkeypatch.setattr(binary, "build_windows_cli_shim", Mock())
+    smoke = AsyncMock()
+    monkeypatch.setattr(binary, "smoke_mcp", smoke)
+    run = Mock(
+        side_effect=[Mock(stdout=b"Usage: conflua"), Mock(returncode=2, stderr=b"invalid")] * 3
+    )
+    monkeypatch.setattr(binary.subprocess, "run", run)
+
+    binary.main()
+
+    assert [entry.args[0] for entry in run.call_args_list] == [
+        [str(target), argument]
+        for target in (package / "conflua.exe", package / "conflua.com", cli)
+        for argument in ("--help", "--invalid-smoke-option")
+    ]
+    smoke.assert_awaited_once_with(cli, package.parent)

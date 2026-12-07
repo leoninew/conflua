@@ -56,6 +56,26 @@ def package_target() -> tuple[str, str]:
     raise ValueError(f"Unsupported desktop build platform: {sys.platform}/{machine}")
 
 
+def read_pe_subsystem(path: Path) -> int:
+    with path.open("rb") as source:
+        dos = source.read(64)
+        if len(dos) != 64 or dos[:2] != b"MZ":
+            raise ValueError(f"Invalid PE DOS header: {path}")
+        source.seek(int.from_bytes(dos[60:64], "little"))
+        header = source.read(24)
+        if len(header) != 24 or header[:4] != b"PE\0\0":
+            raise ValueError(f"Invalid PE signature: {path}")
+        optional_size = int.from_bytes(header[20:22], "little")
+        optional = source.read(optional_size)
+        if (
+            len(optional) != optional_size
+            or optional_size < 70
+            or int.from_bytes(optional[:2], "little") not in {0x10B, 0x20B}
+        ):
+            raise ValueError(f"Invalid PE optional header: {path}")
+        return int.from_bytes(optional[68:70], "little")
+
+
 def validate_package(package: Path, system: str, architecture: str, version: str) -> Path:
     is_macos = system == "macos"
     runtime = package / "Contents" / "Frameworks" if is_macos else package / "_internal"
@@ -85,7 +105,6 @@ def validate_package(package: Path, system: str, architecture: str, version: str
         f"{specflow}/template/task.md",
         f"{specflow}/template/verification.md",
         f"resources/{PLUGIN_PATH.as_posix()}/.mcp.json",
-        f"resources/{PLUGIN_PATH.as_posix()}/mcp_config.json",
         "conflua/logging.yaml",
         "webview/js/api.js",
     ):
@@ -93,6 +112,9 @@ def validate_package(package: Path, system: str, architecture: str, version: str
             raise FileNotFoundError(f"Incomplete desktop package: {relative}")
 
     resources = runtime / "resources"
+    legacy = resources / PLUGIN_PATH / "mcp_config.json"
+    if legacy.exists() or legacy.is_symlink():
+        raise ValueError(f"Unexpected legacy plugin configuration: {legacy}")
     validate_plugin_versions(resources / PLUGIN_PATH, version)
     validate_plugin_marketplace(resources)
 
@@ -105,6 +127,13 @@ def validate_package(package: Path, system: str, architecture: str, version: str
         shim = executables / "conflua.com"
         if not shim.is_file():
             raise FileNotFoundError(f"Incomplete desktop package: {shim}")
+        cli = runtime / "conflua-cli.exe"
+        if not cli.is_file():
+            raise FileNotFoundError(f"Incomplete desktop package: {cli}")
+        for target, expected in ((executable, 2), (cli, 3)):
+            actual = read_pe_subsystem(target)
+            if actual != expected:
+                raise ValueError(f"Expected PE subsystem {expected}, got {actual}: {target}")
         unexpected = [
             path
             for path in executables.iterdir()
@@ -171,7 +200,11 @@ def build_windows_cli_shim(package: Path) -> Path:
 
 def smoke_cli(executable: Path, cwd: Path) -> None:
     targets = (
-        (executable, executable.with_suffix(".com"))
+        (
+            executable,
+            executable.with_suffix(".com"),
+            executable.parent / "_internal/conflua-cli.exe",
+        )
         if executable.suffix.lower() == ".exe"
         else (executable,)
     )
@@ -294,6 +327,7 @@ def archive_package(package: Path, archive: Path, system: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Validate and package native desktop binaries")
+    parser.add_argument("--package", type=Path, help="Path to the desktop package to validate")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-version", action="store_true")
     mode.add_argument(
@@ -306,7 +340,11 @@ def main() -> None:
         return
 
     system, architecture = package_target()
-    package = ROOT / "dist" / ("Conflua.app" if system == "macos" else "conflua")
+    package = (
+        arguments.package.resolve()
+        if arguments.package is not None
+        else ROOT / "dist" / ("Conflua.app" if system == "macos" else "conflua")
+    )
     if system == "windows":
         shim = package / "conflua.com"
         if (
@@ -318,7 +356,10 @@ def main() -> None:
     executable = validate_package(package, system, architecture, version)
     smoke_cli(executable, package.parent)
     if arguments.smoke:
-        asyncio.run(smoke_mcp(executable, package.parent))
+        mcp_executable = (
+            package / "_internal/conflua-cli.exe" if system == "windows" else executable
+        )
+        asyncio.run(smoke_mcp(mcp_executable, package.parent))
         print("Packaged CLI and stdio MCP smoke checks passed")
         return
     artifact_name = f"conflua-{version}-{system}-{architecture}"

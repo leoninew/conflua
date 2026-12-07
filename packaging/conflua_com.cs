@@ -112,6 +112,14 @@ internal static class ConfluaConsoleShim
     {
         string target = Path.ChangeExtension(typeof(ConfluaConsoleShim).Assembly.Location, ".exe");
         string rawArgs = ExtractArguments(Marshal.PtrToStringUni(GetCommandLineW()) ?? string.Empty);
+        if (!string.IsNullOrEmpty(rawArgs))
+        {
+            string cli = Path.Combine(Path.GetDirectoryName(target), "_internal", "conflua-cli.exe");
+            if (File.Exists(cli))
+            {
+                target = cli;
+            }
+        }
         string commandLine = string.IsNullOrEmpty(rawArgs)
             ? "\"" + target + "\""
             : "\"" + target + "\" " + rawArgs;

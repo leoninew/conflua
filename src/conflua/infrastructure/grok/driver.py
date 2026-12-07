@@ -11,6 +11,7 @@ from conflua.application.runtimes.ports import GrokRuntimeConfig
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.acp.adapter import (
     MODEL_CACHE_TTL_SECONDS,
+    SUMMARY_CACHE_TTL_SECONDS,
     AcpLaunchConfig,
     AcpRuntimeAdapter,
 )
@@ -159,6 +160,7 @@ class GrokRuntimeAdapter(AcpRuntimeAdapter):
         config_provider: Callable[[], GrokRuntimeConfig],
         rpc_factory: Callable[..., AcpRpcClient] = AcpRpcClient,
         model_cache_ttl_seconds: float = MODEL_CACHE_TTL_SECONDS,
+        summary_cache_ttl_seconds: float = SUMMARY_CACHE_TTL_SECONDS,
     ) -> None:
         self._config_provider = config_provider
         super().__init__(
@@ -171,6 +173,7 @@ class GrokRuntimeAdapter(AcpRuntimeAdapter):
             report_allocated_session_on_rejection=True,
             close_remote_on_shutdown=True,
             model_cache_ttl_seconds=model_cache_ttl_seconds,
+            summary_cache_ttl_seconds=summary_cache_ttl_seconds,
         )
 
     def _launch_config(self) -> AcpLaunchConfig:

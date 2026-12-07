@@ -18,6 +18,7 @@ from typing import Any, Literal
 from conflua.application.runtimes.ports import AgentRuntimeConfigProvider
 from conflua.infrastructure.claude.protocol import resolve_claude_command
 from conflua.infrastructure.codex.rpc import resolve_codex_command, write_codex_config
+from conflua.infrastructure.runtimes.hosted import resolve_frozen_cli_executable
 from conflua.infrastructure.runtimes.network import child_environment, https_proxy_overrides
 from conflua.resources import (
     CLAUDE_MARKETPLACE_FILE,
@@ -123,8 +124,9 @@ def _check_marketplace(root: Path) -> None:
 
 
 def _stage(resources: Path, stage_root: Path, executable: Path, version: str) -> Path:
+    executable = resolve_frozen_cli_executable(executable.absolute())
     location = sha256(str(executable).encode("utf-8")).hexdigest()[:24]
-    target = stage_root / f"{version}-{location}-v2"
+    target = stage_root / f"{version}-{location}-v3"
     stage_root.mkdir(parents=True, exist_ok=True)
     if target.is_dir():
         _check_marketplace(target)
@@ -135,14 +137,13 @@ def _stage(resources: Path, stage_root: Path, executable: Path, version: str) ->
         stage = Path(temporary) / "marketplace"
         plugin = stage / PLUGIN
         shutil.copytree(resources / PLUGIN, plugin)
-        for filename in (".mcp.json", "mcp_config.json"):
-            config_file = plugin / filename
-            config = _object(json.loads(config_file.read_bytes()))
-            server = _object(_object(config.get("mcpServers")).get("conflua"))
-            server["command"] = str(executable)
-            config_file.write_text(
-                json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-            )
+        config_file = plugin / ".mcp.json"
+        config = _object(json.loads(config_file.read_bytes()))
+        server = _object(_object(config.get("mcpServers")).get("conflua"))
+        server["command"] = str(executable)
+        config_file.write_text(
+            json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
         for relative in (MARKETPLACE_FILE, CLAUDE_MARKETPLACE_FILE):
             marketplace = stage / relative
             marketplace.parent.mkdir(parents=True)

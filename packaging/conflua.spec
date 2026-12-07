@@ -43,8 +43,9 @@ desktop = Analysis(
     ],
     excludes=["tkinter", "PyQt5", "PyQt6", "PySide2", "PySide6"],
 )
+pyz = PYZ(desktop.pure)
 executable = EXE(
-    PYZ(desktop.pure),
+    pyz,
     desktop.scripts,
     [],
     exclude_binaries=True,
@@ -74,4 +75,15 @@ if is_darwin:
         },
     )
 else:
-    COLLECT(*contents, name="conflua")
+    cli_executable = EXE(
+        pyz,
+        desktop.scripts,
+        [],
+        exclude_binaries=True,
+        name="conflua-cli",
+        console=True,
+        contents_directory=".",
+        icon=str(app_icon),
+        target_arch=target_arch,
+    )
+    COLLECT(*contents, [("conflua-cli.exe", cli_executable.name, "BINARY")], name="conflua")

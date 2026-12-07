@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier, Event, local
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -22,7 +24,7 @@ from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.acp.adapter import AcpLaunchConfig, AcpRuntimeAdapter
 from conflua.infrastructure.acp.dialect import AcpOpenState, apply_config_option_mode
 from conflua.infrastructure.acp.errors import AcpConfigurationError, AcpDisconnectedError
-from conflua.infrastructure.acp.models import AcpModelOption
+from conflua.infrastructure.acp.models import AcpModelOption, AcpSessionSummary
 from conflua.infrastructure.acp.rpc import AcpRpcClient
 from conflua.infrastructure.grok.driver import GrokRuntimeAdapter
 
@@ -186,6 +188,100 @@ class ScriptedGenericRpc:
 
     def close(self) -> None:
         self.alive = False
+
+
+@pytest.fixture
+def summary_adapter() -> AcpRuntimeAdapter:
+    return AcpRuntimeAdapter(
+        StubAdapterDialect(),
+        launch_provider=lambda: AcpLaunchConfig(("demo",), ("demo",), 5),
+        rpc_factory=ScriptedGenericRpc,  # type: ignore[arg-type]
+    )
+
+
+def test_offline_summary_ttl_and_explicit_refresh(
+    summary_adapter: AcpRuntimeAdapter, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    adapter = summary_adapter
+    clock = Mock(return_value=0.0)
+    monkeypatch.setattr("conflua.infrastructure.acp.adapter.monotonic", clock)
+    row = AcpSessionSummary("session", str(tmp_path), "first")
+    load = Mock(return_value=[row])
+    monkeypatch.setattr(adapter, "_list_summaries", load)
+
+    assert adapter.inspect_sessions([row.session_id]) == {
+        row.session_id: adapter.inspect("session")
+    }
+    clock.return_value = 299.99
+    assert adapter.inspect("session").name == "first"
+    load.return_value = [replace(row, title="second")]
+    assert adapter.find_session("absent") is None
+    load.assert_called_once_with(None)
+    assert adapter.list_sessions(str(tmp_path))[0].name == "second"
+    assert adapter.inspect("session").name == "first"
+
+    clock.return_value = 300.0
+    assert adapter.inspect("session").name == "second"
+    assert load.call_count == 3
+    load.return_value = []
+    assert adapter.list_sessions() == []
+    assert adapter.find_session("session") is None
+    assert load.call_count == 4
+
+
+def test_concurrent_summary_misses_share_one_list(
+    summary_adapter: AcpRuntimeAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = summary_adapter
+    barrier = Barrier(2)
+    reader = local()
+    cached = adapter._cached_summaries
+
+    def simultaneous_first_read() -> dict[str, AcpSessionSummary] | None:
+        result = cached()
+        if not getattr(reader, "started", False):
+            reader.started = True
+            barrier.wait(timeout=5)
+        return result
+
+    row = AcpSessionSummary("session", None, "offline")
+    load = Mock(return_value=[row])
+    monkeypatch.setattr(adapter, "_cached_summaries", simultaneous_first_read)
+    monkeypatch.setattr(adapter, "_list_summaries", load)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        found = pool.submit(adapter.inspect, row.session_id)
+        batch = pool.submit(adapter.inspect_sessions, [row.session_id])
+        assert batch.result(timeout=5) == {row.session_id: found.result(timeout=5)}
+    load.assert_called_once_with(None)
+
+
+def test_cancelled_inspection_skips_refresh_after_waiting(
+    summary_adapter: AcpRuntimeAdapter, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    adapter = summary_adapter
+    live = adapter.create_session(str(tmp_path), "model-a")
+    missed = Event()
+    stopped = Event()
+
+    def miss() -> None:
+        missed.set()
+
+    load = Mock()
+    monkeypatch.setattr(adapter, "_cached_summaries", miss)
+    monkeypatch.setattr(adapter, "_list_summaries", load)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with adapter._summary_lock:
+                result = pool.submit(
+                    adapter.inspect_sessions, [live.id, "absent"], cancelled=stopped.is_set
+                )
+                assert missed.wait(5)
+                stopped.set()
+            assert result.result(timeout=5) == {live.id: live}
+        assert adapter.inspect_sessions(["absent"], cancelled=stopped.is_set) == {}
+        load.assert_not_called()
+    finally:
+        adapter.close()
 
 
 def test_acp_runtime_adapter_lifecycle_activity_callback_and_models(tmp_path: Path) -> None:

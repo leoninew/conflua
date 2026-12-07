@@ -33,7 +33,7 @@ MANIFESTS = {
     "grok": ".claude-plugin/plugin.json",
     "agy": "plugin.json",
 }
-MCP_FILES = {Path(".mcp.json"), Path("mcp_config.json")}
+MCP_FILES = {Path(".mcp.json")}
 
 
 def installed_package(
@@ -127,6 +127,10 @@ def refresh(source: Path, destination: Path, files: list[Path], *, dry_run: bool
         if content != previous:
             updates.append((target, content))
 
+    legacy = destination / "mcp_config.json"
+    remove_legacy = destination != source and (legacy.exists() or legacy.is_symlink())
+    if remove_legacy and (legacy.resolve() != legacy or not legacy.is_file()):
+        raise SyncError(f"Expected a regular installed plugin file: {legacy}")
     if not dry_run:
         for target, content in updates:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -137,7 +141,9 @@ def refresh(source: Path, destination: Path, files: list[Path], *, dry_run: bool
                 staged.replace(target)
             finally:
                 staged.unlink(missing_ok=True)
-    return len(updates)
+        if remove_legacy:
+            legacy.unlink()
+    return len(updates) + int(remove_legacy)
 
 
 def main() -> int:
@@ -166,7 +172,7 @@ def main() -> int:
             validate_manifest(source / manifest, config.plugin_name, target.name)
             validate_manifest(destination / manifest, config.plugin_name, target.name)
             count = refresh(source, destination, files, dry_run=args.dry_run)
-            action = "would overwrite" if args.dry_run else "overwrote"
+            action = "would update" if args.dry_run else "updated"
             logging.info("%s: %s %d file(s) in %s", target.name, action, count, destination)
         except (OSError, ValueError, KeyError, TypeError, SyncError) as error:
             logging.error("%s: %s", target.name, error)
