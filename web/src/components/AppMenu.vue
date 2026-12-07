@@ -165,6 +165,8 @@
   async function cycleTheme(): Promise<void> {
     if (await preferences.saveTheme(nextTheme.value)) {
       toasts.success({ key: "appMenu.themeSaved" });
+    } else if (preferences.error) {
+      toasts.error(preferences.error);
     }
   }
 

@@ -167,46 +167,47 @@
 </script>
 
 <style scoped>
-  .desktop-peer-menu {
-    max-width: min(260px, calc(100vw - 24px));
+  :global(.room-switcher-menu.desktop-peer-menu) {
+    min-width: min(320px, calc(100vw - 24px));
+    max-width: min(440px, calc(100vw - 24px));
     max-height: var(--reka-menubar-content-available-height);
   }
-  .desktop-peer-menu svg {
+  :global(.desktop-peer-menu svg) {
     flex-shrink: 0;
   }
-  .peer-menu-row {
+  :global(.desktop-peer-menu .peer-menu-row) {
     display: flex;
     align-items: center;
     gap: 2px;
   }
-  .peer-menu-choice {
+  :global(.desktop-peer-menu .peer-menu-choice) {
     flex: 1 1 auto;
     min-width: 0;
   }
-  .peer-menu-delete {
+  :global(.desktop-peer-menu .peer-menu-delete) {
     flex: none;
     padding-inline: 8px;
     opacity: 0;
     transition: opacity 120ms ease;
   }
-  .peer-menu-row:hover .peer-menu-delete,
-  .peer-menu-row:focus-within .peer-menu-delete,
-  .peer-menu-delete[data-highlighted] {
+  :global(.desktop-peer-menu .peer-menu-row:hover .peer-menu-delete),
+  :global(.desktop-peer-menu .peer-menu-row:focus-within .peer-menu-delete),
+  :global(.desktop-peer-menu .peer-menu-delete[data-highlighted]) {
     opacity: 1;
   }
   @media (hover: none), (pointer: coarse) {
-    .peer-menu-delete {
+    :global(.desktop-peer-menu .peer-menu-delete) {
       opacity: 1;
     }
   }
-  .peer-mode {
+  :global(.desktop-peer-menu .peer-mode) {
     border-radius: 4px;
     padding: 1px 5px;
     color: hsl(var(--primary));
     background: hsl(var(--primary) / 0.1);
     font-size: var(--font-size-caption);
   }
-  .peer-menu-separator {
+  :global(.desktop-peer-menu .peer-menu-separator) {
     height: 1px;
     margin: 4px 0;
     background: hsl(var(--border));

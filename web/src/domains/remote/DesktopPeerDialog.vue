@@ -1,11 +1,5 @@
 <template>
-  <AppDialog
-    open
-    :busy="busy"
-    :title="t('peers.add')"
-    content-class="desktop-peer-dialog"
-    @close="emit('close')"
-  >
+  <AppDialog open :busy="busy" :title="t('peers.add')" @close="emit('close')">
     <form class="peer-form" novalidate @submit.prevent="save">
       <AppSelect
         id="peer-mode"
@@ -111,9 +105,6 @@
 </script>
 
 <style scoped>
-  :global(.app-dialog.desktop-peer-dialog) {
-    width: min(640px, calc(100vw - 32px));
-  }
   .peer-form,
   label {
     display: grid;

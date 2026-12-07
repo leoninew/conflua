@@ -727,6 +727,11 @@
   } = useChannelTasks(() => taskChannelId.value, {
     enabled: () => activeMainTab.value === "tasks",
   });
+  watch(taskLoadError, (error) => {
+    if (error && active.value) {
+      toasts.error(error);
+    }
+  });
   const taskDialog = ref<TaskDialog>();
   const tasksById = computed(() => new Map(tasks.value.map((task) => [task.id, task])));
   const selectedTask = computed(() => {
@@ -811,6 +816,17 @@
     error: queueError,
     removeError: queueRemoveError,
   } = messageQueue;
+  watch([queueError, queueRemoveError], ([error, removeError], [prevError, prevRemoveError]) => {
+    if (!active.value) {
+      return;
+    }
+    if (error && error !== prevError) {
+      toasts.error(error);
+    }
+    if (removeError && removeError !== prevRemoveError) {
+      toasts.error(removeError);
+    }
+  });
   const detailMember = computed(() => {
     const target = detailTarget.value;
     return target?.kind === "member"
@@ -1442,6 +1458,7 @@
         return;
       }
       loadError.value = describeApiError(caught, "errors.channelLoad");
+      toasts.error(loadError.value);
       loading.value = false;
     }
   }
@@ -1494,6 +1511,7 @@
       loadError.value = channelsStore.errors[roomCacheKey(roomId, "channels")] ?? {
         key: "errors.channelLoad",
       };
+      toasts.error(loadError.value);
       loading.value = false;
       return;
     }
@@ -1728,11 +1746,16 @@
     openTaskDialog({ kind: "delete", task });
   }
 
-  function changeTaskStatus(taskId: string, status: TaskStatus): void {
+  async function changeTaskStatus(taskId: string, status: TaskStatus): Promise<void> {
     if (isArchivedChannel.value) {
       return;
     }
-    void mutateTasks((channelId) => updateTask(channelId, taskId, { status }));
+    if (
+      !(await mutateTasks((channelId) => updateTask(channelId, taskId, { status }))) &&
+      taskWriteError.value
+    ) {
+      toasts.error(taskWriteError.value);
+    }
   }
 
   async function saveTask(operation: (channelId: string) => Promise<unknown>): Promise<void> {

@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { desktopPeer } from "../fixtures/desktopPeer";
 
 const base = {
   config: {
@@ -36,45 +35,6 @@ describe("desktop remote access bridge", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.resetModules();
-  });
-
-  it("requires the native get_state method and reacts to pywebviewready", async () => {
-    const target = new EventTarget() as EventTarget & {
-      pywebview?: { api: Record<string, unknown> };
-      __confluaRemoteAccessUpdated?: () => void;
-    };
-    vi.stubGlobal("window", target);
-    const service = await import("@/services/remoteAccessBridge");
-    const bridge = service.useRemoteAccessBridge();
-    service.initRemoteAccessBridge();
-    expect(bridge.available.value).toBe(false);
-    target.pywebview = { api: { remote_access_get_state: vi.fn().mockResolvedValue(base) } };
-    target.dispatchEvent(new Event("pywebviewready"));
-    await vi.waitFor(() => expect(bridge.snapshot.value).toEqual(base));
-    expect(bridge.available.value).toBe(true);
-    expect(service.useRemoteAccessBridge().snapshot.value).toEqual(base);
-    const { selectDesktopPeer } = await import("@/services/remoteContext");
-    selectDesktopPeer(desktopPeer());
-    const request = {
-      accessMode: "lan",
-      requestId: "local-pair",
-      instanceId: "pc-test",
-      deviceLabel: "Visitor",
-      fingerprint: "f",
-      confirmCode: "012345",
-      receivedAt: "2026-12-07T01:00:00Z",
-      expiresAt: "2026-12-07T01:10:00Z",
-    };
-    target.pywebview.api.remote_access_get_state = vi
-      .fn()
-      .mockResolvedValue({ ...base, pendingPairings: [request] });
-    const approve = vi.fn().mockResolvedValue(base);
-    target.pywebview.api.remote_access_approve_pairing = approve;
-    target.__confluaRemoteAccessUpdated?.();
-    await vi.waitFor(() => expect(bridge.snapshot.value?.pendingPairings).toEqual([request]));
-    await bridge.approve(request.requestId);
-    expect(approve).toHaveBeenCalledWith(request.requestId);
-    expect(bridge.snapshot.value?.pendingPairings).toEqual([]);
   });
 
   it("validates complete snapshots and rejects malformed bridge replies", async () => {

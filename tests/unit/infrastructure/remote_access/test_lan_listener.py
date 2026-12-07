@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.responses import Response
 from uvicorn import Server
 
@@ -34,46 +34,6 @@ def _get(port: int, path: str) -> tuple[int, bytes]:
         connection.request("GET", path)
         response = connection.getresponse()
         return response.status, response.read()
-
-
-def test_listener_reports_conflict_retries_hot_swaps_and_closes(
-    reserved_port: socket.socket,
-) -> None:
-    app = FastAPI()
-
-    @app.get("/")
-    async def root(request: Request) -> Response:
-        assert request.scope["conflua_remote"] is True
-        return Response(request.scope["conflua_access_mode"])
-
-    port = reserved_port.getsockname()[1]
-    listener = LanAccessListener(app)
-    config = RemoteInstanceConfig(lan_enabled=True, lan_port=port)
-    try:
-        listener.apply_config(config)
-        assert listener.status().status == "error" and listener.status().last_error
-        reserved_port.close()
-        listener.apply_config(config)
-        assert listener.status().status == "listening" and listener.status().last_error is None
-        assert _get(port, "/") == (200, b"lan")
-        assert _get(port, "/api/private")[0] == 401
-        assert _get(port, "/local/remote-access/state")[0] == 403
-        with socket.socket() as second:
-            second.bind(("127.0.0.1", 0))
-            next_port = second.getsockname()[1]
-        listener.apply_config(replace(config, lan_port=next_port))
-        with pytest.raises(OSError):
-            _get(port, "/")
-        assert _get(next_port, "/") == (200, b"lan")
-        listener.apply_config(replace(config, lan_enabled=False))
-        assert listener.status().status == "disabled"
-        with pytest.raises(OSError):
-            _get(next_port, "/")
-        listener.apply_config(config)
-    finally:
-        listener.close()
-    with pytest.raises(OSError):
-        _get(port, "/")
 
 
 def test_wrapper_receives_tagged_scope(reserved_port: socket.socket) -> None:

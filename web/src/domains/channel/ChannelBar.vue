@@ -184,16 +184,6 @@
           >
             {{ t("common.loading") }}
           </p>
-          <div
-            v-else-if="archivedError && !displayedArchived.length"
-            class="archived-error"
-            role="alert"
-          >
-            <span>{{ translateMessage(archivedError) }}</span>
-            <button type="button" class="archived-retry" @click="retryArchived">
-              {{ t("common.retry") }}
-            </button>
-          </div>
           <p v-else-if="isFiltering && !displayedArchived.length" class="archived-empty">
             {{ t("channel.noArchivedMatches") }}
           </p>
@@ -275,16 +265,17 @@
   import AppInput from "@/components/AppInput.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
-  import { translateMessage } from "@/i18n";
   import {
     channelIconName,
     channelWorktreeTooltip,
     isWorktreeChannel,
   } from "@/domains/channel/channelDisplay";
   import { canArchiveChannel } from "@/domains/channel/useChannelArchive";
+  import { ApiClientError, describeApiError } from "@/services/api";
   import type { Channel } from "@/services/channelApi";
   import { ARCHIVED_CHANNEL_LIMIT, useChannelsStore } from "@/stores/channels";
   import { useNavigationActivity } from "@/stores/navigationActivity";
+  import { useToastsStore } from "@/stores/toasts";
 
   const { t } = useI18n();
   const props = defineProps<{
@@ -297,6 +288,7 @@
   }>();
   const channelsStore = useChannelsStore();
   const activity = useNavigationActivity();
+  const toasts = useToastsStore();
   const expanded = ref(false);
   const filter = ref("");
   const searching = ref(false);
@@ -312,9 +304,6 @@
   );
   const archivedLoading = computed(() =>
     effectiveRoomId.value ? channelsStore.archivedLoading(effectiveRoomId.value) : false,
-  );
-  const archivedError = computed(() =>
-    effectiveRoomId.value ? channelsStore.archivedError(effectiveRoomId.value) : null,
   );
   const archivedCount = computed(() =>
     Math.max(props.archivedTotal ?? 0, props.archivedChannels.length),
@@ -370,9 +359,10 @@
       if (searchController === controller) {
         searchResults.value = results;
       }
-    } catch {
+    } catch (caught) {
       if (searchController === controller && !controller.signal.aborted) {
         searchResults.value = [];
+        toasts.error(describeApiError(caught, "errors.channelLoad"));
       }
     } finally {
       if (searchController === controller) {
@@ -418,18 +408,24 @@
     }, 200);
   });
 
-  function retryArchived(): void {
-    const roomId = effectiveRoomId.value;
-    if (roomId) {
-      void channelsStore.loadArchived(roomId, true).catch(() => {});
-    }
-  }
-
   watch(
     () => [expanded.value, effectiveRoomId.value] as const,
-    ([isExpanded, roomId]) => {
-      if (isExpanded && roomId) {
-        void channelsStore.loadArchived(roomId).catch(() => {});
+    async ([isExpanded, roomId]) => {
+      if (!isExpanded || !roomId) {
+        return;
+      }
+      try {
+        await channelsStore.loadArchived(roomId);
+      } catch (caught) {
+        if (caught instanceof ApiClientError && caught.kind === "canceled") {
+          return;
+        }
+        if (effectiveRoomId.value === roomId && expanded.value) {
+          toasts.error(describeApiError(caught, "errors.channelLoad"));
+          if (!displayedArchived.value.length) {
+            expanded.value = false;
+          }
+        }
       }
     },
     { immediate: true },
@@ -503,23 +499,6 @@
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
-  }
-  .archived-error {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 8px 4px 28px;
-    color: hsl(var(--destructive));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-  }
-  .archived-retry {
-    padding: 0;
-    color: hsl(var(--primary));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 500;
   }
   .channel-item {
     text-decoration: none;

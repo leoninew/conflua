@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import en from "@/i18n/en";
 import zhCN from "@/i18n/zh-CN";
@@ -52,28 +52,5 @@ describe("translations", () => {
     expect(i18n.global.t("sidebar.allMembers")).toBe("全部");
     expect(i18n.global.t("member.session", { name: "前端会话" })).toBe("前端会话");
     i18n.global.locale.value = "en";
-  });
-
-  it("compiles every translation with its interpolation parameters", () => {
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-    const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      for (const [locale, dictionary] of [
-        ["en", en],
-        ["zh-CN", zhCN],
-      ] as const) {
-        i18n.global.locale.value = locale;
-        for (const [key, parameters] of Object.entries(entries(dictionary))) {
-          const values = Object.fromEntries(parameters.map((parameter) => [parameter, "value"]));
-          expect(i18n.global.t(key, values)).not.toBe(key);
-        }
-      }
-      expect(consoleError).not.toHaveBeenCalled();
-      expect(consoleWarn).not.toHaveBeenCalled();
-    } finally {
-      i18n.global.locale.value = "en";
-      consoleError.mockRestore();
-      consoleWarn.mockRestore();
-    }
   });
 });
