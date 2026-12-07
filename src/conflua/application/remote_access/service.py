@@ -113,6 +113,7 @@ class RemoteAccessService:
         self._lock = threading.Lock()
         self._pending: dict[str, PendingPairing] = {}
         self._decided: OrderedDict[str, bool] = OrderedDict()
+        self._session_revoked_grants: dict[str, DeviceGrant] = {}
 
     def attach_tunnel(self, tunnel: RemoteAccessTunnelPort) -> None:
         self._tunnel = tunnel
@@ -231,11 +232,14 @@ class RemoteAccessService:
     def save_lan_config(self, request: SaveLanConfigRequest) -> RemoteAccessSnapshot:
         with self._config_lock:
             current = self._store.get_config()
+            host = current.lan_host if request.host is None else request.host
             enabled = current.lan_enabled if request.enabled is None else request.enabled
+            if request.host == "" and request.enabled is None:
+                enabled = False
             saved = self._store.save_lan_config(
                 enabled=enabled,
                 port=current.lan_port if request.port is None else request.port,
-                host=current.lan_host if request.host is None else request.host,
+                host=host,
                 instance_id=current.instance_id or (generate_instance_id() if enabled else ""),
                 updated_at=self._now_fn(),
             )
@@ -350,6 +354,8 @@ class RemoteAccessService:
         revoked = self._store.revoke_grant(grant_id, revoked_at=self._now_fn())
         if revoked is None:
             raise GrantNotFoundError(grant_id)
+        with self._lock:
+            self._session_revoked_grants[revoked.grant_id] = revoked
         if revoked.access_mode == "gate" and self._tunnel is not None:
             self._tunnel.revoke_grant_streams(grant_id)
         if self._on_grant_revoked is not None:
@@ -377,6 +383,7 @@ class RemoteAccessService:
                     key=lambda item: (item.received_at, item.request_id),
                 )
             )
+            session_revoked = dict(self._session_revoked_grants)
         tunnel_status = (
             self._tunnel.status()
             if self._tunnel is not None
@@ -384,7 +391,22 @@ class RemoteAccessService:
         )
         if not config.enabled:
             tunnel_status = TunnelStatus(connection_status="disabled")
-        grants = tuple(self._store.list_grants())
+        active_grants = self._store.list_grants(include_revoked=False)
+        active_ids = {grant.grant_id for grant in active_grants}
+        grants = tuple(
+            sorted(
+                (
+                    *active_grants,
+                    *(
+                        grant
+                        for grant_id, grant in session_revoked.items()
+                        if grant_id not in active_ids
+                    ),
+                ),
+                key=lambda grant: (grant.created_at, grant.grant_id),
+                reverse=True,
+            )
+        )
         return RemoteAccessSnapshot(
             config=config,
             connection_status=tunnel_status.connection_status,

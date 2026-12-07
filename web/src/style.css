@@ -31,6 +31,8 @@
     --line-height-body: 1.6;
     --font-size-caption: 12px;
     --line-height-caption: 1.5;
+    --font-size-micro: 10px;
+    --line-height-micro: 1.4;
     --font-size-title: 16px;
     --line-height-title: 1.5;
     --app-header-height: 55px;
@@ -576,7 +578,15 @@
 .setup-field > label,
 .setup-field-heading > label,
 .setup-field legend {
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
   font-weight: 500;
+}
+.field-error {
+  margin: 6px 0;
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+  color: hsl(var(--destructive));
 }
 .app-select-trigger {
   display: flex;
@@ -634,6 +644,9 @@
   min-height: 34px;
   padding: 5px 8px;
   border-radius: 4px;
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+  font-weight: 400;
   outline: none;
   cursor: pointer;
 }

@@ -1,3 +1,4 @@
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -44,7 +45,9 @@ def test_management_contract_and_secret_boundary(
                 state = "authorized" if "authorization" in request.headers else "unpaired"
                 return httpx.Response(200, json={"state": state, "instanceId": "work-pc"})
             case "POST", "/lan/pairing":
-                return httpx.Response(201, json=pairing_ticket)
+                sent_labels.append(json.loads(request.content)["deviceLabel"])
+                req_id = f"req-{len(sent_labels):03d}"
+                return httpx.Response(201, json={**pairing_ticket, "requestId": req_id})
             case "GET", "/lan/pairing/req-001":
                 return httpx.Response(200, json={**pairing_ticket, "status": "approved"})
             case "POST", "/lan/pairing/req-001/claim":
@@ -61,6 +64,11 @@ def test_management_contract_and_secret_boundary(
             case _:
                 pytest.fail(f"Unexpected upstream request: {request.method} {request.url.path}")
 
+    sent_labels: list[str] = []
+    monkeypatch.setattr(
+        "conflua.interfaces.http.local_remote_peers.socket.gethostname",
+        lambda: "DESKTOP-5C03B03",
+    )
     monkeypatch.setattr(
         "conflua.bootstrap.remote_access.RemotePeerClient",
         lambda: RemotePeerClient(transport=httpx.MockTransport(upstream)),
@@ -99,6 +107,9 @@ def test_management_contract_and_secret_boundary(
         assert client.get(f"{path}/access").json()["state"] == "unpaired"
         pairing = client.post(f"{path}/pairing")
         assert pairing.status_code == 201
+        assert sent_labels == ["Conflua Desktop from DESKTOP-5C03B03"]
+        assert client.post(f"{path}/pairing", json={}).status_code == 201
+        assert sent_labels[-1] == "Conflua Desktop from DESKTOP-5C03B03"
         ticket = pairing.json()
         assert set(ticket) == set(pairing_ticket)
         assert ticket["confirmCode"] == "000007" and ticket["status"] == "pending"

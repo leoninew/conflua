@@ -1,6 +1,6 @@
 <template>
   <TooltipProvider v-if="text || slots.content" :delay-duration="200">
-    <TooltipRoot>
+    <TooltipRoot v-model:open="open">
       <TooltipTrigger as-child><slot /></TooltipTrigger>
       <TooltipPortal>
         <div class="app-tooltip-layer">
@@ -32,6 +32,7 @@
   import { useSlots } from "vue";
 
   defineProps<{ text?: string }>();
+  const open = defineModel<boolean | undefined>("open");
   const slots = useSlots();
 </script>
 

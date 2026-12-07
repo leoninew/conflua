@@ -275,28 +275,28 @@ class SqliteRemoteAccessStore:
             created_at=_decode_dt(encoded_created) or created_at,
         )
 
-    def list_grants(self, instance_id: str | None = None) -> list[DeviceGrant]:
+    def list_grants(
+        self, instance_id: str | None = None, *, include_revoked: bool = True
+    ) -> list[DeviceGrant]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if instance_id is not None:
+            clauses.append("instance_id = ?")
+            params.append(instance_id)
+        if not include_revoked:
+            clauses.append("revoked_at IS NULL")
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._read() as conn:
-            if instance_id is not None:
-                rows = conn.execute(
-                    """
-                    SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
-                           created_at, first_used_at, last_seen_at, revoked_at
-                    FROM remote_device_grants
-                    WHERE instance_id = ?
-                    ORDER BY created_at DESC, grant_id DESC
-                    """,
-                    (instance_id,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """
-                    SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
-                           created_at, first_used_at, last_seen_at, revoked_at
-                    FROM remote_device_grants
-                    ORDER BY created_at DESC, grant_id DESC
-                    """
-                ).fetchall()
+            rows = conn.execute(
+                f"""
+                SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
+                       created_at, first_used_at, last_seen_at, revoked_at
+                FROM remote_device_grants
+                {where_sql}
+                ORDER BY created_at DESC, grant_id DESC
+                """,
+                params,
+            ).fetchall()
         return [_row_to_grant(row) for row in rows]
 
     def get_grant(self, grant_id: str) -> DeviceGrant | None:

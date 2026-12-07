@@ -1447,12 +1447,6 @@
 .composer-reply .icon-button {
   margin-left: auto;
 }
-.field-error {
-  margin: 6px 0;
-  font-size: var(--font-size-caption);
-  line-height: var(--line-height-caption);
-  color: hsl(var(--destructive));
-}
 .room-alert {
   display: flex;
   align-items: center;

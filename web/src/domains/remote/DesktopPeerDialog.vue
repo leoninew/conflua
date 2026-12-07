@@ -1,5 +1,5 @@
 <template>
-  <AppDialog open :busy="mutating" :title="t('peers.switcher')" @close="emit('close')">
+  <AppDialog open :busy="mutating" :title="dialogTitle" @close="emit('close')">
     <form v-if="action" class="peer-form" novalidate @submit.prevent="save">
       <template v-if="action === 'add'">
         <AppSelect
@@ -45,7 +45,7 @@
       </p>
       <p v-if="action === 'delete'">{{ t("peers.deleteConfirm", { name: edited?.label }) }}</p>
       <div class="dialog-actions">
-        <AppButton variant="secondary" :disabled="busy" @click="action = undefined">{{
+        <AppButton variant="secondary" :disabled="mutating" @click="cancel">{{
           t("common.cancel")
         }}</AppButton>
         <AppButton
@@ -151,6 +151,15 @@
   const validInstance = computed(
     () => mode.value !== "gate" || isValidInstanceId(instance.value.trim()),
   );
+  const dialogTitle = computed(() => {
+    if (action.value === "rename" && edited.value) {
+      return t("peers.rename", { name: edited.value.label });
+    }
+    if (action.value === "delete" && edited.value) {
+      return t("peers.remove", { name: edited.value.label });
+    }
+    return t("peers.add");
+  });
   const validAddress = computed(() => {
     try {
       const url = new URL(address.value.trim());
@@ -187,6 +196,13 @@
     instance.value = "";
     submitted.value = false;
     error.value = undefined;
+  }
+  function cancel() {
+    if (action.value === "add") {
+      emit("close");
+      return;
+    }
+    action.value = undefined;
   }
   async function save() {
     submitted.value = true;

@@ -157,9 +157,11 @@ def test_store_never_persists_plaintext_device_token_and_handles_throttled_verif
         assert verified_3.first_used_at == t1
         assert verified_3.last_seen_at == t3
 
-        # Revocation blocks subsequent verification
+        # Revocation blocks subsequent verification and excludes grant when include_revoked=False
         revoked = store.revoke_grant("grant_1", revoked_at=t3 + timedelta(seconds=1))
         assert revoked is not None and revoked.status == "revoked"
+        assert len(store.list_grants("pc-home-01")) == 1
+        assert store.list_grants("pc-home-01", include_revoked=False) == []
         assert (
             store.verify_grant_token(
                 instance_id="pc-home-01",

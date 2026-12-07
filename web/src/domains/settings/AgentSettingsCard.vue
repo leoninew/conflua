@@ -125,7 +125,7 @@
 
           <div v-else class="agent-models-list" role="group" :aria-labelledby="modelsLabelId">
             <button
-              v-for="item in filteredModelItems"
+              v-for="item in modelDisplay.visibleItems"
               :key="item.model"
               type="button"
               class="agent-model-option"
@@ -149,6 +149,29 @@
               </span>
             </button>
           </div>
+
+          <button
+            v-if="modelDisplay.canToggleUnselected"
+            type="button"
+            class="agent-models-toggle"
+            :aria-expanded="unselectedExpanded"
+            @click="unselectedExpanded = !unselectedExpanded"
+          >
+            <span>
+              {{
+                unselectedExpanded
+                  ? t("settings.agentModelsShowLess")
+                  : t("settings.agentModelsShowMore", { count: modelDisplay.hiddenUnselectedCount })
+              }}
+            </span>
+            <ChevronDown
+              :size="14"
+              :stroke-width="1.7"
+              class="agent-models-toggle-icon"
+              :class="{ expanded: unselectedExpanded }"
+              aria-hidden="true"
+            />
+          </button>
         </template>
       </div>
 
@@ -188,6 +211,7 @@
 </template>
 
 <script setup lang="ts">
+  import { ChevronDown } from "@lucide/vue";
   import { computed, onBeforeUnmount, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
@@ -200,6 +224,7 @@
   import {
     buildAgentModelItems,
     filterAgentModelItems,
+    resolveAgentModelDisplay,
     toggleAgentModelSelection,
   } from "@/domains/settings/agentModels";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
@@ -267,6 +292,7 @@
   const modelsLoading = ref(false);
   const modelsError = ref<MessageDescriptor | null>(null);
   const modelSearch = ref("");
+  const unselectedExpanded = ref(false);
   let modelsAbort: AbortController | null = null;
   let modelsRequestId = 0;
 
@@ -302,6 +328,21 @@
   const modelItems = computed(() => buildAgentModelItems(allModels.value, selectedModels.value));
   const filteredModelItems = computed(() =>
     filterAgentModelItems(modelItems.value, modelSearch.value),
+  );
+  const modelDisplay = computed(() =>
+    resolveAgentModelDisplay(filteredModelItems.value, {
+      hasSearchQuery: modelSearch.value.trim().length > 0,
+      unselectedExpanded: unselectedExpanded.value,
+    }),
+  );
+
+  watch(
+    () => selectedModels.value.length,
+    (count) => {
+      if (count === 0) {
+        unselectedExpanded.value = false;
+      }
+    },
   );
 
   async function loadAllModels(): Promise<void> {
@@ -527,7 +568,7 @@
   .agent-models-label {
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
-    font-weight: 500;
+    font-weight: 400;
   }
 
   .agent-models-summary {
@@ -547,7 +588,7 @@
     border-radius: 4px;
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
-    font-weight: 500;
+    font-weight: 400;
     color: hsl(var(--primary));
     text-decoration: none;
   }
@@ -581,6 +622,44 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
     gap: 6px;
+  }
+
+  .agent-models-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-self: start;
+    gap: 4px;
+    min-height: 30px;
+    padding: 4px 10px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 999px;
+    background: transparent;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 400;
+    cursor: pointer;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+
+  .agent-models-toggle:hover {
+    background: hsl(var(--accent));
+    color: hsl(var(--foreground));
+  }
+
+  .agent-models-toggle:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+  }
+
+  .agent-models-toggle-icon {
+    transition: transform 150ms ease;
+  }
+
+  .agent-models-toggle-icon.expanded {
+    transform: rotate(180deg);
   }
 
   .agent-model-option {
@@ -641,6 +720,7 @@
   .agent-model-option-name {
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
+    font-weight: 400;
   }
 
   .agent-model-option-id {
@@ -651,8 +731,31 @@
 
   .agent-model-unavailable-tag {
     flex: none;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
+    font-size: var(--font-size-micro);
+    line-height: var(--line-height-micro);
     color: hsl(var(--warning));
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .agent-model-option {
+      min-height: 44px;
+      padding: 8px 10px;
+    }
+    .agent-models-action-btn {
+      min-height: 38px;
+      padding: 6px 8px;
+      margin-inline: -8px;
+    }
+    .agent-models-toggle {
+      min-height: 38px;
+      padding: 6px 12px;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .agent-models-search {
+      width: 100%;
+      margin-inline-start: 0;
+    }
   }
 </style>

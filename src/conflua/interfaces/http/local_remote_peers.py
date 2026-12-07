@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import socket
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
@@ -49,8 +50,19 @@ class _Rename(_Body):
     label: str = Field(min_length=1, max_length=128)
 
 
+def _default_device_label() -> str:
+    try:
+        hostname = "".join(ch for ch in socket.gethostname() if ch.isprintable()).strip()
+    except OSError:
+        hostname = ""
+    prefix = "Conflua Desktop"
+    if not hostname:
+        return prefix
+    return f"{prefix} from {hostname}"[:128]
+
+
 class _Pair(_Body):
-    deviceLabel: str = Field(default="Conflua Desktop", max_length=128)
+    deviceLabel: str = Field(default_factory=_default_device_label, max_length=128)
 
 
 @dataclass(frozen=True)
@@ -98,7 +110,8 @@ async def check_access(target_id: str, peers: Peers) -> PeerAccessResponse:
 async def create_pairing(
     target_id: str, peers: Peers, body: _Pair | None = None
 ) -> PeerPairingTicket:
-    return await peers.create_pairing(target_id, (body or _Pair()).deviceLabel)
+    label = (body.deviceLabel.strip() if body else "") or _default_device_label()
+    return await peers.create_pairing(target_id, label)
 
 
 @router.get("/{target_id}/pairing/{request_id}")

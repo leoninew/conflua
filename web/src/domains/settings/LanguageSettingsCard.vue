@@ -73,6 +73,7 @@
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
+    font-weight: 400;
   }
   .language-option:not(:disabled) {
     cursor: pointer;
@@ -83,9 +84,21 @@
   .language-option[data-state="checked"] {
     background: hsl(var(--primary) / 0.16);
     color: hsl(var(--primary));
+    font-weight: 500;
   }
   .language-option:focus-visible {
     outline: 2px solid hsl(var(--primary));
     outline-offset: -2px;
+  }
+  @media (max-width: 480px) {
+    .language-options {
+      display: flex;
+      width: 100%;
+    }
+  }
+  @media (hover: none), (pointer: coarse) {
+    .language-option {
+      min-height: 38px;
+    }
   }
 </style>

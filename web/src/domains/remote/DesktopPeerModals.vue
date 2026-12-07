@@ -3,14 +3,15 @@
     v-if="pairing"
     :key="pairing.targetId"
     :target="pairing"
+    :auto-start="pairingAutoStart"
     @select="select"
-    @close="pairing = undefined"
+    @close="closePairing"
   />
   <DesktopPeerDialog
     v-else-if="managing"
     @close="managing = false"
     @select="select"
-    @pair="pairing = $event"
+    @pair="openPairing($event, true)"
   />
 </template>
 
@@ -21,11 +22,12 @@
   import DesktopPeerPairingModal from "./DesktopPeerPairingModal.vue";
   import { useDesktopPeerSwitcher } from "./desktopPeerSwitcher";
 
-  const { managing, pairing, select } = useDesktopPeerSwitcher();
+  const { managing, pairing, pairingAutoStart, openPairing, closePairing, select } =
+    useDesktopPeerSwitcher();
   onScopeDispose(
     onRemoteRevoked(() => {
-      if (activePeer.value) {
-        pairing.value = activePeer.value;
+      if (activePeer.value && !pairing.value) {
+        openPairing(activePeer.value, false);
       }
     }),
   );

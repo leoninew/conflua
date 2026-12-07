@@ -7,6 +7,12 @@ export type AgentModelListItem = {
   unavailable: boolean;
 };
 
+export type AgentModelDisplayState = {
+  visibleItems: AgentModelListItem[];
+  hiddenUnselectedCount: number;
+  canToggleUnselected: boolean;
+};
+
 export function buildAgentModelItems(
   allModels: readonly SessionModelOption[],
   selectedModels: readonly string[],
@@ -50,6 +56,30 @@ export function filterAgentModelItems(
       item.model.toLowerCase().includes(normalized) ||
       item.displayName.toLowerCase().includes(normalized),
   );
+}
+
+export function resolveAgentModelDisplay(
+  items: readonly AgentModelListItem[],
+  options: {
+    hasSearchQuery: boolean;
+    unselectedExpanded: boolean;
+  },
+): AgentModelDisplayState {
+  const hasEnabled = items.some((item) => item.selected);
+  const unselectedCount = items.filter((item) => !item.selected).length;
+  const canToggleUnselected = !options.hasSearchQuery && hasEnabled && unselectedCount > 0;
+  if (!canToggleUnselected || options.unselectedExpanded) {
+    return {
+      visibleItems: [...items],
+      hiddenUnselectedCount: 0,
+      canToggleUnselected,
+    };
+  }
+  return {
+    visibleItems: items.filter((item) => item.selected),
+    hiddenUnselectedCount: unselectedCount,
+    canToggleUnselected: true,
+  };
 }
 
 export function toggleAgentModelSelection(

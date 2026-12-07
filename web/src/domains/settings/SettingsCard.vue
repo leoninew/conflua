@@ -53,4 +53,12 @@
   .settings-card-body {
     padding: 0 0 24px;
   }
+  @media (max-width: 480px) {
+    .settings-card-header {
+      padding: 14px 0 8px;
+    }
+    .settings-card-body {
+      padding: 0 0 18px;
+    }
+  }
 </style>

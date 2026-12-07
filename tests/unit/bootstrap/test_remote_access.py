@@ -99,19 +99,19 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
                 "port": 9082,
                 "status": "disabled",
                 "lastError": None,
-                "selectedHost": "192.168.1.10",
+                "selectedHost": None,
                 "pairingUrl": None,
                 "addresses": [
                     {
                         "host": "192.168.1.10",
                         "label": "Wi-Fi",
-                        "url": "http://192.168.1.10:9082/",
-                        "preferred": True,
+                        "url": "http://192.168.1.10:9082",
+                        "preferred": False,
                     },
                     {
                         "host": "10.0.0.1",
                         "label": "VPN",
-                        "url": "http://10.0.0.1:9082/",
+                        "url": "http://10.0.0.1:9082",
                         "preferred": False,
                     },
                 ],
@@ -132,6 +132,11 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
 
         edited = bridge.remote_access_save_lan_config({"host": "10.0.0.1", "port": 9083})
         assert edited["lan"]["selectedHost"] == "10.0.0.1"
+        assert edited["lan"]["addresses"][1]["preferred"] is True
+        assert edited["lan"]["addresses"][1]["url"] == "http://10.0.0.1:9083"
+        cleared_host = bridge.remote_access_save_lan_config({"host": ""})
+        assert cleared_host["lan"]["enabled"] is False
+        assert cleared_host["lan"]["selectedHost"] is None
         assert bridge.remote_access_set_lan_enabled(False)["lan"]["port"] == 9083
 
         # Auto-generated identity is saved in preferences.json and hidden from public preferences
@@ -246,12 +251,34 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
         after_revoke = bridge.remote_access_revoke_grant(grant_id)
         assert after_revoke["grants"][0]["status"] == "revoked"
         assert after_revoke["grants"][0]["revokedAt"] is not None
+        assert bridge.remote_access_get_state()["grants"][0]["grantId"] == grant_id
 
         after_disable = bridge.remote_access_set_enabled(False)
         assert after_disable["config"]["enabled"] is False
         assert after_disable["connectionStatus"] == "disabled"
     finally:
         runtime.close()
+
+    # Restarting does not load historically revoked grants or legacy unselected LAN access
+    prefs_path = tmp_path / "preferences.json"
+    prefs_payload = json.loads(prefs_path.read_text(encoding="utf-8"))
+    prefs_payload["remoteAccess"]["lanEnabled"] = True
+    prefs_payload["remoteAccess"]["lanHost"] = ""
+    prefs_path.write_text(json.dumps(prefs_payload), encoding="utf-8")
+
+    restarted = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=tmp_path,
+        settings=settings,
+    )
+    try:
+        restarted_state = restarted.bridge.remote_access_get_state()
+        assert restarted_state["grants"] == []
+        assert restarted_state["lan"]["enabled"] is False
+        assert restarted_state["lan"]["selectedHost"] is None
+    finally:
+        restarted.close()
 
 
 def test_local_api_server_captures_real_uvicorn_loop_and_runs_shutdown_hook(

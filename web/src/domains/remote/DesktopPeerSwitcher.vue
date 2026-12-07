@@ -78,7 +78,7 @@
   defineProps<{ inDrawer?: boolean }>();
   const emit = defineEmits<{ select: [] }>();
   const { t } = useI18n();
-  const { managing, pairing, select } = useDesktopPeerSwitcher();
+  const { managing, openPairing, select } = useDesktopPeerSwitcher();
   const toasts = useToastsStore();
   const targets = ref<RemotePeerTargetView[]>([]);
   const connecting = ref(false);
@@ -138,7 +138,7 @@
       if (state === "authorized") {
         select(target);
       } else {
-        pairing.value = target;
+        openPairing(target, false);
       }
     } catch (error) {
       if (!signal.aborted) {

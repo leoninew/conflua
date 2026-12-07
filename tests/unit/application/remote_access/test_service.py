@@ -361,3 +361,65 @@ def test_generate_instance_id_uses_sanitized_hostname_with_random_suffix(
     suffix = first.removeprefix(f"{expected_prefix}-")
     assert len(suffix) == 8
     assert first != second
+
+
+def test_session_revoked_grants_stay_visible_until_restart_and_clearing_host_disables_lan(
+    tmp_path: Path,
+) -> None:
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    tick = datetime(2026, 12, 7, 1, 0, tzinfo=UTC)
+
+    def next_now() -> datetime:
+        nonlocal tick
+        tick += timedelta(seconds=1)
+        return tick
+
+    service = RemoteAccessService(store, now_fn=next_now)
+    try:
+        config = service.save_lan_config(
+            SaveLanConfigRequest(host="192.168.1.10", enabled=True)
+        ).config
+        assert config.lan_enabled and config.lan_host == "192.168.1.10"
+
+        cleared = service.save_lan_config(SaveLanConfigRequest(host="")).config
+        assert not cleared.lan_enabled and cleared.lan_host == ""
+
+        service.save_config(
+            SaveRemoteConfigRequest(
+                gate_url="https://gate.example",
+                instance_id="pc-home-01",
+                instance_secret="sec_value",
+                enabled=True,
+            )
+        )
+        for idx in (1, 2):
+            service.register_pair_request(
+                PendingPairing(
+                    request_id=f"pair_{idx}",
+                    instance_id="pc-home-01",
+                    device_label=f"Device {idx}",
+                    fingerprint=f"fp-{idx}",
+                    confirm_code=f"12345{idx}",
+                    received_at=tick,
+                    expires_at=tick + timedelta(seconds=120),
+                )
+            )
+        approved_1 = service.approve_pairing("pair_1")
+        approved_2 = service.approve_pairing("pair_2")
+        assert approved_1.grant and approved_2.grant
+
+        service.revoke_grant(approved_1.grant.grant_id)
+        session_grants = service.get_snapshot().grants
+        assert [g.grant_id for g in session_grants] == [
+            approved_2.grant.grant_id,
+            approved_1.grant.grant_id,
+        ]
+        assert session_grants[1].status == "revoked"
+
+        # New service instance (restart) does not pull historical revoked grants into UI snapshot
+        restarted = RemoteAccessService(store)
+        assert [g.grant_id for g in restarted.get_snapshot().grants] == [approved_2.grant.grant_id]
+        assert len(store.list_grants("pc-home-01")) == 2
+        assert len(store.list_grants("pc-home-01", include_revoked=False)) == 1
+    finally:
+        store.close()

@@ -4,7 +4,7 @@
       <AppInput
         v-model="draft"
         :aria-label="t('settings.userName')"
-        :aria-describedby="fieldError ? errorId : hintId"
+        :aria-describedby="fieldError ? errorId : undefined"
         :placeholder="t('member.you')"
         :clear-label="t('settings.clearUserName')"
         :disabled="disabled"
@@ -17,7 +17,6 @@
       <p v-if="fieldError" :id="errorId" class="field-error" role="alert">
         {{ translateMessage(fieldError) }}
       </p>
-      <p :id="hintId" class="session-state">{{ t("settings.userNameHint") }}</p>
       <p v-if="saveError" class="field-error" role="alert">{{ translateMessage(saveError) }}</p>
     </form>
   </SettingsCard>
@@ -45,7 +44,6 @@
   const saveError = ref<MessageDescriptor | null>(null);
   const saving = ref(false);
   const errorId = useId();
-  const hintId = useId();
   const disabled = computed(
     () => preferences.loading || preferences.error?.key === "settings.loadFailed",
   );

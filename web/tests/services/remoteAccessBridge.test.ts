@@ -19,7 +19,7 @@ const base = {
 const address = {
   host: "192.168.1.10",
   label: "Wi-Fi",
-  url: "http://192.168.1.10:9082/",
+  url: "http://192.168.1.10:9082",
   preferred: true,
 };
 const lan = {

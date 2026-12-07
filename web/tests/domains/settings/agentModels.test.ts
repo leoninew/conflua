@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildAgentModelItems,
   filterAgentModelItems,
+  resolveAgentModelDisplay,
   toggleAgentModelSelection,
 } from "@/domains/settings/agentModels";
 import type { SessionModelOption } from "@/services/roomApi";
@@ -56,5 +57,69 @@ describe("agent settings allowed models helpers", () => {
 
     const afterClearLast = toggleAgentModelSelection(["gpt-5.4"], CATALOG, "gpt-5.4", false);
     expect(afterClearLast).toEqual([]);
+  });
+
+  it("shows all models when none are enabled, hides unselected behind toggle when some are enabled", () => {
+    const noneEnabled = buildAgentModelItems(CATALOG, []);
+    expect(
+      resolveAgentModelDisplay(noneEnabled, {
+        hasSearchQuery: false,
+        unselectedExpanded: false,
+      }),
+    ).toEqual({
+      visibleItems: noneEnabled,
+      hiddenUnselectedCount: 0,
+      canToggleUnselected: false,
+    });
+
+    const someEnabled = buildAgentModelItems(CATALOG, ["gpt-5.3-codex"]);
+    expect(
+      resolveAgentModelDisplay(someEnabled, {
+        hasSearchQuery: false,
+        unselectedExpanded: false,
+      }),
+    ).toEqual({
+      visibleItems: [someEnabled[1]],
+      hiddenUnselectedCount: 2,
+      canToggleUnselected: true,
+    });
+
+    expect(
+      resolveAgentModelDisplay(someEnabled, {
+        hasSearchQuery: false,
+        unselectedExpanded: true,
+      }),
+    ).toEqual({
+      visibleItems: someEnabled,
+      hiddenUnselectedCount: 0,
+      canToggleUnselected: true,
+    });
+
+    const filteredWhileSearching = filterAgentModelItems(someEnabled, "o3");
+    expect(
+      resolveAgentModelDisplay(filteredWhileSearching, {
+        hasSearchQuery: true,
+        unselectedExpanded: false,
+      }),
+    ).toEqual({
+      visibleItems: filteredWhileSearching,
+      hiddenUnselectedCount: 0,
+      canToggleUnselected: false,
+    });
+
+    const allEnabled = buildAgentModelItems(
+      CATALOG,
+      CATALOG.map((item) => item.model),
+    );
+    expect(
+      resolveAgentModelDisplay(allEnabled, {
+        hasSearchQuery: false,
+        unselectedExpanded: false,
+      }),
+    ).toEqual({
+      visibleItems: allEnabled,
+      hiddenUnselectedCount: 0,
+      canToggleUnselected: false,
+    });
   });
 });

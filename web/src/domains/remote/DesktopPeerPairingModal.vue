@@ -6,9 +6,12 @@
     @close="leave(false)"
   >
     <p v-if="target.status === 'revoked'">{{ t("remote.revokedNotice") }}</p>
-    <p>{{ t("peers.codeHint", { name: target.label }) }}</p>
-    <section aria-live="polite" class="peer-ticket">
-      <template v-if="ticket"
+    <p v-else-if="!requesting && !ticket && !error">
+      {{ t("peers.needsPairing", { name: target.label }) }}
+    </p>
+    <p v-if="requesting || (ticket && !error)">{{ t("peers.codeHint", { name: target.label }) }}</p>
+    <section v-if="requesting || ticket || error" aria-live="polite" class="peer-ticket">
+      <template v-if="ticket && !error"
         ><span>{{ t("remote.confirmCodeLabel") }}</span
         ><code>{{ ticket.confirmCode }}</code></template
       >
@@ -25,7 +28,9 @@
     </section>
     <div class="dialog-actions">
       <AppButton variant="secondary" @click="leave(true)">{{ t("peers.backLocal") }}</AppButton>
-      <AppButton v-if="error" @click="start">{{ t("remote.requestAgain") }}</AppButton>
+      <AppButton v-if="!requesting && (!ticket || error)" @click="start">{{
+        t(error ? "remote.requestAgain" : "remote.requestPairing")
+      }}</AppButton>
     </div>
   </AppDialog>
 </template>
@@ -45,17 +50,19 @@
     type RemotePeerTargetView,
   } from "@/services/remotePeersApi";
 
-  const props = defineProps<{ target: RemotePeerTargetView }>();
+  const props = defineProps<{ target: RemotePeerTargetView; autoStart?: boolean }>();
   const emit = defineEmits<{ select: [target: RemotePeerTargetView | undefined]; close: [] }>();
   const { t } = useI18n();
   const ticket = ref<PairingTicket>();
   const error = ref<MessageDescriptor>();
+  const requesting = ref(false);
   let controller: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function stop() {
     controller?.abort();
     clearTimeout(timer);
+    requesting.value = false;
   }
   function leave(local: boolean) {
     stop();
@@ -70,6 +77,7 @@
     controller = new AbortController();
     ticket.value = undefined;
     error.value = undefined;
+    requesting.value = true;
     const { signal } = controller;
     const id = props.target.targetId;
     async function refresh(previous?: PairingTicket) {
@@ -99,11 +107,19 @@
         if (!signal.aborted) {
           error.value = describeApiError(caught, "peers.failed");
         }
+      } finally {
+        if (!signal.aborted) {
+          requesting.value = false;
+        }
       }
     }
     void refresh();
   }
-  onMounted(start);
+  onMounted(() => {
+    if (props.autoStart) {
+      start();
+    }
+  });
   onScopeDispose(stop);
 </script>
 

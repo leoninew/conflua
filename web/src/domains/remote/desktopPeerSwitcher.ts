@@ -5,6 +5,9 @@ interface DesktopPeerSwitcherState {
   available: Ref<boolean>;
   managing: Ref<boolean>;
   pairing: Ref<RemotePeerTargetView | undefined>;
+  pairingAutoStart: Ref<boolean>;
+  openPairing: (target: RemotePeerTargetView, autoStart?: boolean) => void;
+  closePairing: () => void;
   select: (target?: RemotePeerTargetView) => void;
 }
 
@@ -18,6 +21,7 @@ export function provideDesktopPeerSwitcher(
   const available = ref(false);
   const managing = ref(false);
   const pairing = ref<RemotePeerTargetView>();
+  const pairingAutoStart = ref(false);
   watch(
     [enabled, desktopShell],
     async ([local, desktop], _, onCleanup) => {
@@ -42,9 +46,19 @@ export function provideDesktopPeerSwitcher(
     available,
     managing,
     pairing,
+    pairingAutoStart,
+    openPairing(target, autoStart = false) {
+      pairing.value = target;
+      pairingAutoStart.value = autoStart;
+    },
+    closePairing() {
+      pairing.value = undefined;
+      pairingAutoStart.value = false;
+    },
     select(target) {
       managing.value = false;
       pairing.value = undefined;
+      pairingAutoStart.value = false;
       switchTarget(target);
     },
   });

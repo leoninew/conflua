@@ -123,12 +123,12 @@ def snapshot_to_bridge_dict(snapshot: RemoteAccessSnapshot) -> dict[str, Any]:
     interfaces = active_lan_interfaces()
     config = snapshot.config
     hosts = [item.host for item in interfaces]
-    selected = config.lan_host if config.lan_host in hosts else next(iter(hosts), None)
+    selected = config.lan_host if config.lan_host in hosts else None
     addresses = [
         {
             "host": item.host,
             "label": item.label,
-            "url": f"http://{item.host}:{config.lan_port}/",
+            "url": f"http://{item.host}:{config.lan_port}",
             "preferred": item.host == selected,
         }
         for item in interfaces
@@ -141,8 +141,8 @@ def snapshot_to_bridge_dict(snapshot: RemoteAccessSnapshot) -> dict[str, Any]:
             "lastError": snapshot.lan_status.last_error,
             "selectedHost": selected,
             "addresses": addresses,
-            "pairingUrl": f"http://{selected}:{config.lan_port}/"
-            if selected and snapshot.lan_status.status == "listening"
+            "pairingUrl": f"http://{selected}:{config.lan_port}"
+            if config.lan_enabled and selected and snapshot.lan_status.status == "listening"
             else None,
         },
         "config": {
@@ -390,6 +390,14 @@ def create_desktop_remote_access(
             gate_url=gate_url,
             instance_id=instance_id,
             instance_secret=instance_secret,
+            updated_at=datetime.now(UTC),
+        )
+    if existing.lan_enabled and not existing.lan_host:
+        store.save_lan_config(
+            enabled=False,
+            port=existing.lan_port,
+            host="",
+            instance_id=instance_id,
             updated_at=datetime.now(UTC),
         )
 
