@@ -14,6 +14,7 @@ from conflua.interfaces.http.errors import (
     REQUEST_ID_HEADER,
     ensure_request_id,
 )
+from conflua.interfaces.http.local_peer_guard import is_local_peer_path
 from conflua.interfaces.http.transactions import RequestTransaction
 
 
@@ -27,11 +28,16 @@ class RequestTransactionMiddleware:
         self.transaction_factory = transaction_factory
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope.get("path") in {
-            "/api/preferences",
-            "/api/preferences/codex-proxy/apply",
-            "/api/app",
-        }:
+        if (
+            scope["type"] != "http"
+            or is_local_peer_path(scope["path"])
+            or scope.get("path")
+            in {
+                "/api/preferences",
+                "/api/preferences/codex-proxy/apply",
+                "/api/app",
+            }
+        ):
             await self.app(scope, receive, send)
             return
         transaction = self.transaction_factory()
@@ -70,7 +76,7 @@ class RequestLoggingMiddleware:
         logger = get_logger(request)
         logging_options = get_app_config(request).logging
         logger.info(logging_options.request_begin, request_id, request.method, path)
-        limit = logging_options.body_limit
+        limit = 0 if is_local_peer_path(path) else logging_options.body_limit
         log_request_body = limit > 0 and is_json_content_type(
             request.headers.get("content-type", "")
         )

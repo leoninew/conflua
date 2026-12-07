@@ -2,14 +2,14 @@ from collections.abc import Mapping
 from http import HTTPStatus
 from uuid import uuid4
 
-from fastapi import Request
 from fastapi.responses import JSONResponse
+from starlette.requests import HTTPConnection
 
 REQUEST_ID_HEADER = "X-Request-Id"
 INTERNAL_ERROR_CODE = "internal_error"
 
 
-def ensure_request_id(request: Request) -> str:
+def ensure_request_id(request: HTTPConnection) -> str:
     current = getattr(request.state, "request_id", None)
     if isinstance(current, str) and current:
         return current
@@ -21,7 +21,7 @@ def ensure_request_id(request: Request) -> str:
 
 
 def error_json_response(
-    request: Request,
+    request: HTTPConnection,
     status_code: int,
     detail: object = None,
     *,

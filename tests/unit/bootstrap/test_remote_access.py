@@ -274,6 +274,7 @@ def test_local_api_server_captures_real_uvicorn_loop_and_runs_shutdown_hook(
         settings,
         tmp_path,
         app_factory=lambda **_kwargs: FastAPI(),
+        remote_user_root=tmp_path,
     )
     server.set_on_loop_shutdown(on_shutdown)
 
@@ -282,6 +283,12 @@ def test_local_api_server_captures_real_uvicorn_loop_and_runs_shutdown_hook(
         assert isinstance(server.loop, asyncio.AbstractEventLoop)
         assert server.loop.is_running()
         captured_loop = server.loop
+        with closing(
+            HTTPConnection("127.0.0.1", int(server.url.rsplit(":", 1)[1]), timeout=2)
+        ) as connection:
+            connection.request("GET", "/local/remote-peers")
+            response = connection.getresponse()
+            assert response.status == 200 and json.loads(response.read()) == {"targets": []}
 
     assert shutdown_called is True
     assert shutdown_loop is captured_loop
@@ -313,6 +320,7 @@ def test_local_remote_access_http_visibility_and_tunnel_isolation(
             assert app_resp.status_code == 200
             assert app_resp.json()["remoteAccessVisible"] is False
             assert client.get("/local/remote-access/state").status_code == 404
+            assert client.get("/local/remote-peers").json() == {"targets": []}
 
         visible_settings = base.model_copy(
             update={"remote_access": base.remote_access.model_copy(update={"visible": True})}
@@ -347,6 +355,10 @@ def test_local_remote_access_http_visibility_and_tunnel_isolation(
                 assert redirect_response.getheader("Location") == "/static/"
                 redirect_response.read()
                 connection.request("GET", "/local/remote-access/state")
+                denied = connection.getresponse()
+                assert denied.status == 403
+                denied.read()
+                connection.request("GET", "/local/remote-peers")
                 assert connection.getresponse().status == 403
             assert client.get("/local/remote-access/state").json()["lan"]["port"] == lan_port
             disabled = client.post("/local/remote-access/lan/enabled", json={"enabled": False})

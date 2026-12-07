@@ -95,7 +95,7 @@ function isGateAccessResponse(value: unknown): value is GateAccessResponse {
   );
 }
 
-function isPairingTicket(value: unknown): value is PairingTicket {
+export function isPairingTicket(value: unknown): value is PairingTicket {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return false;
   }
@@ -110,7 +110,7 @@ function isPairingTicket(value: unknown): value is PairingTicket {
     typeof body.status === "string" &&
     PAIRING_STATUSES.has(body.status as PairingStatus) &&
     typeof body.expiresAt === "string" &&
-    body.expiresAt.length > 0
+    Number.isFinite(Date.parse(body.expiresAt))
   );
 }
 

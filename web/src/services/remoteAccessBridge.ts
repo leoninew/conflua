@@ -1,7 +1,12 @@
 import { readonly, ref, watch } from "vue";
 
 import { fetchAppInfo } from "@/services/appInfoApi";
-import { isDesktopNative, useRemoteContext, type AccessMode } from "@/services/remoteContext";
+import {
+  isDesktopShell,
+  isLocalTarget,
+  useRemoteContext,
+  type AccessMode,
+} from "@/services/remoteContext";
 
 export type RemoteConnectionStatus =
   "disabled" | "disconnected" | "connecting" | "connected" | "auth_error" | "error";
@@ -258,7 +263,7 @@ async function requestLocalHttp(
 
 function canUseLocalTransport(): boolean {
   const { accessMode, gateAvailable } = useRemoteContext();
-  return isDesktopNative() || (accessMode.value === "local" && gateAvailable.value === false);
+  return isDesktopShell() || (accessMode.value === "local" && gateAvailable.value === false);
 }
 
 async function detectTransport(): Promise<TransportMode> {
@@ -275,7 +280,7 @@ async function detectTransport(): Promise<TransportMode> {
   if (transport === "http") {
     return "http";
   }
-  if (httpProbed || typeof fetch !== "function") {
+  if (httpProbed || !isLocalTarget() || typeof fetch !== "function") {
     return "none";
   }
   httpProbed = true;

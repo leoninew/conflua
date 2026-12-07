@@ -2,15 +2,13 @@ import { fetchRoomEvents } from "@/services/roomApi";
 import type { RoomEventPage } from "@/services/roomApi";
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
 import {
-  appendRemoteInstanceQuery,
-  getActiveInstanceId,
-  getRemoteSessionGeneration,
+  resolveTargetWsUrl,
+  captureRemoteTarget,
   isRemoteRevocationError,
   notifyRemoteRevoked,
   onRemoteInstanceChange,
   onRemoteRevoked,
   type RemoteRevocationCode,
-  type RemoteRevocationTarget,
 } from "@/services/remoteContext";
 
 export type SyncState = "connecting" | "connected" | "reconnecting";
@@ -41,10 +39,7 @@ export function subscribeRoomEvents(
   status: ((state: SyncState) => void) | undefined,
   channelId: string,
 ): () => void {
-  const remoteTarget: RemoteRevocationTarget = {
-    instanceId: getActiveInstanceId(),
-    generation: getRemoteSessionGeneration(),
-  };
+  const remoteTarget = captureRemoteTarget();
   let stopped = false;
   let socket: WebSocket | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -267,8 +262,7 @@ export function subscribeRoomEvents(
       );
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       url.searchParams.set("after_event_id", String(afterEventId));
-      appendRemoteInstanceQuery(url);
-      const active = new WebSocket(url);
+      const active = new WebSocket(resolveTargetWsUrl(url));
       socket = active;
       active.onopen = () => {
         if (stopped || currentGeneration !== generation) {

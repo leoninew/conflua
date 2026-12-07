@@ -1,5 +1,11 @@
 import { getCurrentInstance, getCurrentScope, onMounted, onScopeDispose, readonly, ref } from "vue";
 import type { Ref } from "vue";
+import {
+  getRemoteSessionGeneration,
+  isDesktopShell,
+  isLocalTarget,
+  onRemoteInstanceChange,
+} from "@/services/remoteContext";
 
 export type DesktopPathPickStatus = "selected" | "cancelled";
 
@@ -45,7 +51,7 @@ export type DesktopPathPickerFieldOptions = {
 };
 
 function getPyWebViewPathApi(): PyWebViewPathApi | undefined {
-  return typeof window !== "undefined" ? window.pywebview?.api : undefined;
+  return isDesktopShell() && isLocalTarget() ? window.pywebview?.api : undefined;
 }
 
 function parseDesktopPathPickResult(value: unknown): DesktopPathPickResult {
@@ -78,10 +84,14 @@ async function pickDesktopPath(
   if (typeof bridgeMethod !== "function") {
     throw new Error(unavailableMessage);
   }
+  const generation = getRemoteSessionGeneration();
   const rawResult = await bridgeMethod.call(
     api,
     typeof initialPath === "string" ? initialPath : "",
   );
+  if (generation !== getRemoteSessionGeneration()) {
+    return null;
+  }
   const parsed = parseDesktopPathPickResult(rawResult);
   return parsed.status === "selected" ? parsed.path : null;
 }
@@ -130,11 +140,13 @@ export function useDesktopPathPickerCapabilities(): DesktopPathPickerCapabilitie
     target.addEventListener("pywebviewready", refresh);
   }
 
+  const unsubscribe = onRemoteInstanceChange(refresh);
   function stop(): void {
     if (stopped) {
       return;
     }
     stopped = true;
+    unsubscribe();
     target?.removeEventListener("pywebviewready", refresh);
   }
 

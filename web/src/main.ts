@@ -7,7 +7,7 @@ import { i18n } from "./i18n";
 import { router } from "./router";
 import { upgradeCacheStorage } from "./services/cacheStorageUpgrade";
 import { registerServiceWorker } from "./services/pwa";
-import { isDesktopNative } from "./services/remoteContext";
+import { isDesktopShell } from "./services/remoteContext";
 import { usePreferencesStore } from "./stores/preferences";
 import { bindRemoteStoreLifecycle } from "./stores/remoteSession";
 import { createSystemThemeMediaQuery, createThemeRuntime } from "./theme";
@@ -34,7 +34,7 @@ watch(
   { immediate: true },
 );
 function start(): void {
-  if (isDesktopNative()) {
+  if (isDesktopShell()) {
     upgradeCacheStorage();
   }
   createApp(App).use(pinia).use(i18n).use(router).mount("#app");

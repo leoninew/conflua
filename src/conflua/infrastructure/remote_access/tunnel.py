@@ -5,12 +5,12 @@ import contextlib
 import logging
 import random
 import threading
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import websockets.asyncio.client as ws_client
 from websockets.asyncio.messages import Assembler
@@ -84,50 +84,33 @@ def _open_ws_connection(url: str, *, proxy: Literal[True] | None) -> ws_client.c
     )
 
 
-class _TunnelConnectContext(AbstractAsyncContextManager[Any]):
-    """Connect through the configured proxy when present, falling back to direct on failure."""
+class SocketOpener(Protocol):
+    def __call__(
+        self, url: str, *, proxy: Literal[True] | None
+    ) -> AbstractAsyncContextManager[ws_client.ClientConnection]: ...
 
-    def __init__(self, url: str) -> None:
-        self._url = url
-        self._active_cm: AbstractAsyncContextManager[Any] | None = None
 
-    async def __aenter__(self) -> Any:
-        has_proxy = get_proxy(parse_uri(self._url)) is not None
-        if has_proxy:
-            proxy_cm = _open_ws_connection(self._url, proxy=True)
+@asynccontextmanager
+async def connect_with_fallback(
+    url: str, opener: SocketOpener, *, allow_proxy: bool = True
+) -> AsyncIterator[ws_client.ClientConnection]:
+    async with AsyncExitStack() as stack:
+        if allow_proxy and get_proxy(parse_uri(url)) is not None:
             try:
-                ws = await proxy_cm.__aenter__()
-            except asyncio.CancelledError:
-                raise
+                socket = await stack.enter_async_context(opener(url, proxy=True))
             except (OSError, TimeoutError, InvalidHandshake, InvalidProxy, ImportError) as exc:
                 logger.warning(
                     "Remote tunnel proxy connection failed (%s); retrying direct connection",
                     type(exc).__name__,
                 )
             else:
-                self._active_cm = proxy_cm
-                return ws
-
-        direct_cm = _open_ws_connection(self._url, proxy=None)
-        ws = await direct_cm.__aenter__()
-        self._active_cm = direct_cm
-        return ws
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_value: BaseException | None,
-        traceback: Any,
-    ) -> bool | None:
-        active_cm = self._active_cm
-        self._active_cm = None
-        if active_cm is None:
-            return None
-        return await active_cm.__aexit__(exc_type, exc_value, traceback)
+                yield socket
+                return
+        yield await stack.enter_async_context(opener(url, proxy=None))
 
 
 def _default_connect(url: str) -> AbstractAsyncContextManager[Any]:
-    return _TunnelConnectContext(url)
+    return connect_with_fallback(url, _open_ws_connection)
 
 
 def _parse_iso_dt(raw: object) -> datetime:

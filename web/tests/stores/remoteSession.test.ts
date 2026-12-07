@@ -6,6 +6,7 @@ import {
   enableRemoteMode,
   resetRemoteContextForTest,
   selectInstance,
+  selectDesktopPeer,
 } from "@/services/remoteContext";
 import { fetchMemberModels } from "@/services/roomApi";
 import type * as roomApi from "@/services/roomApi";
@@ -18,6 +19,7 @@ import { useRoomsStore } from "@/stores/rooms";
 import { useSessionModelsStore } from "@/stores/sessionModels";
 
 import { roomFixture } from "../fixtures/room";
+import { desktopPeer } from "../fixtures/desktopPeer";
 
 vi.mock("@/services/roomApi", async (importOriginal) => ({
   ...(await importOriginal<typeof roomApi>()),
@@ -62,66 +64,77 @@ describe("remote instance store isolation & reset", () => {
     vi.resetAllMocks();
   });
 
-  it("resets all instance-scoped Pinia stores when switching remote instances", async () => {
-    enableRemoteMode("pc-home-01");
-    local.setItem(
-      appCacheKey("appearance"),
-      JSON.stringify({ theme: "dark", resolvedLanguage: "zh-CN" }),
-    );
-    local.setItem(
-      appCacheKey("panels"),
-      JSON.stringify({ navigation: true, details: true, taskView: "dag" }),
-    );
+  it.each(["gate", "peer"])(
+    "resets all instance-scoped Pinia stores when switching %s targets",
+    async (mode) => {
+      if (mode === "peer") {
+        selectDesktopPeer(desktopPeer());
+      } else {
+        enableRemoteMode("pc-home-01");
+      }
+      local.setItem(
+        appCacheKey("appearance"),
+        JSON.stringify({ theme: "dark", resolvedLanguage: "zh-CN" }),
+      );
+      local.setItem(
+        appCacheKey("panels"),
+        JSON.stringify({ navigation: true, details: true, taskView: "dag" }),
+      );
 
-    const rooms = useRoomsStore();
-    const channels = useChannelsStore();
-    const activity = useNavigationActivity();
-    const panels = usePanelPreferencesStore();
-    const prefs = usePreferencesStore();
-    const models = useSessionModelsStore();
+      const rooms = useRoomsStore();
+      const channels = useChannelsStore();
+      const activity = useNavigationActivity();
+      const panels = usePanelPreferencesStore();
+      const prefs = usePreferencesStore();
+      const models = useSessionModelsStore();
 
-    const snapshot = roomFixture();
-    rooms.rooms = [snapshot.room];
-    rooms.sync(snapshot, "channel-default");
-    channels.loadedRooms[channelCacheKey(snapshot.room.id, "channel-default")] = true;
-    activity.apply([{ roomId: snapshot.room.id, channelId: "channel-default", latestSeq: 5 }]);
-    activity.apply([{ roomId: snapshot.room.id, channelId: "channel-default", latestSeq: 8 }]);
-    panels.reset();
-    prefs.reset();
+      const snapshot = roomFixture();
+      rooms.rooms = [snapshot.room];
+      rooms.sync(snapshot, "channel-default");
+      channels.loadedRooms[channelCacheKey(snapshot.room.id, "channel-default")] = true;
+      activity.apply([{ roomId: snapshot.room.id, channelId: "channel-default", latestSeq: 5 }]);
+      activity.apply([{ roomId: snapshot.room.id, channelId: "channel-default", latestSeq: 8 }]);
+      panels.reset();
+      prefs.reset();
 
-    vi.mocked(fetchMemberModels).mockResolvedValue({
-      sessionId: "s1",
-      provider: "codex",
-      currentModel: "gpt-5.4",
-      models: [{ id: "m1", model: "gpt-5.4", displayName: "GPT-5.4", description: "" }],
-    });
-    const modelKey = models.subscribe({
-      roomId: snapshot.room.id,
-      channelId: "channel-default",
-      memberId: "m1",
-      sessionId: "s1",
-    });
-    await Promise.resolve();
-    await Promise.resolve();
+      vi.mocked(fetchMemberModels).mockResolvedValue({
+        sessionId: "s1",
+        provider: "codex",
+        currentModel: "gpt-5.4",
+        models: [{ id: "m1", model: "gpt-5.4", displayName: "GPT-5.4", description: "" }],
+      });
+      const modelKey = models.subscribe({
+        roomId: snapshot.room.id,
+        channelId: "channel-default",
+        memberId: "m1",
+        sessionId: "s1",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
 
-    expect(activity.unread.size).toBe(1);
-    expect(panels.taskView).toBe("dag");
-    expect(prefs.theme).toBe("dark");
-    expect(models.entries[modelKey]?.catalog?.currentModel).toBe("gpt-5.4");
+      expect(activity.unread.size).toBe(1);
+      expect(panels.taskView).toBe("dag");
+      expect(prefs.theme).toBe("dark");
+      expect(models.entries[modelKey]?.catalog?.currentModel).toBe("gpt-5.4");
 
-    // Switch to pc-work-02 -> lifecycle hook must wipe all in-memory state and reload new instance cache
-    selectInstance("pc-work-02");
+      // Switch to pc-work-02 -> lifecycle hook must wipe all in-memory state and reload new instance cache
+      if (mode === "peer") {
+        selectDesktopPeer(undefined);
+      } else {
+        selectInstance("pc-work-02");
+      }
 
-    expect(rooms.rooms).toEqual([]);
-    expect(rooms.snapshots).toEqual({});
-    expect(channels.loadedRooms).toEqual({});
-    expect(activity.unread.size).toBe(0);
-    expect(panels.collapsed).toEqual({ navigation: false, details: false });
-    expect(panels.taskView).toBe("list");
-    expect(prefs.theme).toBe("system");
-    expect(prefs.resolvedLanguage).toBe("en");
-    expect(models.entries).toEqual({});
-  });
+      expect(rooms.rooms).toEqual([]);
+      expect(rooms.snapshots).toEqual({});
+      expect(channels.loadedRooms).toEqual({});
+      expect(activity.unread.size).toBe(0);
+      expect(panels.collapsed).toEqual({ navigation: false, details: false });
+      expect(panels.taskView).toBe("list");
+      expect(prefs.theme).toBe("system");
+      expect(prefs.resolvedLanguage).toBe("en");
+      expect(models.entries).toEqual({});
+    },
+  );
 
   it("hydrates preferences when enableRemoteMode restores a stored instance", () => {
     local.setItem("conflua:remote:current-instance", "pc-home-01");
@@ -135,5 +148,32 @@ describe("remote instance store isolation & reset", () => {
 
     expect(prefs.theme).toBe("dark");
     expect(prefs.resolvedLanguage).toBe("zh-CN");
+  });
+
+  it("restores the correct draft, read cursor and panels for local, LAN and Gate peers", () => {
+    const lan = desktopPeer();
+    const gate = desktopPeer({ targetId: "gate/2", mode: "gate" });
+    const panels = usePanelPreferencesStore();
+    const draft = () => channelCacheKey("room", "channel", "draft");
+    const seen = () => channelCacheKey("room", "channel", "seen-seq");
+    local.setItem(draft(), "local draft");
+    local.setItem(seen(), "7");
+    selectDesktopPeer(lan);
+    expect(local.getItem(draft())).toBeNull();
+    local.setItem(draft(), "LAN draft");
+    local.setItem(seen(), "15");
+    panels.setTaskView("dag");
+    selectDesktopPeer(gate);
+    expect(local.getItem(draft())).toBeNull();
+    expect(local.getItem(seen())).toBeNull();
+    expect(panels.taskView).toBe("list");
+    selectDesktopPeer(lan);
+    expect(local.getItem(draft())).toBe("LAN draft");
+    expect(local.getItem(seen())).toBe("15");
+    expect(panels.taskView).toBe("dag");
+    selectDesktopPeer(undefined);
+    expect(local.getItem(draft())).toBe("local draft");
+    expect(local.getItem(seen())).toBe("7");
+    expect(panels.taskView).toBe("list");
   });
 });

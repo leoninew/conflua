@@ -4,13 +4,20 @@ import os
 import sqlite3
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 from conflua.application.dto.preferences import StoredRemoteAccessPreferences
 from conflua.application.dto.remote_access import AccessMode, DeviceGrant, RemoteInstanceConfig
+from conflua.application.dto.remote_peers import (
+    CreatePeerRequest,
+    PeerError,
+    PeerStatus,
+    RemotePeerTarget,
+)
 from conflua.infrastructure.preferences.store import FilePreferencesStore
 
 _DEFAULT_BUSY_TIMEOUT_MS = 30_000
@@ -66,6 +73,9 @@ class SqliteRemoteAccessStore:
             self._db_path.parent / "preferences.json"
         )
         self._lock = threading.RLock()
+        if _is_posix():
+            os.close(os.open(self._db_path, os.O_CREAT | os.O_RDWR, 0o600))
+            os.chmod(self._db_path, 0o600)
         self._conn = sqlite3.connect(
             str(self._db_path),
             timeout=max(1.0, busy_timeout_ms / 1000.0),
@@ -73,18 +83,12 @@ class SqliteRemoteAccessStore:
             check_same_thread=False,
         )
         self._conn.row_factory = sqlite3.Row
-        self._enforce_permissions()
         self._configure_pragmas(busy_timeout_ms)
         self._init_schema()
 
     @property
     def db_path(self) -> Path:
         return self._db_path
-
-    def _enforce_permissions(self) -> None:
-        if _is_posix():
-            with suppress(OSError):
-                os.chmod(self._db_path, 0o600)
 
     def _configure_pragmas(self, busy_timeout_ms: int) -> None:
         with self._lock:
@@ -97,6 +101,16 @@ class SqliteRemoteAccessStore:
 
     def _init_schema(self) -> None:
         with self._write() as conn:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS remote_peer_targets (
+                    target_id TEXT PRIMARY KEY, label TEXT NOT NULL,
+                    mode TEXT NOT NULL CHECK(mode IN ('lan', 'gate')), base_url TEXT NOT NULL,
+                    instance_id TEXT NOT NULL DEFAULT '', grant_id TEXT, grant_token TEXT,
+                    status TEXT NOT NULL DEFAULT 'unpaired'
+                        CHECK(status IN ('unpaired', 'authorized', 'revoked')),
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_used_at TEXT
+                )"""
+            )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS remote_device_grants (
@@ -132,7 +146,6 @@ class SqliteRemoteAccessStore:
                 ON remote_device_grants (instance_id, created_at DESC)
                 """
             )
-        self._enforce_permissions()
 
     @contextmanager
     def _read(self) -> Iterator[sqlite3.Connection]:
@@ -394,3 +407,92 @@ class SqliteRemoteAccessStore:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    def list_peers(self) -> list[RemotePeerTarget]:
+        with self._read() as conn:
+            return [
+                RemotePeerTarget(**row)
+                for row in conn.execute(
+                    "SELECT * FROM remote_peer_targets ORDER BY created_at, target_id"
+                )
+            ]
+
+    def get_peer(self, target_id: str) -> RemotePeerTarget:
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT * FROM remote_peer_targets WHERE target_id = ?", (target_id,)
+            ).fetchone()
+        if row is None:
+            raise PeerError(404, "peer_not_found")
+        return RemotePeerTarget(**row)
+
+    def create_peer(self, request: CreatePeerRequest) -> RemotePeerTarget:
+        now = datetime.now(UTC).isoformat()
+        with self._write() as conn:
+            row = conn.execute(
+                """INSERT INTO remote_peer_targets
+                   (target_id, label, mode, base_url, instance_id, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *""",
+                (
+                    uuid4().hex,
+                    request.label,
+                    request.mode,
+                    request.base_url,
+                    request.instance_id,
+                    now,
+                    now,
+                ),
+            ).fetchone()
+        return RemotePeerTarget(**row)
+
+    def rename_peer(self, target_id: str, label: str) -> RemotePeerTarget:
+        with self._write() as conn:
+            row = conn.execute(
+                "UPDATE remote_peer_targets SET label=?, updated_at=? "
+                "WHERE target_id=? RETURNING *",
+                (label, datetime.now(UTC).isoformat(), target_id),
+            ).fetchone()
+        if row is None:
+            raise PeerError(404, "peer_not_found")
+        return RemotePeerTarget(**row)
+
+    def delete_peer(self, target_id: str) -> None:
+        with self._write() as conn:
+            cursor = conn.execute("DELETE FROM remote_peer_targets WHERE target_id=?", (target_id,))
+            if not cursor.rowcount:
+                raise PeerError(404, "peer_not_found")
+
+    def save_peer_access(
+        self,
+        previous: RemotePeerTarget,
+        instance_id: str,
+        status: PeerStatus,
+        grant_id: str | None,
+        token: str | None,
+    ) -> RemotePeerTarget:
+        now = datetime.now(UTC).isoformat()
+        with self._write() as conn:
+            row = conn.execute(
+                """UPDATE remote_peer_targets SET instance_id=?, status=?, grant_id=?,
+                   grant_token=?, updated_at=?, last_used_at=COALESCE(?,last_used_at)
+                   WHERE target_id=? AND grant_token IS ? AND grant_id IS ? AND status=?
+                       AND instance_id IN ('',?)
+                   RETURNING *""",
+                (
+                    instance_id,
+                    status,
+                    grant_id,
+                    token,
+                    now,
+                    now if status == "authorized" else None,
+                    previous.target_id,
+                    previous.grant_token,
+                    previous.grant_id,
+                    previous.status,
+                    instance_id,
+                ),
+            ).fetchone()
+            if row is None:
+                self.get_peer(previous.target_id)
+                raise PeerError(409, "peer_credentials_changed")
+        return RemotePeerTarget(**row)

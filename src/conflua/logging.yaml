@@ -27,6 +27,18 @@ root:
   handlers: [console, file]
 
 loggers:
+  websockets.client:
+    level: WARNING
+    handlers: []
+  httpcore2:
+    level: WARNING
+    handlers: []
+  httpx2:
+    level: WARNING
+    handlers: []
+  http.cookiejar:
+    level: WARNING
+    handlers: []
   conflua:
     level: INFO
     handlers: [console, file]

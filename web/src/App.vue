@@ -22,9 +22,11 @@
           code: remoteAccess.snapshot.value.pendingPairings[0].confirmCode,
         })
       }}</span>
-      <RouterLink :to="{ name: 'preferences', hash: '#settings-remote-access' }">{{
-        t("remoteAccess.review")
-      }}</RouterLink>
+      <RouterLink
+        :to="{ name: 'preferences', hash: '#settings-remote-access' }"
+        @click="reviewLocalAccess"
+        >{{ t("remoteAccess.review") }}</RouterLink
+      >
     </div>
     <div
       v-if="preferences.error && currentRoute.name === 'preferences'"
@@ -35,12 +37,21 @@
       <button type="button" @click="preferences.load">{{ t("common.retry") }}</button>
     </div>
     <main>
-      <RouterView v-slot="{ Component, route }">
+      <RouterView v-if="!switching && !peerBlocked" v-slot="{ Component, route }">
         <KeepAlive :max="1">
           <component :is="Component" :key="keepAliveKey(route)" />
         </KeepAlive>
       </RouterView>
+      <div v-else-if="peerBlocked" class="preferences-alert" role="status">
+        {{ t("peers.needsPairing", { name: activePeer?.label }) }}
+        <button type="button" @click="switchTarget(undefined)">{{ t("peers.backLocal") }}</button>
+      </div>
     </main>
+    <DesktopPeerSwitcher
+      v-if="remoteReady && remote.accessMode.value === 'local'"
+      :desktop-shell="desktopShell"
+      @select="switchTarget"
+    />
     <AppToasts />
     <RemoteInstanceDialog />
     <DesktopExitDialog />
@@ -48,40 +59,64 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref, watch } from "vue";
+  import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
-  import { RouterLink, RouterView, useRoute, type RouteLocationNormalizedLoaded } from "vue-router";
+  import {
+    RouterLink,
+    RouterView,
+    useRoute,
+    useRouter,
+    type RouteLocationNormalizedLoaded,
+  } from "vue-router";
 
   import AppMenu from "@/components/AppMenu.vue";
   import AppToasts from "@/components/AppToasts.vue";
   import DesktopExitDialog from "@/components/DesktopExitDialog.vue";
   import { useVisualViewport } from "@/composables/useVisualViewport";
   import RemoteInstanceDialog from "@/domains/remote/RemoteInstanceDialog.vue";
+  import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
   import { closeInstanceSwitcher } from "@/domains/remote/instanceSwitcher";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
   import { translateMessage } from "@/i18n";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
-  import { isDesktopNative, useRemoteContext } from "@/services/remoteContext";
+  import {
+    activePeer,
+    activePeerId,
+    initializeRemoteContextFromLocation,
+    isDesktopShell,
+    isLocalTarget,
+    selectDesktopPeer,
+    useRemoteContext,
+  } from "@/services/remoteContext";
+  import type { RemotePeerTargetView } from "@/services/remotePeersApi";
   import { initRemoteAccessBridge, useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { usePreferencesStore } from "@/stores/preferences";
 
   const { t } = useI18n();
   const currentRoute = useRoute();
+  const router = useRouter();
+  const switching = ref(false);
+  const peerBlocked = computed(
+    () => !!activePeer.value && activePeer.value.status !== "authorized",
+  );
   const preferences = usePreferencesStore();
   const activity = useNavigationActivity();
   const remote = useRemoteContext();
   const remoteAccess = useRemoteAccessBridge();
   const mounted = ref(false);
+  const desktopShell = ref(isDesktopShell());
 
   useVisualViewport();
 
   const remoteReady = computed(
-    () => isDesktopNative() || remote.remoteMode.value || remote.gateAvailable.value !== undefined,
+    () => desktopShell.value || remote.remoteMode.value || remote.gateAvailable.value !== undefined,
   );
   const canRunWorkspaceSession = computed(
     () =>
       remoteReady.value &&
+      !switching.value &&
+      !peerBlocked.value &&
       (!remote.remoteMode.value ||
         (Boolean(remote.instanceId.value) && remote.authState.value === "authorized")),
   );
@@ -102,7 +137,11 @@
   });
 
   function keepAliveKey(route: RouteLocationNormalizedLoaded): string {
-    const instanceSuffix = remote.remoteMode.value ? `:${remote.instanceId.value ?? "none"}` : "";
+    const instanceSuffix = activePeerId.value
+      ? `:peer:${activePeerId.value}`
+      : remote.remoteMode.value
+        ? `:${remote.instanceId.value ?? "none"}`
+        : "";
     if (route.name === "remote-picker") {
       return "remote-picker";
     }
@@ -115,14 +154,44 @@
     return `room-workbench${instanceSuffix}`;
   }
 
+  async function switchTarget(target?: RemotePeerTargetView) {
+    if (switching.value || (activePeerId.value === target?.targetId && !peerBlocked.value)) {
+      return;
+    }
+    switching.value = true;
+    try {
+      await nextTick();
+      await router.replace({ name: "room" });
+      selectDesktopPeer(target);
+    } finally {
+      switching.value = false;
+    }
+  }
+
+  function reviewLocalAccess() {
+    if (peerBlocked.value) {
+      selectDesktopPeer(undefined);
+    }
+  }
+
+  function updateDesktopShell() {
+    if (!desktopShell.value && isDesktopShell()) {
+      desktopShell.value = true;
+      initializeRemoteContextFromLocation();
+    }
+  }
+
   onMounted(() => {
+    window.addEventListener("pywebviewready", updateDesktopShell);
+    updateDesktopShell();
     mounted.value = true;
   });
+  onScopeDispose(() => window.removeEventListener("pywebviewready", updateDesktopShell));
 
   watch(
     () => currentRoute.name,
     (name) => {
-      if (isDesktopNative() || (name && remote.accessMode.value === "local")) {
+      if (isDesktopShell() || (name && remote.accessMode.value === "local")) {
         initRemoteAccessBridge();
       }
     },
@@ -130,12 +199,12 @@
   );
 
   watch(
-    [mounted, canRunWorkspaceSession],
+    [mounted, canRunWorkspaceSession, activePeerId],
     ([isMounted, allowed], _, onCleanup) => {
       if (!isMounted || !allowed) {
         return;
       }
-      if (!remote.remoteMode.value) {
+      if (isLocalTarget()) {
         upgradeCacheStorage();
       }
       const unsubscribe = activity.subscribe();

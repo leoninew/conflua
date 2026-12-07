@@ -10,7 +10,7 @@ import {
   INSTANCE_QUERY_PARAM,
   enableLanMode,
   getRemoteSessionGeneration,
-  isDesktopNative,
+  isDesktopShell,
   isRemoteMode,
   isRemotePath,
   isValidInstanceId,
@@ -87,7 +87,7 @@ async function detectAccessMode(): Promise<void> {
   const gateController = new AbortController();
   const gateProbe = probeGateAccess(remote.instanceId.value, gateController.signal);
   const lan = await checkLanAccess().catch(() => undefined);
-  if (isDesktopNative() || isRemoteMode()) {
+  if (isDesktopShell() || isRemoteMode()) {
     gateController.abort();
     return;
   }
@@ -98,7 +98,7 @@ async function detectAccessMode(): Promise<void> {
     return;
   }
   const result = await gateProbe;
-  if (isDesktopNative() || isRemoteMode()) {
+  if (isDesktopShell() || isRemoteMode()) {
     return;
   }
   remote.setGateAvailable(result.available);
@@ -118,7 +118,7 @@ export async function ensureRemoteModeDetected(to: {
   path: string;
   query: Record<string, unknown>;
 }): Promise<boolean> {
-  if (isDesktopNative()) {
+  if (isDesktopShell()) {
     return false;
   }
   const remote = useRemoteContext();

@@ -1,0 +1,111 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.responses import JSONResponse
+
+from conflua.application.dto.remote_access import AccessMode
+from conflua.application.dto.remote_peers import (
+    AccessState,
+    CreatePeerRequest,
+    PeerError,
+    PeerPairingTicket,
+    RemotePeerTargetView,
+)
+from conflua.application.remote_access.peer_service import RemotePeerService
+from conflua.interfaces.http.errors import error_json_response
+
+router = APIRouter(prefix="/local/remote-peers", tags=["local-remote-peers"])
+
+
+def _service(request: Request, response: Response) -> RemotePeerService:
+    response.headers["Cache-Control"] = "no-store"
+    service: RemotePeerService = request.app.state.remote_peers
+    return service
+
+
+Peers = Annotated[RemotePeerService, Depends(_service)]
+
+
+def peer_error(request: Request, exc: PeerError) -> JSONResponse:
+    return error_json_response(request, exc.status, code=exc.code)
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _Create(_Body):
+    mode: AccessMode
+    baseUrl: str = Field(max_length=2048)
+    label: str = Field(default="", max_length=128)
+    instanceId: str = Field(default="", max_length=32)
+
+
+class _Rename(_Body):
+    label: str = Field(min_length=1, max_length=128)
+
+
+class _Pair(_Body):
+    deviceLabel: str = Field(default="Conflua Desktop", max_length=128)
+
+
+@dataclass(frozen=True)
+class PeerAccessResponse:
+    state: AccessState
+    target: RemotePeerTargetView
+
+
+@dataclass(frozen=True)
+class PeerClaimResponse:
+    status: Literal["claimed"]
+    target: RemotePeerTargetView
+
+
+@router.get("")
+def list_targets(peers: Peers) -> dict[str, list[RemotePeerTargetView]]:
+    return {"targets": peers.list_targets()}
+
+
+@router.post("", status_code=201)
+def create_target(body: _Create, peers: Peers) -> RemotePeerTargetView:
+    return peers.create_target(
+        CreatePeerRequest(body.mode, body.baseUrl, body.instanceId, body.label)
+    )
+
+
+@router.patch("/{target_id}")
+def rename_target(target_id: str, body: _Rename, peers: Peers) -> RemotePeerTargetView:
+    return peers.rename(target_id, body.label)
+
+
+@router.delete("/{target_id}", status_code=204)
+async def delete_target(target_id: str, peers: Peers) -> Response:
+    await peers.delete(target_id)
+    return Response(status_code=204)
+
+
+@router.get("/{target_id}/access")
+async def check_access(target_id: str, peers: Peers) -> PeerAccessResponse:
+    state, target = await peers.check_access(target_id)
+    return PeerAccessResponse(state, target)
+
+
+@router.post("/{target_id}/pairing", status_code=201)
+async def create_pairing(
+    target_id: str, peers: Peers, body: _Pair | None = None
+) -> PeerPairingTicket:
+    return await peers.create_pairing(target_id, (body or _Pair()).deviceLabel)
+
+
+@router.get("/{target_id}/pairing/{request_id}")
+async def pairing_status(target_id: str, request_id: str, peers: Peers) -> PeerPairingTicket:
+    return await peers.get_pairing_status(target_id, request_id)
+
+
+@router.post("/{target_id}/pairing/{request_id}/claim")
+async def claim_pairing(target_id: str, request_id: str, peers: Peers) -> PeerClaimResponse:
+    return PeerClaimResponse("claimed", await peers.claim_pairing(target_id, request_id))

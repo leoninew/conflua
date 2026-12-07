@@ -3,12 +3,10 @@ import { defineStore } from "pinia";
 import { appCacheKey, channelCacheKey, roomCacheKey } from "@/services/cacheKeys";
 import { fetchChannelMessageHeadsSummary, type ChannelMessageHead } from "@/services/channelApi";
 import {
-  getActiveInstanceId,
-  getRemoteSessionGeneration,
+  captureRemoteTarget,
   isRemoteRevocationError,
   notifyRemoteRevoked,
   onRemoteRevoked,
-  type RemoteRevocationTarget,
 } from "@/services/remoteContext";
 import { browserStorage } from "@/services/storage";
 import { useChannelsStore } from "@/stores/channels";
@@ -167,10 +165,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       if (reset) {
         pollMs = fastPollMs;
       }
-      const remoteTarget: RemoteRevocationTarget = {
-        instanceId: getActiveInstanceId(),
-        generation: getRemoteSessionGeneration(),
-      };
+      const remoteTarget = captureRemoteTarget();
       const controller = new AbortController();
       request = controller;
       inFlight = true;

@@ -1,0 +1,156 @@
+import asyncio
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx2 as httpx
+import pytest
+from fastapi import FastAPI
+
+from conflua.application.dto.remote_access import SaveLanConfigRequest
+from conflua.application.dto.remote_peers import CreatePeerRequest, PeerError
+from conflua.application.remote_access.peer_service import RemotePeerService
+from conflua.application.remote_access.service import RemoteAccessService
+from conflua.infrastructure.remote_access.lan_gate import (
+    LanAccessAsgiGate,
+    LanConnectionRegistry,
+    LanPairingBroker,
+)
+from conflua.infrastructure.remote_access.peer_client import RemotePeerClient
+from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
+
+
+def test_lan_approval_claim_access_and_revocation(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        with (
+            closing(SqliteRemoteAccessStore(tmp_path / "a.db")) as local,
+            closing(SqliteRemoteAccessStore(tmp_path / "b.db")) as remote,
+        ):
+            server = RemoteAccessService(remote)
+            server.save_lan_config(SaveLanConfigRequest(enabled=True))
+            broker = LanPairingBroker(server)
+            server.set_on_lan_decision(broker.decide)
+            gate = LanAccessAsgiGate(FastAPI(), server, broker, LanConnectionRegistry())
+            client = RemotePeerClient(transport=httpx.ASGITransport(app=gate))
+            peers = RemotePeerService(local, client)
+            try:
+                target = peers.create_target(CreatePeerRequest("lan", "http://pc.local"))
+                ticket = await peers.create_pairing(target.targetId, "PC-A")
+                assert ticket.instanceId == peers.get_target(target.targetId).instance_id
+                assert len(ticket.confirmCode) == 6
+                approved = server.approve_pairing(ticket.requestId)
+                status = await peers.get_pairing_status(target.targetId, ticket.requestId)
+                assert status.status == "approved" and status.confirmCode == ticket.confirmCode
+                view = await peers.claim_pairing(target.targetId, ticket.requestId)
+                assert approved.grant and view.grantId == approved.grant.grant_id
+                assert view.hasGrant and view.status == "authorized"
+                assert (await peers.check_access(target.targetId))[0] == "authorized"
+                with pytest.raises(PeerError, match="pairing_expired"):
+                    await peers.claim_pairing(target.targetId, ticket.requestId)
+                server.revoke_grant(approved.grant.grant_id)
+                state, view = await peers.check_access(target.targetId)
+                assert state == "revoked" and not view.hasGrant
+                assert (await peers.check_access(target.targetId))[0] == "revoked"
+            finally:
+                broker.clear()
+                client.clear()
+
+    asyncio.run(scenario())
+
+
+def test_gate_cookies_isolated_by_target_and_ticket(tmp_path: Path) -> None:
+    issued = 0
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        nonlocal issued
+        instance = request.headers["X-Conflua-Instance"]
+        assert request.headers["Origin"] == "https://gate.example"
+        path = request.url.path
+        if path.endswith("/access"):
+            assert request.headers["cookie"] == f"conflua_grant_{instance}=device-token"
+            return httpx.Response(200, json={"instanceId": instance, "state": "authorized"})
+        if path == "/gate/pairing":
+            issued += 1
+            assert "cookie" not in request.headers
+            seq = str(issued)
+        else:
+            seq = path.split("/")[3]
+            assert request.headers["cookie"] == f"conflua_claim=claim-{seq}"
+        if path.endswith("/claim"):
+            return httpx.Response(
+                200,
+                headers={
+                    "Set-Cookie": f"conflua_grant_{instance}=device-token; Path=/; HttpOnly; Secure"
+                },
+                json={"status": "claimed", "instanceId": instance, "grantId": "g_1"},
+            )
+        return httpx.Response(
+            200,
+            headers={"Set-Cookie": f"conflua_claim=claim-{seq}; Path=/; Secure"},
+            json={
+                "requestId": seq,
+                "confirmCode": "000009",
+                "status": "pending" if path == "/gate/pairing" else "approved",
+                "instanceId": instance,
+                "expiresAt": (datetime.now(UTC) + timedelta(minutes=2)).isoformat(),
+            },
+        )
+
+    async def scenario() -> None:
+        with closing(SqliteRemoteAccessStore(tmp_path / "remote.db")) as store:
+            client = RemotePeerClient(transport=httpx.MockTransport(reply), max_sessions=2)
+            peers = RemotePeerService(store, client)
+            first, second = [
+                peers.create_target(
+                    CreatePeerRequest("gate", "https://gate.example", label)
+                ).targetId
+                for label in ("pc-01", "pc-02")
+            ]
+            one = await peers.create_pairing(first, "Desktop")
+            two = await peers.create_pairing(second, "Desktop")
+            with pytest.raises(PeerError, match="rate_limited"):
+                await peers.create_pairing(first, "Desktop")
+            with pytest.raises(PeerError, match="expired"):
+                await peers.claim_pairing(second, one.requestId)
+            assert (await peers.get_pairing_status(first, one.requestId)).confirmCode == "000009"
+            for target, ticket in [(second, two), (first, one)]:
+                assert (await peers.claim_pairing(target, ticket.requestId)).hasGrant
+                assert (await peers.check_access(target))[0] == "authorized"
+
+    asyncio.run(scenario())
+
+
+def test_redirects_and_expiry(tmp_path: Path) -> None:
+    paths: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path.endswith("/access"):
+            return httpx.Response(307, headers={"Location": "https://elsewhere.example/redir"})
+        return httpx.Response(
+            201,
+            json={
+                "requestId": "ticket",
+                "instanceId": "peer-1",
+                "status": "pending",
+                "confirmCode": "000001",
+                "expiresAt": (datetime.now(UTC) + timedelta(minutes=2)).isoformat(),
+            },
+        )
+
+    async def scenario() -> None:
+        with closing(SqliteRemoteAccessStore(tmp_path / "remote.db")) as store:
+            client = RemotePeerClient(
+                transport=httpx.MockTransport(reply), session_ttl=0.01, max_sessions=1
+            )
+            target = store.create_peer(CreatePeerRequest("lan", "http://127.0.0.1"))
+            assert (await client.check_access(target))[0] == "offline"
+            assert paths == ["/lan/access"]
+            await client.create_pairing(target, "PC-A")
+            await asyncio.sleep(0.03)
+            with pytest.raises(PeerError, match="expired"):
+                await client.claim_pairing(target, "ticket")
+            await client.create_pairing(target, "PC-A")
+            client.clear()
+
+    asyncio.run(scenario())

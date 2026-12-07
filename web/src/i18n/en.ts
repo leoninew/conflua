@@ -1,4 +1,28 @@
 export default {
+  peers: {
+    switcher: "Switch host",
+    local: "This PC",
+    backLocal: "Return to this PC",
+    add: "Add a host",
+    name: "Host name",
+    optionalName: "Host name (optional)",
+    requiredName: "Enter a host name.",
+    connection: "Connection type",
+    address: "Server address",
+    invalidAddress: "Enter a server origin without a path. Gate requires HTTPS.",
+    rename: "Rename {name}",
+    remove: "Remove {name}",
+    deleteConfirm: "Remove {name} and its saved authorization from this PC?",
+    save: "Save",
+    authorized: "Paired",
+    unpaired: "Not paired",
+    revoked: "Revoked",
+    failed:
+      "Could not complete the host request. Check the address and connection, then try again.",
+    pair: "Pair with {name}",
+    codeHint: "On {name}, open Settings → Connection and approve the request showing this code.",
+    needsPairing: "Pair again to resume work on {name}.",
+  },
   remoteAccess: {
     lanTitle: "Local network access",
     gateTitle: "Public gateway",

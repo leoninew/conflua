@@ -26,6 +26,7 @@ from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.remote_access import (
     DesktopRemoteAccessRuntime,
     create_desktop_remote_access,
+    mount_remote_peers,
 )
 from conflua.bootstrap.settings import Settings
 from conflua.bootstrap.storage import open_database
@@ -250,7 +251,7 @@ def _configure_app(
                         await run_in_threadpool(database.close)
 
     app = FastAPI(title="Conflua", lifespan=lifespan)
-    if enable_local_remote_access and configured.remote_access.visible:
+    if enable_local_remote_access:
         effective_remote_root = (
             remote_user_root.resolve()
             if remote_user_root is not None
@@ -260,6 +261,8 @@ def _configure_app(
                 else user_data_root().resolve()
             )
         )
+        mount_remote_peers(app, effective_remote_root)
+    if enable_local_remote_access and configured.remote_access.visible:
         remote_runtime = create_desktop_remote_access(
             app=app,
             loop=None,

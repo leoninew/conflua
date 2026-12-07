@@ -36,6 +36,7 @@ def test_server_uses_configured_startup(
             "conflua.server:create_server_app",
             host=settings.server.host,
             port=settings.server.port,
+            timeout_graceful_shutdown=settings.server.shutdown_grace_seconds,
             reload=False,
             factory=True,
             loop="asyncio:SelectorEventLoop",
@@ -56,6 +57,10 @@ def test_development_startup_resolves_active_profile(monkeypatch: pytest.MonkeyP
     development_reload.run_development(settings, "qa")
 
     assert config.reload is True
+    assert (
+        config_factory.call_args.kwargs["timeout_graceful_shutdown"]
+        == settings.shutdown_grace_seconds
+    )
     assert reload_factory.call_args.kwargs["paths"] == [
         "src/conflua/**/*.py",
         "src/conflua/logging.yaml",

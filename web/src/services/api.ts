@@ -5,6 +5,9 @@ import type { Channel } from "@/services/channelApi";
 import type { ChangedMember } from "@/services/roomApi";
 import {
   INSTANCE_HEADER,
+  activePeerId,
+  captureRemoteTarget,
+  resolveTargetApiUrl,
   getActiveInstanceId,
   getGateInstanceId,
   getRemoteSessionGeneration,
@@ -166,30 +169,44 @@ export const apiClient = axios.create({
 });
 
 const requestRemoteTargets = new WeakMap<object, RemoteRevocationTarget>();
+const businessGenerations = new WeakMap<object, number>();
 
-apiClient.interceptors.request.use((config) => {
-  if (!isRemoteMode()) {
+apiClient.interceptors.request.use(
+  (config) => {
+    if (config.url?.startsWith("/api/")) {
+      businessGenerations.set(config, getRemoteSessionGeneration());
+      if (activePeerId.value) {
+        config.url = resolveTargetApiUrl(config.url);
+        config.headers.delete(INSTANCE_HEADER);
+        requestRemoteTargets.set(config, captureRemoteTarget());
+        return config;
+      }
+    }
+    if (!isRemoteMode()) {
+      return config;
+    }
+    const headers = axios.AxiosHeaders.from(config.headers);
+    const explicitHeader = headers.get(INSTANCE_HEADER);
+    const targetInstanceId =
+      typeof explicitHeader === "string" && explicitHeader.trim()
+        ? explicitHeader.trim()
+        : getActiveInstanceId();
+    if (!targetInstanceId) {
+      return config;
+    }
+    if (getGateInstanceId() && !headers.has(INSTANCE_HEADER)) {
+      headers.set(INSTANCE_HEADER, targetInstanceId);
+    }
+    config.headers = headers;
+    requestRemoteTargets.set(config, {
+      instanceId: targetInstanceId,
+      generation: getRemoteSessionGeneration(),
+    });
     return config;
-  }
-  const headers = axios.AxiosHeaders.from(config.headers);
-  const explicitHeader = headers.get(INSTANCE_HEADER);
-  const targetInstanceId =
-    typeof explicitHeader === "string" && explicitHeader.trim()
-      ? explicitHeader.trim()
-      : getActiveInstanceId();
-  if (!targetInstanceId) {
-    return config;
-  }
-  if (getGateInstanceId() && !headers.has(INSTANCE_HEADER)) {
-    headers.set(INSTANCE_HEADER, targetInstanceId);
-  }
-  config.headers = headers;
-  requestRemoteTargets.set(config, {
-    instanceId: targetInstanceId,
-    generation: getRemoteSessionGeneration(),
-  });
-  return config;
-});
+  },
+  undefined,
+  { synchronous: true },
+);
 
 function isPairingControlUrl(url: unknown): boolean {
   return typeof url === "string" && /^(?:https?:\/\/[^/]+)?\/(gate|lan)(\/|$)/.test(url);
@@ -197,6 +214,10 @@ function isPairingControlUrl(url: unknown): boolean {
 
 apiClient.interceptors.response.use(
   (response) => {
+    const generation = businessGenerations.get(response.config);
+    if (generation !== undefined && generation !== getRemoteSessionGeneration()) {
+      throw new ApiClientError("Workspace changed during request.", "canceled");
+    }
     if (
       response.status === 204 ||
       response.status === 205 ||

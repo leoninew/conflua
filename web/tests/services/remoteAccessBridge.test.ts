@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { desktopPeer } from "../fixtures/desktopPeer";
 
 const base = {
   config: {
@@ -52,11 +53,28 @@ describe("desktop remote access bridge", () => {
     await vi.waitFor(() => expect(bridge.snapshot.value).toEqual(base));
     expect(bridge.available.value).toBe(true);
     expect(service.useRemoteAccessBridge().snapshot.value).toEqual(base);
+    const { selectDesktopPeer } = await import("@/services/remoteContext");
+    selectDesktopPeer(desktopPeer());
+    const request = {
+      accessMode: "lan",
+      requestId: "local-pair",
+      instanceId: "pc-test",
+      deviceLabel: "Visitor",
+      fingerprint: "f",
+      confirmCode: "012345",
+      receivedAt: "2026-12-07T01:00:00Z",
+      expiresAt: "2026-12-07T01:10:00Z",
+    };
     target.pywebview.api.remote_access_get_state = vi
       .fn()
-      .mockResolvedValue({ ...base, connectionStatus: "connected" });
+      .mockResolvedValue({ ...base, pendingPairings: [request] });
+    const approve = vi.fn().mockResolvedValue(base);
+    target.pywebview.api.remote_access_approve_pairing = approve;
     target.__confluaRemoteAccessUpdated?.();
-    await vi.waitFor(() => expect(bridge.snapshot.value?.connectionStatus).toBe("connected"));
+    await vi.waitFor(() => expect(bridge.snapshot.value?.pendingPairings).toEqual([request]));
+    await bridge.approve(request.requestId);
+    expect(approve).toHaveBeenCalledWith(request.requestId);
+    expect(bridge.snapshot.value?.pendingPairings).toEqual([]);
   });
 
   it("validates complete snapshots and rejects malformed bridge replies", async () => {

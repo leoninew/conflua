@@ -6,12 +6,15 @@ import { createAppI18n } from "@/i18n";
 import { ApiClientError, HTTP_TIMEOUT_MS, apiClient, describeApiError } from "@/services/api";
 import {
   INSTANCE_HEADER,
+  activePeer,
   enableLanMode,
   enableRemoteMode,
   onRemoteRevoked,
   resetRemoteContextForTest,
+  selectDesktopPeer,
 } from "@/services/remoteContext";
 import { fetchSessionModels } from "@/services/roomApi";
+import { desktopPeer } from "../fixtures/desktopPeer";
 
 const adapterMock = vi.fn();
 let originalAdapter: typeof apiClient.defaults.adapter;
@@ -31,6 +34,46 @@ function mockResponse<T>(
 }
 
 describe("apiClient", () => {
+  it("discards a successful response after leaving and returning to the same host", async () => {
+    const peer = desktopPeer();
+    selectDesktopPeer(peer);
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) => ({
+      ...mockResponse({ rooms: [] }),
+      config,
+    }));
+    const previous = apiClient.get("/api/room");
+    selectDesktopPeer(undefined);
+    selectDesktopPeer(peer);
+    await expect(previous).rejects.toMatchObject({ kind: "canceled" });
+    await expect(apiClient.get("/api/room")).resolves.toHaveProperty("data.rooms");
+  });
+  it.each(["grant_revoked", "grant_missing"])(
+    "scopes a proxied 401 %s to its issuing session",
+    async (code) => {
+      const peer = desktopPeer();
+      selectDesktopPeer(peer);
+      const revoked = vi.fn();
+      onRemoteRevoked(revoked);
+      adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) => {
+        const response = mockResponse({ code, error: "Unauthorized", requestId: "req-peer" }, 401);
+        throw new axios.AxiosError("Unauthorized", undefined, config, undefined, response);
+      });
+      await expect(apiClient.get("/local/remote-peers")).rejects.toMatchObject({ code });
+      const stale = apiClient.get("/api/room");
+      selectDesktopPeer(undefined);
+      selectDesktopPeer(peer);
+      await expect(stale).rejects.toMatchObject({ code });
+      expect(revoked).not.toHaveBeenCalled();
+      await expect(
+        apiClient.get("/api/room?size=1", { headers: { [INSTANCE_HEADER]: "old" } }),
+      ).rejects.toMatchObject({ code });
+      const config = adapterMock.mock.lastCall![0];
+      expect(config.url).toBe("/local/remote-proxy/peer%20%2F2/api/room?size=1");
+      expect(config.headers.has(INSTANCE_HEADER)).toBe(false);
+      expect(revoked).toHaveBeenCalledOnce();
+      expect(activePeer.value?.status).toBe(code === "grant_missing" ? "unpaired" : "revoked");
+    },
+  );
   it("maps known codes and hides untrusted unknown messages", () => {
     expect(
       describeApiError(

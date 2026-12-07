@@ -1,6 +1,7 @@
 import { computed, readonly, ref } from "vue";
 
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
+import type { RemotePeerTargetView } from "@/services/remotePeersApi";
 
 export const INSTANCE_HEADER = "X-Conflua-Instance";
 export const INSTANCE_QUERY_PARAM = "instance";
@@ -21,6 +22,7 @@ export const GATE_ERROR_CODES = new Set([
 export type RemoteAuthState = "unknown" | "authorized" | "unpaired" | "revoked" | "offline";
 export type RemoteRevocationCode = "grant_revoked" | "grant_missing";
 export type RemoteRevocationTarget = {
+  peerId?: string;
   instanceId?: string;
   generation?: number;
 };
@@ -40,6 +42,9 @@ const MAX_KNOWN_INSTANCES = 20;
 
 export type AccessMode = "local" | "gate" | "lan";
 const accessMode = ref<AccessMode>("local");
+const desktopPeer = ref<RemotePeerTargetView>();
+export const activePeer = readonly(desktopPeer);
+export const activePeerId = computed(() => desktopPeer.value?.targetId);
 const remoteMode = computed(() => accessMode.value !== "local");
 const lanLabel = ref<string>();
 const instanceId = ref<string | undefined>(undefined);
@@ -68,10 +73,34 @@ export function normalizeInstanceId(value: unknown): string | undefined {
   return INSTANCE_ID_PATTERN.test(trimmed) ? trimmed : undefined;
 }
 
-export function isDesktopNative(): boolean {
-  return (
-    typeof window !== "undefined" && Boolean((window as Window & { pywebview?: unknown }).pywebview)
-  );
+export function isDesktopShell(): boolean {
+  return typeof window !== "undefined" && Boolean(window.pywebview);
+}
+
+export function isLocalTarget(): boolean {
+  return !activePeerId.value && !isRemoteMode();
+}
+
+export function selectDesktopPeer(target: RemotePeerTargetView | undefined): void {
+  if (target && isRemoteMode()) {
+    return;
+  }
+  const previous = desktopPeer.value;
+  desktopPeer.value = target;
+  if (previous?.targetId !== target?.targetId || previous?.status !== target?.status) {
+    sessionGeneration++;
+    for (const listener of instanceChangeListeners) {
+      listener(target?.targetId, previous?.targetId);
+    }
+  }
+}
+
+export function captureRemoteTarget(): RemoteRevocationTarget {
+  return {
+    peerId: activePeerId.value,
+    instanceId: getActiveInstanceId(),
+    generation: sessionGeneration,
+  };
 }
 
 function stripBasePath(pathname: string): string {
@@ -94,7 +123,7 @@ export function isRemoteEntryLocation(
     ? window.location
     : undefined,
 ): boolean {
-  if (!location || isDesktopNative()) {
+  if (!location || isDesktopShell()) {
     return false;
   }
   if (location.pathname && stripBasePath(location.pathname).replace(/\/$/, "") === "/remote") {
@@ -262,7 +291,7 @@ export function selectInstance(nextId: string | undefined, label?: string): bool
 }
 
 export function isRemoteMode(): boolean {
-  return remoteMode.value && !isDesktopNative();
+  return remoteMode.value && !isDesktopShell();
 }
 
 export function getActiveInstanceId(): string | undefined {
@@ -274,9 +303,10 @@ export function getGateInstanceId(): string | undefined {
 }
 
 export function enableLanMode(id: string, label?: string): void {
-  if (isDesktopNative()) {
+  if (isDesktopShell()) {
     return;
   }
+  selectDesktopPeer(undefined);
   accessMode.value = "lan";
   instanceId.value = id;
   lanLabel.value = label;
@@ -293,12 +323,13 @@ export function readStoredCurrentInstanceId(): string | undefined {
 }
 
 export function enableRemoteMode(preferredInstanceId?: string): void {
-  if (isDesktopNative() || accessMode.value === "lan") {
+  if (isDesktopShell() || accessMode.value === "lan") {
     return;
   }
   if (!knownInstances.value.length) {
     knownInstances.value = readKnownInstancesFromStorage();
   }
+  selectDesktopPeer(undefined);
   accessMode.value = "gate";
   if (preferredInstanceId && isValidInstanceId(preferredInstanceId)) {
     selectInstance(preferredInstanceId);
@@ -315,7 +346,7 @@ export function enableRemoteMode(preferredInstanceId?: string): void {
 }
 
 export function setGateAvailable(available: boolean): void {
-  if (isDesktopNative()) {
+  if (isDesktopShell()) {
     gateAvailable.value = false;
     accessMode.value = "local";
     return;
@@ -352,6 +383,21 @@ export function notifyRemoteRevoked(
   code: RemoteRevocationCode = "grant_revoked",
   target?: RemoteRevocationTarget,
 ): boolean {
+  if (target?.peerId || activePeerId.value) {
+    const peer = desktopPeer.value;
+    if (!peer || target?.peerId !== peer.targetId || target.generation !== sessionGeneration) {
+      return false;
+    }
+    selectDesktopPeer({
+      ...peer,
+      status: code === "grant_missing" ? "unpaired" : "revoked",
+      hasGrant: false,
+    });
+    for (const listener of revokedListeners) {
+      listener(code);
+    }
+    return true;
+  }
   if (!isRemoteMode()) {
     return false;
   }
@@ -401,15 +447,27 @@ export function appendRemoteInstanceQuery(url: URL): URL {
   return url;
 }
 
+export function resolveTargetApiUrl(path: string): string {
+  return activePeerId.value && path.startsWith("/api/")
+    ? `/local/remote-proxy/${encodeURIComponent(activePeerId.value)}${path}`
+    : path;
+}
+
+export function resolveTargetWsUrl(url: URL): URL {
+  url.pathname = resolveTargetApiUrl(url.pathname);
+  return appendRemoteInstanceQuery(url);
+}
+
 export function resolveRemoteApiUrl(rawUrl: string): string {
   const activeId = getGateInstanceId();
-  if (!activeId || !rawUrl) {
+  if ((!activeId && !activePeerId.value) || !rawUrl) {
     return rawUrl;
   }
   if (rawUrl.startsWith("/api/")) {
     const parsed = new URL(rawUrl, "http://conflua.local");
     if (parsed.origin === "http://conflua.local" && parsed.pathname.startsWith("/api/")) {
-      parsed.searchParams.set(INSTANCE_QUERY_PARAM, activeId);
+      appendRemoteInstanceQuery(parsed);
+      parsed.pathname = resolveTargetApiUrl(parsed.pathname);
       return `${parsed.pathname}${parsed.search}${parsed.hash}`;
     }
     return rawUrl;
@@ -418,7 +476,8 @@ export function resolveRemoteApiUrl(rawUrl: string): string {
     try {
       const parsed = new URL(rawUrl);
       if (parsed.origin === window.location.origin && parsed.pathname.startsWith("/api/")) {
-        parsed.searchParams.set(INSTANCE_QUERY_PARAM, activeId);
+        appendRemoteInstanceQuery(parsed);
+        parsed.pathname = resolveTargetApiUrl(parsed.pathname);
         return parsed.toString();
       }
     } catch {
@@ -433,7 +492,7 @@ export function initializeRemoteContextFromLocation(
     ? window.location
     : undefined,
 ): void {
-  if (isDesktopNative()) {
+  if (isDesktopShell()) {
     accessMode.value = "local";
     instanceId.value = undefined;
     authState.value = "unknown";
@@ -468,6 +527,7 @@ export function initializeRemoteContextFromLocation(
 }
 
 export function resetRemoteContextForTest(): void {
+  desktopPeer.value = undefined;
   accessMode.value = "local";
   lanLabel.value = undefined;
   instanceId.value = undefined;

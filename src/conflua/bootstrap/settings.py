@@ -194,6 +194,7 @@ class ServerSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     host: str = Field(min_length=1)
     port: int = Field(ge=0, le=65535)
+    shutdown_grace_seconds: int = Field(default=30, gt=0)
     reload: bool
     reload_paths: list[str] = Field(min_length=1)
 

@@ -1,0 +1,173 @@
+import logging
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import Mock
+
+import httpx2 as httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from starlette.types import Receive, Scope, Send
+from starlette.websockets import WebSocketDisconnect
+
+from conflua.bootstrap.config import load_settings
+from conflua.bootstrap.remote_access import mount_remote_peers
+from conflua.infrastructure.remote_access.peer_client import RemotePeerClient
+from conflua.interfaces.http.exception_handlers import (
+    register_exception_handlers,
+    unexpected_exception_handler,
+)
+from conflua.interfaces.http.middleware import (
+    RequestLoggingMiddleware,
+    RequestTransactionMiddleware,
+)
+
+ROOT = "/local/remote-peers"
+
+
+def test_management_contract_and_secret_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    secret = "test-issued-peer-grant"
+    expires = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
+    pairing_ticket = {
+        "requestId": "req-001",
+        "confirmCode": "000007",
+        "status": "pending",
+        "instanceId": "work-pc",
+        "expiresAt": expires,
+    }
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        match (request.method, request.url.path):
+            case "GET", "/lan/access":
+                state = "authorized" if "authorization" in request.headers else "unpaired"
+                return httpx.Response(200, json={"state": state, "instanceId": "work-pc"})
+            case "POST", "/lan/pairing":
+                return httpx.Response(201, json=pairing_ticket)
+            case "GET", "/lan/pairing/req-001":
+                return httpx.Response(200, json={**pairing_ticket, "status": "approved"})
+            case "POST", "/lan/pairing/req-001/claim":
+                assert request.headers["X-Conflua-Claim-Format"] == "token"
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "claimed",
+                        "instanceId": "work-pc",
+                        "grantId": "grant-001",
+                        "grantToken": secret,
+                    },
+                )
+            case _:
+                pytest.fail(f"Unexpected upstream request: {request.method} {request.url.path}")
+
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.RemotePeerClient",
+        lambda: RemotePeerClient(transport=httpx.MockTransport(upstream)),
+    )
+    app = FastAPI()
+    mount_remote_peers(app, tmp_path)
+    register_exception_handlers(app)
+    app.state.config = load_settings().to_app_config()
+    app.state.logger = logging.getLogger(__name__)
+    app.add_middleware(RequestLoggingMiddleware, exception_handler=unexpected_exception_handler)
+    transaction = Mock(side_effect=AssertionError("unexpected business database transaction"))
+    app.add_middleware(RequestTransactionMiddleware, transaction_factory=transaction)
+    caplog.set_level(logging.DEBUG)
+    with TestClient(app, headers={"Origin": "http://[::1]:9000"}) as client:
+        created = client.post(ROOT, json={"mode": "lan", "baseUrl": "http://pc.local"})
+        assert created.status_code == 201
+        target = created.json()
+        assert set(target) == {
+            "targetId",
+            "label",
+            "mode",
+            "baseUrl",
+            "instanceId",
+            "grantId",
+            "hasGrant",
+            "status",
+            "createdAt",
+            "updatedAt",
+            "lastUsedAt",
+        }
+        path = f"{ROOT}/{target['targetId']}"
+        assert target["status"] == "unpaired" and target["hasGrant"] is False
+        assert client.get(ROOT).json() == {"targets": [target]}
+        renamed = client.patch(path, json={"label": "Office"})
+        assert renamed.status_code == 200 and renamed.json()["label"] == "Office"
+        assert client.get(f"{path}/access").json()["state"] == "unpaired"
+        pairing = client.post(f"{path}/pairing")
+        assert pairing.status_code == 201
+        ticket = pairing.json()
+        assert set(ticket) == set(pairing_ticket)
+        assert ticket["confirmCode"] == "000007" and ticket["status"] == "pending"
+        assert datetime.fromisoformat(ticket["expiresAt"]) == datetime.fromisoformat(expires)
+        ticket_path = f"{path}/pairing/{ticket['requestId']}"
+        poll = client.get(ticket_path)
+        assert poll.status_code == 200 and poll.json() == {**ticket, "status": "approved"}
+        claim = client.post(f"{ticket_path}/claim")
+        assert claim.status_code == 200
+        saved = claim.json()["target"]
+        assert claim.json() == {"status": "claimed", "target": saved}
+        assert set(saved) == set(target) and saved["hasGrant"] and saved["grantId"] == "grant-001"
+        assert saved["instanceId"] == "work-pc" and saved["status"] == "authorized"
+        access = client.get(f"{path}/access")
+        assert access.status_code == 200 and access.json()["state"] == "authorized"
+        listed = client.get(ROOT)
+        assert listed.json() == {"targets": [access.json()["target"]]}
+        invalid = client.patch(path, json={"label": "Office", "grantToken": secret})
+        assert invalid.status_code == 422
+        for response in (claim, access, listed, invalid):
+            assert secret not in response.text and "grantToken" not in response.text
+            assert "set-cookie" not in response.headers
+        deleted = client.delete(path)
+        assert deleted.status_code == 204 and not deleted.content
+        assert client.get(ROOT).json() == {"targets": []}
+        missing = client.get(f"{path}/access")
+        assert missing.status_code == 404 and missing.json()["code"] == "peer_not_found"
+        assert client.get("/local/remote-proxy/target/api/app").status_code == 404
+    assert ROOT in caplog.text and secret not in caplog.text and "grantToken" not in caplog.text
+    transaction.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "remote, host, origin",
+    [
+        (True, "127.0.0.1", "http://localhost"),
+        (False, "192.168.0.5", "http://localhost"),
+        (False, "::1", "https://example.org"),
+    ],
+)
+def test_guards_precede_routing_and_body_validation(
+    tmp_path: Path, remote: bool, host: str, origin: str
+) -> None:
+    app = FastAPI()
+    mount_remote_peers(app, tmp_path)
+
+    async def ingress(scope: Scope, receive: Receive, send: Send) -> None:
+        await app({**scope, "conflua_remote": remote}, receive, send)
+
+    with TestClient(ingress, client=(host, 12345), headers={"Origin": origin}) as client:
+        requests = [
+            ("POST", ROOT),
+            ("PATCH", f"{ROOT}/one"),
+            ("DELETE", f"{ROOT}/one"),
+            ("POST", f"{ROOT}/one/pairing"),
+            ("POST", f"{ROOT}/one/pairing/two/claim"),
+            ("POST", "/local/remote-proxy/one/api/app"),
+        ]
+        if remote or host != "::1":
+            requests.extend(
+                [("GET", ROOT), ("GET", f"{ROOT}/one/access"), ("GET", f"{ROOT}/one/pairing/two")]
+            )
+        for method, url in requests:
+            response = client.request(method, url)
+            assert response.status_code == 403
+            assert response.json()["requestId"] == response.headers["X-Request-Id"]
+        with (
+            pytest.raises(WebSocketDisconnect) as closed,
+            client.websocket_connect("/local/remote-proxy/one/api/event/stream"),
+        ):
+            pytest.fail("guard accepted WebSocket handshake")
+        assert closed.value.code == 4403

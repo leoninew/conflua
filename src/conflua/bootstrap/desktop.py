@@ -46,6 +46,7 @@ from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.remote_access import (
     DesktopRemoteAccessBridge,
     create_desktop_remote_access,
+    mount_remote_peers,
 )
 from conflua.bootstrap.settings import Settings
 from conflua.infrastructure.persistence.dependencies import create_repository_scope
@@ -117,6 +118,7 @@ class LocalApiServer:
         *,
         app_factory: AppFactory = build_app,
         preferences_service: PreferencesService | None = None,
+        remote_user_root: Path | None = None,
     ) -> None:
         self.settings = settings
         self.static_directory = static_directory
@@ -130,6 +132,9 @@ class LocalApiServer:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._on_loop_shutdown: Callable[[], Awaitable[None]] | None = None
         self.preferences_service = preferences_service
+        self.remote_user_root = remote_user_root or (
+            settings.data.directory if settings.profile == "dev" else user_data_root()
+        )
 
     @property
     def app(self) -> FastAPI | None:
@@ -191,12 +196,14 @@ class LocalApiServer:
                 ),
             )
             if self._app is not None:
+                mount_remote_peers(self._app, self.remote_user_root)
                 self._wrap_app_lifespan(self._app)
             self._server = uvicorn.Server(
                 uvicorn.Config(
                     self._app,
                     host="127.0.0.1",
                     port=port,
+                    timeout_graceful_shutdown=runtime_settings.server.shutdown_grace_seconds,
                     loop="asyncio:SelectorEventLoop",
                     log_config=None,
                     access_log=False,
@@ -629,6 +636,7 @@ def run_desktop(
             static_directory,
             app_factory=app_factory,
             preferences_service=preferences,
+            remote_user_root=state_root,
         ) as api_server,
     ):
         write_runtime_endpoint(active_user_root, api_server.url)

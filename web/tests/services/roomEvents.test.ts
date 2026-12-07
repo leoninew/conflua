@@ -3,12 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClientError } from "@/services/api";
 import {
   enableRemoteMode,
+  activePeer,
+  selectDesktopPeer,
   enableLanMode,
   onRemoteRevoked,
   resetRemoteContextForTest,
 } from "@/services/remoteContext";
 import { fetchRoomEvents } from "@/services/roomApi";
 import { subscribeRoomEvents } from "@/services/roomEvents";
+import { desktopPeer } from "../fixtures/desktopPeer";
 
 vi.mock("@/services/roomApi", () => ({
   fetchRoomEvents: vi.fn(),
@@ -152,13 +155,17 @@ describe("roomEvents remote mode & revocation", () => {
   });
 
   it.each([
+    { code: 4401, reason: "", mode: "peer" },
     { code: 4401, reason: "", mode: "lan" },
     { code: 4401, reason: "", mode: "gate" },
     { code: 1008, reason: "grant_revoked", mode: "gate" },
   ])(
     "stops $mode immediately on WS close $code with reason '$reason'",
     async ({ mode, ...close }) => {
-      if (mode === "lan") {
+      if (mode === "peer") {
+        fakeWindow.location.href = "http://127.0.0.1:8100/";
+        selectDesktopPeer(desktopPeer());
+      } else if (mode === "lan") {
         enableLanMode("pc-home-01");
       } else {
         enableRemoteMode("pc-home-01");
@@ -176,6 +183,12 @@ describe("roomEvents remote mode & revocation", () => {
       await vi.advanceTimersByTimeAsync(0);
 
       FakeWebSocket.instances[0].onclose?.(close as CloseEvent);
+      if (mode === "peer") {
+        expect(FakeWebSocket.instances[0].url.href).toBe(
+          "ws://127.0.0.1:8100/local/remote-proxy/peer%20%2F2/api/channel/ch-1/event/stream?after_event_id=5",
+        );
+        expect(activePeer.value?.status).toBe("revoked");
+      }
       expect(FakeWebSocket.instances[0].url.searchParams.has("instance")).toBe(mode === "gate");
 
       expect(revokedCodes).toEqual(["grant_revoked"]);

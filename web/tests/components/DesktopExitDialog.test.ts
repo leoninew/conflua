@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { effectScope } from "vue";
+import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
+import { desktopPeer } from "../fixtures/desktopPeer";
 
 import {
   DEFAULT_EXIT_FORCE_TIMEOUT_MS,
@@ -12,6 +14,7 @@ import {
 
 describe("DesktopExitDialog and desktopExit bridge", () => {
   afterEach(() => {
+    resetRemoteContextForTest();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -89,6 +92,7 @@ describe("DesktopExitDialog and desktopExit bridge", () => {
       const dialog = scope.run(() => useDesktopExitDialog())!;
       dialog.mount();
 
+      selectDesktopPeer(desktopPeer());
       expect(win.__confluaRequestDesktopExit?.({ activeSessionCount: 2 })).toBe(true);
       expect(dialog.open.value).toBe(true);
       expect(dialog.activeSessionCount.value).toBe(2);

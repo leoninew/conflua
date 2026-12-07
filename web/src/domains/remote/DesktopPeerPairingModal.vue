@@ -1,0 +1,125 @@
+<template>
+  <AppDialog
+    open
+    :busy="false"
+    :title="t('peers.pair', { name: target.label })"
+    @close="leave(false)"
+  >
+    <p v-if="target.status === 'revoked'">{{ t("remote.revokedNotice") }}</p>
+    <p>{{ t("peers.codeHint", { name: target.label }) }}</p>
+    <section aria-live="polite" class="peer-ticket">
+      <template v-if="ticket"
+        ><span>{{ t("remote.confirmCodeLabel") }}</span
+        ><code>{{ ticket.confirmCode }}</code></template
+      >
+      <span v-if="!error">{{
+        t(
+          ticket
+            ? ticket.status === "approved"
+              ? "remote.claimingAccess"
+              : "remote.waitingApproval"
+            : "remote.requestingPairing",
+        )
+      }}</span>
+      <p v-else role="alert">{{ translateMessage(error) }}</p>
+    </section>
+    <div class="dialog-actions">
+      <AppButton variant="secondary" @click="leave(true)">{{ t("peers.backLocal") }}</AppButton>
+      <AppButton v-if="error" @click="start">{{ t("remote.requestAgain") }}</AppButton>
+    </div>
+  </AppDialog>
+</template>
+
+<script setup lang="ts">
+  import { onMounted, onScopeDispose, ref } from "vue";
+  import { useI18n } from "vue-i18n";
+  import AppDialog from "@/components/AppDialog.vue";
+  import AppButton from "@/components/AppButton.vue";
+  import { translateMessage, type MessageDescriptor } from "@/i18n";
+  import { describeApiError } from "@/services/api";
+  import type { PairingTicket } from "@/services/pairingApi";
+  import {
+    claimPeerPairing,
+    pollPeerPairing,
+    requestPeerPairing,
+    type RemotePeerTargetView,
+  } from "@/services/remotePeersApi";
+
+  const props = defineProps<{ target: RemotePeerTargetView }>();
+  const emit = defineEmits<{ select: [target: RemotePeerTargetView | undefined]; close: [] }>();
+  const { t } = useI18n();
+  const ticket = ref<PairingTicket>();
+  const error = ref<MessageDescriptor>();
+  let controller: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function stop() {
+    controller?.abort();
+    clearTimeout(timer);
+  }
+  function leave(local: boolean) {
+    stop();
+    if (local) {
+      emit("select", undefined);
+    } else {
+      emit("close");
+    }
+  }
+  function start() {
+    stop();
+    controller = new AbortController();
+    ticket.value = undefined;
+    error.value = undefined;
+    const { signal } = controller;
+    const id = props.target.targetId;
+    async function refresh(previous?: PairingTicket) {
+      try {
+        const next = previous
+          ? await pollPeerPairing(id, previous.requestId, signal)
+          : await requestPeerPairing(id, signal);
+        if (signal.aborted) {
+          return;
+        }
+        ticket.value = next;
+        if (next.status === "approved") {
+          const target = await claimPeerPairing(id, next.requestId, signal);
+          if (!signal.aborted) {
+            emit("select", target);
+          }
+        } else if (next.status === "rejected") {
+          error.value = { key: "remote.rejectedNotice" };
+        } else if (next.status === "offline") {
+          error.value = { key: "remote.offlineNotice", params: { instanceId: props.target.label } };
+        } else if (next.status === "expired" || Date.parse(next.expiresAt) <= Date.now()) {
+          error.value = { key: "remote.expiredNotice" };
+        } else {
+          timer = setTimeout(() => void refresh(next), 1500);
+        }
+      } catch (caught) {
+        if (!signal.aborted) {
+          error.value = describeApiError(caught, "peers.failed");
+        }
+      }
+    }
+    void refresh();
+  }
+  onMounted(start);
+  onScopeDispose(stop);
+</script>
+
+<style scoped>
+  .peer-ticket {
+    display: grid;
+    justify-items: center;
+    gap: 8px;
+    padding: 16px;
+    margin-block: 12px;
+    background: hsl(var(--muted));
+    border-radius: 8px;
+  }
+  code {
+    font-size: 1.75rem;
+    letter-spacing: 0.2em;
+    font-variant-numeric: tabular-nums;
+  }
+</style>

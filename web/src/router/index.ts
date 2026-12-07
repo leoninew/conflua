@@ -19,8 +19,9 @@ import RoomPage from "@/domains/room/RoomPage.vue";
 import SettingsPage from "@/domains/settings/SettingsPage.vue";
 import {
   INSTANCE_QUERY_PARAM,
+  activePeerId,
   getActiveInstanceId,
-  isDesktopNative,
+  isDesktopShell,
   isRemotePath,
   isValidInstanceId,
   onRemoteRevoked,
@@ -66,7 +67,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
   const remote = useRemoteContext();
 
   appRouter.beforeEach(async (to) => {
-    if (isDesktopNative()) {
+    if (isDesktopShell()) {
       if (to.name === "remote-picker" || to.name === "remote-pair") {
         return { name: "room", replace: true };
       }
@@ -174,6 +175,9 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
   });
 
   return onRemoteRevoked(() => {
+    if (activePeerId.value) {
+      return;
+    }
     const current = appRouter.currentRoute.value;
     if (!current.name || current.name === "remote-pair" || current.name === "remote-picker") {
       return;

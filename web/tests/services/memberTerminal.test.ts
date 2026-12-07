@@ -14,9 +14,12 @@ import {
 } from "@/services/memberTerminal";
 import {
   enableRemoteMode,
+  activePeer,
+  selectDesktopPeer,
   onRemoteRevoked,
   resetRemoteContextForTest,
 } from "@/services/remoteContext";
+import { desktopPeer } from "../fixtures/desktopPeer";
 
 class FakeSocket implements MemberTerminalSocket {
   binaryType: BinaryType = "blob";
@@ -59,6 +62,39 @@ class FakeSocket implements MemberTerminalSocket {
 }
 
 describe("memberTerminal service", () => {
+  it("closes the old peer terminal and applies 4401 only to the active connection", () => {
+    const sockets: FakeSocket[] = [];
+    const client = createMemberTerminalClient(
+      { roomId: "room", channelId: "ch", memberId: "member" },
+      {},
+      {
+        baseUrl: "http://127.0.0.1/",
+        createSocket: (url) => {
+          const socket = new FakeSocket(url);
+          sockets.push(socket);
+          return socket;
+        },
+      },
+    );
+    try {
+      selectDesktopPeer(desktopPeer());
+      client.connect();
+      expect(sockets[0].url).toBe(
+        "ws://127.0.0.1/local/remote-proxy/peer%20%2F2/api/channel/ch/member/member/terminal/stream",
+      );
+      const oldClose = sockets[0].onclose;
+      selectDesktopPeer(desktopPeer({ targetId: "other" }));
+      client.connect();
+      expect(sockets[0].closeCalls).toBe(1);
+      oldClose?.({ code: 4401 } as CloseEvent);
+      expect(activePeer.value?.status).toBe("authorized");
+      sockets[1].emitClose(4401);
+      expect(activePeer.value?.status).toBe("revoked");
+    } finally {
+      client.close();
+      resetRemoteContextForTest();
+    }
+  });
   it("builds ws and wss URLs with encoded channel and member IDs", () => {
     expect(
       buildMemberTerminalUrl("room-1", "ch/1", "member/a b", "http://localhost:9080/rooms/1"),

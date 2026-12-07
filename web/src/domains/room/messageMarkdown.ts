@@ -1,7 +1,7 @@
 import MarkdownIt from "markdown-it";
 import { skillAt } from "@/domains/room/inlineSkills";
 import { skillIcon } from "@/domains/room/skillIcon";
-import { resolveRemoteApiUrl } from "@/services/remoteContext";
+import { isDesktopShell, resolveRemoteApiUrl } from "@/services/remoteContext";
 import type { CapabilityReference, SkillReference } from "@/services/roomApi";
 
 type MessageEnvironment = {
@@ -12,6 +12,13 @@ type MessageEnvironment = {
 };
 
 const markdown = new MarkdownIt({ breaks: true });
+markdown.renderer.rules.link_open = (tokens, index, options, _environment, renderer) => {
+  if (isDesktopShell()) {
+    tokens[index].attrSet("target", "_blank");
+    tokens[index].attrSet("rel", "noopener noreferrer");
+  }
+  return renderer.renderToken(tokens, index, options);
+};
 const renderImage = markdown.renderer.rules.image!;
 markdown.renderer.rules.image = (tokens, index, options, environment, renderer) => {
   const src = tokens[index].attrGet("src");

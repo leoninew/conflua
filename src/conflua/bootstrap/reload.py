@@ -62,6 +62,7 @@ def run_development(settings: ServerSettings, profile: str) -> None:
         "conflua.server:create_server_app",
         host=settings.host,
         port=settings.port,
+        timeout_graceful_shutdown=settings.shutdown_grace_seconds,
         factory=True,
         loop="asyncio:SelectorEventLoop",
         access_log=False,

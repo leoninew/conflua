@@ -2,9 +2,8 @@ import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from
 
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
 import {
-  appendRemoteInstanceQuery,
-  getActiveInstanceId,
-  getRemoteSessionGeneration,
+  resolveTargetWsUrl,
+  captureRemoteTarget,
   notifyRemoteRevoked,
   onRemoteInstanceChange,
   onRemoteRevoked,
@@ -282,8 +281,7 @@ export function buildMemberTerminalUrl(
   );
   const url = new URL(path, originBase);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  appendRemoteInstanceQuery(url);
-  return url.toString();
+  return resolveTargetWsUrl(url).toString();
 }
 
 function parseControlFrame(
@@ -371,10 +369,7 @@ export function createMemberTerminalClient(
     detachAndCloseSocket(activeSocket);
     activeSocket = undefined;
 
-    const remoteTarget: RemoteRevocationTarget = {
-      instanceId: getActiveInstanceId(),
-      generation: getRemoteSessionGeneration(),
-    };
+    const remoteTarget = captureRemoteTarget();
     const url = buildMemberTerminalUrl(
       target.roomId,
       target.channelId,

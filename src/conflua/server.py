@@ -36,6 +36,7 @@ def main() -> None:
         "conflua.server:create_server_app",
         host=server.host,
         port=server.port,
+        timeout_graceful_shutdown=server.shutdown_grace_seconds,
         reload=server.reload,
         factory=True,
         # Windows Proactor socket resets can prevent Server.wait_closed() from finishing.

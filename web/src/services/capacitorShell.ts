@@ -1,4 +1,4 @@
-import { isDesktopNative } from "@/services/remoteContext";
+import { isDesktopShell } from "@/services/remoteContext";
 
 declare global {
   interface Window {
@@ -7,7 +7,7 @@ declare global {
 }
 
 function androidShell() {
-  if (typeof window === "undefined" || isDesktopNative()) {
+  if (typeof window === "undefined" || isDesktopShell()) {
     return undefined;
   }
   return window.__confluaAndroidShell;

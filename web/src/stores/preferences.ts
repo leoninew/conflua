@@ -19,7 +19,11 @@ import type {
   PreferencesUpdate,
   ThemePreference,
 } from "@/services/preferencesApi";
-import { getActiveInstanceId, readStoredCurrentInstanceId } from "@/services/remoteContext";
+import {
+  activePeerId,
+  getActiveInstanceId,
+  readStoredCurrentInstanceId,
+} from "@/services/remoteContext";
 import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import { useSessionModelsStore } from "@/stores/sessionModels";
@@ -53,7 +57,10 @@ function detectDefaultLanguage(): ResolvedLanguage {
   return "en";
 }
 
-function readCachedAppearance(): { theme: ThemePreference; resolvedLanguage: ResolvedLanguage } {
+function readCachedAppearance(restoreLastInstance = false): {
+  theme: ThemePreference;
+  resolvedLanguage: ResolvedLanguage;
+} {
   const defaultLanguage = detectDefaultLanguage();
   try {
     const storage = browserStorage();
@@ -62,7 +69,7 @@ function readCachedAppearance(): { theme: ThemePreference; resolvedLanguage: Res
     }
     const primaryKey = appCacheKey("appearance");
     let cached = readJSON<CachedAppearance | null>(storage, primaryKey, null);
-    if (!cached && !getActiveInstanceId()) {
+    if (!cached && restoreLastInstance && !activePeerId.value && !getActiveInstanceId()) {
       const storedInstanceId = readStoredCurrentInstanceId();
       if (storedInstanceId) {
         const remoteKey = `conflua:i:${encodeURIComponent(storedInstanceId)}:app:appearance`;
@@ -133,7 +140,7 @@ function agentsMatchUpdate(
 }
 
 export const usePreferencesStore = defineStore("preferences", () => {
-  const cachedAppearance = readCachedAppearance();
+  const cachedAppearance = readCachedAppearance(true);
   const language = ref<LanguagePreference>("system");
   const resolvedLanguage = ref<ResolvedLanguage>(cachedAppearance.resolvedLanguage);
   const theme = ref<ThemePreference>(cachedAppearance.theme);

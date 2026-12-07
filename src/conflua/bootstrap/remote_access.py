@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from collections.abc import Callable, MutableMapping
-from contextlib import suppress
+from collections.abc import AsyncIterator, Callable, MutableMapping
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from fastapi import APIRouter, FastAPI
 
 from conflua.application.dto.remote_access import (
     DeviceGrant,
@@ -16,6 +18,8 @@ from conflua.application.dto.remote_access import (
     SaveLanConfigRequest,
     SaveRemoteConfigRequest,
 )
+from conflua.application.dto.remote_peers import PeerError
+from conflua.application.remote_access.peer_service import RemotePeerService
 from conflua.application.remote_access.service import (
     RemoteAccessService,
     generate_instance_id,
@@ -37,10 +41,43 @@ from conflua.infrastructure.remote_access.lan_gate import (
 )
 from conflua.infrastructure.remote_access.lan_listener import LanAccessListener
 from conflua.infrastructure.remote_access.lan_network import active_lan_interfaces
+from conflua.infrastructure.remote_access.peer_client import RemotePeerClient
+from conflua.infrastructure.remote_access.peer_proxy import RemotePeerProxy
 from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 from conflua.infrastructure.remote_access.tunnel import ConnectFn, RemoteAccessTunnelClient
+from conflua.interfaces.http.local_peer_guard import LocalPeerGuard
+from conflua.interfaces.http.local_remote_peers import peer_error
+from conflua.interfaces.http.local_remote_peers import router as peer_router
+from conflua.interfaces.http.local_remote_proxy import router as proxy_router
 
 logger = logging.getLogger("conflua.desktop.remote_access")
+
+
+def mount_remote_peers(app: FastAPI, user_root: Path) -> None:
+    @asynccontextmanager
+    async def lifespan(server: FastAPI) -> AsyncIterator[None]:
+        store = await asyncio.to_thread(create_remote_access_store, user_root / "remote_access.db")
+        client = RemotePeerClient()
+        try:
+            peers = RemotePeerService(store, client)
+            server.state.remote_peers = peers
+            proxy = RemotePeerProxy(peers)
+            server.state.remote_proxy = proxy
+            try:
+                yield
+            finally:
+                await proxy.aclose()
+        finally:
+            client.clear()
+            await asyncio.to_thread(store.close)
+
+    router = APIRouter(lifespan=lifespan)
+    router.include_router(peer_router)
+    router.include_router(proxy_router)
+    app.include_router(router)
+    app.exception_handler(PeerError)(peer_error)
+    app.add_middleware(LocalPeerGuard)
+
 
 _REMOTE_ACCESS_UPDATED_SCRIPT = (
     "window.__confluaRemoteAccessUpdated && window.__confluaRemoteAccessUpdated()"
