@@ -202,6 +202,7 @@ def _configure_app(
     )
     if runtime_router is not None:
         runtime_router.set_activity_callback(presence_runner.request_refresh)
+        runtime_router.set_reconnect_callback(presence_runner.request_full_refresh)
     delivery_runner = create_delivery_runner(
         database,
         queue,

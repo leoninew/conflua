@@ -24,6 +24,7 @@ from conflua.application.runtimes.ports import (
     ActivityCallbackSupport,
     AgentRuntimeAdapter,
     ExternalQueueSupport,
+    ReconnectCallbackSupport,
     SubmissionReceipt,
     as_external_queue,
 )
@@ -200,6 +201,7 @@ class RuntimeRouter:
         thread_ids: Sequence[str],
         *,
         cancelled: Callable[[], bool] | None = None,
+        include_offline: bool = True,
     ) -> dict[str, SessionInfo | Exception]:
         if not thread_ids or (cancelled is not None and cancelled()):
             return {}
@@ -207,7 +209,13 @@ class RuntimeRouter:
         for runtime, ids in self._resolve_batch(thread_ids).items():
             if cancelled is not None and cancelled():
                 return results
-            outcomes = self._adapters[runtime].inspect_sessions(ids, cancelled=cancelled)
+            try:
+                outcomes = self._adapters[runtime].inspect_sessions(
+                    ids, cancelled=cancelled, include_offline=include_offline
+                )
+            except Exception as exc:
+                results.update(dict.fromkeys(ids, exc))
+                continue
             for sid, outcome in outcomes.items():
                 if isinstance(outcome, SessionInfo):
                     self.register(outcome.id, outcome.runtime)
@@ -304,6 +312,11 @@ class RuntimeRouter:
         return self._adapter_for_session(thread_id).list_mcp_servers(thread_id)
 
     # -- Lifecycle ---------------------------------------------------------
+
+    def set_reconnect_callback(self, callback: Callable[[], None] | None) -> None:
+        for adapter in self._adapters.values():
+            if isinstance(adapter, ReconnectCallbackSupport):
+                adapter.set_reconnect_callback(callback)
 
     def set_activity_callback(self, callback: Callable[[str], None] | None) -> None:
         for adapter in self._adapters.values():

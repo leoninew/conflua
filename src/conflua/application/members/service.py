@@ -193,6 +193,7 @@ class MemberService:
         *,
         runtime: AgentRuntime | None = None,
         missing_sessions: frozenset[str] = frozenset(),
+        inspected_ids: frozenset[str] | None = None,
     ) -> None:
         """Refresh session metadata without changing member names or bindings."""
         by_id = {info.id: info for info in sessions}
@@ -209,6 +210,8 @@ class MemberService:
                 else {}
             )
             for member_id, session_id in active_bindings.items():
+                if inspected_ids is not None and session_id not in inspected_ids:
+                    continue
                 info = by_id.get(session_id)
                 session_runtime = stored_runtimes.get(session_id)
                 if runtime is not None and info is None and session_runtime != runtime:
@@ -947,30 +950,23 @@ class MemberService:
     def _inspect_sessions_presence(
         self,
         session_ids: Sequence[str],
-        logger: logging.Logger,
         cancelled: Callable[[], bool],
-    ) -> tuple[list[SessionInfo], frozenset[str]]:
+        *,
+        include_offline: bool,
+    ) -> dict[str, SessionInfo | Exception]:
         try:
-            outcomes = self.driver.inspect_sessions(session_ids, cancelled=cancelled)
-        except Exception as exc:
-            outcomes = {session_id: exc for session_id in session_ids}
-        if cancelled():
-            return [], frozenset()
-        sessions: list[SessionInfo] = []
-        missing: set[str] = set()
-        for session_id in session_ids:
-            outcome = outcomes.get(
-                session_id,
-                SessionUnavailableError(
-                    "Codex 未返回会话状态", code="session_metadata_unavailable"
-                ),
+            outcomes = self.driver.inspect_sessions(
+                session_ids, cancelled=cancelled, include_offline=include_offline
             )
-            info = self._record_presence_result(session_id, outcome, logger)
-            if info is not None:
-                sessions.append(info)
-            elif isinstance(outcome, SessionNotFoundError):
-                missing.add(session_id)
-        return sessions, frozenset(missing)
+        except Exception as exc:
+            return dict.fromkeys(session_ids, exc)
+        if include_offline:
+            for session_id in session_ids:
+                if session_id not in outcomes:
+                    outcomes[session_id] = SessionUnavailableError(
+                        "运行时未返回会话状态", code="session_metadata_unavailable"
+                    )
+        return outcomes
 
     def refresh_session_presence(self, session_id: str, logger: logging.Logger) -> None:
         observed_at = datetime.now(UTC)
@@ -1016,7 +1012,9 @@ class MemberService:
                     if session_changed:
                         record_session_change(repos, room_id, session_id)
 
-    def refresh_presence(self, logger: logging.Logger, cancelled: Callable[[], bool]) -> None:
+    def refresh_presence(
+        self, logger: logging.Logger, cancelled: Callable[[], bool], *, full: bool = True
+    ) -> None:
         with self.scope.read() as repos:
             bindings = [
                 (room_id, channel_id, session_id)
@@ -1024,15 +1022,36 @@ class MemberService:
                     repos
                 )
             ]
+            presences = repos.members.active_binding_presences() if bindings and not full else {}
         if not bindings or cancelled():
             return
         session_ids = list(dict.fromkeys(session_id for _, _, session_id in bindings))
-        sessions, missing_sessions = self._inspect_sessions_presence(session_ids, logger, cancelled)
-        if cancelled():
+        outcomes = self._inspect_sessions_presence(session_ids, cancelled, include_offline=full)
+        if not full and not cancelled():
+            stale_ids = [
+                sid
+                for sid in session_ids
+                if sid not in outcomes and presences.get(sid, set()) - {"offline"}
+            ]
+            if stale_ids:
+                outcomes.update(
+                    self._inspect_sessions_presence(stale_ids, cancelled, include_offline=True)
+                )
+        if cancelled() or not outcomes:
             return
+        sessions: list[SessionInfo] = []
+        missing: set[str] = set()
+        for session_id, outcome in outcomes.items():
+            info = self._record_presence_result(session_id, outcome, logger)
+            if info is not None:
+                sessions.append(info)
+            elif isinstance(outcome, SessionNotFoundError):
+                missing.add(session_id)
+        inspected_ids = frozenset(outcomes)
+        missing_sessions = frozenset(missing)
         observed_at = datetime.now(UTC)
         for room_id, channel_id in dict.fromkeys(
-            (room_id, channel_id) for room_id, channel_id, _ in bindings
+            (room_id, channel_id) for room_id, channel_id, sid in bindings if sid in inspected_ids
         ):
             if cancelled():
                 return
@@ -1044,5 +1063,9 @@ class MemberService:
                 observation_checkpoint=self._observation_checkpoint,
             )
             service.record_observations(
-                room_id, sessions, observed_at, missing_sessions=missing_sessions
+                room_id,
+                sessions,
+                observed_at,
+                missing_sessions=missing_sessions,
+                inspected_ids=inspected_ids,
             )

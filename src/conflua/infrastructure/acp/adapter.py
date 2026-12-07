@@ -4,7 +4,7 @@ import base64
 import hashlib
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Lock
 from time import monotonic
@@ -351,12 +351,23 @@ class AcpRuntimeAdapter:
             result[sid] = info
         return list(result.values())
 
-    def find_session(self, session_id: str) -> SessionInfo | None:
+    def _worker_presence(self, session_id: str) -> SessionInfo | None:
         with self._lock:
             worker = self._workers.get(session_id)
-        live = self._live_snapshot(worker)
-        if live is not None:
-            return live
+            if worker is None:
+                return None
+            info = worker.snapshot()
+            if info.status != "unavailable":
+                return info
+            del self._workers[session_id]
+            self._worker_launch_keys.pop(session_id, None)
+        worker.close(close_remote=False)
+        return replace(info, status="offline")
+
+    def find_session(self, session_id: str) -> SessionInfo | None:
+        info = self._worker_presence(session_id)
+        if info is not None:
+            return info
         summary = self._find_summary(session_id)
         if summary is None:
             return None
@@ -485,19 +496,18 @@ class AcpRuntimeAdapter:
         session_ids: Sequence[str],
         *,
         cancelled: Callable[[], bool] | None = None,
+        include_offline: bool = True,
     ) -> dict[str, SessionInfo | Exception]:
         unique_ids = list(dict.fromkeys(session_ids))
         if not unique_ids or (cancelled is not None and cancelled()):
             return {}
         results: dict[str, SessionInfo | Exception] = {}
         missing: list[str] = []
-        with self._lock:
-            workers = dict(self._workers)
         for sid in unique_ids:
-            live = self._live_snapshot(workers.get(sid))
-            if live is not None:
-                results[sid] = live
-            else:
+            info = self._worker_presence(sid)
+            if info is not None:
+                results[sid] = info
+            elif include_offline:
                 missing.append(sid)
         if not missing or (cancelled is not None and cancelled()):
             return results

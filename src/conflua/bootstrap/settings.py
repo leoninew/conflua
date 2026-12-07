@@ -149,7 +149,7 @@ class TerminalSettings(BaseModel):
 
 class DispatchSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    presence_interval_seconds: float = Field(default=5.0, gt=0, le=300)
+    presence_interval_seconds: float = Field(default=30.0, gt=0, le=300)
     observation_checkpoint_seconds: int = Field(default=30, ge=1, le=3600)
     retry_base_seconds: int = Field(default=1, ge=1, le=60)
     retry_max_seconds: int = Field(default=30, ge=1, le=600)

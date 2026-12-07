@@ -6,6 +6,7 @@ import threading
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -86,6 +87,7 @@ def test_persistent_proxy_rpc_multiplexes_calls_drains_notifications_and_replies
     transport = FakeTransport(ws)
     activity_events: list[str] = []
     activity_ready = threading.Event()
+    disconnected = Mock()
 
     def on_activity(thread_id: str) -> None:
         activity_events.append(thread_id)
@@ -122,6 +124,7 @@ def test_persistent_proxy_rpc_multiplexes_calls_drains_notifications_and_replies
         ["codex", "app-server", "proxy"],
         5.0,
         on_activity_change=on_activity,
+        on_disconnect=disconnected,
         transport_factory=lambda _cmd, _timeout: transport,  # type: ignore[arg-type,return-value]
     )
     client.start()
@@ -150,12 +153,15 @@ def test_persistent_proxy_rpc_multiplexes_calls_drains_notifications_and_replies
         client.close()
     assert not client.is_alive
     assert transport.closed
+    disconnected.assert_not_called()
 
 
 def test_persistent_proxy_rpc_fails_pending_calls_on_disconnect() -> None:
     ws = InMemoryWebSocket()
     transport = FakeTransport(ws)
     sent_hang = threading.Event()
+    disconnected = threading.Event()
+    notifications: list[tuple[bool, bool]] = []
 
     def handle_call(msg: dict[str, Any], _sock: InMemoryWebSocket) -> None:
         if msg["method"] == "hang/call":
@@ -170,6 +176,12 @@ def test_persistent_proxy_rpc_fails_pending_calls_on_disconnect() -> None:
     )
     client.start()
 
+    def notify() -> None:
+        notifications.append((transport.closed, client.is_alive))
+        disconnected.set()
+
+    client.set_disconnect_callback(notify)
+
     def drop_after_send() -> None:
         assert sent_hang.wait(timeout=2.0)
         ws.close()
@@ -178,6 +190,26 @@ def test_persistent_proxy_rpc_fails_pending_calls_on_disconnect() -> None:
     with pytest.raises(RpcDisconnectedError):
         client.call("hang/call", {})
     assert not client.is_alive
+    assert disconnected.wait(timeout=2)
+    client.close()
+    assert notifications == [(True, False)]
+
+
+def test_failed_initialize_does_not_request_reconnect() -> None:
+    ws = InMemoryWebSocket()
+    transport = FakeTransport(ws)
+    ws.on_send = lambda _message, sock: sock.close()
+    callback = Mock()
+    client = PersistentProxyRpc(
+        ["codex"],
+        2.0,
+        on_disconnect=callback,
+        transport_factory=Mock(return_value=transport),
+    )
+    with pytest.raises(RpcDisconnectedError):
+        client.start()
+    assert transport.closed
+    callback.assert_not_called()
 
 
 def test_codex_driver_persistent_reuses_connection_reconnects_and_closes() -> None:
@@ -211,6 +243,9 @@ def test_codex_driver_persistent_reuses_connection_reconnects_and_closes() -> No
         def set_activity_callback(self, callback: Any) -> None:
             self.on_activity_change = callback
 
+        def set_disconnect_callback(self, callback: Any) -> None:
+            self.on_disconnect = callback
+
         def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
             self.calls.append((method, params))
             if method == "thread/start":
@@ -241,13 +276,25 @@ def test_codex_driver_persistent_reuses_connection_reconnects_and_closes() -> No
         persistent_rpc_factory=StubPersistentRpc,  # type: ignore[arg-type]
     )
 
+    locks: list[bool] = []
+
+    def refresh() -> None:
+        locks.append(driver._persistent_lock.locked())
+
     try:
-        # First create_session + second RPC reuse the exact same persistent connection
+        driver.set_reconnect_callback(refresh)
         info = driver.create_session("D:/Work/project", "gpt-6")
         assert info.id == "01a1ec8f-5e4b-7db1-a81b-ad4de5dad3bb"
         assert driver.connected_sessions(frozenset()) == []
         assert len(created) == 1
         assert created[0].is_alive
+        assert not locks
+        driver.set_reconnect_callback(None)
+        assert created[0].on_disconnect is None
+        driver.set_reconnect_callback(refresh)
+        registered = created[0].on_disconnect
+        assert callable(registered)
+        registered()
 
         # If transport drops, next call reconnects transparently
         created[0].alive = False
@@ -262,6 +309,8 @@ def test_codex_driver_persistent_reuses_connection_reconnects_and_closes() -> No
         assert len(created) == 3
         assert created[1].closed
         assert created[2].command == ("C:/custom/codex.exe", "app-server", "proxy")
+        assert created[2].on_disconnect is refresh
+        assert locks == [False, False, False]
     finally:
         driver.close()
     assert created[2].closed
@@ -363,7 +412,9 @@ def test_codex_driver_persistent_resubscribes_loaded_and_resumes_unarchived_not_
         # - thread_loaded (idle) gets re-subscribed via thread/resume(excludeTurns=True)
         # - thread_unloaded (notLoaded, unarchived) gets auto-resumed & subscribed
         # - thread_archived (notLoaded, archived) is NEVER resumed
-        first = driver.inspect_sessions([thread_loaded, thread_unloaded, thread_archived])
+        first = driver.inspect_sessions(
+            [thread_loaded, thread_unloaded, thread_archived], include_offline=False
+        )
         assert first[thread_loaded].usable  # type: ignore[union-attr]
         assert first[thread_unloaded].usable  # type: ignore[union-attr]
         assert not first[thread_archived].usable  # type: ignore[union-attr]

@@ -1,6 +1,6 @@
 import logging
 from dataclasses import replace
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
 
@@ -362,9 +362,10 @@ def test_presence_failure_records_unknown_and_continues_other_members(
     ]
 
     def inspect_sessions(
-        session_ids: list[str], *, cancelled: object = None
+        session_ids: list[str], *, cancelled: object = None, include_offline: bool = True
     ) -> dict[str, SessionInfo | Exception]:
         del cancelled
+        assert include_offline
         room_scope.read.return_value.__exit__.assert_called_once()
         assert list(session_ids) == ["frontend-worker-session", "backend-worker-session"]
         backend = SessionInfo("backend-worker-session", "codex", "Original", "idle")
@@ -396,6 +397,44 @@ def test_presence_failure_records_unknown_and_continues_other_members(
     session_driver.inspect.assert_not_called()
     session_driver.list_sessions.assert_not_called()
     repositories.members.list_sessions.assert_not_called()
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_periodic_presence_only_repairs_stale_omissions(
+    stale: bool,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    session_driver: Mock,
+) -> None:
+    front = "frontend-worker-session"
+    back = "backend-worker-session"
+    repositories.members.all_active_bindings.side_effect = None
+    repositories.members.all_active_bindings.return_value = [
+        ("conflua", "channel-default", "frontend-worker", "Front", front),
+        ("conflua", "channel-default", "backend-worker", "Back", back),
+    ]
+    repositories.members.active_binding_presences.return_value = {
+        front: {"offline"},
+        back: {"offline", "busy"} if stale else {"offline"},
+    }
+    session_driver.inspect_sessions.side_effect = [
+        {},
+        {back: SessionInfo(back, "claude", "Back", "offline", runtime="claude")},
+    ]
+    logger = Mock()
+    cancelled = Mock(return_value=False)
+    service = MemberService(room_scope, operation_guard, session_driver)
+    service.refresh_presence(logger, cancelled, full=False)
+    expected = [call([front, back], cancelled=cancelled, include_offline=False)]
+    if stale:
+        expected.append(call([back], cancelled=cancelled, include_offline=True))
+        repositories.members.save_observation.assert_called_once()
+        assert repositories.members.save_observation.call_args.args[3:5] == (back, "offline")
+    else:
+        room_scope.write.assert_not_called()
+    assert session_driver.inspect_sessions.call_args_list == expected
+    logger.warning.assert_not_called()
 
 
 def test_presence_failure_logs_once_until_the_session_recovers(

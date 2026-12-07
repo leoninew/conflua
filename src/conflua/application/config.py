@@ -25,7 +25,7 @@ class TerminalConfig:
 
 @dataclass(frozen=True)
 class DispatchConfig:
-    presence_interval_seconds: float = 5.0
+    presence_interval_seconds: float = 30.0
     observation_checkpoint_seconds: int = 30
     retry_base_seconds: int = 1
     retry_max_seconds: int = 30

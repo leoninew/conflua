@@ -179,6 +179,24 @@ def config(launches: dict[str, list[FakeClaudeLaunch]]) -> ClaudeRuntimeConfig:
     )
 
 
+def test_periodic_worker_presence_uses_memory_and_reaps_dead_worker(
+    tmp_path: Path, config: ClaudeRuntimeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = ClaudeRuntimeAdapter(conflua_url="http://server", config_provider=lambda: config)
+    try:
+        info = adapter.create_session(str(tmp_path), "group/ds")
+        monkeypatch.setattr(adapter, "_store", lambda _: pytest.fail("unexpected store lookup"))
+        ids = [info.id, "unmanaged"]
+        assert adapter.inspect_sessions(ids, include_offline=False) == {info.id: info}
+        adapter._workers[info.id][1].client.close()
+        assert adapter.inspect_sessions(ids, include_offline=False) == {
+            info.id: replace(info, status="offline")
+        }
+        assert adapter.inspect_sessions(ids, include_offline=False) == {}
+    finally:
+        adapter.close()
+
+
 @pytest.mark.parametrize(
     ("permission", "mode"),
     [("default", "dontAsk"), ("accept-edits", "acceptEdits"), ("full-access", "bypassPermissions")],

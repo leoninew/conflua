@@ -4,9 +4,24 @@ from shutil import copyfile
 import pytest
 from pytest import MonkeyPatch
 
+from conflua.application.config import DispatchConfig
 from conflua.bootstrap.config import load_settings
+from conflua.bootstrap.settings import DispatchSettings
 
 CONFIG_FILE = Path(__file__).parents[3] / "config" / "conflua.yaml"
+
+
+def test_presence_interval_defaults(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.delenv("CONFLUA_DISPATCH__PRESENCE_INTERVAL_SECONDS", raising=False)
+    assert (
+        DispatchSettings().presence_interval_seconds
+        == DispatchConfig().presence_interval_seconds
+        == 30.0
+    )
+    assert (
+        load_settings(tmp_path, default_config=CONFIG_FILE).dispatch.presence_interval_seconds
+        == 30.0
+    )
 
 
 def test_settings_loads_dotenv_with_environment_override(

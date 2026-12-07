@@ -77,6 +77,7 @@ class _FakeCodexAdapter:
         session_ids: Sequence[str],
         *,
         cancelled: Callable[[], bool] | None = None,
+        include_offline: bool = True,
     ) -> dict[str, SessionInfo | Exception]:
         return {sid: self.sessions[sid] for sid in session_ids if sid in self.sessions}
 
@@ -190,6 +191,7 @@ class _FakeAntigravityAdapter:
         session_ids: Sequence[str],
         *,
         cancelled: Callable[[], bool] | None = None,
+        include_offline: bool = True,
     ) -> dict[str, SessionInfo | Exception]:
         return {sid: self.sessions[sid] for sid in session_ids if sid in self.sessions}
 
@@ -240,6 +242,7 @@ class _CallbackCodexAdapter(_FakeCodexAdapter):
     def __init__(self) -> None:
         super().__init__()
         self.set_activity_callback = Mock()
+        self.set_reconnect_callback = Mock()
 
 
 class _CallbackAntigravityAdapter(_FakeAntigravityAdapter):
@@ -277,6 +280,9 @@ def test_runtime_router_sets_and_clears_activity_callback_on_supporting_adapters
     callback = Mock()
 
     router.set_activity_callback(callback)
+    router.set_reconnect_callback(callback)
+    router.set_reconnect_callback(None)
+    assert codex.set_reconnect_callback.call_args_list == [call(callback), call(None)]
     router.set_activity_callback(None)
     assert codex.set_activity_callback.call_args_list == [call(callback), call(None)]
     if isinstance(agy, _CallbackAntigravityAdapter):
@@ -316,6 +322,23 @@ def test_runtime_router_dispatches_sessions_delivery_and_external_queue_by_runti
 
     router.close()
     assert codex.closed and agy.closed
+
+
+def test_light_inspection_keeps_omissions_when_another_runtime_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex = _FakeCodexAdapter()
+    agy = _FakeAntigravityAdapter()
+    router = RuntimeRouter({"codex": codex, "antigravity": agy})
+    router.register("hosted", "antigravity")
+    failure = TimeoutError()
+    monkeypatch.setattr(codex, "inspect_sessions", Mock(side_effect=failure))
+    inspect = Mock(return_value={})
+    monkeypatch.setattr(agy, "inspect_sessions", inspect)
+    assert router.inspect_sessions(["shared", "hosted"], include_offline=False) == {
+        "shared": failure
+    }
+    inspect.assert_called_once_with(["hosted"], cancelled=None, include_offline=False)
 
 
 def test_runtime_router_find_session_probes_registered_adapters() -> None:

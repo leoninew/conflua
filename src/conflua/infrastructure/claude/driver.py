@@ -243,10 +243,22 @@ class ClaudeRuntimeAdapter:
                     results[worker.session_id] = worker.snapshot()
         return list(results.values())
 
-    def find_session(self, session_id: str) -> SessionInfo | None:
+    def _worker_presence(self, session_id: str) -> SessionInfo | None:
         with self._lock:
-            if entry := self._workers.get(session_id):
-                return entry[1].snapshot()
+            entry = self._workers.get(session_id)
+            if entry is None:
+                return None
+            worker = entry[1]
+            info = worker.snapshot()
+            if info.status != "offline":
+                return info
+            del self._workers[session_id]
+        worker.client.close()
+        return info
+
+    def find_session(self, session_id: str) -> SessionInfo | None:
+        if info := self._worker_presence(session_id):
+            return info
         store = self._store(self._config())
         path = store.path_for(session_id)
         return store.summary(path) if path else None
@@ -258,14 +270,24 @@ class ClaudeRuntimeAdapter:
         return info
 
     def inspect_sessions(
-        self, session_ids: Sequence[str], *, cancelled: Callable[[], bool] | None = None
+        self,
+        session_ids: Sequence[str],
+        *,
+        cancelled: Callable[[], bool] | None = None,
+        include_offline: bool = True,
     ) -> dict[str, SessionInfo | Exception]:
         result: dict[str, SessionInfo | Exception] = {}
         for session_id in dict.fromkeys(session_ids):
             if cancelled and cancelled():
                 break
             try:
-                result[session_id] = self.inspect(session_id)
+                info = (
+                    self.inspect(session_id)
+                    if include_offline
+                    else self._worker_presence(session_id)
+                )
+                if info is not None:
+                    result[session_id] = info
             except Exception as exc:
                 result[session_id] = exc
         return result

@@ -13,7 +13,9 @@ from conflua.infrastructure.persistence.schema.mappers import (
     session_from_model,
 )
 from conflua.infrastructure.persistence.schema.models import (
+    ChannelRecord,
     MemberRecord,
+    RoomRecord,
     SessionRecord,
     insertion_order,
 )
@@ -180,6 +182,31 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
             )
             if session_id is not None
         ]
+
+    def active_binding_presences(self) -> dict[str, set[str]]:
+        statement = (
+            select(MemberRecord.session_id, MemberRecord.presence)
+            .join(RoomRecord, MemberRecord.room_id == RoomRecord.id)
+            .join(
+                ChannelRecord,
+                (MemberRecord.channel_id == ChannelRecord.id)
+                & (MemberRecord.room_id == ChannelRecord.room_id),
+            )
+            .where(
+                RoomRecord.is_deleted == false(),
+                ChannelRecord.is_deleted == false(),
+                ChannelRecord.status == "active",
+                MemberRecord.is_deleted == false(),
+                MemberRecord.kind == "agent",
+                MemberRecord.session_id.is_not(None),
+            )
+            .distinct()
+        )
+        grouped: dict[str, set[str]] = defaultdict(set)
+        for session_id, presence in self.tuples(statement):
+            if session_id is not None:
+                grouped[session_id].add(presence)
+        return dict(grouped)
 
     def session_runtime(self, session_id: str) -> AgentRuntime | None:
         value = self.scalar(

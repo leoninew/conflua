@@ -44,7 +44,7 @@ terminal:
 
 # Background dispatch and scheduling
 dispatch:
-  presence_interval_seconds: 5
+  presence_interval_seconds: 30
   observation_checkpoint_seconds: 30
   retry_base_seconds: 1
   retry_max_seconds: 30

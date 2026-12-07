@@ -186,11 +186,20 @@ class CodexDriver:
         self._on_notification: Callable[[str, dict[str, Any]], None] | None = None
         self._persistent_lock = Lock()
         self._persistent_client: PersistentProxyRpc | None = None
+        self._has_connected_once = False
+        self._on_reconnect: Callable[[], None] | None = None
         self._persistent_command: tuple[str, ...] | None = None
         self._subscribed_threads: set[str] = set()
         self._daemon_start_lock = Lock()
         self._daemon_start_cooldown_until: dict[tuple[tuple[str, ...], str], float] = {}
         self._daemon_started_at: dict[tuple[tuple[str, ...], str], float] = {}
+
+    def set_reconnect_callback(self, callback: Callable[[], None] | None) -> None:
+        with self._persistent_lock:
+            self._on_reconnect = callback
+            client = self._persistent_client
+            if client is not None and hasattr(client, "set_disconnect_callback"):
+                client.set_disconnect_callback(callback)
 
     def set_activity_callback(self, callback: Callable[[str], None] | None) -> None:
         self._on_activity_change = callback
@@ -294,6 +303,8 @@ class CodexDriver:
                 )
                 if self._on_notification is not None:
                     candidate.set_notification_callback(self._on_notification)
+                if hasattr(candidate, "set_disconnect_callback"):
+                    candidate.set_disconnect_callback(self._on_reconnect)
                 try:
                     if deadline is not None:
                         candidate.start(timeout=_remaining_timeout(deadline, "initialize"))
@@ -309,7 +320,14 @@ class CodexDriver:
             self._persistent_client = client
             self._persistent_command = desired_command
             self._subscribed_threads.clear()
-            return client
+            callback = self._on_reconnect if self._has_connected_once else None
+            self._has_connected_once = True
+        if callback is not None:
+            try:
+                callback()
+            except Exception:
+                logger.exception("Codex reconnect callback failed")
+        return client
 
     @contextmanager
     def _rpc(
@@ -941,7 +959,9 @@ class CodexDriver:
         thread_ids: Sequence[str],
         *,
         cancelled: Callable[[], bool] | None = None,
+        include_offline: bool = True,
     ) -> dict[str, SessionInfo | Exception]:
+        del include_offline
         unique_ids = list(dict.fromkeys(thread_ids))
         if not unique_ids or (cancelled is not None and cancelled()):
             return {}

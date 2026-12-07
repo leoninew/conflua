@@ -82,6 +82,11 @@ class ActivityCallbackSupport(Protocol):
 
 
 @runtime_checkable
+class ReconnectCallbackSupport(Protocol):
+    def set_reconnect_callback(self, callback: Callable[[], None] | None) -> None: ...
+
+
+@runtime_checkable
 class ExternalQueueSupport(Protocol):
     def enqueue(
         self, thread_id: str, client_message_id: str, request: QueueRequest
@@ -115,6 +120,7 @@ class AgentRuntimeAdapter(Protocol):
         session_ids: Sequence[str],
         *,
         cancelled: Callable[[], bool] | None = None,
+        include_offline: bool = True,
     ) -> dict[str, SessionInfo | Exception]: ...
     def interrupt(self, session_id: str) -> MemberInterruptResult: ...
     def resume_session(self, session_id: str, *, cwd: str | None = None) -> SessionInfo: ...

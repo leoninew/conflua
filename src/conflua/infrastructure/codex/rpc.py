@@ -459,6 +459,7 @@ class PersistentProxyRpc:
         env: Mapping[str, str] | None = None,
         on_activity_change: Callable[[str], None] | None = None,
         on_notification: Callable[[str, dict[str, Any]], None] | None = None,
+        on_disconnect: Callable[[], None] | None = None,
         transport_factory: Callable[..., _ProxyTransport] = _ProxyTransport,
     ) -> None:
         self.command = tuple(command)
@@ -466,6 +467,7 @@ class PersistentProxyRpc:
         self._env = env
         self._on_activity_change = on_activity_change
         self._on_notification = on_notification
+        self._on_disconnect = on_disconnect
         self._transport_factory = transport_factory
 
         self._state_lock = Lock()
@@ -476,6 +478,11 @@ class PersistentProxyRpc:
         self._counter = 0
         self._pending: dict[int, Future[dict[str, Any]]] = {}
         self._closed = False
+        self._started = False
+
+    def set_disconnect_callback(self, callback: Callable[[], None] | None) -> None:
+        with self._state_lock:
+            self._on_disconnect = callback
 
     def set_activity_callback(self, callback: Callable[[str], None] | None) -> None:
         self._on_activity_change = callback
@@ -506,18 +513,22 @@ class PersistentProxyRpc:
         transport = self._transport_factory(self.command, effective_timeout, **transport_kwargs)
         try:
             ws = transport.open()
-            with self._state_lock:
-                self._transport = transport
-                self._ws = ws
-                self._closed = False
             reader = Thread(
                 target=self._read_loop,
                 args=(ws,),
                 name="conflua-codex-proxy-listen",
                 daemon=True,
             )
-            self._reader = reader
-            reader.start()
+            with self._state_lock:
+                closed_during_open = self._closed
+                if not closed_during_open:
+                    self._transport = transport
+                    self._ws = ws
+                    self._reader = reader
+                    reader.start()
+            if closed_during_open:
+                transport.close()
+                raise RpcDisconnectedError("Codex persistent proxy closed during startup")
             remaining = deadline - monotonic()
             if remaining <= 0:
                 raise TimeoutError("initialize")
@@ -530,6 +541,10 @@ class PersistentProxyRpc:
                 timeout=remaining,
             )
             self._send_raw(json.dumps({"method": "initialized", "params": {}}))
+            with self._state_lock:
+                if self._closed:
+                    raise RpcDisconnectedError("Codex persistent proxy closed during initialize")
+                self._started = True
             return self
         except BaseException:
             self.close()
@@ -630,9 +645,12 @@ class PersistentProxyRpc:
             with suppress(Exception):
                 notification(method, params)
 
-    def _mark_disconnected(self, reason: str) -> None:
+    def _mark_disconnected(self, reason: str, *, unexpected: bool = True) -> None:
         with self._state_lock:
+            if self._closed:
+                return
             self._closed = True
+            callback = self._on_disconnect if unexpected and self._started else None
             self._ws = None
             pending = list(self._pending.values())
             self._pending.clear()
@@ -644,9 +662,12 @@ class PersistentProxyRpc:
         if transport is not None:
             with suppress(Exception):
                 transport.close()
+        if callback is not None:
+            with suppress(Exception):
+                callback()
 
     def close(self) -> None:
-        self._mark_disconnected("Codex persistent proxy closed")
+        self._mark_disconnected("Codex persistent proxy closed", unexpected=False)
         reader = self._reader
         self._reader = None
         if reader is not None and reader is not current_thread():

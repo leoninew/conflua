@@ -219,7 +219,10 @@ def test_create_session_injects_mcp_env_system_prompt_mode_and_model(tmp_path: P
     assert not launched[-1].is_alive
 
 
-def test_presence_cache_tracks_create_close_and_authoritative_lookup(tmp_path: Path) -> None:
+@pytest.mark.parametrize("batch", [False, True])
+def test_presence_cache_tracks_create_close_and_authoritative_lookup(
+    tmp_path: Path, batch: bool
+) -> None:
     session_id = "22222222-2222-2222-2222-222222222222"
     rows: list[dict[str, Any]] = []
     launched: list[ScriptedAcpRpc] = []
@@ -235,9 +238,20 @@ def test_presence_cache_tracks_create_close_and_authoritative_lookup(tmp_path: P
         live = adapter.create_session(str(tmp_path), "gemini-3-pro")
         worker = launched[-1]
         rows.append({"sessionId": live.id, "title": "created", "cwd": str(tmp_path)})
-        assert adapter.inspect_sessions([live.id]) == {live.id: live}
+        assert adapter.inspect_sessions([live.id, "unmanaged"], include_offline=False) == {
+            live.id: live
+        }
         assert len(launched) == 3
         worker.alive = False
+        dead = (
+            adapter.inspect_sessions([live.id, "unmanaged"], include_offline=False)[live.id]
+            if batch
+            else adapter.find_session(live.id)
+        )
+        assert dead is not None and not isinstance(dead, Exception)
+        assert (dead.status, dead.name, dead.cwd) == ("offline", live.name, live.cwd)
+        assert adapter.inspect_sessions([live.id], include_offline=False) == {}
+        assert len(launched) == 3
         assert adapter.inspect(live.id).name == "created"
         rows.clear()
         with pytest.raises(SessionResumeRejectedError, match="不存在"):
