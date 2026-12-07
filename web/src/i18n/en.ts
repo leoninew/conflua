@@ -1,5 +1,19 @@
 export default {
   remoteAccess: {
+    lanTitle: "Local network access",
+    gateTitle: "Public gateway",
+    lanEnabled: "Allow devices on this network to request access",
+    lanPort: "Listening port",
+    savePort: "Save port",
+    invalidPort: "Enter a whole number from 1024 to 65535.",
+    lanHost: "IP address for the direct link",
+    autoHost: "Select automatically",
+    firewallHint:
+      "Enable only on a trusted network. If devices cannot connect, check that the host firewall allows TCP port {port} on private networks.",
+    directLink: "Direct link",
+    sourceColumn: "Source",
+    source: { lan: "LAN", gate: "Gate" },
+    copyFailed: "Could not copy the link. Select and copy it manually.",
     title: "Connection",
     pendingNotice: "Pairing request from {device} · confirmation code {code}",
     review: "Review request",
@@ -8,6 +22,7 @@ export default {
     gateUrlPlaceholder: "https://conflua.example.com",
     invalidUrl: "Enter a valid HTTP(S) remote URL without credentials or query parameters.",
     status: {
+      listening: "Listening",
       disabled: "Disabled",
       disconnected: "Disconnected",
       connecting: "Connecting",

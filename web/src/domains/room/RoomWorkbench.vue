@@ -140,7 +140,7 @@
                 </DialogClose>
               </header>
               <slot name="sidebar" :close-navigation="closeNavigation" />
-              <div v-if="remote.remoteMode.value" class="room-navigation-footer">
+              <div v-if="remote.accessMode.value === 'gate'" class="room-navigation-footer">
                 <RemoteInstanceButton @select="closeNavigation" />
               </div>
             </DialogContent>

@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
+from ipaddress import IPv4Address, IPv4Network
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
@@ -20,6 +21,35 @@ ConnectionStatus = Literal[
     "error",
 ]
 GrantStatus = Literal["active", "revoked"]
+AccessMode = Literal["gate", "lan"]
+_PRIVATE_NETWORKS = tuple(
+    IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+
+
+def is_lan_host(host: str) -> bool:
+    try:
+        address = IPv4Address(host)
+    except ValueError:
+        return False
+    return any(address in network for network in _PRIVATE_NETWORKS)
+
+
+@dataclass(frozen=True)
+class SaveLanConfigRequest:
+    enabled: bool | None = None
+    port: int | None = None
+    host: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.enabled is not None and not isinstance(self.enabled, bool):
+            raise InvalidRemoteConfigError("enabled must be a boolean")
+        if self.port is not None and (type(self.port) is not int or not 1024 <= self.port <= 65535):
+            raise InvalidRemoteConfigError("port must be an integer between 1024 and 65535")
+        if self.host is not None and (
+            not isinstance(self.host, str) or (self.host and not is_lan_host(self.host))
+        ):
+            raise InvalidRemoteConfigError("host must be a private IPv4 address or empty")
 
 
 def validate_instance_id(raw: str) -> str:
@@ -74,6 +104,16 @@ class RemoteInstanceConfig:
     instance_id: str = ""
     instance_secret: str = field(default="", repr=False)
     updated_at: datetime | None = None
+    lan_enabled: bool = False
+    lan_port: int = 9082
+    lan_host: str = ""
+
+    def __post_init__(self) -> None:
+        if not 1024 <= self.lan_port <= 65535:
+            raise InvalidRemoteConfigError("LAN port must be between 1024 and 65535")
+
+    def mode_enabled(self, mode: AccessMode) -> bool:
+        return self.lan_enabled if mode == "lan" else self.enabled
 
     @property
     def has_instance_secret(self) -> bool:
@@ -102,6 +142,7 @@ class DeviceGrant:
     first_used_at: datetime | None = None
     last_seen_at: datetime | None = None
     revoked_at: datetime | None = None
+    access_mode: AccessMode = "gate"
 
     @property
     def status(self) -> GrantStatus:
@@ -117,6 +158,7 @@ class PendingPairing:
     confirm_code: str
     received_at: datetime
     expires_at: datetime
+    access_mode: AccessMode = "gate"
 
 
 @dataclass(frozen=True)
@@ -135,6 +177,12 @@ class TunnelStatus:
 
 
 @dataclass(frozen=True)
+class LanListenerStatus:
+    status: Literal["disabled", "listening", "error"] = "disabled"
+    last_error: str | None = None
+
+
+@dataclass(frozen=True)
 class RemoteAccessSnapshot:
     config: RemoteInstanceConfig
     connection_status: ConnectionStatus
@@ -142,3 +190,4 @@ class RemoteAccessSnapshot:
     connected_at: datetime | None
     pending_pairings: tuple[PendingPairing, ...]
     grants: tuple[DeviceGrant, ...]
+    lan_status: LanListenerStatus = LanListenerStatus()

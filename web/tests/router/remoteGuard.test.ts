@@ -9,11 +9,13 @@ vi.mock("@/domains/remote/PairingView.vue", () => ({ default: {} }));
 vi.mock("@/domains/room/RoomPage.vue", () => ({ default: {} }));
 vi.mock("@/domains/settings/SettingsPage.vue", () => ({ default: {} }));
 
-import { resetRemoteProbeForTest } from "@/domains/remote/remoteNavigation";
+import { buildAuthorizedTarget, resetRemoteProbeForTest } from "@/domains/remote/remoteNavigation";
 import { createAppRouter } from "@/router";
 import { apiClient } from "@/services/api";
 import {
   enableRemoteMode,
+  initializeRemoteContextFromLocation,
+  markAuthorized,
   notifyRemoteRevoked,
   resetRemoteContextForTest,
   useRemoteContext,
@@ -93,7 +95,7 @@ describe("remote router guard", () => {
   });
 
   it("leaves local web untouched when /gate/access returns HTML fallback", async () => {
-    adapterMock.mockResolvedValueOnce(
+    adapterMock.mockResolvedValue(
       mockResponse("<!doctype html><html></html>", 200, { "content-type": "text/html" }),
     );
     const appRouter = createAppRouter(createMemoryHistory());
@@ -101,6 +103,76 @@ describe("remote router guard", () => {
     await appRouter.push("/");
     expect(appRouter.currentRoute.value.name).toBe("room");
     expect(useRemoteContext().remoteMode.value).toBe(false);
+    expect(adapterMock.mock.calls.map(([config]) => config.url)).toEqual([
+      "/gate/access",
+      "/lan/access",
+    ]);
+  });
+
+  it.each(["/channel/c1", "/remote/pair"])(
+    "locks the LAN host on direct entry at %s and redirects without Gate routing",
+    async (entry) => {
+      initializeRemoteContextFromLocation({ pathname: entry, search: "" });
+      const gate = mockResponse({ instanceId: "pc-gate-01", state: "authorized" });
+      const lan = mockResponse({
+        mode: "lan",
+        instanceId: "pc-home-01",
+        state: "unpaired",
+        label: "Office",
+      });
+      adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
+        config.url === "/lan/access" ? lan : gate,
+      );
+      const appRouter = createAppRouter(createMemoryHistory());
+      await appRouter.push(entry);
+      expect(appRouter.currentRoute.value.name).toBe("remote-pair");
+      expect(appRouter.currentRoute.value.query.instance).toBeUndefined();
+      expect(useRemoteContext().accessMode.value).toBe("lan");
+      expect(useRemoteContext().lanLabel.value).toBe("Office");
+      expect(window.localStorage.length).toBe(0);
+      markAuthorized("pc-home-01");
+      await appRouter.push(buildAuthorizedTarget("pc-home-01", "/channel/c1?tab=messages#unread"));
+      expect(appRouter.currentRoute.value.fullPath).toBe("/channel/c1?tab=messages#unread");
+      notifyRemoteRevoked("grant_revoked");
+      await vi.waitFor(() => expect(appRouter.currentRoute.value.name).toBe("remote-pair"));
+      expect(appRouter.currentRoute.value.query).toEqual({
+        redirect: "/channel/c1?tab=messages#unread",
+      });
+      await appRouter.push("/remote?instance=other");
+      expect(appRouter.currentRoute.value.fullPath).toBe("/remote/pair");
+      expect(useRemoteContext().instanceId.value).toBe("pc-home-01");
+      expect(adapterMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("starts both probes and opens LAN pairing while Gate is still pending", async () => {
+    let gateSignal: InternalAxiosRequestConfig["signal"];
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) => {
+      if (config.url === "/gate/access") {
+        gateSignal = config.signal;
+        return new Promise<AxiosResponse>((_resolve, reject) => {
+          gateSignal?.addEventListener?.("abort", () => reject(new axios.CanceledError()), {
+            once: true,
+          });
+        });
+      }
+      return mockResponse({ mode: "lan", instanceId: "pc-home-01", state: "unpaired" });
+    });
+    const appRouter = createAppRouter(createMemoryHistory());
+    const navigation = appRouter.push("/");
+    await vi.waitFor(() => expect(gateSignal?.aborted).toBe(true));
+    await navigation;
+    expect(appRouter.currentRoute.value.name).toBe("remote-pair");
+  });
+
+  it("auto-detects a Gate on a plain entry after the LAN probe misses", async () => {
+    adapterMock
+      .mockResolvedValueOnce(mockResponse({ state: "authorized", instanceId: "pc-home-01" }))
+      .mockResolvedValueOnce(mockResponse({}, 200));
+    const appRouter = createAppRouter(createMemoryHistory());
+    await appRouter.push("/preferences");
+    expect(appRouter.currentRoute.value.fullPath).toBe("/preferences?instance=pc-home-01");
+    expect(useRemoteContext().accessMode.value).toBe("gate");
   });
 
   it("checks /gate/access on deep links, routes unpaired to /remote/pair, and preserves ?instance=", async () => {

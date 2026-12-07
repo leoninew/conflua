@@ -5,11 +5,12 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from conflua.application.dto.preferences import StoredRemoteAccessPreferences
-from conflua.application.dto.remote_access import DeviceGrant, RemoteInstanceConfig
+from conflua.application.dto.remote_access import AccessMode, DeviceGrant, RemoteInstanceConfig
 from conflua.infrastructure.preferences.store import FilePreferencesStore
 
 _DEFAULT_BUSY_TIMEOUT_MS = 30_000
@@ -37,6 +38,7 @@ def _row_to_grant(row: sqlite3.Row) -> DeviceGrant:
     return DeviceGrant(
         grant_id=str(row["grant_id"]),
         instance_id=str(row["instance_id"]),
+        access_mode=row["access_mode"],
         device_label=str(row["device_label"]),
         fingerprint=str(row["fingerprint"]),
         created_at=created_at,
@@ -116,6 +118,14 @@ class SqliteRemoteAccessStore:
                 ON remote_device_grants (instance_id, token_hash)
                 """
             )
+            columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(remote_device_grants)")
+            }
+            if "access_mode" not in columns:
+                conn.execute(
+                    "ALTER TABLE remote_device_grants ADD COLUMN access_mode TEXT NOT NULL "
+                    "DEFAULT 'gate' CHECK(access_mode IN ('gate','lan'))"
+                )
             conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS ix_remote_device_grants_instance_created
@@ -150,6 +160,9 @@ class SqliteRemoteAccessStore:
             gate_url=str(stored.gate_url or ""),
             instance_id=str(stored.instance_id or ""),
             instance_secret=str(stored.instance_secret or ""),
+            lan_enabled=stored.lan_enabled,
+            lan_port=stored.lan_port,
+            lan_host=stored.lan_host,
         )
 
     def save_config(
@@ -161,32 +174,52 @@ class SqliteRemoteAccessStore:
         instance_secret: str,
         updated_at: datetime,
     ) -> RemoteInstanceConfig:
-        encoded_updated = _encode_dt(updated_at)
+        with self._lock:
+            return self._persist_config(
+                replace(
+                    self.get_config(),
+                    enabled=enabled,
+                    gate_url=gate_url,
+                    instance_id=instance_id,
+                    instance_secret=instance_secret,
+                    updated_at=updated_at,
+                )
+            )
+
+    def save_lan_config(
+        self, *, enabled: bool, port: int, host: str, instance_id: str, updated_at: datetime
+    ) -> RemoteInstanceConfig:
+        with self._lock:
+            return self._persist_config(
+                replace(
+                    self.get_config(),
+                    lan_enabled=enabled,
+                    lan_port=port,
+                    lan_host=host,
+                    instance_id=instance_id,
+                    updated_at=updated_at,
+                )
+            )
+
+    def _persist_config(self, config: RemoteInstanceConfig) -> RemoteInstanceConfig:
         self._preferences_store.update_remote_access(
             StoredRemoteAccessPreferences(
-                enabled=enabled,
-                gateUrl=gate_url,
-                instanceId=instance_id,
-                instanceSecret=instance_secret,
+                enabled=config.enabled,
+                gateUrl=config.gate_url,
+                instanceId=config.instance_id,
+                instanceSecret=config.instance_secret,
+                lanEnabled=config.lan_enabled,
+                lanPort=config.lan_port,
+                lanHost=config.lan_host,
             )
         )
-        return RemoteInstanceConfig(
-            enabled=enabled,
-            gate_url=gate_url,
-            instance_id=instance_id,
-            instance_secret=instance_secret,
-            updated_at=_decode_dt(encoded_updated),
-        )
+        return config
 
     def set_enabled(self, enabled: bool, *, updated_at: datetime) -> RemoteInstanceConfig:
-        current = self.get_config()
-        return self.save_config(
-            enabled=enabled,
-            gate_url=current.gate_url,
-            instance_id=current.instance_id,
-            instance_secret=current.instance_secret,
-            updated_at=updated_at,
-        )
+        with self._lock:
+            return self._persist_config(
+                replace(self.get_config(), enabled=enabled, updated_at=updated_at)
+            )
 
     def create_grant(
         self,
@@ -197,6 +230,7 @@ class SqliteRemoteAccessStore:
         fingerprint: str,
         token_hash: str,
         created_at: datetime,
+        access_mode: AccessMode = "gate",
     ) -> DeviceGrant:
         encoded_created = _encode_dt(created_at)
         assert encoded_created is not None
@@ -204,14 +238,24 @@ class SqliteRemoteAccessStore:
             conn.execute(
                 """
                 INSERT INTO remote_device_grants (
-                    grant_id, instance_id, device_label, fingerprint, token_hash, created_at
+                    grant_id, instance_id, device_label, fingerprint,
+                    token_hash, created_at, access_mode
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (grant_id, instance_id, device_label, fingerprint, token_hash, encoded_created),
+                (
+                    grant_id,
+                    instance_id,
+                    device_label,
+                    fingerprint,
+                    token_hash,
+                    encoded_created,
+                    access_mode,
+                ),
             )
         return DeviceGrant(
             grant_id=grant_id,
+            access_mode=access_mode,
             instance_id=instance_id,
             device_label=device_label,
             fingerprint=fingerprint,
@@ -223,7 +267,7 @@ class SqliteRemoteAccessStore:
             if instance_id is not None:
                 rows = conn.execute(
                     """
-                    SELECT grant_id, instance_id, device_label, fingerprint,
+                    SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
                            created_at, first_used_at, last_seen_at, revoked_at
                     FROM remote_device_grants
                     WHERE instance_id = ?
@@ -234,7 +278,7 @@ class SqliteRemoteAccessStore:
             else:
                 rows = conn.execute(
                     """
-                    SELECT grant_id, instance_id, device_label, fingerprint,
+                    SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
                            created_at, first_used_at, last_seen_at, revoked_at
                     FROM remote_device_grants
                     ORDER BY created_at DESC, grant_id DESC
@@ -246,7 +290,7 @@ class SqliteRemoteAccessStore:
         with self._read() as conn:
             row = conn.execute(
                 """
-                SELECT grant_id, instance_id, device_label, fingerprint,
+                SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
                        created_at, first_used_at, last_seen_at, revoked_at
                 FROM remote_device_grants
                 WHERE grant_id = ?
@@ -262,16 +306,17 @@ class SqliteRemoteAccessStore:
         token_hash: str,
         now: datetime,
         last_seen_throttle_seconds: float,
+        access_mode: AccessMode = "gate",
     ) -> DeviceGrant | None:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT grant_id, instance_id, device_label, fingerprint,
+                SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
                        created_at, first_used_at, last_seen_at, revoked_at
                 FROM remote_device_grants
-                WHERE instance_id = ? AND token_hash = ? AND revoked_at IS NULL
+                WHERE instance_id = ? AND token_hash = ? AND access_mode = ? AND revoked_at IS NULL
                 """,
-                (instance_id, token_hash),
+                (instance_id, token_hash, access_mode),
             ).fetchone()
             if row is None:
                 return None
@@ -301,7 +346,7 @@ class SqliteRemoteAccessStore:
                     return None
                 updated_row = conn.execute(
                     """
-                    SELECT grant_id, instance_id, device_label, fingerprint,
+                    SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
                            created_at, first_used_at, last_seen_at, revoked_at
                     FROM remote_device_grants
                     WHERE grant_id = ?
@@ -316,7 +361,7 @@ class SqliteRemoteAccessStore:
         with self._write() as conn:
             row = conn.execute(
                 """
-                SELECT grant_id, instance_id, device_label, fingerprint,
+                SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
                        created_at, first_used_at, last_seen_at, revoked_at
                 FROM remote_device_grants
                 WHERE grant_id = ?
@@ -336,7 +381,7 @@ class SqliteRemoteAccessStore:
                 )
                 row = conn.execute(
                     """
-                    SELECT grant_id, instance_id, device_label, fingerprint,
+                    SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
                            created_at, first_used_at, last_seen_at, revoked_at
                     FROM remote_device_grants
                     WHERE grant_id = ?

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
@@ -8,6 +9,7 @@ from conflua.application.dto.remote_access import (
     INSTANCE_ID_PATTERN,
     PairingApprovalResult,
     PendingPairing,
+    SaveLanConfigRequest,
     SaveRemoteConfigRequest,
     TunnelStatus,
 )
@@ -253,6 +255,83 @@ def test_online_and_offline_grant_revocation(tmp_path: Path) -> None:
 
         with pytest.raises(GrantNotFoundError):
             service.revoke_grant("grant_missing")
+    finally:
+        store.close()
+
+
+def test_lan_only_identity_mode_isolation_and_revoke_hook(tmp_path: Path) -> None:
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    tunnel = _make_tunnel_mock()
+    service = RemoteAccessService(store, tunnel=tunnel)
+    now = datetime.now(UTC)
+    decisions = Mock()
+    service.set_on_lan_decision(decisions)
+    try:
+        config = service.save_lan_config(SaveLanConfigRequest(enabled=True)).config
+        assert config.lan_enabled and not config.enabled and not config.gate_url
+        assert INSTANCE_ID_PATTERN.fullmatch(config.instance_id)
+        assert store.get_config().instance_id == config.instance_id
+        lan = PendingPairing(
+            "lan:1",
+            config.instance_id,
+            "phone",
+            "fp",
+            "123456",
+            now,
+            now + timedelta(minutes=5),
+            "lan",
+        )
+        assert service.register_pair_request(lan)
+        assert not service.register_pair_request(
+            replace(lan, request_id="gate:1", access_mode="gate")
+        )
+        service.set_enabled(False)
+        approved = service.approve_pairing(lan.request_id)
+        decisions.assert_called_once_with(approved)
+        tunnel.send_pair_decision.assert_not_called()
+        assert approved.grant and approved.device_token and approved.grant.access_mode == "lan"
+        token = approved.device_token
+        assert service.verify_grant_token(config.instance_id, token, access_mode="lan")
+        service.save_config(SaveRemoteConfigRequest(gate_url="https://gate.example"))
+        assert service.verify_grant_token(config.instance_id, token, access_mode="gate") is None
+        assert service.register_pair_request(replace(lan, request_id="gate:2", access_mode="gate"))
+        service.save_lan_config(SaveLanConfigRequest(enabled=False))
+        assert service.verify_grant_token(config.instance_id, token, access_mode="lan") is None
+        gate = service.approve_pairing("gate:2")
+        assert gate.device_token and gate.grant and gate.grant.access_mode == "gate"
+        service.save_lan_config(SaveLanConfigRequest(enabled=True))
+        assert (
+            service.verify_grant_token(config.instance_id, gate.device_token, access_mode="lan")
+            is None
+        )
+        observed = []
+        service.set_on_grant_revoked(lambda grant: observed.append(store.get_grant(grant.grant_id)))
+        revoked = service.revoke_grant(approved.grant.grant_id)
+        assert observed == [revoked] and revoked.status == "revoked"
+        assert service.verify_grant_token(config.instance_id, token, access_mode="lan") is None
+        assert service.verify_grant_token(config.instance_id, gate.device_token, access_mode="gate")
+        tunnel.revoke_grant_streams.assert_not_called()
+    finally:
+        store.close()
+
+
+def test_start_restores_lan_only_listener_and_persists_missing_identity(tmp_path: Path) -> None:
+    (tmp_path / "preferences.json").write_text(
+        '{"remoteAccess":{"lanEnabled":true,"lanPort":9876}}'
+    )
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    service = RemoteAccessService(store)
+    listener = Mock()
+    service.attach_lan_listener(listener)
+    try:
+        service.start()
+        config = store.get_config()
+        assert INSTANCE_ID_PATTERN.fullmatch(config.instance_id)
+        assert config.lan_port == 9876 and config.lan_enabled and not config.enabled
+        applied = listener.apply_config.call_args.args[0]
+        assert applied.instance_id == config.instance_id
+        service.start()
+        assert store.get_config() == config
     finally:
         store.close()
 

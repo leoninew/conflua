@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import Response
+from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Scope
@@ -18,6 +18,10 @@ class SpaStaticFiles(StaticFiles):
 
 
 def mount_static_files(app: FastAPI, *, directory: Path) -> None:
+    @app.get("/", include_in_schema=False)
+    async def redirect_root() -> RedirectResponse:
+        return RedirectResponse("/static/", status_code=307)
+
     app.mount(
         "/static",
         SpaStaticFiles(

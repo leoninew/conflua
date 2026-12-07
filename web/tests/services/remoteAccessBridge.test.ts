@@ -15,6 +15,22 @@ const base = {
   grants: [],
 };
 
+const address = {
+  host: "192.168.1.10",
+  label: "Wi-Fi",
+  url: "http://192.168.1.10:9082/",
+  preferred: true,
+};
+const lan = {
+  enabled: true,
+  port: 9082,
+  status: "listening",
+  lastError: null,
+  selectedHost: address.host,
+  addresses: [address],
+  pairingUrl: address.url,
+};
+
 describe("desktop remote access bridge", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -29,6 +45,7 @@ describe("desktop remote access bridge", () => {
     vi.stubGlobal("window", target);
     const service = await import("@/services/remoteAccessBridge");
     const bridge = service.useRemoteAccessBridge();
+    service.initRemoteAccessBridge();
     expect(bridge.available.value).toBe(false);
     target.pywebview = { api: { remote_access_get_state: vi.fn().mockResolvedValue(base) } };
     target.dispatchEvent(new Event("pywebviewready"));
@@ -51,6 +68,8 @@ describe("desktop remote access bridge", () => {
       { ...base, config: {} },
       { ...base, connectionStatus: "mystery" },
       { ...base, grants: [{}] },
+      { ...base, lan: { ...lan, addresses: [{}] } },
+      { ...base, lan: { ...lan, status: "connected" } },
       {
         ...base,
         pendingPairings: [
@@ -70,6 +89,39 @@ describe("desktop remote access bridge", () => {
     }
   });
 
+  it("preserves LAN addresses and distinguishes independent Gate and LAN grants for one device", async () => {
+    const service = await import("@/services/remoteAccessBridge");
+    const device = { instanceId: "pc-test", deviceLabel: "phone", fingerprint: "f" };
+    const pair = {
+      ...device,
+      requestId: "pair",
+      confirmCode: "012345",
+      receivedAt: "2026-12-07T01:00:00Z",
+      expiresAt: "2026-12-07T01:10:00Z",
+    };
+    const grant = {
+      ...device,
+      grantId: "gate-id",
+      createdAt: pair.receivedAt,
+      firstUsedAt: null,
+      lastSeenAt: null,
+      revokedAt: null,
+      status: "active",
+    };
+    const parsed = service.parseRemoteAccessSnapshot({
+      ...base,
+      lan,
+      pendingPairings: [pair, { ...pair, requestId: "lan-pair", accessMode: "lan" }],
+      grants: [grant, { ...grant, grantId: "lan-id", accessMode: "lan" }],
+    });
+    expect(parsed.lan).toEqual(lan);
+    expect(parsed.pendingPairings.map(({ accessMode }) => accessMode)).toEqual(["gate", "lan"]);
+    expect(parsed.grants.map(({ grantId, accessMode }) => [grantId, accessMode])).toEqual([
+      ["gate-id", "gate"],
+      ["lan-id", "lan"],
+    ]);
+  });
+
   it("calls each action on its bound API and prevents stale refreshes from replacing newer state", async () => {
     const target = new EventTarget() as EventTarget & {
       pywebview?: { api: Record<string, unknown> };
@@ -85,6 +137,8 @@ describe("desktop remote access bridge", () => {
         return { ...base, connectionStatus: "connected" };
       }),
       remote_access_set_enabled: vi.fn().mockResolvedValue(base),
+      remote_access_save_lan_config: vi.fn().mockResolvedValue({ ...base, lan }),
+      remote_access_set_lan_enabled: vi.fn().mockResolvedValue({ ...base, lan }),
       remote_access_approve_pairing: vi.fn().mockResolvedValue(base),
       remote_access_reject_pairing: vi.fn().mockResolvedValue(base),
       remote_access_revoke_grant: vi.fn().mockResolvedValue(base),
@@ -93,6 +147,7 @@ describe("desktop remote access bridge", () => {
     vi.stubGlobal("window", target);
     const service = await import("@/services/remoteAccessBridge");
     const bridge = service.useRemoteAccessBridge();
+    service.initRemoteAccessBridge();
     await vi.waitFor(() => expect(bridge.snapshot.value).toEqual(base));
     const oldRefresh = bridge.refresh();
     const input = { gateUrl: "http://gate", instanceId: "pc-test", instanceSecret: "secret" };
@@ -102,6 +157,14 @@ describe("desktop remote access bridge", () => {
     expect(bridge.snapshot.value?.connectionStatus).toBe("connected");
     expect(api.remote_access_save_config).toHaveBeenCalledWith(input);
     await bridge.setEnabled(true);
+    await bridge.saveLanConfig({ port: 9082, host: address.host });
+    await bridge.setLanEnabled(true);
+    expect(api.remote_access_save_lan_config).toHaveBeenCalledWith({
+      port: 9082,
+      host: address.host,
+    });
+    expect(api.remote_access_set_lan_enabled).toHaveBeenCalledWith(true);
+    expect(bridge.snapshot.value?.lan?.pairingUrl).toBe(address.url);
     await bridge.approve("pair-a");
     await bridge.reject("pair-b");
     await bridge.revoke("grant-a");
@@ -111,12 +174,36 @@ describe("desktop remote access bridge", () => {
     expect(api.remote_access_revoke_grant).toHaveBeenCalledWith("grant-a");
   });
 
+  it("never probes /api/app when the initial browser entry resolves to LAN", async () => {
+    vi.stubGlobal("window", new EventTarget());
+    const { apiClient } = await import("@/services/api");
+    const { enableLanMode } = await import("@/services/remoteContext");
+    const service = await import("@/services/remoteAccessBridge");
+    const originalAdapter = apiClient.defaults.adapter;
+    const adapter = vi.fn();
+    apiClient.defaults.adapter = adapter;
+    try {
+      const bridge = service.useRemoteAccessBridge();
+      service.initRemoteAccessBridge();
+      await bridge.refresh();
+      enableLanMode("pc-test");
+      await bridge.refresh();
+      expect(adapter).not.toHaveBeenCalled();
+      expect(bridge.available.value).toBe(false);
+    } finally {
+      apiClient.defaults.adapter = originalAdapter;
+    }
+  });
+
   it("uses local HTTP remote access endpoints when appInfo exposes remoteAccessVisible", async () => {
     vi.useFakeTimers();
     try {
       const target = new EventTarget();
       vi.stubGlobal("window", target);
       const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.startsWith("/local/remote-access/lan/")) {
+          return { ok: true, status: 200, json: async () => ({ ...base, lan }) };
+        }
         if (url === "/local/remote-access/state") {
           return { ok: true, status: 200, json: async () => base };
         }
@@ -143,7 +230,10 @@ describe("desktop remote access bridge", () => {
 
       try {
         const service = await import("@/services/remoteAccessBridge");
+        const { setGateAvailable } = await import("@/services/remoteContext");
         const bridge = service.useRemoteAccessBridge();
+        service.initRemoteAccessBridge();
+        setGateAvailable(false);
         await vi.waitFor(() => expect(bridge.available.value).toBe(true));
         await vi.waitFor(() => expect(bridge.snapshot.value).toEqual(base));
         await bridge.saveConfig({ gateUrl: "http://127.0.0.1:9082", enabled: true });
@@ -151,6 +241,16 @@ describe("desktop remote access bridge", () => {
         expect(fetchMock).toHaveBeenCalledWith(
           "/local/remote-access/config",
           expect.objectContaining({ method: "PUT" }),
+        );
+        await bridge.saveLanConfig({ host: address.host });
+        await bridge.setLanEnabled(false);
+        expect(fetchMock).toHaveBeenCalledWith(
+          "/local/remote-access/lan/config",
+          expect.objectContaining({ method: "PUT", body: JSON.stringify({ host: address.host }) }),
+        );
+        expect(fetchMock).toHaveBeenCalledWith(
+          "/local/remote-access/lan/enabled",
+          expect.objectContaining({ method: "POST", body: JSON.stringify({ enabled: false }) }),
         );
       } finally {
         apiClient.defaults.adapter = originalAdapter;

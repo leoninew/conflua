@@ -8,12 +8,17 @@ import { createAppI18n } from "@/i18n";
 import { ApiClientError, apiClient, describeApiError } from "@/services/api";
 import {
   checkGateAccess,
+  checkLanAccess,
   claimPairing,
   createPairing,
   fetchPairingStatus,
   probeGateAccess,
 } from "@/services/pairingApi";
-import { INSTANCE_HEADER, resetRemoteContextForTest } from "@/services/remoteContext";
+import {
+  enableLanMode,
+  INSTANCE_HEADER,
+  resetRemoteContextForTest,
+} from "@/services/remoteContext";
 
 const adapterMock = vi.fn();
 let originalAdapter: typeof apiClient.defaults.adapter;
@@ -121,6 +126,35 @@ describe("pairingApi", () => {
       mockResponse("<!doctype html><html></html>", 200, { "content-type": "text/html" }),
     );
     await expect(probeGateAccess()).resolves.toEqual({ available: false });
+  });
+
+  it("creates, polls and claims a LAN request on the same host without Gate headers", async () => {
+    const instanceId = "pc-home-01";
+    const access = { mode: "lan", instanceId, state: "unpaired" };
+    adapterMock
+      .mockResolvedValueOnce(mockResponse(access))
+      .mockResolvedValueOnce(mockResponse(pairingFixture.createPairingResponse))
+      .mockResolvedValueOnce(mockResponse(pairingFixture.pairingStatusSamples[1]))
+      .mockResolvedValueOnce(mockResponse(pairingFixture.claimPairingResponse));
+    expect(await checkLanAccess()).toEqual(access);
+    enableLanMode(instanceId);
+    const ticket = await createPairing(instanceId, { deviceLabel: "Phone" });
+    expect(ticket.confirmCode).toMatch(/^\d{6}$/);
+    await fetchPairingStatus(instanceId, ticket.requestId);
+    await claimPairing(instanceId, ticket.requestId);
+    const path = `/lan/pairing/${ticket.requestId}`;
+    expect(
+      adapterMock.mock.calls.map(([config]) => [
+        config.method,
+        config.url,
+        config.headers.has(INSTANCE_HEADER),
+      ]),
+    ).toEqual([
+      ["get", "/lan/access", false],
+      ["post", "/lan/pairing", false],
+      ["get", path, false],
+      ["post", `${path}/claim`, false],
+    ]);
   });
 
   it("localizes every frozen Gate error code from errors.json", async () => {

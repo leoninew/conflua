@@ -1,7 +1,7 @@
-import { readonly, ref } from "vue";
+import { readonly, ref, watch } from "vue";
 
 import { fetchAppInfo } from "@/services/appInfoApi";
-import { isRemoteMode } from "@/services/remoteContext";
+import { isDesktopNative, useRemoteContext, type AccessMode } from "@/services/remoteContext";
 
 export type RemoteConnectionStatus =
   "disabled" | "disconnected" | "connecting" | "connected" | "auth_error" | "error";
@@ -15,6 +15,7 @@ export interface RemoteAccessConfigView {
 }
 
 export interface PendingPairingItem {
+  accessMode: Exclude<AccessMode, "local">;
   requestId: string;
   instanceId: string;
   deviceLabel: string;
@@ -25,6 +26,7 @@ export interface PendingPairingItem {
 }
 
 export interface DeviceGrantItem {
+  accessMode: Exclude<AccessMode, "local">;
   grantId: string;
   instanceId: string;
   deviceLabel: string;
@@ -37,12 +39,29 @@ export interface DeviceGrantItem {
 }
 
 export interface RemoteAccessStateSnapshot {
+  lan?: LanAccessState;
   config: RemoteAccessConfigView;
   connectionStatus: RemoteConnectionStatus;
   lastError: string | null;
   connectedAt: string | null;
   pendingPairings: PendingPairingItem[];
   grants: DeviceGrantItem[];
+}
+
+export interface LanAccessState {
+  enabled: boolean;
+  port: number;
+  status: "disabled" | "listening" | "error";
+  lastError: string | null;
+  selectedHost: string | null;
+  addresses: { host: string; label: string; url: string; preferred: boolean }[];
+  pairingUrl: string | null;
+}
+
+export interface LanConfigInput {
+  enabled?: boolean;
+  port?: number;
+  host?: string;
 }
 
 export interface RemoteAccessConfigInput {
@@ -57,6 +76,8 @@ declare global {
     remote_access_get_state?: () => Promise<unknown> | unknown;
     remote_access_save_config?: (payload: RemoteAccessConfigInput) => Promise<unknown> | unknown;
     remote_access_set_enabled?: (enabled: boolean) => Promise<unknown> | unknown;
+    remote_access_save_lan_config?: (payload: LanConfigInput) => Promise<unknown> | unknown;
+    remote_access_set_lan_enabled?: (enabled: boolean) => Promise<unknown> | unknown;
     remote_access_approve_pairing?: (requestId: string) => Promise<unknown> | unknown;
     remote_access_reject_pairing?: (requestId: string) => Promise<unknown> | unknown;
     remote_access_revoke_grant?: (grantId: string) => Promise<unknown> | unknown;
@@ -113,7 +134,23 @@ export function parseRemoteAccessSnapshot(value: unknown): RemoteAccessStateSnap
   ) {
     throw new Error("Invalid remote access bridge response.");
   }
-  for (const item of state.pendingPairings) {
+  if (state.lan !== undefined) {
+    const lan = record(state.lan);
+    if (
+      typeof lan.enabled !== "boolean" ||
+      !Number.isInteger(lan.port) ||
+      !["disabled", "listening", "error"].includes(String(lan.status)) ||
+      !nullableStrings(lan, ["lastError", "selectedHost", "pairingUrl"]) ||
+      !Array.isArray(lan.addresses) ||
+      !lan.addresses.every((item) => {
+        const address = record(item);
+        return strings(address, ["host", "label", "url"]) && typeof address.preferred === "boolean";
+      })
+    ) {
+      throw new Error("Invalid LAN access response.");
+    }
+  }
+  const pendingPairings = state.pendingPairings.map((item) => {
     const pair = record(item);
     if (
       !strings(pair, [
@@ -130,8 +167,9 @@ export function parseRemoteAccessSnapshot(value: unknown): RemoteAccessStateSnap
     ) {
       throw new Error("Invalid pending pairing response.");
     }
-  }
-  for (const item of state.grants) {
+    return { ...pair, accessMode: parseAccessMode(pair.accessMode) };
+  });
+  const grants = state.grants.map((item) => {
     const grant = record(item);
     if (
       !strings(grant, ["grantId", "instanceId", "deviceLabel", "fingerprint", "createdAt"]) ||
@@ -140,8 +178,19 @@ export function parseRemoteAccessSnapshot(value: unknown): RemoteAccessStateSnap
     ) {
       throw new Error("Invalid device grant response.");
     }
+    return { ...grant, accessMode: parseAccessMode(grant.accessMode) };
+  });
+  return { ...state, pendingPairings, grants } as RemoteAccessStateSnapshot;
+}
+
+function parseAccessMode(value: unknown) {
+  if (value === undefined || value === "gate") {
+    return "gate";
   }
-  return value as RemoteAccessStateSnapshot;
+  if (value === "lan") {
+    return "lan";
+  }
+  throw new Error("Invalid device access mode.");
 }
 
 function api() {
@@ -207,8 +256,13 @@ async function requestLocalHttp(
   return payload;
 }
 
+function canUseLocalTransport(): boolean {
+  const { accessMode, gateAvailable } = useRemoteContext();
+  return isDesktopNative() || (accessMode.value === "local" && gateAvailable.value === false);
+}
+
 async function detectTransport(): Promise<TransportMode> {
-  if (isRemoteMode()) {
+  if (!canUseLocalTransport()) {
     stopHttpPolling();
     transport = "none";
     return "none";
@@ -232,7 +286,7 @@ async function detectTransport(): Promise<TransportMode> {
       transport = "native";
       return "native";
     }
-    if (appInfo.remoteAccessVisible === true && !isRemoteMode()) {
+    if (appInfo.remoteAccessVisible === true && canUseLocalTransport()) {
       transport = "http";
       startHttpPolling();
       return "http";
@@ -282,7 +336,7 @@ export async function refreshRemoteAccess(): Promise<void> {
   }
 }
 
-function initialize(): void {
+export function initRemoteAccessBridge(): void {
   if (initialized || typeof window === "undefined") {
     return;
   }
@@ -293,7 +347,15 @@ function initialize(): void {
     previous?.();
     void refreshRemoteAccess();
   };
-  void refreshRemoteAccess();
+  watch(
+    canUseLocalTransport,
+    (local) => {
+      if (local || available.value) {
+        void refreshRemoteAccess();
+      }
+    },
+    { immediate: true },
+  );
 }
 
 async function invokeNative(method: keyof PyWebViewApi, argument: unknown): Promise<unknown> {
@@ -330,12 +392,23 @@ async function invoke(
 }
 
 export function useRemoteAccessBridge() {
-  initialize();
   return {
     available: readonly(available),
     snapshot: readonly(snapshot),
     error: readonly(error),
     refresh: refreshRemoteAccess,
+    saveLanConfig: (payload: LanConfigInput) =>
+      invoke("remote_access_save_lan_config", payload, {
+        path: "/lan/config",
+        method: "PUT",
+        body: payload,
+      }),
+    setLanEnabled: (enabled: boolean) =>
+      invoke("remote_access_set_lan_enabled", enabled, {
+        path: "/lan/enabled",
+        method: "POST",
+        body: { enabled },
+      }),
     saveConfig: (payload: RemoteAccessConfigInput) =>
       invoke("remote_access_save_config", payload, {
         path: "/config",

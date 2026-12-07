@@ -38,7 +38,10 @@ const KNOWN_INSTANCES_STORAGE_KEY = "conflua:remote:instances";
 const CURRENT_INSTANCE_STORAGE_KEY = "conflua:remote:current-instance";
 const MAX_KNOWN_INSTANCES = 20;
 
-const remoteMode = ref(false);
+export type AccessMode = "local" | "gate" | "lan";
+const accessMode = ref<AccessMode>("local");
+const remoteMode = computed(() => accessMode.value !== "local");
+const lanLabel = ref<string>();
 const instanceId = ref<string | undefined>(undefined);
 const authState = ref<RemoteAuthState>("unknown");
 const lastErrorCode = ref<string | undefined>(undefined);
@@ -94,7 +97,7 @@ export function isRemoteEntryLocation(
   if (!location || isDesktopNative()) {
     return false;
   }
-  if (location.pathname && isRemotePath(location.pathname)) {
+  if (location.pathname && stripBasePath(location.pathname).replace(/\/$/, "") === "/remote") {
     return true;
   }
   if (location.search) {
@@ -235,6 +238,9 @@ export function forgetInstance(id: string): void {
 }
 
 export function selectInstance(nextId: string | undefined, label?: string): boolean {
+  if (accessMode.value === "lan") {
+    return false;
+  }
   if (nextId !== undefined && !isValidInstanceId(nextId)) {
     return false;
   }
@@ -263,6 +269,21 @@ export function getActiveInstanceId(): string | undefined {
   return isRemoteMode() ? instanceId.value : undefined;
 }
 
+export function getGateInstanceId(): string | undefined {
+  return accessMode.value === "gate" ? getActiveInstanceId() : undefined;
+}
+
+export function enableLanMode(id: string, label?: string): void {
+  if (isDesktopNative()) {
+    return;
+  }
+  accessMode.value = "lan";
+  instanceId.value = id;
+  lanLabel.value = label;
+  sessionGeneration++;
+  authState.value = "unknown";
+}
+
 export function isRemoteAuthorized(): boolean {
   return isRemoteMode() && Boolean(instanceId.value) && authState.value === "authorized";
 }
@@ -272,13 +293,13 @@ export function readStoredCurrentInstanceId(): string | undefined {
 }
 
 export function enableRemoteMode(preferredInstanceId?: string): void {
-  if (isDesktopNative()) {
+  if (isDesktopNative() || accessMode.value === "lan") {
     return;
   }
   if (!knownInstances.value.length) {
     knownInstances.value = readKnownInstancesFromStorage();
   }
-  remoteMode.value = true;
+  accessMode.value = "gate";
   if (preferredInstanceId && isValidInstanceId(preferredInstanceId)) {
     selectInstance(preferredInstanceId);
   } else if (!instanceId.value) {
@@ -296,7 +317,7 @@ export function enableRemoteMode(preferredInstanceId?: string): void {
 export function setGateAvailable(available: boolean): void {
   if (isDesktopNative()) {
     gateAvailable.value = false;
-    remoteMode.value = false;
+    accessMode.value = "local";
     return;
   }
   gateAvailable.value = available;
@@ -306,7 +327,7 @@ export function setGateAvailable(available: boolean): void {
 }
 
 export function markAuthorized(targetInstanceId?: string): void {
-  if (targetInstanceId && isValidInstanceId(targetInstanceId)) {
+  if (accessMode.value !== "lan" && targetInstanceId && isValidInstanceId(targetInstanceId)) {
     if (instanceId.value !== targetInstanceId) {
       selectInstance(targetInstanceId);
     } else {
@@ -373,7 +394,7 @@ export function isRemoteRevocationError(
 }
 
 export function appendRemoteInstanceQuery(url: URL): URL {
-  const activeId = getActiveInstanceId();
+  const activeId = getGateInstanceId();
   if (activeId) {
     url.searchParams.set(INSTANCE_QUERY_PARAM, activeId);
   }
@@ -381,7 +402,7 @@ export function appendRemoteInstanceQuery(url: URL): URL {
 }
 
 export function resolveRemoteApiUrl(rawUrl: string): string {
-  const activeId = getActiveInstanceId();
+  const activeId = getGateInstanceId();
   if (!activeId || !rawUrl) {
     return rawUrl;
   }
@@ -413,7 +434,7 @@ export function initializeRemoteContextFromLocation(
     : undefined,
 ): void {
   if (isDesktopNative()) {
-    remoteMode.value = false;
+    accessMode.value = "local";
     instanceId.value = undefined;
     authState.value = "unknown";
     lastErrorCode.value = undefined;
@@ -425,7 +446,7 @@ export function initializeRemoteContextFromLocation(
   if (!isRemoteEntryLocation(location)) {
     return;
   }
-  remoteMode.value = true;
+  accessMode.value = "gate";
   const params = new URLSearchParams(location?.search ?? "");
   const queryId = normalizeInstanceId(params.get(INSTANCE_QUERY_PARAM));
   if (queryId) {
@@ -447,7 +468,8 @@ export function initializeRemoteContextFromLocation(
 }
 
 export function resetRemoteContextForTest(): void {
-  remoteMode.value = false;
+  accessMode.value = "local";
+  lanLabel.value = undefined;
   instanceId.value = undefined;
   authState.value = "unknown";
   lastErrorCode.value = undefined;
@@ -460,6 +482,8 @@ export function resetRemoteContextForTest(): void {
 
 export function useRemoteContext() {
   return {
+    accessMode: readonly(accessMode),
+    lanLabel: readonly(lanLabel),
     remoteMode: readonly(remoteMode),
     instanceId: readonly(instanceId),
     authState: readonly(authState),

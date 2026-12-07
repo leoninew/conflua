@@ -1,6 +1,6 @@
 <template>
   <button
-    v-if="remote.remoteMode.value"
+    v-if="remote.accessMode.value === 'gate'"
     type="button"
     class="remote-instance-button"
     :aria-label="

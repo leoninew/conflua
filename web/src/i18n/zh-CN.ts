@@ -1,5 +1,19 @@
 export default {
   remoteAccess: {
+    lanTitle: "局域网访问",
+    gateTitle: "公网网关",
+    lanEnabled: "允许同一局域网的设备申请访问",
+    lanPort: "监听端口",
+    savePort: "保存端口",
+    invalidPort: "请输入 1024 到 65535 之间的整数端口。",
+    lanHost: "直连链接使用的 IP 地址",
+    autoHost: "自动选择网卡",
+    firewallHint:
+      "仅在可信局域网开启。若设备无法连接，请检查本机防火墙是否允许专用网络访问 TCP 端口 {port}。",
+    directLink: "直连链接",
+    sourceColumn: "来源",
+    source: { lan: "LAN", gate: "Gate" },
+    copyFailed: "复制失败，请手动复制链接。",
     title: "连接",
     pendingNotice: "来自 {device} 的配对请求 · 确认码 {code}",
     review: "查看请求",
@@ -8,6 +22,7 @@ export default {
     gateUrlPlaceholder: "https://conflua.example.com",
     invalidUrl: "请输入有效的 HTTP(S) 远程地址（不含凭据和查询参数）。",
     status: {
+      listening: "正在监听",
       disabled: "已停用",
       disconnected: "未连接",
       connecting: "连接中",

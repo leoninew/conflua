@@ -155,6 +155,7 @@
 </template>
 
 <script setup lang="ts">
+  import { copyText } from "@/utils/clipboard";
   import CapabilityTags from "@/domains/room/CapabilityTags.vue";
   import { computed, onBeforeUnmount, onMounted, ref } from "vue";
   import { constrainMessageClickSelection } from "@/domains/room/messageTextSelection";
@@ -339,7 +340,7 @@
 
   async function copyMessage(message: RoomMessage): Promise<void> {
     try {
-      await navigator.clipboard.writeText(messageText(message.content, message.capabilities));
+      await copyText(messageText(message.content, message.capabilities));
       toasts.success({ key: "notice.copied" });
     } catch {
       toasts.error({ key: "notice.copyFailed" });

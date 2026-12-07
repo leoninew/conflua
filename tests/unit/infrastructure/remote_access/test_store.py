@@ -10,6 +10,48 @@ from conflua.infrastructure.remote_access import store as store_module
 from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 
 
+def test_legacy_grant_migration_is_idempotent_and_preserves_token(tmp_path: Path) -> None:
+    db_path = tmp_path / "remote_access.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript("""
+        CREATE TABLE remote_device_grants (
+            grant_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL, device_label TEXT NOT NULL,
+            fingerprint TEXT NOT NULL, token_hash TEXT NOT NULL, created_at TEXT NOT NULL,
+            first_used_at TEXT, last_seen_at TEXT, revoked_at TEXT
+        );
+        INSERT INTO remote_device_grants VALUES
+            ('old', 'home', 'phone', 'fp', 'digest', '2026-01-01', NULL, NULL, NULL);
+    """)
+    conn.close()
+    (tmp_path / "preferences.json").write_text('{"remoteAccess":{"instanceId":"home"}}')
+    for _ in range(2):
+        store = SqliteRemoteAccessStore(db_path)
+        try:
+            config = store.get_config()
+            assert (config.lan_enabled, config.lan_port, config.lan_host) == (False, 9082, "")
+            assert config.instance_id == "home"
+            assert store.list_grants()[0].access_mode == "gate"
+            assert store.verify_grant_token(
+                instance_id="home",
+                token_hash="digest",
+                access_mode="gate",
+                now=datetime.now(UTC),
+                last_seen_throttle_seconds=60,
+            )
+            assert (
+                store.verify_grant_token(
+                    instance_id="home",
+                    token_hash="digest",
+                    access_mode="lan",
+                    now=datetime.now(UTC),
+                    last_seen_throttle_seconds=60,
+                )
+                is None
+            )
+        finally:
+            store.close()
+
+
 def test_store_uses_wal_busy_timeout_and_posix_0600_permissions(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:

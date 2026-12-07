@@ -83,7 +83,19 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
       ? to.query[INSTANCE_QUERY_PARAM][0]
       : to.query[INSTANCE_QUERY_PARAM];
 
-    if (hasInstanceParam) {
+    const isLan = remote.accessMode.value === "lan";
+    if (isLan) {
+      if (hasInstanceParam || to.name === "remote-picker") {
+        const query = { ...to.query };
+        delete query[INSTANCE_QUERY_PARAM];
+        return {
+          path: to.name === "remote-picker" ? "/remote/pair" : to.path,
+          query,
+          hash: to.hash,
+          replace: true,
+        };
+      }
+    } else if (hasInstanceParam) {
       if (!isValidInstanceId(rawInstance)) {
         remote.setErrorCode("invalid_instance_routing");
         return {
@@ -116,7 +128,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
       };
     }
 
-    const targetInstanceId = rawInstance as string;
+    const targetInstanceId = remote.instanceId.value!;
 
     if (to.name === "remote-picker") {
       return true;
@@ -141,13 +153,16 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     }
 
     if (remote.authState.value !== "authorized") {
-      const access = await verifyRemoteAccess(targetInstanceId);
+      const access =
+        isLan && remote.authState.value !== "unknown"
+          ? remote.authState.value
+          : await verifyRemoteAccess(targetInstanceId);
       if (access !== "authorized") {
         const redirect = sanitizeRedirectTarget(to.fullPath);
         return {
           name: "remote-pair",
           query: {
-            [INSTANCE_QUERY_PARAM]: targetInstanceId,
+            ...(isLan ? {} : { [INSTANCE_QUERY_PARAM]: targetInstanceId }),
             ...(redirect ? { redirect } : {}),
           },
           replace: true,
@@ -160,7 +175,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
 
   return onRemoteRevoked(() => {
     const current = appRouter.currentRoute.value;
-    if (current.name === "remote-pair" || current.name === "remote-picker") {
+    if (!current.name || current.name === "remote-pair" || current.name === "remote-picker") {
       return;
     }
     const activeId = getActiveInstanceId();
@@ -174,7 +189,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     void appRouter.replace({
       name: "remote-pair",
       query: {
-        [INSTANCE_QUERY_PARAM]: activeId,
+        ...(remote.accessMode.value === "lan" ? {} : { [INSTANCE_QUERY_PARAM]: activeId }),
         ...(redirect ? { redirect } : {}),
       },
     });

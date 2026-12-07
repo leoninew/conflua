@@ -510,6 +510,12 @@ class DesktopWindowBridge:
     def remote_access_set_enabled(self, enabled: bool) -> dict[str, Any]:
         return self._require_remote_bridge().remote_access_set_enabled(enabled)
 
+    def remote_access_save_lan_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._require_remote_bridge().remote_access_save_lan_config(payload)
+
+    def remote_access_set_lan_enabled(self, enabled: bool) -> dict[str, Any]:
+        return self._require_remote_bridge().remote_access_set_lan_enabled(enabled)
+
     def remote_access_approve_pairing(self, request_id: str) -> dict[str, Any]:
         return self._require_remote_bridge().remote_access_approve_pairing(request_id)
 

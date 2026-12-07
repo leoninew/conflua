@@ -6,14 +6,16 @@
           <h1>{{ t("remote.pairingTitle") }}</h1>
           <p class="remote-subtitle">{{ t("remote.pairingSubtitle") }}</p>
         </div>
-        <AppButton variant="secondary" @click="goToPicker">
+        <AppButton v-if="!isLan" variant="secondary" @click="goToPicker">
           {{ t("remote.switchInstance") }}
         </AppButton>
       </header>
 
       <div class="remote-target-row">
         <span class="remote-target-label">{{ t("remote.targetInstance") }}</span>
-        <code class="remote-target-id">{{ currentInstanceId ?? "-" }}</code>
+        <code class="remote-target-id">{{
+          (isLan && remote.lanLabel.value) || currentInstanceId || "-"
+        }}</code>
       </div>
 
       <div
@@ -55,7 +57,7 @@
           <AppButton v-if="phase === 'offline'" @click="refreshAccess(true)">
             {{ t("remote.retryAccess") }}
           </AppButton>
-          <AppButton variant="secondary" @click="goToPicker">
+          <AppButton v-if="!isLan" variant="secondary" @click="goToPicker">
             {{ t("remote.switchInstance") }}
           </AppButton>
         </div>
@@ -132,8 +134,12 @@
   const route = useRoute();
   const router = useRouter();
   const remote = useRemoteContext();
+  const isLan = computed(() => remote.accessMode.value === "lan");
 
   const currentInstanceId = computed(() => {
+    if (isLan.value) {
+      return remote.instanceId.value;
+    }
     const fromQuery = typeof route.query.instance === "string" ? route.query.instance : undefined;
     return isValidInstanceId(fromQuery) ? fromQuery : remote.instanceId.value;
   });

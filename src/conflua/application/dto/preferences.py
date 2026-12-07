@@ -229,6 +229,9 @@ class StoredRemoteAccessPreferences(BaseModel):
     gate_url: str | None = Field(default=None, alias="gateUrl")
     instance_id: str | None = Field(default=None, alias="instanceId")
     instance_secret: str | None = Field(default=None, alias="instanceSecret", repr=False)
+    lan_enabled: bool = Field(default=False, alias="lanEnabled")
+    lan_port: int = Field(default=9082, alias="lanPort", ge=1024, le=65535)
+    lan_host: str = Field(default="", alias="lanHost")
 
 
 class StoredPreferences(BaseModel):

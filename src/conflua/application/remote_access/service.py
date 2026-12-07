@@ -11,11 +11,14 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from conflua.application.dto.remote_access import (
+    AccessMode,
     DeviceGrant,
+    LanListenerStatus,
     PairingApprovalResult,
     PendingPairing,
     RemoteAccessSnapshot,
     RemoteInstanceConfig,
+    SaveLanConfigRequest,
     SaveRemoteConfigRequest,
     TunnelStatus,
     validate_gate_url,
@@ -29,6 +32,7 @@ from conflua.application.errors.remote_access import (
     PairingNotFoundError,
 )
 from conflua.application.remote_access.ports import (
+    LanListenerPort,
     RemoteAccessStorePort,
     RemoteAccessTunnelPort,
 )
@@ -98,6 +102,11 @@ class RemoteAccessService:
     ) -> None:
         self._store = store
         self._tunnel = tunnel
+        self._lan_listener: LanListenerPort | None = None
+        self._on_lan_decision: Callable[[PairingApprovalResult], None] | None = None
+        self._on_lan_disabled: Callable[[], None] | None = None
+        self._on_grant_revoked: Callable[[DeviceGrant], None] | None = None
+        self._config_lock = threading.Lock()
         self._last_seen_throttle_seconds = max(0.0, last_seen_throttle_seconds)
         self._now_fn = now_fn
         self._on_state_changed = on_state_changed
@@ -108,6 +117,18 @@ class RemoteAccessService:
     def attach_tunnel(self, tunnel: RemoteAccessTunnelPort) -> None:
         self._tunnel = tunnel
 
+    def attach_lan_listener(self, listener: LanListenerPort) -> None:
+        self._lan_listener = listener
+
+    def set_on_lan_decision(self, callback: Callable[[PairingApprovalResult], None]) -> None:
+        self._on_lan_decision = callback
+
+    def set_on_lan_disabled(self, callback: Callable[[], None]) -> None:
+        self._on_lan_disabled = callback
+
+    def set_on_grant_revoked(self, callback: Callable[[DeviceGrant], None]) -> None:
+        self._on_grant_revoked = callback
+
     def set_on_state_changed(self, callback: Callable[[], None] | None) -> None:
         self._on_state_changed = callback
 
@@ -117,14 +138,30 @@ class RemoteAccessService:
             callback()
 
     def start(self) -> None:
-        config = self._store.get_config()
-        if config.enabled and self._tunnel is not None:
-            self._tunnel.apply_config(config)
+        with self._config_lock:
+            config = self._store.get_config()
+            if config.lan_enabled:
+                if not config.instance_id:
+                    config = self._store.save_lan_config(
+                        enabled=True,
+                        port=config.lan_port,
+                        host=config.lan_host,
+                        instance_id=generate_instance_id(),
+                        updated_at=self._now_fn(),
+                    )
+                if self._lan_listener is not None:
+                    self._lan_listener.apply_config(config)
+            if config.enabled and self._tunnel is not None:
+                self._tunnel.apply_config(config)
 
     def get_config(self) -> RemoteInstanceConfig:
         return self._store.get_config()
 
     def save_config(self, request: SaveRemoteConfigRequest) -> RemoteAccessSnapshot:
+        with self._config_lock:
+            return self._save_gate_config(request)
+
+    def _save_gate_config(self, request: SaveRemoteConfigRequest) -> RemoteAccessSnapshot:
         raw_gate_url = request.gate_url.strip()
         gate_url = validate_gate_url(raw_gate_url) if raw_gate_url else ""
         existing = self._store.get_config()
@@ -161,15 +198,19 @@ class RemoteAccessService:
         if existing.instance_id and existing.instance_id != instance_id:
             with self._lock:
                 self._pending.clear()
-        if not saved.enabled:
+        elif not saved.enabled:
             with self._lock:
-                self._pending.clear()
+                self._clear_mode_locked("gate")
         if self._tunnel is not None:
             self._tunnel.apply_config(saved)
         self.notify_state_changed()
         return self.get_snapshot()
 
     def set_enabled(self, enabled: bool) -> RemoteAccessSnapshot:
+        with self._config_lock:
+            return self._set_gate_enabled(enabled)
+
+    def _set_gate_enabled(self, enabled: bool) -> RemoteAccessSnapshot:
         existing = self._store.get_config()
         if enabled:
             validate_gate_url(existing.gate_url)
@@ -181,20 +222,44 @@ class RemoteAccessService:
         updated = self._store.set_enabled(enabled, updated_at=self._now_fn())
         if not updated.enabled:
             with self._lock:
-                self._pending.clear()
+                self._clear_mode_locked("gate")
         if self._tunnel is not None:
             self._tunnel.apply_config(updated)
         self.notify_state_changed()
         return self.get_snapshot()
 
+    def save_lan_config(self, request: SaveLanConfigRequest) -> RemoteAccessSnapshot:
+        with self._config_lock:
+            current = self._store.get_config()
+            enabled = current.lan_enabled if request.enabled is None else request.enabled
+            saved = self._store.save_lan_config(
+                enabled=enabled,
+                port=current.lan_port if request.port is None else request.port,
+                host=current.lan_host if request.host is None else request.host,
+                instance_id=current.instance_id or (generate_instance_id() if enabled else ""),
+                updated_at=self._now_fn(),
+            )
+            if not enabled:
+                with self._lock:
+                    self._clear_mode_locked("lan")
+                if self._on_lan_disabled is not None:
+                    self._on_lan_disabled()
+            if self._lan_listener is not None:
+                self._lan_listener.apply_config(saved)
+        self.notify_state_changed()
+        return self.get_snapshot()
+
     def register_pair_request(self, pending: PendingPairing) -> bool:
-        config = self._store.get_config()
         now = self._now_fn()
-        if not config.enabled or config.instance_id != pending.instance_id:
-            return False
         if pending.expires_at <= now:
             return False
         with self._lock:
+            config = self._store.get_config()
+            if (
+                not config.mode_enabled(pending.access_mode)
+                or config.instance_id != pending.instance_id
+            ):
+                return False
             self._purge_expired_locked(now)
             if pending.request_id in self._decided or pending.request_id in self._pending:
                 return False
@@ -229,6 +294,7 @@ class RemoteAccessService:
             fingerprint=pending.fingerprint,
             token_hash=hash_token(raw_token),
             created_at=now,
+            access_mode=pending.access_mode,
         )
         result = PairingApprovalResult(
             request_id=request_id,
@@ -236,8 +302,7 @@ class RemoteAccessService:
             grant=grant,
             device_token=raw_token,
         )
-        if self._tunnel is not None:
-            self._tunnel.send_pair_decision(result)
+        self._send_pair_decision(pending, result)
         self.notify_state_changed()
         return result
 
@@ -253,30 +318,42 @@ class RemoteAccessService:
             expired = pending.expires_at <= now
 
         result = PairingApprovalResult(request_id=request_id, approved=False)
-        if not expired and self._tunnel is not None:
-            self._tunnel.send_pair_decision(result)
+        if not expired:
+            self._send_pair_decision(pending, result)
         self.notify_state_changed()
         return result
 
-    def verify_grant_token(self, instance_id: str, grant_token: str) -> DeviceGrant | None:
+    def _send_pair_decision(self, pending: PendingPairing, result: PairingApprovalResult) -> None:
+        if pending.access_mode == "lan":
+            if self._on_lan_decision is not None:
+                self._on_lan_decision(result)
+        elif self._tunnel is not None:
+            self._tunnel.send_pair_decision(result)
+
+    def verify_grant_token(
+        self, instance_id: str, grant_token: str, *, access_mode: AccessMode = "gate"
+    ) -> DeviceGrant | None:
         if not instance_id or not grant_token:
             return None
         config = self._store.get_config()
-        if not config.enabled or config.instance_id != instance_id:
+        if not config.mode_enabled(access_mode) or config.instance_id != instance_id:
             return None
         return self._store.verify_grant_token(
             instance_id=instance_id,
             token_hash=hash_token(grant_token),
             now=self._now_fn(),
             last_seen_throttle_seconds=self._last_seen_throttle_seconds,
+            access_mode=access_mode,
         )
 
     def revoke_grant(self, grant_id: str) -> DeviceGrant:
         revoked = self._store.revoke_grant(grant_id, revoked_at=self._now_fn())
         if revoked is None:
             raise GrantNotFoundError(grant_id)
-        if self._tunnel is not None:
+        if revoked.access_mode == "gate" and self._tunnel is not None:
             self._tunnel.revoke_grant_streams(grant_id)
+        if self._on_grant_revoked is not None:
+            self._on_grant_revoked(revoked)
         self.notify_state_changed()
         return revoked
 
@@ -315,7 +392,13 @@ class RemoteAccessService:
             connected_at=tunnel_status.connected_at,
             pending_pairings=pending,
             grants=grants,
+            lan_status=(self._lan_listener.status() if self._lan_listener else LanListenerStatus()),
         )
+
+    def _clear_mode_locked(self, access_mode: AccessMode) -> None:
+        self._pending = {
+            key: item for key, item in self._pending.items() if item.access_mode != access_mode
+        }
 
     def _purge_expired_locked(self, now: datetime) -> None:
         expired_ids = [

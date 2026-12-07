@@ -4,7 +4,9 @@ from datetime import datetime
 from typing import Protocol
 
 from conflua.application.dto.remote_access import (
+    AccessMode,
     DeviceGrant,
+    LanListenerStatus,
     PairingApprovalResult,
     RemoteInstanceConfig,
     TunnelStatus,
@@ -26,6 +28,10 @@ class RemoteAccessStorePort(Protocol):
 
     def set_enabled(self, enabled: bool, *, updated_at: datetime) -> RemoteInstanceConfig: ...
 
+    def save_lan_config(
+        self, *, enabled: bool, port: int, host: str, instance_id: str, updated_at: datetime
+    ) -> RemoteInstanceConfig: ...
+
     def create_grant(
         self,
         *,
@@ -35,6 +41,7 @@ class RemoteAccessStorePort(Protocol):
         fingerprint: str,
         token_hash: str,
         created_at: datetime,
+        access_mode: AccessMode = "gate",
     ) -> DeviceGrant: ...
 
     def list_grants(self, instance_id: str | None = None) -> list[DeviceGrant]: ...
@@ -48,9 +55,16 @@ class RemoteAccessStorePort(Protocol):
         token_hash: str,
         now: datetime,
         last_seen_throttle_seconds: float,
+        access_mode: AccessMode = "gate",
     ) -> DeviceGrant | None: ...
 
     def revoke_grant(self, grant_id: str, *, revoked_at: datetime) -> DeviceGrant | None: ...
+
+
+class LanListenerPort(Protocol):
+    def apply_config(self, config: RemoteInstanceConfig) -> None: ...
+
+    def status(self) -> LanListenerStatus: ...
 
 
 class RemoteAccessTunnelPort(Protocol):

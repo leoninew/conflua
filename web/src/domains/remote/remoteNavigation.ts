@@ -1,8 +1,14 @@
 import type { LocationQueryRaw } from "vue-router";
 
-import { checkGateAccess, probeGateAccess } from "@/services/pairingApi";
+import {
+  checkGateAccess,
+  checkLanAccess,
+  probeGateAccess,
+  type GateAccessState,
+} from "@/services/pairingApi";
 import {
   INSTANCE_QUERY_PARAM,
+  enableLanMode,
   getRemoteSessionGeneration,
   isDesktopNative,
   isRemoteMode,
@@ -14,6 +20,7 @@ import {
   notifyRemoteRevoked,
   selectInstance,
   useRemoteContext,
+  type RemoteRevocationTarget,
 } from "@/services/remoteContext";
 import { ApiClientError } from "@/services/api";
 
@@ -36,15 +43,20 @@ export function buildAuthorizedTarget(
   | { name: "room"; query: LocationQueryRaw }
   | { path: string; query: LocationQueryRaw; hash?: string } {
   const safeRedirect = sanitizeRedirectTarget(redirect);
+  const isLan = useRemoteContext().accessMode.value === "lan";
   if (!safeRedirect) {
-    return { name: "room", query: { [INSTANCE_QUERY_PARAM]: instanceId } };
+    return { name: "room", query: isLan ? {} : { [INSTANCE_QUERY_PARAM]: instanceId } };
   }
   const parsed = new URL(safeRedirect, "http://conflua.local");
   const query: LocationQueryRaw = {};
   for (const [key, value] of parsed.searchParams.entries()) {
     query[key] = value;
   }
-  query[INSTANCE_QUERY_PARAM] = instanceId;
+  if (isLan) {
+    delete query[INSTANCE_QUERY_PARAM];
+  } else {
+    query[INSTANCE_QUERY_PARAM] = instanceId;
+  }
   return {
     path: parsed.pathname,
     query,
@@ -52,7 +64,55 @@ export function buildAuthorizedTarget(
   };
 }
 
-let gateProbePromise: Promise<void> | undefined;
+let probePromise: Promise<void> | undefined;
+
+function applyAccessState(state: GateAccessState, target: RemoteRevocationTarget): void {
+  switch (state) {
+    case "authorized":
+      markAuthorized(target.instanceId);
+      break;
+    case "revoked":
+      notifyRemoteRevoked("grant_revoked", target);
+      break;
+    case "offline":
+      markOffline();
+      break;
+    case "unpaired":
+      markUnpaired();
+  }
+}
+
+async function detectAccessMode(): Promise<void> {
+  const remote = useRemoteContext();
+  const gateController = new AbortController();
+  const gateProbe = probeGateAccess(remote.instanceId.value, gateController.signal);
+  const lan = await checkLanAccess().catch(() => undefined);
+  if (isDesktopNative() || isRemoteMode()) {
+    gateController.abort();
+    return;
+  }
+  if (lan) {
+    gateController.abort();
+    enableLanMode(lan.instanceId, lan.label);
+    applyAccessState(lan.state, { instanceId: lan.instanceId });
+    return;
+  }
+  const result = await gateProbe;
+  if (isDesktopNative() || isRemoteMode()) {
+    return;
+  }
+  remote.setGateAvailable(result.available);
+  if (!result.available || !result.access) {
+    return;
+  }
+  const { state, instanceId } = result.access;
+  if (remote.instanceId.value && remote.instanceId.value !== instanceId) {
+    return;
+  }
+  if (selectInstance(instanceId)) {
+    applyAccessState(state, { instanceId });
+  }
+}
 
 export async function ensureRemoteModeDetected(to: {
   path: string;
@@ -62,7 +122,10 @@ export async function ensureRemoteModeDetected(to: {
     return false;
   }
   const remote = useRemoteContext();
-  if (isRemotePath(to.path) || INSTANCE_QUERY_PARAM in to.query) {
+  if (remote.accessMode.value === "lan") {
+    return true;
+  }
+  if (to.path.replace(/\/$/, "") === "/remote" || INSTANCE_QUERY_PARAM in to.query) {
     const rawQuery = Array.isArray(to.query[INSTANCE_QUERY_PARAM])
       ? to.query[INSTANCE_QUERY_PARAM][0]
       : to.query[INSTANCE_QUERY_PARAM];
@@ -72,47 +135,20 @@ export async function ensureRemoteModeDetected(to: {
   if (remote.remoteMode.value) {
     return true;
   }
-  if (remote.gateAvailable.value !== undefined) {
-    return remote.gateAvailable.value;
-  }
-  const probeInstanceId = remote.instanceId.value;
-  const probeGeneration = getRemoteSessionGeneration();
-  gateProbePromise ??= probeGateAccess(probeInstanceId)
-    .then((result) => {
-      remote.setGateAvailable(result.available);
-      if (
-        !result.available ||
-        !result.access ||
-        getRemoteSessionGeneration() !== probeGeneration ||
-        (remote.instanceId.value !== undefined && remote.instanceId.value !== probeInstanceId)
-      ) {
-        return;
-      }
-      if (result.access.state === "authorized") {
-        markAuthorized(result.access.instanceId);
-      } else if (result.access.state === "revoked") {
-        selectInstance(result.access.instanceId);
-        notifyRemoteRevoked("grant_revoked", {
-          instanceId: result.access.instanceId,
-          generation: getRemoteSessionGeneration(),
-        });
-      } else if (result.access.state === "offline") {
-        selectInstance(result.access.instanceId);
-        markOffline("instance_offline");
-      } else {
-        selectInstance(result.access.instanceId);
-        markUnpaired();
-      }
-    })
-    .finally(() => {
-      gateProbePromise = undefined;
+  if (remote.gateAvailable.value === undefined) {
+    probePromise ??= detectAccessMode().finally(() => {
+      probePromise = undefined;
     });
-  await gateProbePromise;
+    await probePromise;
+  }
+  if (!isRemoteMode() && isRemotePath(to.path)) {
+    remote.enableRemoteMode();
+  }
   return isRemoteMode();
 }
 
 export function resetRemoteProbeForTest(): void {
-  gateProbePromise = undefined;
+  probePromise = undefined;
 }
 
 export async function verifyRemoteAccess(
@@ -128,24 +164,14 @@ export async function verifyRemoteAccess(
   const target = { instanceId, generation: startGeneration };
 
   try {
-    const result = await checkGateAccess(instanceId, signal);
-    if (!isCurrent()) {
-      return result.state;
+    const result =
+      remote.accessMode.value === "lan"
+        ? await checkLanAccess(signal)
+        : await checkGateAccess(instanceId, signal);
+    if (isCurrent()) {
+      applyAccessState(result.state, target);
     }
-    if (result.state === "authorized") {
-      markAuthorized(result.instanceId);
-      return "authorized";
-    }
-    if (result.state === "revoked") {
-      notifyRemoteRevoked("grant_revoked", target);
-      return "revoked";
-    }
-    if (result.state === "offline") {
-      markOffline("instance_offline");
-      return "offline";
-    }
-    markUnpaired();
-    return "unpaired";
+    return result.state;
   } catch (caught) {
     if (!isCurrent()) {
       return "error";

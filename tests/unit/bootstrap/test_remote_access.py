@@ -1,7 +1,10 @@
 import asyncio
 import json
+import socket
 from collections.abc import MutableMapping
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from http.client import HTTPConnection
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -25,6 +28,7 @@ from conflua.bootstrap.remote_access import create_desktop_remote_access
 from conflua.bootstrap.settings import DatabaseSettings, Settings
 from conflua.bootstrap.storage import open_database
 from conflua.infrastructure.remote_access.asgi_dispatch import build_http_scope
+from conflua.infrastructure.remote_access.lan_network import LanInterface
 
 
 def test_remote_access_settings_map_to_app_config(monkeypatch: MonkeyPatch) -> None:
@@ -59,7 +63,16 @@ def test_remote_access_settings_map_to_app_config(monkeypatch: MonkeyPatch) -> N
     assert "sec_env_secret" not in repr(config)
 
 
-def test_desktop_window_bridge_remote_access_contract_and_notifications(tmp_path: Path) -> None:
+def test_desktop_window_bridge_remote_access_contract_and_notifications(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.active_lan_interfaces",
+        lambda: [
+            LanInterface("192.168.1.10", "Wi-Fi"),
+            LanInterface("10.0.0.1", "VPN"),
+        ],
+    )
     settings: Settings = load_settings()
     runtime = create_desktop_remote_access(
         app=FastAPI(),
@@ -81,6 +94,28 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(tmp_path
         assert "-" in auto_instance_id
         assert len(auto_instance_id.rsplit("-", 1)[1]) == 8
         assert initial == {
+            "lan": {
+                "enabled": False,
+                "port": 9082,
+                "status": "disabled",
+                "lastError": None,
+                "selectedHost": "192.168.1.10",
+                "pairingUrl": None,
+                "addresses": [
+                    {
+                        "host": "192.168.1.10",
+                        "label": "Wi-Fi",
+                        "url": "http://192.168.1.10:9082/",
+                        "preferred": True,
+                    },
+                    {
+                        "host": "10.0.0.1",
+                        "label": "VPN",
+                        "url": "http://10.0.0.1:9082/",
+                        "preferred": False,
+                    },
+                ],
+            },
             "config": {
                 "enabled": False,
                 "gateUrl": "",
@@ -94,6 +129,10 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(tmp_path
             "pendingPairings": [],
             "grants": [],
         }
+
+        edited = bridge.remote_access_save_lan_config({"host": "10.0.0.1", "port": 9083})
+        assert edited["lan"]["selectedHost"] == "10.0.0.1"
+        assert bridge.remote_access_set_lan_enabled(False)["lan"]["port"] == 9083
 
         # Auto-generated identity is saved in preferences.json and hidden from public preferences
         prefs_file = tmp_path / "preferences.json"
@@ -192,12 +231,14 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(tmp_path
             "pair_2",
         ]
         assert state_with_pending["pendingPairings"][0]["confirmCode"] == "482917"
+        assert state_with_pending["pendingPairings"][0]["accessMode"] == "gate"
 
         after_approve = bridge.remote_access_approve_pairing("pair_1")
         assert [item["requestId"] for item in after_approve["pendingPairings"]] == ["pair_2"]
         assert len(after_approve["grants"]) == 1
         grant_id = after_approve["grants"][0]["grantId"]
         assert after_approve["grants"][0]["status"] == "active"
+        assert after_approve["grants"][0]["accessMode"] == "gate"
 
         after_reject = bridge.remote_access_reject_pairing("pair_2")
         assert after_reject["pendingPairings"] == []
@@ -291,6 +332,49 @@ def test_local_remote_access_http_visibility_and_tunnel_isolation(
             remote_user_root=visible_root,
         )
         with TestClient(visible_app) as client:
+            with socket.socket() as free_socket:
+                free_socket.bind(("127.0.0.1", 0))
+                lan_port = free_socket.getsockname()[1]
+            enabled = client.put(
+                "/local/remote-access/lan/config", json={"port": lan_port, "enabled": True}
+            )
+            assert enabled.json()["lan"]["status"] == "listening"
+            assert enabled.json()["config"]["gateUrl"] == ""
+            with closing(HTTPConnection("127.0.0.1", lan_port, timeout=2)) as connection:
+                connection.request("GET", "/")
+                redirect_response = connection.getresponse()
+                assert redirect_response.status == 307
+                assert redirect_response.getheader("Location") == "/static/"
+                redirect_response.read()
+                connection.request("GET", "/local/remote-access/state")
+                assert connection.getresponse().status == 403
+            assert client.get("/local/remote-access/state").json()["lan"]["port"] == lan_port
+            disabled = client.post("/local/remote-access/lan/enabled", json={"enabled": False})
+            assert disabled.json()["lan"]["status"] == "disabled"
+            redirect = client.get("/", follow_redirects=False)
+            assert redirect.status_code == 307 and redirect.headers["location"] == "/static/"
+            assert (
+                client.put("/local/remote-access/lan/config", json={"port": 1023}).status_code
+                == 422
+            )
+            assert (
+                client.put("/local/remote-access/lan/config", json={"port": 65536}).status_code
+                == 422
+            )
+            lan = client.put("/local/remote-access/lan/config", json={"port": 1024})
+            assert lan.status_code == 200 and lan.json()["lan"]["port"] == 1024
+            assert (
+                client.post("/local/remote-access/lan/enabled", json={"enabled": False}).status_code
+                == 200
+            )
+            assert (
+                client.post(
+                    "/local/remote-access/lan/enabled",
+                    json={"enabled": True},
+                    headers={"Origin": "https://example.org"},
+                ).status_code
+                == 403
+            )
             assert client.get("/api/app").json()["remoteAccessVisible"] is True
             state_resp = client.get("/local/remote-access/state")
             assert state_resp.status_code == 200

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClientError } from "@/services/api";
 import {
   enableRemoteMode,
+  enableLanMode,
   onRemoteRevoked,
   resetRemoteContextForTest,
 } from "@/services/remoteContext";
@@ -151,33 +152,42 @@ describe("roomEvents remote mode & revocation", () => {
   });
 
   it.each([
-    { code: 4401, reason: "" },
-    { code: 1008, reason: "grant_revoked" },
-  ])("stops immediately on WS close $code with reason '$reason'", async (close) => {
-    enableRemoteMode("pc-home-01");
-    const revokedCodes: string[] = [];
-    const unsubscribe = onRemoteRevoked((code) => revokedCodes.push(code));
-    const statuses: string[] = [];
-    const stop = subscribeRoomEvents(
-      "room-1",
-      5,
-      async () => {},
-      (state) => statuses.push(state),
-      "ch-1",
-    );
-    await vi.advanceTimersByTimeAsync(0);
+    { code: 4401, reason: "", mode: "lan" },
+    { code: 4401, reason: "", mode: "gate" },
+    { code: 1008, reason: "grant_revoked", mode: "gate" },
+  ])(
+    "stops $mode immediately on WS close $code with reason '$reason'",
+    async ({ mode, ...close }) => {
+      if (mode === "lan") {
+        enableLanMode("pc-home-01");
+      } else {
+        enableRemoteMode("pc-home-01");
+      }
+      const revokedCodes: string[] = [];
+      const unsubscribe = onRemoteRevoked((code) => revokedCodes.push(code));
+      const statuses: string[] = [];
+      const stop = subscribeRoomEvents(
+        "room-1",
+        5,
+        async () => {},
+        (state) => statuses.push(state),
+        "ch-1",
+      );
+      await vi.advanceTimersByTimeAsync(0);
 
-    FakeWebSocket.instances[0].onclose?.(close as CloseEvent);
+      FakeWebSocket.instances[0].onclose?.(close as CloseEvent);
+      expect(FakeWebSocket.instances[0].url.searchParams.has("instance")).toBe(mode === "gate");
 
-    expect(revokedCodes).toEqual(["grant_revoked"]);
-    expect(statuses).not.toContain("reconnecting");
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(fetchRoomEvents).not.toHaveBeenCalled();
-    expect(FakeWebSocket.instances).toHaveLength(1);
+      expect(revokedCodes).toEqual(["grant_revoked"]);
+      expect(statuses).not.toContain("reconnecting");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(fetchRoomEvents).not.toHaveBeenCalled();
+      expect(FakeWebSocket.instances).toHaveLength(1);
 
-    stop();
-    unsubscribe();
-  });
+      stop();
+      unsubscribe();
+    },
+  );
 
   it("cancels reconnect backoff at 0ms on visibility visible, pageshow persisted, or online", async () => {
     const emptyPage = { events: [], nextEventId: 5, hasMore: false, resyncRequired: false };

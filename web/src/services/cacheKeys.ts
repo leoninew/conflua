@@ -1,4 +1,4 @@
-import { getActiveInstanceId } from "@/services/remoteContext";
+import { getGateInstanceId } from "@/services/remoteContext";
 
 type RoomResource = "channels" | "channels-order" | "selected-channel";
 type ChannelResource =
@@ -13,7 +13,7 @@ type ChannelResource =
   | "task-dag-positions";
 
 function cacheNamespacePrefix(): string {
-  const activeInstanceId = getActiveInstanceId();
+  const activeInstanceId = getGateInstanceId();
   return activeInstanceId ? `conflua:i:${encodeURIComponent(activeInstanceId)}:` : "conflua:";
 }
 

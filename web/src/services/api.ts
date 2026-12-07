@@ -6,6 +6,7 @@ import type { ChangedMember } from "@/services/roomApi";
 import {
   INSTANCE_HEADER,
   getActiveInstanceId,
+  getGateInstanceId,
   getRemoteSessionGeneration,
   isRemoteMode,
   isRemoteRevocationError,
@@ -179,7 +180,7 @@ apiClient.interceptors.request.use((config) => {
   if (!targetInstanceId) {
     return config;
   }
-  if (!headers.has(INSTANCE_HEADER)) {
+  if (getGateInstanceId() && !headers.has(INSTANCE_HEADER)) {
     headers.set(INSTANCE_HEADER, targetInstanceId);
   }
   config.headers = headers;
@@ -190,11 +191,8 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
-function isGateControlUrl(url: unknown): boolean {
-  return (
-    typeof url === "string" &&
-    (url === "/gate" || url.startsWith("/gate/") || /^https?:\/\/[^/]+\/gate(\/|$)/.test(url))
-  );
+function isPairingControlUrl(url: unknown): boolean {
+  return typeof url === "string" && /^(?:https?:\/\/[^/]+)?\/(gate|lan)(\/|$)/.test(url);
 }
 
 apiClient.interceptors.response.use(
@@ -220,19 +218,13 @@ apiClient.interceptors.response.use(
   (caught: unknown) => {
     const normalized = normalizeApiError(caught);
     const requestConfig = axios.isAxiosError(caught) ? caught.config : undefined;
-    const requestUrl = requestConfig?.url;
+    const target = requestConfig ? requestRemoteTargets.get(requestConfig) : undefined;
     if (
-      isRemoteMode() &&
+      target &&
       normalized.kind === "http_error" &&
       isRemoteRevocationError(normalized) &&
-      !isGateControlUrl(requestUrl)
+      !isPairingControlUrl(requestConfig?.url)
     ) {
-      const target =
-        (requestConfig ? requestRemoteTargets.get(requestConfig) : undefined) ??
-        (() => {
-          const headerInstance = headerValue(requestConfig?.headers, INSTANCE_HEADER);
-          return headerInstance ? { instanceId: headerInstance } : undefined;
-        })();
       notifyRemoteRevoked(normalized.code, target);
     }
     return Promise.reject(normalized);

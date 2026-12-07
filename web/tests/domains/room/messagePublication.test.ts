@@ -81,6 +81,21 @@ describe("message publication", () => {
     expect(editor.drafts.value[scope].content).toBe("");
   });
 
+  it("publishes over plain HTTP when randomUUID is unavailable", async () => {
+    const { flow, saved, snapshot } = fixture();
+    saved.delete(key);
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    try {
+      vi.mocked(postRoomMessage).mockResolvedValue(message);
+      expect(await flow.send(roomId, channelId, draft, snapshot)).toEqual(message);
+      expect(vi.mocked(postRoomMessage).mock.calls[0][1].publicationId).toMatch(
+        /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     new ApiClientError("timeout", "timeout"),
     new ApiClientError("server error", "http_error", { status: 500 }),

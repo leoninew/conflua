@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import errorsFixture from "../../../gate/protocol/v1/fixtures/errors.json";
+import { appCacheKey } from "@/services/cacheKeys";
 import {
   appendRemoteInstanceQuery,
+  enableLanMode,
   enableRemoteMode,
   forgetInstance,
   getActiveInstanceId,
@@ -172,5 +174,16 @@ describe("remoteContext", () => {
     expect(wsUrl.toString()).toBe(
       "wss://gate.example/api/channel/c1/event/stream?after_event_id=5&instance=pc-home-01",
     );
+  });
+
+  it("keeps LAN resources and cache keys scoped to the origin even after authorization", () => {
+    const localKey = appCacheKey("appearance");
+    enableLanMode("pc-home-01");
+    markAuthorized("pc-home-01");
+    expect(isRemoteAuthorized()).toBe(true);
+    expect(appCacheKey("appearance")).toBe(localKey);
+    const resource = "/api/channel/c1/image?id=123#preview";
+    expect(resolveRemoteApiUrl(resource)).toBe(resource);
+    expect(selectInstance("other-pc")).toBe(false);
   });
 });

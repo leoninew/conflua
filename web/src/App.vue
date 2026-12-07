@@ -62,7 +62,7 @@
   import { translateMessage } from "@/i18n";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
   import { isDesktopNative, useRemoteContext } from "@/services/remoteContext";
-  import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
+  import { initRemoteAccessBridge, useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { usePreferencesStore } from "@/stores/preferences";
 
@@ -91,7 +91,7 @@
   const showRoomNavigation = computed(() => canRunWorkspaceSession.value && !isRemoteRoute.value);
   const homeLocation = computed(() =>
     remote.remoteMode.value && !canRunWorkspaceSession.value
-      ? { name: "remote-picker" }
+      ? { name: remote.accessMode.value === "lan" ? "remote-pair" : "remote-picker" }
       : { name: "room" },
   );
 
@@ -118,6 +118,16 @@
   onMounted(() => {
     mounted.value = true;
   });
+
+  watch(
+    () => currentRoute.name,
+    (name) => {
+      if (isDesktopNative() || (name && remote.accessMode.value === "local")) {
+        initRemoteAccessBridge();
+      }
+    },
+    { immediate: true },
+  );
 
   watch(
     [mounted, canRunWorkspaceSession],

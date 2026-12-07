@@ -356,6 +356,7 @@
 </template>
 
 <script setup lang="ts">
+  import { copyText } from "@/utils/clipboard";
   import { computed, ref, useId } from "vue";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -500,7 +501,7 @@
 
   async function copyCodexId(sessionId: string): Promise<void> {
     try {
-      await navigator.clipboard.writeText(sessionId);
+      await copyText(sessionId);
       toasts.success({ key: "notice.codexIdCopied" });
     } catch {
       toasts.error({ key: "notice.codexIdCopyFailed" });

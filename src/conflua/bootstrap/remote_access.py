@@ -13,6 +13,7 @@ from conflua.application.dto.remote_access import (
     DeviceGrant,
     PendingPairing,
     RemoteAccessSnapshot,
+    SaveLanConfigRequest,
     SaveRemoteConfigRequest,
 )
 from conflua.application.remote_access.service import (
@@ -29,6 +30,13 @@ from conflua.infrastructure.remote_access.dependencies import (
     create_remote_access_store,
     create_remote_access_tunnel,
 )
+from conflua.infrastructure.remote_access.lan_gate import (
+    LanAccessAsgiGate,
+    LanConnectionRegistry,
+    LanPairingBroker,
+)
+from conflua.infrastructure.remote_access.lan_listener import LanAccessListener
+from conflua.infrastructure.remote_access.lan_network import active_lan_interfaces
 from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 from conflua.infrastructure.remote_access.tunnel import ConnectFn, RemoteAccessTunnelClient
 
@@ -49,6 +57,7 @@ def _format_dt(value: datetime | None) -> str | None:
 def _serialize_pending(item: PendingPairing) -> dict[str, Any]:
     return {
         "requestId": item.request_id,
+        "accessMode": item.access_mode,
         "instanceId": item.instance_id,
         "deviceLabel": item.device_label,
         "fingerprint": item.fingerprint,
@@ -61,6 +70,7 @@ def _serialize_pending(item: PendingPairing) -> dict[str, Any]:
 def _serialize_grant(grant: DeviceGrant) -> dict[str, Any]:
     return {
         "grantId": grant.grant_id,
+        "accessMode": grant.access_mode,
         "instanceId": grant.instance_id,
         "deviceLabel": grant.device_label,
         "fingerprint": grant.fingerprint,
@@ -73,7 +83,31 @@ def _serialize_grant(grant: DeviceGrant) -> dict[str, Any]:
 
 
 def snapshot_to_bridge_dict(snapshot: RemoteAccessSnapshot) -> dict[str, Any]:
+    interfaces = active_lan_interfaces()
+    config = snapshot.config
+    hosts = [item.host for item in interfaces]
+    selected = config.lan_host if config.lan_host in hosts else next(iter(hosts), None)
+    addresses = [
+        {
+            "host": item.host,
+            "label": item.label,
+            "url": f"http://{item.host}:{config.lan_port}/",
+            "preferred": item.host == selected,
+        }
+        for item in interfaces
+    ]
     return {
+        "lan": {
+            "enabled": config.lan_enabled,
+            "port": config.lan_port,
+            "status": snapshot.lan_status.status,
+            "lastError": snapshot.lan_status.last_error,
+            "selectedHost": selected,
+            "addresses": addresses,
+            "pairingUrl": f"http://{selected}:{config.lan_port}/"
+            if selected and snapshot.lan_status.status == "listening"
+            else None,
+        },
         "config": {
             "enabled": snapshot.config.enabled,
             "gateUrl": snapshot.config.gate_url,
@@ -167,6 +201,17 @@ class DesktopRemoteAccessBridge:
             raise ValueError("enabled must be a boolean")
         return snapshot_to_bridge_dict(self._service.set_enabled(enabled))
 
+    def remote_access_save_lan_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict) or payload.keys() - {"enabled", "port", "host"}:
+            raise ValueError("Invalid LAN configuration fields")
+        if any(value is None for value in payload.values()):
+            raise ValueError("LAN configuration fields cannot be null")
+        request = SaveLanConfigRequest(**payload)
+        return snapshot_to_bridge_dict(self._service.save_lan_config(request))
+
+    def remote_access_set_lan_enabled(self, enabled: bool) -> dict[str, Any]:
+        return self.remote_access_save_lan_config({"enabled": enabled})
+
     def remote_access_approve_pairing(self, request_id: str) -> dict[str, Any]:
         if not isinstance(request_id, str) or not request_id.strip():
             raise ValueError("requestId must be a non-empty string")
@@ -194,11 +239,15 @@ class DesktopRemoteAccessRuntime:
         service: RemoteAccessService,
         tunnel: RemoteAccessTunnelClient | None,
         bridge: DesktopRemoteAccessBridge,
+        lan_listener: LanAccessListener,
+        lan_broker: LanPairingBroker,
     ) -> None:
         self.store = store
         self.service = service
         self.tunnel = tunnel
         self.bridge = bridge
+        self.lan_listener = lan_listener
+        self.lan_broker = lan_broker
         self._closed = False
         self._lock = threading.Lock()
 
@@ -210,6 +259,8 @@ class DesktopRemoteAccessRuntime:
 
     async def close_async(self) -> None:
         self.bridge.close()
+        await asyncio.to_thread(self.lan_listener.close)
+        self.lan_broker.clear()
         if self.tunnel is not None:
             await self.tunnel.close_async()
 
@@ -219,6 +270,8 @@ class DesktopRemoteAccessRuntime:
                 return
             self._closed = True
         self.bridge.close()
+        self.lan_listener.close()
+        self.lan_broker.clear()
         if self.tunnel is not None:
             with suppress(Exception):
                 self.tunnel.close()
@@ -255,6 +308,16 @@ def create_desktop_remote_access(
         last_seen_throttle_seconds=app_config.remote_access.last_seen_throttle_seconds,
     )
     bridge = DesktopRemoteAccessBridge(service)
+    lan_broker = LanPairingBroker(service)
+    lan_registry = LanConnectionRegistry()
+    service.set_on_lan_decision(lan_broker.decide)
+    service.set_on_lan_disabled(lan_broker.clear)
+    service.set_on_grant_revoked(lan_registry.revoke)
+    lan_listener = LanAccessListener(
+        app if app is not None else _noop_asgi_app,
+        wrapper=lambda inner: LanAccessAsgiGate(inner, service, lan_broker, lan_registry),
+    )
+    service.attach_lan_listener(lan_listener)
     service.set_on_state_changed(bridge.notify_ui)
 
     existing = store.get_config()
@@ -305,4 +368,6 @@ def create_desktop_remote_access(
         service=service,
         tunnel=tunnel,
         bridge=bridge,
+        lan_listener=lan_listener,
+        lan_broker=lan_broker,
     )

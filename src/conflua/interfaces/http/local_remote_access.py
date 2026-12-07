@@ -23,6 +23,8 @@ class LocalRemoteAccessController(Protocol):
     def remote_access_get_state(self) -> dict[str, Any]: ...
     def remote_access_save_config(self, payload: dict[str, Any]) -> dict[str, Any]: ...
     def remote_access_set_enabled(self, enabled: bool) -> dict[str, Any]: ...
+    def remote_access_save_lan_config(self, payload: dict[str, Any]) -> dict[str, Any]: ...
+    def remote_access_set_lan_enabled(self, enabled: bool) -> dict[str, Any]: ...
     def remote_access_approve_pairing(self, request_id: str) -> dict[str, Any]: ...
     def remote_access_reject_pairing(self, request_id: str) -> dict[str, Any]: ...
     def remote_access_revoke_grant(self, grant_id: str) -> dict[str, Any]: ...
@@ -39,6 +41,18 @@ class _SaveRemoteConfigBody(BaseModel):
 class _SetEnabledBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool
+
+
+class _SetLanEnabledBody(_SetEnabledBody):
+    model_config = ConfigDict(strict=True)
+
+
+class _SaveLanConfigBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    enabled: bool = False
+    port: int = Field(default=9082, ge=1024, le=65535)
+    host: str = ""
 
 
 def _is_loopback_origin(origin: str) -> bool:
@@ -127,6 +141,28 @@ async def set_local_remote_access_enabled(
 ) -> dict[str, Any]:
     try:
         return await run_in_threadpool(controller.remote_access_set_enabled, body.enabled)
+    except Exception as exc:
+        raise _map_error(exc) from None
+
+
+@router.put("/lan/config")
+async def save_lan_config(
+    body: _SaveLanConfigBody, controller: LocalRemoteAccessDependency
+) -> dict[str, Any]:
+    try:
+        return await run_in_threadpool(
+            controller.remote_access_save_lan_config, body.model_dump(exclude_unset=True)
+        )
+    except Exception as exc:
+        raise _map_error(exc) from None
+
+
+@router.post("/lan/enabled")
+async def set_lan_enabled(
+    body: _SetLanEnabledBody, controller: LocalRemoteAccessDependency
+) -> dict[str, Any]:
+    try:
+        return await run_in_threadpool(controller.remote_access_set_lan_enabled, body.enabled)
     except Exception as exc:
         raise _map_error(exc) from None
 

@@ -1,5 +1,10 @@
 import { ApiClientError, apiClient } from "@/services/api";
-import { GATE_ERROR_CODES, INSTANCE_HEADER, isValidInstanceId } from "@/services/remoteContext";
+import {
+  GATE_ERROR_CODES,
+  INSTANCE_HEADER,
+  isValidInstanceId,
+  useRemoteContext,
+} from "@/services/remoteContext";
 
 export type GateAccessState = "authorized" | "unpaired" | "revoked" | "offline";
 
@@ -9,6 +14,8 @@ export type GateAccessResponse = {
 };
 
 export type PairingStatus = "pending" | "approved" | "rejected" | "expired" | "offline";
+
+type LanAccessResponse = GateAccessResponse & { mode: "lan"; label?: string };
 
 export type PairingTicket = {
   requestId: string;
@@ -99,7 +106,7 @@ function isPairingTicket(value: unknown): value is PairingTicket {
     typeof body.instanceId === "string" &&
     body.instanceId.length > 0 &&
     typeof body.confirmCode === "string" &&
-    body.confirmCode.length > 0 &&
+    /^\d{6}$/.test(body.confirmCode) &&
     typeof body.status === "string" &&
     PAIRING_STATUSES.has(body.status as PairingStatus) &&
     typeof body.expiresAt === "string" &&
@@ -136,6 +143,28 @@ export async function checkGateAccess(
   return data;
 }
 
+export async function checkLanAccess(signal?: AbortSignal): Promise<LanAccessResponse> {
+  const { data } = await apiClient.get<unknown>("/lan/access", { signal, timeout: 5_000 });
+  if (
+    !isGateAccessResponse(data) ||
+    !("mode" in data) ||
+    data.mode !== "lan" ||
+    data.state === "offline" ||
+    ("label" in data && typeof data.label !== "string")
+  ) {
+    throw new ApiClientError("Invalid LAN access response.", "contract_mismatch");
+  }
+  return data as LanAccessResponse;
+}
+
+function pairingEndpoint(instanceId: string) {
+  if (useRemoteContext().accessMode.value === "lan") {
+    return { path: "/lan/pairing", headers: undefined };
+  }
+  assertValidInstanceId(instanceId);
+  return { path: "/gate/pairing", headers: { [INSTANCE_HEADER]: instanceId } };
+}
+
 export async function probeGateAccess(
   instanceId?: string,
   signal?: AbortSignal,
@@ -170,13 +199,13 @@ export async function createPairing(
   request: CreatePairingRequest = {},
   signal?: AbortSignal,
 ): Promise<PairingTicket> {
-  assertValidInstanceId(instanceId);
+  const { path, headers } = pairingEndpoint(instanceId);
   const label = request.deviceLabel?.trim() || defaultDeviceLabel();
   const { data } = await apiClient.post<unknown>(
-    "/gate/pairing",
+    path,
     { deviceLabel: label },
     {
-      headers: { [INSTANCE_HEADER]: instanceId },
+      headers,
       signal,
     },
   );
@@ -191,9 +220,9 @@ export async function fetchPairingStatus(
   requestId: string,
   signal?: AbortSignal,
 ): Promise<PairingTicket> {
-  assertValidInstanceId(instanceId);
-  const { data } = await apiClient.get<unknown>(`/gate/pairing/${encodeURIComponent(requestId)}`, {
-    headers: { [INSTANCE_HEADER]: instanceId },
+  const { path, headers } = pairingEndpoint(instanceId);
+  const { data } = await apiClient.get<unknown>(`${path}/${encodeURIComponent(requestId)}`, {
+    headers,
     signal,
   });
   if (!isPairingTicket(data)) {
@@ -207,12 +236,12 @@ export async function claimPairing(
   requestId: string,
   signal?: AbortSignal,
 ): Promise<ClaimPairingResponse> {
-  assertValidInstanceId(instanceId);
+  const { path, headers } = pairingEndpoint(instanceId);
   const { data } = await apiClient.post<unknown>(
-    `/gate/pairing/${encodeURIComponent(requestId)}/claim`,
+    `${path}/${encodeURIComponent(requestId)}/claim`,
     undefined,
     {
-      headers: { [INSTANCE_HEADER]: instanceId },
+      headers,
       signal,
     },
   );
