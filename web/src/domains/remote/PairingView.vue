@@ -89,6 +89,12 @@
           </div>
         </form>
       </template>
+
+      <footer v-if="canOpenAndroidServerSwitcher()" class="remote-actions">
+        <AppButton variant="secondary" @click="openAndroidServerSwitcher()">
+          {{ t("appMenu.switchServer") }}
+        </AppButton>
+      </footer>
     </div>
   </section>
 </template>
@@ -108,6 +114,10 @@
   } from "@/domains/remote/remoteNavigation";
   import { ApiClientError, describeApiError } from "@/services/api";
   import { translateMessage } from "@/i18n";
+  import {
+    canOpenAndroidServerSwitcher,
+    openAndroidServerSwitcher,
+  } from "@/services/capacitorShell";
   import {
     claimPairing,
     createPairing,

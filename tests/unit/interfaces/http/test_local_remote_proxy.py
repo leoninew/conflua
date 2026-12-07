@@ -383,3 +383,50 @@ def test_websocket_handshake_redirect_stays_on_original_path(tmp_path: Path) -> 
         finally:
             client.portal.call(server.close)
             client.portal.call(server.wait_closed)
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_websocket_gzip_401_revokes_only_matching_credentials(tmp_path: Path, stale: bool) -> None:
+    def reject(socket: ServerConnection, request: HandshakeRequest) -> HandshakeResponse:
+        if stale:
+            with closing(SqliteRemoteAccessStore(tmp_path / "remote_access.db")) as store:
+                store.save_peer_access(target, "upstream", "authorized", "new-grant", "new-token")
+        body = gzip.compress(b'{"code":"grant_revoked"}')
+        headers = Headers(
+            {
+                "Content-Type": "application/json",
+                "Content-Encoding": "GZip",
+                "Content-Length": str(len(body)),
+            }
+        )
+        return HandshakeResponse(401, "Unauthorized", headers, body)
+
+    async def handler(socket: ServerConnection) -> None:
+        pytest.fail("unauthorized handshake produced a WebSocket session")
+
+    async def start() -> Server:
+        return await serve(handler, "127.0.0.1", 0, process_request=reject)
+
+    app = FastAPI()
+    mount_remote_peers(app, tmp_path)
+    with TestClient(app) as client:
+        assert client.portal is not None
+        server = client.portal.call(start)
+        try:
+            origin = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            target = authorize(tmp_path, CreatePeerRequest("lan", origin))
+            path = f"/local/remote-proxy/{target.target_id}/api/channel/one/event/stream"
+            with (
+                client.websocket_connect(path) as socket,
+                pytest.raises(WebSocketDisconnect) as closed,
+            ):
+                socket.receive_text()
+            assert closed.value.code == 4401
+            saved = app.state.remote_peers.get_target(target.target_id)
+            if stale:
+                assert saved.status == "authorized" and saved.grant_token == "new-token"
+            else:
+                assert saved.status == "revoked" and saved.grant_token is None
+        finally:
+            client.portal.call(server.close)
+            client.portal.call(server.wait_closed)

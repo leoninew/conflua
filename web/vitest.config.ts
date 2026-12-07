@@ -14,7 +14,9 @@ const config = {
   test: {
     environment: "node",
     testTransformMode: {
-      web: ["**/{AppMenu,PairingView,RemoteAccessCard,DesktopPeerSwitcher}.test.ts"],
+      web: [
+        "**/{AppMenu,PairingView,InstancePickerView,RemoteAccessCard,DesktopPeerSwitcher}.test.ts",
+      ],
     },
     globals: true,
   } satisfies InlineConfig,

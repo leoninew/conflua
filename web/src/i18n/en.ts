@@ -687,6 +687,22 @@ export default {
     pairing_rate_limited: "Too many pairing requests. Wait a moment and try again.",
     instance_offline: "Target PC instance is currently offline.",
     upstream_timeout: "Target PC instance timed out before responding.",
+    invalid_peer_origin:
+      "Enter a private, loopback, or .local address for LAN, or an HTTPS origin for Gate. Omit paths, query parameters and credentials.",
+    invalid_peer_instance:
+      "Enter an instance ID with 4–32 characters: A–Z, a–z, digits, hyphens, or underscores.",
+    invalid_peer_label: "Enter a non-empty host name.",
+    peer_not_found: "This host is no longer saved. Refresh the host list or add it again.",
+    peer_offline: "Could not reach the target host. Check its address and network connection.",
+    peer_instance_changed:
+      "The server reported a different instance ID. Check the saved address and instance ID.",
+    peer_request_rejected: "The target server rejected the request. Check its connection settings.",
+    invalid_peer_response:
+      "The target server sent an unexpected response. Check the server address and version.",
+    peer_credentials_changed:
+      "The saved host authorization changed. Reopen the host switcher and try again.",
+    peer_proxy_closing:
+      "The local proxy for remote hosts is shutting down. Reopen Conflua and try again.",
   },
   common: {
     removeSelection: "Remove {label}",

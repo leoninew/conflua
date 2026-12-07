@@ -22,6 +22,7 @@ vi.mock("@/services/pairingApi", () => ({
 afterEach(() => {
   resetRemoteContextForTest();
   vi.resetAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it("locks pairing to the LAN host and displays all six digits of the confirmation code", async () => {
@@ -60,3 +61,29 @@ it("locks pairing to the LAN host and displays all six digits of the confirmatio
     unmount();
   }
 });
+
+it.each(["android", "browser", "desktop"])(
+  "gates the native switch shortcut in %s",
+  async (shell) => {
+    const openServerSwitcher = vi.fn();
+    vi.stubGlobal("window", {
+      ...(shell !== "browser" ? { __confluaAndroidShell: { openServerSwitcher } } : {}),
+      ...(shell === "desktop" ? { pywebview: {} } : {}),
+    });
+    vi.mocked(verifyRemoteAccess).mockResolvedValue("unpaired");
+    const { root, unmount } = mountComponent(PairingView);
+    try {
+      const shortcuts = findNodes(
+        root,
+        (node) => node.tag === "button" && textContent(node).trim() === "Switch server",
+      );
+      expect(shortcuts).toHaveLength(shell === "android" ? 1 : 0);
+      if (shell === "android") {
+        await dispatch(shortcuts[0], "onClick");
+        expect(openServerSwitcher.mock.calls).toEqual([[]]);
+      }
+    } finally {
+      unmount();
+    }
+  },
+);

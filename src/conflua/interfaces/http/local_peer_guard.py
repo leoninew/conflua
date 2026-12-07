@@ -29,18 +29,14 @@ class LocalPeerGuard:
         if scope["type"] in {"http", "websocket"} and is_local_peer_path(scope["path"]):
             connection = HTTPConnection(scope)
             local = connection.client is not None and connection.client.host in _LOOPBACK_HOSTS
-            if (
-                scope.get("method") not in {"GET", "HEAD", "OPTIONS"}
-                or scope["type"] == "websocket"
-            ):
-                origins = connection.headers.getlist("origin")
-                if origins:
-                    origin = _ORIGIN.fullmatch(origins[0]) if len(origins) == 1 else None
-                    local = (
-                        local
-                        and origin is not None
-                        and (origin[1] is None or 0 < int(origin[1]) <= 65535)
-                    )
+            origins = connection.headers.getlist("origin")
+            if origins:
+                origin = _ORIGIN.fullmatch(origins[0]) if len(origins) == 1 else None
+                local = (
+                    local
+                    and origin is not None
+                    and (origin[1] is None or 0 < int(origin[1]) <= 65535)
+                )
             if scope.get("conflua_remote") or not local:
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 4403, "reason": "forbidden"})

@@ -156,11 +156,11 @@ def test_guards_precede_routing_and_body_validation(
             ("POST", f"{ROOT}/one/pairing"),
             ("POST", f"{ROOT}/one/pairing/two/claim"),
             ("POST", "/local/remote-proxy/one/api/app"),
+            ("GET", ROOT),
+            ("GET", f"{ROOT}/one/access"),
+            ("GET", f"{ROOT}/one/pairing/two"),
+            ("GET", "/local/remote-proxy/one/api/app"),
         ]
-        if remote or host != "::1":
-            requests.extend(
-                [("GET", ROOT), ("GET", f"{ROOT}/one/access"), ("GET", f"{ROOT}/one/pairing/two")]
-            )
         for method, url in requests:
             response = client.request(method, url)
             assert response.status_code == 403
@@ -171,3 +171,25 @@ def test_guards_precede_routing_and_body_validation(
         ):
             pytest.fail("guard accepted WebSocket handshake")
         assert closed.value.code == 4403
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS"])
+@pytest.mark.parametrize("path", [ROOT, "/local/remote-proxy/one/api/app"])
+def test_safe_methods_validate_present_origin(tmp_path: Path, method: str, path: str) -> None:
+    app = FastAPI()
+    mount_remote_peers(app, tmp_path)
+
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
+        native = client.request(method, path)
+        assert native.status_code != 403
+        local = client.request(method, path, headers={"Origin": "http://localhost:9080"})
+        assert local.status_code == native.status_code
+        for origins in (
+            ["https://example.org"],
+            ["null"],
+            [""],
+            ["http://localhost:65536"],
+            ["http://localhost:9080", "http://localhost:9080"],
+        ):
+            headers = [("Origin", origin) for origin in origins]
+            assert client.request(method, path, headers=headers).status_code == 403

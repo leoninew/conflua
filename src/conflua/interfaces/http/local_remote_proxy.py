@@ -149,7 +149,8 @@ async def proxy_websocket(websocket: WebSocket, target_id: str, path: str) -> No
         return
     except InvalidStatus as exc:
         if exc.response.status_code == 401:
-            if is_grant_error(exc.response.body):
+            encoding = exc.response.headers.get("content-encoding", "identity").lower()
+            if is_grant_error(exc.response.body, encoding):
                 await proxy.revoke(target)
             code, reason = 4401, "peer_unauthorized"
         else:

@@ -642,6 +642,17 @@ export default {
     pairing_rate_limited: "配对请求过于频繁，请稍后再试。",
     instance_offline: "目标电脑实例当前离线。",
     upstream_timeout: "目标电脑实例响应超时。",
+    invalid_peer_origin:
+      "LAN 请填写私网、回环或 .local 地址，Gate 请填写 HTTPS 地址。地址不能包含路径、查询参数或凭据。",
+    invalid_peer_instance: "实例 ID 须为 4 至 32 位，由英文字母、数字、短横线或下划线组成。",
+    invalid_peer_label: "请输入非空的主机名称。",
+    peer_not_found: "该主机已不在保存列表中，请刷新列表或重新添加。",
+    peer_offline: "无法连接目标主机，请检查地址和网络连接。",
+    peer_instance_changed: "服务器返回的实例 ID 与已保存的记录不一致，请核对地址和实例 ID。",
+    peer_request_rejected: "目标服务器拒绝了请求，请检查其连接设置。",
+    invalid_peer_response: "目标服务器返回了意外的响应，请检查服务器地址和版本。",
+    peer_credentials_changed: "已保存的主机授权发生了变化，请重新打开主机切换器后再试。",
+    peer_proxy_closing: "本机远端主机代理正在关闭，请重新打开 Conflua 后再试。",
   },
   common: {
     removeSelection: "移除 {label}",

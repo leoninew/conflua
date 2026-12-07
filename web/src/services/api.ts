@@ -240,13 +240,15 @@ apiClient.interceptors.response.use(
     const normalized = normalizeApiError(caught);
     const requestConfig = axios.isAxiosError(caught) ? caught.config : undefined;
     const target = requestConfig ? requestRemoteTargets.get(requestConfig) : undefined;
-    if (
-      target &&
-      normalized.kind === "http_error" &&
-      isRemoteRevocationError(normalized) &&
-      !isPairingControlUrl(requestConfig?.url)
-    ) {
-      notifyRemoteRevoked(normalized.code, target);
+    if (normalized.kind === "http_error" && isRemoteRevocationError(normalized)) {
+      if (target && !isPairingControlUrl(requestConfig?.url)) {
+        notifyRemoteRevoked(normalized.code, target);
+      }
+      return Promise.reject(normalized);
+    }
+    const generation = requestConfig ? businessGenerations.get(requestConfig) : undefined;
+    if (generation !== undefined && generation !== getRemoteSessionGeneration()) {
+      throw new ApiClientError("Workspace changed during request.", "canceled");
     }
     return Promise.reject(normalized);
   },

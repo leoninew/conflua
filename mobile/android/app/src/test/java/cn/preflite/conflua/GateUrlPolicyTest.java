@@ -22,6 +22,24 @@ public class GateUrlPolicyTest {
     }
 
     @Test
+    public void stripsSingleTrailingDotFromHostnames() {
+        assertEquals("http://pc.local:9082", GateUrlPolicy.normalize("http://pc.local.:9082"));
+        assertEquals("http://localhost:9082", GateUrlPolicy.normalize("http://localhost.:9082"));
+        assertEquals("https://conflua.preflite.cn", GateUrlPolicy.normalize("https://conflua.preflite.cn."));
+        assertTrue(GateUrlPolicy.isLocalNetworkOrigin("http://pc.local.:9082"));
+        assertEquals(GATE, GateUrlPolicy.classify("http://pc.local.:9082/api", "http://pc.local:9082"));
+    }
+
+    @Test
+    public void rejectsInvalidTrailingDots() {
+        assertNull(GateUrlPolicy.normalize("https://."));
+        assertNull(GateUrlPolicy.normalize("https://.."));
+        assertNull(GateUrlPolicy.normalize("https://gate.example.."));
+        assertNull(GateUrlPolicy.normalize("http://localhost..:9082"));
+        assertNull(GateUrlPolicy.normalize("https://192.168.1.20."));
+    }
+
+    @Test
     public void rejectsMalformedOrNonOriginUrls() {
         String[] invalid = {
             null, "", "gate.example", "http://gate.example", "javascript:void(0)", "file:///android_asset/public/index.html",

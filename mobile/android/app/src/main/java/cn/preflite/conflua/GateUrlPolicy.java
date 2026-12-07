@@ -88,8 +88,10 @@ final class GateUrlPolicy {
             } catch (IllegalArgumentException invalidName) {
                 return null;
             }
-            if (host.isEmpty() || host.equals(".") || host.length() > (host.endsWith(".") ? 254 : 253)) return null;
+            if (host.isEmpty() || host.equals(".") || host.endsWith("..")) return null;
             if (NUMERIC_HOST_END.matcher(host).find() && !isIpv4(host)) return null;
+            if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+            if (host.length() > 253) return null;
         }
         boolean tls = "https".equalsIgnoreCase(url.getScheme());
         if (!tls && !isLanHost(host)) return null;
@@ -121,8 +123,7 @@ final class GateUrlPolicy {
             int second = Integer.parseInt(octets[1]);
             return first == 10 || first == 127 || (first == 172 && second >= 16 && second <= 31) || (first == 192 && second == 168);
         }
-        String name = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
-        return name.equals("localhost") || name.endsWith(".local");
+        return host.equals("localhost") || host.endsWith(".local");
     }
 
     private static String normalizeIpv6(String host) {

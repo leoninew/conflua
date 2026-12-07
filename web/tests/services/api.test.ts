@@ -47,6 +47,33 @@ describe("apiClient", () => {
     await expect(previous).rejects.toMatchObject({ kind: "canceled" });
     await expect(apiClient.get("/api/room")).resolves.toHaveProperty("data.rooms");
   });
+  it.each(["http_error", "network_error"])(
+    "cancels a stale business %s and preserves current and management errors",
+    async (kind) => {
+      selectDesktopPeer(desktopPeer());
+      adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) => {
+        if (kind === "http_error") {
+          const response = mockResponse(
+            { code: "internal_error", error: "Server error", requestId: "req-peer" },
+            500,
+          );
+          throw new axios.AxiosError("Server error", undefined, config, undefined, response);
+        }
+        throw new axios.AxiosError("Network error", axios.AxiosError.ERR_NETWORK, config);
+      });
+      const previous = apiClient.get("/api/room");
+      const management = apiClient.get("/local/remote-peers");
+      selectDesktopPeer(undefined);
+      await Promise.all([
+        expect(previous).rejects.toMatchObject({
+          kind: "canceled",
+          message: "Workspace changed during request.",
+        }),
+        expect(management).rejects.toMatchObject({ kind }),
+        expect(apiClient.get("/api/room")).rejects.toMatchObject({ kind }),
+      ]);
+    },
+  );
   it.each(["grant_revoked", "grant_missing"])(
     "scopes a proxied 401 %s to its issuing session",
     async (code) => {
@@ -115,6 +142,26 @@ describe("apiClient", () => {
         "errors.sessionCloseFailed",
       ),
     ).toEqual({ key: "errors.codex_daemon_unavailable", requestId: "req4" });
+  });
+  it.each([
+    ["invalid_peer_origin", "私网", "HTTPS origin"],
+    ["invalid_peer_instance", "4 至 32 位", "4–32 characters"],
+    ["invalid_peer_label", "非空", "non-empty host name"],
+    ["peer_not_found", "重新添加", "add it again"],
+    ["peer_offline", "网络连接", "network connection"],
+    ["peer_instance_changed", "核对地址和实例 ID", "different instance ID"],
+    ["peer_request_rejected", "拒绝了请求", "rejected the request"],
+    ["invalid_peer_response", "服务器地址和版本", "server address and version"],
+    ["peer_credentials_changed", "主机授权发生了变化", "host authorization changed"],
+    ["peer_proxy_closing", "代理正在关闭", "proxy for remote hosts is shutting down"],
+  ])("localizes %s with a host-specific message", (code, zh, en) => {
+    const descriptor = describeApiError(
+      new ApiClientError("private", "http_error", { code, requestId: "req-peer" }),
+      "peers.failed",
+    );
+    expect(descriptor).toEqual({ key: `errors.${code}`, requestId: "req-peer" });
+    expect(createAppI18n("zh-CN").global.t(descriptor.key)).toContain(zh);
+    expect(createAppI18n("en").global.t(descriptor.key)).toContain(en);
   });
   beforeEach(() => {
     resetRemoteContextForTest();

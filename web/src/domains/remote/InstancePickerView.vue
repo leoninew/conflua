@@ -18,6 +18,12 @@
       </header>
 
       <RemoteInstancePicker mode="page" @busy-change="busy = $event" />
+
+      <footer v-if="canOpenAndroidServerSwitcher()">
+        <AppButton variant="secondary" @click="openAndroidServerSwitcher()">
+          {{ t("appMenu.switchServer") }}
+        </AppButton>
+      </footer>
     </div>
   </section>
 </template>
@@ -30,6 +36,10 @@
 
   import AppButton from "@/components/AppButton.vue";
   import RemoteInstancePicker from "@/domains/remote/RemoteInstancePicker.vue";
+  import {
+    canOpenAndroidServerSwitcher,
+    openAndroidServerSwitcher,
+  } from "@/services/capacitorShell";
   import { INSTANCE_QUERY_PARAM, useRemoteContext } from "@/services/remoteContext";
 
   const { t } = useI18n();
