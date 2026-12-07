@@ -847,6 +847,7 @@ export default {
   },
   appMenu: {
     title: "Application menu",
+    switchServer: "Switch server",
     githubRepository: "Conflua on GitHub (opens in a new tab)",
     about: "About",
     help: "Help",

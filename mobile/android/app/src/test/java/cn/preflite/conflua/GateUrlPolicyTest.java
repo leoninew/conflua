@@ -4,7 +4,9 @@ import static cn.preflite.conflua.GateUrlPolicy.Navigation.BLOCKED;
 import static cn.preflite.conflua.GateUrlPolicy.Navigation.EXTERNAL;
 import static cn.preflite.conflua.GateUrlPolicy.Navigation.GATE;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
@@ -20,7 +22,7 @@ public class GateUrlPolicyTest {
     }
 
     @Test
-    public void rejectsUrlsThatAreNotHttpsOrigins() {
+    public void rejectsMalformedOrNonOriginUrls() {
         String[] invalid = {
             null, "", "gate.example", "http://gate.example", "javascript:void(0)", "file:///android_asset/public/index.html",
             "https:///gate.example", "https://user@gate.example", "https://gate.example/remote", "https://gate.example//",
@@ -34,11 +36,59 @@ public class GateUrlPolicyTest {
     }
 
     @Test
+    public void normalizesOnlyWhitelistedCleartextOrigins() {
+        for (String host : new String[] {
+            "10.0.0.0", "10.255.255.255", "127.0.0.0", "127.255.255.255", "172.16.0.0", "172.31.255.255",
+            "192.168.0.0", "192.168.255.255", "[::1]", "[fc00::]", "[fdff:ffff::1]", "[fe80::]", "[febf:ffff::1]",
+            "localhost", "workstation.local", "host.office.local"
+        }) {
+            String url = "http://" + host;
+            assertEquals(url, GateUrlPolicy.normalize(" HTTP://" + host + ":80/ "));
+            assertTrue(url, GateUrlPolicy.isPrivateLanOrigin(url));
+            assertFalse(host, GateUrlPolicy.isPrivateLanOrigin("https://" + host));
+            assertTrue(host, GateUrlPolicy.isLocalNetworkOrigin("https://" + host));
+        }
+        assertEquals("http://pc.local:9082", GateUrlPolicy.normalize("HTTP://PC.Local:9082/"));
+        assertEquals("http://[::1]", GateUrlPolicy.normalize("http://[0:0:0:0:0:0:0:1]:80/"));
+        assertEquals("https://xn--bcher-kva.example", GateUrlPolicy.normalize("https://bücher.example"));
+        assertFalse(GateUrlPolicy.isLocalNetworkOrigin("https://gate.example"));
+    }
+
+    @Test
+    public void rejectsPublicCleartextAndAmbiguousRepresentations() {
+        for (String host : new String[] {
+            "0.0.0.0", "9.255.255.255", "11.0.0.0", "126.255.255.255", "128.0.0.0", "169.254.1.1", "172.15.255.255",
+            "172.32.0.0", "192.167.255.255", "192.169.0.0", "100.64.0.1", "8.8.8.8", "224.0.0.1", "[::]", "[::2]",
+            "[fbff::1]", "[fe00::1]", "[fe7f::1]", "[fec0::1]", "[2001:db8::1]", "[::ffff:8.8.8.8]", "[::ffff:808:808]",
+            "[::ffff:127.0.0.1]", "[::192.168.1.2]", "example.com", "local", "pc.local.example", "notlocalhost",
+            "pc.local@evil.test", "pc..local", "-abc.local", "[fe80::1%25wlan0]", "2130706433", "127.1", "0177.0.0.1",
+            "0x7f.0.0.1", "192.168.1.256", "localhost:0", "localhost:-1", "localhost:+80", "localhost:65536", "localhost%2f.evil"
+        }) {
+            assertNull(host, GateUrlPolicy.normalize("http://" + host));
+            assertFalse(host, GateUrlPolicy.isPrivateLanOrigin("http://" + host));
+        }
+    }
+
+    @Test
+    public void restrictsLanNavigationAndResourceOrigins() {
+        String lan = "http://pc.local:9082";
+        assertEquals(GATE, GateUrlPolicy.classify(lan + "/", lan));
+        assertEquals(GATE, GateUrlPolicy.classify("HTTP://PC.Local:9082/static/?tab=1", lan));
+        assertEquals(GATE, GateUrlPolicy.classify("http://[fd00:0::1]:80/api", "http://[fd00::1]"));
+        assertEquals(EXTERNAL, GateUrlPolicy.classify("https://pc.local:9082/", lan));
+        assertEquals(EXTERNAL, GateUrlPolicy.classify("https://outside.example/", lan));
+        for (String target : new String[] {"http://pc.local", "http://pc.local:9083", "http://10.0.0.2", "http://outside.example"}) {
+            assertEquals(BLOCKED, GateUrlPolicy.classify(target + "/api", lan));
+        }
+        assertEquals(BLOCKED, GateUrlPolicy.classify(lan, GateUrlPolicy.DEFAULT_ORIGIN));
+    }
+
+    @Test
     public void recognizesOnlyTheActiveGateOrigin() {
         String gate = GateUrlPolicy.configuredOrigin("https://GATE.example:8443/");
         assertEquals(GATE, GateUrlPolicy.classify("https://gate.example:8443/remote/pair?request=123#form", gate));
         assertEquals(EXTERNAL, GateUrlPolicy.classify("https://gate.example/", gate));
-        assertEquals(EXTERNAL, GateUrlPolicy.classify("http://gate.example:8443/", gate));
+        assertEquals(BLOCKED, GateUrlPolicy.classify("http://gate.example:8443/", gate));
         assertEquals(EXTERNAL, GateUrlPolicy.classify("https://sub.gate.example:8443/", gate));
         assertEquals(EXTERNAL, GateUrlPolicy.classify("https://gate.example.evil.example:8443/", gate));
         assertEquals(EXTERNAL, GateUrlPolicy.classify(GateUrlPolicy.DEFAULT_ORIGIN, gate));
@@ -49,7 +99,7 @@ public class GateUrlPolicyTest {
     public void classifiesExternalWebLinksAndBlocksOtherSchemes() {
         String gate = GateUrlPolicy.DEFAULT_ORIGIN;
         assertEquals(EXTERNAL, GateUrlPolicy.classify("https://github.com/leoninew/conflua", gate));
-        assertEquals(EXTERNAL, GateUrlPolicy.classify("http://example.org/help", gate));
+        assertEquals(BLOCKED, GateUrlPolicy.classify("http://example.org/help", gate));
         assertEquals(BLOCKED, GateUrlPolicy.classify("file:///android_asset/public/index.html", gate));
         assertEquals(BLOCKED, GateUrlPolicy.classify("intent://gate.example", gate));
         assertEquals(BLOCKED, GateUrlPolicy.classify("https://gate.example@other.example", gate));

@@ -3,10 +3,26 @@
 `mobile/` 是独立的 Capacitor 9 Android 外壳工程，与 `web/` 依赖解耦：
 
 - 应用标识：`cn.preflite.conflua`（显示名称 `Conflua`）
-- 运行模式：默认直连远端 HTTPS Gate（`https://conflua.preflite.cn`），复用同源 `HttpOnly` Grant Cookie 与 WebSocket 通道；`mobile/www/` 提供离线兜底与入口页。
+- 双模接入支持公网 HTTPS Gate 和局域网 HTTP 直连。默认 Gate 为 `https://conflua.preflite.cn`。
 - 前端适配钩子：
   - `web/src/services/pwa.ts` 通过 `isCapacitorNative()` 识别原生壳并跳过浏览器 `/sw.js` 注册；
+  - 当前站点的 Web 应用可通过 `window.__confluaAndroidShell?.openServerSwitcher()` 唤起 Android 切服面板。桥接只提供这个无参数操作。
   - `web/src/services/mobileBack.ts` 暴露 `window.__confluaHandleBack?.(): boolean`（LIFO 栈），供 Android 原生返回键按顺序先关闭前端打开的浮层（模态弹窗、成员终端抽屉、右侧详情/队列抽屉、左侧导航抽屉、展开的搜索框），忙碌态模态弹窗会消费返回事件但不关闭也不穿透；全部未消费时返回 `false` 交还原生 `webView.goBack()` 或根页双击退出。
+
+## 双模接入与安全策略
+
+| 模式 | 入口示例 | 配对与会话 |
+| --- | --- | --- |
+| Gate | `https://conflua.preflite.cn` | 经公网网关选择实例并配对。WebView 保留 Gate 的 `HttpOnly` 授权 Cookie。 |
+| LAN | `http://192.168.1.20:9082` | 同一局域网内直接连接 PC。根路径跳转到 `/static/`，首次连接在目标 PC 上核对六位码并批准。WebView 保留 `conflua_lan_grant` 授权 Cookie。 |
+
+原生壳按协议、主机和端口识别当前站点。明文 `http://` 仅允许 RFC 1918 IPv4（`10/8`、`172.16/12`、`192.168/16`）、IPv6 私网和链路本地（`fc00::/7`、`fe80::/10`）、回环地址（`127/8`、`::1`、`localhost`）和手机能解析的 `.local` 主机名。Android 网络配置允许壳发起明文连接，原生 URL 策略和 WebView 限制实际目标。公网明文 HTTP、HTTPS 页面中的 HTTP 混合内容、非当前站点的明文接口请求均被拒绝。允许的外站链接交给系统浏览器打开。请在可信 Wi-Fi 上使用明文 LAN。
+
+## 添加与切换服务器
+
+1. 打开应用菜单，选择「切换服务器」（英语界面为 “Switch server”）。连接失败时也可从离线页打开服务器列表，或重试当前地址。
+2. 将公网 Gate 和各台 PC 的直连地址分别保存为书签。可给书签起名，列表中的 `Gate` / `LAN` 标识帮助区分两种连接。局域网地址可从桌面端「设置 → 连接 → 局域网访问」复制。
+3. 选择书签即可切换。面板也可删除书签、恢复默认 Gate，或取消并返回当前页。应用保存最近使用的服务器，切换时保留各站点的 WebView Cookie。首次访问不同的 Gate 实例或 LAN 主机时按页面提示完成配对。
 
 ## 1. 本机工具链准备（Windows）
 
@@ -135,7 +151,27 @@ adb logcat -s Capacitor Chromium
 
 1. 确认手机已通过 USB 连接且 `adb devices` 显示为 `device`。
 2. 在电脑 Chrome 地址栏打开 `chrome://inspect/#devices`。
-3. 在目标设备下方找到 `cn.preflite.conflua` 对应的 WebView 条目，点击 **inspect** 即可检查 DOM、Console、Network、Cookie（`conflua_grant_*`）以及验证 `window.__confluaHandleBack()` 返回键消费逻辑。
+3. 在目标设备下方找到 `cn.preflite.conflua` 对应的 WebView 条目，点击 **inspect**。在 Network 检查访问探测和 WebSocket，在 Application 检查 Gate 的 `conflua_grant_*` 或 LAN 的 `conflua_lan_grant`，也可在 Console 检查 `typeof window.__confluaAndroidShell?.openServerSwitcher` 与返回键消费逻辑。
+
+### Android 11 及以上的无线调试
+
+将手机和开发电脑接入同一 Wi-Fi，在手机「开发者选项 → 无线调试 → 使用配对码配对设备」取得地址和配对码。用系统实际显示的地址和端口替换下列示例，`adb connect` 使用无线调试主页面显示的端口。
+
+```powershell
+adb pair 192.168.1.30:37123
+adb connect 192.168.1.30:39745
+adb devices -l
+adb -s 192.168.1.30:39745 install -r mobile\android\app\build\outputs\apk\debug\app-debug.apk
+adb -s 192.168.1.30:39745 logcat -s Capacitor Chromium
+```
+
+### 双模真机验证
+
+1. 使用包含当前 Web 构建的被控端 PC。开启「设置 → 连接 → 局域网访问」，确认监听状态、网卡 IPv4 和端口（默认 `9082`）。在 PC 防火墙上允许专用网络访问该 TCP 端口。手机和 PC 接入相互可达的同一局域网，先在手机浏览器打开直连链接，确认能抵达配对页。
+2. 在 Android 应用中分别保存 HTTPS Gate 和 PC 的 LAN 地址。在 Gate 在线时通过「切换服务器」切到 LAN，确认根路径跳转到 `/static/`。申请配对并在 PC 核对六位码。批准后发消息，检查 WebSocket 实时更新、相册发图和系统「返回」逐层关闭面板的行为。
+3. 切回 Gate 再切回 LAN，确认两边已有授权仍可用。用 `adb shell am force-stop cn.preflite.conflua` 停止应用，再从手机启动器打开，确认恢复最近服务器和会话。连接失败时检查离线页的重试与切换入口。
+4. 在 PC 撤销该手机的 LAN 设备授权，确认应用断流并退回配对页。验证添加公网 HTTP 地址会被拒绝，并检查允许的 HTTPS 外链由系统浏览器打开。
+5. 若手机浏览器也无法打开 LAN 地址，检查是否选中了 VPN 或虚拟网卡、Wi-Fi 是否隔离客户端，以及防火墙是否放行了配置的端口。
 
 ## 6. GitHub Actions 自动打包与 Keystore Secrets 配置
 

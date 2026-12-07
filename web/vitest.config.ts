@@ -13,7 +13,7 @@ const config = {
   },
   test: {
     environment: "node",
-    testTransformMode: { web: ["**/{PairingView,RemoteAccessCard}.test.ts"] },
+    testTransformMode: { web: ["**/{AppMenu,PairingView,RemoteAccessCard}.test.ts"] },
     globals: true,
   } satisfies InlineConfig,
 };

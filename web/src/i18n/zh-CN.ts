@@ -799,6 +799,7 @@ export default {
   },
   appMenu: {
     title: "应用菜单",
+    switchServer: "切换服务器",
     githubRepository: "Conflua 的 GitHub 仓库（在新标签页打开）",
     about: "关于",
     help: "帮助",

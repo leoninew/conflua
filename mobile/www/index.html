@@ -107,6 +107,18 @@
       .gate-address {
         overflow-wrap: anywhere;
       }
+      #profiles {
+        padding: 0;
+        list-style: none;
+      }
+      #profiles li {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 6px;
+        margin: 12px 0;
+        overflow-wrap: anywhere;
+      }
+      #profiles small { grid-column: 1 / -1; color: var(--muted); }
       #origin-error {
         margin: 0;
         color: #b91c1c;
@@ -121,15 +133,20 @@
   <body>
     <main>
       <section class="card">
-        <h1>无法连接到 Conflua</h1>
-        <p id="reason" role="status">请检查网络连接后重试。</p>
-        <p class="gate-address">当前 Gate：<span id="current-origin"></span></p>
-        <button id="retry" class="primary" type="button">重新连接</button>
+        <h1 id="title">切换服务器</h1>
+        <p id="reason" role="status" hidden></p>
+        <p class="gate-address">当前服务器：<span id="current-origin"></span></p>
+        <button id="retry" class="primary" type="button" hidden>重新连接</button>
+        <button id="cancel" type="button" hidden>取消，返回当前页</button>
+        <ul id="profiles" aria-label="已保存的服务器"></ul>
         <form id="settings" novalidate>
-          <label for="gate-origin">Gate 地址</label>
+          <label for="server-label">服务器名称（可选）</label>
+          <input id="server-label" maxlength="80" autocomplete="off" />
+          <label for="gate-origin">服务器地址</label>
           <input
             id="gate-origin"
             type="url"
+            placeholder="http://192.168.1.20:9082"
             inputmode="url"
             autocomplete="off"
             autocapitalize="off"
@@ -137,10 +154,10 @@
             aria-describedby="origin-error"
             required
           />
-          <p id="origin-error" role="alert" hidden>请输入 HTTPS 地址，只填写域名和可选端口。</p>
+          <p id="origin-error" role="alert" hidden>请输入 HTTPS 地址或私网 HTTP 地址，仅填写主机和可选端口。</p>
           <div class="actions">
             <button type="submit">保存并连接</button>
-            <button id="restore" type="button">恢复默认地址</button>
+            <button id="restore" type="button">恢复默认 Gate</button>
           </div>
         </form>
       </section>
@@ -148,12 +165,40 @@
     <script>
       const input = document.getElementById("gate-origin");
       const error = document.getElementById("origin-error");
-      const navigate = (action) => window.location.assign(`https://conflua-settings.invalid/${action}`);
+      const navigate = (action, params = {}) => window.location.assign(`https://conflua-settings.invalid/${action}?${new URLSearchParams(params)}`);
+      let activeOrigin;
 
-      window.showGateError = (origin, reason) => {
+      window.showSwitcher = (origin, reason, profiles) => {
+        activeOrigin = origin;
+        const offline = reason !== null;
+        document.getElementById("title").textContent = offline ? "无法连接到 Conflua" : "切换服务器";
         document.getElementById("current-origin").textContent = origin;
         document.getElementById("reason").textContent = reason;
-        input.value = origin;
+        document.getElementById("reason").hidden = !offline;
+        document.getElementById("retry").hidden = !offline;
+        document.getElementById("cancel").hidden = offline;
+        window.showProfiles(profiles);
+      };
+
+      window.showProfiles = (profiles) => {
+        const list = document.getElementById("profiles");
+        list.replaceChildren();
+        for (const { label, origin, kind } of profiles.sort((left, right) => right.lastUsedAt - left.lastUsedAt)) {
+          const row = document.createElement("li");
+          const select = document.createElement("button");
+          const remove = document.createElement("button");
+          const address = document.createElement("small");
+          select.textContent = label;
+          select.disabled = origin === activeOrigin;
+          select.onclick = () => navigate("select", { origin });
+          remove.textContent = "删除";
+          remove.setAttribute("aria-label", `删除 ${label}`);
+          remove.disabled = origin === activeOrigin;
+          remove.onclick = () => navigate("delete", { origin });
+          address.textContent = `${kind === "lan" ? "LAN" : "Gate"} · ${origin}${origin === activeOrigin ? " · 当前" : ""}`;
+          row.append(select, remove, address);
+          list.append(row);
+        }
       };
 
       window.showInvalidGateOrigin = () => {
@@ -167,10 +212,11 @@
         error.hidden = true;
       });
       document.getElementById("retry").addEventListener("click", () => navigate("retry"));
+      document.getElementById("cancel").addEventListener("click", () => navigate("cancel"));
       document.getElementById("restore").addEventListener("click", () => navigate("restore"));
       document.getElementById("settings").addEventListener("submit", (event) => {
         event.preventDefault();
-        navigate(`save?origin=${encodeURIComponent(input.value)}`);
+        navigate("save", { origin: input.value, label: document.getElementById("server-label").value });
       });
     </script>
   </body>

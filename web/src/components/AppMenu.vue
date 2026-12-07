@@ -37,6 +37,13 @@
           <DropdownMenuItem class="room-menu-action" @select="openSettings">
             <AppIcon name="settings" />{{ t("settings.title") }}
           </DropdownMenuItem>
+          <DropdownMenuItem
+            v-if="canOpenAndroidServerSwitcher()"
+            class="room-menu-action"
+            @select="switchServer"
+          >
+            <AppIcon name="network" />{{ t("appMenu.switchServer") }}
+          </DropdownMenuItem>
           <DropdownMenuItem as-child>
             <a
               class="room-menu-action"
@@ -123,6 +130,10 @@
   import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import { fetchAppInfo } from "@/services/appInfoApi";
+  import {
+    canOpenAndroidServerSwitcher,
+    openAndroidServerSwitcher,
+  } from "@/services/capacitorShell";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
   import { nextThemePreference } from "@/theme";
@@ -199,6 +210,11 @@
       name: "preferences",
       state: { settingsFromMenu: true },
     });
+  }
+
+  function switchServer(): void {
+    closeMenu();
+    openAndroidServerSwitcher();
   }
 
   async function openAbout(): Promise<void> {

@@ -5,7 +5,7 @@ const config: CapacitorConfig = {
   appName: "Conflua",
   webDir: "www",
   server: {
-    cleartext: false,
+    cleartext: true,
   },
   android: {
     allowMixedContent: false,
