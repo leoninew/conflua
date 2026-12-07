@@ -47,11 +47,7 @@
         <button type="button" @click="switchTarget(undefined)">{{ t("peers.backLocal") }}</button>
       </div>
     </main>
-    <DesktopPeerSwitcher
-      v-if="remoteReady && remote.accessMode.value === 'local'"
-      :desktop-shell="desktopShell"
-      @select="switchTarget"
-    />
+    <DesktopPeerModals v-if="desktopPeersEnabled" />
     <AppToasts />
     <RemoteInstanceDialog />
     <DesktopExitDialog />
@@ -74,7 +70,8 @@
   import DesktopExitDialog from "@/components/DesktopExitDialog.vue";
   import { useVisualViewport } from "@/composables/useVisualViewport";
   import RemoteInstanceDialog from "@/domains/remote/RemoteInstanceDialog.vue";
-  import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
+  import DesktopPeerModals from "@/domains/remote/DesktopPeerModals.vue";
+  import { provideDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import { closeInstanceSwitcher } from "@/domains/remote/instanceSwitcher";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
   import { translateMessage } from "@/i18n";
@@ -120,6 +117,10 @@
       (!remote.remoteMode.value ||
         (Boolean(remote.instanceId.value) && remote.authState.value === "authorized")),
   );
+  const desktopPeersEnabled = computed(
+    () => remoteReady.value && remote.accessMode.value === "local",
+  );
+  provideDesktopPeerSwitcher(desktopPeersEnabled, desktopShell, switchTarget);
   const isRemoteRoute = computed(
     () => currentRoute.name === "remote-picker" || currentRoute.name === "remote-pair",
   );
@@ -234,13 +235,17 @@
 <style scoped>
   .app-shell {
     position: fixed;
-    top: var(--app-viewport-offset-top, 0px);
-    right: 0;
-    left: 0;
+    inset: 0;
     display: flex;
     flex-direction: column;
-    height: var(--app-viewport-height, 100dvh);
     overflow: hidden;
+  }
+  @media (max-width: 720px), (pointer: coarse) {
+    .app-shell {
+      top: var(--app-viewport-offset-top, 0px);
+      bottom: auto;
+      height: var(--app-viewport-height, 100dvh);
+    }
   }
   .app-header {
     flex-shrink: 0;

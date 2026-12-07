@@ -1,45 +1,5 @@
 <template>
   <AppDialog open :busy="mutating" :title="t('peers.switcher')" @close="emit('close')">
-    <div class="peer-list">
-      <AppButton variant="secondary" :disabled="mutating" @click="emit('select', undefined)">
-        <template #icon><AppIcon name="monitor" /></template>{{ t("peers.local") }}
-        <span v-if="!activePeerId"> · {{ t("remote.currentBadge") }}</span>
-      </AppButton>
-      <article v-for="peer in targets" :key="peer.targetId" class="peer-row">
-        <button type="button" class="peer-choice" :disabled="busy" @click="connect(peer)">
-          <strong>{{ peer.label }}</strong
-          ><span class="peer-source">{{ t(`remoteAccess.source.${peer.mode}`) }}</span>
-          <small
-            >{{ t(`peers.${peer.status}`)
-            }}<template v-if="peer.targetId === activePeerId">
-              · {{ t("remote.currentBadge") }}</template
-            ></small
-          >
-          <span class="peer-origin">{{ peer.baseUrl }} {{ peer.instanceId }}</span>
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          :aria-label="t('peers.rename', { name: peer.label })"
-          :disabled="busy"
-          @click="edit('rename', peer)"
-        >
-          <AppIcon name="edit" />
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          :aria-label="t('peers.remove', { name: peer.label })"
-          :disabled="busy"
-          @click="edit('delete', peer)"
-        >
-          <AppIcon name="trash" />
-        </button>
-      </article>
-      <AppButton v-if="!action" variant="secondary" :disabled="busy" @click="edit('add')"
-        ><template #icon><AppIcon name="plus" /></template>{{ t("peers.add") }}</AppButton
-      >
-    </div>
     <form v-if="action" class="peer-form" novalidate @submit.prevent="save">
       <template v-if="action === 'add'">
         <AppSelect
@@ -96,6 +56,42 @@
         >
       </div>
     </form>
+    <div class="peer-list">
+      <AppButton v-if="!action" variant="secondary" :disabled="busy" @click="edit('add')"
+        ><template #icon><AppIcon name="plus" /></template>{{ t("peers.add") }}</AppButton
+      >
+      <article v-for="peer in targets" :key="peer.targetId" class="peer-row">
+        <div class="peer-choice">
+          <strong>{{ peer.label }}</strong>
+          <span class="peer-source">{{ t(`remoteAccess.source.${peer.mode}`) }}</span>
+          <small
+            >{{ t(`peers.${peer.status}`)
+            }}<template v-if="peer.targetId === activePeerId">
+              · {{ t("remote.currentBadge") }}</template
+            ></small
+          >
+          <span class="peer-origin">{{ peer.baseUrl }} {{ peer.instanceId }}</span>
+        </div>
+        <button
+          type="button"
+          class="icon-button"
+          :aria-label="t('peers.rename', { name: peer.label })"
+          :disabled="busy"
+          @click="edit('rename', peer)"
+        >
+          <AppIcon name="edit" />
+        </button>
+        <button
+          type="button"
+          class="icon-button"
+          :aria-label="t('peers.remove', { name: peer.label })"
+          :disabled="busy"
+          @click="edit('delete', peer)"
+        >
+          <AppIcon name="trash" />
+        </button>
+      </article>
+    </div>
     <p v-if="busy" role="status">{{ t("common.loading") }}</p>
     <p v-if="error" role="alert">{{ translateMessage(error) }}</p>
     <AppButton v-if="listFailed" variant="secondary" @click="load">{{
@@ -121,7 +117,6 @@
     selectDesktopPeer,
   } from "@/services/remoteContext";
   import {
-    checkPeerAccess,
     createPeer,
     deletePeer,
     listPeers,
@@ -137,7 +132,7 @@
   const { t } = useI18n();
   const targets = ref<RemotePeerTargetView[]>([]);
   const edited = ref<RemotePeerTargetView>();
-  const action = ref<"add" | "rename" | "delete">();
+  const action = ref<"add" | "rename" | "delete" | undefined>("add");
   const modes = [
     { value: "lan", label: "LAN" },
     { value: "gate", label: "Gate" },
@@ -192,27 +187,6 @@
     instance.value = "";
     submitted.value = false;
     error.value = undefined;
-  }
-  async function connect(peer: RemotePeerTargetView) {
-    busy.value = true;
-    error.value = undefined;
-    try {
-      const { state, target } = await checkPeerAccess(peer.targetId, signal);
-      if (signal.aborted) {
-        return;
-      }
-      if (state === "authorized") {
-        emit("select", target);
-      } else if (state === "offline") {
-        error.value = { key: "remote.offlineNotice", params: { instanceId: peer.label } };
-      } else {
-        emit("pair", target);
-      }
-    } catch (caught) {
-      error.value = describeApiError(caught, "peers.failed");
-    } finally {
-      busy.value = false;
-    }
   }
   async function save() {
     submitted.value = true;
@@ -275,9 +249,7 @@
     gap: 8px;
   }
   .peer-form {
-    border-top: 1px solid hsl(var(--border));
-    margin-top: 16px;
-    padding-top: 16px;
+    margin-bottom: 16px;
   }
   .peer-row {
     display: flex;

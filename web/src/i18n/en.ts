@@ -790,6 +790,9 @@ export default {
     clearAction: "Confirm clear",
   },
   settings: {
+    tabsLabel: "Settings categories",
+    tabSystem: "System",
+    tabConnection: "Connection",
     userName: "Display name",
     clearUserName: "Clear display name",
     userNameHint: "Leave blank to use the default name.",

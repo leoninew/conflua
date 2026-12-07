@@ -740,6 +740,9 @@ export default {
     clearAction: "确认清空",
   },
   settings: {
+    tabsLabel: "设置分类",
+    tabSystem: "系统",
+    tabConnection: "连接",
     userName: "显示名称",
     clearUserName: "清空显示名称",
     userNameHint: "留空时使用默认名称。",
