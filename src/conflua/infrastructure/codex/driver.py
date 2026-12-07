@@ -52,6 +52,7 @@ from conflua.application.errors.members import (
     SessionCreationRejectedError,
     SessionCreationUnknownError,
     SessionInterruptRejectedError,
+    SessionModelCliUnavailableError,
     SessionModelRejectedError,
     SessionNotFoundError,
     SessionRenameRejectedError,
@@ -971,6 +972,8 @@ class CodexDriver:
         try:
             with self._rpc() as rpc:
                 return public_options(read_models(rpc))
+        except (ProxyConfigurationError, FileNotFoundError, PermissionError) as exc:
+            raise SessionModelCliUnavailableError(self.runtime) from exc
         except Exception as exc:
             raise SessionUnavailableError(
                 "无法读取新会话模型", code="session_model_unavailable"

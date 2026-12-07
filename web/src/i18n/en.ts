@@ -503,11 +503,15 @@ export default {
     session_binding_changed: "The member's session changed. Select the member again.",
     session_model_target_unavailable: "The session is currently unavailable.",
     session_model_unavailable: "Unable to read session models. Refresh to try again.",
+    check_codex_cli:
+      "Could not start the Codex CLI. Check the Conflua server's PATH or set the full executable path in Agent Settings. Make sure the file has execute permissions.",
+    check_antigravity_cli:
+      "Could not start the Antigravity CLI. Check the Conflua server's PATH or set the full executable path in Agent Settings. Make sure the file has execute permissions.",
     check_grok_cli:
-      "Could not start the Grok Build CLI. Check the executable path and execute permissions.",
+      "Could not start the Grok Build CLI. Check the Conflua server's PATH or set the full executable path in Agent Settings. Make sure the file has execute permissions.",
     check_grok_login: "Grok Build authentication failed. Check your CLI sign-in status.",
     check_claude_cli:
-      "Could not start the Claude Code CLI. Check the executable path and execute permissions.",
+      "Could not start the Claude Code CLI. Check the Conflua server's PATH or set the full executable path in Agent Settings. Make sure the file has execute permissions.",
     check_claude_login: "Claude Code authentication failed. Check your CLI sign-in status.",
     session_model_not_available: "This model is no longer available. Refresh the list.",
     session_model_update_rejected:

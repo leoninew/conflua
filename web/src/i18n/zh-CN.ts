@@ -492,9 +492,15 @@ export default {
     session_binding_changed: "成员绑定的会话已变化，请重新选择成员。",
     session_model_target_unavailable: "会话当前不可用。",
     session_model_unavailable: "无法读取会话模型，请刷新重试。",
-    check_grok_cli: "无法启动 Grok Build CLI，请检查配置的可执行文件路径和执行权限。",
+    check_codex_cli:
+      "无法启动 Codex CLI。请检查 Conflua 服务进程的 PATH，或在智能体设置中指定可执行文件的完整路径，并确认有执行权限。",
+    check_antigravity_cli:
+      "无法启动 Antigravity CLI。请检查 Conflua 服务进程的 PATH，或在智能体设置中指定可执行文件的完整路径，并确认有执行权限。",
+    check_grok_cli:
+      "无法启动 Grok Build CLI。请检查 Conflua 服务进程的 PATH，或在智能体设置中指定可执行文件的完整路径，并确认有执行权限。",
     check_grok_login: "Grok Build 认证失败，请检查 CLI 登录状态。",
-    check_claude_cli: "无法启动 Claude Code CLI，请检查配置的可执行文件路径和执行权限。",
+    check_claude_cli:
+      "无法启动 Claude Code CLI。请检查 Conflua 服务进程的 PATH，或在智能体设置中指定可执行文件的完整路径，并确认有执行权限。",
     check_claude_login: "Claude Code 认证失败，请检查 CLI 登录状态。",
     session_model_not_available: "此模型已不可用，请刷新列表。",
     session_model_update_rejected: "模型切换请求未被接受，请刷新后重试。",

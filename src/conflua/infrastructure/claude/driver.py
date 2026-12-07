@@ -25,6 +25,7 @@ from conflua.application.errors.members import (
     SessionCloseRejectedError,
     SessionCreationRejectedError,
     SessionInterruptRejectedError,
+    SessionModelCliUnavailableError,
     SessionModelRejectedError,
     SessionRenameUnsupportedError,
     SessionResumeRejectedError,
@@ -50,14 +51,6 @@ CACHE_SECONDS = 30.0
 def _key(config: ClaudeRuntimeConfig) -> LaunchKey:
     environment = dict(os.environ) | https_proxy_overrides(config.https_proxy)
     return config.command, sha256(json.dumps(environment, sort_keys=True).encode()).digest()
-
-
-def _cli_error() -> SessionUnavailableError:
-    return SessionUnavailableError(
-        "无法启动 Claude Code CLI，请检查配置的可执行文件路径和执行权限",
-        code="session_model_unavailable",
-        recovery="check_claude_cli",
-    )
 
 
 class ClaudeRuntimeAdapter:
@@ -166,7 +159,7 @@ class ClaudeRuntimeAdapter:
                 on_terminal=(lambda *_: None) if probe else self._terminal,
             )
         except ClaudeConfigurationError as exc:
-            raise _cli_error() from exc
+            raise SessionModelCliUnavailableError(self.runtime) from exc
         except OSError as exc:
             raise SessionUnavailableError(
                 "Claude Code 握手失败",

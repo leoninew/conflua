@@ -1,6 +1,6 @@
 from conflua.application.dto.members import ChangedMember, SessionBinding
 from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
-from conflua.domain.rooms.models import Channel
+from conflua.domain.rooms.models import AgentRuntime, Channel
 
 
 class SessionUnavailableError(RuntimeError):
@@ -24,6 +24,16 @@ class SessionUnavailableError(RuntimeError):
         self.session_id = session_id
         self.unarchived = unarchived
         self.runtime = runtime
+
+
+class SessionModelCliUnavailableError(SessionUnavailableError):
+    def __init__(self, runtime: AgentRuntime) -> None:
+        super().__init__(
+            "无法启动智能体 CLI，请检查配置的可执行文件路径和执行权限",
+            code="session_model_unavailable",
+            recovery=f"check_{runtime}_cli",
+            runtime=runtime,
+        )
 
 
 class CodexUnavailableError(SessionUnavailableError):
