@@ -2,6 +2,25 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-07
+
+- Added paired LAN direct access and desktop multi-host switching: LAN access can be enabled per network adapter and port under Connection in Settings with copyable URLs and QR codes; the desktop sidebar footer adds a host switcher menu to add hosts by selecting the connection type and pasting either a LAN URL or a Gate pairing link, remove hosts on hover, and return to the local PC with isolated caches and sessions. Revoked pairings do not automatically resend requests and must be initiated manually in the pairing modal.
+- Android supports switching between Gate and LAN server addresses with per-origin WebView isolation and switching actions on the pairing and instance-picker views.
+- Settings are organized into System, Connection, and Agents tabs with scroll-tracked section navigation; Connection cards provide copyable URLs and QR codes for both LAN and Gate, identify desktop pairing requests by hostname, and disable LAN access when the adapter selection is cleared.
+- Improved runtime session reconciliation and diagnostics: unpersisted Codex sessions that vanish after restart show explicit recovery hints in status tooltips and member details, and model discovery failures explain CLI troubleshooting steps across runtimes; reduced polling of offline managed sessions and restored Codex subscriptions after reconnects; routed packaged Windows CLI/MCP invocations through an internal console executable and removed duplicate Antigravity MCP registration.
+- Channel menus appear on hover, keyboard focus, or touch; archived channel loading/search, direct channel opens, inline task status updates, message queue operations, and menu theme saves surface failures via toast notifications.
+
+Commits: `12b87e4`, `0b95dc4`, `5d21287`, `4a84237`, `dfe22d1`, `715d8de`, `71b5a70`, `e84c56b`, `d302bbe`, `5245af5`, `7f6d951`, `9b1ce3d`, `80b5a87`.
+
+## 2026-12-06
+
+- Added standalone PWA support and an Android app: Web provides a standalone manifest, app icons, and top safe-area layout; the Android app supports persistent authorization cookies, layered back-button handling for dialogs/drawers/search/terminal, and offline fallback notices; mobile adds pinch-to-zoom on the task dependency graph, an in-workspace remote instance switcher dialog, and iOS-scoped input zoom guards.
+- Refined workspace loading and layout: archived channels, tasks, message queues, and skill catalogs load on demand with throttled navigation wakes and direct initial WebSocket event subscriptions; reorganized chat/task tabs, parent-grouped dependency graphs, single-row task filter bars, message search, and auto-selecting a message's sender when composer recipients are empty, while reconnecting event streams on foreground resume and locking the mobile viewport against keyboard overflow.
+- Gate accepts forwarded `HTTPS`/`WSS` protocols from trusted proxies, and desktop outbound tunnels fall back to direct connections when an environment proxy fails.
+- Updated application logo and site icons, and refreshed the user guide for remote access, mobile, and current workspace workflows.
+
+Commits: `87eba9d`, `e228952`, `450ae14`, `2e49a35`, `45b9d7c`, `a9f1725`, `0f5d640`, `f70533d`, `7cbecc7`, `dec41cd`, `79a9f14`, `6094de1`, `6837f99`, `01885ba`, `9839ad1`, `bb84b65`, `5abe1c7`, `1e0effc`, `78f4847`.
+
 ## 2026-12-05
 
 - Added remote mobile access: a desktop instance connects outbound to a standalone Go Gate proxy, and a phone browser can access it after pairing. Pairing is confirmed on the desktop, and authorized devices can be reviewed and revoked under Connection in Settings. The Gate URL can be set in Settings or through environment variables, and an instance registers automatically on its first Gate connection. The Web interface adds a remote instance switcher, pairing pages, and a mobile photo picker, with caches and drafts isolated per instance. The feature is hidden by default and must be enabled through the development configuration.

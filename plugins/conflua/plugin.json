@@ -1,5 +1,5 @@
 {
   "name": "conflua",
-  "version": "0.128.3",
+  "version": "0.135.1",
   "description": "Coordinate work through Conflua channels, lead multi-role delivery, and use SpecFlow to plan, hand off, and verify changes."
 }
