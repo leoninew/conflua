@@ -85,10 +85,12 @@ describe("apiClient", () => {
   });
 
   it.each([
-    ["grok", "check_grok_cli", "执行权限", "execute permissions"],
+    ["codex", "check_codex_cli", "Codex CLI", "Codex CLI"],
+    ["antigravity", "check_antigravity_cli", "Antigravity CLI", "Antigravity CLI"],
+    ["grok", "check_grok_cli", "Grok Build CLI", "Grok Build CLI"],
     ["grok", "check_grok_login", "登录", "sign-in"],
     ["grok", "private detail", "刷新", "Refresh"],
-    ["claude", "check_claude_cli", "执行权限", "execute permissions"],
+    ["claude", "check_claude_cli", "Claude Code CLI", "Claude Code CLI"],
     ["claude", "check_claude_login", "登录", "sign-in"],
     ["claude", "private detail", "刷新", "Refresh"],
   ] as const)(
@@ -119,8 +121,14 @@ describe("apiClient", () => {
           (caught: unknown) => describeApiError(caught, fallback),
         );
         expect(descriptor.requestId).toBe("req_models");
-        expect(createAppI18n("zh-CN").global.t(descriptor.key)).toContain(zh);
-        expect(createAppI18n("en").global.t(descriptor.key)).toContain(en);
+        const zhMessage = createAppI18n("zh-CN").global.t(descriptor.key);
+        const enMessage = createAppI18n("en").global.t(descriptor.key);
+        expect(zhMessage).toContain(zh);
+        expect(enMessage).toContain(en);
+        if (recovery.endsWith("_cli")) {
+          expect(zhMessage).toContain("PATH");
+          expect(enMessage).toContain("PATH");
+        }
       }
     },
   );

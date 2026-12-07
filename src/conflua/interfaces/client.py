@@ -58,9 +58,15 @@ def _validate_base_url(base_url: str) -> str:
 
 
 _MODEL_RECOVERY_MESSAGES = {
-    "check_grok_cli": "无法启动 Grok Build CLI，请检查配置的可执行文件路径和执行权限",
+    "check_codex_cli": "无法启动 Codex CLI。请检查 Conflua 服务进程的 PATH，"
+    "或在智能体设置中指定可执行文件的完整路径，并确认有执行权限。",
+    "check_antigravity_cli": "无法启动 Antigravity CLI。请检查 Conflua 服务进程的 PATH，"
+    "或在智能体设置中指定可执行文件的完整路径，并确认有执行权限。",
+    "check_grok_cli": "无法启动 Grok Build CLI。请检查 Conflua 服务进程的 PATH，"
+    "或在智能体设置中指定可执行文件的完整路径，并确认有执行权限。",
     "check_grok_login": "Grok Build 认证失败，请检查 CLI 登录状态",
-    "check_claude_cli": "无法启动 Claude Code CLI，请检查配置的可执行文件路径和执行权限",
+    "check_claude_cli": "无法启动 Claude Code CLI。请检查 Conflua 服务进程的 PATH，"
+    "或在智能体设置中指定可执行文件的完整路径，并确认有执行权限。",
     "check_claude_login": "Claude Code 认证失败，请检查 CLI 登录状态",
 }
 _DESKTOP_EXITED_PUBLISH_MESSAGE = "Conflua 已退出。请等应用重新打开后再发布，无需排查或反复重试。"

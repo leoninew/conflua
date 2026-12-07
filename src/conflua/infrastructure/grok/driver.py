@@ -104,27 +104,22 @@ class GrokDialect:
     def load_cli_models(
         self, command: Sequence[str], timeout: float, *, env: Mapping[str, str] | None = None
     ) -> tuple[AcpModelOption, ...]:
-        try:
-            launch = resolve_acp_command(
-                [*command[:1], "--no-auto-update", "models"], runtime_label=self.display_name
-            )
-            completed = subprocess.run(
-                launch,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                check=False,
-                env=child_environment(env),
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except (AcpConfigurationError, OSError) as exc:
-            raise SessionUnavailableError(
-                "无法启动 Grok Build CLI，请检查配置的可执行文件路径和执行权限",
-                code="session_model_unavailable",
-                recovery="check_grok_cli",
-            ) from exc
+        if not command or not command[0].strip():
+            raise AcpConfigurationError("Grok ACP command cannot be blank")
+        launch = resolve_acp_command(
+            [command[0], "--no-auto-update", "models"], runtime_label=self.display_name
+        )
+        completed = subprocess.run(
+            launch,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+            env=child_environment(env),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         if completed.returncode != 0:
             output = f"{completed.stderr}\n{completed.stdout}"
             if re.search(

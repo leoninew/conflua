@@ -130,6 +130,8 @@ export function isUnknownWrite(caught: unknown): boolean {
 }
 
 const MODEL_RECOVERY_CODES = new Set([
+  "check_codex_cli",
+  "check_antigravity_cli",
   "check_grok_cli",
   "check_grok_login",
   "check_claude_cli",
