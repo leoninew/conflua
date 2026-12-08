@@ -12,8 +12,15 @@ public final class ServerWebView extends CapacitorWebView {
     }
 
     void start(String origin) {
+        start(origin, origin);
+    }
+
+    void start(String origin, String entryUrl) {
         activeOrigin = origin;
-        loadUrl(origin);
+        String target = (entryUrl != null && GateUrlPolicy.classify(entryUrl, origin) == GateUrlPolicy.Navigation.GATE)
+            ? entryUrl
+            : origin;
+        loadUrl(target);
     }
 
     @Override

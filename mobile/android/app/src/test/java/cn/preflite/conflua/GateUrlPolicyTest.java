@@ -131,4 +131,73 @@ public class GateUrlPolicyTest {
         assertEquals("https://conflua.preflite.cn", GateUrlPolicy.configuredOrigin(" "));
         assertEquals("https://another-gate.example", GateUrlPolicy.configuredOrigin("https://another-gate.example/"));
     }
+
+    @Test
+    public void parsesLanAndGatePairingLinks() {
+        GateUrlPolicy.ParsedHost lan = GateUrlPolicy.parseHostInput("  http://192.168.1.20:9082/static/  ");
+        assertEquals(new GateUrlPolicy.ParsedHost("lan", "http://192.168.1.20:9082", null), lan);
+        assertEquals("http://192.168.1.20:9082", lan.entryUrl());
+        assertEquals("192.168.1.20:9082", lan.defaultLabel());
+
+        GateUrlPolicy.ParsedHost lanLocal = GateUrlPolicy.parseHostInput("http://pc.local:9082");
+        assertEquals(new GateUrlPolicy.ParsedHost("lan", "http://pc.local:9082", null), lanLocal);
+
+        GateUrlPolicy.ParsedHost gatePair = GateUrlPolicy.parseHostInput(
+            "https://conflua.preflite.cn/remote/pair?instance=inst_9f2a8c"
+        );
+        assertEquals(new GateUrlPolicy.ParsedHost("gate", "https://conflua.preflite.cn", "inst_9f2a8c"), gatePair);
+        assertEquals("https://conflua.preflite.cn/remote/pair?instance=inst_9f2a8c", gatePair.entryUrl());
+        assertEquals("inst_9f2a8c", gatePair.defaultLabel());
+
+        GateUrlPolicy.ParsedHost gateRootQuery = GateUrlPolicy.parseHostInput(
+            "HTTPS://Conflua.Preflite.cn/?instance=Host-01"
+        );
+        assertEquals(new GateUrlPolicy.ParsedHost("gate", "https://conflua.preflite.cn", "Host-01"), gateRootQuery);
+
+        GateUrlPolicy.ParsedHost gateBare = GateUrlPolicy.parseHostInput("https://conflua.preflite.cn");
+        assertEquals(new GateUrlPolicy.ParsedHost("gate", "https://conflua.preflite.cn", null), gateBare);
+        assertFalse(gateBare.isDevice());
+        assertEquals("https://conflua.preflite.cn", gateBare.entryUrl());
+        assertEquals("conflua.preflite.cn", gateBare.defaultLabel());
+
+        GateUrlPolicy.ParsedHost bareInstance = GateUrlPolicy.parseHostInput(
+            "  pc_office_01  ",
+            "https://gate.my-team.example:8443"
+        );
+        assertEquals(
+            new GateUrlPolicy.ParsedHost("gate", "https://gate.my-team.example:8443", "pc_office_01"),
+            bareInstance
+        );
+        assertTrue(bareInstance.isDevice());
+        assertEquals("https://gate.my-team.example:8443/remote/pair?instance=pc_office_01", bareInstance.entryUrl());
+
+        assertEquals("https://gate.example", GateUrlPolicy.normalizeGateOrigin("HTTPS://Gate.Example:443/"));
+        assertNull(GateUrlPolicy.normalizeGateOrigin("http://192.168.1.20:9082"));
+        assertNull(GateUrlPolicy.normalizeGateOrigin("https://gate.example/remote/pair?instance=abcd"));
+    }
+
+    @Test
+    public void rejectsUnsafeOrMalformedHostInputs() {
+        String[] invalid = {
+            null,
+            "",
+            "   ",
+            "http://conflua.preflite.cn/remote/pair?instance=inst_9f2a8c",
+            "http://example.com:9082",
+            "https://user:pass@conflua.preflite.cn/remote/pair?instance=inst_9f2a8c",
+            "https://conflua.preflite.cn/remote/pair?instance=bad!id",
+            "https://conflua.preflite.cn/remote/pair?instance=ab",
+            "https://conflua.preflite.cn/remote/pair?foo=bar",
+            "https://conflua.preflite.cn/remote/pair?instance=abcd&instance=efgh",
+            "https://conflua.preflite.cn/unknown/path",
+            "https://conflua.preflite.cn/#frag",
+            "http://192.168.1.20:9082/api",
+            "http://192.168.1.20:9082/?instance=abcd",
+            "javascript:alert(1)",
+            "file:///etc/hosts"
+        };
+        for (String value : invalid) {
+            assertNull(value, GateUrlPolicy.parseHostInput(value));
+        }
+    }
 }

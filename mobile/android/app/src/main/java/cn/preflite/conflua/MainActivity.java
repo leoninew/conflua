@@ -3,10 +3,14 @@ package cn.preflite.conflua;
 import android.Manifest;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
@@ -20,6 +24,8 @@ import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
@@ -36,25 +42,57 @@ public class MainActivity extends BridgeActivity {
     private static final String HANDLE_BACK =
         "typeof window.__confluaHandleBack === 'function' ? window.__confluaHandleBack() : false";
 
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final LoadTimeoutGuard loadTimeout = new LoadTimeoutGuard(
+        new LoadTimeoutGuard.Scheduler() {
+            @Override
+            public void schedule(Runnable task, long delayMs) {
+                mainHandler.postDelayed(task, delayMs);
+            }
+
+            @Override
+            public void cancel(Runnable task) {
+                mainHandler.removeCallbacks(task);
+            }
+        },
+        LoadTimeoutGuard.DEFAULT_TIMEOUT_MS,
+        this::handleLoadTimeout
+    );
     private ServerProfiles profiles;
     private CookieManager profileCookies;
     private boolean networkReady;
     private String gateOrigin;
     private GateOfflinePage offlinePage;
     private String failedUrl;
+    private boolean localNetworkPermissionDenied;
     private long lastRootBackAt = -1;
     private boolean backInProgress;
     private final ActivityResultLauncher<String> localNetworkPermission = registerForActivityResult(
-        new ActivityResultContracts.RequestPermission(), granted -> {
-            if (granted) startServer();
-            else showOfflinePage(gateOrigin, getString(R.string.local_network_permission_required));
-        });
+        new ActivityResultContracts.RequestPermission(),
+        granted -> {
+            if (granted) {
+                localNetworkPermissionDenied = false;
+                dismissOfflinePage();
+                startServer();
+            } else {
+                localNetworkPermissionDenied = true;
+                showOfflinePage(
+                    profiles.activeEntryUrl(),
+                    getString(R.string.local_network_permission_required),
+                    true
+                );
+            }
+        }
+    );
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         CookieManager.getInstance().setAcceptCookie(true);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+        if (profiles != null) {
+            applySystemBarAppearance(profiles.theme());
+        }
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -64,15 +102,32 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (profiles != null) {
+            applySystemBarAppearance(profiles.theme());
+        }
+    }
+
+    @Override
     protected void load() {
         profiles = new ServerProfiles(getSharedPreferences(PREFERENCES, MODE_PRIVATE));
         gateOrigin = profiles.activeOrigin();
+        applySystemBarAppearance(profiles.theme());
+
         ServerWebView webView = findViewById(com.getcapacitor.android.R.id.webview);
         String profile = profiles.webViewProfile();
         boolean multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
-        if (profile != null && multiProfile) WebViewCompat.setProfile(webView, profile);
-        profileCookies = multiProfile ? WebViewCompat.getProfile(webView).getCookieManager() : CookieManager.getInstance();
-        JSONObject systemBars = CapConfig.loadDefault(this).getPluginConfiguration("SystemBars").getConfigJSON();
+        if (profile != null && multiProfile) {
+            WebViewCompat.setProfile(webView, profile);
+        }
+        profileCookies = multiProfile
+            ? WebViewCompat.getProfile(webView).getCookieManager()
+            : CookieManager.getInstance();
+
+        JSONObject systemBars = CapConfig.loadDefault(this)
+            .getPluginConfiguration("SystemBars")
+            .getConfigJSON();
         config = new CapConfig.Builder(this)
             .setServerUrl(gateOrigin)
             .setAllowMixedContent(false)
@@ -80,6 +135,7 @@ public class MainActivity extends BridgeActivity {
             .setPluginsConfiguration(new JSONObject(Collections.singletonMap("SystemBars", systemBars)))
             .create();
         super.load();
+
         webView.getSettings().setSupportMultipleWindows(false);
         webView.getSettings().setJavaScriptCanOpenWindowsAutomatically(false);
         webView.getSettings().setAllowFileAccess(false);
@@ -88,47 +144,258 @@ public class MainActivity extends BridgeActivity {
         webView.removeJavascriptInterface("CapacitorCookiesAndroidInterface");
         MessageHandler.Interceptor plugins = bridge.getCallInterceptor("message");
         bridge.registerInterceptor("message", call -> {
-            if ("SystemBars".equals(call.optString("pluginId"))) plugins.intercept(call);
+            if ("SystemBars".equals(call.optString("pluginId"))) {
+                plugins.intercept(call);
+            }
         });
         webView.addJavascriptInterface(new ShellActions(), "__confluaAndroidShell");
-        bridge.setWebViewClient(new GateWebViewClient(bridge, gateOrigin, this::openExternal, this::showOfflinePage));
-        if ((profile != null && !multiProfile) || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) ||
-            !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            showOfflinePage(gateOrigin, getString(R.string.webview_update_required));
+        bridge.setWebViewClient(
+            new GateWebViewClient(
+                bridge,
+                gateOrigin,
+                this::openExternal,
+                (url, reason) -> showOfflinePage(url, reason, false),
+                this::onMainPageStarted,
+                this::onMainPageFinished
+            )
+        );
+
+        if ((profile != null && !multiProfile)
+            || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+            || !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            showOfflinePage(profiles.activeEntryUrl(), getString(R.string.webview_update_required), false);
             return;
         }
-        if (Build.VERSION.SDK_INT >= 37 && GateUrlPolicy.isLocalNetworkOrigin(gateOrigin) &&
-            checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+        if (needsLocalNetworkPermission(gateOrigin)) {
             localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK);
         } else {
             startServer();
         }
     }
 
+    private boolean needsLocalNetworkPermission(String origin) {
+        return Build.VERSION.SDK_INT >= 37
+            && GateUrlPolicy.isLocalNetworkOrigin(origin)
+            && checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED;
+    }
+
     private void startServer() {
         ServerWebView webView = (ServerWebView) bridge.getWebView();
+        String entryUrl = profiles.activeEntryUrl();
         try {
             WebViewEgress.configure(gateOrigin, this::runOnUiThread, () -> {
                 if (isFinishing() || isDestroyed()) return;
                 networkReady = true;
-                webView.start(gateOrigin);
+                loadTimeout.start(entryUrl);
+                webView.start(gateOrigin, entryUrl);
             });
         } catch (IOException | IllegalArgumentException failure) {
-            showOfflinePage(gateOrigin, getString(R.string.webview_policy_failed));
+            showOfflinePage(entryUrl, getString(R.string.webview_policy_failed), false);
         }
+    }
+
+    private void onMainPageStarted(String url) {
+        if (offlinePage == null && !isFinishing() && !isDestroyed()) {
+            loadTimeout.onPageStarted(url);
+        }
+    }
+
+    private void onMainPageFinished(String url) {
+        loadTimeout.onPageFinished(url);
+    }
+
+    private void handleLoadTimeout(String url) {
+        if (isFinishing() || isDestroyed() || offlinePage != null) {
+            return;
+        }
+        String target = (url != null && !url.isEmpty()) ? url : profiles.activeEntryUrl();
+        showOfflinePage(target, getString(R.string.gate_timeout_error), false);
     }
 
     private final class ShellActions {
         @JavascriptInterface
         public void openServerSwitcher() {
-            runOnUiThread(() -> showPanel(null));
+            openHostManager("switch");
+        }
+
+        @JavascriptInterface
+        public void openHostManager(String mode) {
+            String normalized = normalizePanelMode(mode);
+            runOnUiThread(() -> showPanel(null, normalized, false));
+        }
+
+        @JavascriptInterface
+        public String getShellInfo() {
+            return shellInfoJson();
+        }
+
+        @JavascriptInterface
+        public String setGateOrigin(String origin, boolean connectNow) {
+            ServerProfiles.ActivationResult result = profiles.setGateOrigin(origin, connectNow);
+            if (result == null) {
+                return errorJson("invalid_gate_origin");
+            }
+            if (connectNow) {
+                runOnUiThread(() -> applyActivation(result));
+            } else {
+                runOnUiThread(() -> {
+                    if (offlinePage != null) offlinePage.showProfiles(profiles);
+                });
+            }
+            return "{\"ok\":true,\"gateOrigin\":" + SimpleJson.quote(profiles.gateOrigin())
+                + ",\"shellInfo\":" + shellInfoJson() + "}";
+        }
+
+        @JavascriptInterface
+        public String addHost(String input, String label, boolean connectNow) {
+            GateUrlPolicy.ParsedHost parsed = GateUrlPolicy.parseHostInput(input, profiles.gateOrigin());
+            if (parsed == null) {
+                return errorJson("invalid_host_address");
+            }
+            ServerProfiles.ActivationResult result = profiles.addHost(parsed, label, connectNow);
+            if (result == null) {
+                return errorJson("invalid_host_address");
+            }
+            if (connectNow) {
+                runOnUiThread(() -> applyActivation(result));
+            } else {
+                runOnUiThread(() -> {
+                    if (offlinePage != null) offlinePage.showProfiles(profiles);
+                });
+            }
+            String hostJson = result.host != null ? result.host.toJson() : "null";
+            return "{\"ok\":true,\"host\":" + hostJson + ",\"shellInfo\":" + shellInfoJson() + "}";
+        }
+
+        @JavascriptInterface
+        public String selectHost(String id) {
+            ServerProfiles.ActivationResult result = profiles.selectById(id);
+            if (result == null) {
+                return errorJson("not_found");
+            }
+            runOnUiThread(() -> applyActivation(result));
+            return "{\"ok\":true,\"shellInfo\":" + shellInfoJson() + "}";
+        }
+
+        @JavascriptInterface
+        public String renameHost(String id, String label) {
+            if (!profiles.containsId(id)) {
+                return errorJson("not_found");
+            }
+            if (!profiles.rename(id, label)) {
+                return errorJson("invalid_label");
+            }
+            runOnUiThread(() -> {
+                if (offlinePage != null) offlinePage.showProfiles(profiles);
+            });
+            return "{\"ok\":true,\"shellInfo\":" + shellInfoJson() + "}";
+        }
+
+        @JavascriptInterface
+        public String removeHost(String id) {
+            String error = profiles.removeById(id);
+            if (error != null) {
+                return errorJson(error);
+            }
+            runOnUiThread(() -> {
+                if (offlinePage != null) offlinePage.showProfiles(profiles);
+            });
+            return "{\"ok\":true,\"shellInfo\":" + shellInfoJson() + "}";
+        }
+
+        @JavascriptInterface
+        public void syncAppearance(String theme, String locale) {
+            profiles.syncAppearance(theme, locale);
+            runOnUiThread(() -> {
+                applySystemBarAppearance(profiles.theme());
+                if (offlinePage != null) {
+                    offlinePage.applyAppearance(profiles.theme(), profiles.locale());
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void reportHostLabel(String label) {
+            if (profiles.reportHostLabel(label)) {
+                runOnUiThread(() -> {
+                    if (offlinePage != null) offlinePage.showProfiles(profiles);
+                });
+            }
+        }
+    }
+
+    private String shellInfoJson() {
+        return profiles.buildShellInfoJson(appVersionName(), defaultDeviceLabel());
+    }
+
+    private static String errorJson(String code) {
+        return "{\"ok\":false,\"error\":" + SimpleJson.quote(code) + "}";
+    }
+
+    private static String normalizePanelMode(String mode) {
+        if ("add".equals(mode) || "manage".equals(mode) || "switch".equals(mode)) {
+            return mode;
+        }
+        return "switch";
+    }
+
+    private String appVersionName() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (info != null && info.versionName != null && !info.versionName.trim().isEmpty()) {
+                return info.versionName.trim();
+            }
+        } catch (PackageManager.NameNotFoundException ignored) {
+            // Fall back to default version string.
+        }
+        return "1.0";
+    }
+
+    static String formatDeviceLabel(String model) {
+        if (model == null) {
+            return "Conflua Android";
+        }
+        String trimmed = model.trim();
+        if (trimmed.isEmpty()) {
+            return "Conflua Android";
+        }
+        if (trimmed.length() > 40) {
+            trimmed = trimmed.substring(0, 40).trim();
+        }
+        return "Conflua Android (" + trimmed + ")";
+    }
+
+    private String defaultDeviceLabel() {
+        return formatDeviceLabel(Build.MODEL);
+    }
+
+    private void applySystemBarAppearance(String theme) {
+        if (getWindow() == null) return;
+        boolean dark;
+        if ("dark".equals(theme)) {
+            dark = true;
+        } else if ("light".equals(theme)) {
+            dark = false;
+        } else {
+            int uiMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            dark = uiMode == Configuration.UI_MODE_NIGHT_YES;
+        }
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
+            getWindow(),
+            getWindow().getDecorView()
+        );
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(!dark);
+            controller.setAppearanceLightNavigationBars(!dark);
         }
     }
 
     private void flushCookies() {
         CookieManager defaults = CookieManager.getInstance();
         defaults.flush();
-        if (profileCookies != null && defaults != profileCookies) profileCookies.flush();
+        if (profileCookies != null && defaults != profileCookies) {
+            profileCookies.flush();
+        }
     }
 
     @Override
@@ -145,6 +412,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        loadTimeout.cancel();
         dismissOfflinePage();
         super.onDestroy();
     }
@@ -157,21 +425,35 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void showOfflinePage(String url, String reason) {
+    private void showOfflinePage(String url, String reason, boolean permissionDenied) {
+        loadTimeout.cancel();
         if (isFinishing() || isDestroyed()) return;
         if (offlinePage != null && failedUrl != null) return;
         dismissOfflinePage();
         failedUrl = url;
+        localNetworkPermissionDenied = permissionDenied;
         bridge.getWebView().stopLoading();
-        showPanel(reason);
+        showPanel(reason, "offline", permissionDenied);
     }
 
-    private void showPanel(String reason) {
+    private void showPanel(String reason, String mode, boolean permissionDenied) {
+        loadTimeout.cancel();
         if (offlinePage != null || isFinishing() || isDestroyed()) return;
         bridge.getWebView().setVisibility(View.INVISIBLE);
-        offlinePage = new GateOfflinePage(this, gateOrigin, reason, profiles, this::panelAction);
+        offlinePage = new GateOfflinePage(
+            this,
+            profiles,
+            mode,
+            reason,
+            permissionDenied,
+            appVersionName(),
+            this::panelAction
+        );
         ViewGroup content = findViewById(android.R.id.content);
-        content.addView(offlinePage, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        content.addView(
+            offlinePage,
+            new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        );
     }
 
     private void dismissOfflinePage() {
@@ -189,7 +471,11 @@ public class MainActivity extends BridgeActivity {
         if (offlinePage == null || isFinishing() || isDestroyed()) {
             return;
         }
-        String retryUrl = failedUrl;
+        if (localNetworkPermissionDenied && needsLocalNetworkPermission(gateOrigin)) {
+            localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK);
+            return;
+        }
+        String retryUrl = failedUrl != null ? failedUrl : profiles.activeEntryUrl();
         dismissOfflinePage();
         if (!networkReady) {
             recreate();
@@ -197,6 +483,7 @@ public class MainActivity extends BridgeActivity {
         }
         lastRootBackAt = -1;
         WebView webView = bridge.getWebView();
+        loadTimeout.start(retryUrl);
         if (retryUrl.equals(webView.getUrl())) {
             webView.reload();
         } else {
@@ -206,34 +493,81 @@ public class MainActivity extends BridgeActivity {
 
     private void panelAction(String action, Uri url) {
         if (offlinePage == null || isFinishing() || isDestroyed() || action == null) return;
-        String origin = GateUrlPolicy.normalize(url.getQueryParameter("origin"));
         switch (action) {
-            case "/retry" -> { if (failedUrl != null) retryGate(); }
-            case "/cancel" -> { if (failedUrl == null) dismissOfflinePage(); }
-            case "/save" -> selectOrigin(origin, url.getQueryParameter("label"));
-            case "/select" -> { if (profiles.contains(origin)) selectOrigin(origin, null); }
-            case "/restore" -> selectOrigin(GateUrlPolicy.DEFAULT_ORIGIN, null);
-            case "/delete" -> {
-                profiles.remove(origin);
-                offlinePage.showProfiles(profiles.list());
+            case "/retry" -> {
+                if (failedUrl != null) retryGate();
             }
+            case "/cancel" -> {
+                if (failedUrl == null) dismissOfflinePage();
+            }
+            case "/set-gate" -> {
+                boolean connect = "1".equals(url.getQueryParameter("connect")) || "true".equals(url.getQueryParameter("connect"));
+                ServerProfiles.ActivationResult result = profiles.setGateOrigin(url.getQueryParameter("origin"), connect);
+                if (result == null) {
+                    offlinePage.showInvalidGateOrigin();
+                    return;
+                }
+                if (connect) {
+                    applyActivation(result);
+                } else {
+                    offlinePage.showProfiles(profiles);
+                }
+            }
+            case "/connect-gate" -> applyActivation(profiles.connectGateOrigin());
+            case "/save" -> {
+                String rawAddress = url.getQueryParameter("address");
+                if (rawAddress == null) {
+                    rawAddress = url.getQueryParameter("origin");
+                }
+                GateUrlPolicy.ParsedHost parsed = GateUrlPolicy.parseHostInput(rawAddress, profiles.gateOrigin());
+                if (parsed == null) {
+                    offlinePage.showInvalidHost();
+                    return;
+                }
+                applyActivation(profiles.addHost(parsed, url.getQueryParameter("label"), true));
+            }
+            case "/select" -> {
+                ServerProfiles.ActivationResult result = profiles.selectById(url.getQueryParameter("id"));
+                if (result != null) {
+                    applyActivation(result);
+                }
+            }
+            case "/rename" -> {
+                if (profiles.rename(url.getQueryParameter("id"), url.getQueryParameter("label"))) {
+                    offlinePage.showProfiles(profiles);
+                }
+            }
+            case "/delete" -> {
+                if (profiles.removeById(url.getQueryParameter("id")) == null) {
+                    offlinePage.showProfiles(profiles);
+                }
+            }
+            case "/restore" -> applyActivation(profiles.setGateOrigin("", true));
             default -> {}
         }
     }
 
-    private void selectOrigin(String origin, String label) {
-        if (origin == null) {
-            offlinePage.showInvalidOrigin();
-            return;
-        }
-        if (!origin.equals(gateOrigin)) flushCookies();
-        profiles.activate(origin, label);
-        if (origin.equals(gateOrigin)) {
-            if (failedUrl == null) dismissOfflinePage();
-            else retryGate();
-        } else {
+    private void applyActivation(ServerProfiles.ActivationResult result) {
+        if (result == null || isFinishing() || isDestroyed()) return;
+        loadTimeout.cancel();
+        if (result.originChanged) {
+            flushCookies();
             dismissOfflinePage();
             recreate();
+            return;
+        }
+        String nextEntry = result.entryUrl;
+        boolean wasOffline = failedUrl != null;
+        dismissOfflinePage();
+        if (!networkReady) {
+            recreate();
+            return;
+        }
+        lastRootBackAt = -1;
+        WebView webView = bridge.getWebView();
+        if (result.entryChanged || wasOffline) {
+            loadTimeout.start(nextEntry);
+            webView.loadUrl(nextEntry);
         }
     }
 
@@ -244,8 +578,21 @@ public class MainActivity extends BridgeActivity {
         }
         WebView webView = bridge.getWebView();
         if (offlinePage != null) {
-            if (failedUrl == null) dismissOfflinePage();
-            else backFromOfflinePage(webView);
+            if (backInProgress) return;
+            backInProgress = true;
+            offlinePage.handleBack(consumed -> {
+                backInProgress = false;
+                if (isFinishing() || isDestroyed() || offlinePage == null) {
+                    return;
+                }
+                if (consumed) {
+                    lastRootBackAt = -1;
+                } else if (failedUrl == null) {
+                    dismissOfflinePage();
+                } else {
+                    backFromOfflinePage(webView);
+                }
+            });
             return;
         }
         if (backInProgress) return;
@@ -268,9 +615,12 @@ public class MainActivity extends BridgeActivity {
 
     private void backFromOfflinePage(WebView webView) {
         WebHistoryItem current = webView.copyBackForwardList().getCurrentItem();
-        if (current != null && !failedUrl.equals(current.getUrl()) && !failedUrl.equals(current.getOriginalUrl())) {
+        if (current != null
+            && !failedUrl.equals(current.getUrl())
+            && !failedUrl.equals(current.getOriginalUrl())) {
             dismissOfflinePage();
             lastRootBackAt = -1;
+            loadTimeout.start(current.getUrl());
             webView.loadUrl(current.getUrl());
         } else if (webView.canGoBack()) {
             dismissOfflinePage();

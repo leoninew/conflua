@@ -1,0 +1,12 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="press_back_to_exit">Press back again to exit Conflua</string>
+    <string name="no_external_browser">No browser available to open this link</string>
+    <string name="gate_network_error">Connection failed (%1$s)</string>
+    <string name="gate_http_error">Host returned HTTP %1$d and could not load the page.</string>
+    <string name="webview_update_required">Please update Android System WebView to connect securely to this host.</string>
+    <string name="webview_policy_failed">Could not enable the network policy for this host. Please try again.</string>
+    <string name="local_network_permission_required">Local network permission is required to connect to a LAN host. Grant access and retry.</string>
+    <string name="gate_certificate_error">The Gate HTTPS certificate could not be verified.</string>
+    <string name="gate_timeout_error">Connection timed out. Check the network or switch to another host.</string>
+</resources>
