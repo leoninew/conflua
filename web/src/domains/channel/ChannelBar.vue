@@ -35,9 +35,18 @@
             'is-drop-after': dropTarget?.key === item._id && dropTarget.placement === 'after',
           }"
           :aria-label="treeItemAriaLabel(item.value)"
+          :aria-current="
+            (item.value.kind === 'default' ||
+              item.value.kind === 'custom' ||
+              item.value.kind === 'archived') &&
+            item.value.channel.id === channelId
+              ? 'page'
+              : undefined
+          "
           :aria-expanded="item.value.kind === 'archived-root' ? expanded : undefined"
-          @select.prevent="selectTreeNode(item.value)"
+          @select.prevent="selectTreeNode(item.value, $event)"
           @toggle.prevent="handleNodeToggle(item.value)"
+          @keydown.right.self="handleNodeKeyRight(item.value, $event)"
           @keydown.alt.up.prevent.stop="handleKeyboardMove(item.value, -1)"
           @keydown.alt.down.prevent.stop="handleKeyboardMove(item.value, 1)"
           @dragstart="handleDragStart($event, item.value)"
@@ -106,59 +115,45 @@
             class="sidebar-tree-row channel-tree-row"
             :class="{ 'has-channel-menu': hasChannelMenu(item.value) }"
           >
-            <RouterLink
-              v-slot="{ href }"
-              :to="{ name: 'channel', params: { channelId: item.value.channel.id } }"
-              custom
+            <AppTooltip
+              v-if="item.value.kind === 'custom' && isWorktreeChannel(item.value.channel)"
+              :text="channelWorktreeTooltip(item.value.channel)"
             >
-              <AppTooltip
-                v-if="item.value.kind === 'custom' && isWorktreeChannel(item.value.channel)"
-                :text="channelWorktreeTooltip(item.value.channel)"
-              >
-                <a
-                  :href="href"
-                  class="channel-tree-link"
-                  tabindex="-1"
-                  :aria-current="item.value.channel.id === channelId ? 'page' : undefined"
-                  :aria-description="
-                    hasActivity(item.value.channel) ? t('navigation.newMessages') : undefined
-                  "
-                  @click.left.exact.prevent.stop="$emit('select', item.value.channel.id)"
-                >
-                  <AppIcon :name="channelNodeIcon(item.value)" class="member-marker" />
-                  <span class="member-name">{{ channelNodeLabel(item.value) }}</span>
-                  <span
-                    v-if="hasActivity(item.value.channel)"
-                    class="navigation-message-dot"
-                    aria-hidden="true"
-                  />
-                </a>
-              </AppTooltip>
-              <a
-                v-else
-                :href="href"
-                class="channel-tree-link"
-                tabindex="-1"
-                :aria-current="item.value.channel.id === channelId ? 'page' : undefined"
+              <span
+                class="member-identity channel-tree-identity"
                 :aria-description="
                   hasActivity(item.value.channel) ? t('navigation.newMessages') : undefined
                 "
-                :title="
-                  item.value.kind === 'archived'
-                    ? item.value.channel.name
-                    : item.value.channel.description
-                "
-                @click.left.exact.prevent.stop="$emit('select', item.value.channel.id)"
               >
                 <AppIcon :name="channelNodeIcon(item.value)" class="member-marker" />
                 <span class="member-name">{{ channelNodeLabel(item.value) }}</span>
                 <span
-                  v-if="item.value.kind !== 'archived' && hasActivity(item.value.channel)"
+                  v-if="hasActivity(item.value.channel)"
                   class="navigation-message-dot"
                   aria-hidden="true"
                 />
-              </a>
-            </RouterLink>
+              </span>
+            </AppTooltip>
+            <span
+              v-else
+              class="member-identity channel-tree-identity"
+              :aria-description="
+                hasActivity(item.value.channel) ? t('navigation.newMessages') : undefined
+              "
+              :title="
+                item.value.kind === 'archived'
+                  ? item.value.channel.name
+                  : item.value.channel.description
+              "
+            >
+              <AppIcon :name="channelNodeIcon(item.value)" class="member-marker" />
+              <span class="member-name">{{ channelNodeLabel(item.value) }}</span>
+              <span
+                v-if="item.value.kind !== 'archived' && hasActivity(item.value.channel)"
+                class="navigation-message-dot"
+                aria-hidden="true"
+              />
+            </span>
 
             <DropdownMenuRoot v-if="hasChannelMenu(item.value)" :modal="false">
               <DropdownMenuTrigger as-child>
@@ -250,10 +245,10 @@
     DropdownMenuTrigger,
     TreeItem,
     TreeRoot,
+    type TreeItemSelectEvent,
   } from "reka-ui";
   import { computed, onBeforeUnmount, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
-  import { RouterLink } from "vue-router";
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
@@ -407,9 +402,21 @@
     }
   }
 
-  function selectTreeNode(node: ChannelTreeNode): void {
+  function handleNodeKeyRight(node: ChannelTreeNode, event: KeyboardEvent): void {
+    if (node.kind === "archived-root" && !expanded.value) {
+      event.preventDefault();
+      expanded.value = true;
+    }
+  }
+
+  function selectTreeNode(
+    node: ChannelTreeNode,
+    event?: TreeItemSelectEvent<ChannelTreeNode>,
+  ): void {
     if (node.kind === "archived-root") {
-      toggleArchivedExpanded();
+      if (event?.detail.originalEvent.type !== "click") {
+        toggleArchivedExpanded();
+      }
       return;
     }
     if (node.kind === "default" || node.kind === "custom" || node.kind === "archived") {
@@ -741,15 +748,8 @@
   .channel-tree-row.has-channel-menu {
     padding-right: 26px;
   }
-  .channel-tree-link {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex: 1 1 auto;
-    min-width: 0;
+  .channel-tree-identity {
     min-height: 32px;
-    color: inherit;
-    text-decoration: none;
   }
   .channel-archived-filter-row {
     padding: 3px 0;

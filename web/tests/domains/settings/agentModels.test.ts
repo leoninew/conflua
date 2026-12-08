@@ -4,6 +4,7 @@ import {
   buildAgentModelItems,
   filterAgentModelItems,
   resolveAgentModelDisplay,
+  shouldShowAgentModelSearch,
   toggleAgentModelSelection,
 } from "@/domains/settings/agentModels";
 import type { SessionModelOption } from "@/services/roomApi";
@@ -121,5 +122,33 @@ describe("agent settings allowed models helpers", () => {
       hiddenUnselectedCount: 0,
       canToggleUnselected: false,
     });
+  });
+
+  it("hides model search while unselected models are collapsed and shows it when expanded", () => {
+    const noneEnabled = buildAgentModelItems(CATALOG, []);
+    const someEnabled = buildAgentModelItems(CATALOG, ["gpt-5.3-codex"]);
+    const allEnabled = buildAgentModelItems(
+      CATALOG,
+      CATALOG.map((item) => item.model),
+    );
+
+    expect(
+      shouldShowAgentModelSearch([], { hasSearchQuery: false, unselectedExpanded: false }),
+    ).toBe(false);
+    expect(
+      shouldShowAgentModelSearch(someEnabled, { hasSearchQuery: false, unselectedExpanded: false }),
+    ).toBe(false);
+    expect(
+      shouldShowAgentModelSearch(someEnabled, { hasSearchQuery: false, unselectedExpanded: true }),
+    ).toBe(true);
+    expect(
+      shouldShowAgentModelSearch(someEnabled, { hasSearchQuery: true, unselectedExpanded: false }),
+    ).toBe(true);
+    expect(
+      shouldShowAgentModelSearch(noneEnabled, { hasSearchQuery: false, unselectedExpanded: false }),
+    ).toBe(true);
+    expect(
+      shouldShowAgentModelSearch(allEnabled, { hasSearchQuery: false, unselectedExpanded: false }),
+    ).toBe(true);
   });
 });

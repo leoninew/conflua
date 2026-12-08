@@ -54,8 +54,15 @@
         </div>
 
         <div v-show="activeGroup === 'connection'" id="settings-connection" tabindex="-1">
-          <RemoteAccessCard v-if="remoteAccess.available.value" />
+          <RemoteAccessCard
+            v-if="remoteAccess.available.value"
+            section-id="settings-remote-access"
+          />
           <RemoteHostsSettingsCard section-id="settings-remote-hosts" />
+          <RemoteAuthSettingsCard
+            v-if="remoteAccess.available.value"
+            section-id="settings-remote-auth"
+          />
         </div>
 
         <div v-show="activeGroup === 'agents'" id="settings-agents" tabindex="-1">
@@ -92,6 +99,7 @@
   import AppearanceSettingsCard from "@/domains/settings/AppearanceSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
   import RemoteAccessCard from "@/domains/settings/RemoteAccessCard.vue";
+  import RemoteAuthSettingsCard from "@/domains/settings/RemoteAuthSettingsCard.vue";
   import RemoteHostsSettingsCard from "@/domains/settings/RemoteHostsSettingsCard.vue";
   import SettingsNav, { type SettingsNavGroup } from "@/domains/settings/SettingsNav.vue";
   import { resolveSettingsHash, type SettingsGroupId } from "@/domains/settings/settingsNavigation";
@@ -111,7 +119,7 @@
   const activeGroup = ref<SettingsGroupId>("general");
   const activeSections = ref<Record<SettingsGroupId, string>>({
     general: "appearance",
-    connection: "remote-auth",
+    connection: "remote-access",
     agents: AGENT_RUNTIMES[0].id,
   });
 
@@ -134,11 +142,6 @@
         ...(remoteAccess.available.value
           ? [
               {
-                id: "remote-auth",
-                label: "remoteAccess.authTitle",
-                badge: pendingCount.value > 0 ? pendingCount.value : undefined,
-              },
-              {
                 id: "remote-access",
                 label: "remoteAccess.inboundShort",
                 hint: "remoteAccess.inboundHint",
@@ -146,6 +149,15 @@
             ]
           : [{ id: "remote-gate-origin", label: "peers.gateOriginTitle" }]),
         { id: "remote-hosts", label: "peers.hostsTitle" },
+        ...(remoteAccess.available.value
+          ? [
+              {
+                id: "remote-auth",
+                label: "remoteAccess.authTitle",
+                badge: pendingCount.value > 0 ? pendingCount.value : undefined,
+              },
+            ]
+          : []),
       ],
     },
     {
@@ -176,7 +188,7 @@
       if (!available) {
         activeSections.value.connection = "remote-hosts";
       } else if (activeSections.value.connection === "remote-hosts" && !route.hash) {
-        activeSections.value.connection = "remote-auth";
+        activeSections.value.connection = "remote-access";
       }
       if (available && route.hash) {
         void syncHash(route.hash);

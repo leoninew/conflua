@@ -58,6 +58,24 @@ export function filterAgentModelItems(
   );
 }
 
+export function shouldShowAgentModelSearch(
+  items: readonly AgentModelListItem[],
+  options: {
+    hasSearchQuery: boolean;
+    unselectedExpanded: boolean;
+  },
+): boolean {
+  if (items.length === 0) {
+    return false;
+  }
+  if (options.unselectedExpanded || options.hasSearchQuery) {
+    return true;
+  }
+  const hasEnabled = items.some((item) => item.selected);
+  const hasUnselected = items.some((item) => !item.selected);
+  return !(hasEnabled && hasUnselected);
+}
+
 export function resolveAgentModelDisplay(
   items: readonly AgentModelListItem[],
   options: {

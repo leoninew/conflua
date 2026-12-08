@@ -19,7 +19,7 @@ const GENERAL_MAP: Record<string, { sectionId: string; elementId: string }> = {
 const CONNECTION_MAP: Record<string, { sectionId: string; elementId: string; localOnly: boolean }> =
   {
     "#settings-connection": {
-      sectionId: "remote-auth",
+      sectionId: "remote-access",
       elementId: "settings-connection",
       localOnly: false,
     },

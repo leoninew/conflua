@@ -87,10 +87,7 @@
             </span>
             <span class="agent-models-summary">{{ modelsSummary }}</span>
           </div>
-          <div
-            v-if="!modelsLoading && !modelsError && modelItems.length > 0"
-            class="agent-models-search"
-          >
+          <div v-if="showModelSearch" class="agent-models-search">
             <AppInput
               :id="modelsSearchId"
               v-model="modelSearch"
@@ -155,7 +152,7 @@
             type="button"
             class="agent-models-toggle"
             :aria-expanded="unselectedExpanded"
-            @click="unselectedExpanded = !unselectedExpanded"
+            @click="toggleUnselectedExpanded"
           >
             <span>
               {{
@@ -225,6 +222,7 @@
     buildAgentModelItems,
     filterAgentModelItems,
     resolveAgentModelDisplay,
+    shouldShowAgentModelSearch,
     toggleAgentModelSelection,
   } from "@/domains/settings/agentModels";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
@@ -335,6 +333,23 @@
       unselectedExpanded: unselectedExpanded.value,
     }),
   );
+
+  const showModelSearch = computed(
+    () =>
+      !modelsLoading.value &&
+      !modelsError.value &&
+      shouldShowAgentModelSearch(modelItems.value, {
+        hasSearchQuery: modelSearch.value.trim().length > 0,
+        unselectedExpanded: unselectedExpanded.value,
+      }),
+  );
+
+  function toggleUnselectedExpanded(): void {
+    unselectedExpanded.value = !unselectedExpanded.value;
+    if (!unselectedExpanded.value) {
+      modelSearch.value = "";
+    }
+  }
 
   watch(
     () => selectedModels.value.length,
