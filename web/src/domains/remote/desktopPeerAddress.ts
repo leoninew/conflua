@@ -1,4 +1,4 @@
-import { isValidInstanceId } from "@/services/remoteContext";
+import { INSTANCE_ID_PATTERN, isValidInstanceId } from "@/services/remoteContext";
 import type { RemotePeerTargetView } from "@/services/remotePeersApi";
 
 export type ParsedRemotePeerAddress =
@@ -106,4 +106,25 @@ export function parseRemotePeerAddress(
     return null;
   }
   return { mode: "lan", baseUrl: url.origin };
+}
+
+export function extractGateInstanceId(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (INSTANCE_ID_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith("?")) {
+    const candidate = new URLSearchParams(trimmed).get("instance")?.trim();
+    return candidate && isValidInstanceId(candidate) ? candidate : undefined;
+  }
+  try {
+    const url = new URL(trimmed);
+    const candidate = url.searchParams.get("instance")?.trim();
+    return candidate && isValidInstanceId(candidate) ? candidate : undefined;
+  } catch {
+    return undefined;
+  }
 }

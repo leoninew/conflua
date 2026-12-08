@@ -1,4 +1,5 @@
 import { ApiClientError, apiClient } from "@/services/api";
+import { getAndroidShellInfo } from "@/services/capacitorShell";
 import {
   GATE_ERROR_CODES,
   INSTANCE_HEADER,
@@ -57,6 +58,10 @@ function assertValidInstanceId(instanceId: string): void {
 }
 
 export function defaultDeviceLabel(): string {
+  const shellLabel = getAndroidShellInfo()?.deviceLabel?.trim();
+  if (shellLabel) {
+    return shellLabel;
+  }
   if (typeof navigator === "undefined") {
     return "Web Browser";
   }

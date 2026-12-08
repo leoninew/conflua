@@ -11,6 +11,7 @@ import {
   checkLanAccess,
   claimPairing,
   createPairing,
+  defaultDeviceLabel,
   fetchPairingStatus,
   probeGateAccess,
 } from "@/services/pairingApi";
@@ -48,6 +49,25 @@ describe("pairingApi", () => {
   afterEach(() => {
     apiClient.defaults.adapter = originalAdapter;
     resetRemoteContextForTest();
+    vi.unstubAllGlobals();
+  });
+
+  it("prefers the Android shell deviceLabel in defaultDeviceLabel when available", () => {
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () =>
+          JSON.stringify({
+            apiVersion: 2,
+            platform: "android",
+            appVersion: "1.0.0",
+            deviceLabel: "Conflua Android (Pixel 9)",
+            activeHost: null,
+            hostCount: 1,
+            canScanQr: false,
+          }),
+      },
+    });
+    expect(defaultDeviceLabel()).toBe("Conflua Android (Pixel 9)");
   });
 
   it.each(pairingFixture.accessResponses)(

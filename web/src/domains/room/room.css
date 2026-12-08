@@ -163,7 +163,13 @@
   align-items: center;
   justify-content: flex-end;
   flex-direction: column;
+  gap: 4px;
+  padding-bottom: 4px;
   min-width: 0;
+}
+
+.room-panel-rail .desktop-peer-menubar {
+  flex: 0 0 auto;
 }
 
 .room-panel-restore {
@@ -936,6 +942,7 @@
   max-height: 360px;
   object-fit: contain;
   border-radius: 6px;
+  cursor: zoom-in;
 }
 .message-image-failure {
   padding: 8px 12px;
@@ -1984,6 +1991,13 @@
   max-width: 420px;
   color: hsl(var(--muted-foreground));
 }
+.room-initial-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
 
 .room-drawer-overlay {
   position: fixed;
@@ -2171,7 +2185,7 @@
   }
 }
 
-@media (max-width: 1150px) {
+@media (max-width: 1024px) {
   .details-toggle,
   .detail-drawer-close {
     display: inline-flex;
@@ -2187,44 +2201,12 @@
     flex-direction: column;
     height: 100%;
     min-height: 0;
-    padding: 8px max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom))
+    padding: 0 max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom))
       max(8px, env(safe-area-inset-left));
-  }
-  .room-mobile-navigation-toggle {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-shrink: 0;
-    width: 100%;
-    min-height: 40px;
-    padding: 8px 12px;
-    border-radius: 6px;
-    background: hsl(var(--muted) / 0.5);
-    color: hsl(var(--foreground));
-    font: inherit;
-    font-weight: 500;
-    text-align: left;
-  }
-  .room-mobile-navigation-toggle > svg {
-    flex-shrink: 0;
-    width: 16px;
-    height: 16px;
-    color: hsl(var(--muted-foreground));
-  }
-  .room-mobile-navigation-toggle > span {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .room-mobile-navigation-chevron {
-    margin-left: auto;
   }
   .conversation-panel {
     flex: 1;
     min-height: 0;
-    margin-top: 8px;
-    border-top: 1px solid hsl(var(--border));
   }
   .conversation-heading {
     flex-wrap: wrap;
@@ -2276,7 +2258,6 @@
   .room-alert {
     padding: 8px 16px;
   }
-  .room-mobile-navigation-toggle:focus-visible,
   .room-navigation-drawer button:focus-visible,
   .room-navigation-drawer a:focus-visible {
     outline: 1px solid hsl(var(--muted-foreground) / 0.7);

@@ -110,6 +110,7 @@ describe("desktop remote access bridge", () => {
     });
     const api = {
       remote_access_get_state: vi.fn().mockResolvedValueOnce(base).mockReturnValueOnce(older),
+      remote_access_refresh_state: vi.fn().mockResolvedValue({ ...base, lan }),
       remote_access_save_config: vi.fn(function (this: unknown) {
         expect(this).toBe(api);
         return { ...base, connectionStatus: "connected" };
@@ -150,6 +151,9 @@ describe("desktop remote access bridge", () => {
     expect(api.remote_access_approve_pairing).toHaveBeenCalledWith("pair-a");
     expect(api.remote_access_reject_pairing).toHaveBeenCalledWith("pair-b");
     expect(api.remote_access_revoke_grant).toHaveBeenCalledWith("grant-a");
+    await bridge.refresh(true);
+    expect(api.remote_access_refresh_state).toHaveBeenCalledTimes(1);
+    expect(bridge.snapshot.value?.lan).toEqual(lan);
   });
 
   it("never probes /api/app when the initial browser entry resolves to LAN", async () => {
@@ -230,6 +234,68 @@ describe("desktop remote access bridge", () => {
           "/local/remote-access/lan/enabled",
           expect.objectContaining({ method: "POST", body: JSON.stringify({ enabled: false }) }),
         );
+      } finally {
+        apiClient.defaults.adapter = originalAdapter;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends If-None-Match on state polls, handles 304, and passes ?refresh=true on forced refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("window", new EventTarget());
+      let stateCalls = 0;
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "/local/remote-access/state") {
+          stateCalls += 1;
+          if (stateCalls === 1) {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers({ ETag: '"v1"' }),
+              json: async () => base,
+            };
+          }
+          expect(init?.headers).toEqual({ "If-None-Match": '"v1"' });
+          return { ok: false, status: 304, headers: new Headers({ ETag: '"v1"' }) };
+        }
+        if (url === "/local/remote-access/state?refresh=true") {
+          expect(init?.headers).toBeUndefined();
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ ETag: '"v2"' }),
+            json: async () => ({ ...base, lan }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({ detail: "Not found" }) };
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { apiClient } = await import("@/services/api");
+      const originalAdapter = apiClient.defaults.adapter;
+      apiClient.defaults.adapter = (async (config) => ({
+        config,
+        data: { version: "1.0.0", sessionNameMaxLength: 40, remoteAccessVisible: true },
+        headers: { "content-type": "application/json" },
+        status: 200,
+        statusText: "OK",
+      })) as typeof apiClient.defaults.adapter;
+
+      try {
+        const service = await import("@/services/remoteAccessBridge");
+        const { setGateAvailable } = await import("@/services/remoteContext");
+        const bridge = service.useRemoteAccessBridge();
+        service.initRemoteAccessBridge();
+        setGateAvailable(false);
+        await vi.waitFor(() => expect(bridge.snapshot.value).toEqual(base));
+        await bridge.refresh();
+        expect(bridge.snapshot.value).toEqual(base);
+        expect(bridge.error.value).toBeNull();
+        await bridge.refresh(true);
+        expect(bridge.snapshot.value?.lan).toEqual(lan);
       } finally {
         apiClient.defaults.adapter = originalAdapter;
       }

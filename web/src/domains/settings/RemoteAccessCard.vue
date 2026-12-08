@@ -1,100 +1,47 @@
 <template>
   <div :id="sectionId" class="remote-access" tabindex="-1">
     <template v-if="bridge.snapshot.value">
-      <SettingsCard v-if="lan" :title="t('remoteAccess.lanTitle')" section-id="settings-remote-lan">
+      <SettingsCard :title="t('remoteAccess.authTitle')" section-id="settings-remote-auth">
+        <template #titleSuffix>
+          <span v-if="bridge.snapshot.value.pendingPairings.length" class="pending-count-badge">
+            {{
+              t("remoteAccess.pendingCountBadge", {
+                count: bridge.snapshot.value.pendingPairings.length,
+              })
+            }}
+          </span>
+        </template>
         <div class="remote-section">
-          <form class="lan-controls-row" novalidate @submit.prevent="flushPortSave">
-            <AppSelect
-              id="remote-lan-host"
-              :label="t('remoteAccess.lanHost')"
-              :placeholder="t('remoteAccess.selectHost')"
-              :model-value="lan.enabled && lan.selectedHost ? lan.selectedHost : NO_HOST"
-              :options="hostOptions"
-              :disabled="busy || !lan.addresses.length"
-              @update:model-value="chooseHost"
-            />
-            <div class="setup-field">
-              <label for="remote-lan-port">{{ t("remoteAccess.lanPort") }}</label>
-              <div class="lan-port-row">
-                <AppInput
-                  id="remote-lan-port"
-                  v-model="lanPort"
-                  inputmode="numeric"
-                  :disabled="busy"
-                  :clear-label="t('remoteAccess.clear')"
-                  :invalid="Boolean(errors.port)"
-                  :aria-describedby="errors.port ? 'remote-port-error' : undefined"
-                  @update:model-value="schedulePortSave"
-                  @blur="flushPortSave"
-                />
-                <button
-                  v-if="lanUrl"
-                  type="button"
-                  class="remote-text-link"
-                  @click="copyLink(lanUrl)"
-                >
-                  {{ t(copied === lanUrl ? "remoteAccess.copied" : "remoteAccess.copy") }}
-                </button>
+          <p class="remote-section-desc">{{ t("remoteAccess.authDescription") }}</p>
+
+          <ul
+            v-if="bridge.snapshot.value.pendingPairings.length"
+            id="settings-remote-pending"
+            class="remote-pending-list"
+            :aria-label="t('remoteAccess.pending')"
+          >
+            <li
+              v-for="pair in bridge.snapshot.value.pendingPairings"
+              :key="pair.requestId"
+              class="remote-pending-item"
+            >
+              <div class="remote-pending-main">
+                <strong class="confirm-code">{{ pair.confirmCode }}</strong>
+                <div class="remote-pending-meta">
+                  <div class="remote-pending-device">
+                    <span class="source-badge">{{
+                      t(`remoteAccess.source.${pair.accessMode}`)
+                    }}</span>
+                    <span class="remote-pending-label">{{ pair.deviceLabel }}</span>
+                    <span class="remote-pending-fp">{{ pair.fingerprint }}</span>
+                  </div>
+                  <span class="remote-pending-expires">{{
+                    t("remoteAccess.expiresIn", {
+                      seconds: Math.max(0, Math.ceil((Date.parse(pair.expiresAt) - now) / 1000)),
+                    })
+                  }}</span>
+                </div>
               </div>
-            </div>
-          </form>
-          <p v-if="errors.port" id="remote-port-error" class="field-error" role="alert">
-            {{ errors.port }}
-          </p>
-          <p v-if="lan.lastError" class="field-error" role="alert">{{ lan.lastError }}</p>
-        </div>
-      </SettingsCard>
-
-      <SettingsCard :title="t('remoteAccess.gateTitle')" section-id="settings-remote-gate">
-        <div class="remote-section">
-          <form class="remote-form" novalidate @submit.prevent="flushSave">
-            <label for="remote-gate-url">{{ t("remoteAccess.gateUrl") }}</label>
-            <div class="gate-url-row">
-              <AppInput
-                id="remote-gate-url"
-                v-model="gateUrl"
-                :placeholder="t('remoteAccess.gateUrlPlaceholder')"
-                :clear-label="t('remoteAccess.clear')"
-                :invalid="Boolean(errors.gateUrl)"
-                :aria-describedby="errors.gateUrl ? 'remote-gate-error' : undefined"
-                @update:model-value="scheduleSave"
-                @blur="flushSave"
-                @clear="flushSave"
-              />
-              <RemoteLinkActions
-                v-if="gateUrlForPairing"
-                :url="gateUrlForPairing"
-                :copied="copied === gateUrlForPairing"
-                @copy="copyLink(gateUrlForPairing)"
-              />
-            </div>
-            <p v-if="errors.gateUrl" id="remote-gate-error" class="field-error" role="alert">
-              {{ errors.gateUrl }}
-            </p>
-            <p v-if="bridge.snapshot.value.lastError" class="field-error" role="alert">
-              {{ bridge.snapshot.value.lastError }}
-            </p>
-          </form>
-        </div>
-      </SettingsCard>
-
-      <SettingsCard :title="t('remoteAccess.pending')" section-id="settings-remote-pending">
-        <div class="remote-section">
-          <p v-if="!bridge.snapshot.value.pendingPairings.length">
-            {{ t("remoteAccess.noPending") }}
-          </p>
-          <ul v-else class="remote-list">
-            <li v-for="pair in bridge.snapshot.value.pendingPairings" :key="pair.requestId">
-              <strong class="confirm-code">{{ pair.confirmCode }}</strong>
-              <span
-                ><span class="source-badge">{{ t(`remoteAccess.source.${pair.accessMode}`) }}</span>
-                {{ pair.deviceLabel }} · {{ pair.fingerprint }}</span
-              >
-              <span>{{
-                t("remoteAccess.expiresIn", {
-                  seconds: Math.max(0, Math.ceil((Date.parse(pair.expiresAt) - now) / 1000)),
-                })
-              }}</span>
               <div class="actions">
                 <AppButton
                   :disabled="busy || Date.parse(pair.expiresAt) <= now"
@@ -110,55 +57,163 @@
               </div>
             </li>
           </ul>
+
+          <div id="settings-remote-devices" class="remote-devices-block" tabindex="-1">
+            <p v-if="!bridge.snapshot.value.grants.length" class="remote-empty-text">
+              {{ t("remoteAccess.noDevices") }}
+            </p>
+            <table v-else class="remote-devices-table" :aria-label="t('remoteAccess.devices')">
+              <thead>
+                <tr>
+                  <th scope="col">{{ t("remoteAccess.deviceColumn") }}</th>
+                  <th scope="col">{{ t("remoteAccess.sourceColumn") }}</th>
+                  <th scope="col">{{ t("remoteAccess.authorizedAt") }}</th>
+                  <th scope="col">{{ t("remoteAccess.lastUsedColumn") }}</th>
+                  <th scope="col" class="remote-devices-actions">
+                    {{ t("remoteAccess.actions") }}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="grant in bridge.snapshot.value.grants" :key="grant.grantId">
+                  <td :title="grant.fingerprint">
+                    <span class="remote-device-label">{{ grant.deviceLabel }}</span>
+                    <span v-if="grant.status !== 'active'" class="remote-device-revoked">
+                      {{ t(`remoteAccess.grantStatus.${grant.status}`) }}
+                    </span>
+                  </td>
+                  <td>
+                    <span class="source-badge">{{
+                      t(`remoteAccess.source.${grant.accessMode}`)
+                    }}</span>
+                  </td>
+                  <td :data-label="t('remoteAccess.authorizedAt')">
+                    {{ formatTimestamp(grant.createdAt) }}
+                  </td>
+                  <td :data-label="t('remoteAccess.lastUsedColumn')">
+                    {{ formatTimestamp(grant.lastSeenAt ?? grant.firstUsedAt) }}
+                  </td>
+                  <td class="remote-devices-actions">
+                    <button
+                      v-if="grant.status === 'active'"
+                      type="button"
+                      class="remote-text-link remote-text-link-danger"
+                      :disabled="busy"
+                      @click="run(() => bridge.revoke(grant.grantId))"
+                    >
+                      {{ t("remoteAccess.revoke") }}
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </SettingsCard>
 
-      <SettingsCard :title="t('remoteAccess.devices')" section-id="settings-remote-devices">
-        <div class="remote-section">
-          <p v-if="!bridge.snapshot.value.grants.length">{{ t("remoteAccess.noDevices") }}</p>
-          <table v-else class="remote-devices-table" :aria-label="t('remoteAccess.devices')">
-            <thead>
-              <tr>
-                <th scope="col">{{ t("remoteAccess.deviceColumn") }}</th>
-                <th scope="col">{{ t("remoteAccess.sourceColumn") }}</th>
-                <th scope="col">{{ t("remoteAccess.authorizedAt") }}</th>
-                <th scope="col">{{ t("remoteAccess.lastUsedColumn") }}</th>
-                <th scope="col" class="remote-devices-actions">{{ t("remoteAccess.actions") }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="grant in bridge.snapshot.value.grants" :key="grant.grantId">
-                <td :title="grant.fingerprint">
-                  <span class="remote-device-label">{{ grant.deviceLabel }}</span>
-                  <span v-if="grant.status !== 'active'" class="remote-device-revoked">
-                    {{ t(`remoteAccess.grantStatus.${grant.status}`) }}
-                  </span>
-                </td>
-                <td>
-                  <span class="source-badge">{{
-                    t(`remoteAccess.source.${grant.accessMode}`)
-                  }}</span>
-                </td>
-                <td :data-label="t('remoteAccess.authorizedAt')">
-                  {{ formatTimestamp(grant.createdAt) }}
-                </td>
-                <td :data-label="t('remoteAccess.lastUsedColumn')">
-                  {{ formatTimestamp(grant.lastSeenAt ?? grant.firstUsedAt) }}
-                </td>
-                <td class="remote-devices-actions">
-                  <button
-                    v-if="grant.status === 'active'"
-                    type="button"
-                    class="remote-text-link remote-text-link-danger"
+      <SettingsCard :title="t('remoteAccess.inboundTitle')" section-id="settings-remote-access">
+        <div class="remote-section remote-inbound-stack">
+          <p class="remote-section-desc">{{ t("remoteAccess.inboundDescription") }}</p>
+
+          <section v-if="lan" id="settings-remote-lan" class="remote-subblock" tabindex="-1">
+            <header class="remote-subblock-header">
+              <div class="remote-subblock-title-row">
+                <h3>{{ t("remoteAccess.lanTitle") }}</h3>
+                <span class="access-status-badge" :data-status="lan.status">
+                  {{ t(`remoteAccess.status.${lan.status}`) }}
+                </span>
+              </div>
+              <button
+                type="button"
+                class="remote-text-link"
+                :disabled="busy || refreshingAdapters"
+                @click="refreshAdapters"
+              >
+                {{ t("remoteAccess.refreshAdapters") }}
+              </button>
+            </header>
+            <form class="lan-controls-row" novalidate @submit.prevent="flushPortSave">
+              <AppSelect
+                id="remote-lan-host"
+                :label="t('remoteAccess.lanHost')"
+                :placeholder="t('remoteAccess.selectHost')"
+                :model-value="lan.enabled && lan.selectedHost ? lan.selectedHost : NO_HOST"
+                :options="hostOptions"
+                :disabled="busy || !lan.addresses.length"
+                @update:model-value="chooseHost"
+              />
+              <div class="setup-field">
+                <label for="remote-lan-port">{{ t("remoteAccess.lanPort") }}</label>
+                <div class="lan-port-row">
+                  <AppInput
+                    id="remote-lan-port"
+                    v-model="lanPort"
+                    inputmode="numeric"
                     :disabled="busy"
-                    @click="run(() => bridge.revoke(grant.grantId))"
-                  >
-                    {{ t("remoteAccess.revoke") }}
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+                    :clear-label="t('remoteAccess.clear')"
+                    :invalid="Boolean(errors.port)"
+                    :aria-describedby="errors.port ? 'remote-port-error' : undefined"
+                    @update:model-value="schedulePortSave"
+                    @blur="flushPortSave"
+                  />
+                  <RemoteLinkActions
+                    v-if="lanUrl"
+                    :url="lanUrl"
+                    :copied="copied === lanUrl"
+                    @copy="copyLink(lanUrl)"
+                  />
+                </div>
+              </div>
+            </form>
+            <p v-if="errors.port" id="remote-port-error" class="field-error" role="alert">
+              {{ errors.port }}
+            </p>
+            <p v-if="lan.lastError" class="field-error" role="alert">{{ lan.lastError }}</p>
+          </section>
+
+          <hr v-if="lan" class="remote-subblock-divider" />
+
+          <section id="settings-remote-gate" class="remote-subblock" tabindex="-1">
+            <header class="remote-subblock-header">
+              <div class="remote-subblock-title-row">
+                <h3>{{ t("remoteAccess.gateTitle") }}</h3>
+                <span
+                  class="access-status-badge"
+                  :data-status="bridge.snapshot.value.connectionStatus"
+                >
+                  {{ t(`remoteAccess.status.${bridge.snapshot.value.connectionStatus}`) }}
+                </span>
+              </div>
+            </header>
+            <form class="remote-form" novalidate @submit.prevent="flushSave">
+              <label for="remote-gate-url">{{ t("remoteAccess.gateUrl") }}</label>
+              <div class="gate-url-row">
+                <AppInput
+                  id="remote-gate-url"
+                  v-model="gateUrl"
+                  :placeholder="t('remoteAccess.gateUrlPlaceholder')"
+                  :clear-label="t('remoteAccess.clear')"
+                  :invalid="Boolean(errors.gateUrl)"
+                  :aria-describedby="errors.gateUrl ? 'remote-gate-error' : undefined"
+                  @update:model-value="scheduleSave"
+                  @blur="flushSave"
+                  @clear="flushSave"
+                />
+                <RemoteLinkActions
+                  v-if="gateUrlForPairing"
+                  :url="gateUrlForPairing"
+                  :copied="copied === gateUrlForPairing"
+                  @copy="copyLink(gateUrlForPairing)"
+                />
+              </div>
+              <p v-if="errors.gateUrl" id="remote-gate-error" class="field-error" role="alert">
+                {{ errors.gateUrl }}
+              </p>
+              <p v-if="bridge.snapshot.value.lastError" class="field-error" role="alert">
+                {{ bridge.snapshot.value.lastError }}
+              </p>
+            </form>
+          </section>
         </div>
       </SettingsCard>
     </template>
@@ -183,12 +238,13 @@
 
   const NO_HOST = "__none__";
 
-  defineProps<{ sectionId: string }>();
+  defineProps<{ sectionId?: string }>();
   const { t } = useI18n();
   const bridge = useRemoteAccessBridge();
   const gateUrl = ref("");
   const errors = reactive<Partial<Record<"gateUrl" | "port", string>>>({});
   const busy = ref(false);
+  const refreshingAdapters = ref(false);
   const copied = ref("");
   const actionError = ref("");
   const now = ref(Date.now());
@@ -262,6 +318,18 @@
       clearTimeout(copiedTimer);
     }
   });
+
+  async function refreshAdapters(): Promise<void> {
+    if (refreshingAdapters.value) {
+      return;
+    }
+    refreshingAdapters.value = true;
+    try {
+      await bridge.refresh(true);
+    } finally {
+      refreshingAdapters.value = false;
+    }
+  }
 
   async function run(action: () => Promise<void>) {
     if (busy.value) {
@@ -421,8 +489,144 @@
   .remote-form,
   .remote-section {
     display: grid;
+    gap: 12px;
+  }
+  .remote-section-desc,
+  .remote-empty-text {
+    margin: 0;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .pending-count-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: hsl(var(--warning) / 0.16);
+    color: hsl(var(--warning));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 500;
+  }
+  .remote-pending-list {
+    display: grid;
     gap: 8px;
-    max-width: 44rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .remote-pending-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid hsl(var(--warning) / 0.4);
+    border-radius: 8px;
+    background: hsl(var(--warning) / 0.1);
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .remote-pending-main {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    min-width: 0;
+    flex: 1 1 240px;
+  }
+  .remote-pending-meta {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .remote-pending-device {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .remote-pending-label {
+    font-weight: 600;
+    color: hsl(var(--foreground));
+  }
+  .remote-pending-fp,
+  .remote-pending-expires {
+    color: hsl(var(--muted-foreground));
+  }
+  .confirm-code {
+    padding: 4px 10px;
+    border: 1px solid hsl(var(--warning) / 0.45);
+    border-radius: 6px;
+    background: hsl(var(--card));
+    font-size: var(--font-size-title);
+    line-height: var(--line-height-title);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.14em;
+    color: hsl(var(--primary));
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .remote-subblock {
+    display: grid;
+    gap: 10px;
+    scroll-margin-block-start: 16px;
+    outline: none;
+  }
+  .remote-subblock-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .remote-subblock-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .remote-subblock-header h3 {
+    margin: 0;
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 600;
+  }
+  .remote-subblock-divider {
+    margin: 2px 0;
+    border: 0;
+    border-top: 1px solid hsl(var(--border));
+  }
+  .access-status-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: hsl(var(--muted));
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    line-height: var(--line-height-micro);
+    font-weight: 500;
+  }
+  .access-status-badge[data-status="listening"],
+  .access-status-badge[data-status="connected"] {
+    background: hsl(var(--success) / 0.14);
+    color: hsl(var(--success));
+  }
+  .access-status-badge[data-status="connecting"] {
+    background: hsl(var(--warning) / 0.16);
+    color: hsl(var(--warning));
+  }
+  .access-status-badge[data-status="error"],
+  .access-status-badge[data-status="auth_error"] {
+    background: hsl(var(--destructive) / 0.12);
+    color: hsl(var(--destructive));
   }
   .lan-controls-row {
     display: grid;
@@ -433,7 +637,7 @@
   }
   .lan-port-row {
     display: grid;
-    grid-template-columns: 8rem auto;
+    grid-template-columns: 7.5rem auto;
     justify-content: start;
     align-items: center;
     gap: 12px;
@@ -446,12 +650,17 @@
     gap: 8px 12px;
   }
   .source-badge {
-    display: inline-block;
-    border: 1px solid hsl(var(--border));
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 40px;
     border-radius: 4px;
-    padding: 0 5px;
+    padding: 1px 6px;
+    background: hsl(var(--primary) / 0.1);
+    color: hsl(var(--primary));
     font-size: var(--font-size-micro);
     line-height: var(--line-height-micro);
+    font-weight: 500;
   }
   .remote-form label {
     margin: 0;
@@ -459,44 +668,11 @@
     line-height: var(--line-height-body);
     font-weight: 400;
   }
-  .remote-section > p:not(.field-error) {
-    margin: 0;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-  }
   .remote-section .field-error {
     margin: 0;
   }
-  .remote-list {
-    display: grid;
-    gap: 8px;
-    list-style: none;
-    padding: 0;
-    margin: 0;
-  }
-  .remote-list li {
-    display: grid;
-    gap: 6px;
-    padding: 12px;
-    border: 1px solid hsl(var(--border));
-    border-radius: 6px;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    overflow-wrap: anywhere;
-  }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding-top: 2px;
-  }
-  .confirm-code {
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 0.14em;
+  .remote-devices-block {
+    outline: none;
   }
   .remote-text-link {
     display: inline-flex;
@@ -508,16 +684,12 @@
     background: transparent;
     color: hsl(var(--primary));
     font: inherit;
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
     font-weight: 400;
     text-decoration: none;
     white-space: nowrap;
     cursor: pointer;
-  }
-  .remote-devices-table .remote-text-link {
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
   }
   .remote-text-link:hover:not(:disabled) {
     background: hsl(var(--primary) / 0.1);
@@ -573,7 +745,7 @@
     white-space: nowrap;
   }
   .remote-device-label {
-    font-weight: 400;
+    font-weight: 500;
   }
   .remote-device-revoked {
     margin-left: 6px;
@@ -588,7 +760,7 @@
       margin-inline: -8px;
     }
   }
-  @media (max-width: 640px) {
+  @media (max-width: 720px) {
     .remote-devices-table,
     .remote-devices-table tbody {
       display: block;
@@ -628,14 +800,12 @@
       text-align: left !important;
       padding-top: 2px;
     }
-  }
-  @media (max-width: 600px) {
     .lan-controls-row,
     .gate-url-row {
       grid-template-columns: minmax(0, 1fr);
     }
     .lan-port-row {
-      grid-template-columns: minmax(0, 8rem) auto;
+      grid-template-columns: minmax(0, 7.5rem) auto;
     }
   }
 </style>

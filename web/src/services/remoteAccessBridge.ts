@@ -79,6 +79,7 @@ export interface RemoteAccessConfigInput {
 declare global {
   interface PyWebViewApi {
     remote_access_get_state?: () => Promise<unknown> | unknown;
+    remote_access_refresh_state?: () => Promise<unknown> | unknown;
     remote_access_save_config?: (payload: RemoteAccessConfigInput) => Promise<unknown> | unknown;
     remote_access_set_enabled?: (enabled: boolean) => Promise<unknown> | unknown;
     remote_access_save_lan_config?: (payload: LanConfigInput) => Promise<unknown> | unknown;
@@ -106,6 +107,7 @@ let version = 0;
 let transport: TransportMode = "none";
 let httpProbed = false;
 let httpPollTimer: ReturnType<typeof setInterval> | undefined;
+let lastStateEtag: string | null = null;
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -231,17 +233,27 @@ function startHttpPolling(): void {
 
 async function requestLocalHttp(
   path: string,
-  options: { method: "GET" | "PUT" | "POST"; body?: unknown },
-): Promise<unknown> {
+  options: { method: "GET" | "PUT" | "POST"; body?: unknown; etag?: string | null },
+): Promise<{ notModified: true } | { notModified: false; payload: unknown; etag: string | null }> {
   if (typeof fetch !== "function") {
     throw new Error("Remote access bridge is unavailable.");
+  }
+  const headers: Record<string, string> = {};
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+  if (options.etag) {
+    headers["If-None-Match"] = options.etag;
   }
   const response = await fetch(`${LOCAL_REMOTE_ACCESS_BASE}${path}`, {
     method: options.method,
     credentials: "same-origin",
-    headers: options.body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
+  if (response.status === 304) {
+    return { notModified: true };
+  }
   let payload: unknown = null;
   try {
     payload = await response.json();
@@ -258,7 +270,8 @@ async function requestLocalHttp(
         : `HTTP ${response.status}`;
     throw new Error(detail);
   }
-  return payload;
+  const etag = typeof response.headers?.get === "function" ? response.headers.get("ETag") : null;
+  return { notModified: false, payload, etag };
 }
 
 function canUseLocalTransport(): boolean {
@@ -317,7 +330,7 @@ async function apply(result: Promise<unknown> | unknown, current: number) {
   return parsed;
 }
 
-export async function refreshRemoteAccess(): Promise<void> {
+export async function refreshRemoteAccess(force = false): Promise<void> {
   const current = ++version;
   const activeTransport = await detectTransport();
   if (current !== version) {
@@ -326,13 +339,32 @@ export async function refreshRemoteAccess(): Promise<void> {
   available.value = activeTransport !== "none";
   if (!available.value) {
     snapshot.value = null;
+    lastStateEtag = null;
     return;
   }
   try {
     if (activeTransport === "native") {
-      await apply(api()!.remote_access_get_state!(), current);
+      const bridge = api()!;
+      const fetchNative =
+        force && typeof bridge.remote_access_refresh_state === "function"
+          ? bridge.remote_access_refresh_state()
+          : bridge.remote_access_get_state!();
+      await apply(fetchNative, current);
     } else {
-      await apply(requestLocalHttp("/state", { method: "GET" }), current);
+      const result = await requestLocalHttp(force ? "/state?refresh=true" : "/state", {
+        method: "GET",
+        etag: force ? null : lastStateEtag,
+      });
+      if (result.notModified) {
+        if (current === version) {
+          error.value = null;
+        }
+        return;
+      }
+      if (current === version) {
+        lastStateEtag = result.etag;
+      }
+      await apply(result.payload, current);
     }
   } catch (caught) {
     if (current === version) {
@@ -383,11 +415,18 @@ async function invoke(
   }
   const current = ++version;
   try {
-    const promise =
-      activeTransport === "native"
-        ? invokeNative(method, argument)
-        : requestLocalHttp(httpSpec.path, { method: httpSpec.method, body: httpSpec.body });
-    await apply(promise, current);
+    if (activeTransport === "native") {
+      await apply(invokeNative(method, argument), current);
+    } else {
+      lastStateEtag = null;
+      const result = await requestLocalHttp(httpSpec.path, {
+        method: httpSpec.method,
+        body: httpSpec.body,
+      });
+      if (!result.notModified) {
+        await apply(result.payload, current);
+      }
+    }
   } catch (caught) {
     if (current === version) {
       error.value = caught instanceof Error ? caught.message : String(caught);

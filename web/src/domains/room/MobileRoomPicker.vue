@@ -1,212 +1,364 @@
 <template>
-  <DropdownMenuRoot v-model:open="open" :modal="false">
-    <DropdownMenuTrigger as-child>
-      <button
-        ref="trigger"
-        type="button"
-        class="mobile-room-trigger"
-        :aria-label="[t('navigation.projects'), currentRoom?.name].filter(Boolean).join(' · ')"
+  <button
+    type="button"
+    class="mobile-room-trigger"
+    :aria-label="triggerAriaLabel"
+    :aria-expanded="open"
+    @click="open = true"
+  >
+    <span class="mobile-room-trigger-text">
+      <span class="mobile-room-trigger-project">{{
+        currentRoom?.name ?? t("navigation.projects")
+      }}</span>
+      <template v-if="currentChannelName">
+        <span class="mobile-room-trigger-sep" aria-hidden="true">/</span>
+        <span class="mobile-room-trigger-channel">{{ currentChannelName }}</span>
+      </template>
+    </span>
+    <span v-if="hasOtherUnread" class="navigation-message-dot" aria-hidden="true" />
+    <AppIcon name="chevron-down" class="mobile-room-trigger-chevron" />
+  </button>
+
+  <AppSheet
+    :open="open"
+    :title="t('navigation.projects')"
+    content-class="mobile-project-sheet"
+    @update:open="open = $event"
+    @close="open = false"
+  >
+    <div v-if="rooms.length > 0" class="mobile-project-search">
+      <AppInput
+        v-model="searchQuery"
+        :placeholder="t('navigation.searchProjectsPlaceholder')"
+        :aria-label="t('navigation.searchProjects')"
+        :clear-label="t('navigation.clearProjectSearch')"
+        autocomplete="off"
+      />
+    </div>
+
+    <div v-if="filteredRooms.length" class="mobile-project-list" role="list">
+      <div
+        v-for="room in filteredRooms"
+        :key="room.id"
+        class="mobile-project-group"
+        role="listitem"
       >
-        <span>{{ currentRoom?.name ?? t("navigation.projects") }}</span>
-        <AppIcon name="chevron-down" />
-      </button>
-    </DropdownMenuTrigger>
-    <DropdownMenuPortal>
-      <DropdownMenuContent
-        class="room-switcher-menu mobile-room-menu"
-        side="bottom"
-        align="start"
-        :side-offset="8"
-        :collision-padding="8"
-        :aria-label="t('navigation.projects')"
-        @close-auto-focus="runPendingAction"
-      >
-        <DropdownMenuGroup v-if="rooms.length" class="mobile-room-list">
-          <div v-for="room in rooms" :key="room.id">
-            <div class="mobile-room-row">
-              <DropdownMenuItem
-                class="room-menu-action mobile-room-choice"
-                :aria-current="room.id === activeRoomId ? 'true' : undefined"
-                :aria-description="hasActivity(room.id) ? t('navigation.newMessages') : undefined"
-                @select="selectRoom(room)"
+        <div class="mobile-project-row" :class="{ 'is-current': room.id === activeRoomId }">
+          <button
+            type="button"
+            class="mobile-project-choice"
+            :aria-current="room.id === activeRoomId ? 'true' : undefined"
+            :aria-description="hasActivity(room.id) ? t('navigation.newMessages') : undefined"
+            @click="selectRoom(room)"
+          >
+            <span class="mobile-project-info">
+              <span class="mobile-project-name">{{ room.name }}</span>
+              <span
+                v-if="projectDisplayPath(room)"
+                class="mobile-project-path"
+                :title="projectDisplayPath(room)"
+                >{{ formatProjectPathSummary(projectDisplayPath(room)) }}</span
               >
-                <span class="mobile-room-name">{{ room.name }}</span>
-                <AppIcon v-if="room.id === activeRoomId" name="check" />
-                <span v-else-if="hasActivity(room.id)" class="navigation-message-dot" />
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                class="room-menu-action mobile-room-more"
-                :aria-label="t('navigation.manageRoom', { name: room.name })"
-                :aria-expanded="expandedId === room.id"
-                @select.prevent="expandedId = expandedId === room.id ? undefined : room.id"
-              >
-                <AppIcon name="more" />
-              </DropdownMenuItem>
-            </div>
-            <div v-if="expandedId === room.id" class="mobile-room-actions">
-              <DropdownMenuItem
-                class="room-menu-action"
-                @select="closeFor(() => emit('edit', room))"
-              >
-                <AppIcon name="edit" />{{ t("navigation.edit") }}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                class="room-menu-action room-menu-danger"
-                @select="closeFor(() => emit('remove', room))"
-              >
-                <AppIcon name="trash" />{{ t("common.delete") }}
-              </DropdownMenuItem>
-            </div>
-          </div>
-        </DropdownMenuGroup>
-        <p v-else class="session-state mobile-room-empty" role="status">
-          {{ t("navigation.noProjects") }}
-        </p>
-        <DropdownMenuSeparator class="mobile-room-separator" />
-        <DropdownMenuItem class="room-menu-action" @select="closeFor(() => emit('create'))">
-          <AppIcon name="plus" />{{ t("navigation.createProject") }}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenuPortal>
-  </DropdownMenuRoot>
+            </span>
+            <span class="mobile-project-status" aria-hidden="true">
+              <AppIcon v-if="room.id === activeRoomId" name="check" />
+              <span v-else-if="hasActivity(room.id)" class="navigation-message-dot" />
+            </span>
+          </button>
+          <button
+            type="button"
+            class="icon-button mobile-project-more"
+            :aria-label="t('navigation.manageRoom', { name: room.name })"
+            :aria-expanded="expandedId === room.id"
+            @click="expandedId = expandedId === room.id ? undefined : room.id"
+          >
+            <AppIcon name="more" />
+          </button>
+        </div>
+        <div v-if="expandedId === room.id" class="mobile-project-actions">
+          <button type="button" class="mobile-project-action-btn" @click="triggerEdit(room)">
+            <AppIcon name="edit" />
+            <span>{{ t("navigation.edit") }}</span>
+          </button>
+          <button
+            type="button"
+            class="mobile-project-action-btn is-danger"
+            @click="triggerDelete(room)"
+          >
+            <AppIcon name="trash" />
+            <span>{{ t("common.delete") }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <p v-else-if="rooms.length > 0" class="mobile-project-empty" role="status">
+      {{ t("navigation.noMatchingProjects") }}
+    </p>
+    <p v-else class="mobile-project-empty" role="status">
+      {{ t("navigation.noProjects") }}
+    </p>
+
+    <template #footer>
+      <AppButton class="mobile-project-create-btn" variant="primary" @click="triggerCreate">
+        <template #icon><AppIcon name="plus" /></template>
+        {{ t("navigation.createProject") }}
+      </AppButton>
+    </template>
+  </AppSheet>
 </template>
 
 <script setup lang="ts">
-  import {
-    DropdownMenuContent,
-    DropdownMenuGroup,
-    DropdownMenuItem,
-    DropdownMenuPortal,
-    DropdownMenuRoot,
-    DropdownMenuSeparator,
-    DropdownMenuTrigger,
-  } from "reka-ui";
   import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import { useRouter } from "vue-router";
 
+  import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
+  import AppInput from "@/components/AppInput.vue";
+  import AppSheet from "@/components/AppSheet.vue";
+  import {
+    countUnreadProjects,
+    filterProjects,
+    formatProjectPathSummary,
+    projectDisplayPath,
+  } from "@/domains/room/projectDisplay";
   import type { Room } from "@/services/roomApi";
 
   const props = defineProps<{
     rooms: readonly Room[];
     activeRoomId?: string;
+    currentChannelName?: string;
     hasActivity: (roomId: string) => boolean;
   }>();
   const emit = defineEmits<{ create: []; edit: [room: Room]; remove: [room: Room] }>();
   const { t } = useI18n();
   const router = useRouter();
-  const trigger = ref<HTMLButtonElement>();
   const open = ref(false);
+  const searchQuery = ref("");
   const expandedId = ref<string>();
-  let pendingAction: (() => void) | undefined;
+
   const currentRoom = computed(() => props.rooms.find((room) => room.id === props.activeRoomId));
+  const filteredRooms = computed(() => filterProjects(props.rooms, searchQuery.value));
+  const hasOtherUnread = computed(
+    () => countUnreadProjects(props.rooms, props.activeRoomId, props.hasActivity) > 0,
+  );
+  const triggerAriaLabel = computed(() =>
+    [t("navigation.projects"), currentRoom.value?.name, props.currentChannelName]
+      .filter(Boolean)
+      .join(" · "),
+  );
+
   watch(open, (show) => {
     if (show) {
       expandedId.value = undefined;
+      searchQuery.value = "";
     }
   });
 
   function selectRoom(room: Room): void {
+    open.value = false;
     void router.push({ name: "room-entry", params: { roomId: room.id } });
   }
 
-  function closeFor(action: () => void): void {
-    pendingAction = action;
+  function triggerEdit(room: Room): void {
+    open.value = false;
+    emit("edit", room);
   }
 
-  function runPendingAction(event: Event): void {
-    const action = pendingAction;
-    pendingAction = undefined;
-    if (action) {
-      event.preventDefault();
-      trigger.value?.focus();
-      action();
-    }
+  function triggerDelete(room: Room): void {
+    open.value = false;
+    emit("remove", room);
   }
+
+  function triggerCreate(): void {
+    open.value = false;
+    emit("create");
+  }
+
+  defineExpose({
+    openSheet: () => {
+      open.value = true;
+    },
+  });
 </script>
 
-<style>
+<style scoped>
   .mobile-room-trigger {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    align-self: center;
-    gap: 4px;
+    gap: 6px;
     min-width: 0;
     max-width: 100%;
-    min-height: 44px;
-    padding: 0 8px;
+    min-height: 36px;
+    padding: 4px 8px;
+    border: 0;
     border-radius: 6px;
+    background: transparent;
+    color: hsl(var(--foreground));
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
     font-weight: 500;
+    text-align: left;
   }
-  .mobile-room-trigger span {
+  .mobile-room-trigger:hover,
+  .mobile-room-trigger[aria-expanded="true"] {
+    background: hsl(var(--muted));
+  }
+  .mobile-room-trigger:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: -2px;
+  }
+  .mobile-room-trigger-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .mobile-room-trigger-project {
+    flex: 1 1 auto;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .mobile-room-trigger svg {
+  .mobile-room-trigger-sep {
+    flex: none;
+    color: hsl(var(--muted-foreground));
+    font-weight: 400;
+  }
+  .mobile-room-trigger-channel {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 44%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: hsl(var(--muted-foreground));
+    font-weight: 400;
+  }
+  .mobile-room-trigger-chevron {
+    flex: none;
     width: 16px;
     height: 16px;
-    flex: none;
+    color: hsl(var(--muted-foreground));
   }
-  .mobile-room-trigger:hover,
-  .mobile-room-trigger[data-state="open"] {
-    background: hsl(var(--muted));
+  .mobile-project-search {
+    margin-bottom: 10px;
   }
-  .mobile-room-trigger:focus-visible {
-    outline: 1px solid hsl(var(--muted-foreground) / 0.7);
-    outline-offset: -1px;
+  .mobile-project-list {
+    display: grid;
+    gap: 6px;
   }
-  .room-switcher-menu.mobile-room-menu {
-    display: flex;
-    flex-direction: column;
-    width: max-content;
-    max-width: min(300px, var(--reka-dropdown-menu-content-available-width));
-  }
-  .mobile-room-list {
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-  .mobile-room-row {
-    display: flex;
+  .mobile-project-group {
+    display: grid;
     gap: 4px;
   }
-  .mobile-room-menu .room-menu-action {
-    min-height: 44px;
+  .mobile-project-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 6px;
+    background: hsl(var(--background) / 0.45);
   }
-  .mobile-room-menu svg {
-    flex-shrink: 0;
+  .mobile-project-row.is-current {
+    border-color: hsl(var(--primary) / 0.45);
+    background: var(--selection-background);
   }
-  .mobile-room-choice {
+  .mobile-project-choice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     flex: 1 1 auto;
     min-width: 0;
-    justify-content: space-between;
-    white-space: normal;
+    min-height: 48px;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: hsl(var(--foreground));
+    text-align: left;
   }
-  .mobile-room-choice[aria-current] svg {
+  .mobile-project-info {
+    display: grid;
+    gap: 1px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .mobile-project-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  .mobile-project-row.is-current .mobile-project-name {
     color: hsl(var(--primary));
   }
-  .mobile-room-name {
-    overflow-wrap: anywhere;
+  .mobile-project-path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
   }
-  .mobile-room-more {
-    flex: 0 0 44px;
+  .mobile-project-status {
+    display: inline-flex;
+    align-items: center;
     justify-content: center;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    color: hsl(var(--primary));
   }
-  .mobile-room-actions {
-    display: flex;
-    justify-content: flex-end;
+  .mobile-project-status :deep(svg) {
+    width: 16px;
+    height: 16px;
   }
-  .mobile-room-empty {
-    padding: 8px 10px;
+  .mobile-project-more {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    margin-inline-end: 4px;
   }
-  .mobile-room-separator {
-    flex-shrink: 0;
-    height: 1px;
-    margin: 4px 0;
-    background: hsl(var(--border));
+  .mobile-project-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding: 0 2px 4px;
+  }
+  .mobile-project-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 40px;
+    padding: 6px 10px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 6px;
+    background: hsl(var(--card));
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .mobile-project-action-btn :deep(svg) {
+    width: 15px;
+    height: 15px;
+  }
+  .mobile-project-action-btn.is-danger {
+    border-color: hsl(var(--destructive) / 0.35);
+    color: hsl(var(--destructive));
+  }
+  .mobile-project-empty {
+    margin: 12px 0;
+    text-align: center;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .mobile-project-create-btn {
+    width: 100%;
+    min-height: 44px;
   }
 </style>

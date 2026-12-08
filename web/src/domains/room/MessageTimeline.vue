@@ -140,7 +140,7 @@
               />
               <div
                 class="message-content"
-                @click="constrainMessageClickSelection"
+                @click="onMessageContentClick"
                 v-html="renderedContent"
               ></div>
             </div>
@@ -152,6 +152,12 @@
       </div>
     </template>
   </div>
+  <ImageLightbox
+    :open="lightboxOpen"
+    :images="lightboxImages"
+    :initial-index="lightboxIndex"
+    @close="lightboxOpen = false"
+  />
 </template>
 
 <script setup lang="ts">
@@ -162,8 +168,13 @@
   import { isTimelineAtEnd, useTimelineStickyBottom } from "@/domains/room/useTimelineStickyBottom";
   import { useI18n } from "vue-i18n";
 
-  import AppIcon from "@/components/AppIcon.vue";
   import AppButton from "@/components/AppButton.vue";
+  import AppIcon from "@/components/AppIcon.vue";
+  import ImageLightbox from "@/components/ImageLightbox.vue";
+  import {
+    collectMessageLightboxImages,
+    type LightboxImage,
+  } from "@/components/imageLightboxState";
   import MessageTimelineSkeleton from "@/domains/room/MessageTimelineSkeleton.vue";
   import MemberRecipientButton from "@/domains/room/MemberRecipientButton.vue";
   import { deliveryStage } from "@/domains/room/deliveryStage";
@@ -213,6 +224,9 @@
   }>();
 
   const timeline = ref<HTMLElement>();
+  const lightboxOpen = ref(false);
+  const lightboxImages = ref<LightboxImage[]>([]);
+  const lightboxIndex = ref(0);
   const sticky = useTimelineStickyBottom(() => timeline.value, scrollToEnd);
   const { t } = useI18n();
   const displayMemberName = useMemberDisplayName();
@@ -232,6 +246,23 @@
     }),
   );
   let previousScroll = 0;
+  function onMessageContentClick(event: MouseEvent): void {
+    if (event.target instanceof HTMLImageElement && event.target.closest(".message-image-frame")) {
+      const article = event.target.closest("article");
+      if (article) {
+        const collected = collectMessageLightboxImages(article, event.target);
+        if (collected) {
+          event.stopPropagation();
+          lightboxImages.value = collected.images;
+          lightboxIndex.value = collected.index;
+          lightboxOpen.value = true;
+          return;
+        }
+      }
+    }
+    constrainMessageClickSelection(event);
+  }
+
   function onImageError(event: Event): void {
     if (!(event.target instanceof HTMLImageElement)) {
       return;

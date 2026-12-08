@@ -5,18 +5,37 @@
       <AppIcon name="chat" />
       <h1>{{ t("room.unavailable") }}</h1>
       <p role="alert">{{ translateMessage(loadError) }}</p>
-      <AppButton @click="retry">{{ t("room.reload") }}</AppButton>
+      <div class="room-initial-actions">
+        <AppButton @click="retry">{{ t("room.reload") }}</AppButton>
+        <AppButton
+          v-if="initialStateEscapeAction"
+          variant="secondary"
+          @click="triggerInitialStateEscape"
+        >
+          {{ initialStateEscapeLabel }}
+        </AppButton>
+      </div>
     </template>
     <template v-else>
       <AppIcon name="chat" />
       <h1>{{ t("room.empty") }}</h1>
-      <AppButton @click="roomsStore.createOpen = true">{{ t("room.create") }}</AppButton>
+      <div class="room-initial-actions">
+        <AppButton @click="roomsStore.createOpen = true">{{ t("room.create") }}</AppButton>
+        <AppButton
+          v-if="initialStateEscapeAction"
+          variant="secondary"
+          @click="triggerInitialStateEscape"
+        >
+          {{ initialStateEscapeLabel }}
+        </AppButton>
+      </div>
     </template>
   </div>
   <RoomWorkbench
     v-else
     :details-open="drawerOpen"
     :current-channel-name="currentChannelDisplayName"
+    :has-other-channel-unread="hasOtherChannelUnread"
     @collapse-details="drawerOpen = false"
     @details-visibility-change="detailsVisible = $event"
   >
@@ -611,6 +630,13 @@
     type Task,
     type TaskStatus,
   } from "@/services/taskApi";
+  import { useOptionalDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
+  import {
+    executeHostSwitchAction,
+    resolveInitialStateEscapeAction,
+  } from "@/domains/remote/hostSwitchEntry";
+  import { canOpenAndroidServerSwitcher } from "@/services/capacitorShell";
+  import { activePeer, selectDesktopPeer, useRemoteContext } from "@/services/remoteContext";
   import { useRoomsStore } from "@/stores/rooms";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useChannelsStore } from "@/stores/channels";
@@ -628,6 +654,41 @@
   const props = defineProps<{ roomId?: string; channelId?: string }>();
   const { t } = useI18n();
   const router = useRouter();
+  const remote = useRemoteContext();
+  const peerSwitcher = useOptionalDesktopPeerSwitcher();
+  const initialStateEscapeAction = computed(() =>
+    resolveInitialStateEscapeAction({
+      isAndroidShell: canOpenAndroidServerSwitcher(),
+      accessMode: remote.accessMode.value,
+      hasActivePeer: Boolean(activePeer.value),
+      canRunWorkspaceSession: true,
+    }),
+  );
+  const initialStateEscapeLabel = computed(() =>
+    initialStateEscapeAction.value === "back-local" ? t("peers.backLocal") : t("peers.switcher"),
+  );
+  function triggerInitialStateEscape(): void {
+    const action = initialStateEscapeAction.value;
+    if (!action) {
+      return;
+    }
+    executeHostSwitchAction(action, {
+      openLanSettings: () => {
+        void router.push({
+          name: "preferences",
+          hash: "#settings-remote-hosts",
+          state: { settingsFromMenu: true },
+        });
+      },
+      returnToLocal: () => {
+        if (peerSwitcher) {
+          peerSwitcher.select(undefined);
+        } else {
+          selectDesktopPeer(undefined);
+        }
+      },
+    });
+  }
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
   const preferencesStore = usePreferencesStore();
@@ -658,6 +719,20 @@
       return undefined;
     }
     return channel.isDefault ? t("channel.default") : channel.name;
+  });
+  const hasOtherChannelUnread = computed(() => {
+    const unreadChannels = currentRoomId.value
+      ? activity.unread.get(currentRoomId.value)
+      : undefined;
+    if (!unreadChannels?.size) {
+      return false;
+    }
+    for (const channelId of unreadChannels) {
+      if (channelId !== currentChannelId.value) {
+        return true;
+      }
+    }
+    return false;
   });
   const archivedChannels = computed(() =>
     currentRoomId.value ? channelsStore.archivedChannels(currentRoomId.value) : [],

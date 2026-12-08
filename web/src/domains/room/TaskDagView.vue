@@ -1393,7 +1393,7 @@
     z-index: 2;
     padding: 4px 10px;
     border: 1px solid hsl(var(--border));
-    border-radius: 999px;
+    border-radius: 6px;
     background: hsl(var(--card) / 0.92);
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);

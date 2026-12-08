@@ -76,7 +76,7 @@
 
 .member-terminal-presence {
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: 4px;
   background: hsl(var(--muted));
   font-weight: 500;
 }

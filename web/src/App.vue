@@ -1,15 +1,103 @@
 <template>
   <div class="app-shell">
-    <header class="app-header">
-      <RouterLink :to="homeLocation" class="app-brand" :aria-label="t('settings.home')">
-        <img class="brand-mark" :src="brandIconUrl" alt="" width="32" height="32" />
-        <span>Conflua</span>
-      </RouterLink>
-      <nav v-if="showRoomNavigation" :aria-label="t('settings.navigation')" class="app-navigation">
-        <RoomSwitcher />
-      </nav>
-      <div v-else class="app-navigation-spacer" />
-      <AppMenu v-if="canRunWorkspaceSession" />
+    <header class="app-header" :class="{ 'is-settings-header': isSettingsRoute }">
+      <template v-if="isSettingsRoute">
+        <button
+          type="button"
+          class="app-settings-back"
+          :aria-label="t('settings.backToWorkspace')"
+          @click="leaveSettings"
+        >
+          <AppIcon name="arrow-left" />
+          <span>{{ mobile ? t("settings.back") : t("settings.backToWorkspace") }}</span>
+        </button>
+        <span class="app-header-sep" aria-hidden="true" />
+        <h1 class="app-settings-title">{{ t("settings.title") }}</h1>
+        <div class="app-navigation-spacer" />
+        <div v-if="!mobile && activeHostSummary" class="app-settings-host-summary">
+          <span class="app-settings-host-prefix">{{ t("settings.currentHost") }}</span>
+          <strong class="app-settings-host-name" :title="activeHostSummary.label">{{
+            activeHostSummary.label
+          }}</strong>
+          <span class="app-host-mode-tag">{{ activeHostSummary.modeLabel }}</span>
+        </div>
+        <AppMenu v-if="canRunWorkspaceSession && !mobile" />
+      </template>
+      <template v-else>
+        <button
+          v-if="showMobileNavTrigger"
+          type="button"
+          class="icon-button app-mobile-nav-trigger"
+          :aria-label="t('sidebar.openNavigation')"
+          :aria-expanded="mobileNav.open.value"
+          @click="mobileNav.openNavigation()"
+        >
+          <AppIcon name="menu" />
+          <span
+            v-if="mobileNav.hasOtherChannelUnread.value"
+            class="app-mobile-nav-dot"
+            aria-hidden="true"
+          />
+        </button>
+        <RouterLink v-else :to="homeLocation" class="app-brand" :aria-label="t('settings.home')">
+          <img class="brand-mark" :src="brandIconUrl" alt="" width="32" height="32" />
+          <span>Conflua</span>
+        </RouterLink>
+        <span v-if="showRoomNavigation && !mobile" class="app-header-slash" aria-hidden="true"
+          >/</span
+        >
+        <nav
+          v-if="showRoomNavigation"
+          :aria-label="t('settings.navigation')"
+          class="app-navigation"
+        >
+          <RoomSwitcher />
+        </nav>
+        <div v-else class="app-navigation-spacer" />
+        <DropdownMenuRoot v-if="activePeer && !mobile && !isSettingsRoute" :modal="false">
+          <DropdownMenuTrigger as-child>
+            <button
+              type="button"
+              class="app-remote-context-badge"
+              :title="`${t(`remoteAccess.source.${activePeer.mode}`)} · ${activePeer.label}`"
+              :aria-label="`${t('peers.switcher')} · ${activePeer.label}`"
+            >
+              <AppIcon name="monitor-cloud" class="app-remote-context-icon" />
+              <span class="app-host-mode-tag">{{
+                t(`remoteAccess.source.${activePeer.mode}`)
+              }}</span>
+              <span class="app-remote-context-name">{{ activePeer.label }}</span>
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuPortal>
+            <DropdownMenuContent
+              class="room-switcher-menu app-remote-context-menu"
+              side="bottom"
+              align="end"
+              :side-offset="8"
+              :collision-padding="12"
+            >
+              <DropdownMenuItem class="room-menu-action" @select="switchTarget(undefined)">
+                <AppIcon name="monitor" />{{ t("peers.backLocal") }}
+              </DropdownMenuItem>
+              <DropdownMenuItem class="room-menu-action" @select="openRemoteHostsSettings">
+                <AppIcon name="settings" />{{ t("peers.manageHosts") }}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenuPortal>
+        </DropdownMenuRoot>
+        <button
+          v-if="topbarHostSwitchAction"
+          type="button"
+          class="icon-button app-host-switch-trigger"
+          :aria-label="topbarHostSwitchLabel"
+          :title="topbarHostSwitchLabel"
+          @click="triggerTopbarHostSwitch"
+        >
+          <AppIcon :name="topbarHostSwitchAction === 'back-local' ? 'monitor' : 'monitor-cloud'" />
+        </button>
+        <AppMenu v-if="canRunWorkspaceSession" />
+      </template>
     </header>
     <div
       v-if="remoteAccess.available.value && remoteAccess.snapshot.value?.pendingPairings.length"
@@ -23,7 +111,7 @@
         })
       }}</span>
       <RouterLink
-        :to="{ name: 'preferences', hash: '#settings-remote-access' }"
+        :to="{ name: 'preferences', hash: '#settings-remote-auth' }"
         @click="reviewLocalAccess"
         >{{ t("remoteAccess.review") }}</RouterLink
       >
@@ -55,6 +143,13 @@
 </template>
 
 <script setup lang="ts">
+  import {
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal,
+    DropdownMenuRoot,
+    DropdownMenuTrigger,
+  } from "reka-ui";
   import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import {
@@ -65,17 +160,29 @@
     type RouteLocationNormalizedLoaded,
   } from "vue-router";
 
+  import AppIcon from "@/components/AppIcon.vue";
   import AppMenu from "@/components/AppMenu.vue";
   import AppToasts from "@/components/AppToasts.vue";
   import DesktopExitDialog from "@/components/DesktopExitDialog.vue";
   import { useVisualViewport } from "@/composables/useVisualViewport";
-  import RemoteInstanceDialog from "@/domains/remote/RemoteInstanceDialog.vue";
   import DesktopPeerModals from "@/domains/remote/DesktopPeerModals.vue";
   import { provideDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
+  import {
+    executeHostSwitchAction,
+    resolveTopbarHostSwitchAction,
+  } from "@/domains/remote/hostSwitchEntry";
   import { closeInstanceSwitcher } from "@/domains/remote/instanceSwitcher";
+  import RemoteInstanceDialog from "@/domains/remote/RemoteInstanceDialog.vue";
+  import { useMobileNavigation } from "@/domains/room/mobileNavigation";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
   import { translateMessage } from "@/i18n";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
+  import {
+    canOpenAndroidServerSwitcher,
+    getAndroidShellInfo,
+    syncAndroidAppearance,
+  } from "@/services/capacitorShell";
+  import { initRemoteAccessBridge, useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import {
     activePeer,
     activePeerId,
@@ -86,13 +193,13 @@
     useRemoteContext,
   } from "@/services/remoteContext";
   import type { RemotePeerTargetView } from "@/services/remotePeersApi";
-  import { initRemoteAccessBridge, useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { usePreferencesStore } from "@/stores/preferences";
 
   const { t } = useI18n();
   const currentRoute = useRoute();
   const router = useRouter();
+  const mobileNav = useMobileNavigation();
   const switching = ref(false);
   const peerBlocked = computed(
     () => !!activePeer.value && activePeer.value.status !== "authorized",
@@ -103,6 +210,11 @@
   const remoteAccess = useRemoteAccessBridge();
   const mounted = ref(false);
   const desktopShell = ref(isDesktopShell());
+  const mobileQuery = window.matchMedia("(max-width: 720px)");
+  const mobile = ref(mobileQuery.matches);
+  function syncMobileViewport(): void {
+    mobile.value = mobileQuery.matches;
+  }
 
   useVisualViewport();
 
@@ -120,22 +232,96 @@
   const desktopPeersEnabled = computed(
     () => remoteReady.value && remote.accessMode.value === "local",
   );
-  provideDesktopPeerSwitcher(desktopPeersEnabled, desktopShell, switchTarget);
+  const peerSwitcher = provideDesktopPeerSwitcher(desktopPeersEnabled, desktopShell, switchTarget);
   const isRemoteRoute = computed(
     () => currentRoute.name === "remote-picker" || currentRoute.name === "remote-pair",
   );
-  const showRoomNavigation = computed(() => canRunWorkspaceSession.value && !isRemoteRoute.value);
+  const isSettingsRoute = computed(() => currentRoute.name === "preferences");
+  const showRoomNavigation = computed(
+    () => canRunWorkspaceSession.value && !isRemoteRoute.value && !isSettingsRoute.value,
+  );
+  const showMobileNavTrigger = computed(
+    () => mobile.value && showRoomNavigation.value && mobileNav.available.value,
+  );
   const homeLocation = computed(() =>
     remote.remoteMode.value && !canRunWorkspaceSession.value
       ? { name: remote.accessMode.value === "lan" ? "remote-pair" : "remote-picker" }
       : { name: "room" },
   );
+  const activeHostSummary = computed(() => {
+    if (activePeer.value) {
+      return {
+        label: activePeer.value.label,
+        modeLabel: t(`remoteAccess.source.${activePeer.value.mode}`),
+      };
+    }
+    if (remote.accessMode.value === "lan") {
+      const shellHost = getAndroidShellInfo()?.activeHost;
+      return {
+        label: remote.lanLabel.value || shellHost?.label || remote.instanceId.value || "LAN",
+        modeLabel: t("remoteAccess.source.lan"),
+      };
+    }
+    if (remote.accessMode.value === "gate") {
+      const shellHost = getAndroidShellInfo()?.activeHost;
+      return {
+        label: shellHost?.label || remote.instanceId.value || t("remoteAccess.source.gate"),
+        modeLabel: t("remoteAccess.source.gate"),
+      };
+    }
+    return {
+      label: peerSwitcher.localLabel.value || t("peers.local"),
+      modeLabel: t("peers.localTag"),
+    };
+  });
 
   watch(isRemoteRoute, (onRemoteRoute) => {
     if (onRemoteRoute) {
       closeInstanceSwitcher();
     }
   });
+
+  function leaveSettings(): void {
+    const state = window.history.state as { settingsFromMenu?: boolean } | null;
+    if (state?.settingsFromMenu && window.history.length > 1) {
+      router.back();
+      return;
+    }
+    void router.push(homeLocation.value);
+  }
+
+  const topbarHostSwitchAction = computed(() =>
+    resolveTopbarHostSwitchAction({
+      isAndroidShell: canOpenAndroidServerSwitcher(),
+      accessMode: remote.accessMode.value,
+      hasActivePeer: Boolean(activePeer.value),
+      canRunWorkspaceSession: canRunWorkspaceSession.value,
+      routeName: currentRoute.name,
+      mobile: mobile.value,
+    }),
+  );
+  const topbarHostSwitchLabel = computed(() =>
+    topbarHostSwitchAction.value === "back-local" ? t("peers.backLocal") : t("peers.switcher"),
+  );
+
+  function triggerTopbarHostSwitch(): void {
+    const action = topbarHostSwitchAction.value;
+    if (!action) {
+      return;
+    }
+    executeHostSwitchAction(action, {
+      openLanSettings: openRemoteHostsSettings,
+      returnToLocal: () => void switchTarget(undefined),
+    });
+  }
+
+  function openRemoteHostsSettings(): void {
+    void router.push({
+      name: "preferences",
+      hash: "#settings-remote-hosts",
+      state: { settingsFromMenu: true },
+    });
+  }
 
   function keepAliveKey(route: RouteLocationNormalizedLoaded): string {
     const instanceSuffix = activePeerId.value
@@ -183,11 +369,16 @@
   }
 
   onMounted(() => {
+    mobileQuery.addEventListener("change", syncMobileViewport);
     window.addEventListener("pywebviewready", updateDesktopShell);
     updateDesktopShell();
+    syncAndroidAppearance(preferences.theme, preferences.resolvedLanguage);
     mounted.value = true;
   });
-  onScopeDispose(() => window.removeEventListener("pywebviewready", updateDesktopShell));
+  onScopeDispose(() => {
+    mobileQuery.removeEventListener("change", syncMobileViewport);
+    window.removeEventListener("pywebviewready", updateDesktopShell);
+  });
 
   watch(
     () => currentRoute.name,
@@ -249,6 +440,134 @@
   }
   .app-header {
     flex-shrink: 0;
+  }
+  .app-header-slash {
+    color: hsl(var(--muted-foreground) / 0.55);
+    font-size: var(--font-size-title);
+    user-select: none;
+  }
+  .app-header-sep {
+    width: 1px;
+    height: 18px;
+    background: hsl(var(--border));
+    flex-shrink: 0;
+  }
+  .app-settings-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 4px 10px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 6px;
+    background: hsl(var(--card));
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .app-settings-back:hover {
+    background: hsl(var(--muted));
+  }
+  .app-settings-back :deep(svg) {
+    width: 16px;
+    height: 16px;
+  }
+  .app-settings-title {
+    margin: 0;
+    font-size: var(--font-size-title);
+    line-height: var(--line-height-title);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .app-settings-host-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    color: hsl(var(--muted-foreground));
+  }
+  .app-settings-host-name {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: hsl(var(--foreground));
+    font-weight: 600;
+  }
+  .app-host-mode-tag {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    min-width: 42px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: hsl(var(--primary) / 0.1);
+    color: hsl(var(--primary));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .app-remote-context-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 240px;
+    min-height: 32px;
+    padding: 3px 8px;
+    border: 1px solid hsl(var(--primary) / 0.32);
+    border-radius: 6px;
+    background: hsl(var(--primary) / 0.08);
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    transition: background-color 120ms ease;
+  }
+  .app-remote-context-badge:hover {
+    background: hsl(var(--primary) / 0.14);
+  }
+  .app-remote-context-icon {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    color: hsl(var(--primary));
+  }
+  .app-remote-context-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  .app-host-switch-trigger {
+    flex: none;
+    width: 34px;
+    height: 34px;
+    color: hsl(var(--primary));
+  }
+  .app-host-switch-trigger :deep(svg) {
+    width: 19px;
+    height: 19px;
+  }
+  .app-mobile-nav-trigger {
+    position: relative;
+    flex: none;
+    width: 40px;
+    height: 40px;
+  }
+  .app-mobile-nav-dot {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: hsl(var(--new-message));
   }
   .app-navigation-spacer {
     flex: 1 1 auto;

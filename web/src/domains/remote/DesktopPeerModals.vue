@@ -29,11 +29,20 @@
   import DesktopPeerPairingModal from "./DesktopPeerPairingModal.vue";
   import { useDesktopPeerSwitcher } from "./desktopPeerSwitcher";
 
-  const { managing, removing, pairing, pairingAutoStart, openPairing, closePairing, select } =
-    useDesktopPeerSwitcher();
+  const {
+    managing,
+    removing,
+    pairing,
+    pairingAutoStart,
+    notifyPeersChanged,
+    openPairing,
+    closePairing,
+    select,
+  } = useDesktopPeerSwitcher();
 
   function handleDeleted(targetId: string) {
     removing.value = undefined;
+    notifyPeersChanged();
     if (activePeerId.value === targetId) {
       select(undefined);
     }

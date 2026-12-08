@@ -129,6 +129,6 @@
 
 <style scoped>
   .user-name-form {
-    max-width: 32rem;
+    max-width: 320px;
   }
 </style>

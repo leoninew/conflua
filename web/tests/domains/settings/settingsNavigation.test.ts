@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest";
+
+import { resolveSettingsHash } from "@/domains/settings/settingsNavigation";
+
+describe("resolveSettingsHash", () => {
+  it("maps general and legacy system hashes to general group sections", () => {
+    expect(resolveSettingsHash("#settings-system", true)).toEqual({
+      group: "general",
+      sectionId: "appearance",
+      elementId: "settings-general",
+    });
+    expect(resolveSettingsHash("#settings-appearance", true)).toEqual({
+      group: "general",
+      sectionId: "appearance",
+      elementId: "settings-appearance",
+    });
+    expect(resolveSettingsHash("#settings-language", false)).toEqual({
+      group: "general",
+      sectionId: "language",
+      elementId: "settings-language",
+    });
+    expect(resolveSettingsHash("#settings-user-name", false)).toEqual({
+      group: "general",
+      sectionId: "user-name",
+      elementId: "settings-user-name",
+    });
+  });
+
+  it("maps connection hashes in local PC mode and preserves legacy pending/devices/lan/gate links", () => {
+    expect(resolveSettingsHash("#settings-remote-auth", true)).toEqual({
+      group: "connection",
+      sectionId: "remote-auth",
+      elementId: "settings-remote-auth",
+    });
+    expect(resolveSettingsHash("#settings-remote-pending", true)).toEqual({
+      group: "connection",
+      sectionId: "remote-auth",
+      elementId: "settings-remote-auth",
+    });
+    expect(resolveSettingsHash("#settings-remote-devices", true)).toEqual({
+      group: "connection",
+      sectionId: "remote-auth",
+      elementId: "settings-remote-devices",
+    });
+    expect(resolveSettingsHash("#settings-remote-lan", true)).toEqual({
+      group: "connection",
+      sectionId: "remote-access",
+      elementId: "settings-remote-lan",
+    });
+    expect(resolveSettingsHash("#settings-remote-gate", true)).toEqual({
+      group: "connection",
+      sectionId: "remote-access",
+      elementId: "settings-remote-gate",
+    });
+    expect(resolveSettingsHash("#settings-remote-hosts", true)).toEqual({
+      group: "connection",
+      sectionId: "remote-hosts",
+      elementId: "settings-remote-hosts",
+    });
+  });
+
+  it("falls back to remote-hosts for remote client views without local access controls", () => {
+    expect(resolveSettingsHash("#settings-connection", false)).toEqual({
+      group: "connection",
+      sectionId: "remote-hosts",
+      elementId: "settings-remote-hosts",
+    });
+    expect(resolveSettingsHash("#settings-remote-access", false)).toEqual({
+      group: "connection",
+      sectionId: "remote-hosts",
+      elementId: "settings-remote-hosts",
+    });
+  });
+
+  it("maps agent hashes and ignores unknown hashes", () => {
+    expect(resolveSettingsHash("#settings-codex", true)).toEqual({
+      group: "agents",
+      sectionId: "codex",
+      elementId: "settings-codex",
+    });
+    expect(resolveSettingsHash("#settings-claude", false)).toEqual({
+      group: "agents",
+      sectionId: "claude",
+      elementId: "settings-claude",
+    });
+    expect(resolveSettingsHash("#unknown", true)).toBeNull();
+  });
+});

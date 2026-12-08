@@ -1,18 +1,30 @@
 <template>
   <MenubarRoot
     class="desktop-peer-menubar"
+    :class="{ 'is-rail': rail }"
     :aria-label="t('peers.switcher')"
     @update:model-value="refreshMenu"
   >
     <MenubarMenu value="peers">
+      <AppTooltip v-if="rail" :text="triggerTitle">
+        <MenubarTrigger
+          class="icon-button room-panel-restore desktop-peer-rail-trigger"
+          :class="{ 'is-remote': Boolean(activePeer) }"
+          :disabled="connecting"
+          :aria-label="`${t('peers.switcher')} · ${activeDisplayName}`"
+        >
+          <AppIcon :name="activePeer ? 'monitor-cloud' : 'monitor'" />
+        </MenubarTrigger>
+      </AppTooltip>
       <MenubarTrigger
+        v-else
         class="remote-instance-button"
         :disabled="connecting"
-        :title="t('peers.switcher')"
-        :aria-label="`${t('peers.switcher')} · ${activePeer?.label ?? t('peers.local')}`"
+        :title="triggerTitle"
+        :aria-label="`${t('peers.switcher')} · ${activeDisplayName}`"
       >
         <AppIcon :name="activePeer ? 'monitor-cloud' : 'monitor'" class="remote-instance-icon" />
-        <span class="remote-instance-id">{{ activePeer?.label ?? t("peers.local") }}</span>
+        <span class="remote-instance-id">{{ activeDisplayName }}</span>
         <span class="remote-instance-action">
           <span class="remote-instance-action-label">{{ t("peers.switcher") }}</span>
           <ArrowLeftRight :size="14" :stroke-width="1.8" aria-hidden="true" />
@@ -21,45 +33,47 @@
       <MenubarPortal :disabled="inDrawer">
         <MenubarContent
           class="room-switcher-menu desktop-peer-menu"
-          side="top"
-          align="start"
+          :side="rail ? 'right' : 'top'"
+          :align="rail ? 'end' : 'start'"
           :side-offset="8"
           :collision-padding="12"
           :aria-label="t('peers.switcher')"
         >
           <MenubarItem
-            class="room-menu-action"
+            class="room-menu-action peer-menu-choice"
             :aria-current="!activePeer || undefined"
+            :title="localDisplayName"
             @select="chooseLocal"
           >
-            <AppIcon name="monitor" /><span class="remote-instance-id">{{ t("peers.local") }}</span
-            ><AppIcon v-if="!activePeer" name="check" />
+            <AppIcon name="monitor" />
+            <span class="remote-instance-id">{{ localDisplayName }}</span>
+            <span class="peer-mode">{{ t("peers.localTag") }}</span>
+            <span class="peer-menu-check" aria-hidden="true">
+              <AppIcon v-if="!activePeer" name="check" />
+            </span>
           </MenubarItem>
-          <div v-for="peer in targets" :key="peer.targetId" class="peer-menu-row">
-            <MenubarItem
-              class="room-menu-action peer-menu-choice"
-              :aria-current="peer.targetId === activePeer?.targetId || undefined"
-              @select="connect(peer)"
-            >
-              <AppIcon name="monitor-cloud" /><span class="remote-instance-id">{{
-                peer.label
-              }}</span
-              ><span class="peer-mode">{{ t(`remoteAccess.source.${peer.mode}`) }}</span
-              ><AppIcon v-if="peer.targetId === activePeer?.targetId" name="check" />
-            </MenubarItem>
-            <MenubarItem
-              class="room-menu-action room-menu-danger peer-menu-delete"
-              :aria-label="t('peers.remove', { name: peer.label })"
-              :title="t('peers.remove', { name: peer.label })"
-              @select="remove(peer)"
-            >
-              <AppIcon name="trash" />
-            </MenubarItem>
-          </div>
-          <MenubarSeparator class="peer-menu-separator" />
-          <MenubarItem class="room-menu-action" @select="add"
-            ><AppIcon name="plus" />{{ t("peers.add") }}</MenubarItem
+          <MenubarItem
+            v-for="peer in targets"
+            :key="peer.targetId"
+            class="room-menu-action peer-menu-choice"
+            :aria-current="peer.targetId === activePeer?.targetId || undefined"
+            :title="peer.label"
+            @select="connect(peer)"
           >
+            <AppIcon name="monitor-cloud" />
+            <span class="remote-instance-id">{{ peer.label }}</span>
+            <span class="peer-mode">{{ t(`remoteAccess.source.${peer.mode}`) }}</span>
+            <span class="peer-menu-check" aria-hidden="true">
+              <AppIcon v-if="peer.targetId === activePeer?.targetId" name="check" />
+            </span>
+          </MenubarItem>
+          <MenubarSeparator class="peer-menu-separator" />
+          <MenubarItem class="room-menu-action" @select="add">
+            <AppIcon name="plus" />{{ t("peers.add") }}
+          </MenubarItem>
+          <MenubarItem class="room-menu-action" @select="manageHosts">
+            <AppIcon name="settings" />{{ t("peers.manageHosts") }}
+          </MenubarItem>
         </MenubarContent>
       </MenubarPortal>
     </MenubarMenu>
@@ -69,30 +83,48 @@
 <script setup lang="ts">
   import { ArrowLeftRight } from "@lucide/vue";
   import {
-    MenubarRoot,
-    MenubarMenu,
-    MenubarTrigger,
-    MenubarPortal,
     MenubarContent,
     MenubarItem,
+    MenubarMenu,
+    MenubarPortal,
+    MenubarRoot,
     MenubarSeparator,
+    MenubarTrigger,
   } from "reka-ui";
-  import { onScopeDispose, ref } from "vue";
+  import { computed, onScopeDispose, ref } from "vue";
   import { useI18n } from "vue-i18n";
+  import { useRouter } from "vue-router";
+
   import AppIcon from "@/components/AppIcon.vue";
+  import AppTooltip from "@/components/AppTooltip.vue";
   import { describeApiError } from "@/services/api";
   import { activePeer } from "@/services/remoteContext";
-  import { listPeers, checkPeerAccess, type RemotePeerTargetView } from "@/services/remotePeersApi";
+  import {
+    checkPeerAccess,
+    listPeerDirectory,
+    type RemotePeerTargetView,
+  } from "@/services/remotePeersApi";
   import { useToastsStore } from "@/stores/toasts";
   import { useDesktopPeerSwitcher } from "./desktopPeerSwitcher";
 
-  defineProps<{ inDrawer?: boolean }>();
+  defineProps<{ inDrawer?: boolean; rail?: boolean }>();
   const emit = defineEmits<{ select: [] }>();
   const { t } = useI18n();
-  const { managing, removing, openPairing, select } = useDesktopPeerSwitcher();
+  const router = useRouter();
+  const { localLabel, managing, openPairing, select } = useDesktopPeerSwitcher();
   const toasts = useToastsStore();
   const targets = ref<RemotePeerTargetView[]>([]);
   const connecting = ref(false);
+  const localDisplayName = computed(() => localLabel.value || t("peers.local"));
+  const activeDisplayName = computed(() => activePeer.value?.label ?? localDisplayName.value);
+  const triggerTitle = computed(() => {
+    if (activePeer.value) {
+      return `${t("peers.switcher")} · ${activePeer.value.label} (${t(`remoteAccess.source.${activePeer.value.mode}`)})`;
+    }
+    return localLabel.value
+      ? `${t("peers.switcher")} · ${localLabel.value} (${t("peers.localTag")})`
+      : t("peers.switcher");
+  });
   const controller = new AbortController();
   let listRequest: AbortController | undefined;
   onScopeDispose(() => {
@@ -108,9 +140,10 @@
     listRequest = new AbortController();
     const { signal } = listRequest;
     try {
-      const peers = await listPeers(signal);
+      const directory = await listPeerDirectory(signal);
       if (!signal.aborted) {
-        targets.value = peers;
+        targets.value = directory.targets;
+        localLabel.value = directory.localLabel;
       }
     } catch (error) {
       if (!signal.aborted) {
@@ -130,9 +163,13 @@
     managing.value = true;
   }
 
-  function remove(peer: RemotePeerTargetView) {
+  function manageHosts() {
     emit("select");
-    removing.value = peer;
+    void router.push({
+      name: "preferences",
+      hash: "#settings-remote-hosts",
+      state: { settingsFromMenu: true },
+    });
   }
 
   async function connect(peer: RemotePeerTargetView) {
@@ -167,45 +204,46 @@
 </script>
 
 <style scoped>
+  .desktop-peer-rail-trigger.is-remote {
+    color: hsl(var(--primary));
+  }
   :global(.room-switcher-menu.desktop-peer-menu) {
-    min-width: min(320px, calc(100vw - 24px));
-    max-width: min(440px, calc(100vw - 24px));
+    min-width: min(300px, calc(100vw - 24px));
+    max-width: min(420px, calc(100vw - 24px));
     max-height: var(--reka-menubar-content-available-height);
   }
   :global(.desktop-peer-menu svg) {
     flex-shrink: 0;
   }
-  :global(.desktop-peer-menu .peer-menu-row) {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-  }
   :global(.desktop-peer-menu .peer-menu-choice) {
-    flex: 1 1 auto;
+    width: 100%;
     min-width: 0;
   }
-  :global(.desktop-peer-menu .peer-menu-delete) {
+  :global(.desktop-peer-menu .peer-menu-check) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex: none;
-    padding-inline: 8px;
-    opacity: 0;
-    transition: opacity 120ms ease;
+    width: 16px;
+    height: 16px;
+    color: hsl(var(--primary));
   }
-  :global(.desktop-peer-menu .peer-menu-row:hover .peer-menu-delete),
-  :global(.desktop-peer-menu .peer-menu-row:focus-within .peer-menu-delete),
-  :global(.desktop-peer-menu .peer-menu-delete[data-highlighted]) {
-    opacity: 1;
-  }
-  @media (hover: none), (pointer: coarse) {
-    :global(.desktop-peer-menu .peer-menu-delete) {
-      opacity: 1;
-    }
+  :global(.desktop-peer-menu .peer-menu-check svg) {
+    color: currentColor;
   }
   :global(.desktop-peer-menu .peer-mode) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    min-width: 46px;
     border-radius: 4px;
-    padding: 1px 5px;
+    padding: 1px 6px;
     color: hsl(var(--primary));
     background: hsl(var(--primary) / 0.1);
     font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    white-space: nowrap;
   }
   :global(.desktop-peer-menu .peer-menu-separator) {
     height: 1px;

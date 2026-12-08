@@ -22,6 +22,7 @@
             <span class="remote-instance-main">
               <span class="remote-instance-name">{{ item.label || item.instanceId }}</span>
               <span v-if="item.label" class="remote-instance-code">{{ item.instanceId }}</span>
+              <span class="remote-instance-mode">{{ t("remoteAccess.source.gate") }}</span>
               <span v-if="isCurrentInstance(item.instanceId)" class="remote-instance-current">
                 {{ t("remote.currentBadge") }}
               </span>
@@ -86,12 +87,13 @@
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
+  import { extractGateInstanceId } from "@/domains/remote/desktopPeerAddress";
   import {
     buildAuthorizedTarget,
     sanitizeRedirectTarget,
     verifyRemoteAccess,
   } from "@/domains/remote/remoteNavigation";
-  import { normalizeInstanceId, useRemoteContext } from "@/services/remoteContext";
+  import { useRemoteContext } from "@/services/remoteContext";
   import { formatDateTime } from "@/utils/time";
 
   const props = withDefaults(
@@ -144,7 +146,7 @@
   }
 
   async function connectTo(rawId: string): Promise<void> {
-    const normalized = normalizeInstanceId(rawId);
+    const normalized = extractGateInstanceId(rawId);
     if (!normalized) {
       validationError.value = t("remote.instanceIdInvalid");
       return;
@@ -314,9 +316,21 @@
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
   }
+  .remote-instance-mode {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 42px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: hsl(var(--primary) / 0.1);
+    color: hsl(var(--primary));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
   .remote-instance-current {
     padding: 1px 6px;
-    border-radius: 999px;
+    border-radius: 4px;
     background: hsl(var(--primary) / 0.14);
     color: hsl(var(--primary));
     font-size: var(--font-size-caption);

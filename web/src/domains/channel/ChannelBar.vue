@@ -5,166 +5,81 @@
     :busy="disabled"
     @create="$emit('create')"
   >
-    <nav class="sidebar-list" :aria-label="t('channel.navigation')">
-      <div v-if="defaultChannel" class="sidebar-node sidebar-node-fixed channel-node">
-        <RouterLink
-          v-slot="{ href }"
-          :to="{ name: 'channel', params: { channelId: defaultChannel.id } }"
-          custom
-        >
-          <a
-            :href="href"
-            class="sidebar-list-item channel-item has-channel-menu"
-            :class="{ 'is-active': defaultChannel.id === channelId }"
-            :aria-current="defaultChannel.id === channelId ? 'page' : undefined"
-            :aria-label="t('channel.switch', { name: t('channel.default') })"
-            :aria-description="
-              hasActivity(defaultChannel) ? t('navigation.newMessages') : undefined
-            "
-            :title="defaultChannel.description"
-            @click.left.exact.prevent="$emit('select', defaultChannel.id)"
-          >
-            <AppIcon name="chat" class="sidebar-item-icon" />
-            <span class="sidebar-node-name">{{ t("channel.default") }}</span>
-            <span
-              v-if="hasActivity(defaultChannel)"
-              class="navigation-message-dot"
-              aria-hidden="true"
-            />
-          </a>
-        </RouterLink>
-        <DropdownMenuRoot :modal="false">
-          <DropdownMenuTrigger as-child>
-            <button
-              type="button"
-              class="channel-menu-button"
-              :aria-label="t('channel.manage', { name: t('channel.default') })"
-              :title="t('channel.manage', { name: t('channel.default') })"
-              :disabled="disabled"
-            >
-              <AppIcon name="more" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuPortal>
-            <DropdownMenuContent
-              class="room-switcher-menu"
-              :aria-label="t('channel.manage', { name: t('channel.default') })"
-              side="bottom"
-              align="end"
-              :side-offset="4"
-              :collision-padding="12"
-            >
-              <DropdownMenuItem
-                class="room-menu-action room-menu-danger"
-                @select="$emit('clear', defaultChannel)"
-              >
-                <AppIcon name="eraser" />{{ t("channel.clear") }}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenuPortal>
-        </DropdownMenuRoot>
-      </div>
-      <VueDraggable
-        v-model="channels"
-        class="sidebar-sortable-list"
-        draggable=".sidebar-node"
-        handle=".sidebar-drag-handle"
-        ghost-class="sidebar-drag-ghost"
-        chosen-class="sidebar-drag-chosen"
-        :animation="150"
-        :disabled="disabled"
+    <nav class="sidebar-list sidebar-channel-list" :aria-label="t('channel.navigation')">
+      <TreeRoot
+        v-slot="{ flattenItems }"
+        :expanded="expandedKeys"
+        :model-value="selectedTreeNode"
+        :items="channelTree"
+        :get-key="(node) => node.key"
+        :get-children="getNodeChildren"
+        selection-behavior="replace"
+        class="sidebar-tree-root"
+        :aria-label="t('channel.navigation')"
+        @update:expanded="handleExpandedChange"
+        @dragleave="handleTreeDragLeave"
       >
-        <div v-for="item in channels" :key="item.id" class="sidebar-node channel-node">
-          <button
-            type="button"
-            class="sidebar-drag-handle"
-            :aria-label="t('channel.reorder', { name: item.name })"
-            :title="t('sidebar.reorder')"
-            :disabled="disabled || channels.length < 2"
-            @keydown.up.prevent="$emit('move', item.id, -1)"
-            @keydown.down.prevent="$emit('move', item.id, 1)"
+        <TreeItem
+          v-for="item in flattenItems"
+          :key="item._id"
+          v-bind="item.bind"
+          :draggable="!disabled && canDragChannelNode(item.value, channels.length)"
+          class="sidebar-tree-item channel-tree-item"
+          :class="{
+            'is-active': item._id === selectedKey,
+            'is-folder': item.value.kind === 'archived-root',
+            'is-channel-static':
+              item.value.kind === 'archived-filter' || item.value.kind === 'archived-status',
+            'is-dragging': item._id === draggingKey,
+            'is-drop-before': dropTarget?.key === item._id && dropTarget.placement === 'before',
+            'is-drop-after': dropTarget?.key === item._id && dropTarget.placement === 'after',
+          }"
+          :aria-label="treeItemAriaLabel(item.value)"
+          :aria-expanded="item.value.kind === 'archived-root' ? expanded : undefined"
+          @select.prevent="selectTreeNode(item.value)"
+          @toggle.prevent="handleNodeToggle(item.value)"
+          @keydown.alt.up.prevent.stop="handleKeyboardMove(item.value, -1)"
+          @keydown.alt.down.prevent.stop="handleKeyboardMove(item.value, 1)"
+          @dragstart="handleDragStart($event, item.value)"
+          @dragover="handleDragOver($event, item.value)"
+          @dragleave="handleDragLeave($event, item.value)"
+          @drop="handleDrop($event, item.value)"
+          @dragend="clearDragState"
+        >
+          <span
+            v-for="(segment, colIndex) in treeGuidesByKey.get(item._id) ?? []"
+            :key="colIndex"
+            class="sidebar-tree-guide"
+            :class="`is-${segment}`"
+            aria-hidden="true"
+          />
+
+          <span
+            v-if="item.value.kind === 'archived-root'"
+            class="sidebar-tree-row"
+            :class="{ 'has-stem': expanded && item.value.children.length > 0 }"
           >
-            <AppIcon name="grip" />
-          </button>
-          <RouterLink
-            v-slot="{ href }"
-            :to="{ name: 'channel', params: { channelId: item.id } }"
-            custom
-          >
-            <AppTooltip :text="channelWorktreeTooltip(item)">
-              <a
-                :href="href"
-                class="sidebar-list-item channel-item has-channel-menu"
-                :class="{ 'is-active': item.id === channelId }"
-                :aria-current="item.id === channelId ? 'page' : undefined"
-                :aria-label="t('channel.switch', { name: item.name })"
-                :aria-description="hasActivity(item) ? t('navigation.newMessages') : undefined"
-                :title="isWorktreeChannel(item) ? undefined : item.description"
-                @click.left.exact.prevent="$emit('select', item.id)"
-              >
-                <AppIcon :name="channelIconName(item)" class="sidebar-item-icon" />
-                <span class="sidebar-node-name">{{ item.name }}</span>
-                <span v-if="hasActivity(item)" class="navigation-message-dot" aria-hidden="true" />
-              </a>
-            </AppTooltip>
-          </RouterLink>
-          <DropdownMenuRoot :modal="false">
-            <DropdownMenuTrigger as-child>
+            <span class="member-identity">
               <button
                 type="button"
-                class="channel-menu-button"
-                :aria-label="t('channel.manage', { name: item.name })"
-                :title="t('channel.manage', { name: item.name })"
-                :disabled="disabled"
+                class="sidebar-tree-toggle"
+                tabindex="-1"
+                :aria-label="t('channel.archived')"
+                :aria-expanded="expanded"
+                @click.stop="toggleArchivedExpanded"
               >
-                <AppIcon name="more" />
+                <AppIcon :name="expanded ? 'folder-open' : 'folder'" class="member-marker" />
               </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuPortal>
-              <DropdownMenuContent
-                class="room-switcher-menu"
-                :aria-label="t('channel.manage', { name: item.name })"
-                side="bottom"
-                align="end"
-                :side-offset="4"
-                :collision-padding="12"
-              >
-                <DropdownMenuItem class="room-menu-action" @select="$emit('edit', item)">
-                  <AppIcon name="edit" />{{ t("common.edit") }}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  v-if="canArchiveChannel(item, channelId)"
-                  class="room-menu-action"
-                  @select="$emit('archive', item)"
-                >
-                  <AppIcon name="archive" />{{ t("channel.archive") }}
-                </DropdownMenuItem>
-                <DropdownMenuItem class="room-menu-action" @select="$emit('clear', item)">
-                  <AppIcon name="eraser" />{{ t("channel.clear") }}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  class="room-menu-action room-menu-danger"
-                  @select="$emit('delete', item)"
-                >
-                  <AppIcon name="trash" />{{ t("common.delete") }}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenuPortal>
-          </DropdownMenuRoot>
-        </div>
-      </VueDraggable>
-      <div v-if="effectiveRoomId" class="archived-section">
-        <button
-          type="button"
-          class="sidebar-list-item archived-toggle"
-          :aria-expanded="expanded"
-          @click="expanded = !expanded"
-        >
-          <AppIcon :name="expanded ? 'chevron-down' : 'chevron'" class="sidebar-item-icon" />
-          <span>{{ t("channel.archived") }}</span>
-        </button>
-        <template v-if="expanded">
-          <div v-if="showArchivedFilter" class="archived-filter">
+              <span class="member-name">{{ t("channel.archived") }}</span>
+            </span>
+          </span>
+
+          <div
+            v-else-if="item.value.kind === 'archived-filter'"
+            class="sidebar-tree-row channel-archived-filter-row"
+            @click.stop
+            @keydown.stop
+          >
             <AppInput
               v-model="filter"
               type="search"
@@ -177,45 +92,83 @@
               @clear="clearSearch"
             />
           </div>
-          <p
-            v-if="(archivedLoading || searching) && !displayedArchived.length"
-            class="archived-empty"
-            role="status"
+
+          <span
+            v-else-if="item.value.kind === 'archived-status'"
+            class="sidebar-tree-row channel-archived-status-row"
+            :role="item.value.status === 'loading' ? 'status' : undefined"
           >
-            {{ t("common.loading") }}
-          </p>
-          <p v-else-if="isFiltering && !displayedArchived.length" class="archived-empty">
-            {{ t("channel.noArchivedMatches") }}
-          </p>
-          <p v-else-if="archivedLoaded && !displayedArchived.length" class="archived-empty">
-            {{ t("channel.noArchived") }}
-          </p>
-          <div v-for="item in displayedArchived" :key="item.id" class="sidebar-node channel-node">
+            {{ archivedStatusText(item.value.status) }}
+          </span>
+
+          <span
+            v-else
+            class="sidebar-tree-row channel-tree-row"
+            :class="{ 'has-channel-menu': hasChannelMenu(item.value) }"
+          >
             <RouterLink
               v-slot="{ href }"
-              :to="{ name: 'channel', params: { channelId: item.id } }"
+              :to="{ name: 'channel', params: { channelId: item.value.channel.id } }"
               custom
             >
-              <a
-                :href="href"
-                class="sidebar-list-item channel-item"
-                :class="{ 'is-active': item.id === channelId, 'has-channel-menu': !item.isDefault }"
-                :aria-current="item.id === channelId ? 'page' : undefined"
-                :title="item.name"
-                @click.left.exact.prevent="$emit('select', item.id)"
+              <AppTooltip
+                v-if="item.value.kind === 'custom' && isWorktreeChannel(item.value.channel)"
+                :text="channelWorktreeTooltip(item.value.channel)"
               >
-                <AppIcon name="archive" class="sidebar-item-icon" />
-                <span class="sidebar-node-name">{{ item.name }}</span>
+                <a
+                  :href="href"
+                  class="channel-tree-link"
+                  tabindex="-1"
+                  :aria-current="item.value.channel.id === channelId ? 'page' : undefined"
+                  :aria-description="
+                    hasActivity(item.value.channel) ? t('navigation.newMessages') : undefined
+                  "
+                  @click.left.exact.prevent.stop="$emit('select', item.value.channel.id)"
+                >
+                  <AppIcon :name="channelNodeIcon(item.value)" class="member-marker" />
+                  <span class="member-name">{{ channelNodeLabel(item.value) }}</span>
+                  <span
+                    v-if="hasActivity(item.value.channel)"
+                    class="navigation-message-dot"
+                    aria-hidden="true"
+                  />
+                </a>
+              </AppTooltip>
+              <a
+                v-else
+                :href="href"
+                class="channel-tree-link"
+                tabindex="-1"
+                :aria-current="item.value.channel.id === channelId ? 'page' : undefined"
+                :aria-description="
+                  hasActivity(item.value.channel) ? t('navigation.newMessages') : undefined
+                "
+                :title="
+                  item.value.kind === 'archived'
+                    ? item.value.channel.name
+                    : item.value.channel.description
+                "
+                @click.left.exact.prevent.stop="$emit('select', item.value.channel.id)"
+              >
+                <AppIcon :name="channelNodeIcon(item.value)" class="member-marker" />
+                <span class="member-name">{{ channelNodeLabel(item.value) }}</span>
+                <span
+                  v-if="item.value.kind !== 'archived' && hasActivity(item.value.channel)"
+                  class="navigation-message-dot"
+                  aria-hidden="true"
+                />
               </a>
             </RouterLink>
-            <DropdownMenuRoot v-if="!item.isDefault" :modal="false">
+
+            <DropdownMenuRoot v-if="hasChannelMenu(item.value)" :modal="false">
               <DropdownMenuTrigger as-child>
                 <button
                   type="button"
                   class="channel-menu-button"
-                  :aria-label="t('channel.manage', { name: item.name })"
-                  :title="t('channel.manage', { name: item.name })"
+                  :aria-label="t('channel.manage', { name: channelNodeLabel(item.value) })"
+                  :title="t('channel.manage', { name: channelNodeLabel(item.value) })"
                   :disabled="disabled"
+                  @click.stop
                 >
                   <AppIcon name="more" />
                 </button>
@@ -223,27 +176,67 @@
               <DropdownMenuPortal>
                 <DropdownMenuContent
                   class="room-switcher-menu"
-                  :aria-label="t('channel.manage', { name: item.name })"
+                  :aria-label="t('channel.manage', { name: channelNodeLabel(item.value) })"
                   side="bottom"
                   align="end"
                   :side-offset="4"
                   :collision-padding="12"
                 >
-                  <DropdownMenuItem class="room-menu-action" @select="$emit('unarchive', item)">
-                    <AppIcon name="refresh" />{{ t("channel.restoreAction") }}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    class="room-menu-action room-menu-danger"
-                    @select="$emit('delete', item)"
-                  >
-                    <AppIcon name="trash" />{{ t("common.delete") }}
-                  </DropdownMenuItem>
+                  <template v-if="item.value.kind === 'default'">
+                    <DropdownMenuItem
+                      class="room-menu-action room-menu-danger"
+                      @select="$emit('clear', item.value.channel)"
+                    >
+                      <AppIcon name="eraser" />{{ t("channel.clear") }}
+                    </DropdownMenuItem>
+                  </template>
+                  <template v-else-if="item.value.kind === 'custom'">
+                    <DropdownMenuItem
+                      class="room-menu-action"
+                      @select="$emit('edit', item.value.channel)"
+                    >
+                      <AppIcon name="edit" />{{ t("common.edit") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      v-if="canArchiveChannel(item.value.channel, channelId)"
+                      class="room-menu-action"
+                      @select="$emit('archive', item.value.channel)"
+                    >
+                      <AppIcon name="archive" />{{ t("channel.archive") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="room-menu-action"
+                      @select="$emit('clear', item.value.channel)"
+                    >
+                      <AppIcon name="eraser" />{{ t("channel.clear") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="room-menu-action room-menu-danger"
+                      @select="$emit('delete', item.value.channel)"
+                    >
+                      <AppIcon name="trash" />{{ t("common.delete") }}
+                    </DropdownMenuItem>
+                  </template>
+                  <template v-else-if="item.value.kind === 'archived'">
+                    <DropdownMenuItem
+                      class="room-menu-action"
+                      @select="$emit('unarchive', item.value.channel)"
+                    >
+                      <AppIcon name="refresh" />{{ t("channel.restoreAction") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="room-menu-action room-menu-danger"
+                      @select="$emit('delete', item.value.channel)"
+                    >
+                      <AppIcon name="trash" />{{ t("common.delete") }}
+                    </DropdownMenuItem>
+                  </template>
                 </DropdownMenuContent>
               </DropdownMenuPortal>
             </DropdownMenuRoot>
-          </div>
-        </template>
-      </div>
+          </span>
+        </TreeItem>
+      </TreeRoot>
     </nav>
   </RoomSidebarSection>
 </template>
@@ -255,22 +248,36 @@
     DropdownMenuPortal,
     DropdownMenuRoot,
     DropdownMenuTrigger,
+    TreeItem,
+    TreeRoot,
   } from "reka-ui";
-  import { VueDraggable } from "vue-draggable-plus";
   import { computed, onBeforeUnmount, ref, watch } from "vue";
-  import { RouterLink } from "vue-router";
   import { useI18n } from "vue-i18n";
+  import { RouterLink } from "vue-router";
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
-  import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
   import {
     channelIconName,
     channelWorktreeTooltip,
     isWorktreeChannel,
   } from "@/domains/channel/channelDisplay";
+  import {
+    ARCHIVED_ROOT_KEY,
+    buildChannelTree,
+    canDragChannelNode,
+    canDropChannelNode,
+    channelNodeKey,
+    computeChannelTreeGuides,
+    findChannelTreeNode,
+    reorderCustomChannels,
+    type ArchivedStatusKind,
+    type ChannelDropPlacement,
+    type ChannelTreeNode,
+  } from "@/domains/channel/channelTree";
   import { canArchiveChannel } from "@/domains/channel/useChannelArchive";
+  import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
   import { ApiClientError, describeApiError } from "@/services/api";
   import type { Channel } from "@/services/channelApi";
   import { ARCHIVED_CHANNEL_LIMIT, useChannelsStore } from "@/stores/channels";
@@ -286,6 +293,18 @@
     channelId?: string;
     disabled: boolean;
   }>();
+  const emit = defineEmits<{
+    create: [];
+    select: [channelId: string];
+    move: [channelId: string, offset: number];
+    edit: [channel: Channel];
+    archive: [channel: Channel];
+    clear: [channel: Channel];
+    unarchive: [channel: Channel];
+    delete: [channel: Channel];
+  }>();
+  const channels = defineModel<Channel[]>("channels", { required: true });
+
   const channelsStore = useChannelsStore();
   const activity = useNavigationActivity();
   const toasts = useToastsStore();
@@ -332,6 +351,249 @@
     }
     return recent;
   });
+  const archivedStatus = computed<ArchivedStatusKind | undefined>(() => {
+    if ((archivedLoading.value || searching.value) && !displayedArchived.value.length) {
+      return "loading";
+    }
+    if (isFiltering.value && !displayedArchived.value.length) {
+      return "no-matches";
+    }
+    if (archivedLoaded.value && !displayedArchived.value.length) {
+      return "empty";
+    }
+    return undefined;
+  });
+
+  const expandedKeys = computed(() => (expanded.value ? [ARCHIVED_ROOT_KEY] : []));
+  const channelTree = computed(() =>
+    buildChannelTree({
+      defaultChannel: props.defaultChannel,
+      customChannels: channels.value,
+      showArchivedRoot: Boolean(effectiveRoomId.value),
+      archivedExpanded: expanded.value,
+      showArchivedFilter: showArchivedFilter.value,
+      archivedStatus: archivedStatus.value,
+      archivedChannels: displayedArchived.value,
+    }),
+  );
+  const treeGuidesByKey = computed(() =>
+    computeChannelTreeGuides(channelTree.value, expandedKeys.value),
+  );
+  const selectedKey = computed(() =>
+    props.channelId ? channelNodeKey(props.channelId) : undefined,
+  );
+  const selectedTreeNode = computed(() =>
+    selectedKey.value ? findChannelTreeNode(channelTree.value, selectedKey.value) : undefined,
+  );
+
+  function getNodeChildren(node: ChannelTreeNode): ChannelTreeNode[] | undefined {
+    if (node.kind !== "archived-root" || !node.children.length) {
+      return undefined;
+    }
+    return node.children;
+  }
+
+  function handleExpandedChange(keys: string[]): void {
+    expanded.value = keys.includes(ARCHIVED_ROOT_KEY);
+  }
+
+  function toggleArchivedExpanded(): void {
+    expanded.value = !expanded.value;
+  }
+
+  function handleNodeToggle(node: ChannelTreeNode): void {
+    if (node.kind === "archived-root") {
+      toggleArchivedExpanded();
+    }
+  }
+
+  function selectTreeNode(node: ChannelTreeNode): void {
+    if (node.kind === "archived-root") {
+      toggleArchivedExpanded();
+      return;
+    }
+    if (node.kind === "default" || node.kind === "custom" || node.kind === "archived") {
+      emit("select", node.channel.id);
+    }
+  }
+
+  function channelNodeLabel(
+    node: Extract<ChannelTreeNode, { kind: "default" | "custom" | "archived" }>,
+  ): string {
+    return node.kind === "default" ? t("channel.default") : node.channel.name;
+  }
+
+  function channelNodeIcon(
+    node: Extract<ChannelTreeNode, { kind: "default" | "custom" | "archived" }>,
+  ): "chat" | "hash" | "git-branch" | "archive" {
+    if (node.kind === "default") {
+      return "chat";
+    }
+    if (node.kind === "archived") {
+      return "archive";
+    }
+    return channelIconName(node.channel);
+  }
+
+  function hasChannelMenu(
+    node: Extract<ChannelTreeNode, { kind: "default" | "custom" | "archived" }>,
+  ): boolean {
+    if (node.kind === "archived") {
+      return !node.channel.isDefault;
+    }
+    return true;
+  }
+
+  function archivedStatusText(status: ArchivedStatusKind): string {
+    if (status === "loading") {
+      return t("common.loading");
+    }
+    if (status === "no-matches") {
+      return t("channel.noArchivedMatches");
+    }
+    return t("channel.noArchived");
+  }
+
+  function treeItemAriaLabel(node: ChannelTreeNode): string {
+    if (node.kind === "archived-root") {
+      return t("channel.archived");
+    }
+    if (node.kind === "archived-filter") {
+      return t("channel.filterArchived");
+    }
+    if (node.kind === "archived-status") {
+      return archivedStatusText(node.status);
+    }
+    return t("channel.switch", { name: channelNodeLabel(node) });
+  }
+
+  function handleKeyboardMove(node: ChannelTreeNode, offset: number): void {
+    if (props.disabled || node.kind !== "custom" || channels.value.length < 2) {
+      return;
+    }
+    emit("move", node.channel.id, offset);
+  }
+
+  const draggingKey = ref<string>();
+  const dropTarget = ref<{ key: string; placement: ChannelDropPlacement }>();
+  const draggingNode = computed(() =>
+    draggingKey.value ? findChannelTreeNode(channelTree.value, draggingKey.value) : undefined,
+  );
+
+  watch(
+    () => props.disabled,
+    (isDisabled) => {
+      if (isDisabled) {
+        clearDragState();
+      }
+    },
+  );
+
+  function clearDragState(): void {
+    draggingKey.value = undefined;
+    dropTarget.value = undefined;
+  }
+
+  function handleDragStart(event: DragEvent, node: ChannelTreeNode): void {
+    if (props.disabled || !canDragChannelNode(node, channels.value.length)) {
+      event.preventDefault();
+      return;
+    }
+    draggingKey.value = node.key;
+    dropTarget.value = undefined;
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", node.key);
+    }
+  }
+
+  function resolveDraggingNode(event: DragEvent): ChannelTreeNode | undefined {
+    if (draggingNode.value) {
+      return draggingNode.value;
+    }
+    const transferredKey = event.dataTransfer?.getData("text/plain");
+    return transferredKey ? findChannelTreeNode(channelTree.value, transferredKey) : undefined;
+  }
+
+  function resolveDropPlacement(event: DragEvent): ChannelDropPlacement {
+    const element = event.currentTarget as HTMLElement | null;
+    if (!element) {
+      return "after";
+    }
+    const rect = element.getBoundingClientRect();
+    if (rect.height <= 0) {
+      return "after";
+    }
+    return (event.clientY - rect.top) / rect.height < 0.5 ? "before" : "after";
+  }
+
+  function handleDragOver(event: DragEvent, targetNode: ChannelTreeNode): void {
+    if (props.disabled) {
+      return;
+    }
+    const sourceNode = resolveDraggingNode(event);
+    const placement = resolveDropPlacement(event);
+    if (!canDropChannelNode(channels.value, sourceNode, targetNode, placement)) {
+      if (dropTarget.value?.key === targetNode.key) {
+        dropTarget.value = undefined;
+      }
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "move";
+    }
+    dropTarget.value = { key: targetNode.key, placement };
+  }
+
+  function handleDragLeave(event: DragEvent, targetNode: ChannelTreeNode): void {
+    if (dropTarget.value?.key !== targetNode.key) {
+      return;
+    }
+    const current = event.currentTarget as HTMLElement | null;
+    const related = event.relatedTarget as Node | null;
+    if (current && related && current.contains(related)) {
+      return;
+    }
+    dropTarget.value = undefined;
+  }
+
+  function handleTreeDragLeave(event: DragEvent): void {
+    const current = event.currentTarget as HTMLElement | null;
+    const related = event.relatedTarget as Node | null;
+    if (current && related && current.contains(related)) {
+      return;
+    }
+    dropTarget.value = undefined;
+  }
+
+  function handleDrop(event: DragEvent, targetNode: ChannelTreeNode): void {
+    const sourceNode = resolveDraggingNode(event);
+    const placement =
+      dropTarget.value?.key === targetNode.key
+        ? dropTarget.value.placement
+        : resolveDropPlacement(event);
+    clearDragState();
+    if (
+      props.disabled ||
+      !sourceNode ||
+      sourceNode.kind !== "custom" ||
+      targetNode.kind !== "custom" ||
+      !canDropChannelNode(channels.value, sourceNode, targetNode, placement)
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const next = reorderCustomChannels(
+      channels.value,
+      sourceNode.channel.id,
+      targetNode.channel.id,
+      placement,
+    );
+    if (next) {
+      channels.value = next;
+    }
+  }
 
   function cancelSearch(): void {
     if (searchTimer !== undefined) {
@@ -460,59 +722,61 @@
 
   const hasActivity = (channel: Channel) =>
     channel.id !== props.channelId && activity.unread.get(channel.roomId)?.has(channel.id);
-  defineEmits<{
-    create: [];
-    select: [channelId: string];
-    move: [channelId: string, offset: number];
-    edit: [channel: Channel];
-    archive: [channel: Channel];
-    clear: [channel: Channel];
-    unarchive: [channel: Channel];
-    delete: [channel: Channel];
-  }>();
-  const channels = defineModel<Channel[]>("channels", { required: true });
 </script>
 
 <style scoped>
-  .archived-section {
-    display: grid;
-    gap: 2px;
-    color: hsl(var(--muted-foreground));
+  .sidebar-channel-list {
+    --sidebar-tree-indent: 16px;
   }
-  .archived-filter {
-    padding: 2px 8px 4px 28px;
+  .channel-tree-item.is-channel-static {
+    cursor: default;
   }
-  .archived-filter :deep(.app-input-control) {
-    min-height: 30px;
-    padding: 4px 28px 4px 8px;
+  .channel-tree-item.is-channel-static:hover,
+  .channel-tree-item.is-channel-static:focus-within {
+    background: transparent;
+  }
+  .channel-tree-row {
+    position: relative;
+  }
+  .channel-tree-row.has-channel-menu {
+    padding-right: 26px;
+  }
+  .channel-tree-link {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 32px;
+    color: inherit;
+    text-decoration: none;
+  }
+  .channel-archived-filter-row {
+    padding: 3px 0;
+  }
+  .channel-archived-filter-row :deep(.app-input) {
+    width: 100%;
+  }
+  .channel-archived-filter-row :deep(.app-input-control) {
+    min-height: 28px;
+    padding: 3px 26px 3px 8px;
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
   }
-  .archived-filter :deep(.app-input > .app-clear-button) {
+  .channel-archived-filter-row :deep(.app-input > .app-clear-button) {
     top: 50%;
     right: 4px;
     transform: translateY(-50%);
   }
-  .archived-empty {
-    margin: 0;
-    padding: 4px 8px 4px 28px;
+  .channel-archived-status-row {
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
   }
-  .channel-item {
-    text-decoration: none;
-  }
-  .channel-item.has-channel-menu {
-    padding-right: 34px;
-  }
-  .channel-node:hover > .channel-item:not(.is-active) {
-    background: hsl(var(--foreground) / 0.04);
-  }
   .channel-menu-button {
     position: absolute;
     top: 50%;
-    right: 4px;
+    right: -4px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -528,11 +792,11 @@
       background 150ms,
       color 150ms;
   }
-  .channel-menu-button svg {
+  .channel-menu-button :deep(svg) {
     width: 15px;
     height: 15px;
   }
-  .channel-item.is-active ~ .channel-menu-button {
+  .channel-tree-item.is-active .channel-menu-button {
     color: hsl(var(--primary) / 0.85);
   }
   .channel-menu-button:is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
@@ -544,14 +808,14 @@
     cursor: default;
   }
   @media (hover: hover) and (pointer: fine) {
-    .channel-node:not(:hover, :focus-within) > .channel-menu-button:not([data-state="open"]) {
+    .channel-tree-item:not(:hover, :focus-within) .channel-menu-button:not([data-state="open"]) {
       opacity: 0;
       pointer-events: none;
     }
   }
   @media (hover: none), (pointer: coarse) {
-    .channel-item.has-channel-menu {
-      padding-right: 40px;
+    .channel-tree-row.has-channel-menu {
+      padding-right: 34px;
     }
     .channel-menu-button {
       width: 34px;

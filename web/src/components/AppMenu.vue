@@ -2,7 +2,7 @@
   <div class="app-menu-actions">
     <button
       type="button"
-      class="icon-button app-menu-trigger"
+      class="icon-button app-menu-trigger app-menu-theme-trigger"
       :disabled="preferences.loading || preferences.saving"
       :aria-label="themeLabel"
       :title="themeLabel"
@@ -34,15 +34,19 @@
           @pointerenter="cancelClose"
           @pointerleave="handlePointerLeave"
         >
+          <DropdownMenuItem
+            class="room-menu-action app-menu-mobile-theme-item"
+            :disabled="preferences.loading || preferences.saving"
+            @select="cycleTheme"
+          >
+            <AppIcon :name="themeIcons[preferences.theme]" />
+            <span>{{ t("settings.appearance") }} · {{ t(`settings.${preferences.theme}`) }}</span>
+          </DropdownMenuItem>
           <DropdownMenuItem class="room-menu-action" @select="openSettings">
             <AppIcon name="settings" />{{ t("settings.title") }}
           </DropdownMenuItem>
-          <DropdownMenuItem
-            v-if="canOpenAndroidServerSwitcher()"
-            class="room-menu-action"
-            @select="switchServer"
-          >
-            <AppIcon name="network" />{{ t("appMenu.switchServer") }}
+          <DropdownMenuItem v-if="hostSwitchAction" class="room-menu-action" @select="switchServer">
+            <AppIcon name="monitor-cloud" />{{ t("peers.switcher") }}
           </DropdownMenuItem>
           <DropdownMenuItem as-child>
             <a
@@ -129,11 +133,13 @@
 
   import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
-  import { fetchAppInfo } from "@/services/appInfoApi";
   import {
-    canOpenAndroidServerSwitcher,
-    openAndroidServerSwitcher,
-  } from "@/services/capacitorShell";
+    executeHostSwitchAction,
+    resolveAppMenuHostSwitchAction,
+  } from "@/domains/remote/hostSwitchEntry";
+  import { fetchAppInfo } from "@/services/appInfoApi";
+  import { canOpenAndroidServerSwitcher } from "@/services/capacitorShell";
+  import { activePeer, useRemoteContext } from "@/services/remoteContext";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
   import { nextThemePreference } from "@/theme";
@@ -144,6 +150,16 @@
   const router = useRouter();
   const preferences = usePreferencesStore();
   const toasts = useToastsStore();
+  const remote = useRemoteContext();
+  const hostSwitchAction = computed(() =>
+    resolveAppMenuHostSwitchAction({
+      isAndroidShell: canOpenAndroidServerSwitcher(),
+      accessMode: remote.accessMode.value,
+      hasActivePeer: Boolean(activePeer.value),
+      canRunWorkspaceSession: true,
+      routeName: route.name,
+    }),
+  );
   const menuOpen = ref(false);
   const aboutOpen = ref(false);
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -216,7 +232,20 @@
 
   function switchServer(): void {
     closeMenu();
-    openAndroidServerSwitcher();
+    const action = hostSwitchAction.value;
+    if (!action) {
+      return;
+    }
+    executeHostSwitchAction(action, {
+      openLanSettings: () => {
+        void router.push({
+          name: "preferences",
+          hash: "#settings-remote-hosts",
+          state: { settingsFromMenu: true },
+        });
+      },
+      returnToLocal: () => undefined,
+    });
   }
 
   async function openAbout(): Promise<void> {
@@ -251,6 +280,11 @@
   }
   .app-menu-content {
     min-width: 172px;
+  }
+  @media (max-width: 720px) {
+    .app-menu-theme-trigger {
+      display: none;
+    }
   }
   .about-content {
     display: flex;
@@ -291,6 +325,14 @@
 </style>
 
 <style>
+  .app-menu-content .app-menu-mobile-theme-item {
+    display: none;
+  }
+  @media (max-width: 720px) {
+    .app-menu-content .app-menu-mobile-theme-item {
+      display: flex;
+    }
+  }
   .app-menu-content .app-menu-github-icon {
     flex-shrink: 0;
   }

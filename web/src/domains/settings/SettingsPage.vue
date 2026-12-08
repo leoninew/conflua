@@ -1,51 +1,74 @@
 <template>
   <div ref="pageRoot" class="settings-page">
-    <TabsRoot v-model="activeTab" :unmount-on-hide="false">
-      <TabsList class="settings-tabs" :aria-label="t('settings.tabsLabel')">
-        <TabsTrigger class="settings-tab" value="system">{{ t("settings.tabSystem") }}</TabsTrigger>
-        <TabsTrigger v-if="remoteAccess.available.value" class="settings-tab" value="connection">
-          {{ t("settings.tabConnection") }}
-        </TabsTrigger>
-        <TabsTrigger class="settings-tab" value="agents">{{ t("settings.agents") }}</TabsTrigger>
-      </TabsList>
-      <TabsContent value="system">
-        <div id="settings-system" tabindex="-1">
+    <div class="settings-mobile-nav">
+      <div class="settings-mobile-tabs" role="tablist" :aria-label="t('settings.tabsLabel')">
+        <button
+          v-for="group in navGroups"
+          :key="group.id"
+          type="button"
+          role="tab"
+          class="settings-mobile-tab"
+          :aria-selected="activeGroup === group.id"
+          @click="selectGroup(group.id)"
+        >
+          <span>{{ t(group.label) }}</span>
+          <span
+            v-if="group.id === 'connection' && pendingCount > 0"
+            class="settings-mobile-tab-badge"
+            >{{ pendingCount }}</span
+          >
+        </button>
+      </div>
+      <div
+        v-if="activeGroupItems.length > 1"
+        class="settings-mobile-sections"
+        :aria-label="t('settings.index')"
+      >
+        <button
+          v-for="item in activeGroupItems"
+          :key="item.id"
+          type="button"
+          class="settings-mobile-section-chip"
+          :aria-current="activeSectionId === item.id ? 'location' : undefined"
+          @click="selectSection(activeGroup, item.id)"
+        >
+          <span>{{ t(item.label) }}</span>
+          <span v-if="item.badge" class="settings-mobile-tab-badge">{{ item.badge }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="settings-layout">
+      <SettingsNav
+        :label="t('settings.index')"
+        :groups="navGroups"
+        :active-group="activeGroup"
+        :active-id="activeSectionId"
+        @select="selectSection"
+      />
+      <div class="settings-content">
+        <div v-show="activeGroup === 'general'" id="settings-general" tabindex="-1">
+          <AppearanceSettingsCard section-id="settings-appearance" />
           <LanguageSettingsCard section-id="settings-language" />
           <UserNameSettingsCard section-id="settings-user-name" />
         </div>
-      </TabsContent>
-      <TabsContent v-if="remoteAccess.available.value" value="connection">
-        <div id="settings-connection" class="settings-layout" tabindex="-1">
-          <SettingsNav
-            :label="t('settings.tabConnection')"
-            :items="connectionNavItems"
-            :active-id="activeConnectionSection"
-            @select="goToConnectionSection"
-          />
-          <div class="settings-content">
-            <RemoteAccessCard section-id="settings-remote-access" />
-          </div>
+
+        <div v-show="activeGroup === 'connection'" id="settings-connection" tabindex="-1">
+          <RemoteAccessCard v-if="remoteAccess.available.value" />
+          <RemoteHostsSettingsCard section-id="settings-remote-hosts" />
         </div>
-      </TabsContent>
-      <TabsContent value="agents">
-        <div id="settings-agents" class="settings-layout" tabindex="-1">
-          <SettingsNav
-            :label="t('settings.agents')"
-            :items="agentNavItems"
-            :active-id="activeAgentSection"
-            @select="goToAgentSection"
+
+        <div v-show="activeGroup === 'agents'" id="settings-agents" tabindex="-1">
+          <AgentSettingsCard
+            v-for="runtime in AGENT_RUNTIMES"
+            :key="runtime.id"
+            :runtime="runtime.id"
+            :section-id="`settings-${runtime.id}`"
           />
-          <div class="settings-content">
-            <AgentSettingsCard
-              v-for="runtime in AGENT_RUNTIMES"
-              :key="runtime.id"
-              :runtime="runtime.id"
-              :section-id="`settings-${runtime.id}`"
-            />
-          </div>
         </div>
-      </TabsContent>
-    </TabsRoot>
+      </div>
+    </div>
+
     <button
       v-if="showBackToTop"
       type="button"
@@ -61,15 +84,17 @@
 
 <script setup lang="ts">
   import { ArrowUp } from "@lucide/vue";
-  import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui";
   import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import { useRoute } from "vue-router";
 
   import AgentSettingsCard from "@/domains/settings/AgentSettingsCard.vue";
+  import AppearanceSettingsCard from "@/domains/settings/AppearanceSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
   import RemoteAccessCard from "@/domains/settings/RemoteAccessCard.vue";
-  import SettingsNav, { type SettingsNavItem } from "@/domains/settings/SettingsNav.vue";
+  import RemoteHostsSettingsCard from "@/domains/settings/RemoteHostsSettingsCard.vue";
+  import SettingsNav, { type SettingsNavGroup } from "@/domains/settings/SettingsNav.vue";
+  import { resolveSettingsHash, type SettingsGroupId } from "@/domains/settings/settingsNavigation";
   import {
     findScrollContainer,
     resolveScrollActiveSection,
@@ -78,52 +103,87 @@
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 
-  type SettingsTab = "system" | "connection" | "agents";
-
   const { t } = useI18n();
   const route = useRoute();
   const remoteAccess = useRemoteAccessBridge();
   const pageRoot = useTemplateRef<HTMLElement>("pageRoot");
-  const activeTab = ref<SettingsTab>("system");
 
-  const hasLanSection = computed(
-    () => !remoteAccess.snapshot.value || remoteAccess.snapshot.value.lan !== undefined,
-  );
-  const connectionNavItems = computed<SettingsNavItem[]>(() => [
-    ...(hasLanSection.value ? [{ id: "remote-lan", label: "remoteAccess.lanTitle" }] : []),
-    { id: "remote-gate", label: "remoteAccess.gateTitle" },
-    { id: "remote-pending", label: "remoteAccess.pending" },
-    { id: "remote-devices", label: "remoteAccess.devices" },
-  ]);
-  const agentNavItems: SettingsNavItem[] = AGENT_RUNTIMES.map(
-    ({ id, icon, settingsSectionKey }) => ({
-      id,
-      icon,
-      label: settingsSectionKey,
-    }),
-  );
-
-  const activeConnectionSection = ref("remote-lan");
-  const activeAgentSection = ref<string>(AGENT_RUNTIMES[0].id);
-
-  watch(hasLanSection, (hasLan) => {
-    if (!hasLan && activeConnectionSection.value === "remote-lan") {
-      activeConnectionSection.value = "remote-gate";
-    }
+  const activeGroup = ref<SettingsGroupId>("general");
+  const activeSections = ref<Record<SettingsGroupId, string>>({
+    general: "appearance",
+    connection: "remote-auth",
+    agents: AGENT_RUNTIMES[0].id,
   });
 
-  const sectionHashes: Record<SettingsTab, string[]> = {
-    system: ["#settings-system", "#settings-language", "#settings-user-name"],
-    connection: [
-      "#settings-connection",
-      "#settings-remote-access",
-      "#settings-remote-lan",
-      "#settings-remote-gate",
-      "#settings-remote-pending",
-      "#settings-remote-devices",
-    ],
-    agents: ["#settings-agents", ...AGENT_RUNTIMES.map(({ id }) => `#settings-${id}`)],
-  };
+  const pendingCount = computed(() => remoteAccess.snapshot.value?.pendingPairings.length ?? 0);
+
+  const navGroups = computed<SettingsNavGroup[]>(() => [
+    {
+      id: "general",
+      label: "settings.tabGeneral",
+      items: [
+        { id: "appearance", label: "settings.appearanceTitle" },
+        { id: "language", label: "settings.language" },
+        { id: "user-name", label: "settings.userName" },
+      ],
+    },
+    {
+      id: "connection",
+      label: "settings.tabConnection",
+      items: [
+        ...(remoteAccess.available.value
+          ? [
+              {
+                id: "remote-auth",
+                label: "remoteAccess.authTitle",
+                badge: pendingCount.value > 0 ? pendingCount.value : undefined,
+              },
+              {
+                id: "remote-access",
+                label: "remoteAccess.inboundShort",
+                hint: "remoteAccess.inboundHint",
+              },
+            ]
+          : [{ id: "remote-gate-origin", label: "peers.gateOriginTitle" }]),
+        { id: "remote-hosts", label: "peers.hostsTitle" },
+      ],
+    },
+    {
+      id: "agents",
+      label: "settings.agents",
+      items: AGENT_RUNTIMES.map(({ id, icon, settingsSectionKey }) => ({
+        id,
+        icon,
+        label: settingsSectionKey,
+      })),
+    },
+  ]);
+
+  const activeGroupItems = computed(
+    () => navGroups.value.find((group) => group.id === activeGroup.value)?.items ?? [],
+  );
+  const activeSectionId = computed(() => {
+    const current = activeSections.value[activeGroup.value];
+    if (activeGroupItems.value.some((item) => item.id === current)) {
+      return current;
+    }
+    return activeGroupItems.value[0]?.id ?? "";
+  });
+
+  watch(
+    () => remoteAccess.available.value,
+    (available) => {
+      if (!available) {
+        activeSections.value.connection = "remote-hosts";
+      } else if (activeSections.value.connection === "remote-hosts" && !route.hash) {
+        activeSections.value.connection = "remote-auth";
+      }
+      if (available && route.hash) {
+        void syncHash(route.hash);
+      }
+    },
+    { immediate: true },
+  );
 
   const BACK_TO_TOP_THRESHOLD = 160;
   let scrollTarget: HTMLElement | Window | null = null;
@@ -159,19 +219,28 @@
   }
 
   function focusSection(elementId: string): void {
-    suppressScrollUntil = Date.now() + 150;
+    suppressScrollUntil = Date.now() + 200;
     const section = document.getElementById(elementId);
     section?.focus({ preventScroll: true });
     section?.scrollIntoView({ block: "start" });
   }
 
-  function goToConnectionSection(id: string): void {
-    activeConnectionSection.value = id;
-    focusSection(`settings-${id}`);
+  async function selectGroup(group: SettingsGroupId): Promise<void> {
+    activeGroup.value = group;
+    await nextTick();
+    const container = getScrollContainer();
+    if (container) {
+      container.scrollTop = 0;
+    } else if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0 });
+    }
+    syncActiveFromScroll();
   }
 
-  function goToAgentSection(id: string): void {
-    activeAgentSection.value = id;
+  async function selectSection(group: SettingsGroupId, id: string): Promise<void> {
+    activeGroup.value = group;
+    activeSections.value[group] = id;
+    await nextTick();
     focusSection(`settings-${id}`);
   }
 
@@ -184,17 +253,12 @@
     if (Date.now() < suppressScrollUntil) {
       return;
     }
-    const items =
-      activeTab.value === "connection"
-        ? connectionNavItems.value
-        : activeTab.value === "agents"
-          ? agentNavItems
-          : [];
+    const items = activeGroupItems.value;
     if (!items.length) {
       return;
     }
     const containerTop = container ? container.getBoundingClientRect().top : 0;
-    const threshold = containerTop + 48;
+    const threshold = containerTop + 72;
     const scrollTop = container ? container.scrollTop : window.scrollY;
     const clientHeight = container ? container.clientHeight : window.innerHeight;
     const scrollHeight = container
@@ -211,13 +275,8 @@
         : [];
     });
     const nextId = resolveScrollActiveSection({ sections, threshold, atBottom });
-    if (!nextId) {
-      return;
-    }
-    if (activeTab.value === "connection") {
-      activeConnectionSection.value = nextId;
-    } else if (activeTab.value === "agents") {
-      activeAgentSection.value = nextId;
+    if (nextId) {
+      activeSections.value[activeGroup.value] = nextId;
     }
   }
 
@@ -247,49 +306,26 @@
     }
   });
 
-  watch(activeTab, () => {
-    void nextTick(() => syncActiveFromScroll());
-  });
-
   async function syncHash(hash: string) {
-    const tab = (Object.keys(sectionHashes) as SettingsTab[]).find((key) =>
-      sectionHashes[key].includes(hash),
-    );
-    if (!tab) {
+    const resolved = resolveSettingsHash(hash, remoteAccess.available.value);
+    if (!resolved) {
       return;
     }
-    if (tab === "connection" && !remoteAccess.available.value) {
-      activeTab.value = "system";
-      return;
-    }
-    activeTab.value = tab;
-    const sectionId = hash.slice("#settings-".length);
-    if (tab === "connection" && connectionNavItems.value.some((item) => item.id === sectionId)) {
-      activeConnectionSection.value = sectionId;
-    } else if (tab === "agents" && agentNavItems.some((item) => item.id === sectionId)) {
-      activeAgentSection.value = sectionId;
-    }
+    activeGroup.value = resolved.group;
+    activeSections.value[resolved.group] = resolved.sectionId;
     await nextTick();
-    if (route.hash === hash && activeTab.value === tab) {
-      focusSection(hash.slice(1));
+    if (route.hash === hash && activeGroup.value === resolved.group) {
+      focusSection(resolved.elementId);
     }
   }
 
   watch(() => route.hash, syncHash, { immediate: true });
-  watch(remoteAccess.available, (available) => {
-    if (!available && activeTab.value === "connection") {
-      activeTab.value = "system";
-    }
-    if (available && sectionHashes.connection.includes(route.hash)) {
-      void syncHash(route.hash);
-    }
-  });
 </script>
 
 <style scoped>
   .settings-page {
     display: grid;
-    gap: 20px;
+    gap: 16px;
     width: min(100%, 1440px);
     margin: 0 auto;
     padding: 20px 24px 48px;
@@ -302,39 +338,28 @@
   .settings-page :deep(.warning-button) {
     font-weight: 400;
   }
-  .settings-tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-  }
-  .settings-tab {
-    min-height: 36px;
-    padding: 4px 8px;
-    border-bottom: 2px solid transparent;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    font-weight: 400;
-  }
-  .settings-tab:hover,
-  .settings-tab[data-state="active"] {
-    color: hsl(var(--foreground));
-  }
-  .settings-tab[data-state="active"] {
-    border-bottom-color: hsl(var(--primary));
-    font-weight: 500;
-  }
-  .settings-tab:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: -2px;
+  .settings-mobile-nav {
+    display: none;
   }
   .settings-layout {
     display: grid;
-    grid-template-columns: 12rem minmax(0, 1fr);
+    grid-template-columns: 208px minmax(0, 1fr);
     column-gap: 28px;
   }
   .settings-content {
     min-width: 0;
+    max-width: 920px;
+  }
+  .settings-content > div > :deep(.settings-section:first-child),
+  .settings-content > div > .remote-access > :deep(.settings-section:first-child) {
+    border-top: 0;
+  }
+  .settings-content > div > :deep(.settings-section:first-child .settings-card-header),
+  .settings-content
+    > div
+    > .remote-access
+    > :deep(.settings-section:first-child .settings-card-header) {
+    padding-top: 4px;
   }
   .settings-back-to-top {
     position: fixed;
@@ -347,7 +372,7 @@
     width: 38px;
     height: 38px;
     padding: 0;
-    border-radius: 999px;
+    border-radius: 8px;
     border: 1px solid hsl(var(--border));
     background: hsl(var(--card) / 0.94);
     color: hsl(var(--foreground));
@@ -371,20 +396,103 @@
     outline-offset: 2px;
   }
   @media (hover: none), (pointer: coarse) {
-    .settings-tab {
-      min-height: 42px;
-      padding: 6px 10px;
-    }
     .settings-back-to-top {
       width: 42px;
       height: 42px;
     }
   }
-  @media (max-width: 640px) {
+  @media (max-width: 720px) {
     .settings-page {
-      gap: 14px;
-      padding: 16px max(16px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom))
+      gap: 12px;
+      padding: 0 max(16px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom))
         max(16px, env(safe-area-inset-left));
+    }
+    .settings-mobile-nav {
+      position: sticky;
+      top: 0;
+      z-index: 15;
+      display: grid;
+      gap: 8px;
+      margin-inline: calc(max(16px, env(safe-area-inset-left)) * -1);
+      padding: 10px max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
+      border-bottom: 1px solid hsl(var(--border));
+      background: hsl(var(--background) / 0.96);
+      backdrop-filter: blur(8px);
+    }
+    .settings-mobile-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+      padding: 3px;
+      border: 1px solid hsl(var(--border));
+      border-radius: 6px;
+      background: hsl(var(--muted));
+    }
+    .settings-mobile-tab {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 4px 8px;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      color: hsl(var(--muted-foreground));
+      font-size: var(--font-size-body);
+      line-height: var(--line-height-body);
+      font-weight: 400;
+    }
+    .settings-mobile-tab[aria-selected="true"] {
+      background: hsl(var(--card));
+      color: hsl(var(--primary));
+      font-weight: 500;
+      box-shadow: 0 1px 2px rgb(15 23 42 / 0.08);
+    }
+    .settings-mobile-tab-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 4px;
+      border-radius: 4px;
+      background: hsl(var(--warning) / 0.18);
+      color: hsl(var(--warning));
+      font-size: var(--font-size-micro);
+      line-height: var(--line-height-micro);
+      font-weight: 600;
+    }
+    .settings-mobile-sections {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .settings-mobile-sections::-webkit-scrollbar {
+      display: none;
+    }
+    .settings-mobile-section-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex: none;
+      min-height: 32px;
+      padding: 4px 10px;
+      border: 1px solid hsl(var(--border));
+      border-radius: 6px;
+      background: hsl(var(--card));
+      color: hsl(var(--muted-foreground));
+      font-size: var(--font-size-caption);
+      line-height: var(--line-height-caption);
+      white-space: nowrap;
+    }
+    .settings-mobile-section-chip[aria-current="location"] {
+      border-color: hsl(var(--primary) / 0.45);
+      background: hsl(var(--primary) / 0.1);
+      color: hsl(var(--primary));
+      font-weight: 500;
     }
     .settings-layout {
       grid-template-columns: minmax(0, 1fr);
@@ -392,6 +500,10 @@
   }
   @media (max-width: 480px) {
     .settings-page {
+      padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
+    }
+    .settings-mobile-nav {
+      margin-inline: calc(max(12px, env(safe-area-inset-left)) * -1);
       padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
     }
     .settings-back-to-top {

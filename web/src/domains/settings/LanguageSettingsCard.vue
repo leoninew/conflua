@@ -58,6 +58,7 @@
     display: inline-flex;
     flex-wrap: wrap;
     gap: 2px;
+    width: fit-content;
     max-width: 100%;
     padding: 3px;
     border: 1px solid hsl(var(--border));
@@ -66,14 +67,14 @@
     vertical-align: middle;
   }
   .language-option {
-    flex: 1 1 auto;
     min-height: 32px;
-    padding: 4px 10px;
+    padding: 4px 12px;
     border-radius: 4px;
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
     font-weight: 400;
+    white-space: nowrap;
   }
   .language-option:not(:disabled) {
     cursor: pointer;
@@ -94,6 +95,9 @@
     .language-options {
       display: flex;
       width: 100%;
+    }
+    .language-option {
+      flex: 1 1 auto;
     }
   }
   @media (hover: none), (pointer: coarse) {

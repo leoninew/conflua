@@ -5,6 +5,7 @@ import {
   claimPeerPairing,
   createPeer,
   deletePeer,
+  listPeerDirectory,
   listPeers,
   pollPeerPairing,
   renamePeer,
@@ -68,4 +69,16 @@ it("uses loopback management endpoints and projects only public target fields", 
   ]);
   expect(patch).toHaveBeenCalledWith(base, { label: view.label });
   expect(remove).toHaveBeenCalledWith(base);
+});
+
+it("reads the local host label from listPeerDirectory and rejects invalid labels", async () => {
+  const view = desktopPeer();
+  vi.spyOn(apiClient, "get")
+    .mockResolvedValueOnce({ data: { targets: [view], localLabel: "  MY-WORKSTATION  " } })
+    .mockResolvedValueOnce({ data: { targets: [view] } })
+    .mockResolvedValueOnce({ data: { targets: [view], localLabel: 42 } });
+
+  expect(await listPeerDirectory()).toEqual({ targets: [view], localLabel: "MY-WORKSTATION" });
+  expect(await listPeerDirectory()).toEqual({ targets: [view], localLabel: "" });
+  await expect(listPeerDirectory()).rejects.toMatchObject({ kind: "contract_mismatch" });
 });

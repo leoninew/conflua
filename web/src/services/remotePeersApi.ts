@@ -15,6 +15,11 @@ export type RemotePeerTargetView = {
   lastUsedAt: string | null;
 };
 
+export type RemotePeerDirectory = {
+  targets: RemotePeerTargetView[];
+  localLabel: string;
+};
+
 type NewPeer = Pick<RemotePeerTargetView, "mode" | "baseUrl"> & {
   label?: string;
   instanceId?: string;
@@ -77,12 +82,22 @@ function targetView(value: unknown, expectedId?: string): RemotePeerTargetView {
   };
 }
 
-export async function listPeers(signal?: AbortSignal): Promise<RemotePeerTargetView[]> {
+export async function listPeerDirectory(signal?: AbortSignal): Promise<RemotePeerDirectory> {
   const { data } = await apiClient.get(collection, { signal });
-  if (!Array.isArray(data?.targets)) {
+  if (
+    !Array.isArray(data?.targets) ||
+    (data.localLabel !== undefined && typeof data.localLabel !== "string")
+  ) {
     return invalid();
   }
-  return data.targets.map((target: unknown) => targetView(target));
+  return {
+    targets: data.targets.map((target: unknown) => targetView(target)),
+    localLabel: typeof data.localLabel === "string" ? data.localLabel.trim() : "",
+  };
+}
+
+export async function listPeers(signal?: AbortSignal): Promise<RemotePeerTargetView[]> {
+  return (await listPeerDirectory(signal)).targets;
 }
 
 export async function createPeer(fields: NewPeer) {

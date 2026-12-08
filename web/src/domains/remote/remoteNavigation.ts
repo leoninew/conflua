@@ -1,5 +1,6 @@
 import type { LocationQueryRaw } from "vue-router";
 
+import { reportAndroidHostLabel } from "@/services/capacitorShell";
 import {
   checkGateAccess,
   checkLanAccess,
@@ -94,6 +95,7 @@ async function detectAccessMode(): Promise<void> {
   if (lan) {
     gateController.abort();
     enableLanMode(lan.instanceId, lan.label);
+    reportAndroidHostLabel(lan.label);
     applyAccessState(lan.state, { instanceId: lan.instanceId });
     return;
   }
@@ -169,6 +171,9 @@ export async function verifyRemoteAccess(
         ? await checkLanAccess(signal)
         : await checkGateAccess(instanceId, signal);
     if (isCurrent()) {
+      if ("label" in result && typeof result.label === "string") {
+        reportAndroidHostLabel(result.label);
+      }
       applyAccessState(result.state, target);
     }
     return result.state;

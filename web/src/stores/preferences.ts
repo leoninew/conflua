@@ -5,6 +5,7 @@ import { normalizeUserName, validateUserName } from "@/domains/settings/userName
 import type { MessageDescriptor, ResolvedLanguage } from "@/i18n";
 import { ApiClientError } from "@/services/api";
 import { appCacheKey } from "@/services/cacheKeys";
+import { syncAndroidAppearance } from "@/services/capacitorShell";
 import {
   DEFAULT_AGENT_PREFERENCES,
   applyCodexProxy,
@@ -164,6 +165,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
     theme.value = preferences.theme;
     userName.value = preferences.userName ?? "";
     writeCachedAppearance(preferences.theme, preferences.resolvedLanguage);
+    syncAndroidAppearance(preferences.theme, preferences.resolvedLanguage);
     if (preferences.agents) {
       agents.value = {
         codex: {

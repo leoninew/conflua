@@ -412,7 +412,7 @@
   .task-filters button {
     flex: none;
     padding: 2px 7px;
-    border-radius: 999px;
+    border-radius: 5px;
     color: hsl(var(--muted-foreground));
     white-space: nowrap;
   }

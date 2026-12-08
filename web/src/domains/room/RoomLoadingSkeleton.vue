@@ -3,17 +3,12 @@
   <div class="room-loading-state" role="region" :aria-label="t('room.title')" aria-busy="true">
     <RoomWorkbench
       :details-open="false"
+      :register-mobile-nav="false"
       :class="{ 'room-skeleton-pending': !visible }"
       aria-hidden="true"
       inert
     >
-      <template #mobile-navigation>
-        <div class="room-mobile-navigation-toggle" aria-hidden="true">
-          <AppSkeleton class="room-skeleton-icon" />
-          <AppSkeleton class="room-skeleton-name" />
-          <AppSkeleton class="room-skeleton-icon room-mobile-navigation-chevron" />
-        </div>
-      </template>
+      <template #mobile-navigation />
 
       <template #sidebar>
         <aside class="room-sidebar">
