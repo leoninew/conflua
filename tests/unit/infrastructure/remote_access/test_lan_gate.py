@@ -247,3 +247,18 @@ def test_only_read_only_static_and_lan_routes_are_public(lan: Harness) -> None:
     assert (
         client.post("/lan/pairing", json={}, headers={"Origin": "http://other"}).status_code == 403
     )
+
+
+def test_lan_access_falls_back_to_instance_id_when_hostname_unavailable(
+    lan: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _raise_hostname() -> str:
+        raise OSError("hostname unavailable")
+
+    monkeypatch.setattr(
+        "conflua.infrastructure.remote_access.lan_gate.socket.gethostname",
+        _raise_hostname,
+    )
+    payload = lan.client.get("/lan/access").json()
+    assert payload["mode"] == "lan"
+    assert payload["label"] == lan.service.get_config().instance_id

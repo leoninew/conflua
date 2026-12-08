@@ -23,7 +23,12 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
-from conflua.application.dto.remote_access import DeviceGrant, PairingApprovalResult, PendingPairing
+from conflua.application.dto.remote_access import (
+    DeviceGrant,
+    PairingApprovalResult,
+    PendingPairing,
+    read_hostname,
+)
 from conflua.application.remote_access.service import RemoteAccessService
 from conflua.infrastructure.remote_access.asgi_dispatch import (
     ASGIApp,
@@ -387,7 +392,7 @@ class LanAccessAsgiGate:
                 "mode": "lan",
                 "instanceId": instance_id,
                 "state": state,
-                "label": socket.gethostname() or instance_id,
+                "label": read_hostname(socket.gethostname) or instance_id,
             }
         )
 

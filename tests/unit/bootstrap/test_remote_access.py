@@ -14,7 +14,7 @@ from conflua.bootstrap.desktop import (
     DesktopWindowBridge,
 )
 from conflua.bootstrap.preferences import create_preferences_service
-from conflua.bootstrap.remote_access import create_desktop_remote_access
+from conflua.bootstrap.remote_access import DesktopRemoteAccessBridge, create_desktop_remote_access
 from conflua.bootstrap.settings import Settings
 from conflua.infrastructure.remote_access.lan_network import LanInterface
 
@@ -267,3 +267,61 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
         assert restarted_state["lan"]["selectedHost"] is None
     finally:
         restarted.close()
+
+
+def test_desktop_remote_access_bridge_caches_lan_interfaces_with_ttl_and_refresh(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    calls = 0
+    now = 100.0
+    current_interfaces = [LanInterface("192.168.1.10", "Wi-Fi")]
+
+    def fake_interfaces() -> list[LanInterface]:
+        nonlocal calls
+        calls += 1
+        return list(current_interfaces)
+
+    monkeypatch.setattr("conflua.bootstrap.remote_access.active_lan_interfaces", fake_interfaces)
+    runtime = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=tmp_path,
+        settings=load_settings(),
+    )
+    bridge = DesktopRemoteAccessBridge(
+        runtime.service, lan_interfaces_ttl_seconds=15.0, monotonic_fn=lambda: now
+    )
+    try:
+        first = bridge.remote_access_get_state()
+        assert calls == 1
+        assert [item["host"] for item in first["lan"]["addresses"]] == ["192.168.1.10"]
+
+        current_interfaces = [LanInterface("192.168.1.20", "Ethernet")]
+        now += 5.0
+        cached = bridge.remote_access_get_state()
+        assert calls == 1
+        assert [item["host"] for item in cached["lan"]["addresses"]] == ["192.168.1.10"]
+
+        now += 11.0
+        expired = bridge.remote_access_get_state()
+        assert calls == 2
+        assert [item["host"] for item in expired["lan"]["addresses"]] == ["192.168.1.20"]
+
+        current_interfaces = [LanInterface("10.0.0.5", "VPN")]
+        window_bridge = DesktopWindowBridge(
+            DesktopExitBridge(None, lambda: "en", lambda _lang: None, None),
+            DesktopPathBridge(Mock()),
+            bridge,
+        )
+        refreshed = window_bridge.remote_access_refresh_state()
+        assert calls == 3
+        assert [item["host"] for item in refreshed["lan"]["addresses"]] == ["10.0.0.5"]
+
+        current_interfaces = [LanInterface("192.168.1.30", "Wi-Fi")]
+        saved_lan = bridge.remote_access_save_lan_config({"host": "192.168.1.30", "port": 9082})
+        assert calls == 4
+        assert saved_lan["lan"]["selectedHost"] == "192.168.1.30"
+        assert [item["host"] for item in saved_lan["lan"]["addresses"]] == ["192.168.1.30"]
+    finally:
+        bridge.close()
+        runtime.close()

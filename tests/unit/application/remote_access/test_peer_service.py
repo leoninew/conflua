@@ -88,6 +88,11 @@ def test_gate_requires_https_and_routable_instance_id() -> None:
         CreatePeerRequest("gate", "https://GATE.example:443/", "peer-B").base_url
         == "https://gate.example"
     )
+    assert CreatePeerRequest("gate", "https://gate.example", "peer-B").label == "peer-B"
+    assert (
+        CreatePeerRequest("gate", "https://gate.example", "peer-B", "  Work PC  ").label
+        == "Work PC"
+    )
 
 
 def test_restart_secret_boundary_and_stale_revocation(tmp_path: Path) -> None:

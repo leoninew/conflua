@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Annotated, Any, Protocol
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -109,11 +111,37 @@ LocalRemoteAccessDependency = Annotated[
 router = APIRouter(prefix="/local/remote-access", tags=["local-remote-access"])
 
 
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    if not if_none_match:
+        return False
+    for candidate in if_none_match.split(","):
+        tag = candidate.strip()
+        if tag == "*":
+            return True
+        if tag.startswith("W/"):
+            tag = tag[2:].strip()
+        if tag == etag:
+            return True
+    return False
+
+
 @router.get("/state")
 async def get_local_remote_access_state(
+    request: Request,
     controller: LocalRemoteAccessDependency,
-) -> dict[str, Any]:
-    return await run_in_threadpool(controller.remote_access_get_state)
+    refresh: bool = False,
+) -> Response:
+    refresh_reader = getattr(controller, "remote_access_refresh_state", None) if refresh else None
+    reader = refresh_reader if callable(refresh_reader) else controller.remote_access_get_state
+    state = await run_in_threadpool(reader)
+    body = json.dumps(state, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode(
+        "utf-8"
+    )
+    etag = f'"{hashlib.blake2b(body, digest_size=16).hexdigest()}"'
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 @router.put("/config")

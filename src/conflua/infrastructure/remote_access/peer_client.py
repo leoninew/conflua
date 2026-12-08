@@ -29,6 +29,14 @@ def _text(body: dict[str, object], key: str, pattern: re.Pattern[str]) -> str:
     return value
 
 
+def _peer_label(body: dict[str, object]) -> str | None:
+    raw = body.get("label")
+    if not isinstance(raw, str):
+        return None
+    cleaned = "".join(ch for ch in raw if ch.isprintable()).strip()[:128]
+    return cleaned or None
+
+
 def _instance(body: dict[str, object], expected: str) -> str:
     value = _text(body, "instanceId", INSTANCE_ID_PATTERN)
     if expected and value != expected:
@@ -134,19 +142,24 @@ class RemotePeerClient:
         except (ValueError, RecursionError):
             raise PeerError(502, "invalid_peer_response") from None
 
-    async def check_access(self, target: RemotePeerTarget) -> tuple[AccessState, str]:
+    async def probe_access(self, target: RemotePeerTarget) -> tuple[AccessState, str, str | None]:
         try:
             body, _ = await self._request(target, "GET", "access", access=True)
         except PeerError as error:
             if error.status in {404, 502, 503}:
-                return "offline", target.instance_id
+                return "offline", target.instance_id, None
             raise
         state = body.get("state")
         if state not in ("authorized", "unpaired", "revoked", "offline") or (
             state == "authorized" and not target.grant_token
         ):
             raise PeerError(502, "invalid_peer_response")
-        return state, _instance(body, target.instance_id)
+        label = _peer_label(body) if target.mode == "lan" else None
+        return state, _instance(body, target.instance_id), label
+
+    async def check_access(self, target: RemotePeerTarget) -> tuple[AccessState, str]:
+        state, instance_id, _ = await self.probe_access(target)
+        return state, instance_id
 
     async def create_pairing(
         self, target: RemotePeerTarget, device_label: str

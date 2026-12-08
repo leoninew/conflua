@@ -88,7 +88,8 @@ class CreatePeerRequest:
         ):
             raise PeerError(400, "invalid_peer_instance")
         object.__setattr__(self, "base_url", normalize_peer_origin(self.mode, self.base_url))
-        object.__setattr__(self, "label", self.label.strip() or self.base_url)
+        fallback_label = self.instance_id if self.mode == "gate" else self.base_url
+        object.__setattr__(self, "label", self.label.strip() or fallback_label)
 
 
 @dataclass(frozen=True, kw_only=True)

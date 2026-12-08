@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import JSONResponse
 
-from conflua.application.dto.remote_access import AccessMode
+from conflua.application.dto.remote_access import AccessMode, read_hostname
 from conflua.application.dto.remote_peers import (
     AccessState,
     CreatePeerRequest,
@@ -50,11 +50,12 @@ class _Rename(_Body):
     label: str = Field(min_length=1, max_length=128)
 
 
+def _local_hostname() -> str:
+    return read_hostname(socket.gethostname)
+
+
 def _default_device_label() -> str:
-    try:
-        hostname = "".join(ch for ch in socket.gethostname() if ch.isprintable()).strip()
-    except OSError:
-        hostname = ""
+    hostname = _local_hostname()
     prefix = "Conflua Desktop"
     if not hostname:
         return prefix
@@ -63,6 +64,12 @@ def _default_device_label() -> str:
 
 class _Pair(_Body):
     deviceLabel: str = Field(default_factory=_default_device_label, max_length=128)
+
+
+@dataclass(frozen=True)
+class PeerDirectoryResponse:
+    targets: list[RemotePeerTargetView]
+    localLabel: str
 
 
 @dataclass(frozen=True)
@@ -78,8 +85,8 @@ class PeerClaimResponse:
 
 
 @router.get("")
-def list_targets(peers: Peers) -> dict[str, list[RemotePeerTargetView]]:
-    return {"targets": peers.list_targets()}
+def list_targets(peers: Peers) -> PeerDirectoryResponse:
+    return PeerDirectoryResponse(peers.list_targets(), _local_hostname())
 
 
 @router.post("", status_code=201)

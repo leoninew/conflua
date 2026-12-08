@@ -28,6 +28,8 @@ class PeerStore(Protocol):
         status: PeerStatus,
         grant_id: str | None,
         token: str | None,
+        *,
+        label: str | None = None,
     ) -> RemotePeerTarget: ...
 
 
@@ -73,11 +75,28 @@ class RemotePeerService:
 
     async def check_access(self, target_id: str) -> tuple[AccessState, RemotePeerTargetView]:
         target = await asyncio.to_thread(self.get_target, target_id)
-        state, instance = await self._client.check_access(target)
+        probe = getattr(self._client, "probe_access", None)
+        if callable(probe):
+            state, instance, remote_label = await probe(target)
+        else:
+            state, instance = await self._client.check_access(target)
+            remote_label = None
         if state == "unpaired" and (target.grant_token or target.status == "revoked"):
             state = "revoked"
+        auto_label = (
+            remote_label
+            if state != "offline"
+            and target.mode == "lan"
+            and target.label == target.base_url
+            and remote_label
+            and remote_label != target.label
+            else None
+        )
         if state != "offline" and (
-            state != target.status or instance != target.instance_id or state == "authorized"
+            state != target.status
+            or instance != target.instance_id
+            or state == "authorized"
+            or auto_label is not None
         ):
             target = await asyncio.to_thread(
                 self._store.save_peer_access,
@@ -86,6 +105,7 @@ class RemotePeerService:
                 state,
                 target.grant_id,
                 target.grant_token if state == "authorized" else None,
+                label=auto_label,
             )
         return state, RemotePeerTargetView.from_target(target)
 

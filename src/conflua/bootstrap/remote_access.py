@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from collections.abc import AsyncIterator, Callable, MutableMapping
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
@@ -40,7 +41,7 @@ from conflua.infrastructure.remote_access.lan_gate import (
     LanPairingBroker,
 )
 from conflua.infrastructure.remote_access.lan_listener import LanAccessListener
-from conflua.infrastructure.remote_access.lan_network import active_lan_interfaces
+from conflua.infrastructure.remote_access.lan_network import LanInterface, active_lan_interfaces
 from conflua.infrastructure.remote_access.peer_client import RemotePeerClient
 from conflua.infrastructure.remote_access.peer_proxy import RemotePeerProxy
 from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
@@ -119,10 +120,17 @@ def _serialize_grant(grant: DeviceGrant) -> dict[str, Any]:
     }
 
 
-def snapshot_to_bridge_dict(snapshot: RemoteAccessSnapshot) -> dict[str, Any]:
-    interfaces = active_lan_interfaces()
+_LAN_INTERFACES_TTL_SECONDS = 15.0
+
+
+def snapshot_to_bridge_dict(
+    snapshot: RemoteAccessSnapshot,
+    *,
+    interfaces: list[LanInterface] | None = None,
+) -> dict[str, Any]:
+    resolved_interfaces = active_lan_interfaces() if interfaces is None else interfaces
     config = snapshot.config
-    hosts = [item.host for item in interfaces]
+    hosts = [item.host for item in resolved_interfaces]
     selected = config.lan_host if config.lan_host in hosts else None
     addresses = [
         {
@@ -131,7 +139,7 @@ def snapshot_to_bridge_dict(snapshot: RemoteAccessSnapshot) -> dict[str, Any]:
             "url": f"http://{item.host}:{config.lan_port}",
             "preferred": item.host == selected,
         }
-        for item in interfaces
+        for item in resolved_interfaces
     ]
     return {
         "lan": {
@@ -161,13 +169,24 @@ def snapshot_to_bridge_dict(snapshot: RemoteAccessSnapshot) -> dict[str, Any]:
 
 
 class DesktopRemoteAccessBridge:
-    def __init__(self, service: RemoteAccessService) -> None:
+    def __init__(
+        self,
+        service: RemoteAccessService,
+        *,
+        lan_interfaces_ttl_seconds: float = _LAN_INTERFACES_TTL_SECONDS,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._service = service
         self._window: Any = None
         self._notify_lock = threading.Lock()
         self._notify_pending = False
         self._notify_running = False
         self._closed = False
+        self._interfaces_lock = threading.Lock()
+        self._lan_interfaces_ttl_seconds = max(0.0, lan_interfaces_ttl_seconds)
+        self._monotonic_fn = monotonic_fn
+        self._cached_interfaces: list[LanInterface] | None = None
+        self._cached_interfaces_at = 0.0
 
     def attach_window(self, window: Any) -> None:
         with self._notify_lock:
@@ -205,8 +224,35 @@ class DesktopRemoteAccessBridge:
             with suppress(Exception):
                 window.evaluate_js(_REMOTE_ACCESS_UPDATED_SCRIPT)
 
-    def remote_access_get_state(self) -> dict[str, Any]:
-        return snapshot_to_bridge_dict(self._service.get_snapshot())
+    def _get_lan_interfaces(self, *, refresh: bool = False) -> list[LanInterface]:
+        with self._interfaces_lock:
+            now = self._monotonic_fn()
+            if (
+                not refresh
+                and self._cached_interfaces is not None
+                and self._lan_interfaces_ttl_seconds > 0
+                and (now - self._cached_interfaces_at) < self._lan_interfaces_ttl_seconds
+            ):
+                return self._cached_interfaces
+            interfaces = active_lan_interfaces()
+            self._cached_interfaces = interfaces
+            self._cached_interfaces_at = self._monotonic_fn()
+            return interfaces
+
+    def _bridge_dict(
+        self, snapshot: RemoteAccessSnapshot, *, refresh_interfaces: bool = False
+    ) -> dict[str, Any]:
+        return snapshot_to_bridge_dict(
+            snapshot, interfaces=self._get_lan_interfaces(refresh=refresh_interfaces)
+        )
+
+    def remote_access_get_state(self, *, refresh_interfaces: bool = False) -> dict[str, Any]:
+        return self._bridge_dict(
+            self._service.get_snapshot(), refresh_interfaces=refresh_interfaces
+        )
+
+    def remote_access_refresh_state(self) -> dict[str, Any]:
+        return self.remote_access_get_state(refresh_interfaces=True)
 
     def remote_access_save_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(payload, dict):
@@ -231,12 +277,12 @@ class DesktopRemoteAccessBridge:
                 enabled=enabled,
             )
         )
-        return snapshot_to_bridge_dict(snapshot)
+        return self._bridge_dict(snapshot)
 
     def remote_access_set_enabled(self, enabled: bool) -> dict[str, Any]:
         if not isinstance(enabled, bool):
             raise ValueError("enabled must be a boolean")
-        return snapshot_to_bridge_dict(self._service.set_enabled(enabled))
+        return self._bridge_dict(self._service.set_enabled(enabled))
 
     def remote_access_save_lan_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(payload, dict) or payload.keys() - {"enabled", "port", "host"}:
@@ -244,7 +290,7 @@ class DesktopRemoteAccessBridge:
         if any(value is None for value in payload.values()):
             raise ValueError("LAN configuration fields cannot be null")
         request = SaveLanConfigRequest(**payload)
-        return snapshot_to_bridge_dict(self._service.save_lan_config(request))
+        return self._bridge_dict(self._service.save_lan_config(request), refresh_interfaces=True)
 
     def remote_access_set_lan_enabled(self, enabled: bool) -> dict[str, Any]:
         return self.remote_access_save_lan_config({"enabled": enabled})
@@ -253,19 +299,19 @@ class DesktopRemoteAccessBridge:
         if not isinstance(request_id, str) or not request_id.strip():
             raise ValueError("requestId must be a non-empty string")
         self._service.approve_pairing(request_id.strip())
-        return snapshot_to_bridge_dict(self._service.get_snapshot())
+        return self._bridge_dict(self._service.get_snapshot())
 
     def remote_access_reject_pairing(self, request_id: str) -> dict[str, Any]:
         if not isinstance(request_id, str) or not request_id.strip():
             raise ValueError("requestId must be a non-empty string")
         self._service.reject_pairing(request_id.strip())
-        return snapshot_to_bridge_dict(self._service.get_snapshot())
+        return self._bridge_dict(self._service.get_snapshot())
 
     def remote_access_revoke_grant(self, grant_id: str) -> dict[str, Any]:
         if not isinstance(grant_id, str) or not grant_id.strip():
             raise ValueError("grantId must be a non-empty string")
         self._service.revoke_grant(grant_id.strip())
-        return snapshot_to_bridge_dict(self._service.get_snapshot())
+        return self._bridge_dict(self._service.get_snapshot())
 
 
 class DesktopRemoteAccessRuntime:

@@ -511,6 +511,9 @@ class DesktopWindowBridge:
     def remote_access_get_state(self) -> dict[str, Any]:
         return self._require_remote_bridge().remote_access_get_state()
 
+    def remote_access_refresh_state(self) -> dict[str, Any]:
+        return self._require_remote_bridge().remote_access_refresh_state()
+
     def remote_access_save_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._require_remote_bridge().remote_access_save_config(payload)
 

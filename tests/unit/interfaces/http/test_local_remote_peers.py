@@ -101,7 +101,7 @@ def test_management_contract_and_secret_boundary(
         }
         path = f"{ROOT}/{target['targetId']}"
         assert target["status"] == "unpaired" and target["hasGrant"] is False
-        assert client.get(ROOT).json() == {"targets": [target]}
+        assert client.get(ROOT).json() == {"targets": [target], "localLabel": "DESKTOP-5C03B03"}
         renamed = client.patch(path, json={"label": "Office"})
         assert renamed.status_code == 200 and renamed.json()["label"] == "Office"
         assert client.get(f"{path}/access").json()["state"] == "unpaired"
@@ -126,7 +126,10 @@ def test_management_contract_and_secret_boundary(
         access = client.get(f"{path}/access")
         assert access.status_code == 200 and access.json()["state"] == "authorized"
         listed = client.get(ROOT)
-        assert listed.json() == {"targets": [access.json()["target"]]}
+        assert listed.json() == {
+            "targets": [access.json()["target"]],
+            "localLabel": "DESKTOP-5C03B03",
+        }
         invalid = client.patch(path, json={"label": "Office", "grantToken": secret})
         assert invalid.status_code == 422
         for response in (claim, access, listed, invalid):
@@ -134,7 +137,16 @@ def test_management_contract_and_secret_boundary(
             assert "set-cookie" not in response.headers
         deleted = client.delete(path)
         assert deleted.status_code == 204 and not deleted.content
-        assert client.get(ROOT).json() == {"targets": []}
+        assert client.get(ROOT).json() == {"targets": [], "localLabel": "DESKTOP-5C03B03"}
+
+        def _raise_hostname() -> str:
+            raise OSError("hostname unavailable")
+
+        monkeypatch.setattr(
+            "conflua.interfaces.http.local_remote_peers.socket.gethostname",
+            _raise_hostname,
+        )
+        assert client.get(ROOT).json() == {"targets": [], "localLabel": ""}
         missing = client.get(f"{path}/access")
         assert missing.status_code == 404 and missing.json()["code"] == "peer_not_found"
         assert client.get("/local/remote-proxy/target/api/app").status_code == 404

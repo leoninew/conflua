@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+import socket
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from ipaddress import IPv4Address, IPv4Network
@@ -25,6 +27,13 @@ AccessMode = Literal["gate", "lan"]
 _PRIVATE_NETWORKS = tuple(
     IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
+
+
+def read_hostname(gethostname: Callable[[], str] = socket.gethostname) -> str:
+    try:
+        return "".join(ch for ch in gethostname() if ch.isprintable()).strip()
+    except OSError:
+        return ""
 
 
 def is_lan_host(host: str) -> bool:

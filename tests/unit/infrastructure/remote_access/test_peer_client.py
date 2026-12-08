@@ -35,6 +35,12 @@ def test_lan_approval_claim_access_and_revocation(tmp_path: Path) -> None:
             peers = RemotePeerService(local, client)
             try:
                 target = peers.create_target(CreatePeerRequest("lan", "http://pc.local"))
+                assert target.label == "http://pc.local"
+                custom = peers.create_target(
+                    CreatePeerRequest("lan", "http://pc.local", label="Custom PC")
+                )
+                _, custom_view = await peers.check_access(custom.targetId)
+                assert custom_view.label == "Custom PC"
                 ticket = await peers.create_pairing(target.targetId, "PC-A")
                 assert ticket.instanceId == peers.get_target(target.targetId).instance_id
                 assert len(ticket.confirmCode) == 6
@@ -44,7 +50,10 @@ def test_lan_approval_claim_access_and_revocation(tmp_path: Path) -> None:
                 view = await peers.claim_pairing(target.targetId, ticket.requestId)
                 assert approved.grant and view.grantId == approved.grant.grant_id
                 assert view.hasGrant and view.status == "authorized"
-                assert (await peers.check_access(target.targetId))[0] == "authorized"
+                state, checked_view = await peers.check_access(target.targetId)
+                assert state == "authorized"
+                assert checked_view.label != "http://pc.local"
+                assert peers.get_target(target.targetId).label == checked_view.label
                 with pytest.raises(PeerError, match="pairing_expired"):
                     await peers.claim_pairing(target.targetId, ticket.requestId)
                 server.revoke_grant(approved.grant.grant_id)

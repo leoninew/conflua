@@ -469,16 +469,20 @@ class SqliteRemoteAccessStore:
         status: PeerStatus,
         grant_id: str | None,
         token: str | None,
+        *,
+        label: str | None = None,
     ) -> RemotePeerTarget:
         now = datetime.now(UTC).isoformat()
         with self._write() as conn:
             row = conn.execute(
-                """UPDATE remote_peer_targets SET instance_id=?, status=?, grant_id=?,
-                   grant_token=?, updated_at=?, last_used_at=COALESCE(?,last_used_at)
+                """UPDATE remote_peer_targets
+                   SET label=COALESCE(?,label), instance_id=?, status=?, grant_id=?,
+                       grant_token=?, updated_at=?, last_used_at=COALESCE(?,last_used_at)
                    WHERE target_id=? AND grant_token IS ? AND grant_id IS ? AND status=?
                        AND instance_id IN ('',?)
                    RETURNING *""",
                 (
+                    label,
                     instance_id,
                     status,
                     grant_id,
