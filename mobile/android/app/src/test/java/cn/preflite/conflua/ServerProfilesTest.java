@@ -156,10 +156,10 @@ public class ServerProfilesTest {
         assertEquals("system", profiles.theme());
         assertEquals("zh-CN", profiles.locale());
 
-        String json = profiles.buildShellInfoJson("0.136.0", MainActivity.formatDeviceLabel("Pixel 9"));
+        String json = profiles.buildShellInfoJson("0.136.0", MainActivity.formatDeviceLabel("Leon 的手机"));
         assertTrue(json.contains("\"apiVersion\":2"));
         assertTrue(json.contains("\"platform\":\"android\""));
-        assertTrue(json.contains("\"deviceLabel\":\"Conflua Android (Pixel 9)\""));
+        assertTrue(json.contains("\"deviceLabel\":\"Conflua Android from Leon 的手机\""));
         assertTrue(json.contains("\"gateOrigin\":\"https://gate.custom.example\""));
         assertTrue(json.contains("\"defaultGateOrigin\":\"https://conflua.preflite.cn\""));
         assertTrue(json.contains("\"hosts\":[{"));
@@ -168,5 +168,12 @@ public class ServerProfilesTest {
 
         assertEquals("Conflua Android", MainActivity.formatDeviceLabel(null));
         assertEquals("Conflua Android", MainActivity.formatDeviceLabel("   "));
+        assertEquals("Conflua Android", MainActivity.formatDeviceLabel("unknown"));
+        assertEquals("Conflua Android from Leon Phone", MainActivity.formatDeviceLabel("  Leon\n\tPhone  "));
+        assertEquals("Leon 的手机", MainActivity.resolveDeviceName(null, "unknown", "Leon 的手机", "Pixel 9"));
+        assertEquals("Pixel 9", MainActivity.resolveDeviceName("", "   ", "unknown", "Pixel 9"));
+        String longLabel = MainActivity.formatDeviceLabel("A".repeat(80));
+        assertEquals(64, longLabel.length());
+        assertTrue(longLabel.startsWith("Conflua Android from "));
     }
 }

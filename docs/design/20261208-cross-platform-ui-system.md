@@ -140,7 +140,7 @@ Conflua 以一套 `Vue 3 + Reka UI (2.11.0) + Tailwind CSS v4 (4.3.3)` 前端代
      - *本机 PC（`remoteAccess.available`）*：
        1. **本机接入（LAN & Gate）**（允许接入本机 · 接入通道配置）：合并为上下对称卡片——「局域网（LAN）」（网卡下拉 + 定宽端口 + 监听状态 + `复制访问地址 / 二维码 ▾`）与「公网网关（Gate）」（适度定宽地址 + 隧道状态 + `复制配对链接 / 二维码 ▾`），二维码统一点击弹出 Popover，不常驻占位；
        2. **远程主机**（对外连接 · 全端通用，承接从左下角迁出的管理职责）：集中管理本机主动连接的远程 LAN/Gate 主机（`+ 添加主机`、查看地址/模式/状态、重命名、重新配对、**移除二次确认弹窗**）；
-       3. **授权管理**（允许接入本机 · 入站访问控制；左侧目录有待审批时带数字角标，支持顶栏提醒条 `#settings-remote-auth` 直达）：将「待审批请求」与「已授权设备」合并为一条完整入站生命周期卡片——有新配对请求时于卡片顶部高亮展示 6 位确认码、来源（`LAN/Gate`）、设备名（如 `Conflua Desktop from <host>` / `Conflua Android (<机型>)`）与 `批准 / 拒绝`，批准后直接落入下方「已授权设备」表（当次会话撤销保留「已撤销」状态）；无待审批时不占空卡片；
+       3. **授权管理**（允许接入本机 · 入站访问控制；左侧目录有待审批时带数字角标，支持顶栏提醒条 `#settings-remote-auth` 直达）：将「待审批请求」与「已授权设备」合并为一条完整入站生命周期卡片——有新配对请求时于卡片顶部高亮展示 6 位确认码、来源（`LAN/Gate`）、设备名（如 `Conflua Desktop from <host>` / `Conflua Android from <设备名>`）与 `批准 / 拒绝`，批准后直接落入下方「已授权设备」表（当次会话撤销保留「已撤销」状态）；无待审批时不占空卡片；
      - *远程客户端（PC GUI 切至远端主机 / 远程 Gate Web / LAN Web / Android）*：隐藏本机「本机接入」与「授权管理」，展示「公网地址（Gate）」配置卡 +「远程主机」（含已保存主机管理：添加、切换、重命名与删除二次确认）；
   3. **Agents**：Codex、Antigravity、Grok、Claude（在左侧直接作为二级直达项，带运行时图标；本机态保留可执行文件原生「浏览…」按钮，Codex 保留 `HTTPS_PROXY` 重启应用弹窗，所有运行时支持模型搜索筛选）。
 
@@ -188,7 +188,7 @@ Conflua 以一套 `Vue 3 + Reka UI (2.11.0) + Tailwind CSS v4 (4.3.3)` 前端代
 | 方法 | 参数与返回值 | 职责说明 |
 | --- | --- | --- |
 | `openServerSwitcher()` | `() => void` | 向下兼容旧版 PC/Gate 页面，内部转调 `openHostManager("switch")` |
-| `getShellInfo()` | `() => string`（同步 JSON） | 返回 `{ apiVersion: 2, platform: "android", appVersion, deviceLabel, gateOrigin, defaultGateOrigin, activeHost, hosts, hostCount, canScanQr }`；`deviceLabel` 默认 `Conflua Android (<机型>)`；`gateOrigin` 与 `hosts` 供前端在设置页「连接」直接渲染与管理，无需跳出 WebView |
+| `getShellInfo()` | `() => string`（同步 JSON） | 返回 `{ apiVersion: 2, platform: "android", appVersion, deviceLabel, gateOrigin, defaultGateOrigin, activeHost, hosts, hostCount, canScanQr }`；`deviceLabel` 默认 `Conflua Android from <设备名>`；`gateOrigin` 与 `hosts` 供前端在设置页「连接」直接渲染与管理，无需跳出 WebView |
 | `setGateOrigin(origin, connectNow)` | `(string, boolean) => string`（同步 JSON） | 仅允许合法 `https://` Origin；传空串恢复默认 `https://conflua.preflite.cn`；返回 `{ ok, error?, shellInfo? }`；`connectNow=true` 时经 `runOnUiThread` 切至该公网网关 |
 | `addHost(input, label, connectNow)` | `(string, string, boolean) => string`（同步 JSON） | 支持直贴 LAN URL、完整 Gate `?instance=...` 链接或纯 `instanceId`（自动拼接当前 `gateOrigin`），经 `GateUrlPolicy` 校验后写入 `ServerProfiles` 并返回 `{ ok, error?, shellInfo? }` |
 | `selectHost(id)` | `(string) => string`（同步 JSON） | 切换到指定设备（同 Origin 零 `recreate`，跨 Origin 切 Profile），导航动作经 `runOnUiThread` 执行 |
@@ -247,7 +247,7 @@ Conflua 以一套 `Vue 3 + Reka UI (2.11.0) + Tailwind CSS v4 (4.3.3)` 前端代
 - **大骨架与技术栈一致性**：5 页 16 张画板均保持「频道/成员 + 聊天室/任务 + 详情/队列」大骨架不变；全部复用同一套 `Tailwind CSS v4` HSL 语义色板、`Inter / Noto Sans SC / JetBrains Mono` 字体栈与 `Reka UI` 组件原语。
 - **跨端一致性核验**：
   1. **项目（Room）**：PC 宽屏（`01A`/`01C`）正式采用 **方案 B（极简工作台单按钮切换器 + `Cmd/Ctrl+K` 总览弹层 + 独立 `+`）**，彻底去掉横向 Tab 与溢出风险；H5 与 Android（`03A`/`03C`/`04A`）收口为单行融合顶栏 + 全宽 Bottom Sheet，四端收敛为单一心智并修复 `EdgeToEdge` 顶栏安全区。
-  2. **连接（Host）**：三端拉平为单层「主机」对象与 **4 列严格对齐**（`图标 | 主机名 | 等宽 本机/LAN/Gate 标签 | 固定 16px 勾选槽`）；遵循「**侧栏底部只负责切换，重命名与删除统一收口至设置页「连接」**」原则，消除切换菜单误删与列错位；PC 设置页补齐远程主机管理卡与 LAN 二维码（`02A`）；Android 识别 `Conflua Android (<机型>)` 替代 `Android Chrome`（`04D`）。
+  2. **连接（Host）**：三端拉平为单层「主机」对象与 **4 列严格对齐**（`图标 | 主机名 | 等宽 本机/LAN/Gate 标签 | 固定 16px 勾选槽`）；遵循「**侧栏底部只负责切换，重命名与删除统一收口至设置页「连接」**」原则，消除切换菜单误删与列错位；PC 设置页补齐远程主机管理卡与 LAN 二维码（`02A`）；Android 识别 `Conflua Android from <设备名>` 替代 `Android Chrome`（`04D`）。
   3. **设置页组织形式**：PC 端（`02A`–`02C`）收敛为独立二级返回顶栏 + `208px` 单层左侧分组导航；H5/Android（`03D`）采用二级顶栏 + 吸顶一级分段 + `Agents` 横向吸顶分节胶囊，并开放客户端视角「连接」摘要卡与主机管理入口。
 - **环境说明**：三端画板均已通过 Ardot 原生截图完成目视核验；因本机 Chrome 9222 远程调试口未就绪，现状巡检与 Token 采集均直接以仓库真实源码（`web/src/`、`mobile/`、`src/conflua/`）为准，未受阻。
 

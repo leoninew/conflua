@@ -2,6 +2,7 @@ package cn.preflite.conflua;
 
 import android.Manifest;
 import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -12,6 +13,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -33,6 +35,7 @@ import com.getcapacitor.CapConfig;
 import com.getcapacitor.MessageHandler;
 import java.io.IOException;
 import java.util.Collections;
+import java.util.function.Supplier;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -351,22 +354,98 @@ public class MainActivity extends BridgeActivity {
         return "1.0";
     }
 
-    static String formatDeviceLabel(String model) {
-        if (model == null) {
-            return "Conflua Android";
+    private static final String DEVICE_LABEL_PREFIX = "Conflua Android";
+    private static final String DEVICE_LABEL_FROM = DEVICE_LABEL_PREFIX + " from ";
+    private static final int MAX_DEVICE_LABEL_LENGTH = 64;
+
+    static String resolveDeviceName(String... candidates) {
+        if (candidates == null) {
+            return "";
         }
-        String trimmed = model.trim();
-        if (trimmed.isEmpty()) {
-            return "Conflua Android";
+        for (String candidate : candidates) {
+            String cleaned = sanitizeDeviceName(candidate);
+            if (!cleaned.isEmpty() && !"unknown".equalsIgnoreCase(cleaned)) {
+                return cleaned;
+            }
         }
-        if (trimmed.length() > 40) {
-            trimmed = trimmed.substring(0, 40).trim();
+        return "";
+    }
+
+    static String formatDeviceLabel(String deviceName) {
+        String cleaned = sanitizeDeviceName(deviceName);
+        if (cleaned.isEmpty() || "unknown".equalsIgnoreCase(cleaned)) {
+            return DEVICE_LABEL_PREFIX;
         }
-        return "Conflua Android (" + trimmed + ")";
+        int maxNameLength = MAX_DEVICE_LABEL_LENGTH - DEVICE_LABEL_FROM.length();
+        String truncated = truncateSafely(cleaned, maxNameLength).trim();
+        if (truncated.isEmpty()) {
+            return DEVICE_LABEL_PREFIX;
+        }
+        return DEVICE_LABEL_FROM + truncated;
+    }
+
+    private static String sanitizeDeviceName(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(raw.length());
+        boolean previousSpace = false;
+        for (int i = 0; i < raw.length(); ) {
+            int cp = raw.codePointAt(i);
+            int charCount = Character.charCount(cp);
+            i += charCount;
+            if (Character.isISOControl(cp)) {
+                if (out.length() > 0 && !previousSpace) {
+                    out.append(' ');
+                    previousSpace = true;
+                }
+                continue;
+            }
+            if (Character.isWhitespace(cp)) {
+                if (out.length() > 0 && !previousSpace) {
+                    out.append(' ');
+                    previousSpace = true;
+                }
+                continue;
+            }
+            out.appendCodePoint(cp);
+            previousSpace = false;
+        }
+        return out.toString().trim();
+    }
+
+    private static String truncateSafely(String value, int maxChars) {
+        if (value.length() <= maxChars) {
+            return value;
+        }
+        int end = 0;
+        while (end < value.length()) {
+            int step = Character.charCount(value.codePointAt(end));
+            if (end + step > maxChars) {
+                break;
+            }
+            end += step;
+        }
+        return value.substring(0, end);
+    }
+
+    private static String readSettingSafely(Supplier<String> reader) {
+        try {
+            return reader.get();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     private String defaultDeviceLabel() {
-        return formatDeviceLabel(Build.MODEL);
+        ContentResolver resolver = getContentResolver();
+        String deviceName = resolveDeviceName(
+            readSettingSafely(() -> Settings.Global.getString(resolver, Settings.Global.DEVICE_NAME)),
+            readSettingSafely(() -> Settings.Secure.getString(resolver, "bluetooth_name")),
+            readSettingSafely(() -> Settings.System.getString(resolver, "device_name")),
+            Build.MODEL
+        );
+        return formatDeviceLabel(deviceName);
     }
 
     private void applySystemBarAppearance(String theme) {
