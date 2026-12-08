@@ -120,6 +120,12 @@ jobs:
           corepack pnpm install --frozen-lockfile
           corepack pnpm run cap:sync
 
+      - name: Run Android unit tests
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest
+
       - name: Build Debug APK
         working-directory: mobile/android
         run: |
