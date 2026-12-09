@@ -807,13 +807,13 @@
     opacity: 0.4;
     cursor: default;
   }
-  @media (hover: hover) and (pointer: fine) {
+  @media (hover: hover) and (pointer: fine) and (min-width: 721px) {
     .channel-tree-item:not(:hover, :focus-within) .channel-menu-button:not([data-state="open"]) {
       opacity: 0;
       pointer-events: none;
     }
   }
-  @media (hover: none), (pointer: coarse) {
+  @media (hover: none), (pointer: coarse), (max-width: 720px) {
     .channel-tree-row.has-channel-menu {
       padding-right: 34px;
     }

@@ -24,22 +24,12 @@
         <AppMenu v-if="canRunWorkspaceSession && !mobile" />
       </template>
       <template v-else>
-        <button
-          v-if="showMobileNavTrigger"
-          type="button"
-          class="icon-button app-mobile-nav-trigger"
-          :aria-label="t('sidebar.openNavigation')"
-          :aria-expanded="mobileNav.open.value"
-          @click="mobileNav.openNavigation()"
+        <RouterLink
+          v-if="!mobile || !showRoomNavigation"
+          :to="homeLocation"
+          class="app-brand"
+          :aria-label="t('settings.home')"
         >
-          <AppIcon name="menu" />
-          <span
-            v-if="mobileNav.hasOtherChannelUnread.value"
-            class="app-mobile-nav-dot"
-            aria-hidden="true"
-          />
-        </button>
-        <RouterLink v-else :to="homeLocation" class="app-brand" :aria-label="t('settings.home')">
           <img class="brand-mark" :src="brandIconUrl" alt="" width="32" height="32" />
           <span>Conflua</span>
         </RouterLink>
@@ -125,6 +115,13 @@
         <button type="button" @click="switchTarget(undefined)">{{ t("peers.backLocal") }}</button>
       </div>
     </main>
+    <footer v-if="showAppDeviceFooter" class="app-device-footer" :aria-label="t('peers.switcher')">
+      <DesktopPeerSwitcher v-if="peerSwitcher.available.value" />
+      <RemoteInstanceButton
+        v-else-if="showRemoteHostButton"
+        :session-ready="canRunWorkspaceSession"
+      />
+    </footer>
     <DesktopPeerModals v-if="desktopPeersEnabled" />
     <AppToasts />
     <RemoteInstanceDialog />
@@ -156,17 +153,23 @@
   import DesktopExitDialog from "@/components/DesktopExitDialog.vue";
   import { useVisualViewport } from "@/composables/useVisualViewport";
   import DesktopPeerModals from "@/domains/remote/DesktopPeerModals.vue";
+  import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
   import { provideDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import { resolveAppMenuHostSwitchAction } from "@/domains/remote/hostSwitchEntry";
   import { closeInstanceSwitcher } from "@/domains/remote/instanceSwitcher";
+  import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
   import RemoteInstanceDialog from "@/domains/remote/RemoteInstanceDialog.vue";
-  import { useMobileNavigation } from "@/domains/room/mobileNavigation";
+  import {
+    shouldShowAppDeviceFooter,
+    useDesktopSidebarMounted,
+  } from "@/domains/room/desktopSidebarState";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
   import { translateMessage } from "@/i18n";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
   import {
     canOpenAndroidGatewayManager,
     getAndroidShellInfo,
+    isAndroidShell,
     syncAndroidAppearance,
   } from "@/services/capacitorShell";
   import { initRemoteAccessBridge, useRemoteAccessBridge } from "@/services/remoteAccessBridge";
@@ -186,7 +189,6 @@
   const { t } = useI18n();
   const currentRoute = useRoute();
   const router = useRouter();
-  const mobileNav = useMobileNavigation();
   const switching = ref(false);
   const peerBlocked = computed(
     () => !!activePeer.value && activePeer.value.status !== "authorized",
@@ -220,6 +222,7 @@
     () => remoteReady.value && remote.accessMode.value === "local",
   );
   const peerSwitcher = provideDesktopPeerSwitcher(desktopPeersEnabled, desktopShell, switchTarget);
+  const desktopSidebarMounted = useDesktopSidebarMounted();
   const isRemoteRoute = computed(
     () => currentRoute.name === "remote-picker" || currentRoute.name === "remote-pair",
   );
@@ -227,8 +230,17 @@
   const showRoomNavigation = computed(
     () => canRunWorkspaceSession.value && !isRemoteRoute.value && !isSettingsRoute.value,
   );
-  const showMobileNavTrigger = computed(
-    () => mobile.value && showRoomNavigation.value && mobileNav.available.value,
+  const showRemoteHostButton = computed(
+    () => remote.accessMode.value !== "local" || isAndroidShell(),
+  );
+  const showAppDeviceFooter = computed(() =>
+    shouldShowAppDeviceFooter({
+      isSettingsRoute: isSettingsRoute.value,
+      routeName: currentRoute.name,
+      mobile: mobile.value,
+      desktopSidebarMounted: desktopSidebarMounted.value,
+      hasDeviceSwitcher: peerSwitcher.available.value || showRemoteHostButton.value,
+    }),
   );
   const homeLocation = computed(() =>
     remote.remoteMode.value && !canRunWorkspaceSession.value
@@ -544,6 +556,22 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+  }
+  .app-device-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    flex-shrink: 0;
+    min-height: calc(44px + env(safe-area-inset-bottom));
+    padding: 4px max(12px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom))
+      max(8px, env(safe-area-inset-left));
+    border-top: 1px solid hsl(var(--border));
+    background: hsl(var(--card));
+  }
+  .app-device-footer :deep(.desktop-peer-menubar),
+  .app-device-footer :deep(.remote-instance-button) {
+    flex: 0 1 auto;
+    max-width: min(320px, 100%);
   }
   .preferences-alert {
     display: flex;

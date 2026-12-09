@@ -3,6 +3,19 @@ import { computed, ref, watch } from "vue";
 import type { MemberGroup, MessageQueueScope, RoomMessage } from "@/services/roomApi";
 import type { Task } from "@/services/taskApi";
 
+export type RoomMainTab = "channels" | "members" | "chat" | "tasks";
+
+export function isMobileOnlyMainTab(tab: RoomMainTab): boolean {
+  return tab === "channels" || tab === "members";
+}
+
+export function normalizeMainTabForViewport(tab: RoomMainTab, mobile: boolean): RoomMainTab {
+  if (!mobile && isMobileOnlyMainTab(tab)) {
+    return "chat";
+  }
+  return tab;
+}
+
 type PanelTarget =
   | { kind: "message"; message: RoomMessage }
   | { kind: "task"; id: string }
@@ -21,7 +34,7 @@ export function useRoomPanel(
     target.value?.kind === "group" ? target.value.id : undefined,
   );
   const drawerOpen = ref(false);
-  const mainTab = ref<"chat" | "tasks">("chat");
+  const mainTab = ref<RoomMainTab>("chat");
   const detailsTab = ref<"details" | "queue">("details");
   const queueScope = computed<MessageQueueScope>(() => {
     const selected = target.value;

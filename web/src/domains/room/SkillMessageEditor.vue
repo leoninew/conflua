@@ -597,6 +597,13 @@
     pendingFocus = false;
     editor.value?.commands.focus();
   }
+  function blur(): void {
+    pendingFocus = false;
+    editor.value?.commands.blur();
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }
   function restorePendingFocus(): void {
     pendingFocus = false;
     const active = editor.value;
@@ -766,7 +773,7 @@
     uploads.add(active.view, files);
     focus();
   }
-  defineExpose({ focus, insertSkill, insertMember, dismissQuery, clear, uploadImages });
+  defineExpose({ focus, blur, insertSkill, insertMember, dismissQuery, clear, uploadImages });
 </script>
 
 <style scoped>

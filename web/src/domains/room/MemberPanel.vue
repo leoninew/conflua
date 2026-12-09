@@ -67,6 +67,7 @@
               'is-drop-after': dropTarget?.key === item._id && dropTarget.placement === 'after',
             }"
             :aria-label="treeItemAriaLabel(item.value)"
+            @pointerdown="recordOpenMenuPointerDown(item._id)"
             @select.prevent="selectTreeNode(item.value)"
             @toggle="handleTreeToggle"
             @dragstart="handleDragStart($event, item.value)"
@@ -103,17 +104,74 @@
                   <AppIcon v-else name="folder" class="member-marker" />
                   <span class="member-name">{{ folderLabel(item.value) }}</span>
                 </span>
-                <button
-                  v-if="!readonly"
-                  type="button"
-                  class="sidebar-member-action-button sidebar-group-add-button"
-                  :disabled="busy"
-                  :aria-label="t('sidebar.addMemberToGroup', { name: folderLabel(item.value) })"
-                  :title="t('sidebar.addMemberToGroup', { name: folderLabel(item.value) })"
-                  @click.stop="addToFolder(item.value)"
-                >
-                  <AppIcon name="plus" />
-                </button>
+                <span v-if="!readonly" class="sidebar-group-actions">
+                  <button
+                    type="button"
+                    class="sidebar-member-action-button sidebar-group-add-button"
+                    :disabled="busy"
+                    :aria-label="t('sidebar.addMemberToGroup', { name: folderLabel(item.value) })"
+                    :title="t('sidebar.addMemberToGroup', { name: folderLabel(item.value) })"
+                    @click.stop="addToFolder(item.value)"
+                  >
+                    <AppIcon name="plus" />
+                  </button>
+                  <DropdownMenuRoot
+                    v-if="item.value.kind === 'group'"
+                    :modal="false"
+                    :open="openMenuKey === item._id"
+                    @update:open="setRowMenuOpen(item._id, $event)"
+                  >
+                    <DropdownMenuTrigger as-child>
+                      <button
+                        type="button"
+                        class="sidebar-member-action-button sidebar-group-more-button"
+                        :disabled="busy"
+                        :aria-label="t('sidebar.manageGroup', { name: item.value.group.name })"
+                        :title="t('sidebar.manageGroup', { name: item.value.group.name })"
+                        @click.stop
+                      >
+                        <AppIcon name="more" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuPortal>
+                      <DropdownMenuContent
+                        class="room-switcher-menu"
+                        :aria-label="t('sidebar.manageGroup', { name: item.value.group.name })"
+                        side="bottom"
+                        align="end"
+                        :side-offset="4"
+                        :collision-padding="12"
+                      >
+                        <DropdownMenuItem
+                          class="room-menu-action"
+                          @select="$emit('messageGroup', item.value.group)"
+                        >
+                          <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          class="room-menu-action"
+                          @select="addToFolder(item.value)"
+                        >
+                          <AppIcon name="plus" />{{
+                            t("sidebar.addMemberToGroup", { name: item.value.group.name })
+                          }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          class="room-menu-action"
+                          @select="$emit('editGroup', item.value.group)"
+                        >
+                          <AppIcon name="edit" />{{ t("groups.edit") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          class="room-menu-action room-menu-danger"
+                          @select="$emit('deleteGroup', item.value.group)"
+                        >
+                          <AppIcon name="trash" />{{ t("common.delete") }}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenuPortal>
+                  </DropdownMenuRoot>
+                </span>
               </template>
               <template v-else>
                 <span class="member-identity">
@@ -211,6 +269,73 @@
                       </TooltipPortal>
                     </TooltipRoot>
                   </span>
+                  <DropdownMenuRoot
+                    :modal="false"
+                    :open="openMenuKey === item._id"
+                    @update:open="setRowMenuOpen(item._id, $event)"
+                  >
+                    <DropdownMenuTrigger as-child>
+                      <button
+                        type="button"
+                        class="sidebar-member-action-button sidebar-member-more-button"
+                        :aria-label="
+                          t('sidebar.manageMember', {
+                            name: displayMemberName(item.value.member, item.value.member.id),
+                          })
+                        "
+                        :title="
+                          t('sidebar.manageMember', {
+                            name: displayMemberName(item.value.member, item.value.member.id),
+                          })
+                        "
+                        @click.stop
+                      >
+                        <AppIcon name="more" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuPortal>
+                      <DropdownMenuContent
+                        class="room-switcher-menu"
+                        :aria-label="
+                          t('sidebar.manageMember', {
+                            name: displayMemberName(item.value.member, item.value.member.id),
+                          })
+                        "
+                        side="bottom"
+                        align="end"
+                        :side-offset="4"
+                        :collision-padding="12"
+                      >
+                        <DropdownMenuItem
+                          v-if="!readonly"
+                          class="room-menu-action"
+                          @select="$emit('messageMember', item.value.member)"
+                        >
+                          <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          class="room-menu-action"
+                          @select="$emit('viewMemberDetails', item.value.member)"
+                        >
+                          <AppIcon name="info" />{{ t("timeline.view") }}
+                        </DropdownMenuItem>
+                        <template v-if="!readonly">
+                          <DropdownMenuItem
+                            v-for="action in memberRowActions(item.value.member)"
+                            :key="action.key"
+                            class="room-menu-action"
+                            :class="{ 'room-menu-danger': action.tone === 'destructive' }"
+                            :disabled="action.disabled"
+                            @select="action.onClick"
+                          >
+                            <AppSpinner v-if="action.loading" />
+                            <AppIcon v-else :name="action.icon" />
+                            <span>{{ action.label }}</span>
+                          </DropdownMenuItem>
+                        </template>
+                      </DropdownMenuContent>
+                    </DropdownMenuPortal>
+                  </DropdownMenuRoot>
                 </span>
               </template>
             </span>
@@ -225,6 +350,11 @@
   import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import {
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal,
+    DropdownMenuRoot,
+    DropdownMenuTrigger,
     TooltipArrow,
     TooltipContent,
     TooltipPortal,
@@ -274,6 +404,7 @@
   const displayMemberName = useMemberDisplayName();
   const props = defineProps<{
     readonly?: boolean;
+    tapOpensMenu?: boolean;
     snapshot: RoomSnapshot;
     channelId?: string;
     members?: Member[];
@@ -292,14 +423,19 @@
     selectGroup: [group: MemberGroup | null];
     addMemberToGroup: [group: MemberGroup | null];
     select: [memberId: string];
+    messageMember: [member: Member];
+    messageGroup: [group: MemberGroup];
     reorder: [treeOrder: string[]];
     moveMemberGroup: [memberId: string, groupId: string | null];
     moveGroup: [groupId: string, parentGroupId: string | null];
     interrupt: [member: Member];
     resume: [member: Member];
     openTerminal: [member: Member];
+    viewMemberDetails: [member: Member];
     editMember: [member: Member];
     deleteMember: [member: Member];
+    editGroup: [group: MemberGroup];
+    deleteGroup: [group: MemberGroup];
   }>();
 
   const humanMember = computed(() =>
@@ -373,7 +509,44 @@
     return t("sidebar.filterGroup", { name: folderLabel(node) });
   }
 
+  const openMenuKey = ref<string | null>(null);
+  let closedOnPointerDownKey: string | null = null;
+
+  function recordOpenMenuPointerDown(key: string): void {
+    closedOnPointerDownKey = openMenuKey.value === key ? key : null;
+  }
+
+  function setRowMenuOpen(key: string, open: boolean): void {
+    if (open) {
+      openMenuKey.value = key;
+      return;
+    }
+    if (openMenuKey.value === key) {
+      openMenuKey.value = null;
+    }
+  }
+
+  function toggleRowMenu(key: string): void {
+    if (closedOnPointerDownKey === key) {
+      closedOnPointerDownKey = null;
+      openMenuKey.value = null;
+      return;
+    }
+    closedOnPointerDownKey = null;
+    openMenuKey.value = openMenuKey.value === key ? null : key;
+  }
+
   function selectTreeNode(node: PanelTreeNode): void {
+    if (props.tapOpensMenu) {
+      if (node.kind === "member" && node.member.kind === "agent") {
+        toggleRowMenu(node.key);
+        return;
+      }
+      if (node.kind === "group" && !props.readonly) {
+        toggleRowMenu(node.key);
+        return;
+      }
+    }
     if (node.kind === "root") {
       emit("selectGroup", null);
       return;

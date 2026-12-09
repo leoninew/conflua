@@ -3,6 +3,7 @@
     <button
       type="button"
       class="icon-button room-panel-restore remote-rail-host-button"
+      :disabled="!canInteract"
       :aria-label="buttonAriaLabel"
       @click="handleAction"
     >
@@ -13,6 +14,7 @@
     v-else-if="visible"
     type="button"
     class="remote-instance-button"
+    :disabled="!canInteract"
     :aria-label="buttonAriaLabel"
     :title="buttonTitle"
     @click="handleAction"
@@ -20,9 +22,14 @@
     <AppIcon name="monitor-cloud" class="remote-instance-icon" />
     <span class="remote-instance-id">{{ displayLabel }}</span>
     <span class="remote-instance-mode-tag">{{ modeTag }}</span>
-    <span class="remote-instance-action">
+    <span v-if="canInteract" class="remote-instance-action">
       <span class="remote-instance-action-label">{{ actionLabel }}</span>
-      <ArrowLeftRight v-if="canSwitchDevice" :size="14" :stroke-width="1.8" aria-hidden="true" />
+      <ArrowLeftRight
+        v-if="canSwitchDevice || useAndroidGatewayFallback"
+        :size="14"
+        :stroke-width="1.8"
+        aria-hidden="true"
+      />
       <AppIcon v-else name="chevron" />
     </span>
   </button>
@@ -37,10 +44,18 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import { openInstanceSwitcher } from "@/domains/remote/instanceSwitcher";
-  import { getAndroidShellInfo, isAndroidShell } from "@/services/capacitorShell";
+  import {
+    canOpenAndroidGatewayManager,
+    getAndroidShellInfo,
+    isAndroidShell,
+    openAndroidGatewayManager,
+  } from "@/services/capacitorShell";
   import { useRemoteContext } from "@/services/remoteContext";
 
-  defineProps<{ rail?: boolean }>();
+  const props = withDefaults(defineProps<{ rail?: boolean; sessionReady?: boolean }>(), {
+    rail: false,
+    sessionReady: true,
+  });
   const emit = defineEmits<{ select: [] }>();
   const { t } = useI18n();
   const router = useRouter();
@@ -67,20 +82,43 @@
     return knownLabel || remote.instanceId.value || t("remote.selectInstance");
   });
   const canSwitchDevice = computed(() => effectiveMode.value === "gate");
-  const actionLabel = computed(() =>
-    canSwitchDevice.value ? t("remote.switchAction") : t("peers.manageHostsShort"),
+  const useAndroidGatewayFallback = computed(
+    () => effectiveMode.value === "lan" && !props.sessionReady && canOpenAndroidGatewayManager(),
   );
+  const canInteract = computed(
+    () => canSwitchDevice.value || props.sessionReady || useAndroidGatewayFallback.value,
+  );
+  const actionLabel = computed(() => {
+    if (canSwitchDevice.value) {
+      return t("remote.switchAction");
+    }
+    if (useAndroidGatewayFallback.value) {
+      return t("gateways.switchAction");
+    }
+    return t("peers.manageHostsShort");
+  });
   const buttonTitle = computed(() => `${displayLabel.value} (${modeTag.value})`);
-  const buttonAriaLabel = computed(() =>
-    canSwitchDevice.value
-      ? `${t("remote.currentInstance", { instanceId: displayLabel.value })} · ${t("peers.switcher")}`
-      : `${t("remote.currentInstance", { instanceId: displayLabel.value })} · ${t("peers.manageHosts")}`,
-  );
+  const buttonAriaLabel = computed(() => {
+    if (canSwitchDevice.value) {
+      return `${t("remote.currentInstance", { instanceId: displayLabel.value })} · ${t("peers.switcher")}`;
+    }
+    if (useAndroidGatewayFallback.value) {
+      return `${t("remote.currentInstance", { instanceId: displayLabel.value })} · ${t("gateways.switchAction")}`;
+    }
+    return `${t("remote.currentInstance", { instanceId: displayLabel.value })} · ${t("peers.manageHosts")}`;
+  });
 
   function handleAction(): void {
+    if (!canInteract.value) {
+      return;
+    }
     emit("select");
     if (effectiveMode.value === "gate") {
       openInstanceSwitcher();
+      return;
+    }
+    if (useAndroidGatewayFallback.value) {
+      openAndroidGatewayManager("list");
       return;
     }
     void router.push({

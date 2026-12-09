@@ -10,10 +10,6 @@
       <span class="mobile-room-trigger-project">{{
         currentRoom?.name ?? t("navigation.projects")
       }}</span>
-      <template v-if="currentChannelName">
-        <span class="mobile-room-trigger-sep" aria-hidden="true">/</span>
-        <span class="mobile-room-trigger-channel">{{ currentChannelName }}</span>
-      </template>
     </span>
     <span v-if="hasOtherUnread" class="navigation-message-dot" aria-hidden="true" />
     <AppIcon name="chevron-down" class="mobile-room-trigger-chevron" />
@@ -127,7 +123,6 @@
   const props = defineProps<{
     rooms: readonly Room[];
     activeRoomId?: string;
-    currentChannelName?: string;
     hasActivity: (roomId: string) => boolean;
   }>();
   const emit = defineEmits<{ create: []; edit: [room: Room]; remove: [room: Room] }>();
@@ -143,9 +138,7 @@
     () => countUnreadProjects(props.rooms, props.activeRoomId, props.hasActivity) > 0,
   );
   const triggerAriaLabel = computed(() =>
-    [t("navigation.projects"), currentRoom.value?.name, props.currentChannelName]
-      .filter(Boolean)
-      .join(" · "),
+    [t("navigation.projects"), currentRoom.value?.name].filter(Boolean).join(" · "),
   );
 
   watch(open, (show) => {

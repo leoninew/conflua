@@ -2,7 +2,11 @@ import { ref } from "vue";
 
 import { describe, expect, it } from "vitest";
 
-import { useRoomPanel } from "@/domains/room/useRoomPanel";
+import {
+  isMobileOnlyMainTab,
+  normalizeMainTabForViewport,
+  useRoomPanel,
+} from "@/domains/room/useRoomPanel";
 import type { RoomMessage } from "@/services/roomApi";
 
 import { roomFixture } from "../../fixtures/room";
@@ -432,5 +436,18 @@ describe("room panel", () => {
     panel.reset();
     expect(panel.detailsTab.value).toBe("details");
     expect(panel.drawerOpen.value).toBe(false);
+  });
+
+  it("normalizes mobile-only main tabs back to chat when expanding to desktop viewport", () => {
+    for (const tab of ["channels", "members"] as const) {
+      expect(isMobileOnlyMainTab(tab)).toBe(true);
+      expect(normalizeMainTabForViewport(tab, true)).toBe(tab);
+      expect(normalizeMainTabForViewport(tab, false)).toBe("chat");
+    }
+    for (const tab of ["chat", "tasks"] as const) {
+      expect(isMobileOnlyMainTab(tab)).toBe(false);
+      expect(normalizeMainTabForViewport(tab, true)).toBe(tab);
+      expect(normalizeMainTabForViewport(tab, false)).toBe(tab);
+    }
   });
 });

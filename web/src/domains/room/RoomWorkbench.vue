@@ -132,33 +132,6 @@
       </SplitterPanel>
     </SplitterGroup>
     <template v-else>
-      <slot name="mobile-navigation">
-        <DialogRoot :open="mobileNav.open.value" @update:open="mobileNav.setOpen">
-          <DialogPortal>
-            <DialogOverlay class="room-drawer-overlay" />
-            <DialogContent class="room-navigation-drawer" :aria-describedby="undefined">
-              <header class="room-panel-heading room-navigation-heading">
-                <DialogTitle class="room-panel-title">{{ t("room.navigation") }}</DialogTitle>
-                <DialogClose class="icon-button" :aria-label="t('sidebar.collapseLeft')">
-                  <AppIcon name="close" />
-                </DialogClose>
-              </header>
-              <slot name="sidebar" :close-navigation="closeNavigation" />
-              <div
-                v-if="desktopPeerAvailable || showRemoteHostButton"
-                class="room-navigation-footer"
-              >
-                <DesktopPeerSwitcher
-                  v-if="desktopPeerAvailable"
-                  in-drawer
-                  @select="closeNavigation"
-                />
-                <RemoteInstanceButton v-else @select="closeNavigation" />
-              </div>
-            </DialogContent>
-          </DialogPortal>
-        </DialogRoot>
-      </slot>
       <slot />
     </template>
     <DialogRoot v-if="compact" :open="detailsOpen" @update:open="updateDetailsOpen">
@@ -179,7 +152,6 @@
 
 <script setup lang="ts">
   import {
-    DialogClose,
     DialogContent,
     DialogOverlay,
     DialogPortal,
@@ -189,16 +161,7 @@
     SplitterPanel,
     SplitterResizeHandle,
   } from "reka-ui";
-  import {
-    computed,
-    nextTick,
-    onActivated,
-    onBeforeUnmount,
-    onDeactivated,
-    onMounted,
-    ref,
-    watch,
-  } from "vue";
+  import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -206,7 +169,7 @@
   import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
   import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
-  import { useMobileNavigation } from "@/domains/room/mobileNavigation";
+  import { setDesktopSidebarMounted } from "@/domains/room/desktopSidebarState";
   import { isAndroidShell } from "@/services/capacitorShell";
   import { useBackHandler } from "@/services/mobileBack";
   import { useRemoteContext } from "@/services/remoteContext";
@@ -214,21 +177,10 @@
 
   const { t } = useI18n();
   const remote = useRemoteContext();
-  const mobileNav = useMobileNavigation();
   const { available: desktopPeerAvailable } = useDesktopPeerSwitcher();
-  const props = withDefaults(
-    defineProps<{
-      detailsOpen: boolean;
-      currentChannelName?: string;
-      hasOtherChannelUnread?: boolean;
-      registerMobileNav?: boolean;
-    }>(),
-    {
-      currentChannelName: undefined,
-      hasOtherChannelUnread: false,
-      registerMobileNav: true,
-    },
-  );
+  const props = defineProps<{
+    detailsOpen: boolean;
+  }>();
   const emit = defineEmits<{
     collapseDetails: [];
     detailsVisibilityChange: [visible: boolean];
@@ -261,19 +213,6 @@
     { immediate: true },
   );
 
-  watch(
-    () => [props.currentChannelName, props.hasOtherChannelUnread, props.registerMobileNav] as const,
-    ([channelName, hasUnread, register]) => {
-      if (register) {
-        mobileNav.updateContext({
-          channelName: channelName ?? "",
-          hasOtherChannelUnread: hasUnread,
-        });
-      }
-    },
-    { immediate: true },
-  );
-
   function syncViewport(): void {
     if (mobile.value === mobileQuery.matches && compact.value === compactQuery.matches) {
       return;
@@ -281,7 +220,6 @@
     changingViewport = true;
     mobile.value = mobileQuery.matches;
     compact.value = compactQuery.matches;
-    closeNavigation();
     void nextTick(() => {
       changingViewport = false;
     });
@@ -301,9 +239,7 @@
     }
   }
 
-  function closeNavigation(): void {
-    mobileNav.closeNavigation();
-  }
+  function closeNavigation(): void {}
 
   function updateDetailsOpen(open: boolean): void {
     if (!open) {
@@ -378,38 +314,32 @@
     },
   );
 
+  const workbenchActive = ref(true);
+  watch(
+    [workbenchActive, mobile],
+    ([isActive, isMobile]) => {
+      setDesktopSidebarMounted(isActive && !isMobile);
+    },
+    { immediate: true },
+  );
+
   mobileQuery.addEventListener("change", syncViewport);
   compactQuery.addEventListener("change", syncViewport);
-  useBackHandler(
-    () => mobile.value && props.registerMobileNav && mobileNav.open.value,
-    () => closeNavigation(),
-  );
   useBackHandler(
     () => compact.value && props.detailsOpen,
     () => emit("collapseDetails"),
   );
-  onMounted(() => {
-    if (props.registerMobileNav) {
-      mobileNav.setAvailable(true);
-    }
-  });
   onActivated(() => {
-    if (props.registerMobileNav) {
-      mobileNav.setAvailable(true);
-    }
+    workbenchActive.value = true;
   });
   onDeactivated(() => {
-    closeNavigation();
-    if (props.registerMobileNav) {
-      mobileNav.setAvailable(false);
-    }
+    workbenchActive.value = false;
     emit("collapseDetails");
   });
   onBeforeUnmount(() => {
+    workbenchActive.value = false;
+    setDesktopSidebarMounted(false);
     mobileQuery.removeEventListener("change", syncViewport);
     compactQuery.removeEventListener("change", syncViewport);
-    if (props.registerMobileNav) {
-      mobileNav.setAvailable(false);
-    }
   });
 </script>

@@ -36,8 +36,6 @@
   <RoomWorkbench
     v-else
     :details-open="drawerOpen"
-    :current-channel-name="currentChannelDisplayName"
-    :has-other-channel-unread="hasOtherChannelUnread"
     @collapse-details="drawerOpen = false"
     @details-visibility-change="detailsVisible = $event"
   >
@@ -104,8 +102,11 @@
             openMemberTerminal($event);
             closeNavigation();
           "
+          @view-member-details="viewMemberDetails"
           @edit-member="editMember"
           @delete-member="openDelete({ kind: 'member', node: $event })"
+          @edit-group="openMemberGroup($event)"
+          @delete-group="openDelete({ kind: 'group', node: $event })"
           @select="
             selectMember($event);
             closeNavigation();
@@ -138,12 +139,23 @@
         >
           <div class="conversation-title">
             <TabsList class="conversation-tabs" :aria-label="t('room.mainTabs')">
+              <template v-if="mobile">
+                <TabsTrigger value="channels" class="conversation-tab">{{
+                  t("channel.label")
+                }}</TabsTrigger>
+                <TabsTrigger value="members" class="conversation-tab">{{
+                  t("sidebar.members")
+                }}</TabsTrigger>
+              </template>
               <TabsTrigger value="chat" class="conversation-tab">{{ t("room.title") }}</TabsTrigger>
               <TabsTrigger value="tasks" class="conversation-tab">{{
                 t("tasks.panel")
               }}</TabsTrigger>
             </TabsList>
-            <div class="conversation-title-actions">
+            <div
+              v-if="activeMainTab === 'chat' || activeMainTab === 'tasks'"
+              class="conversation-title-actions"
+            >
               <button
                 v-if="activeMainTab === 'chat' && !searchExpanded"
                 type="button"
@@ -217,6 +229,69 @@
             </AppButton>
           </div>
         </header>
+        <TabsContent
+          v-if="mobile"
+          value="channels"
+          class="conversation-tab-content mobile-tab-scroll"
+        >
+          <ChannelBar
+            v-model:channels="sortableChannels"
+            :room-id="currentRoomId"
+            :default-channel="defaultChannel"
+            :archived-channels="archivedChannels"
+            :archived-total="archivedTotal"
+            :channel-id="currentChannelId"
+            :disabled="saving || sending || clearing || archiving || !currentRoomId"
+            @move="moveChannel"
+            @edit="editChannel($event)"
+            @archive="openArchive($event)"
+            @clear="openClear($event)"
+            @unarchive="restoreTarget = $event"
+            @delete="openDelete({ kind: 'channel', node: $event })"
+            @create="openChannelCreate()"
+            @select="selectChannelFromMobile($event)"
+          />
+        </TabsContent>
+        <TabsContent
+          v-if="mobile"
+          value="members"
+          class="conversation-tab-content mobile-tab-scroll"
+        >
+          <MemberPanel
+            :key="`mobile:${composerScope}`"
+            :readonly="isArchivedChannel"
+            :tap-opens-menu="mobile"
+            :members="activeAgents"
+            :groups="orderedGroups"
+            :tree-order="treeOrder"
+            :snapshot="snapshot"
+            :channel-id="currentChannelId"
+            :busy="sending || saving || clearing"
+            :selected-member-id="selectedMemberId"
+            :selected-group-id="selectedGroupId"
+            :interrupting-member-ids="interruptingMemberIds"
+            :resuming-member-ids="resumingMemberIds"
+            :name-max-length="sessionNameMaxLength"
+            @reorder="treeOrder = $event"
+            @move-member-group="moveMemberToGroup"
+            @move-group="moveGroupToParent"
+            @interrupt="interruptMember"
+            @resume="resumeMember"
+            @open-terminal="openMemberTerminal($event)"
+            @view-member-details="viewMemberDetails"
+            @edit-member="editMember"
+            @delete-member="openDelete({ kind: 'member', node: $event })"
+            @edit-group="openMemberGroup($event)"
+            @delete-group="openDelete({ kind: 'group', node: $event })"
+            @select="selectMemberFromMobile($event)"
+            @message-member="messageMemberFromMobile($event)"
+            @message-group="messageGroupFromMobile($event)"
+            @add-member="openMemberSetup(selectedDirectoryId)"
+            @create-group="openMemberGroup(undefined, selectedDirectoryId ?? null)"
+            @select-group="selectGroupFromMobile($event)"
+            @add-member-to-group="openMemberSetup($event?.id)"
+          />
+        </TabsContent>
         <TabsContent value="chat" class="conversation-tab-content">
           <div v-if="loadError" class="room-alert" role="alert">
             <span>{{ translateMessage(loadError) }}</span>
@@ -280,6 +355,7 @@
             :reply-to="replyTo"
             :sending="sending || clearing"
             :ready="true"
+            :collapsible="mobile"
             :catalog="capabilities.catalog.value"
             :skill-descriptions="skillDescriptions"
             @ensure-capabilities="capabilities.ensureLoaded"
@@ -570,7 +646,7 @@
   import { useMessageQueue } from "@/domains/room/useMessageQueue";
   import { useMemberInterrupt } from "@/domains/room/useMemberInterrupt";
   import { useMemberResume } from "@/domains/room/useMemberResume";
-  import { useRoomPanel } from "@/domains/room/useRoomPanel";
+  import { normalizeMainTabForViewport, useRoomPanel } from "@/domains/room/useRoomPanel";
   import { useRoomCapabilities } from "@/domains/room/useRoomCapabilities";
   import { draftSnapshot, useRoomDraft } from "@/domains/room/useRoomDraft";
   import { useRoomResourceOrder } from "@/domains/room/useRoomResourceOrder";
@@ -718,27 +794,11 @@
       ? channelsStore.channel(currentRoomId.value, currentChannelId.value)
       : undefined,
   );
-  const currentChannelDisplayName = computed(() => {
-    const channel = currentChannel.value;
-    if (!channel) {
-      return undefined;
-    }
-    return channel.isDefault ? t("channel.default") : channel.name;
-  });
-  const hasOtherChannelUnread = computed(() => {
-    const unreadChannels = currentRoomId.value
-      ? activity.unread.get(currentRoomId.value)
-      : undefined;
-    if (!unreadChannels?.size) {
-      return false;
-    }
-    for (const channelId of unreadChannels) {
-      if (channelId !== currentChannelId.value) {
-        return true;
-      }
-    }
-    return false;
-  });
+  const mobileQuery = window.matchMedia("(max-width: 720px)");
+  const mobile = ref(mobileQuery.matches);
+  function syncMobileViewport(): void {
+    mobile.value = mobileQuery.matches;
+  }
   const archivedChannels = computed(() =>
     currentRoomId.value ? channelsStore.archivedChannels(currentRoomId.value) : [],
   );
@@ -957,8 +1017,19 @@
     savedChatQuery = undefined;
   });
 
-  watch(activeMainTab, (tab) => {
-    if (tab === "tasks") {
+  watch(
+    mobile,
+    (isMobile) => {
+      const normalized = normalizeMainTabForViewport(activeMainTab.value, isMobile);
+      if (normalized !== activeMainTab.value) {
+        activeMainTab.value = normalized;
+      }
+    },
+    { immediate: true },
+  );
+
+  watch(activeMainTab, (tab, previous) => {
+    if (previous === "chat" && tab !== "chat") {
       if (!keyword.value) {
         searchOpen.value = false;
       }
@@ -1003,7 +1074,6 @@
       loading.value ||
       loadError.value ||
       !messagesCurrent.value ||
-      selectedMemberId.value ||
       keyword.value
     ) {
       return;
@@ -1150,7 +1220,6 @@
 
   function filters(): MessageQuery {
     return {
-      memberId: selectedMemberId.value,
       keyword: keyword.value || undefined,
     };
   }
@@ -1723,6 +1792,11 @@
     }
   }
 
+  async function selectChannelFromMobile(channelId: string): Promise<void> {
+    await selectChannel(channelId);
+    activeMainTab.value = "chat";
+  }
+
   async function openCreatedChannel(channelId: string): Promise<void> {
     channelCreateOpen.value = false;
     toasts.success({ key: "notice.channelCreated" });
@@ -1730,21 +1804,54 @@
       return;
     }
     await selectChannel(channelId);
+    if (mobile.value) {
+      activeMainTab.value = "chat";
+    }
+  }
+
+  function syncDraftTargetsWhenUnmounted(
+    mentionedMemberIds: string[],
+    mentionedGroupIds: string[] = [],
+  ): void {
+    const scope = composerScope.value;
+    if (!scope || composer.value) {
+      return;
+    }
+    const existing = drafts.value[scope] ?? { content: "", mentionedMemberIds: [] };
+    drafts.value[scope] = {
+      ...existing,
+      mentionedMemberIds,
+      mentionedGroupIds,
+    };
   }
 
   async function selectMember(memberId: string): Promise<void> {
     if (selectedMemberId.value === memberId) {
       roomPanel.selectMember(undefined);
       composer.value?.clearMemberSelection();
-      await loadLatest();
+      syncDraftTargetsWhenUnmounted([]);
       return;
     }
-    const changed = roomPanel.selectMember(memberId);
+    roomPanel.selectMember(memberId);
     composer.value?.selectMember(memberId);
-    if (!changed) {
-      return;
-    }
-    await loadLatest();
+    const isAgent = activeAgents.value.some((member) => member.id === memberId);
+    syncDraftTargetsWhenUnmounted(isAgent ? [memberId] : []);
+  }
+
+  function selectMemberFromMobile(memberId: string): void {
+    void selectMember(memberId);
+  }
+
+  async function messageMemberFromMobile(member: Member): Promise<void> {
+    roomPanel.selectMember(member.id);
+    activeMainTab.value = "chat";
+    await nextTick();
+    await composer.value?.focusMember(member.id);
+  }
+
+  function viewMemberDetails(member: Member): void {
+    roomPanel.inspectMember(member.id);
+    roomPanel.openDrawer();
   }
 
   function selectTimelineMember(memberId: string): void {
@@ -1755,12 +1862,24 @@
   }
 
   async function selectGroup(group: MemberGroup | null): Promise<void> {
-    const memberChanged = roomPanel.selectGroup(group);
+    roomPanel.selectGroup(group);
     composer.value?.selectGroup(group?.id ?? null);
-    if (!memberChanged) {
-      return;
+    if (group === null) {
+      syncDraftTargetsWhenUnmounted(activeAgents.value.map((member) => member.id));
+    } else {
+      syncDraftTargetsWhenUnmounted([], [group.id]);
     }
-    await loadLatest();
+  }
+
+  function selectGroupFromMobile(group: MemberGroup | null): void {
+    void selectGroup(group);
+  }
+
+  async function messageGroupFromMobile(group: MemberGroup): Promise<void> {
+    roomPanel.selectGroup(group);
+    activeMainTab.value = "chat";
+    await nextTick();
+    await composer.value?.focusGroup(group.id);
   }
 
   function selectMessage(messageId: string): void {
@@ -1781,7 +1900,7 @@
   async function selectQueueMessage(messageId: string): Promise<void> {
     selectMessage(messageId);
     if (
-      activeMainTab.value === "tasks" &&
+      activeMainTab.value !== "chat" &&
       visibleMessages.value.some(({ id }) => id === messageId)
     ) {
       savedChatPosition = undefined;
@@ -2734,8 +2853,13 @@
   }
 
   onMounted(() => {
+    mobileQuery.addEventListener("change", syncMobileViewport);
     void loadAppConfig();
     void initialize();
+  });
+
+  onBeforeUnmount(() => {
+    mobileQuery.removeEventListener("change", syncMobileViewport);
   });
 
   useBackHandler(

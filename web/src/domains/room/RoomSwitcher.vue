@@ -6,7 +6,6 @@
         ref="mobilePicker"
         :rooms="rooms"
         :active-room-id="activeRoomId"
-        :current-channel-name="mobileNav.currentChannelName.value"
         :has-activity="roomHasActivity"
         @create="startCreate"
         @edit="startEdit"
@@ -254,7 +253,6 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
   import { useStoredOrder } from "@/composables/useStoredOrder";
-  import { useMobileNavigation } from "@/domains/room/mobileNavigation";
   import MobileRoomPicker from "@/domains/room/MobileRoomPicker.vue";
   import {
     countUnreadProjects,
@@ -277,7 +275,6 @@
   const { t } = useI18n();
   const route = useRoute();
   const router = useRouter();
-  const mobileNav = useMobileNavigation();
   const roomNavigation = ref<HTMLElement>();
   const mobilePicker = ref<InstanceType<typeof MobileRoomPicker>>();
   const searchInput = ref<InstanceType<typeof AppInput>>();
