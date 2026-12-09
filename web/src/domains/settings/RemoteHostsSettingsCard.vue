@@ -2,13 +2,7 @@
   <section v-if="standalone" :id="sectionId" class="remote-hosts-standalone" tabindex="-1">
     <header class="entity-section-header">
       <h2 class="entity-section-title">{{ t("peers.savedDevices") }}</h2>
-      <button
-        v-if="canAddDevice"
-        type="button"
-        class="remote-text-link"
-        :disabled="loading"
-        @click="openAddDevice"
-      >
+      <button type="button" class="remote-text-link" :disabled="loading" @click="openAddDevice">
         <AppIcon name="plus" />
         <span>{{ t("peers.add") }}</span>
       </button>
@@ -121,13 +115,7 @@
 
   <SettingsCard v-else :title="t('peers.hostsTitle')" :section-id="sectionId">
     <template #actions>
-      <button
-        v-if="canAddDevice"
-        type="button"
-        class="remote-text-link"
-        :disabled="loading"
-        @click="openAddDevice"
-      >
+      <button type="button" class="remote-text-link" :disabled="loading" @click="openAddDevice">
         <AppIcon name="plus" />
         <span>{{ t("peers.add") }}</span>
       </button>
@@ -378,6 +366,7 @@
   import AppLoading from "@/components/AppLoading.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
   import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
+  import { resolveLanDeviceLabel } from "@/domains/remote/remoteDeviceLabel";
   import { buildAuthorizedTarget, verifyRemoteAccess } from "@/domains/remote/remoteNavigation";
   import { probeGatewayReachability } from "@/domains/settings/gatewayPreflight";
   import { parseClientHostInput } from "@/domains/settings/remoteHostValidation";
@@ -441,7 +430,6 @@
   const androidInline = computed(
     () => !isLocalHostManager.value && canManageAndroidGatewaysInline(),
   );
-  const canAddDevice = computed(() => true);
 
   const targets = ref<RemotePeerTargetView[]>([]);
   const loading = ref(false);
@@ -646,11 +634,12 @@
 
     const shellInfo = getAndroidShellInfo();
     const shellGateway = shellInfo?.activeGateway;
-    const lanLabel =
-      remote.lanLabel.value ||
-      shellGateway?.label ||
-      (typeof window !== "undefined" ? window.location.hostname : "") ||
-      t("remoteAccess.lanTitle");
+    const lanLabel = resolveLanDeviceLabel({
+      lanLabel: remote.lanLabel.value,
+      gatewayLabel: shellGateway?.label,
+      hostname: typeof window !== "undefined" ? window.location.hostname : "",
+      fallback: t("remoteAccess.lanTitle"),
+    });
 
     if (androidInline.value && shellInfo?.gateways?.length) {
       const lanGateways = shellInfo.gateways.filter((gw) => gw.origin.startsWith("http://"));
@@ -831,6 +820,20 @@
     }
   }
 
+  async function navigateWithReachabilityCheck(
+    probeOrigin: string,
+    targetUrl: string,
+  ): Promise<boolean> {
+    const check = await probeGatewayReachability(probeOrigin);
+    if (!check.ok) {
+      return false;
+    }
+    if (typeof window !== "undefined") {
+      window.location.assign(targetUrl);
+    }
+    return true;
+  }
+
   async function switchExternalUrl(
     deviceId: string,
     targetOrigin: string,
@@ -839,13 +842,8 @@
     switchingDeviceId.value = deviceId;
     deviceActionError.value = null;
     try {
-      const check = await probeGatewayReachability(targetOrigin);
-      if (!check.ok) {
+      if (!(await navigateWithReachabilityCheck(targetOrigin, targetUrl))) {
         deviceActionError.value = t("gateways.unreachable");
-        return;
-      }
-      if (typeof window !== "undefined") {
-        window.location.assign(targetUrl);
       }
     } finally {
       if (switchingDeviceId.value === deviceId) {
@@ -923,6 +921,46 @@
     void switchToDevice(device);
   }
 
+  async function saveOrSwitchGateInstance(
+    instanceId: string,
+    label: string | undefined,
+    connectNow: boolean,
+  ): Promise<void> {
+    remote.rememberInstance(instanceId, label);
+    if (!connectNow) {
+      clientAddOpen.value = false;
+      toasts.success({ key: "peers.saved" });
+      return;
+    }
+    clientAddBusy.value = true;
+    try {
+      clientAddOpen.value = false;
+      await switchWebGateInstance(instanceId, label);
+    } finally {
+      clientAddBusy.value = false;
+    }
+  }
+
+  function submitAndroidGatewayAdd(origin: string, label: string, connectNow: boolean): void {
+    const result = addAndroidGateway(origin, label, connectNow);
+    if (!result.ok) {
+      clientAddError.value = result.message || mapAndroidError(result.error);
+      return;
+    }
+    androidShellVersion.value++;
+    if (connectNow && result.pending) {
+      clientAddBusy.value = true;
+      startPendingAndroidSwitch({
+        requestId: result.requestId,
+        deviceId: result.gateway?.id,
+        source: "add",
+      });
+      return;
+    }
+    clientAddOpen.value = false;
+    toasts.success({ key: "peers.saved" });
+  }
+
   async function submitClientAdd(connectNow: boolean): Promise<void> {
     if (clientAddBusy.value || pendingAndroidSwitch.value) {
       return;
@@ -944,59 +982,19 @@
         clientAddError.value = t("peers.clientAddLanNeedsFullUrl");
         return;
       }
-      remote.rememberInstance(parsed.instanceId, label || undefined);
-      if (!connectNow) {
-        clientAddOpen.value = false;
-        toasts.success({ key: "peers.saved" });
-        return;
-      }
-      clientAddBusy.value = true;
-      try {
-        clientAddOpen.value = false;
-        await switchWebGateInstance(parsed.instanceId, label || undefined);
-      } finally {
-        clientAddBusy.value = false;
-      }
+      await saveOrSwitchGateInstance(parsed.instanceId, label || undefined, connectNow);
       return;
     }
 
     if (parsed.kind === "gate-link") {
       const normalizedOrigin = parsed.origin.replace(/\/+$/, "");
       if (remote.accessMode.value === "gate" && normalizedOrigin === currentOrigin) {
-        remote.rememberInstance(parsed.instanceId, label || undefined);
-        if (!connectNow) {
-          clientAddOpen.value = false;
-          toasts.success({ key: "peers.saved" });
-          return;
-        }
-        clientAddBusy.value = true;
-        try {
-          clientAddOpen.value = false;
-          await switchWebGateInstance(parsed.instanceId, label || undefined);
-        } finally {
-          clientAddBusy.value = false;
-        }
+        await saveOrSwitchGateInstance(parsed.instanceId, label || undefined, connectNow);
         return;
       }
 
       if (androidInline.value) {
-        const result = addAndroidGateway(normalizedOrigin, label, connectNow);
-        if (!result.ok) {
-          clientAddError.value = result.message || mapAndroidError(result.error);
-          return;
-        }
-        androidShellVersion.value++;
-        if (connectNow && result.pending) {
-          clientAddBusy.value = true;
-          startPendingAndroidSwitch({
-            requestId: result.requestId,
-            deviceId: result.gateway?.id,
-            source: "add",
-          });
-          return;
-        }
-        clientAddOpen.value = false;
-        toasts.success({ key: "peers.saved" });
+        submitAndroidGatewayAdd(normalizedOrigin, label, connectNow);
         return;
       }
 
@@ -1014,14 +1012,10 @@
       }
       clientAddBusy.value = true;
       try {
-        const check = await probeGatewayReachability(normalizedOrigin);
-        if (!check.ok) {
+        if (await navigateWithReachabilityCheck(normalizedOrigin, parsed.url)) {
+          clientAddOpen.value = false;
+        } else {
           clientAddError.value = t("gateways.unreachable");
-          return;
-        }
-        clientAddOpen.value = false;
-        if (typeof window !== "undefined") {
-          window.location.assign(parsed.url);
         }
       } finally {
         clientAddBusy.value = false;
@@ -1031,23 +1025,7 @@
 
     const normalizedLanOrigin = parsed.url.replace(/\/+$/, "");
     if (androidInline.value) {
-      const result = addAndroidGateway(normalizedLanOrigin, label, connectNow);
-      if (!result.ok) {
-        clientAddError.value = result.message || mapAndroidError(result.error);
-        return;
-      }
-      androidShellVersion.value++;
-      if (connectNow && result.pending) {
-        clientAddBusy.value = true;
-        startPendingAndroidSwitch({
-          requestId: result.requestId,
-          deviceId: result.gateway?.id,
-          source: "add",
-        });
-        return;
-      }
-      clientAddOpen.value = false;
-      toasts.success({ key: "peers.saved" });
+      submitAndroidGatewayAdd(normalizedLanOrigin, label, connectNow);
       return;
     }
 
@@ -1073,14 +1051,10 @@
     }
     clientAddBusy.value = true;
     try {
-      const check = await probeGatewayReachability(normalizedLanOrigin);
-      if (!check.ok) {
+      if (await navigateWithReachabilityCheck(normalizedLanOrigin, normalizedLanOrigin)) {
+        clientAddOpen.value = false;
+      } else {
         clientAddError.value = t("gateways.unreachable");
-        return;
-      }
-      clientAddOpen.value = false;
-      if (typeof window !== "undefined") {
-        window.location.assign(normalizedLanOrigin);
       }
     } finally {
       clientAddBusy.value = false;

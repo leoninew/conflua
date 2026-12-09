@@ -48,6 +48,10 @@
   import AppTooltip from "@/components/AppTooltip.vue";
   import { openInstanceSwitcher } from "@/domains/remote/instanceSwitcher";
   import {
+    resolveGateDeviceLabel,
+    resolveLanDeviceLabel,
+  } from "@/domains/remote/remoteDeviceLabel";
+  import {
     canOpenAndroidGatewayManager,
     getAndroidShellInfo,
     isAndroidShell,
@@ -76,17 +80,18 @@
   const modeTag = computed(() => t(`remoteAccess.source.${effectiveMode.value}`));
   const displayLabel = computed(() => {
     if (effectiveMode.value === "lan") {
-      return (
-        remote.lanLabel.value ||
-        shellInfo.value?.activeGateway?.label ||
-        (typeof window !== "undefined" ? window.location.hostname : "") ||
-        t("remoteAccess.lanTitle")
-      );
+      return resolveLanDeviceLabel({
+        lanLabel: remote.lanLabel.value,
+        gatewayLabel: shellInfo.value?.activeGateway?.label,
+        hostname: typeof window !== "undefined" ? window.location.hostname : "",
+        fallback: t("remoteAccess.lanTitle"),
+      });
     }
-    const knownLabel = remote.knownInstances.value.find(
-      (entry) => entry.instanceId === remote.instanceId.value,
-    )?.label;
-    return knownLabel || remote.instanceId.value || t("remote.selectInstance");
+    return resolveGateDeviceLabel({
+      knownInstances: remote.knownInstances.value,
+      instanceId: remote.instanceId.value,
+      fallback: t("remote.selectInstance"),
+    });
   });
   const canSwitchDevice = computed(() => effectiveMode.value === "gate");
   const useAndroidGatewayFallback = computed(

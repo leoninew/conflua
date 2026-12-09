@@ -224,11 +224,6 @@
 </script>
 
 <style scoped>
-  .desktop-peer-menubar.is-header-icon {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-  }
   .desktop-peer-header-trigger {
     flex: none;
     width: 32px;

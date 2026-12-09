@@ -711,6 +711,10 @@
     return shellInfo.value?.activeGateway?.id === gw.id;
   }
 
+  function buildGateAccessUrl(baseUrl: string, instanceId: string): string {
+    return `${baseUrl.replace(/\/+$/, "")}/remote/pair?instance=${encodeURIComponent(instanceId)}`;
+  }
+
   function pcGatewayAccessUrl(gw: RemoteGatewayItem): string | null {
     const config = bridge.snapshot.value?.config;
     if (!config) {
@@ -720,10 +724,7 @@
     if (config.gateUrl.replace(/\/+$/, "") === base && config.pairingUrl) {
       return config.pairingUrl;
     }
-    if (!config.instanceId) {
-      return null;
-    }
-    return `${base}/remote/pair?instance=${encodeURIComponent(config.instanceId)}`;
+    return config.instanceId ? buildGateAccessUrl(base, config.instanceId) : null;
   }
 
   function androidGatewayAccessUrl(gw: AndroidShellGatewayItem): string | null {
@@ -732,7 +733,7 @@
     }
     const base = gw.origin.replace(/\/+$/, "");
     if (remote.accessMode.value === "gate" && remote.instanceId.value) {
-      return `${base}/remote/pair?instance=${encodeURIComponent(remote.instanceId.value)}`;
+      return buildGateAccessUrl(base, remote.instanceId.value);
     }
     if (remote.accessMode.value === "lan") {
       return base;
@@ -1140,29 +1141,6 @@
     gap: 10px;
     scroll-margin-block-start: 16px;
     outline: none;
-  }
-  .remote-subblock-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .remote-subblock-title-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .remote-subblock-header h3 {
-    margin: 0;
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    font-weight: 600;
-  }
-  .remote-subblock-divider {
-    margin: 2px 0;
-    border: 0;
-    border-top: 1px solid hsl(var(--border));
   }
   .entity-card-list {
     display: grid;

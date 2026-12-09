@@ -43,7 +43,12 @@
           >
             <AppIcon :name="themeIcons[preferences.theme]" />{{ t("settings.appearance") }}
           </DropdownMenuItem>
-          <DropdownMenuItem v-if="sessionReady" class="room-menu-action" @select="openSettings">
+          <DropdownMenuItem
+            v-if="sessionReady"
+            class="room-menu-action"
+            :disabled="settingsDisabled"
+            @select="openSettings"
+          >
             <AppIcon name="settings" />{{ t("settings.title") }}
           </DropdownMenuItem>
           <DropdownMenuItem v-if="hostSwitchAction" class="room-menu-action" @select="switchServer">
@@ -161,6 +166,7 @@
   const toasts = useToastsStore();
   const remote = useRemoteContext();
   const peerSwitcher = useOptionalDesktopPeerSwitcher();
+  const settingsDisabled = computed(() => Boolean(activePeer.value));
   const hostSwitchAction = computed(() =>
     resolveAppMenuHostSwitchAction({
       isAndroidShell: canOpenAndroidGatewayManager(),
@@ -258,7 +264,7 @@
 
   function openSettings(): void {
     closeMenu();
-    if (route.name === "preferences") {
+    if (settingsDisabled.value || route.name === "preferences") {
       return;
     }
     void router.push({

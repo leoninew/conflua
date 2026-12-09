@@ -740,6 +740,10 @@
 .room-menu-action[data-highlighted] {
   background: hsl(var(--foreground) / 0.06);
 }
+.room-menu-action[data-disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .room-menu-action svg {
   width: 16px;
   height: 16px;

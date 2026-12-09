@@ -125,6 +125,10 @@
   import { provideDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import { resolveAppMenuHostSwitchAction } from "@/domains/remote/hostSwitchEntry";
   import { closeInstanceSwitcher } from "@/domains/remote/instanceSwitcher";
+  import {
+    resolveGateDeviceLabel,
+    resolveLanDeviceLabel,
+  } from "@/domains/remote/remoteDeviceLabel";
   import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
   import RemoteInstanceDialog from "@/domains/remote/RemoteInstanceDialog.vue";
   import {
@@ -229,20 +233,19 @@
       return activePeer.value.label;
     }
     if (remote.accessMode.value === "lan") {
-      const shellGateway = getAndroidShellInfo()?.activeGateway;
-      return (
-        remote.lanLabel.value ||
-        shellGateway?.label ||
-        (typeof window !== "undefined" ? window.location.hostname : "") ||
-        remote.instanceId.value ||
-        t("remoteAccess.lanTitle")
-      );
+      return resolveLanDeviceLabel({
+        lanLabel: remote.lanLabel.value,
+        gatewayLabel: getAndroidShellInfo()?.activeGateway?.label,
+        hostname: typeof window !== "undefined" ? window.location.hostname : "",
+        instanceId: remote.instanceId.value,
+        fallback: t("remoteAccess.lanTitle"),
+      });
     }
     if (remote.accessMode.value === "gate") {
-      const knownLabel = remote.knownInstances.value.find(
-        (entry) => entry.instanceId === remote.instanceId.value,
-      )?.label;
-      return knownLabel || remote.instanceId.value || "";
+      return resolveGateDeviceLabel({
+        knownInstances: remote.knownInstances.value,
+        instanceId: remote.instanceId.value,
+      });
     }
     return peerSwitcher.localLabel.value || t("peers.local");
   });
@@ -468,21 +471,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .app-mobile-nav-trigger {
-    position: relative;
-    flex: none;
-    width: 40px;
-    height: 40px;
-  }
-  .app-mobile-nav-dot {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: hsl(var(--new-message));
   }
   .app-navigation-spacer {
     flex: 1 1 auto;
