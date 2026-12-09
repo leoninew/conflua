@@ -1,5 +1,67 @@
 <template>
   <div class="remote-access" tabindex="-1">
+    <SettingsCard
+      v-if="isPcLocal && lan"
+      :title="t('remoteAccess.lanTitle')"
+      section-id="settings-remote-lan"
+    >
+      <template #titleSuffix>
+        <span class="access-status-badge" :data-status="lan.status">
+          {{ t(`remoteAccess.status.${lan.status}`) }}
+        </span>
+      </template>
+      <template #actions>
+        <button
+          type="button"
+          class="remote-text-link"
+          :disabled="busy || refreshingAdapters"
+          @click="refreshAdapters"
+        >
+          {{ t("remoteAccess.refreshAdapters") }}
+        </button>
+      </template>
+
+      <div class="remote-section">
+        <form class="lan-controls-row" novalidate @submit.prevent="flushPortSave">
+          <AppSelect
+            id="remote-lan-host"
+            :label="t('remoteAccess.lanHost')"
+            :placeholder="t('remoteAccess.selectHost')"
+            :model-value="lan.enabled && lan.selectedHost ? lan.selectedHost : NO_HOST"
+            :options="hostOptions"
+            :disabled="busy || !lan.addresses.length"
+            @update:model-value="chooseHost"
+          />
+          <div class="setup-field">
+            <label for="remote-lan-port">{{ t("remoteAccess.lanPort") }}</label>
+            <div class="lan-port-row">
+              <AppInput
+                id="remote-lan-port"
+                v-model="lanPort"
+                inputmode="numeric"
+                :disabled="busy"
+                :clear-label="t('remoteAccess.clear')"
+                :invalid="Boolean(errors.port)"
+                :aria-describedby="errors.port ? 'remote-port-error' : undefined"
+                @update:model-value="schedulePortSave"
+                @blur="flushPortSave"
+              />
+              <RemoteLinkActions
+                v-if="lanUrl"
+                :url="lanUrl"
+                :copied="copied === lanUrl"
+                @copy="copyLink(lanUrl)"
+              />
+            </div>
+          </div>
+        </form>
+        <p v-if="errors.port" id="remote-port-error" class="field-error" role="alert">
+          {{ errors.port }}
+        </p>
+        <p v-if="lan.lastError" class="field-error" role="alert">{{ lan.lastError }}</p>
+      </div>
+    </SettingsCard>
+
     <SettingsCard :title="t('gateways.title')" :section-id="sectionId">
       <template #actions>
         <AppButton
@@ -20,7 +82,7 @@
         </AppButton>
       </template>
 
-      <div v-if="isPcLocal" class="remote-section remote-inbound-stack">
+      <div v-if="isPcLocal" class="remote-section">
         <AppLoading v-if="!bridge.snapshot.value">{{ t("common.loading") }}</AppLoading>
         <template v-else>
           <section id="settings-remote-gate" class="remote-subblock" tabindex="-1">
@@ -29,7 +91,7 @@
               <li
                 v-for="gw in pcGateways"
                 :key="gw.id"
-                class="entity-card entity-card-pc"
+                class="entity-card"
                 :class="{ 'is-active': isPcGatewayActive(gw) }"
               >
                 <button
@@ -56,30 +118,6 @@
                   </span>
                 </button>
                 <div class="entity-card-actions">
-                  <RemoteLinkActions
-                    v-if="isPcGatewayActive(gw) && gateUrlForPairing"
-                    :url="gateUrlForPairing"
-                    :copied="copied === gateUrlForPairing"
-                    @copy="copyLink(gateUrlForPairing)"
-                  />
-                  <button
-                    v-if="isPcGatewayActive(gw)"
-                    type="button"
-                    class="remote-text-link"
-                    :disabled="busy"
-                    @click.stop="disablePcGateway"
-                  >
-                    {{ t("gateways.disable") }}
-                  </button>
-                  <button
-                    v-else
-                    type="button"
-                    class="remote-text-link"
-                    :disabled="busy"
-                    @click.stop="selectPcGateway(gw)"
-                  >
-                    {{ t("gateways.enable") }}
-                  </button>
                   <DropdownMenuRoot :modal="false">
                     <DropdownMenuTrigger as-child>
                       <button
@@ -103,6 +141,22 @@
                         :collision-padding="12"
                       >
                         <DropdownMenuItem
+                          v-if="isPcGatewayActive(gw)"
+                          class="room-menu-action"
+                          :disabled="busy"
+                          @select="selectPcGateway(gw)"
+                        >
+                          <AppIcon name="refresh" />{{ t("gateways.refresh") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          v-if="isPcGatewayActive(gw)"
+                          class="room-menu-action"
+                          :disabled="busy"
+                          @select="disablePcGateway"
+                        >
+                          <AppIcon name="close" />{{ t("gateways.disable") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
                           class="room-menu-action"
                           :disabled="busy"
                           @select="startRename({ id: gw.id, label: gw.label, source: 'pc' })"
@@ -125,64 +179,6 @@
             <p v-if="bridge.snapshot.value.lastError" class="field-error" role="alert">
               {{ bridge.snapshot.value.lastError }}
             </p>
-          </section>
-
-          <hr v-if="lan" class="remote-subblock-divider" />
-
-          <section v-if="lan" id="settings-remote-lan" class="remote-subblock" tabindex="-1">
-            <header class="remote-subblock-header">
-              <div class="remote-subblock-title-row">
-                <h3>{{ t("remoteAccess.lanTitle") }}</h3>
-                <span class="access-status-badge" :data-status="lan.status">
-                  {{ t(`remoteAccess.status.${lan.status}`) }}
-                </span>
-              </div>
-              <button
-                type="button"
-                class="remote-text-link"
-                :disabled="busy || refreshingAdapters"
-                @click="refreshAdapters"
-              >
-                {{ t("remoteAccess.refreshAdapters") }}
-              </button>
-            </header>
-            <form class="lan-controls-row" novalidate @submit.prevent="flushPortSave">
-              <AppSelect
-                id="remote-lan-host"
-                :label="t('remoteAccess.lanHost')"
-                :placeholder="t('remoteAccess.selectHost')"
-                :model-value="lan.enabled && lan.selectedHost ? lan.selectedHost : NO_HOST"
-                :options="hostOptions"
-                :disabled="busy || !lan.addresses.length"
-                @update:model-value="chooseHost"
-              />
-              <div class="setup-field">
-                <label for="remote-lan-port">{{ t("remoteAccess.lanPort") }}</label>
-                <div class="lan-port-row">
-                  <AppInput
-                    id="remote-lan-port"
-                    v-model="lanPort"
-                    inputmode="numeric"
-                    :disabled="busy"
-                    :clear-label="t('remoteAccess.clear')"
-                    :invalid="Boolean(errors.port)"
-                    :aria-describedby="errors.port ? 'remote-port-error' : undefined"
-                    @update:model-value="schedulePortSave"
-                    @blur="flushPortSave"
-                  />
-                  <RemoteLinkActions
-                    v-if="lanUrl"
-                    :url="lanUrl"
-                    :copied="copied === lanUrl"
-                    @copy="copyLink(lanUrl)"
-                  />
-                </div>
-              </div>
-            </form>
-            <p v-if="errors.port" id="remote-port-error" class="field-error" role="alert">
-              {{ errors.port }}
-            </p>
-            <p v-if="lan.lastError" class="field-error" role="alert">{{ lan.lastError }}</p>
           </section>
         </template>
       </div>
@@ -251,6 +247,14 @@
                     :side-offset="4"
                     :collision-padding="12"
                   >
+                    <DropdownMenuItem
+                      v-if="isAndroidGatewayActive(gw)"
+                      class="room-menu-action"
+                      :disabled="busy || Boolean(pendingSwitch)"
+                      @select="refreshAndroidGateway"
+                    >
+                      <AppIcon name="refresh" />{{ t("gateways.refresh") }}
+                    </DropdownMenuItem>
                     <DropdownMenuItem
                       class="room-menu-action"
                       :disabled="busy || Boolean(pendingSwitch)"
@@ -478,6 +482,7 @@
     getAndroidShellInfo,
     isAndroidShell,
     openAndroidGatewayManager,
+    reloadAndroidGateway,
     removeAndroidGateway,
     renameAndroidGateway,
     selectAndroidGateway,
@@ -609,7 +614,6 @@
     }
     return lan.value.pairingUrl.replace(/\/+$/, "");
   });
-  const gateUrlForPairing = computed(() => bridge.snapshot.value?.config.pairingUrl || null);
 
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   let portSaveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -757,6 +761,13 @@
 
   function disablePcGateway(): void {
     void run(() => bridge.setEnabled(false));
+  }
+
+  function refreshAndroidGateway(): void {
+    if (busy.value || pendingSwitch.value) {
+      return;
+    }
+    reloadAndroidGateway();
   }
 
   function handleAndroidGatewayRowClick(gw: AndroidShellGatewayItem): void {
@@ -1314,12 +1325,6 @@
     }
     .lan-port-row {
       grid-template-columns: minmax(0, 7.5rem) auto;
-    }
-    .entity-card-pc {
-      flex-wrap: wrap;
-    }
-    .entity-card-pc .entity-card-actions {
-      margin-inline-start: auto;
     }
   }
 </style>

@@ -118,7 +118,8 @@ export function parseClientHostInput(raw: string): ParsedClientHostInput | null 
   if (!trimmed) {
     return null;
   }
-  const lan = parseRemotePeerAddress("lan", trimmed);
+  const lanCandidate = trimmed.replace(/\/static\/?$/i, "");
+  const lan = parseRemotePeerAddress("lan", lanCandidate);
   if (lan && lan.mode === "lan") {
     return { kind: "lan", url: lan.baseUrl };
   }

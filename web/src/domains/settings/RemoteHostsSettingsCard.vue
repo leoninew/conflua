@@ -295,7 +295,7 @@
     :busy="clientAddBusy"
     @close="closeClientAdd"
   >
-    <form class="setup-form" novalidate @submit.prevent="submitClientAdd">
+    <form class="setup-form" novalidate @submit.prevent="submitClientAdd(true)">
       <div class="setup-field">
         <label for="client-add-host-input">{{ t("peers.clientAddInputLabel") }}</label>
         <AppInput
@@ -325,6 +325,14 @@
       <footer class="dialog-actions">
         <AppButton variant="secondary" :disabled="clientAddBusy" @click="closeClientAdd">
           {{ t("common.cancel") }}
+        </AppButton>
+        <AppButton
+          type="button"
+          variant="secondary"
+          :disabled="clientAddBusy"
+          @click="submitClientAdd(false)"
+        >
+          {{ t("peers.save") }}
         </AppButton>
         <AppButton
           type="submit"
@@ -359,14 +367,20 @@
   import AppSpinner from "@/components/AppSpinner.vue";
   import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import { buildAuthorizedTarget, verifyRemoteAccess } from "@/domains/remote/remoteNavigation";
+  import { probeGatewayReachability } from "@/domains/settings/gatewayPreflight";
   import { parseClientHostInput } from "@/domains/settings/remoteHostValidation";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import { describeApiError } from "@/services/api";
   import {
+    addAndroidGateway,
     canManageAndroidGatewaysInline,
     getAndroidShellInfo,
+    removeAndroidGateway,
     renameAndroidGateway,
+    selectAndroidGateway,
+    subscribeAndroidGatewaySwitchResult,
+    type AndroidGatewaySwitchResultDetail,
   } from "@/services/capacitorShell";
   import { activePeer, useRemoteContext } from "@/services/remoteContext";
   import {
@@ -387,10 +401,12 @@
     canRename: boolean;
     canRemove: boolean;
     removeDisabled: boolean;
-    source: "local-self" | "local-peer" | "web-gate" | "web-lan";
+    source: "local-self" | "local-peer" | "web-gate" | "web-lan" | "android-lan" | "saved-link";
     peer?: RemotePeerTargetView;
     instanceId?: string;
     androidGatewayId?: string;
+    targetUrl?: string;
+    targetOrigin?: string;
   }
 
   const props = withDefaults(
@@ -410,10 +426,10 @@
   const toasts = useToastsStore();
 
   const isLocalHostManager = computed(() => peerSwitcher.available.value);
-  const canAddDevice = computed(
-    () => isLocalHostManager.value || remote.accessMode.value === "gate",
+  const androidInline = computed(
+    () => !isLocalHostManager.value && canManageAndroidGatewaysInline(),
   );
-  const showModeBadge = computed(() => isLocalHostManager.value);
+  const canAddDevice = computed(() => true);
 
   const targets = ref<RemotePeerTargetView[]>([]);
   const loading = ref(false);
@@ -421,6 +437,15 @@
   const deviceActionError = ref<string | null>(null);
   const switchingDeviceId = ref<string | null>(null);
   const androidShellVersion = ref(0);
+
+  interface PendingAndroidSwitch {
+    requestId?: string;
+    deviceId?: string;
+    source: "select" | "add";
+  }
+
+  const pendingAndroidSwitch = ref<PendingAndroidSwitch | null>(null);
+  let pendingAndroidSwitchTimer: ReturnType<typeof setTimeout> | undefined;
 
   const renamingDevice = ref<UnifiedDeviceRow | null>(null);
   const renameDraft = ref("");
@@ -439,6 +464,77 @@
 
   let activeRequest: AbortController | undefined;
   const switchController = new AbortController();
+
+  function clearPendingAndroidSwitch(): void {
+    pendingAndroidSwitch.value = null;
+    if (pendingAndroidSwitchTimer !== undefined) {
+      clearTimeout(pendingAndroidSwitchTimer);
+      pendingAndroidSwitchTimer = undefined;
+    }
+  }
+
+  function mapAndroidError(code: string | undefined): string {
+    if (code === "cannot_remove_active") {
+      return t("peers.cannotRemoveActive");
+    }
+    if (code === "gateway_timeout") {
+      return t("gateways.timeout");
+    }
+    if (code === "gateway_ssl_error") {
+      return t("gateways.sslError");
+    }
+    if (code === "local_network_permission_denied") {
+      return t("gateways.localNetworkPermissionDenied");
+    }
+    if (code === "gateway_unreachable" || code === "gateway_http_error") {
+      return t("gateways.unreachable");
+    }
+    return t("peers.failed");
+  }
+
+  function startPendingAndroidSwitch(next: PendingAndroidSwitch): void {
+    clearPendingAndroidSwitch();
+    pendingAndroidSwitch.value = next;
+    pendingAndroidSwitchTimer = setTimeout(() => {
+      const current = pendingAndroidSwitch.value;
+      clearPendingAndroidSwitch();
+      if (current?.source === "add") {
+        clientAddBusy.value = false;
+        clientAddError.value = t("gateways.unreachable");
+      } else if (current) {
+        switchingDeviceId.value = null;
+        deviceActionError.value = t("gateways.unreachable");
+      }
+    }, 15_000);
+  }
+
+  function handleAndroidSwitchResult(detail: AndroidGatewaySwitchResultDetail): void {
+    const current = pendingAndroidSwitch.value;
+    if (!current) {
+      return;
+    }
+    if (current.requestId && detail.requestId && detail.requestId !== current.requestId) {
+      return;
+    }
+    clearPendingAndroidSwitch();
+    androidShellVersion.value++;
+    if (detail.ok) {
+      clientAddBusy.value = false;
+      clientAddOpen.value = false;
+      switchingDeviceId.value = null;
+      return;
+    }
+    const message = detail.message || mapAndroidError(detail.error);
+    if (current.source === "add") {
+      clientAddBusy.value = false;
+      clientAddError.value = message;
+    } else {
+      switchingDeviceId.value = null;
+      deviceActionError.value = message;
+    }
+  }
+
+  const unsubscribeAndroidSwitch = subscribeAndroidGatewaySwitchResult(handleAndroidSwitchResult);
 
   function formatPeerAddress(peer: RemotePeerTargetView): string {
     if (peer.mode === "gate" && peer.instanceId) {
@@ -496,10 +592,9 @@
       return [localSelf, ...peerRows];
     }
 
-    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    const origin = typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
     if (remote.accessMode.value === "gate") {
-      const records = remote.knownInstances.value;
-      return records.map((item) => {
+      const gateRows: UnifiedDeviceRow[] = remote.knownInstances.value.map((item) => {
         const isCurrent = item.instanceId === remote.instanceId.value;
         return {
           id: item.instanceId,
@@ -515,29 +610,116 @@
           instanceId: item.instanceId,
         };
       });
+      const extraSaved: UnifiedDeviceRow[] = remote.savedConnections.value
+        .filter((item) => !(item.mode === "gate" && item.origin === origin))
+        .map((item) => ({
+          id: item.id,
+          label: item.label,
+          mode: item.mode,
+          address:
+            item.mode === "gate" && item.instanceId
+              ? `${item.origin} · ${item.instanceId}`
+              : item.origin,
+          isCurrent: false,
+          canSwitch: true,
+          canRename: true,
+          canRemove: true,
+          removeDisabled: false,
+          source: "saved-link",
+          targetUrl: item.url,
+          targetOrigin: item.origin,
+        }));
+      return [...gateRows, ...extraSaved];
     }
 
-    const shellGateway = getAndroidShellInfo()?.activeGateway;
+    const shellInfo = getAndroidShellInfo();
+    const shellGateway = shellInfo?.activeGateway;
     const lanLabel =
       remote.lanLabel.value ||
       shellGateway?.label ||
       (typeof window !== "undefined" ? window.location.hostname : "") ||
       t("remoteAccess.lanTitle");
-    return [
-      {
-        id: remote.instanceId.value || "lan-current",
-        label: lanLabel,
-        mode: "lan",
-        address: origin,
-        isCurrent: true,
-        canSwitch: false,
+
+    if (androidInline.value && shellInfo?.gateways?.length) {
+      const lanGateways = shellInfo.gateways.filter((gw) => gw.origin.startsWith("http://"));
+      const rows: UnifiedDeviceRow[] = lanGateways.map((gw) => {
+        const normalizedOrigin = gw.origin.replace(/\/+$/, "");
+        const isCurrent = gw.id === shellGateway?.id || normalizedOrigin === origin;
+        return {
+          id: gw.id,
+          label: isCurrent ? lanLabel : gw.label || gw.origin,
+          mode: "lan",
+          address: gw.origin,
+          isCurrent,
+          canSwitch: !isCurrent,
+          canRename: true,
+          canRemove: true,
+          removeDisabled: isCurrent,
+          source: "android-lan",
+          androidGatewayId: gw.id,
+          targetOrigin: normalizedOrigin,
+          targetUrl: normalizedOrigin,
+        };
+      });
+      if (!rows.some((row) => row.isCurrent)) {
+        rows.unshift({
+          id: remote.instanceId.value || "lan-current",
+          label: lanLabel,
+          mode: "lan",
+          address: origin,
+          isCurrent: true,
+          canSwitch: false,
+          canRename: true,
+          canRemove: true,
+          removeDisabled: true,
+          source: "web-lan",
+          androidGatewayId: shellGateway?.id,
+        });
+      }
+      return rows;
+    }
+
+    const currentLanRow: UnifiedDeviceRow = {
+      id: remote.instanceId.value || "lan-current",
+      label: lanLabel,
+      mode: "lan",
+      address: origin,
+      isCurrent: true,
+      canSwitch: false,
+      canRename: true,
+      canRemove: true,
+      removeDisabled: true,
+      source: "web-lan",
+      androidGatewayId: shellGateway?.id,
+    };
+    const savedRows: UnifiedDeviceRow[] = remote.savedConnections.value
+      .filter((item) => !(item.mode === "lan" && item.origin === origin))
+      .map((item) => ({
+        id: item.id,
+        label: item.label,
+        mode: item.mode,
+        address:
+          item.mode === "gate" && item.instanceId
+            ? `${item.origin} · ${item.instanceId}`
+            : item.origin,
+        isCurrent: false,
+        canSwitch: true,
         canRename: true,
         canRemove: true,
-        removeDisabled: true,
-        source: "web-lan",
-        androidGatewayId: shellGateway?.id,
-      },
-    ];
+        removeDisabled: false,
+        source: "saved-link",
+        targetUrl: item.url,
+        targetOrigin: item.origin,
+      }));
+    return [currentLanRow, ...savedRows];
+  });
+
+  const showModeBadge = computed(() => {
+    if (isLocalHostManager.value) {
+      return true;
+    }
+    const modes = new Set(unifiedDevices.value.map((device) => device.mode));
+    return modes.size > 1;
   });
 
   async function loadPeers(): Promise<void> {
@@ -637,8 +819,31 @@
     }
   }
 
+  async function switchExternalUrl(
+    deviceId: string,
+    targetOrigin: string,
+    targetUrl: string,
+  ): Promise<void> {
+    switchingDeviceId.value = deviceId;
+    deviceActionError.value = null;
+    try {
+      const check = await probeGatewayReachability(targetOrigin);
+      if (!check.ok) {
+        deviceActionError.value = t("gateways.unreachable");
+        return;
+      }
+      if (typeof window !== "undefined") {
+        window.location.assign(targetUrl);
+      }
+    } finally {
+      if (switchingDeviceId.value === deviceId) {
+        switchingDeviceId.value = null;
+      }
+    }
+  }
+
   async function switchToDevice(device: UnifiedDeviceRow): Promise<void> {
-    if (!device.canSwitch || switchingDeviceId.value) {
+    if (!device.canSwitch || switchingDeviceId.value || pendingAndroidSwitch.value) {
       return;
     }
     deviceActionError.value = null;
@@ -652,42 +857,219 @@
     }
     if (device.source === "web-gate" && device.instanceId) {
       await switchWebGateInstance(device.instanceId, device.label);
+      return;
+    }
+    if (device.source === "android-lan" && device.androidGatewayId) {
+      switchingDeviceId.value = device.id;
+      const result = selectAndroidGateway(device.androidGatewayId);
+      if (!result.ok) {
+        switchingDeviceId.value = null;
+        deviceActionError.value = result.message || mapAndroidError(result.error);
+        return;
+      }
+      androidShellVersion.value++;
+      if (result.pending) {
+        startPendingAndroidSwitch({
+          requestId: result.requestId,
+          deviceId: device.id,
+          source: "select",
+        });
+        return;
+      }
+      switchingDeviceId.value = null;
+      return;
+    }
+    if (device.source === "saved-link" && device.targetOrigin && device.targetUrl) {
+      if (androidInline.value) {
+        switchingDeviceId.value = device.id;
+        const result = addAndroidGateway(device.targetOrigin, device.label, true);
+        if (!result.ok) {
+          switchingDeviceId.value = null;
+          deviceActionError.value = result.message || mapAndroidError(result.error);
+          return;
+        }
+        androidShellVersion.value++;
+        if (result.pending) {
+          startPendingAndroidSwitch({
+            requestId: result.requestId,
+            deviceId: device.id,
+            source: "select",
+          });
+          return;
+        }
+        switchingDeviceId.value = null;
+        return;
+      }
+      await switchExternalUrl(device.id, device.targetOrigin, device.targetUrl);
     }
   }
 
   function handleDeviceRowClick(device: UnifiedDeviceRow): void {
-    if (!device.canSwitch || switchingDeviceId.value) {
+    if (!device.canSwitch || switchingDeviceId.value || pendingAndroidSwitch.value) {
       return;
     }
     void switchToDevice(device);
   }
 
-  async function submitClientAdd(): Promise<void> {
-    if (clientAddBusy.value) {
+  async function submitClientAdd(connectNow: boolean): Promise<void> {
+    if (clientAddBusy.value || pendingAndroidSwitch.value) {
       return;
     }
     clientAddError.value = null;
     const raw = clientAddInput.value.trim();
     const label = clientAddLabel.value.trim();
     const parsed = parseClientHostInput(raw);
-    if (!parsed || parsed.kind === "lan") {
+    if (!parsed) {
       clientAddError.value = t("peers.clientAddInvalid");
       return;
     }
 
-    clientAddBusy.value = true;
-    try {
-      if (parsed.kind === "gate-link") {
-        if (typeof window !== "undefined" && parsed.origin !== window.location.origin) {
-          window.location.assign(parsed.url);
+    const currentOrigin =
+      typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
+
+    if (parsed.kind === "instance-id") {
+      if (remote.accessMode.value !== "gate") {
+        clientAddError.value = t("peers.clientAddLanNeedsFullUrl");
+        return;
+      }
+      remote.rememberInstance(parsed.instanceId, label || undefined);
+      if (!connectNow) {
+        clientAddOpen.value = false;
+        toasts.success({ key: "peers.saved" });
+        return;
+      }
+      clientAddBusy.value = true;
+      try {
+        clientAddOpen.value = false;
+        await switchWebGateInstance(parsed.instanceId, label || undefined);
+      } finally {
+        clientAddBusy.value = false;
+      }
+      return;
+    }
+
+    if (parsed.kind === "gate-link") {
+      const normalizedOrigin = parsed.origin.replace(/\/+$/, "");
+      if (remote.accessMode.value === "gate" && normalizedOrigin === currentOrigin) {
+        remote.rememberInstance(parsed.instanceId, label || undefined);
+        if (!connectNow) {
+          clientAddOpen.value = false;
+          toasts.success({ key: "peers.saved" });
+          return;
+        }
+        clientAddBusy.value = true;
+        try {
+          clientAddOpen.value = false;
+          await switchWebGateInstance(parsed.instanceId, label || undefined);
+        } finally {
+          clientAddBusy.value = false;
+        }
+        return;
+      }
+
+      if (androidInline.value) {
+        const result = addAndroidGateway(normalizedOrigin, label, connectNow);
+        if (!result.ok) {
+          clientAddError.value = result.message || mapAndroidError(result.error);
+          return;
+        }
+        androidShellVersion.value++;
+        if (connectNow && result.pending) {
+          clientAddBusy.value = true;
+          startPendingAndroidSwitch({
+            requestId: result.requestId,
+            deviceId: result.gateway?.id,
+            source: "add",
+          });
           return;
         }
         clientAddOpen.value = false;
-        await switchWebGateInstance(parsed.instanceId, label || undefined);
+        toasts.success({ key: "peers.saved" });
+        return;
+      }
+
+      remote.rememberSavedConnection({
+        mode: "gate",
+        url: parsed.url,
+        origin: normalizedOrigin,
+        instanceId: parsed.instanceId,
+        label: label || undefined,
+      });
+      if (!connectNow) {
+        clientAddOpen.value = false;
+        toasts.success({ key: "peers.saved" });
+        return;
+      }
+      clientAddBusy.value = true;
+      try {
+        const check = await probeGatewayReachability(normalizedOrigin);
+        if (!check.ok) {
+          clientAddError.value = t("gateways.unreachable");
+          return;
+        }
+        clientAddOpen.value = false;
+        if (typeof window !== "undefined") {
+          window.location.assign(parsed.url);
+        }
+      } finally {
+        clientAddBusy.value = false;
+      }
+      return;
+    }
+
+    const normalizedLanOrigin = parsed.url.replace(/\/+$/, "");
+    if (androidInline.value) {
+      const result = addAndroidGateway(normalizedLanOrigin, label, connectNow);
+      if (!result.ok) {
+        clientAddError.value = result.message || mapAndroidError(result.error);
+        return;
+      }
+      androidShellVersion.value++;
+      if (connectNow && result.pending) {
+        clientAddBusy.value = true;
+        startPendingAndroidSwitch({
+          requestId: result.requestId,
+          deviceId: result.gateway?.id,
+          source: "add",
+        });
         return;
       }
       clientAddOpen.value = false;
-      await switchWebGateInstance(parsed.instanceId, label || undefined);
+      toasts.success({ key: "peers.saved" });
+      return;
+    }
+
+    if (normalizedLanOrigin === currentOrigin) {
+      if (label) {
+        remote.renameLanLabel(label);
+      }
+      clientAddOpen.value = false;
+      toasts.success({ key: "peers.saved" });
+      return;
+    }
+
+    remote.rememberSavedConnection({
+      mode: "lan",
+      url: normalizedLanOrigin,
+      origin: normalizedLanOrigin,
+      label: label || undefined,
+    });
+    if (!connectNow) {
+      clientAddOpen.value = false;
+      toasts.success({ key: "peers.saved" });
+      return;
+    }
+    clientAddBusy.value = true;
+    try {
+      const check = await probeGatewayReachability(normalizedLanOrigin);
+      if (!check.ok) {
+        clientAddError.value = t("gateways.unreachable");
+        return;
+      }
+      clientAddOpen.value = false;
+      if (typeof window !== "undefined") {
+        window.location.assign(normalizedLanOrigin);
+      }
     } finally {
       clientAddBusy.value = false;
     }
@@ -732,6 +1114,16 @@
         peerSwitcher.notifyPeersChanged();
       } else if (target.source === "web-gate" && target.instanceId) {
         remote.rememberInstance(target.instanceId, nextLabel);
+      } else if (target.source === "android-lan" && target.androidGatewayId) {
+        const result = renameAndroidGateway(target.androidGatewayId, nextLabel);
+        if (!result.ok) {
+          renameError.value = { key: "peers.failed" };
+          return;
+        }
+        androidShellVersion.value++;
+        if (target.isCurrent) {
+          remote.renameLanLabel(nextLabel);
+        }
       } else if (target.source === "web-lan") {
         if (target.androidGatewayId && canManageAndroidGatewaysInline()) {
           const result = renameAndroidGateway(target.androidGatewayId, nextLabel);
@@ -742,6 +1134,8 @@
           androidShellVersion.value++;
         }
         remote.renameLanLabel(nextLabel);
+      } else if (target.source === "saved-link") {
+        remote.renameSavedConnection(target.id, nextLabel);
       }
       renamingDevice.value = null;
       toasts.success({ key: "peers.renamed" });
@@ -782,6 +1176,15 @@
     try {
       if (target.source === "web-gate" && target.instanceId) {
         remote.forgetInstance(target.instanceId);
+      } else if (target.source === "android-lan" && target.androidGatewayId) {
+        const result = removeAndroidGateway(target.androidGatewayId);
+        if (!result.ok) {
+          removeError.value = result.message || mapAndroidError(result.error);
+          return;
+        }
+        androidShellVersion.value++;
+      } else if (target.source === "saved-link") {
+        remote.forgetSavedConnection(target.id);
       }
       removingDevice.value = null;
     } finally {
@@ -798,6 +1201,8 @@
   );
 
   onScopeDispose(() => {
+    unsubscribeAndroidSwitch();
+    clearPendingAndroidSwitch();
     activeRequest?.abort();
     switchController.abort();
   });

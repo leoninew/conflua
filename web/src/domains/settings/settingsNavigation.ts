@@ -34,7 +34,7 @@ const CONNECTION_MAP: Record<string, { sectionId: string; elementId: string; loc
       localOnly: false,
     },
     "#settings-remote-lan": {
-      sectionId: "remote-gateways",
+      sectionId: "remote-lan",
       elementId: "settings-remote-lan",
       localOnly: true,
     },
@@ -84,7 +84,7 @@ export function resolveSettingsHash(
   const connection = CONNECTION_MAP[hash];
   if (connection) {
     if (!localAccessAvailable && connection.localOnly) {
-      if (connection.sectionId === "remote-gateways") {
+      if (connection.sectionId === "remote-gateways" || connection.sectionId === "remote-lan") {
         return {
           group: "connection",
           sectionId: "remote-gateways",

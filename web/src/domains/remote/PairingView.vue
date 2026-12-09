@@ -89,12 +89,6 @@
           </div>
         </form>
       </template>
-
-      <footer v-if="canOpenAndroidGatewayManager()" class="remote-actions">
-        <AppButton variant="secondary" @click="openAndroidGatewayManager('list')">
-          {{ t("gateways.switchAction") }}
-        </AppButton>
-      </footer>
     </div>
   </section>
 </template>
@@ -114,10 +108,6 @@
   } from "@/domains/remote/remoteNavigation";
   import { ApiClientError, describeApiError } from "@/services/api";
   import { translateMessage } from "@/i18n";
-  import {
-    canOpenAndroidGatewayManager,
-    openAndroidGatewayManager,
-  } from "@/services/capacitorShell";
   import {
     claimPairing,
     createPairing,

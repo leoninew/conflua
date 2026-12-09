@@ -11,6 +11,7 @@ import {
   openAndroidGatewayManager,
   openAndroidServerSwitcher,
   parseAndroidGatewaySwitchResult,
+  reloadAndroidGateway,
   removeAndroidGateway,
   renameAndroidGateway,
   reportAndroidHostLabel,
@@ -234,6 +235,25 @@ describe("Android shell bridge", () => {
     expect(openAndroidGatewayManager("add")).toBe(false);
     expect(open).not.toHaveBeenCalled();
     expect(openGatewayManager).not.toHaveBeenCalled();
+  });
+
+  it("reloads the active Android gateway via native hook or falls back to window.location.reload", () => {
+    const nativeReload = vi.fn();
+    const locationReload = vi.fn();
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: { reloadGateway: nativeReload },
+      location: { reload: locationReload },
+    });
+    expect(reloadAndroidGateway()).toBe(true);
+    expect(nativeReload).toHaveBeenCalledTimes(1);
+    expect(locationReload).not.toHaveBeenCalled();
+
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {},
+      location: { reload: locationReload },
+    });
+    expect(reloadAndroidGateway()).toBe(true);
+    expect(locationReload).toHaveBeenCalledTimes(1);
   });
 
   it("returns false or null when native hooks throw or return malformed JSON", () => {

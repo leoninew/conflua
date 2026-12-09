@@ -116,7 +116,7 @@
   const activeGroup = ref<SettingsGroupId>("general");
   const activeSections = ref<Record<SettingsGroupId, string>>({
     general: "appearance",
-    connection: "remote-gateways",
+    connection: "remote-lan",
     agents: AGENT_RUNTIMES[0].id,
   });
 
@@ -136,6 +136,9 @@
       id: "connection",
       label: "settings.tabConnection",
       items: [
+        ...(remoteAccess.available.value
+          ? [{ id: "remote-lan", label: "remoteAccess.lanTitle" }]
+          : []),
         { id: "remote-gateways", label: "gateways.title" },
         { id: "remote-hosts", label: "peers.hostsTitle" },
         ...(remoteAccess.available.value

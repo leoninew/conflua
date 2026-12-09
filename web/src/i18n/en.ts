@@ -21,6 +21,7 @@ export default {
     addressColumn: "Address",
     enable: "Enable",
     disable: "Disable",
+    refresh: "Refresh",
     cannotDeleteActive:
       "The active gateway cannot be deleted. Disable it or switch to another gateway first.",
     restoreDefault: "Restore default public gateway",
@@ -92,16 +93,19 @@ export default {
       "Enter a valid HTTPS gateway origin without paths, query parameters, or credentials.",
     gateOriginSaved: "Public gateway updated",
     gateOriginRestored: "Restored default public gateway",
-    clientAddInputLabel: "Device ID or pairing link",
-    clientAddInputPlaceholder: "Enter device ID or paste Gate pairing link",
+    clientAddInputLabel: "Device address or ID",
+    clientAddInputPlaceholder: "Enter device ID, Gate pairing link, or LAN URL",
     clientAddAndroidHint:
       "Enter a 4–32 character device ID, or paste a pairing link containing ?instance=... (gateway: {gateOrigin}).",
     clientAddWebHint:
       "Enter a 4–32 character device ID, or paste a pairing link containing ?instance=....",
     clientAddInvalid:
-      "Enter a valid 4–32 character device ID or an HTTPS pairing link containing ?instance=....",
+      "Enter a valid device ID, an HTTPS pairing link, or a local network URL such as http://192.168.1.10:9082.",
+    clientAddLanNeedsFullUrl:
+      "Connected over LAN. Enter a full local network URL or HTTPS pairing link.",
     clientAddNeedsGateOrigin:
       "Enter an HTTPS public gateway URL above first, or paste a full Gate pairing link.",
+    saved: "Device saved",
     saveAndConnect: "Save & connect",
     name: "Device name",
     optionalName: "Device name (optional)",

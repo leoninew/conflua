@@ -7,6 +7,7 @@ import {
   enableLanMode,
   enableRemoteMode,
   forgetInstance,
+  forgetSavedConnection,
   getActiveInstanceId,
   initializeRemoteContextFromLocation,
   isRemoteAuthorized,
@@ -18,7 +19,9 @@ import {
   onRemoteInstanceChange,
   onRemoteRevoked,
   rememberInstance,
+  rememberSavedConnection,
   renameLanLabel,
+  renameSavedConnection,
   resetRemoteContextForTest,
   resolveRemoteApiUrl,
   selectInstance,
@@ -208,5 +211,53 @@ describe("remoteContext", () => {
     resetRemoteContextForTest();
     enableLanMode("lan-pc-1", "WORK-PC");
     expect(useRemoteContext().lanLabel.value).toBe("Studio Desktop");
+  });
+
+  it("persists, renames, and removes saved client connections without writing during enableLanMode", () => {
+    const local = memoryStorage();
+    vi.stubGlobal("window", {
+      localStorage: local,
+      location: { origin: "http://192.168.1.20:9082", pathname: "/", search: "" },
+    });
+
+    enableLanMode("lan-pc-1", "WORK-PC");
+    expect(local.length).toBe(0);
+
+    const lanItem = rememberSavedConnection({
+      mode: "lan",
+      url: "http://192.168.1.30:9082",
+      origin: "http://192.168.1.30:9082",
+      label: "Lab PC",
+    });
+    const gateItem = rememberSavedConnection({
+      mode: "gate",
+      url: "https://conflua.example.com/remote/pair?instance=office-pc",
+      origin: "https://conflua.example.com",
+      instanceId: "office-pc",
+    });
+
+    expect(lanItem).not.toBeNull();
+    expect(gateItem).not.toBeNull();
+    if (!lanItem || !gateItem) {
+      throw new Error("Expected saved connections to be created");
+    }
+
+    expect(useRemoteContext().savedConnections.value.map((item) => item.id)).toEqual([
+      gateItem.id,
+      lanItem.id,
+    ]);
+    expect(gateItem.label).toBe("office-pc");
+
+    expect(renameSavedConnection(lanItem.id, "  Studio LAN  ")).toBe(true);
+    expect(renameSavedConnection(lanItem.id, "   ")).toBe(false);
+
+    resetRemoteContextForTest();
+    enableLanMode("lan-pc-1", "WORK-PC");
+    expect(
+      useRemoteContext().savedConnections.value.find((item) => item.id === lanItem.id)?.label,
+    ).toBe("Studio LAN");
+
+    forgetSavedConnection(lanItem.id);
+    expect(useRemoteContext().savedConnections.value.map((item) => item.id)).toEqual([gateItem.id]);
   });
 });

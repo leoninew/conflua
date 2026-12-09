@@ -59,6 +59,7 @@ interface AndroidShellBridge {
     connectNow: boolean,
   ) => string | AndroidShellMutationResult;
   selectGateway?: (id: string) => string | AndroidShellMutationResult;
+  reloadGateway?: () => void;
   renameGateway?: (id: string, label: string) => string | AndroidShellMutationResult;
   removeGateway?: (id: string) => string | AndroidShellMutationResult;
   restoreDefaultGateway?: (connectNow: boolean) => string | AndroidShellMutationResult;
@@ -360,6 +361,23 @@ export function selectAndroidGateway(id: string): AndroidShellMutationResult {
   } catch {
     return { ok: false, error: "bridge_error" };
   }
+}
+
+export function reloadAndroidGateway(): boolean {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.reloadGateway === "function") {
+      shell.reloadGateway();
+      return true;
+    }
+  } catch {
+    // Fall back to standard browser reload below.
+  }
+  if (typeof window !== "undefined") {
+    window.location.reload();
+    return true;
+  }
+  return false;
 }
 
 export function renameAndroidGateway(id: string, label: string): AndroidShellMutationResult {

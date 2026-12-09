@@ -39,7 +39,7 @@ describe("resolveSettingsHash", () => {
     });
     expect(resolveSettingsHash("#settings-remote-lan", true)).toEqual({
       group: "connection",
-      sectionId: "remote-gateways",
+      sectionId: "remote-lan",
       elementId: "settings-remote-lan",
     });
     expect(resolveSettingsHash("#settings-remote-gate", true)).toEqual({

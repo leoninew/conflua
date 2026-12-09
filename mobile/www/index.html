@@ -788,6 +788,7 @@
             lanTag: "局域网",
             connecting: "连接中…",
             moreActions: "更多操作",
+            refresh: "刷新",
             rename: "重命名",
             delete: "删除",
             activeCannotDelete: "当前正在使用的网关不可删除",
@@ -824,6 +825,7 @@
             lanTag: "LAN",
             connecting: "Connecting…",
             moreActions: "More actions",
+            refresh: "Refresh",
             rename: "Rename",
             delete: "Remove",
             activeCannotDelete: "The active gateway cannot be removed",
@@ -1114,6 +1116,30 @@
               menu.className = "row-menu";
               menu.setAttribute("role", "menu");
               menu.addEventListener("click", (e) => e.stopPropagation());
+
+              if (active) {
+                const refreshItem = document.createElement("button");
+                refreshItem.type = "button";
+                refreshItem.className = "row-menu-item";
+                refreshItem.setAttribute("role", "menuitem");
+                refreshItem.appendChild(
+                  createSvg([
+                    "M21 12a9 9 0 1 1-2.64-6.36",
+                    "M21 3v6h-6",
+                  ]),
+                );
+                const refreshText = document.createElement("span");
+                refreshText.textContent = t("refresh");
+                refreshItem.appendChild(refreshText);
+                refreshItem.addEventListener("click", () => {
+                  state.openMenuId = null;
+                  state.switchError = null;
+                  renderSwitchErrorBanner();
+                  renderList();
+                  sendAction("/refresh");
+                });
+                menu.appendChild(refreshItem);
+              }
 
               const renameItem = document.createElement("button");
               renameItem.type = "button";

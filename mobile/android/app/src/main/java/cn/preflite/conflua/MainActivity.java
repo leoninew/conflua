@@ -330,6 +330,11 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void reloadGateway() {
+            runOnUiThread(() -> reloadActiveGateway());
+        }
+
+        @JavascriptInterface
         public String renameGateway(String id, String label) {
             if (!profiles.containsId(id)) {
                 return errorJson("not_found");
@@ -753,11 +758,41 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void reloadActiveGateway() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        dismissOfflinePage();
+        if (!networkReady) {
+            recreate();
+            return;
+        }
+        lastRootBackAt = -1;
+        WebView webView = bridge.getWebView();
+        webView.clearCache(true);
+        String target = webView.getUrl();
+        if (target == null || target.isEmpty() || "about:blank".equals(target)) {
+            target = profiles.activeOrigin();
+            loadTimeout.start(target);
+            webView.loadUrl(target);
+            return;
+        }
+        loadTimeout.start(target);
+        webView.reload();
+    }
+
     private void panelAction(String action, Uri url) {
         if (offlinePage == null || isFinishing() || isDestroyed() || action == null) return;
         switch (action) {
             case "/retry" -> {
                 if (failedUrl != null) retryGate();
+            }
+            case "/refresh" -> {
+                if (failedUrl != null) {
+                    retryGate();
+                } else {
+                    reloadActiveGateway();
+                }
             }
             case "/cancel" -> {
                 if (failedUrl == null) dismissOfflinePage();

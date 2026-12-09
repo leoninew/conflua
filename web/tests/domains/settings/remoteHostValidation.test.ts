@@ -68,6 +68,10 @@ describe("remoteHostValidation", () => {
       kind: "lan",
       url: "http://192.168.1.20:9082",
     });
+    expect(parseClientHostInput("http://192.168.1.20:9082/static/")).toEqual({
+      kind: "lan",
+      url: "http://192.168.1.20:9082",
+    });
     expect(
       parseClientHostInput("https://conflua.preflite.cn/remote/pair?instance=pc-home-01"),
     ).toEqual({
