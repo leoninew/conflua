@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  ANDROID_GATEWAY_SWITCH_RESULT_EVENT,
   addAndroidGateway,
   canManageAndroidGatewaysInline,
   canOpenAndroidGatewayManager,
@@ -9,11 +10,13 @@ import {
   isAndroidShell,
   openAndroidGatewayManager,
   openAndroidServerSwitcher,
+  parseAndroidGatewaySwitchResult,
   removeAndroidGateway,
   renameAndroidGateway,
   reportAndroidHostLabel,
   restoreAndroidDefaultGateway,
   selectAndroidGateway,
+  subscribeAndroidGatewaySwitchResult,
   syncAndroidAppearance,
 } from "@/services/capacitorShell";
 
@@ -163,6 +166,59 @@ describe("Android shell bridge", () => {
     });
     expect(restoreAndroidDefaultGateway(false).ok).toBe(true);
     expect(shell.restoreDefaultGateway).toHaveBeenCalledWith(false);
+  });
+
+  it("parses pending async gateway switch responses and subscribes to switch result events", () => {
+    const shell = {
+      selectGateway: vi.fn(() =>
+        JSON.stringify({
+          ok: true,
+          pending: true,
+          requestId: "req-42",
+          gateway: { id: "gw-2", label: "Offline Gate", origin: "https://down.example" },
+        }),
+      ),
+    };
+    const listeners = new Map<string, Set<(event: Event) => void>>();
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: shell,
+      addEventListener: (type: string, fn: (event: Event) => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: (event: Event) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    });
+
+    expect(selectAndroidGateway("gw-2")).toEqual({
+      ok: true,
+      pending: true,
+      requestId: "req-42",
+      gateway: { id: "gw-2", label: "Offline Gate", origin: "https://down.example" },
+    });
+
+    const received: unknown[] = [];
+    const unsubscribe = subscribeAndroidGatewaySwitchResult((detail) => {
+      received.push(detail);
+    });
+    const payload = {
+      requestId: "req-42",
+      id: "gw-2",
+      origin: "https://down.example",
+      ok: false,
+      error: "gateway_timeout",
+      message: "Connection timed out",
+    };
+    for (const handler of listeners.get(ANDROID_GATEWAY_SWITCH_RESULT_EVENT) ?? []) {
+      handler({ detail: payload } as CustomEvent);
+    }
+    expect(received).toEqual([payload]);
+    expect(parseAndroidGatewaySwitchResult(JSON.stringify(payload))).toEqual(payload);
+    expect(parseAndroidGatewaySwitchResult("{bad json")).toBeNull();
+    unsubscribe();
+    expect(listeners.get(ANDROID_GATEWAY_SWITCH_RESULT_EVENT)?.size).toBe(0);
   });
 
   it("ignores an Android hook in a desktop WebView", () => {

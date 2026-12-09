@@ -1,15 +1,19 @@
 <template>
   <MenubarRoot
     class="desktop-peer-menubar"
-    :class="{ 'is-rail': rail }"
+    :class="{ 'is-rail': rail, 'is-header-icon': headerIcon }"
     :aria-label="t('peers.switcher')"
     @update:model-value="refreshMenu"
   >
     <MenubarMenu value="peers">
-      <AppTooltip v-if="rail" :text="triggerTitle">
+      <AppTooltip v-if="rail || headerIcon" :text="triggerTitle">
         <MenubarTrigger
-          class="icon-button room-panel-restore desktop-peer-rail-trigger"
-          :class="{ 'is-remote': Boolean(activePeer) }"
+          class="icon-button desktop-peer-rail-trigger"
+          :class="{
+            'room-panel-restore': rail,
+            'desktop-peer-header-trigger': headerIcon,
+            'is-remote': Boolean(activePeer),
+          }"
           :disabled="connecting"
           :aria-label="`${t('peers.switcher')} · ${activeDisplayName}`"
         >
@@ -33,8 +37,8 @@
       <MenubarPortal :disabled="inDrawer">
         <MenubarContent
           class="room-switcher-menu desktop-peer-menu"
-          :side="rail ? 'right' : 'top'"
-          :align="rail ? 'end' : 'start'"
+          :side="headerIcon ? 'bottom' : rail ? 'right' : 'top'"
+          :align="headerIcon || rail ? 'end' : 'start'"
           :side-offset="8"
           :collision-padding="12"
           :aria-label="t('peers.switcher')"
@@ -107,7 +111,7 @@
   import { useToastsStore } from "@/stores/toasts";
   import { useDesktopPeerSwitcher } from "./desktopPeerSwitcher";
 
-  defineProps<{ inDrawer?: boolean; rail?: boolean }>();
+  defineProps<{ inDrawer?: boolean; rail?: boolean; headerIcon?: boolean }>();
   const emit = defineEmits<{ select: [] }>();
   const { t } = useI18n();
   const router = useRouter();
@@ -204,6 +208,20 @@
 </script>
 
 <style scoped>
+  .desktop-peer-menubar.is-header-icon {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+  }
+  .desktop-peer-header-trigger {
+    flex: none;
+    width: 32px;
+    height: 32px;
+  }
+  .desktop-peer-header-trigger :deep(svg) {
+    width: 20px;
+    height: 20px;
+  }
   .desktop-peer-rail-trigger.is-remote {
     color: hsl(var(--primary));
   }

@@ -95,19 +95,25 @@ def repositories(room_state: RoomState) -> Mock:
     channels.working_path.side_effect = lambda room_id, channel_id, *, workspace_path="": (
         room_state.working_path
     )
-    channels.list_active.side_effect = lambda room_id, *, workspace_path="": [
-        default_channel(room_id, room_state.channel_id, workspace_path=workspace_path)
-    ]
-    channels.list_archived.side_effect = lambda room_id, *, workspace_path="": []
-    channels.list_by_status.side_effect = lambda room_id, *, workspace_path="", status="active": (
-        channels.list_active(room_id, workspace_path=workspace_path)
-        if status == "active"
-        else channels.list_archived(room_id, workspace_path=workspace_path)
-        if status == "archived"
-        else [
-            *channels.list_active(room_id, workspace_path=workspace_path),
-            *channels.list_archived(room_id, workspace_path=workspace_path),
+    channels.list_active.side_effect = (
+        lambda room_id, *, workspace_path="", keyword=None, limit=None, offset=0: [
+            default_channel(room_id, room_state.channel_id, workspace_path=workspace_path)
         ]
+    )
+    channels.list_archived.side_effect = (
+        lambda room_id, *, workspace_path="", keyword=None, limit=None, offset=0: []
+    )
+    channels.list_by_status.side_effect = (
+        lambda room_id, *, workspace_path="", status="active", keyword=None, limit=None, offset=0: (
+            channels.list_active(room_id, workspace_path=workspace_path)
+            if status == "active"
+            else channels.list_archived(room_id, workspace_path=workspace_path)
+            if status == "archived"
+            else [
+                *channels.list_active(room_id, workspace_path=workspace_path),
+                *channels.list_archived(room_id, workspace_path=workspace_path),
+            ]
+        )
     )
     channels.active_channel_ids.return_value = {(room_state.room.id, room_state.channel_id)}
     channels.active_names.return_value = {"默认"}

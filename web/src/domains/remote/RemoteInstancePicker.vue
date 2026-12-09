@@ -22,10 +22,6 @@
             <span class="remote-instance-main">
               <span class="remote-instance-name">{{ item.label || item.instanceId }}</span>
               <span v-if="item.label" class="remote-instance-code">{{ item.instanceId }}</span>
-              <span class="remote-instance-mode">{{ t("remoteAccess.source.gate") }}</span>
-              <span v-if="isCurrentInstance(item.instanceId)" class="remote-instance-current">
-                {{ t("remote.currentBadge") }}
-              </span>
             </span>
             <span class="remote-instance-meta">
               {{ t("remote.lastUsed", { time: formatDateTime(item.lastUsedAt) }) }}
@@ -315,27 +311,6 @@
     background: hsl(var(--muted));
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
-  }
-  .remote-instance-mode {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 42px;
-    padding: 1px 6px;
-    border-radius: 4px;
-    background: hsl(var(--primary) / 0.1);
-    color: hsl(var(--primary));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-  }
-  .remote-instance-current {
-    padding: 1px 6px;
-    border-radius: 4px;
-    background: hsl(var(--primary) / 0.14);
-    color: hsl(var(--primary));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 500;
   }
   .remote-instance-meta {
     font-size: var(--font-size-caption);

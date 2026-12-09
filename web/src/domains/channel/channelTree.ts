@@ -3,12 +3,12 @@ import type { Channel } from "@/services/channelApi";
 
 export type ChannelDropPlacement = "before" | "after";
 
-export type ArchivedStatusKind = "loading" | "no-matches" | "empty";
+export type ArchivedStatusKind = "loading" | "empty";
 
 export type ChannelTreeChildNode =
-  | { key: "archived-filter"; kind: "archived-filter" }
   | { key: "archived-status"; kind: "archived-status"; status: ArchivedStatusKind }
-  | { key: string; kind: "archived"; channel: Channel };
+  | { key: string; kind: "archived"; channel: Channel }
+  | { key: "archived-load-more"; kind: "archived-load-more"; loading: boolean };
 
 export type ChannelTreeNode =
   | { key: string; kind: "default"; channel: Channel }
@@ -17,6 +17,7 @@ export type ChannelTreeNode =
   | ChannelTreeChildNode;
 
 export const ARCHIVED_ROOT_KEY = "archived-root";
+export const ARCHIVED_LOAD_MORE_KEY = "archived-load-more";
 
 export function channelNodeKey(channelId: string): string {
   return `channel:${channelId}`;
@@ -27,9 +28,10 @@ export interface BuildChannelTreeInput {
   customChannels: readonly Channel[];
   showArchivedRoot: boolean;
   archivedExpanded: boolean;
-  showArchivedFilter: boolean;
   archivedStatus?: ArchivedStatusKind;
   archivedChannels: readonly Channel[];
+  hasMoreArchived?: boolean;
+  loadingMoreArchived?: boolean;
 }
 
 export function buildChannelTree(input: BuildChannelTreeInput): ChannelTreeNode[] {
@@ -51,9 +53,6 @@ export function buildChannelTree(input: BuildChannelTreeInput): ChannelTreeNode[
   if (input.showArchivedRoot) {
     const children: ChannelTreeChildNode[] = [];
     if (input.archivedExpanded) {
-      if (input.showArchivedFilter) {
-        children.push({ key: "archived-filter", kind: "archived-filter" });
-      }
       if (input.archivedStatus) {
         children.push({
           key: "archived-status",
@@ -66,6 +65,13 @@ export function buildChannelTree(input: BuildChannelTreeInput): ChannelTreeNode[
           key: channelNodeKey(channel.id),
           kind: "archived",
           channel,
+        });
+      }
+      if (input.hasMoreArchived || input.loadingMoreArchived) {
+        children.push({
+          key: ARCHIVED_LOAD_MORE_KEY,
+          kind: "archived-load-more",
+          loading: Boolean(input.loadingMoreArchived),
         });
       }
     }

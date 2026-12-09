@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   setDesktopSidebarMounted,
-  shouldShowAppDeviceFooter,
+  shouldShowHeaderDeviceSwitcher,
   useDesktopSidebarMounted,
 } from "@/domains/room/desktopSidebarState";
 
@@ -15,9 +15,9 @@ describe("desktopSidebarState", () => {
     expect(mounted.value).toBe(false);
   });
 
-  it("shows app device footer on mobile across workspace, error, and pairing routes", () => {
+  it("shows header device switcher on mobile across workspace, error, and pairing routes", () => {
     expect(
-      shouldShowAppDeviceFooter({
+      shouldShowHeaderDeviceSwitcher({
         mobile: true,
         desktopSidebarMounted: false,
         isSettingsRoute: false,
@@ -26,7 +26,7 @@ describe("desktopSidebarState", () => {
       }),
     ).toBe(true);
     expect(
-      shouldShowAppDeviceFooter({
+      shouldShowHeaderDeviceSwitcher({
         mobile: true,
         desktopSidebarMounted: true,
         isSettingsRoute: false,
@@ -36,9 +36,9 @@ describe("desktopSidebarState", () => {
     ).toBe(true);
   });
 
-  it("hides app device footer on settings, remote picker, or when no switcher is available", () => {
+  it("hides header device switcher on settings, remote picker, or when no switcher is available", () => {
     expect(
-      shouldShowAppDeviceFooter({
+      shouldShowHeaderDeviceSwitcher({
         mobile: true,
         desktopSidebarMounted: false,
         isSettingsRoute: true,
@@ -47,7 +47,7 @@ describe("desktopSidebarState", () => {
       }),
     ).toBe(false);
     expect(
-      shouldShowAppDeviceFooter({
+      shouldShowHeaderDeviceSwitcher({
         mobile: true,
         desktopSidebarMounted: false,
         isSettingsRoute: false,
@@ -56,7 +56,7 @@ describe("desktopSidebarState", () => {
       }),
     ).toBe(false);
     expect(
-      shouldShowAppDeviceFooter({
+      shouldShowHeaderDeviceSwitcher({
         mobile: true,
         desktopSidebarMounted: false,
         isSettingsRoute: false,
@@ -66,9 +66,9 @@ describe("desktopSidebarState", () => {
     ).toBe(false);
   });
 
-  it("shows desktop app device footer only as fallback when workbench sidebar is not mounted", () => {
+  it("shows desktop header device switcher only as fallback when workbench sidebar is not mounted", () => {
     expect(
-      shouldShowAppDeviceFooter({
+      shouldShowHeaderDeviceSwitcher({
         mobile: false,
         desktopSidebarMounted: true,
         isSettingsRoute: false,
@@ -77,7 +77,7 @@ describe("desktopSidebarState", () => {
       }),
     ).toBe(false);
     expect(
-      shouldShowAppDeviceFooter({
+      shouldShowHeaderDeviceSwitcher({
         mobile: false,
         desktopSidebarMounted: false,
         isSettingsRoute: false,

@@ -40,7 +40,11 @@
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="gw in pcGateways" :key="gw.id">
+                <tr
+                  v-for="gw in pcGateways"
+                  :key="gw.id"
+                  :class="{ 'is-active-gateway': isPcGatewayActive(gw) }"
+                >
                   <td class="gateway-name-cell">
                     <span class="gateway-name" :title="gw.label">{{ gw.label }}</span>
                     <span
@@ -80,25 +84,44 @@
                       >
                         {{ t("gateways.enable") }}
                       </button>
-                      <button
-                        type="button"
-                        class="remote-text-link"
-                        :disabled="busy"
-                        @click="startRename({ id: gw.id, label: gw.label, source: 'pc' })"
-                      >
-                        {{ t("peers.renameShort") }}
-                      </button>
-                      <button
-                        type="button"
-                        class="remote-text-link remote-text-link-danger"
-                        :disabled="busy || isPcGatewayActive(gw)"
-                        :title="
-                          isPcGatewayActive(gw) ? t('gateways.cannotDeleteActive') : undefined
-                        "
-                        @click="startDelete({ id: gw.id, label: gw.label, source: 'pc' })"
-                      >
-                        {{ t("common.delete") }}
-                      </button>
+                      <DropdownMenuRoot :modal="false">
+                        <DropdownMenuTrigger as-child>
+                          <button
+                            type="button"
+                            class="icon-button gateway-more-button"
+                            :disabled="busy"
+                            :aria-label="t('gateways.manage', { name: gw.label })"
+                            :title="t('gateways.manage', { name: gw.label })"
+                          >
+                            <AppIcon name="more" />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuPortal>
+                          <DropdownMenuContent
+                            class="room-switcher-menu"
+                            :aria-label="t('gateways.manage', { name: gw.label })"
+                            side="bottom"
+                            align="end"
+                            :side-offset="4"
+                            :collision-padding="12"
+                          >
+                            <DropdownMenuItem
+                              class="room-menu-action"
+                              :disabled="busy"
+                              @select="startRename({ id: gw.id, label: gw.label, source: 'pc' })"
+                            >
+                              <AppIcon name="edit" />{{ t("peers.renameShort") }}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              class="room-menu-action room-menu-danger"
+                              :disabled="busy || isPcGatewayActive(gw)"
+                              @select="startDelete({ id: gw.id, label: gw.label, source: 'pc' })"
+                            >
+                              <AppIcon name="trash" />{{ t("common.delete") }}
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenuPortal>
+                      </DropdownMenuRoot>
                     </div>
                   </td>
                 </tr>
@@ -186,12 +209,14 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="gw in androidGateways" :key="gw.id">
+            <tr
+              v-for="gw in androidGateways"
+              :key="gw.id"
+              :class="{ 'is-active-gateway': isAndroidGatewayActive(gw) }"
+              :aria-current="isAndroidGatewayActive(gw) ? 'true' : undefined"
+            >
               <td class="gateway-name-cell">
                 <span class="gateway-name" :title="gw.label">{{ gw.label }}</span>
-                <span v-if="isAndroidGatewayActive(gw)" class="gateway-current-badge">
-                  {{ t("remote.currentBadge") }}
-                </span>
               </td>
               <td :data-label="t('gateways.addressColumn')" class="gateway-address-cell">
                 <span class="gateway-address" :title="gw.origin">{{ gw.origin }}</span>
@@ -202,30 +227,53 @@
                     v-if="!isAndroidGatewayActive(gw)"
                     type="button"
                     class="remote-text-link"
-                    :disabled="busy"
+                    :disabled="busy || Boolean(pendingSwitch)"
                     @click="selectAndroidGatewayItem(gw)"
                   >
-                    {{ t("remote.switchAction") }}
+                    {{
+                      pendingSwitch?.gatewayId === gw.id
+                        ? t("gateways.switching")
+                        : t("remote.switchAction")
+                    }}
                   </button>
-                  <button
-                    type="button"
-                    class="remote-text-link"
-                    :disabled="busy"
-                    @click="startRename({ id: gw.id, label: gw.label, source: 'android' })"
-                  >
-                    {{ t("peers.renameShort") }}
-                  </button>
-                  <button
-                    type="button"
-                    class="remote-text-link remote-text-link-danger"
-                    :disabled="busy || isAndroidGatewayActive(gw)"
-                    :title="
-                      isAndroidGatewayActive(gw) ? t('gateways.cannotDeleteActive') : undefined
-                    "
-                    @click="startDelete({ id: gw.id, label: gw.label, source: 'android' })"
-                  >
-                    {{ t("common.delete") }}
-                  </button>
+                  <DropdownMenuRoot :modal="false">
+                    <DropdownMenuTrigger as-child>
+                      <button
+                        type="button"
+                        class="icon-button gateway-more-button"
+                        :disabled="busy || Boolean(pendingSwitch)"
+                        :aria-label="t('gateways.manage', { name: gw.label })"
+                        :title="t('gateways.manage', { name: gw.label })"
+                      >
+                        <AppIcon name="more" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuPortal>
+                      <DropdownMenuContent
+                        class="room-switcher-menu"
+                        :aria-label="t('gateways.manage', { name: gw.label })"
+                        side="bottom"
+                        align="end"
+                        :side-offset="4"
+                        :collision-padding="12"
+                      >
+                        <DropdownMenuItem
+                          class="room-menu-action"
+                          :disabled="busy || Boolean(pendingSwitch)"
+                          @select="startRename({ id: gw.id, label: gw.label, source: 'android' })"
+                        >
+                          <AppIcon name="edit" />{{ t("peers.renameShort") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          class="room-menu-action room-menu-danger"
+                          :disabled="busy || Boolean(pendingSwitch) || isAndroidGatewayActive(gw)"
+                          @select="startDelete({ id: gw.id, label: gw.label, source: 'android' })"
+                        >
+                          <AppIcon name="trash" />{{ t("common.delete") }}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenuPortal>
+                  </DropdownMenuRoot>
                 </div>
               </td>
             </tr>
@@ -243,7 +291,6 @@
         <div v-if="shellInfo?.activeGateway" class="gateway-current-row">
           <span class="gateway-name">{{ shellInfo.activeGateway.label }}</span>
           <span class="gateway-address">{{ shellInfo.activeGateway.origin }}</span>
-          <span class="gateway-current-badge">{{ t("remote.currentBadge") }}</span>
         </div>
       </div>
 
@@ -261,6 +308,7 @@
               id="client-gate-origin-input"
               v-model="h5GatewayInput"
               :placeholder="defaultGatewayPlaceholder"
+              :disabled="h5Switching"
               :clear-label="t('remoteAccess.clear')"
               :invalid="Boolean(h5GatewayError)"
               autocomplete="off"
@@ -268,7 +316,13 @@
               spellcheck="false"
               @input="h5GatewayError = null"
             />
-            <AppButton type="submit" variant="secondary" :disabled="!h5GatewayInput.trim()">
+            <AppButton
+              type="submit"
+              variant="secondary"
+              :disabled="!h5GatewayInput.trim() || h5Switching"
+              :loading="h5Switching"
+              :loading-label="t('gateways.switching')"
+            >
               {{ t("gateways.openOrigin") }}
             </AppButton>
           </div>
@@ -397,6 +451,13 @@
 </template>
 
 <script setup lang="ts">
+  import {
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal,
+    DropdownMenuRoot,
+    DropdownMenuTrigger,
+  } from "reka-ui";
   import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
@@ -406,6 +467,7 @@
   import AppInput from "@/components/AppInput.vue";
   import AppLoading from "@/components/AppLoading.vue";
   import AppSelect from "@/components/AppSelect.vue";
+  import { probeGatewayReachability } from "@/domains/settings/gatewayPreflight";
   import {
     normalizeAndroidGatewayOrigin,
     normalizeHttpsGateOrigin,
@@ -423,6 +485,8 @@
     removeAndroidGateway,
     renameAndroidGateway,
     selectAndroidGateway,
+    subscribeAndroidGatewaySwitchResult,
+    type AndroidGatewaySwitchResultDetail,
     type AndroidShellGatewayItem,
     type AndroidShellInfo,
   } from "@/services/capacitorShell";
@@ -496,6 +560,16 @@
 
   const h5GatewayInput = ref("");
   const h5GatewayError = ref<string | null>(null);
+  const h5Switching = ref(false);
+
+  interface PendingAndroidSwitch {
+    requestId?: string;
+    gatewayId?: string;
+    source: "select" | "add";
+  }
+
+  const pendingSwitch = ref<PendingAndroidSwitch | null>(null);
+  let pendingSwitchTimer: ReturnType<typeof setTimeout> | undefined;
 
   const addOpen = ref(false);
   const addUrlDraft = ref("");
@@ -554,7 +628,62 @@
   let portSaveTimer: ReturnType<typeof setTimeout> | undefined;
   let portSavePending = false;
 
+  function clearPendingSwitch(): void {
+    pendingSwitch.value = null;
+    if (pendingSwitchTimer !== undefined) {
+      clearTimeout(pendingSwitchTimer);
+      pendingSwitchTimer = undefined;
+    }
+  }
+
+  function startPendingSwitch(next: PendingAndroidSwitch): void {
+    clearPendingSwitch();
+    pendingSwitch.value = next;
+    pendingSwitchTimer = setTimeout(() => {
+      const current = pendingSwitch.value;
+      clearPendingSwitch();
+      if (current?.source === "add") {
+        addBusy.value = false;
+        addError.value = t("gateways.unreachable");
+      } else if (current) {
+        actionError.value = t("gateways.unreachable");
+      }
+    }, 12000);
+  }
+
+  function handleAndroidSwitchResult(detail: AndroidGatewaySwitchResultDetail): void {
+    const current = pendingSwitch.value;
+    if (current?.requestId && detail.requestId && current.requestId !== detail.requestId) {
+      return;
+    }
+    if (detail.shellInfo) {
+      applyShellInfo(detail.shellInfo);
+    }
+    clearPendingSwitch();
+    if (detail.ok) {
+      if (current?.source === "add") {
+        addBusy.value = false;
+        addOpen.value = false;
+        toasts.success({ key: "gateways.added" });
+      }
+      return;
+    }
+    const errorKey = mapAndroidErrorKey(detail.error);
+    const message = detail.message || t(errorKey);
+    if (current?.source === "add") {
+      addBusy.value = false;
+      addError.value = message;
+    } else {
+      actionError.value = message;
+    }
+    toasts.error({ key: errorKey });
+  }
+
+  const unsubscribeAndroidSwitch = subscribeAndroidGatewaySwitchResult(handleAndroidSwitchResult);
+
   onBeforeUnmount(() => {
+    unsubscribeAndroidSwitch();
+    clearPendingSwitch();
     if (portSavePending) {
       flushPortSave();
     }
@@ -577,17 +706,32 @@
     shellInfo.value = next ?? getAndroidShellInfo();
   }
 
-  function mapAndroidError(code: string | undefined): string {
+  function mapAndroidErrorKey(code: string | undefined): string {
     if (code === "cannot_remove_active") {
-      return t("gateways.cannotDeleteActive");
+      return "gateways.cannotDeleteActive";
     }
     if (code === "pairing_link_not_allowed" || code === "instance_not_allowed") {
-      return t("gateways.instanceNotAllowed");
+      return "gateways.instanceNotAllowed";
     }
     if (code === "invalid_gateway_address") {
-      return t("gateways.invalidAndroidOrigin");
+      return "gateways.invalidAndroidOrigin";
     }
-    return t("gateways.failed");
+    if (
+      code === "gateway_unreachable" ||
+      code === "gateway_timeout" ||
+      code === "gateway_ssl_error" ||
+      code === "gateway_http_error" ||
+      code === "unreachable" ||
+      code === "timeout" ||
+      code === "network_error"
+    ) {
+      return "gateways.unreachable";
+    }
+    return "gateways.failed";
+  }
+
+  function mapAndroidError(code: string | undefined): string {
+    return t(mapAndroidErrorKey(code));
   }
 
   async function refreshAdapters(): Promise<void> {
@@ -629,28 +773,52 @@
   }
 
   function selectAndroidGatewayItem(gw: AndroidShellGatewayItem): void {
+    if (pendingSwitch.value) {
+      return;
+    }
     actionError.value = "";
     const result = selectAndroidGateway(gw.id);
     if (!result.ok) {
-      actionError.value = mapAndroidError(result.error);
+      actionError.value = result.message || mapAndroidError(result.error);
       return;
     }
     applyShellInfo(result.shellInfo);
+    if (result.pending) {
+      startPendingSwitch({
+        requestId: result.requestId,
+        gatewayId: gw.id,
+        source: "select",
+      });
+    }
   }
 
-  function navigateH5Gateway(): void {
+  async function navigateH5Gateway(): Promise<void> {
+    if (h5Switching.value) {
+      return;
+    }
     h5GatewayError.value = null;
     const normalized = normalizeHttpsGateOrigin(h5GatewayInput.value);
     if (!normalized) {
       h5GatewayError.value = t("gateways.invalidHttpsOrigin");
       return;
     }
-    if (typeof window !== "undefined") {
-      if (normalized === window.location.origin) {
-        toasts.success({ key: "gateways.saved" });
+    if (typeof window === "undefined") {
+      return;
+    }
+    if (normalized === window.location.origin) {
+      toasts.success({ key: "gateways.saved" });
+      return;
+    }
+    h5Switching.value = true;
+    try {
+      const probe = await probeGatewayReachability(normalized);
+      if (!probe.ok) {
+        h5GatewayError.value = t("gateways.unreachable");
         return;
       }
       window.location.assign(normalized);
+    } finally {
+      h5Switching.value = false;
     }
   }
 
@@ -709,17 +877,29 @@
         return;
       }
       addBusy.value = true;
+      let keepBusyForProbe = false;
       try {
         const result = addAndroidGateway(validated.origin, label, activate);
         if (!result.ok) {
-          addError.value = mapAndroidError(result.error);
+          addError.value = result.message || mapAndroidError(result.error);
           return;
         }
         applyShellInfo(result.shellInfo);
+        if (result.pending) {
+          keepBusyForProbe = true;
+          startPendingSwitch({
+            requestId: result.requestId,
+            gatewayId: result.gateway?.id,
+            source: "add",
+          });
+          return;
+        }
         addOpen.value = false;
         toasts.success({ key: "gateways.added" });
       } finally {
-        addBusy.value = false;
+        if (!keepBusyForProbe) {
+          addBusy.value = false;
+        }
       }
     }
   }
@@ -962,6 +1142,12 @@
   .gateways-table tbody tr:hover {
     background: hsl(var(--muted) / 0.45);
   }
+  .gateways-table tbody tr.is-active-gateway {
+    background: var(--selection-background);
+  }
+  .gateways-table tbody tr.is-active-gateway .gateway-name {
+    color: hsl(var(--primary));
+  }
   .gateway-name-cell {
     display: flex;
     align-items: center;
@@ -979,17 +1165,14 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     overflow-wrap: anywhere;
   }
-  .gateway-current-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: hsl(var(--primary) / 0.14);
-    color: hsl(var(--primary));
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
-    font-weight: 500;
-    white-space: nowrap;
+  .gateway-more-button {
+    width: 28px;
+    height: 28px;
+    color: hsl(var(--muted-foreground));
+  }
+  .gateway-more-button :deep(svg) {
+    width: 16px;
+    height: 16px;
   }
   .gateways-actions-col {
     text-align: right !important;

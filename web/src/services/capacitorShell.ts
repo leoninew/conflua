@@ -24,10 +24,25 @@ export interface AndroidShellInfo {
   canScanQr: boolean;
 }
 
+export const ANDROID_GATEWAY_SWITCH_RESULT_EVENT = "conflua-gateway-switch-result";
+
 export interface AndroidShellMutationResult {
   ok: boolean;
+  pending?: boolean;
+  requestId?: string;
   error?: string;
+  message?: string;
   gateway?: AndroidShellGatewayItem | null;
+  shellInfo?: AndroidShellInfo | null;
+}
+
+export interface AndroidGatewaySwitchResultDetail {
+  requestId?: string;
+  id?: string;
+  origin?: string;
+  ok: boolean;
+  error?: string;
+  message?: string;
   shellInfo?: AndroidShellInfo | null;
 }
 
@@ -143,14 +158,77 @@ function parseMutationResult(rawResult: unknown): AndroidShellMutationResult {
   }
   const body = parsed as Record<string, unknown>;
   const ok = Boolean(body.ok);
+  const pending = typeof body.pending === "boolean" ? body.pending : undefined;
+  const requestId =
+    typeof body.requestId === "string" && body.requestId.trim() ? body.requestId.trim() : undefined;
   const error = typeof body.error === "string" && body.error.trim() ? body.error.trim() : undefined;
+  const message =
+    typeof body.message === "string" && body.message.trim() ? body.message.trim() : undefined;
   const gateway = body.gateway !== undefined ? parseGatewayItem(body.gateway) : undefined;
   const shellInfo = body.shellInfo !== undefined ? parseShellInfoValue(body.shellInfo) : undefined;
   return {
     ok,
+    ...(pending !== undefined ? { pending } : {}),
+    ...(requestId ? { requestId } : {}),
     ...(error ? { error } : {}),
+    ...(message ? { message } : {}),
     ...(gateway !== undefined ? { gateway } : {}),
     ...(shellInfo !== undefined ? { shellInfo } : {}),
+  };
+}
+
+export function parseAndroidGatewaySwitchResult(
+  rawDetail: unknown,
+): AndroidGatewaySwitchResultDetail | null {
+  let parsed: unknown = rawDetail;
+  if (typeof rawDetail === "string") {
+    try {
+      parsed = JSON.parse(rawDetail) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const body = parsed as Record<string, unknown>;
+  const ok = Boolean(body.ok);
+  const requestId =
+    typeof body.requestId === "string" && body.requestId.trim() ? body.requestId.trim() : undefined;
+  const id = typeof body.id === "string" && body.id.trim() ? body.id.trim() : undefined;
+  const origin =
+    typeof body.origin === "string" && body.origin.trim() ? body.origin.trim() : undefined;
+  const error = typeof body.error === "string" && body.error.trim() ? body.error.trim() : undefined;
+  const message =
+    typeof body.message === "string" && body.message.trim() ? body.message.trim() : undefined;
+  const shellInfo = body.shellInfo !== undefined ? parseShellInfoValue(body.shellInfo) : undefined;
+  return {
+    ok,
+    ...(requestId ? { requestId } : {}),
+    ...(id ? { id } : {}),
+    ...(origin ? { origin } : {}),
+    ...(error ? { error } : {}),
+    ...(message ? { message } : {}),
+    ...(shellInfo !== undefined ? { shellInfo } : {}),
+  };
+}
+
+export function subscribeAndroidGatewaySwitchResult(
+  listener: (detail: AndroidGatewaySwitchResultDetail) => void,
+): () => void {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+    return () => {};
+  }
+  const handler = (event: Event) => {
+    const customEvent = event as CustomEvent<unknown>;
+    const detail = parseAndroidGatewaySwitchResult(customEvent.detail);
+    if (detail) {
+      listener(detail);
+    }
+  };
+  window.addEventListener(ANDROID_GATEWAY_SWITCH_RESULT_EVENT, handler);
+  return () => {
+    window.removeEventListener(ANDROID_GATEWAY_SWITCH_RESULT_EVENT, handler);
   };
 }
 

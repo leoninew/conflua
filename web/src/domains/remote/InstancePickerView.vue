@@ -4,15 +4,16 @@
       <header class="remote-card-header">
         <div class="remote-card-title-row">
           <h1>{{ t("remote.pickerTitle") }}</h1>
-          <AppButton
+          <button
             v-if="canReturnToWorkspace"
-            variant="secondary"
+            type="button"
+            class="remote-back-link"
             :disabled="busy"
             @click="goBack"
           >
-            <template #icon><ArrowLeft :size="14" aria-hidden="true" /></template>
-            {{ t("settings.back") }}
-          </AppButton>
+            <ArrowLeft :size="16" :stroke-width="1.8" aria-hidden="true" />
+            <span>{{ t("settings.back") }}</span>
+          </button>
         </div>
         <p class="remote-subtitle">{{ t("remote.pickerSubtitle") }}</p>
       </header>
@@ -92,6 +93,34 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+  }
+  .remote-back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    padding: 4px 2px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color 120ms ease;
+  }
+  .remote-back-link:hover:not(:disabled) {
+    color: hsl(var(--primary));
+  }
+  .remote-back-link:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+  }
+  .remote-back-link:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
   .remote-card-header h1 {
     margin: 0;

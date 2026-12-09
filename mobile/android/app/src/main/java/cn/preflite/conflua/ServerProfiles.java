@@ -156,6 +156,10 @@ final class ServerProfiles {
         return id != null && gateways.containsKey(id);
     }
 
+    synchronized GatewayRecord getById(String id) {
+        return id == null ? null : gateways.get(id);
+    }
+
     synchronized List<GatewayRecord> listRecords() {
         List<GatewayRecord> list = new ArrayList<>(gateways.values());
         list.sort(Comparator.comparingLong((GatewayRecord r) -> r.lastUsedAt).reversed());

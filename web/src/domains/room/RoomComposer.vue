@@ -25,18 +25,6 @@
       </span>
       <AppIcon name="edit" class="composer-collapsed-icon" />
     </button>
-    <div v-if="isExpandedCollapsible" class="composer-expanded-bar">
-      <span class="composer-expanded-hint">{{ expandedHeaderHint }}</span>
-      <button
-        type="button"
-        class="icon-button composer-collapse-button"
-        :aria-label="t('composer.collapse')"
-        :title="t('composer.collapse')"
-        @click="collapse"
-      >
-        <AppIcon name="chevron-down" />
-      </button>
-    </div>
     <div v-show="!isCollapsed" class="composer-body">
       <div v-if="replyTo" class="composer-reply">
         <AppIcon name="reply" />
@@ -79,6 +67,16 @@
                 />
               </AppCheckbox>
             </AppCheckboxGroup>
+            <button
+              v-if="isExpandedCollapsible"
+              type="button"
+              class="icon-button composer-collapse-button"
+              :aria-label="t('composer.collapse')"
+              :title="t('composer.collapse')"
+              @click="collapse"
+            >
+              <AppIcon name="chevron-down" />
+            </button>
           </div>
         </fieldset>
         <CapabilityTags
@@ -613,14 +611,6 @@
     }
     return t("composer.tapToWrite");
   });
-  const expandedHeaderHint = computed(() => {
-    if (selectedRecipientNames.value.length) {
-      return t("composer.collapsedRecipients", {
-        targets: selectedRecipientNames.value.map((name) => `@${name}`).join(" "),
-      });
-    }
-    return t("composer.sendMessage");
-  });
 
   watch(
     () => [props.roomId, props.channelId] as const,
@@ -947,30 +937,14 @@
     height: 16px;
     color: hsl(var(--muted-foreground));
   }
-  .composer-expanded-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    min-height: 32px;
-    margin-bottom: 2px;
-  }
-  .composer-expanded-hint {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
   .composer-collapse-button {
     flex: none;
-    width: 32px;
-    height: 32px;
-    min-width: 32px;
-    min-height: 32px;
+    align-self: flex-start;
+    margin-inline-start: auto;
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    min-height: 28px;
     color: hsl(var(--muted-foreground));
   }
   .composer-body {

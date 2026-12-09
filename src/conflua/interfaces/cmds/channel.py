@@ -29,6 +29,7 @@ def channel_commands() -> None:
 )
 @click.option("--keyword", default=None, callback=validate_keyword, help="按频道名称关键词筛选")
 @click.option("--limit", type=click.IntRange(1, 200), default=None, help="最多返回的频道数量")
+@click.option("--offset", type=click.IntRange(min=0), default=None, help="跳过的频道数量")
 @click.pass_obj
 def channel_list(
     client: ConfluaClient,
@@ -36,9 +37,14 @@ def channel_list(
     status: str,
     keyword: str | None,
     limit: int | None,
+    offset: int | None,
 ) -> ApiResult:
     return client.channel_list(
-        room_id, status=cast(ChannelListStatus, status), keyword=keyword, limit=limit
+        room_id,
+        status=cast(ChannelListStatus, status),
+        keyword=keyword,
+        limit=limit,
+        offset=offset,
     )
 
 

@@ -596,6 +596,24 @@ def test_channel_status_queries_ordering_soft_delete_and_unarchive(session: Sess
     assert [
         ch.id
         for ch in repos.channels.list_archived(
+            "other-room", workspace_path="/workspace/other-room", limit=2, offset=2
+        )
+    ] == ["arch-chinese", "arch-older"]
+    assert [
+        ch.id
+        for ch in repos.channels.list_archived(
+            "other-room", workspace_path="/workspace/other-room", limit=2, offset=10
+        )
+    ] == []
+    assert [
+        ch.id
+        for ch in repos.channels.list_archived(
+            "other-room", workspace_path="/workspace/other-room", offset=2
+        )
+    ] == ["arch-chinese", "arch-older"]
+    assert [
+        ch.id
+        for ch in repos.channels.list_archived(
             "other-room", workspace_path="/workspace/other-room", keyword="TIE", limit=5
         )
     ] == ["arch-tie-z", "arch-tie-a"]

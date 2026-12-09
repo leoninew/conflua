@@ -171,19 +171,52 @@
             </td>
             <td v-if="!readonly" class="task-actions-cell" role="cell">
               <div class="task-row-actions">
-                <button
-                  v-for="action in rowActions"
-                  :key="action.icon"
-                  type="button"
-                  class="icon-button"
-                  :data-action="action.icon"
-                  :disabled="saving"
-                  :aria-label="t(action.label)"
-                  :title="t(action.label)"
-                  @click.stop="action.run(task)"
-                >
-                  <AppIcon :name="action.icon" />
-                </button>
+                <DropdownMenuRoot :modal="false">
+                  <DropdownMenuTrigger as-child>
+                    <button
+                      type="button"
+                      class="icon-button task-menu-button"
+                      :disabled="saving"
+                      :aria-label="t('tasks.manage', { seq: task.seq })"
+                      :title="t('tasks.manage', { seq: task.seq })"
+                      @click.stop
+                    >
+                      <AppIcon name="more" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuPortal>
+                    <DropdownMenuContent
+                      class="room-switcher-menu"
+                      :aria-label="t('tasks.manage', { seq: task.seq })"
+                      side="bottom"
+                      align="end"
+                      :side-offset="4"
+                      :collision-padding="12"
+                    >
+                      <DropdownMenuItem
+                        class="room-menu-action"
+                        :disabled="saving"
+                        @select="emit('addSubtask', task.id)"
+                      >
+                        <AppIcon name="plus" />{{ t("tasks.newSubtask") }}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        class="room-menu-action"
+                        :disabled="saving"
+                        @select="emit('edit', task)"
+                      >
+                        <AppIcon name="edit" />{{ t("common.edit") }}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        class="room-menu-action room-menu-danger"
+                        :disabled="saving"
+                        @select="emit('delete', task)"
+                      >
+                        <AppIcon name="trash" />{{ t("common.delete") }}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenuPortal>
+                </DropdownMenuRoot>
               </div>
             </td>
           </tr>
@@ -222,6 +255,7 @@
 <script setup lang="ts">
   import {
     DropdownMenuContent,
+    DropdownMenuItem,
     DropdownMenuPortal,
     DropdownMenuRadioGroup,
     DropdownMenuRadioItem,
@@ -301,11 +335,6 @@
       collapsedIds.value,
     ),
   );
-  const rowActions = [
-    { icon: "plus", label: "tasks.addSubtask", run: (task: Task) => emit("addSubtask", task.id) },
-    { icon: "edit", label: "common.edit", run: (task: Task) => emit("edit", task) },
-    { icon: "trash", label: "common.delete", run: (task: Task) => emit("delete", task) },
-  ] as const;
 
   function memberName(id: string): string {
     return memberNames.value.get(id) ?? id;
@@ -744,9 +773,6 @@
     }
     .task-actions-cell {
       margin-inline-start: auto;
-    }
-    .task-row-actions button[data-action="plus"] {
-      display: none;
     }
     .task-dependencies .task-tag {
       max-width: 100%;

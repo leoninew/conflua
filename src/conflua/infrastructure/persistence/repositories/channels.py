@@ -92,6 +92,7 @@ class SQLAlchemyChannelRepository(SQLAlchemyRepository):
         workspace_path: str,
         keyword: str | None = None,
         limit: int | None = None,
+        offset: int = 0,
     ) -> list[Channel]:
         return self.list_by_status(
             room_id,
@@ -99,6 +100,7 @@ class SQLAlchemyChannelRepository(SQLAlchemyRepository):
             status="active",
             keyword=keyword,
             limit=limit,
+            offset=offset,
         )
 
     def list_archived(
@@ -108,6 +110,7 @@ class SQLAlchemyChannelRepository(SQLAlchemyRepository):
         workspace_path: str,
         keyword: str | None = None,
         limit: int | None = None,
+        offset: int = 0,
     ) -> list[Channel]:
         return self.list_by_status(
             room_id,
@@ -115,6 +118,7 @@ class SQLAlchemyChannelRepository(SQLAlchemyRepository):
             status="archived",
             keyword=keyword,
             limit=limit,
+            offset=offset,
         )
 
     def count_archived(self, room_id: str, *, keyword: str | None = None) -> int:
@@ -143,6 +147,7 @@ class SQLAlchemyChannelRepository(SQLAlchemyRepository):
         status: ChannelListStatus = "active",
         keyword: str | None = None,
         limit: int | None = None,
+        offset: int = 0,
     ) -> list[Channel]:
         trimmed = _normalized_keyword(keyword)
         criteria = self._status_criteria(room_id, status)
@@ -172,6 +177,8 @@ class SQLAlchemyChannelRepository(SQLAlchemyRepository):
             )
         if limit is not None:
             statement = statement.limit(limit)
+        if offset > 0:
+            statement = statement.offset(offset)
         records = self.scalars(statement)
         return [channel_from_model(record, workspace_path) for record in records]
 

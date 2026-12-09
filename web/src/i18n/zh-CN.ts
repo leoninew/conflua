@@ -40,6 +40,9 @@ export default {
     saved: "网关地址已确认",
     renamed: "网关名称已更新",
     deleted: "网关已删除",
+    manage: "管理网关：{name}",
+    switching: "切换中…",
+    unreachable: "无法连接到该网关，请检查地址与网络后重试。",
     failed: "网关操作失败，请检查地址后重试。",
   },
   peers: {
@@ -178,6 +181,8 @@ export default {
     sourceUnavailable: "在本频道找不到消息 #{seq}。",
     create: "新建任务",
     addSubtask: "+ 子任务",
+    newSubtask: "新建子任务",
+    manage: "管理任务 T{seq}",
     edit: "编辑 T{seq}",
     save: "保存任务",
     title: "标题",
@@ -361,8 +366,7 @@ export default {
   channel: {
     archived: "已归档",
     noArchived: "暂无归档频道",
-    filterArchived: "搜索归档频道",
-    noArchivedMatches: "未找到匹配的归档频道",
+    loadMoreArchived: "加载更多",
     archivedAtNotice: "归档于 {time}",
     archivedRestoreSeparator: "，",
     readonly: "已归档 · 只读",

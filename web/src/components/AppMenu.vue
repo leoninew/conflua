@@ -130,7 +130,7 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, onBeforeUnmount, ref } from "vue";
+  import { computed, onBeforeUnmount, onMounted, ref } from "vue";
   import { useI18n } from "vue-i18n";
   import { useRoute, useRouter } from "vue-router";
 
@@ -174,6 +174,8 @@
   const menuOpen = ref(false);
   const aboutOpen = ref(false);
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  let cachedVersion: string | null = null;
+  let versionRequest: Promise<string | null> | null = null;
   const version = ref<string | null>(null);
   const loadingVersion = ref(false);
   const buildTimeIso = typeof __APP_BUILD_TIME__ === "string" ? __APP_BUILD_TIME__ : "";
@@ -188,6 +190,30 @@
       next: t(`settings.${nextTheme.value}`),
     }),
   );
+
+  function loadAppVersion(): Promise<string | null> {
+    if (cachedVersion !== null) {
+      version.value = cachedVersion;
+      return Promise.resolve(cachedVersion);
+    }
+    if (!versionRequest) {
+      versionRequest = fetchAppInfo()
+        .then((info) => {
+          cachedVersion = info.version;
+          version.value = info.version;
+          return info.version;
+        })
+        .catch(() => null)
+        .finally(() => {
+          versionRequest = null;
+        });
+    }
+    return versionRequest;
+  }
+
+  onMounted(() => {
+    void loadAppVersion();
+  });
 
   async function cycleTheme(): Promise<void> {
     if (await preferences.saveTheme(nextTheme.value)) {
@@ -268,11 +294,15 @@
   async function openAbout(): Promise<void> {
     closeMenu();
     aboutOpen.value = true;
+    if (cachedVersion !== null) {
+      version.value = cachedVersion;
+      loadingVersion.value = false;
+      return;
+    }
     loadingVersion.value = true;
     try {
-      version.value = (await fetchAppInfo()).version;
-    } catch {
-      version.value = null;
+      const resolved = await loadAppVersion();
+      version.value = resolved;
     } finally {
       loadingVersion.value = false;
     }
@@ -321,22 +351,25 @@
   }
   .about-version {
     display: grid;
-    gap: 4px;
-    justify-items: center;
-    margin: 8px 0 0;
+    grid-template-columns: max-content minmax(12ch, max-content);
+    column-gap: 12px;
+    row-gap: 6px;
+    align-items: baseline;
+    margin: 10px 0 0;
   }
   .about-meta-row {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    column-gap: 8px;
+    display: contents;
   }
   .about-version dt {
     color: hsl(var(--muted-foreground));
+    text-align: right;
   }
   .about-version dd {
     min-width: 0;
+    min-height: var(--line-height-body);
     margin: 0;
+    text-align: left;
+    font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
   }
 </style>

@@ -54,8 +54,11 @@ class ChannelService(ChannelQueries):
         *,
         keyword: str | None = None,
         limit: int | None = None,
+        offset: int = 0,
     ) -> list[Channel]:
-        items, _total = self.channels_summary(room_id, status=status, keyword=keyword, limit=limit)
+        items, _total = self.channels_summary(
+            room_id, status=status, keyword=keyword, limit=limit, offset=offset
+        )
         return items
 
     def channels_summary(
@@ -65,10 +68,11 @@ class ChannelService(ChannelQueries):
         *,
         keyword: str | None = None,
         limit: int | None = None,
+        offset: int = 0,
     ) -> tuple[list[Channel], int]:
         with self.scope.read() as repos:
             room = repos.rooms.room(room_id)
-            if status == "active" and keyword is None and limit is None:
+            if status == "active" and keyword is None and limit is None and offset == 0:
                 items = repos.channels.list_active(room.id, workspace_path=room.workspace_path)
                 return items, len(items)
             items = repos.channels.list_by_status(
@@ -77,8 +81,9 @@ class ChannelService(ChannelQueries):
                 status=status,
                 keyword=keyword,
                 limit=limit,
+                offset=offset,
             )
-            if limit is None:
+            if limit is None and offset == 0:
                 total = len(items)
             else:
                 total = repos.channels.count_by_status(room.id, status=status, keyword=keyword)

@@ -47,6 +47,9 @@ export default {
     saved: "Gateway confirmed",
     renamed: "Gateway name updated",
     deleted: "Gateway deleted",
+    manage: "Manage gateway: {name}",
+    switching: "Switching…",
+    unreachable: "Unable to reach this gateway. Check the address and network, then try again.",
     failed: "Gateway request failed. Check the address and try again.",
   },
   peers: {
@@ -197,6 +200,8 @@ export default {
     sourceUnavailable: "Message #{seq} could not be found in this channel.",
     create: "New task",
     addSubtask: "+ Subtask",
+    newSubtask: "New subtask",
+    manage: "Manage task T{seq}",
     edit: "Edit T{seq}",
     save: "Save task",
     title: "Title",
@@ -381,8 +386,7 @@ export default {
   channel: {
     archived: "Archived",
     noArchived: "No archived channels",
-    filterArchived: "Search archived channels",
-    noArchivedMatches: "No matching archived channels",
+    loadMoreArchived: "Load more",
     archivedAtNotice: "Archived on {time}",
     archivedRestoreSeparator: ", ",
     readonly: "Archived · Read only",

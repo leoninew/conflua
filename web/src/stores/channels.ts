@@ -52,6 +52,7 @@ export const useChannelsStore = defineStore("channels", () => {
   const archivedTotals = ref<Record<string, number>>({});
   const archivedLoadedByRoom = ref<Record<string, boolean>>({});
   const archivedLoadingByRoom = ref<Record<string, boolean>>({});
+  const archivedLoadingMoreByRoom = ref<Record<string, boolean>>({});
   const archivedErrorsByRoom = ref<Record<string, MessageDescriptor | null>>({});
   const lookedUpByRoom = ref<Record<string, Record<string, Channel>>>({});
   const loadedRooms = ref<Record<string, boolean>>({});
@@ -60,8 +61,10 @@ export const useChannelsStore = defineStore("channels", () => {
   const recent = ref<Record<string, string>>({});
   const pending = new Map<string, Promise<Channel[]>>();
   const archivedPending = new Map<string, Promise<Channel[]>>();
+  const archivedMorePending = new Map<string, Promise<Channel[]>>();
   const controllers = new Map<string, AbortController>();
   const archivedControllers = new Map<string, AbortController>();
+  const archivedMoreControllers = new Map<string, AbortController>();
   const roomVersions = new Map<string, number>();
   const archivedVersions = new Map<string, number>();
   let storeGeneration = 0;
@@ -140,6 +143,17 @@ export const useChannelsStore = defineStore("channels", () => {
     return Boolean(archivedLoadingByRoom.value[roomCacheKey(roomId, "channels")]);
   }
 
+  function archivedLoadingMore(roomId: string): boolean {
+    return Boolean(archivedLoadingMoreByRoom.value[roomCacheKey(roomId, "channels")]);
+  }
+
+  function archivedHasMore(roomId: string): boolean {
+    if (!archivedLoaded(roomId)) {
+      return false;
+    }
+    return archivedChannels(roomId).length < archivedTotal(roomId);
+  }
+
   function archivedError(roomId: string): MessageDescriptor | null {
     return archivedErrorsByRoom.value[roomCacheKey(roomId, "channels")] ?? null;
   }
@@ -153,11 +167,17 @@ export const useChannelsStore = defineStore("channels", () => {
     const version = bumpArchivedVersion(key);
     archivedControllers.get(key)?.abort();
     archivedPending.delete(key);
+    archivedMoreControllers.get(key)?.abort();
+    archivedMoreControllers.delete(key);
+    archivedMorePending.delete(key);
+    archivedLoadingMoreByRoom.value[key] = false;
     const controller = new AbortController();
     archivedControllers.set(key, controller);
+    const limit = Math.max(ARCHIVED_CHANNEL_LIMIT, (archivedByRoom.value[key] ?? []).length);
     try {
       const page = await fetchArchivedChannels(roomId, {
-        limit: ARCHIVED_CHANNEL_LIMIT,
+        limit,
+        offset: 0,
         signal: controller.signal,
       });
       if (archivedControllers.get(key) !== controller || archivedVersions.get(key) !== version) {
@@ -189,12 +209,17 @@ export const useChannelsStore = defineStore("channels", () => {
     }
     const version = bumpArchivedVersion(key);
     archivedControllers.get(key)?.abort();
+    archivedMoreControllers.get(key)?.abort();
+    archivedMoreControllers.delete(key);
+    archivedMorePending.delete(key);
+    archivedLoadingMoreByRoom.value[key] = false;
     const controller = new AbortController();
     archivedControllers.set(key, controller);
     archivedLoadingByRoom.value[key] = true;
     archivedErrorsByRoom.value[key] = null;
     const request = fetchArchivedChannels(roomId, {
       limit: ARCHIVED_CHANNEL_LIMIT,
+      offset: 0,
       signal: controller.signal,
     })
       .then(async (archivedPage) => {
@@ -252,6 +277,55 @@ export const useChannelsStore = defineStore("channels", () => {
         }
       });
     archivedPending.set(key, request);
+    return request;
+  }
+
+  async function loadMoreArchived(roomId: string): Promise<Channel[]> {
+    const key = roomCacheKey(roomId, "channels");
+    if (!archivedLoadedByRoom.value[key]) {
+      return loadArchived(roomId);
+    }
+    const inFlight = archivedMorePending.get(key);
+    if (inFlight) {
+      return inFlight;
+    }
+    const existing = archivedByRoom.value[key] ?? [];
+    if (existing.length >= archivedTotal(roomId)) {
+      return existing;
+    }
+    const version = archivedVersions.get(key) ?? 0;
+    const offset = existing.length;
+    const controller = new AbortController();
+    archivedMoreControllers.set(key, controller);
+    archivedLoadingMoreByRoom.value[key] = true;
+    const request = fetchArchivedChannels(roomId, {
+      limit: ARCHIVED_CHANNEL_LIMIT,
+      offset,
+      signal: controller.signal,
+    })
+      .then((page) => {
+        if (
+          archivedMoreControllers.get(key) !== controller ||
+          (archivedVersions.get(key) ?? 0) !== version
+        ) {
+          return archivedByRoom.value[key] ?? existing;
+        }
+        const current = archivedByRoom.value[key] ?? [];
+        const merged = mergeChannels(current, page.channels);
+        archivedByRoom.value[key] = merged;
+        archivedTotals.value[key] = page.total;
+        const retained = Object.values(lookedUpByRoom.value[key] ?? {});
+        byRoom.value[key] = mergeChannels(mergeChannels(activeChannels(roomId), merged), retained);
+        return merged;
+      })
+      .finally(() => {
+        if (archivedMoreControllers.get(key) === controller) {
+          archivedMorePending.delete(key);
+          archivedMoreControllers.delete(key);
+          archivedLoadingMoreByRoom.value[key] = false;
+        }
+      });
+    archivedMorePending.set(key, request);
     return request;
   }
 
@@ -468,10 +542,15 @@ export const useChannelsStore = defineStore("channels", () => {
     if (archivedItem) {
       byRoom.value[key] = mergeChannels(channels(roomId), [archivedItem]);
       if (archivedLoadedByRoom.value[key]) {
+        const existingArchived = archivedByRoom.value[key] ?? [];
+        const maxVisible = Math.max(
+          ARCHIVED_CHANNEL_LIMIT,
+          existingArchived.length + (wasArchived ? 0 : 1),
+        );
         archivedByRoom.value[key] = sortArchived([
           archivedItem,
-          ...(archivedByRoom.value[key] ?? []).filter((item) => item.id !== channelId),
-        ]).slice(0, ARCHIVED_CHANNEL_LIMIT);
+          ...existingArchived.filter((item) => item.id !== channelId),
+        ]).slice(0, maxVisible);
         if (!wasArchived && key in archivedTotals.value) {
           archivedTotals.value[key] = (archivedTotals.value[key] ?? 0) + 1;
         }
@@ -519,13 +598,17 @@ export const useChannelsStore = defineStore("channels", () => {
       controllers.delete(key);
       archivedControllers.get(key)?.abort();
       archivedControllers.delete(key);
+      archivedMoreControllers.get(key)?.abort();
+      archivedMoreControllers.delete(key);
       pending.delete(key);
       archivedPending.delete(key);
+      archivedMorePending.delete(key);
       delete byRoom.value[key];
       delete archivedByRoom.value[key];
       delete archivedTotals.value[key];
       delete archivedLoadedByRoom.value[key];
       delete archivedLoadingByRoom.value[key];
+      delete archivedLoadingMoreByRoom.value[key];
       delete archivedErrorsByRoom.value[key];
       delete lookedUpByRoom.value[key];
       delete loadedRooms.value[key];
@@ -541,13 +624,17 @@ export const useChannelsStore = defineStore("channels", () => {
     controllers.clear();
     archivedControllers.forEach((controller) => controller.abort());
     archivedControllers.clear();
+    archivedMoreControllers.forEach((controller) => controller.abort());
+    archivedMoreControllers.clear();
     pending.clear();
     archivedPending.clear();
+    archivedMorePending.clear();
     byRoom.value = {};
     archivedByRoom.value = {};
     archivedTotals.value = {};
     archivedLoadedByRoom.value = {};
     archivedLoadingByRoom.value = {};
+    archivedLoadingMoreByRoom.value = {};
     archivedErrorsByRoom.value = {};
     lookedUpByRoom.value = {};
     loadedRooms.value = {};
@@ -597,6 +684,8 @@ export const useChannelsStore = defineStore("channels", () => {
     archivedTotal,
     archivedLoaded,
     archivedLoading,
+    archivedLoadingMore,
+    archivedHasMore,
     archivedError,
     channel,
     resolveChannelId,
@@ -604,6 +693,7 @@ export const useChannelsStore = defineStore("channels", () => {
     entryChannelId,
     load,
     loadArchived,
+    loadMoreArchived,
     searchArchived,
     remember,
     retainArchived,

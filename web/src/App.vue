@@ -2,16 +2,6 @@
   <div class="app-shell">
     <header class="app-header" :class="{ 'is-settings-header': isSettingsRoute }">
       <template v-if="isSettingsRoute">
-        <button
-          type="button"
-          class="app-settings-back"
-          :aria-label="t('settings.backToWorkspace')"
-          @click="leaveSettings"
-        >
-          <AppIcon name="arrow-left" />
-          <span>{{ mobile ? t("settings.back") : t("settings.backToWorkspace") }}</span>
-        </button>
-        <span class="app-header-sep" aria-hidden="true" />
         <h1 class="app-settings-title">{{ t("settings.title") }}</h1>
         <div class="app-navigation-spacer" />
         <div v-if="!mobile && activeHostSummary" class="app-settings-host-summary">
@@ -21,7 +11,15 @@
           }}</strong>
           <span class="app-host-mode-tag">{{ activeHostSummary.modeLabel }}</span>
         </div>
-        <AppMenu v-if="canRunWorkspaceSession && !mobile" />
+        <button
+          type="button"
+          class="app-settings-back"
+          :aria-label="t('settings.backToWorkspace')"
+          @click="leaveSettings"
+        >
+          <AppIcon name="arrow-left" />
+          <span>{{ t("settings.back") }}</span>
+        </button>
       </template>
       <template v-else>
         <RouterLink
@@ -76,6 +74,14 @@
             </DropdownMenuContent>
           </DropdownMenuPortal>
         </DropdownMenuRoot>
+        <template v-if="showHeaderDeviceSwitcher">
+          <DesktopPeerSwitcher v-if="peerSwitcher.available.value" header-icon />
+          <RemoteInstanceButton
+            v-else-if="showRemoteHostButton"
+            header-icon
+            :session-ready="canRunWorkspaceSession"
+          />
+        </template>
         <AppMenu v-if="showAppMenu" :session-ready="canRunWorkspaceSession" :mobile="mobile" />
       </template>
     </header>
@@ -115,13 +121,6 @@
         <button type="button" @click="switchTarget(undefined)">{{ t("peers.backLocal") }}</button>
       </div>
     </main>
-    <footer v-if="showAppDeviceFooter" class="app-device-footer" :aria-label="t('peers.switcher')">
-      <DesktopPeerSwitcher v-if="peerSwitcher.available.value" />
-      <RemoteInstanceButton
-        v-else-if="showRemoteHostButton"
-        :session-ready="canRunWorkspaceSession"
-      />
-    </footer>
     <DesktopPeerModals v-if="desktopPeersEnabled" />
     <AppToasts />
     <RemoteInstanceDialog />
@@ -160,7 +159,7 @@
   import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
   import RemoteInstanceDialog from "@/domains/remote/RemoteInstanceDialog.vue";
   import {
-    shouldShowAppDeviceFooter,
+    shouldShowHeaderDeviceSwitcher,
     useDesktopSidebarMounted,
   } from "@/domains/room/desktopSidebarState";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
@@ -233,8 +232,8 @@
   const showRemoteHostButton = computed(
     () => remote.accessMode.value !== "local" || isAndroidShell(),
   );
-  const showAppDeviceFooter = computed(() =>
-    shouldShowAppDeviceFooter({
+  const showHeaderDeviceSwitcher = computed(() =>
+    shouldShowHeaderDeviceSwitcher({
       isSettingsRoute: isSettingsRoute.value,
       routeName: currentRoute.name,
       mobile: mobile.value,
@@ -435,29 +434,30 @@
     font-size: var(--font-size-title);
     user-select: none;
   }
-  .app-header-sep {
-    width: 1px;
-    height: 18px;
-    background: hsl(var(--border));
-    flex-shrink: 0;
-  }
   .app-settings-back {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    min-height: 34px;
-    padding: 4px 10px;
-    border: 1px solid hsl(var(--border));
-    border-radius: 6px;
-    background: hsl(var(--card));
+    gap: 5px;
+    flex: none;
+    min-height: 32px;
+    padding: 4px 2px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
     color: hsl(var(--foreground));
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
     font-weight: 500;
     white-space: nowrap;
+    cursor: pointer;
+    transition: color 120ms ease;
   }
   .app-settings-back:hover {
-    background: hsl(var(--muted));
+    color: hsl(var(--primary));
+  }
+  .app-settings-back:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
   }
   .app-settings-back :deep(svg) {
     width: 16px;
@@ -556,22 +556,6 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-  }
-  .app-device-footer {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    flex-shrink: 0;
-    min-height: calc(44px + env(safe-area-inset-bottom));
-    padding: 4px max(12px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom))
-      max(8px, env(safe-area-inset-left));
-    border-top: 1px solid hsl(var(--border));
-    background: hsl(var(--card));
-  }
-  .app-device-footer :deep(.desktop-peer-menubar),
-  .app-device-footer :deep(.remote-instance-button) {
-    flex: 0 1 auto;
-    max-width: min(320px, 100%);
   }
   .preferences-alert {
     display: flex;

@@ -28,8 +28,8 @@
           :class="{
             'is-active': item._id === selectedKey,
             'is-folder': item.value.kind === 'archived-root',
-            'is-channel-static':
-              item.value.kind === 'archived-filter' || item.value.kind === 'archived-status',
+            'is-channel-static': item.value.kind === 'archived-status',
+            'is-channel-load-more': item.value.kind === 'archived-load-more',
             'is-dragging': item._id === draggingKey,
             'is-drop-before': dropTarget?.key === item._id && dropTarget.placement === 'before',
             'is-drop-after': dropTarget?.key === item._id && dropTarget.placement === 'after',
@@ -83,31 +83,23 @@
             </span>
           </span>
 
-          <div
-            v-else-if="item.value.kind === 'archived-filter'"
-            class="sidebar-tree-row channel-archived-filter-row"
-            @click.stop
-            @keydown.stop
-          >
-            <AppInput
-              v-model="filter"
-              type="search"
-              maxlength="200"
-              :clear-label="t('room.clearSearch')"
-              :aria-label="t('channel.filterArchived')"
-              :placeholder="t('channel.filterArchived')"
-              autocomplete="off"
-              @keydown.enter.prevent="runSearchNow"
-              @clear="clearSearch"
-            />
-          </div>
-
           <span
             v-else-if="item.value.kind === 'archived-status'"
             class="sidebar-tree-row channel-archived-status-row"
             :role="item.value.status === 'loading' ? 'status' : undefined"
           >
             {{ archivedStatusText(item.value.status) }}
+          </span>
+
+          <span
+            v-else-if="item.value.kind === 'archived-load-more'"
+            class="sidebar-tree-row channel-archived-load-more-row"
+            :aria-busy="item.value.loading || undefined"
+          >
+            <AppSpinner v-if="item.value.loading" class="channel-load-more-spinner" />
+            <span>{{
+              item.value.loading ? t("common.loading") : t("channel.loadMoreArchived")
+            }}</span>
           </span>
 
           <span
@@ -247,11 +239,11 @@
     TreeRoot,
     type TreeItemSelectEvent,
   } from "reka-ui";
-  import { computed, onBeforeUnmount, ref, watch } from "vue";
+  import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
-  import AppInput from "@/components/AppInput.vue";
+  import AppSpinner from "@/components/AppSpinner.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import {
     channelIconName,
@@ -275,7 +267,7 @@
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
   import { ApiClientError, describeApiError } from "@/services/api";
   import type { Channel } from "@/services/channelApi";
-  import { ARCHIVED_CHANNEL_LIMIT, useChannelsStore } from "@/stores/channels";
+  import { useChannelsStore } from "@/stores/channels";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useToastsStore } from "@/stores/toasts";
 
@@ -304,11 +296,6 @@
   const activity = useNavigationActivity();
   const toasts = useToastsStore();
   const expanded = ref(false);
-  const filter = ref("");
-  const searching = ref(false);
-  const searchResults = ref<Channel[]>();
-  let searchTimer: ReturnType<typeof setTimeout> | undefined;
-  let searchController: AbortController | undefined;
 
   const effectiveRoomId = computed(
     () => props.roomId ?? props.defaultChannel?.roomId ?? props.archivedChannels[0]?.roomId,
@@ -319,13 +306,14 @@
   const archivedLoading = computed(() =>
     effectiveRoomId.value ? channelsStore.archivedLoading(effectiveRoomId.value) : false,
   );
+  const archivedLoadingMore = computed(() =>
+    effectiveRoomId.value ? channelsStore.archivedLoadingMore(effectiveRoomId.value) : false,
+  );
   const archivedCount = computed(() =>
     Math.max(props.archivedTotal ?? 0, props.archivedChannels.length),
   );
-  const isFiltering = computed(() => filter.value.trim().length > 0);
-  const showArchivedFilter = computed(
-    () =>
-      (archivedLoaded.value && archivedCount.value > ARCHIVED_CHANNEL_LIMIT) || isFiltering.value,
+  const hasMoreArchived = computed(
+    () => archivedLoaded.value && props.archivedChannels.length < archivedCount.value,
   );
   const currentArchivedChannel = computed(() => {
     const roomId = effectiveRoomId.value;
@@ -336,10 +324,7 @@
     return found?.status === "archived" ? found : undefined;
   });
   const displayedArchived = computed(() => {
-    if (isFiltering.value) {
-      return (searchResults.value ?? []).slice(0, ARCHIVED_CHANNEL_LIMIT);
-    }
-    const recent = props.archivedChannels.slice(0, ARCHIVED_CHANNEL_LIMIT);
+    const recent = props.archivedChannels;
     const current = currentArchivedChannel.value;
     if (current && !recent.some((item) => item.id === current.id)) {
       return [...recent, current];
@@ -347,11 +332,8 @@
     return recent;
   });
   const archivedStatus = computed<ArchivedStatusKind | undefined>(() => {
-    if ((archivedLoading.value || searching.value) && !displayedArchived.value.length) {
+    if (archivedLoading.value && !displayedArchived.value.length) {
       return "loading";
-    }
-    if (isFiltering.value && !displayedArchived.value.length) {
-      return "no-matches";
     }
     if (archivedLoaded.value && !displayedArchived.value.length) {
       return "empty";
@@ -366,9 +348,10 @@
       customChannels: channels.value,
       showArchivedRoot: Boolean(effectiveRoomId.value),
       archivedExpanded: expanded.value,
-      showArchivedFilter: showArchivedFilter.value,
       archivedStatus: archivedStatus.value,
       archivedChannels: displayedArchived.value,
+      hasMoreArchived: hasMoreArchived.value,
+      loadingMoreArchived: archivedLoadingMore.value,
     }),
   );
   const treeGuidesByKey = computed(() =>
@@ -419,6 +402,10 @@
       }
       return;
     }
+    if (node.kind === "archived-load-more") {
+      void loadMoreArchived();
+      return;
+    }
     if (node.kind === "default" || node.kind === "custom" || node.kind === "archived") {
       emit("select", node.channel.id);
     }
@@ -455,9 +442,6 @@
     if (status === "loading") {
       return t("common.loading");
     }
-    if (status === "no-matches") {
-      return t("channel.noArchivedMatches");
-    }
     return t("channel.noArchived");
   }
 
@@ -465,11 +449,11 @@
     if (node.kind === "archived-root") {
       return t("channel.archived");
     }
-    if (node.kind === "archived-filter") {
-      return t("channel.filterArchived");
-    }
     if (node.kind === "archived-status") {
       return archivedStatusText(node.status);
+    }
+    if (node.kind === "archived-load-more") {
+      return node.loading ? t("common.loading") : t("channel.loadMoreArchived");
     }
     return t("channel.switch", { name: channelNodeLabel(node) });
   }
@@ -602,80 +586,22 @@
     }
   }
 
-  function cancelSearch(): void {
-    if (searchTimer !== undefined) {
-      clearTimeout(searchTimer);
-      searchTimer = undefined;
-    }
-    searchController?.abort();
-    searchController = undefined;
-    searching.value = false;
-  }
-
-  async function executeSearch(keyword: string): Promise<void> {
+  async function loadMoreArchived(): Promise<void> {
     const roomId = effectiveRoomId.value;
-    if (!roomId || !keyword) {
-      searchResults.value = undefined;
-      searching.value = false;
+    if (!roomId || archivedLoadingMore.value || !hasMoreArchived.value) {
       return;
     }
-    searchController?.abort();
-    const controller = new AbortController();
-    searchController = controller;
-    searching.value = true;
     try {
-      const results = await channelsStore.searchArchived(roomId, keyword, controller.signal);
-      if (searchController === controller) {
-        searchResults.value = results;
-      }
+      await channelsStore.loadMoreArchived(roomId);
     } catch (caught) {
-      if (searchController === controller && !controller.signal.aborted) {
-        searchResults.value = [];
+      if (caught instanceof ApiClientError && caught.kind === "canceled") {
+        return;
+      }
+      if (effectiveRoomId.value === roomId && expanded.value) {
         toasts.error(describeApiError(caught, "errors.channelLoad"));
       }
-    } finally {
-      if (searchController === controller) {
-        searchController = undefined;
-        searching.value = false;
-      }
     }
   }
-
-  function runSearchNow(): void {
-    if (searchTimer !== undefined) {
-      clearTimeout(searchTimer);
-      searchTimer = undefined;
-    }
-    const trimmed = filter.value.trim();
-    if (!trimmed) {
-      clearSearch();
-      return;
-    }
-    void executeSearch(trimmed);
-  }
-
-  function clearSearch(): void {
-    cancelSearch();
-    filter.value = "";
-    searchResults.value = undefined;
-  }
-
-  watch(filter, (value) => {
-    if (searchTimer !== undefined) {
-      clearTimeout(searchTimer);
-      searchTimer = undefined;
-    }
-    const trimmed = value.trim();
-    if (!trimmed) {
-      cancelSearch();
-      searchResults.value = undefined;
-      return;
-    }
-    searchTimer = setTimeout(() => {
-      searchTimer = undefined;
-      void executeSearch(trimmed);
-    }, 200);
-  });
 
   watch(
     () => [expanded.value, effectiveRoomId.value] as const,
@@ -701,7 +627,6 @@
   );
 
   watch(effectiveRoomId, () => {
-    clearSearch();
     expanded.value = Boolean(currentArchivedChannel.value);
   });
 
@@ -714,18 +639,6 @@
     },
     { immediate: true },
   );
-
-  watch(
-    () => [props.archivedTotal, props.archivedChannels.map((item) => item.id).join(",")],
-    () => {
-      const trimmed = filter.value.trim();
-      if (expanded.value && trimmed) {
-        void executeSearch(trimmed);
-      }
-    },
-  );
-
-  onBeforeUnmount(cancelSearch);
 
   const hasActivity = (channel: Channel) =>
     channel.id !== props.channelId && activity.unread.get(channel.roomId)?.has(channel.id);
@@ -751,27 +664,23 @@
   .channel-tree-identity {
     min-height: 32px;
   }
-  .channel-archived-filter-row {
-    padding: 3px 0;
-  }
-  .channel-archived-filter-row :deep(.app-input) {
-    width: 100%;
-  }
-  .channel-archived-filter-row :deep(.app-input-control) {
-    min-height: 28px;
-    padding: 3px 26px 3px 8px;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-  }
-  .channel-archived-filter-row :deep(.app-input > .app-clear-button) {
-    top: 50%;
-    right: 4px;
-    transform: translateY(-50%);
-  }
   .channel-archived-status-row {
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
+  }
+  .channel-archived-load-more-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 30px;
+    color: hsl(var(--primary));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .channel-load-more-spinner {
+    width: 13px;
+    height: 13px;
   }
   .channel-menu-button {
     position: absolute;

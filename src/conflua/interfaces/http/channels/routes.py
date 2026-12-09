@@ -6,6 +6,7 @@ from conflua.application.dto.channels import (
     ArchiveChannel,
     Channel,
     ChannelId,
+    ChannelPage,
     ChannelSnapshot,
     CreateChannel,
     IssuedChannelId,
@@ -40,15 +41,16 @@ router = APIRouter(tags=["channel"])
 @router.get("/room/{room_id}/channel")
 def list_channels(
     room_id: ChannelId,
-    response: Response,
     queries: ChannelQueriesDependency,
     status: Annotated[ChannelListStatus, Query()] = "active",
     keyword: Annotated[NulFreeText | None, Query(max_length=200)] = None,
     limit: Annotated[int | None, Query(ge=1, le=200)] = None,
-) -> list[Channel]:
-    items, total = queries.channels_summary(room_id, status=status, keyword=keyword, limit=limit)
-    response.headers["X-Conflua-Total-Count"] = str(total)
-    return items
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ChannelPage:
+    channels, total = queries.channels_summary(
+        room_id, status=status, keyword=keyword, limit=limit, offset=offset
+    )
+    return ChannelPage(channels=channels, total=total)
 
 
 @router.post("/room/{room_id}/channel/issue-id")

@@ -13,4 +13,8 @@
     <string name="local_network_permission_required">连接局域网网关需要本地网络权限。请授权后重试。</string>
     <string name="gate_certificate_error">公网网关的 HTTPS 证书无法验证。</string>
     <string name="gate_timeout_error">连接网关超时，请检查网络或切换其他网关。</string>
+    <string name="gateway_probe_timeout">目标网关连接超时，已停留在当前网关。</string>
+    <string name="gateway_probe_http_error">目标网关返回 HTTP %1$d，无法切换。</string>
+    <string name="gateway_probe_ssl_error">目标网关的 HTTPS 证书无法验证，无法切换。</string>
+    <string name="gateway_probe_unreachable">目标网关不可达，请检查网络或地址后重试。</string>
 </resources>

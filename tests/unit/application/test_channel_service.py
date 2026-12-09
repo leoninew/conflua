@@ -466,7 +466,7 @@ def test_channel_list_routes_status_filter_to_repository(
     repositories.channels.list_active.return_value = [active]
     repositories.channels.list_by_status.side_effect = None
     repositories.channels.list_by_status.side_effect = (
-        lambda room_id, *, workspace_path, status, keyword=None, limit=None: (
+        lambda room_id, *, workspace_path, status, keyword=None, limit=None, offset=0: (
             [archived] if status == "archived" else [active, archived]
         )
     )
@@ -475,8 +475,12 @@ def test_channel_list_routes_status_filter_to_repository(
     service = ChannelService(room_scope, operation_guard, Mock(spec=WorktreeDriver), tmp_path)
     assert service.channels(room_state.room.id) == [active]
     assert service.channels_summary(
-        room_state.room.id, status="archived", keyword="Arch", limit=5
+        room_state.room.id, status="archived", keyword="Arch", limit=5, offset=5
     ) == ([archived], 7)
+    assert service.channels_summary(room_state.room.id, status="archived", offset=2) == (
+        [archived],
+        7,
+    )
     assert service.channels(room_state.room.id, status="all") == [active, archived]
     repositories.channels.list_active.assert_called_once_with(
         room_state.room.id, workspace_path=room_state.room.workspace_path
@@ -487,9 +491,21 @@ def test_channel_list_routes_status_filter_to_repository(
         status="archived",
         keyword="Arch",
         limit=5,
+        offset=5,
     )
-    repositories.channels.count_by_status.assert_called_once_with(
+    repositories.channels.list_by_status.assert_any_call(
+        room_state.room.id,
+        workspace_path=room_state.room.workspace_path,
+        status="archived",
+        keyword=None,
+        limit=None,
+        offset=2,
+    )
+    repositories.channels.count_by_status.assert_any_call(
         room_state.room.id, status="archived", keyword="Arch"
+    )
+    repositories.channels.count_by_status.assert_any_call(
+        room_state.room.id, status="archived", keyword=None
     )
     repositories.channels.list_by_status.assert_any_call(
         room_state.room.id,
@@ -497,6 +513,7 @@ def test_channel_list_routes_status_filter_to_repository(
         status="all",
         keyword=None,
         limit=None,
+        offset=0,
     )
 
 

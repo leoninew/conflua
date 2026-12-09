@@ -10,7 +10,7 @@ export function useDesktopSidebarMounted() {
   return readonly(desktopSidebarMounted);
 }
 
-export interface AppDeviceFooterContext {
+export interface HeaderDeviceSwitcherContext {
   isSettingsRoute: boolean;
   routeName?: string | symbol | null;
   mobile: boolean;
@@ -18,7 +18,7 @@ export interface AppDeviceFooterContext {
   hasDeviceSwitcher: boolean;
 }
 
-export function shouldShowAppDeviceFooter(ctx: AppDeviceFooterContext): boolean {
+export function shouldShowHeaderDeviceSwitcher(ctx: HeaderDeviceSwitcherContext): boolean {
   if (ctx.isSettingsRoute || ctx.routeName === "remote-picker" || !ctx.hasDeviceSwitcher) {
     return false;
   }

@@ -78,6 +78,23 @@ final class GateOfflinePage extends WebView {
         evaluateJavascript("window.showInvalidGateway(" + pairingLink + ")", null);
     }
 
+    void showSwitchPending(String gatewayId) {
+        if (!pageReady) return;
+        evaluateJavascript("window.setGatewaySwitching(" + SimpleJson.quote(gatewayId) + ")", null);
+    }
+
+    void showSwitchError(String gatewayId, String origin, String message) {
+        if (!pageReady) return;
+        evaluateJavascript(
+            "window.showGatewaySwitchError("
+                + SimpleJson.quote(gatewayId) + ","
+                + SimpleJson.quote(origin) + ","
+                + SimpleJson.quote(message)
+                + ")",
+            null
+        );
+    }
+
     void handleBack(Consumer<Boolean> onResult) {
         if (!pageReady) {
             onResult.accept(false);

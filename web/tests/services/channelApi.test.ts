@@ -176,30 +176,39 @@ describe("channel API", () => {
   it("applies fast, runtime, and batchRuntime timeout profiles across channel endpoints", async () => {
     const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
       config,
-      data: config.method === "delete" ? "" : [],
+      data:
+        config.method === "delete"
+          ? ""
+          : config.method === "get" && config.url?.endsWith("/channel")
+            ? { channels: [], total: 0 }
+            : [],
       headers: config.method === "delete" ? {} : { "content-type": "application/json" },
       status: config.method === "delete" ? 204 : 200,
       statusText: "OK",
     }));
     apiClient.defaults.adapter = adapter as AxiosAdapter;
 
-    await fetchChannels("room-1", { status: "all" });
+    await expect(fetchChannels("room-1", { status: "all" })).resolves.toEqual([]);
     expect(adapter).toHaveBeenLastCalledWith(
       expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast, params: { status: "all" } }),
     );
 
     const archivedAdapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
       config,
-      data: [{ id: "ch-arch", name: "1203 Feature", status: "archived" }],
+      data: {
+        channels: [{ id: "ch-arch", name: "1203 Feature", status: "archived" }],
+        total: 10,
+      },
       headers: {
         "content-type": "application/json",
-        "x-conflua-total-count": "10",
       },
       status: 200,
       statusText: "OK",
     }));
     apiClient.defaults.adapter = archivedAdapter as AxiosAdapter;
-    await expect(fetchArchivedChannels("room-1", { keyword: "1203", limit: 5 })).resolves.toEqual({
+    await expect(
+      fetchArchivedChannels("room-1", { keyword: "1203", limit: 5, offset: 5 }),
+    ).resolves.toEqual({
       channels: [{ id: "ch-arch", name: "1203 Feature", status: "archived" }],
       total: 10,
     });
@@ -207,7 +216,7 @@ describe("channel API", () => {
       expect.objectContaining({
         method: "get",
         url: "/api/room/room-1/channel",
-        params: { status: "archived", keyword: "1203", limit: 5 },
+        params: { status: "archived", keyword: "1203", limit: 5, offset: 5 },
       }),
     );
     apiClient.defaults.adapter = adapter as AxiosAdapter;

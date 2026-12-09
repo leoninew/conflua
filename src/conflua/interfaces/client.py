@@ -533,8 +533,9 @@ class ConfluaClient:
         status: ChannelListStatus = "active",
         keyword: str | None = None,
         limit: int | None = None,
+        offset: int | None = None,
     ) -> ApiResult:
-        """List channels in a room by status, optional name keyword, and limit."""
+        """List channels in a room by status, optional name keyword, limit, and offset."""
         params: dict[str, str | int | None] = {}
         if status != "active":
             params["status"] = status
@@ -542,6 +543,8 @@ class ConfluaClient:
             params["keyword"] = keyword
         if limit is not None:
             params["limit"] = limit
+        if offset is not None:
+            params["offset"] = offset
         return self.request(
             "GET",
             f"{_room_path(room_id)}/channel",

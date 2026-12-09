@@ -116,6 +116,7 @@ describe("channel state", () => {
     expect(fetchArchivedChannels).toHaveBeenCalledOnce();
     expect(fetchArchivedChannels).toHaveBeenCalledWith("room-1", {
       limit: ARCHIVED_CHANNEL_LIMIT,
+      offset: 0,
       signal: expect.any(AbortSignal),
     });
     expect(store.archivedLoaded("room-1")).toBe(true);
@@ -602,5 +603,73 @@ describe("channel state", () => {
     expect(store.archivedTotal("room-1")).toBe(5);
     expect(store.resolveChannelId("room-1", older.id)).toBeUndefined();
     expect(store.channel("room-1", older.id)).toBeUndefined();
+  });
+
+  it("paginates archived channels 5 at a time using offset and appends without truncating", async () => {
+    const page1 = Array.from({ length: 5 }, (_, index) =>
+      channel({
+        id: `arch-${index + 1}`,
+        name: `Archived ${index + 1}`,
+        isDefault: false,
+        status: "archived",
+        archivedAt: `2026-12-${String(12 - index).padStart(2, "0")}T00:00:00Z`,
+      }),
+    );
+    const page2 = Array.from({ length: 5 }, (_, index) =>
+      channel({
+        id: `arch-${index + 6}`,
+        name: `Archived ${index + 6}`,
+        isDefault: false,
+        status: "archived",
+        archivedAt: `2026-12-${String(7 - index).padStart(2, "0")}T00:00:00Z`,
+      }),
+    );
+    const page3 = [
+      channel({
+        id: "arch-11",
+        name: "Archived 11",
+        isDefault: false,
+        status: "archived",
+        archivedAt: "2026-12-01T00:00:00Z",
+      }),
+    ];
+    vi.mocked(fetchChannels).mockResolvedValue([channel()]);
+    vi.mocked(fetchArchivedChannels)
+      .mockResolvedValueOnce({ channels: page1, total: 11 })
+      .mockResolvedValueOnce({ channels: page2, total: 11 })
+      .mockResolvedValueOnce({ channels: page3, total: 11 });
+
+    const store = useChannelsStore();
+    await store.load("room-1");
+    await store.loadArchived("room-1");
+
+    expect(store.archivedChannels("room-1").map((c) => c.id)).toEqual(page1.map((c) => c.id));
+    expect(store.archivedHasMore("room-1")).toBe(true);
+
+    await store.loadMoreArchived("room-1");
+    expect(fetchArchivedChannels).toHaveBeenNthCalledWith(2, "room-1", {
+      limit: ARCHIVED_CHANNEL_LIMIT,
+      offset: 5,
+      signal: expect.any(AbortSignal),
+    });
+    expect(store.archivedChannels("room-1").map((c) => c.id)).toEqual([
+      ...page1.map((c) => c.id),
+      ...page2.map((c) => c.id),
+    ]);
+    expect(store.archivedHasMore("room-1")).toBe(true);
+    expect(store.archivedLoadingMore("room-1")).toBe(false);
+
+    await store.loadMoreArchived("room-1");
+    expect(fetchArchivedChannels).toHaveBeenNthCalledWith(3, "room-1", {
+      limit: ARCHIVED_CHANNEL_LIMIT,
+      offset: 10,
+      signal: expect.any(AbortSignal),
+    });
+    expect(store.archivedChannels("room-1")).toHaveLength(11);
+    expect(store.archivedHasMore("room-1")).toBe(false);
+
+    // Calling loadMoreArchived again after all items loaded is a no-op.
+    await store.loadMoreArchived("room-1");
+    expect(fetchArchivedChannels).toHaveBeenCalledTimes(3);
   });
 });

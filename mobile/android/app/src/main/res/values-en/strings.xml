@@ -9,4 +9,8 @@
     <string name="local_network_permission_required">Local network permission is required to connect to a LAN gateway. Grant access and retry.</string>
     <string name="gate_certificate_error">The gateway HTTPS certificate could not be verified.</string>
     <string name="gate_timeout_error">Connection timed out. Check the network or switch to another gateway.</string>
+    <string name="gateway_probe_timeout">Target gateway timed out. Stayed on the current gateway.</string>
+    <string name="gateway_probe_http_error">Target gateway returned HTTP %1$d and cannot be reached.</string>
+    <string name="gateway_probe_ssl_error">The target gateway HTTPS certificate could not be verified.</string>
+    <string name="gateway_probe_unreachable">Target gateway is unreachable. Check the network or address and try again.</string>
 </resources>

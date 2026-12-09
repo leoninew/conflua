@@ -1,8 +1,11 @@
 <template>
-  <AppTooltip v-if="visible && rail" :text="buttonTitle">
+  <AppTooltip v-if="visible && (rail || headerIcon)" :text="buttonTitle">
     <button
       type="button"
-      class="icon-button room-panel-restore remote-rail-host-button"
+      class="icon-button"
+      :class="
+        headerIcon ? 'remote-header-host-button' : 'room-panel-restore remote-rail-host-button'
+      "
       :disabled="!canInteract"
       :aria-label="buttonAriaLabel"
       @click="handleAction"
@@ -52,10 +55,14 @@
   } from "@/services/capacitorShell";
   import { useRemoteContext } from "@/services/remoteContext";
 
-  const props = withDefaults(defineProps<{ rail?: boolean; sessionReady?: boolean }>(), {
-    rail: false,
-    sessionReady: true,
-  });
+  const props = withDefaults(
+    defineProps<{ rail?: boolean; headerIcon?: boolean; sessionReady?: boolean }>(),
+    {
+      rail: false,
+      headerIcon: false,
+      sessionReady: true,
+    },
+  );
   const emit = defineEmits<{ select: [] }>();
   const { t } = useI18n();
   const router = useRouter();
@@ -132,6 +139,15 @@
 <style scoped>
   .remote-rail-host-button {
     color: hsl(var(--primary));
+  }
+  .remote-header-host-button {
+    flex: none;
+    width: 32px;
+    height: 32px;
+  }
+  .remote-header-host-button :deep(svg) {
+    width: 20px;
+    height: 20px;
   }
   .remote-instance-mode-tag {
     display: inline-flex;

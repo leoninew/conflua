@@ -70,47 +70,47 @@ export type ChannelListQuery = {
   status?: ChannelStatus | "all";
   keyword?: string;
   limit?: number;
+  offset?: number;
   signal?: AbortSignal;
 };
 
-export type ArchivedChannelsPage = {
+export type ChannelPage = {
   channels: Channel[];
   total: number;
 };
 
+export type ArchivedChannelsPage = ChannelPage;
+
 export async function fetchChannels(
   roomId: string,
-  { status, keyword, limit, signal }: ChannelListQuery = {},
+  { status, keyword, limit, offset, signal }: ChannelListQuery = {},
 ): Promise<Channel[]> {
-  const { data } = await apiClient.get<Channel[]>(channelBase(roomId), {
+  const { data } = await apiClient.get<ChannelPage>(channelBase(roomId), {
     params: {
       ...(status !== undefined ? { status } : {}),
       ...(keyword ? { keyword } : {}),
       ...(limit !== undefined ? { limit } : {}),
+      ...(offset !== undefined ? { offset } : {}),
     },
     signal,
   });
-  return data;
+  return data.channels;
 }
 
 export async function fetchArchivedChannels(
   roomId: string,
-  { keyword, limit = 5, signal }: Omit<ChannelListQuery, "status"> = {},
+  { keyword, limit = 5, offset, signal }: Omit<ChannelListQuery, "status"> = {},
 ): Promise<ArchivedChannelsPage> {
-  const response = await apiClient.get<Channel[]>(channelBase(roomId), {
+  const { data } = await apiClient.get<ArchivedChannelsPage>(channelBase(roomId), {
     params: {
       status: "archived",
       ...(keyword ? { keyword } : {}),
       limit,
+      ...(offset !== undefined ? { offset } : {}),
     },
     signal,
   });
-  const header = response.headers?.["x-conflua-total-count"];
-  const parsed = typeof header === "string" ? Number.parseInt(header, 10) : Number.NaN;
-  return {
-    channels: response.data,
-    total: Number.isFinite(parsed) && parsed >= 0 ? parsed : response.data.length,
-  };
+  return data;
 }
 
 export async function createChannel(roomId: string, request: CreateChannel): Promise<Channel> {

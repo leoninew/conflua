@@ -74,6 +74,11 @@ class ResolvedChannelRoom(RoomModel):
     channel_id: str
 
 
+class ChannelPage(RoomModel):
+    channels: list[Channel]
+    total: int
+
+
 class ChannelSnapshot(RoomMetadata, MessagePage):
     channel_id: str
     working_path: str
@@ -84,6 +89,7 @@ class ChannelSnapshot(RoomMetadata, MessagePage):
 __all__ = [
     "ArchiveChannel",
     "Channel",
+    "ChannelPage",
     "ChannelSnapshot",
     "CreateChannel",
     "UnarchiveChannel",

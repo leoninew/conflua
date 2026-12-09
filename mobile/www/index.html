@@ -36,6 +36,7 @@
         --radius-sm: 6px;
         --radius-xs: 4px;
         --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+        --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
         --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.18);
         color-scheme: light;
       }
@@ -61,6 +62,7 @@
         --ok: #4ade80;
         --ok-soft: rgba(74, 222, 128, 0.14);
         --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+        --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.42);
         --shadow-lg: 0 16px 36px rgba(0, 0, 0, 0.45);
         color-scheme: dark;
       }
@@ -87,6 +89,7 @@
           --ok: #4ade80;
           --ok-soft: rgba(74, 222, 128, 0.14);
           --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+          --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.42);
           --shadow-lg: 0 16px 36px rgba(0, 0, 0, 0.45);
           color-scheme: dark;
         }
@@ -135,12 +138,13 @@
       .app-bar {
         position: sticky;
         top: 0;
-        z-index: 10;
+        z-index: 20;
         display: flex;
         align-items: center;
-        gap: 10px;
+        justify-content: space-between;
+        gap: 12px;
         min-height: calc(52px + env(safe-area-inset-top));
-        padding: env(safe-area-inset-top) 12px 0;
+        padding: env(safe-area-inset-top) 14px 0;
         background: var(--bg);
         border-bottom: 1px solid var(--border);
       }
@@ -157,27 +161,29 @@
         white-space: nowrap;
       }
 
-      .icon-btn {
+      .back-link {
         display: inline-flex;
         align-items: center;
-        justify-content: center;
+        gap: 5px;
         flex: none;
-        width: 38px;
-        height: 38px;
-        padding: 0;
-        border: 1px solid transparent;
-        border-radius: var(--radius-sm);
+        min-height: 36px;
+        padding: 4px 2px;
+        border: 0;
         background: transparent;
+        color: var(--muted);
+        font-size: 14px;
+        font-weight: 500;
+        white-space: nowrap;
+      }
+
+      .back-link:hover,
+      .back-link:active {
         color: var(--fg);
       }
 
-      .icon-btn:hover {
-        background: var(--surface);
-      }
-
-      .icon-btn svg {
-        width: 18px;
-        height: 18px;
+      .back-link svg {
+        width: 16px;
+        height: 16px;
       }
 
       .content {
@@ -246,6 +252,51 @@
         gap: 8px;
       }
 
+      .switch-error-banner {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        padding: 11px 12px;
+        border: 1px solid var(--danger-border);
+        border-radius: var(--radius-sm);
+        background: var(--danger-soft);
+        color: var(--danger);
+        font-size: 13px;
+      }
+
+      .switch-error-body {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: grid;
+        gap: 2px;
+      }
+
+      .switch-error-origin {
+        font-size: 12px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        opacity: 0.85;
+        word-break: break-all;
+      }
+
+      .switch-error-dismiss {
+        flex: none;
+        width: 28px;
+        height: 28px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        border: 0;
+        border-radius: var(--radius-xs);
+        background: transparent;
+        color: inherit;
+      }
+
+      .switch-error-dismiss svg {
+        width: 15px;
+        height: 15px;
+      }
+
       .section-header {
         display: flex;
         align-items: center;
@@ -266,6 +317,7 @@
       }
 
       .gateway-card {
+        position: relative;
         display: flex;
         align-items: center;
         gap: 8px;
@@ -281,6 +333,10 @@
         background: var(--primary-soft);
       }
 
+      .gateway-card.is-menu-open {
+        z-index: 15;
+      }
+
       .gateway-select {
         flex: 1 1 auto;
         min-width: 0;
@@ -288,7 +344,7 @@
         align-items: center;
         gap: 10px;
         min-height: 46px;
-        padding: 4px 4px;
+        padding: 4px;
         border: 0;
         border-radius: var(--radius-sm);
         background: transparent;
@@ -343,10 +399,12 @@
         border: 1px solid var(--border);
       }
 
-      .gateway-badge.is-current {
-        background: var(--primary);
-        border-color: var(--primary);
-        color: var(--primary-fg);
+      .gateway-status {
+        flex: none;
+        font-size: 12px;
+        color: var(--primary);
+        font-weight: 500;
+        white-space: nowrap;
       }
 
       .gateway-origin {
@@ -358,14 +416,12 @@
         color: var(--muted);
       }
 
-      .gateway-actions {
-        display: inline-flex;
-        align-items: center;
-        gap: 2px;
+      .row-menu-wrap {
+        position: relative;
         flex: none;
       }
 
-      .row-action-btn {
+      .row-more-btn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -378,19 +434,64 @@
         color: var(--muted);
       }
 
-      .row-action-btn:hover:not(:disabled) {
+      .row-more-btn:hover,
+      .row-more-btn[aria-expanded="true"] {
         background: var(--surface);
         color: var(--fg);
       }
 
-      .row-action-btn.is-danger:hover:not(:disabled) {
-        background: var(--danger-soft);
+      .row-more-btn svg {
+        width: 17px;
+        height: 17px;
+      }
+
+      .row-menu {
+        position: absolute;
+        top: calc(100% + 4px);
+        right: 0;
+        z-index: 30;
+        min-width: 132px;
+        padding: 4px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--card);
+        box-shadow: var(--shadow-md);
+        display: grid;
+        gap: 2px;
+      }
+
+      .row-menu-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 36px;
+        padding: 6px 10px;
+        border: 0;
+        border-radius: var(--radius-xs);
+        background: transparent;
+        color: var(--fg);
+        font-size: 13px;
+        text-align: left;
+        white-space: nowrap;
+      }
+
+      .row-menu-item:hover:not(:disabled) {
+        background: var(--surface);
+      }
+
+      .row-menu-item.is-danger {
         color: var(--danger);
       }
 
-      .row-action-btn svg {
-        width: 16px;
-        height: 16px;
+      .row-menu-item.is-danger:hover:not(:disabled) {
+        background: var(--danger-soft);
+      }
+
+      .row-menu-item svg {
+        width: 15px;
+        height: 15px;
+        flex: none;
       }
 
       .btn {
@@ -441,13 +542,18 @@
         height: 15px;
       }
 
-      .form-card {
-        display: grid;
-        gap: 14px;
-        padding: 16px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--card);
+      .footer-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding-top: 4px;
+      }
+
+      .version-meta {
+        font-size: 12px;
+        color: var(--muted);
       }
 
       .field {
@@ -510,12 +616,6 @@
         word-break: break-all;
       }
 
-      .form-actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-      }
-
       .modal-backdrop {
         position: fixed;
         inset: 0;
@@ -528,7 +628,9 @@
       }
 
       .modal-card {
-        width: min(100%, 400px);
+        width: min(100%, 420px);
+        max-height: calc(100dvh - 32px);
+        overflow-y: auto;
         display: grid;
         gap: 14px;
         padding: 18px;
@@ -553,6 +655,7 @@
 
       .modal-actions {
         display: flex;
+        flex-wrap: wrap;
         justify-content: flex-end;
         gap: 8px;
       }
@@ -560,32 +663,20 @@
   </head>
   <body>
     <header class="app-bar">
-      <button id="btn-back" type="button" class="icon-btn hidden" aria-label="Back">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <h1 id="bar-title" class="app-bar-title">网关管理</h1>
+      <button id="btn-close" type="button" class="back-link hidden">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M19 12H5" />
           <path d="m12 19-7-7 7-7" />
         </svg>
-      </button>
-      <h1 id="bar-title" class="app-bar-title">网关管理</h1>
-      <button id="btn-top-add" type="button" class="btn btn-primary btn-sm">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 5v14" />
-          <path d="M5 12h14" />
-        </svg>
-        <span id="btn-top-add-text">添加网关</span>
-      </button>
-      <button id="btn-close" type="button" class="icon-btn hidden" aria-label="Close">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M18 6 6 18" />
-          <path d="m6 6 12 12" />
-        </svg>
+        <span id="btn-close-text">返回</span>
       </button>
     </header>
 
     <main id="view-list" class="content">
       <section id="offline-banner" class="offline-banner hidden" role="alert">
         <div class="offline-head">
-          <svg class="offline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg class="offline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="10" />
             <line x1="12" y1="8" x2="12" y2="12" />
             <line x1="12" y1="16" x2="12.01" y2="16" />
@@ -602,23 +693,49 @@
         </div>
       </section>
 
+      <div id="switch-error-banner" class="switch-error-banner hidden" role="alert">
+        <div class="switch-error-body">
+          <span id="switch-error-message"></span>
+          <span id="switch-error-origin" class="switch-error-origin"></span>
+        </div>
+        <button id="btn-switch-error-close" type="button" class="switch-error-dismiss" aria-label="Dismiss">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </div>
+
       <p id="list-subtitle" class="section-note">
         网关是连接通路（公网 HTTPS 地址或局域网直连地址）。点击即可切换，无需配对。
       </p>
 
       <div class="section-header">
         <h2 id="list-heading" class="section-title">已保存网关</h2>
+        <button id="btn-list-add" type="button" class="btn btn-primary btn-sm">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14" />
+            <path d="M5 12h14" />
+          </svg>
+          <span id="btn-list-add-text">添加网关</span>
+        </button>
       </div>
 
       <div id="gateway-list" class="gateway-list" role="list"></div>
+
+      <footer class="footer-actions">
+        <button id="btn-restore-default" type="button" class="btn btn-sm hidden">恢复默认公网网关</button>
+        <span id="version-meta" class="version-meta"></span>
+      </footer>
     </main>
 
-    <main id="view-add" class="content hidden">
-      <p id="add-subtitle" class="section-note">
-        录入公网 HTTPS 网关地址或局域网直连地址；具体设备请在进入网关后的「已连接设备」中添加。
-      </p>
+    <div id="modal-add" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="add-title">
+      <form id="add-form" class="modal-card" novalidate>
+        <h2 id="add-title" class="modal-title">添加网关</h2>
+        <p id="add-subtitle" class="modal-body">
+          录入公网 HTTPS 网关地址或局域网直连地址；具体设备请在进入网关后的「已连接设备」中添加。
+        </p>
 
-      <form id="add-form" class="form-card" novalidate>
         <div class="field">
           <label id="label-origin" for="input-origin">网关地址</label>
           <input
@@ -653,13 +770,13 @@
           />
         </div>
 
-        <div class="form-actions">
-          <button id="btn-add-connect" type="submit" class="btn btn-primary">保存并切换</button>
-          <button id="btn-add-save" type="button" class="btn">仅保存</button>
+        <div class="modal-actions">
           <button id="btn-add-cancel" type="button" class="btn">取消</button>
+          <button id="btn-add-save" type="button" class="btn">仅保存</button>
+          <button id="btn-add-connect" type="submit" class="btn btn-primary">保存并切换</button>
         </div>
       </form>
-    </main>
+    </div>
 
     <div id="modal-rename" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rename-title">
       <form id="rename-form" class="modal-card" novalidate>
@@ -693,15 +810,18 @@
             titleManage: "网关管理",
             titleAdd: "添加网关",
             titleOffline: "无法连接网关",
+            back: "返回",
             addGateway: "添加网关",
             listSubtitle: "网关是连接通路（公网 HTTPS 地址或局域网直连地址）。点击即可切换，无需配对。",
             listHeading: "已保存网关",
             offlineTitle: "当前网关暂时无法连接",
             offlineRetry: "重试连接",
             offlineRetryPerm: "授予权限并重试",
-            currentTag: "当前",
+            restoreDefault: "恢复默认公网网关",
             publicTag: "公网",
             lanTag: "局域网",
+            connecting: "连接中…",
+            moreActions: "更多操作",
             rename: "重命名",
             delete: "删除",
             activeCannotDelete: "当前正在使用的网关不可删除",
@@ -729,15 +849,18 @@
             titleManage: "Gateways",
             titleAdd: "Add Gateway",
             titleOffline: "Gateway Unavailable",
+            back: "Back",
             addGateway: "Add Gateway",
             listSubtitle: "Gateways are connection routes (public HTTPS or local LAN address). Tap to switch without pairing.",
             listHeading: "Saved Gateways",
             offlineTitle: "Unable to connect to current gateway",
             offlineRetry: "Retry",
             offlineRetryPerm: "Grant Permission & Retry",
-            currentTag: "Active",
+            restoreDefault: "Restore Default Public Gateway",
             publicTag: "Public",
             lanTag: "LAN",
+            connecting: "Connecting…",
+            moreActions: "More actions",
             rename: "Rename",
             delete: "Remove",
             activeCannotDelete: "The active gateway cannot be removed",
@@ -764,7 +887,6 @@
         };
 
         const state = {
-          view: "list",
           isOffline: false,
           reason: "",
           permissionDenied: false,
@@ -776,6 +898,9 @@
           activeOrigin: "",
           activeLabel: "",
           gateways: [],
+          openMenuId: null,
+          switchingId: null,
+          switchError: null,
           renamingId: null,
           deletingId: null,
         };
@@ -852,12 +977,15 @@
 
         function applyStaticCopy() {
           document.documentElement.lang = state.locale;
-          $("btn-top-add-text").textContent = t("addGateway");
+          $("btn-close-text").textContent = t("back");
+          $("btn-list-add-text").textContent = t("addGateway");
           $("offline-title").textContent = t("offlineTitle");
           $("btn-retry").textContent = state.permissionDenied ? t("offlineRetryPerm") : t("offlineRetry");
           $("btn-offline-add").textContent = t("addGateway");
           $("list-subtitle").textContent = t("listSubtitle");
           $("list-heading").textContent = t("listHeading");
+          $("btn-restore-default").textContent = t("restoreDefault");
+          $("add-title").textContent = t("titleAdd");
           $("add-subtitle").textContent = t("addSubtitle");
           $("label-origin").textContent = t("labelOrigin");
           $("input-origin").placeholder = t("originPlaceholder");
@@ -874,22 +1002,16 @@
           $("delete-title").textContent = t("deleteTitle");
           $("btn-delete-cancel").textContent = t("cancel");
           $("btn-delete-confirm").textContent = t("confirmDelete");
+          $("version-meta").textContent = "Conflua Android v" + state.appVersion;
         }
 
         function renderHeader() {
-          const isAdd = state.view === "add";
-          $("btn-back").classList.toggle("hidden", !isAdd);
-          $("btn-top-add").classList.toggle("hidden", isAdd);
-          $("btn-close").classList.toggle("hidden", isAdd || state.isOffline);
-          $("bar-title").textContent = isAdd
-            ? t("titleAdd")
-            : state.isOffline
-              ? t("titleOffline")
-              : t("titleManage");
+          $("btn-close").classList.toggle("hidden", state.isOffline);
+          $("bar-title").textContent = state.isOffline ? t("titleOffline") : t("titleManage");
         }
 
         function renderOfflineBanner() {
-          const show = state.isOffline && state.view === "list";
+          const show = state.isOffline;
           $("offline-banner").classList.toggle("hidden", !show);
           if (!show) return;
           $("offline-target").textContent =
@@ -898,6 +1020,17 @@
               : state.activeOrigin;
           $("offline-reason").textContent = state.reason || "";
           $("btn-retry").textContent = state.permissionDenied ? t("offlineRetryPerm") : t("offlineRetry");
+        }
+
+        function renderSwitchErrorBanner() {
+          const banner = $("switch-error-banner");
+          if (!state.switchError || !state.switchError.message) {
+            banner.classList.add("hidden");
+            return;
+          }
+          banner.classList.remove("hidden");
+          $("switch-error-message").textContent = state.switchError.message;
+          $("switch-error-origin").textContent = state.switchError.origin || "";
         }
 
         function createSvg(paths) {
@@ -909,6 +1042,7 @@
           svg.setAttribute("stroke-width", "2");
           svg.setAttribute("stroke-linecap", "round");
           svg.setAttribute("stroke-linejoin", "round");
+          svg.setAttribute("aria-hidden", "true");
           for (const d of paths) {
             const p = document.createElementNS(ns, "path");
             p.setAttribute("d", d);
@@ -917,22 +1051,51 @@
           return svg;
         }
 
+        function createMoreIcon() {
+          const ns = "http://www.w3.org/2000/svg";
+          const svg = document.createElementNS(ns, "svg");
+          svg.setAttribute("viewBox", "0 0 24 24");
+          svg.setAttribute("fill", "currentColor");
+          svg.setAttribute("aria-hidden", "true");
+          for (const cy of ["5", "12", "19"]) {
+            const c = document.createElementNS(ns, "circle");
+            c.setAttribute("cx", "12");
+            c.setAttribute("cy", cy);
+            c.setAttribute("r", "1.8");
+            svg.appendChild(c);
+          }
+          return svg;
+        }
+
         function renderList() {
           const container = $("gateway-list");
           container.textContent = "";
 
+          let hasDefault = false;
           for (const gw of state.gateways) {
+            if (gw.origin === state.defaultGatewayOrigin) hasDefault = true;
             const active = gw.id === state.activeGatewayId;
+            const isSwitching = state.switchingId === gw.id;
+            const isMenuOpen = state.openMenuId === gw.id;
             const isLan = typeof gw.origin === "string" && gw.origin.startsWith("http://");
 
             const card = document.createElement("div");
-            card.className = "gateway-card" + (active ? " is-active" : "");
+            card.className = "gateway-card" + (active ? " is-active" : "") + (isMenuOpen ? " is-menu-open" : "");
             card.setAttribute("role", "listitem");
 
             const selectBtn = document.createElement("button");
             selectBtn.type = "button";
             selectBtn.className = "gateway-select";
-            selectBtn.addEventListener("click", () => sendAction("/select", { id: gw.id }));
+            selectBtn.disabled = isSwitching;
+            if (active) {
+              selectBtn.setAttribute("aria-current", "true");
+            }
+            selectBtn.addEventListener("click", () => {
+              state.openMenuId = null;
+              state.switchError = null;
+              renderSwitchErrorBanner();
+              sendAction("/select", { id: gw.id });
+            });
 
             const icon = isLan
               ? createSvg(["M4 6h16v10H4z", "M8 20h8", "M12 16v4"])
@@ -959,11 +1122,11 @@
             typeBadge.textContent = isLan ? t("lanTag") : t("publicTag");
             nameRow.appendChild(typeBadge);
 
-            if (active) {
-              const currentBadge = document.createElement("span");
-              currentBadge.className = "gateway-badge is-current";
-              currentBadge.textContent = t("currentTag");
-              nameRow.appendChild(currentBadge);
+            if (isSwitching) {
+              const statusEl = document.createElement("span");
+              statusEl.className = "gateway-status";
+              statusEl.textContent = t("connecting");
+              nameRow.appendChild(statusEl);
             }
 
             const originEl = document.createElement("span");
@@ -975,41 +1138,74 @@
             selectBtn.appendChild(icon);
             selectBtn.appendChild(meta);
 
-            const actions = document.createElement("div");
-            actions.className = "gateway-actions";
+            const menuWrap = document.createElement("div");
+            menuWrap.className = "row-menu-wrap";
 
-            const renameBtn = document.createElement("button");
-            renameBtn.type = "button";
-            renameBtn.className = "row-action-btn";
-            renameBtn.title = t("rename");
-            renameBtn.setAttribute("aria-label", t("rename") + " " + (gw.label || gw.origin));
-            renameBtn.appendChild(createSvg(["M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"]));
-            renameBtn.addEventListener("click", (e) => {
+            const moreBtn = document.createElement("button");
+            moreBtn.type = "button";
+            moreBtn.className = "row-more-btn";
+            moreBtn.setAttribute("aria-label", t("moreActions") + " " + (gw.label || gw.origin));
+            moreBtn.setAttribute("aria-haspopup", "menu");
+            moreBtn.setAttribute("aria-expanded", isMenuOpen ? "true" : "false");
+            moreBtn.appendChild(createMoreIcon());
+            moreBtn.addEventListener("click", (e) => {
               e.stopPropagation();
-              openRenameModal(gw);
+              state.openMenuId = isMenuOpen ? null : gw.id;
+              renderList();
             });
+            menuWrap.appendChild(moreBtn);
 
-            const deleteBtn = document.createElement("button");
-            deleteBtn.type = "button";
-            deleteBtn.className = "row-action-btn is-danger";
-            deleteBtn.disabled = active;
-            deleteBtn.title = active ? t("activeCannotDelete") : t("delete");
-            deleteBtn.setAttribute("aria-label", t("delete") + " " + (gw.label || gw.origin));
-            deleteBtn.appendChild(
-              createSvg(["M3 6h18", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"]),
-            );
-            deleteBtn.addEventListener("click", (e) => {
-              e.stopPropagation();
-              if (!active) openDeleteModal(gw);
-            });
+            if (isMenuOpen) {
+              const menu = document.createElement("div");
+              menu.className = "row-menu";
+              menu.setAttribute("role", "menu");
+              menu.addEventListener("click", (e) => e.stopPropagation());
 
-            actions.appendChild(renameBtn);
-            actions.appendChild(deleteBtn);
+              const renameItem = document.createElement("button");
+              renameItem.type = "button";
+              renameItem.className = "row-menu-item";
+              renameItem.setAttribute("role", "menuitem");
+              renameItem.appendChild(createSvg(["M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"]));
+              const renameText = document.createElement("span");
+              renameText.textContent = t("rename");
+              renameItem.appendChild(renameText);
+              renameItem.addEventListener("click", () => {
+                state.openMenuId = null;
+                renderList();
+                openRenameModal(gw);
+              });
+
+              const deleteItem = document.createElement("button");
+              deleteItem.type = "button";
+              deleteItem.className = "row-menu-item is-danger";
+              deleteItem.setAttribute("role", "menuitem");
+              deleteItem.disabled = active;
+              deleteItem.title = active ? t("activeCannotDelete") : t("delete");
+              deleteItem.appendChild(
+                createSvg(["M3 6h18", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"]),
+              );
+              const deleteText = document.createElement("span");
+              deleteText.textContent = t("delete");
+              deleteItem.appendChild(deleteText);
+              deleteItem.addEventListener("click", () => {
+                if (active) return;
+                state.openMenuId = null;
+                renderList();
+                openDeleteModal(gw);
+              });
+
+              menu.appendChild(renameItem);
+              menu.appendChild(deleteItem);
+              menuWrap.appendChild(menu);
+            }
 
             card.appendChild(selectBtn);
-            card.appendChild(actions);
+            card.appendChild(menuWrap);
             container.appendChild(card);
           }
+
+          const showRestore = !hasDefault || state.activeOrigin !== state.defaultGatewayOrigin;
+          $("btn-restore-default").classList.toggle("hidden", !showRestore);
         }
 
         function renderPreview() {
@@ -1034,27 +1230,26 @@
         function renderAll() {
           applyStaticCopy();
           renderHeader();
-          $("view-list").classList.toggle("hidden", state.view !== "list");
-          $("view-add").classList.toggle("hidden", state.view !== "add");
           renderOfflineBanner();
+          renderSwitchErrorBanner();
           renderList();
-          if (state.view === "add") {
+          if (!$("modal-add").classList.contains("hidden")) {
             renderPreview();
           }
         }
 
-        function openAddView() {
-          state.view = "add";
+        function openAddModal() {
+          state.openMenuId = null;
+          renderList();
           $("input-origin").value = "";
           $("input-label").value = "";
           $("origin-preview").classList.add("hidden");
-          renderAll();
+          $("modal-add").classList.remove("hidden");
           setTimeout(() => $("input-origin").focus(), 40);
         }
 
-        function closeAddView() {
-          state.view = "list";
-          renderAll();
+        function closeAddModal() {
+          $("modal-add").classList.add("hidden");
         }
 
         function submitAdd(connectNow) {
@@ -1064,14 +1259,15 @@
             window.showInvalidGateway(preview.kind === "pairing_link");
             return;
           }
+          const label = $("input-label").value.trim();
+          closeAddModal();
+          state.switchError = null;
+          renderSwitchErrorBanner();
           sendAction("/add", {
             origin: rawOrigin,
-            label: $("input-label").value.trim(),
+            label,
             connect: connectNow ? "1" : "0",
           });
-          if (!connectNow) {
-            closeAddView();
-          }
         }
 
         function openRenameModal(gw) {
@@ -1102,12 +1298,43 @@
           $("modal-delete").classList.add("hidden");
         }
 
-        $("btn-top-add").addEventListener("click", openAddView);
-        $("btn-offline-add").addEventListener("click", openAddView);
-        $("btn-back").addEventListener("click", closeAddView);
-        $("btn-add-cancel").addEventListener("click", closeAddView);
+        document.addEventListener("click", () => {
+          if (state.openMenuId !== null) {
+            state.openMenuId = null;
+            renderList();
+          }
+        });
+
+        $("btn-list-add").addEventListener("click", (e) => {
+          e.stopPropagation();
+          openAddModal();
+        });
+        $("btn-offline-add").addEventListener("click", (e) => {
+          e.stopPropagation();
+          openAddModal();
+        });
+        $("btn-add-cancel").addEventListener("click", closeAddModal);
+        $("modal-add").addEventListener("click", (e) => {
+          if (e.target === $("modal-add")) closeAddModal();
+        });
+        $("modal-rename").addEventListener("click", (e) => {
+          if (e.target === $("modal-rename")) closeRenameModal();
+        });
+        $("modal-delete").addEventListener("click", (e) => {
+          if (e.target === $("modal-delete")) closeDeleteModal();
+        });
+
         $("btn-close").addEventListener("click", () => sendAction("/cancel"));
         $("btn-retry").addEventListener("click", () => sendAction("/retry"));
+        $("btn-restore-default").addEventListener("click", () => {
+          state.switchError = null;
+          renderSwitchErrorBanner();
+          sendAction("/restore", { connect: "1" });
+        });
+        $("btn-switch-error-close").addEventListener("click", () => {
+          state.switchError = null;
+          renderSwitchErrorBanner();
+        });
         $("input-origin").addEventListener("input", renderPreview);
 
         $("add-form").addEventListener("submit", (e) => {
@@ -1144,7 +1371,6 @@
         window.showGatewayPanel = function (payload) {
           if (!payload || typeof payload !== "object") return;
           state.isOffline = payload.mode === "offline";
-          state.view = payload.mode === "add" ? "add" : "list";
           state.reason = payload.reason || "";
           state.permissionDenied = Boolean(payload.permissionDenied);
           state.appVersion = payload.appVersion || "1.0";
@@ -1153,7 +1379,13 @@
           state.activeOrigin = payload.activeOrigin || "";
           state.activeLabel = payload.activeLabel || "";
           state.gateways = Array.isArray(payload.gateways) ? payload.gateways : [];
+          state.openMenuId = null;
+          state.switchingId = null;
+          state.switchError = null;
           window.applyAppearance(payload.theme, payload.locale);
+          if (payload.mode === "add") {
+            openAddModal();
+          }
         };
 
         window.updateGatewayState = function (gateways, activeGatewayId) {
@@ -1167,7 +1399,30 @@
           renderAll();
         };
 
+        window.setGatewaySwitching = function (gatewayId) {
+          state.switchingId = gatewayId || null;
+          state.switchError = null;
+          renderSwitchErrorBanner();
+          renderList();
+        };
+
+        window.showGatewaySwitchError = function (gatewayId, origin, message) {
+          if (!gatewayId || state.switchingId === gatewayId) {
+            state.switchingId = null;
+          }
+          state.switchError = {
+            gatewayId: gatewayId || "",
+            origin: origin || "",
+            message: message || t("errInvalid"),
+          };
+          renderSwitchErrorBanner();
+          renderList();
+        };
+
         window.showInvalidGateway = function (pairingLink) {
+          if ($("modal-add").classList.contains("hidden")) {
+            $("modal-add").classList.remove("hidden");
+          }
           const box = $("origin-preview");
           box.classList.remove("hidden");
           box.dataset.state = "error";
@@ -1185,8 +1440,13 @@
             closeRenameModal();
             return true;
           }
-          if (state.view === "add") {
-            closeAddView();
+          if (!$("modal-add").classList.contains("hidden")) {
+            closeAddModal();
+            return true;
+          }
+          if (state.openMenuId !== null) {
+            state.openMenuId = null;
+            renderList();
             return true;
           }
           return false;

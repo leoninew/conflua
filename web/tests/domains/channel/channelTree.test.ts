@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ARCHIVED_LOAD_MORE_KEY,
   ARCHIVED_ROOT_KEY,
   buildChannelTree,
   canDragChannelNode,
@@ -35,14 +36,15 @@ describe("channelTree", () => {
   const archivedA = makeChannel("ch-old-1", "old-1", { status: "archived" });
   const archivedB = makeChannel("ch-old-2", "old-2", { status: "archived" });
 
-  it("builds default, custom, and archived folder tree with L-shaped guides when expanded", () => {
+  it("builds default, custom, and archived folder tree with load-more node and L-shaped guides", () => {
     const tree = buildChannelTree({
       defaultChannel,
       customChannels: [alpha, beta],
       showArchivedRoot: true,
       archivedExpanded: true,
-      showArchivedFilter: true,
       archivedChannels: [archivedA, archivedB],
+      hasMoreArchived: true,
+      loadingMoreArchived: false,
     });
     expect(tree.map((node) => node.key)).toEqual([
       channelNodeKey("ch-default"),
@@ -54,7 +56,30 @@ describe("channelTree", () => {
     expect(guides.get(channelNodeKey("ch-default"))).toEqual([]);
     expect(guides.get(channelNodeKey("ch-a"))).toEqual([]);
     expect(guides.get(ARCHIVED_ROOT_KEY)).toEqual([]);
-    expect(guides.get("archived-filter")).toEqual(["tee"]);
+    expect(guides.get(channelNodeKey("ch-old-1"))).toEqual(["tee"]);
+    expect(guides.get(channelNodeKey("ch-old-2"))).toEqual(["tee"]);
+    expect(guides.get(ARCHIVED_LOAD_MORE_KEY)).toEqual(["elbow"]);
+  });
+
+  it("omits load-more node when all archived channels are loaded", () => {
+    const tree = buildChannelTree({
+      defaultChannel,
+      customChannels: [],
+      showArchivedRoot: true,
+      archivedExpanded: true,
+      archivedChannels: [archivedA, archivedB],
+      hasMoreArchived: false,
+      loadingMoreArchived: false,
+    });
+    const archivedRoot = tree[1];
+    expect(archivedRoot.kind).toBe("archived-root");
+    if (archivedRoot.kind === "archived-root") {
+      expect(archivedRoot.children.map((node) => node.key)).toEqual([
+        channelNodeKey("ch-old-1"),
+        channelNodeKey("ch-old-2"),
+      ]);
+    }
+    const guides = computeChannelTreeGuides(tree, [ARCHIVED_ROOT_KEY]);
     expect(guides.get(channelNodeKey("ch-old-1"))).toEqual(["tee"]);
     expect(guides.get(channelNodeKey("ch-old-2"))).toEqual(["elbow"]);
   });
@@ -65,18 +90,21 @@ describe("channelTree", () => {
       customChannels: [alpha, beta, gamma],
       showArchivedRoot: true,
       archivedExpanded: true,
-      showArchivedFilter: false,
       archivedChannels: [archivedA],
+      hasMoreArchived: true,
     });
     const [defaultNode, alphaNode, betaNode, gammaNode, archivedRoot] = tree;
     const archivedChild =
       archivedRoot.kind === "archived-root" ? archivedRoot.children[0] : undefined;
+    const loadMoreChild =
+      archivedRoot.kind === "archived-root" ? archivedRoot.children[1] : undefined;
 
     expect(canDragChannelNode(defaultNode, 3)).toBe(false);
     expect(canDragChannelNode(alphaNode, 3)).toBe(true);
     expect(canDragChannelNode(alphaNode, 1)).toBe(false);
     expect(canDragChannelNode(archivedRoot, 3)).toBe(false);
     expect(archivedChild && canDragChannelNode(archivedChild, 3)).toBe(false);
+    expect(loadMoreChild && canDragChannelNode(loadMoreChild, 3)).toBe(false);
 
     // No-op adjacent drops are rejected.
     expect(canDropChannelNode([alpha, beta, gamma], alphaNode, betaNode, "before")).toBe(false);
