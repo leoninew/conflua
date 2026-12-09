@@ -2,7 +2,6 @@ package cn.preflite.conflua;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -24,128 +23,114 @@ public class ServerProfilesTest {
         @Override
         public void save(Map<String, String> values, String... removals) {
             data.putAll(values);
-            for (String key : removals) {
-                data.remove(key);
+            for (String removal : removals) {
+                data.remove(removal);
             }
         }
     }
 
     @Test
-    public void defaultsToPublicGateOriginWithEmptyDeviceList() {
+    public void seedsDefaultPublicGatewayAndClearsLegacyKeys() {
         MemoryStore store = new MemoryStore();
+        store.data.put("gate_origin", "https://legacy.example");
+        store.data.put("hosts", "[{\"origin\":\"http://192.168.1.20:9082\"}]");
+        store.data.put("active_host_id", "old-id");
+
         ServerProfiles profiles = new ServerProfiles(store);
 
-        assertEquals(GateUrlPolicy.DEFAULT_ORIGIN, profiles.gateOrigin());
-        assertNull(profiles.activeHost());
-        assertNull(profiles.activeHostId());
+        assertEquals(1, profiles.count());
         assertEquals(GateUrlPolicy.DEFAULT_ORIGIN, profiles.activeOrigin());
-        assertEquals(GateUrlPolicy.DEFAULT_ORIGIN, profiles.activeEntryUrl());
-        assertEquals(0, profiles.count());
-
-        // Custom HTTPS gate origin updates gateOrigin without polluting hosts list.
-        ServerProfiles.ActivationResult savedGate = profiles.setGateOrigin("https://gate.team.example/", false);
-        assertNotNull(savedGate);
-        assertEquals("https://gate.team.example", profiles.gateOrigin());
-        assertEquals(0, profiles.count());
-        assertTrue(savedGate.originChanged);
-
-        // Cleartext HTTP is rejected as a public gate origin.
-        assertNull(profiles.setGateOrigin("http://192.168.1.20:9082", false));
-        assertEquals("https://gate.team.example", profiles.gateOrigin());
-
-        // Empty string restores default public Gate origin.
-        ServerProfiles.ActivationResult restored = profiles.setGateOrigin("", true);
-        assertNotNull(restored);
-        assertEquals(GateUrlPolicy.DEFAULT_ORIGIN, profiles.gateOrigin());
-        assertNull(profiles.activeHostId());
+        assertEquals("conflua.preflite.cn", profiles.activeLabel());
+        assertNotNull(profiles.activeGateway());
+        assertNull(store.data.get("gate_origin"));
+        assertNull(store.data.get("hosts"));
+        assertNull(store.data.get("active_host_id"));
     }
 
     @Test
-    public void switchesSameGateInstancesWithoutChangingOriginOrProfile() {
+    public void managesMultipleGatewaysSwitchAndRestoreDefault() {
         MemoryStore store = new MemoryStore();
         ServerProfiles profiles = new ServerProfiles(store);
+        String defaultId = profiles.activeGatewayId();
 
-        profiles.setGateOrigin("https://gate.team.example", true);
-
-        // Bare instance ID binds automatically to configured gateOrigin.
-        GateUrlPolicy.ParsedHost hostA = GateUrlPolicy.parseHostInput("pc_alpha", profiles.gateOrigin());
-        GateUrlPolicy.ParsedHost hostB = GateUrlPolicy.parseHostInput(
-            "https://gate.team.example/remote/pair?instance=pc_beta",
-            profiles.gateOrigin()
+        // Add custom public gateway without switching immediately.
+        ServerProfiles.ActivationResult addedPublic = profiles.addGateway(
+            "https://gate.my-team.example:8443/",
+            "Team Gate",
+            false
         );
-        assertNotNull(hostA);
-        assertNotNull(hostB);
-
-        ServerProfiles.ActivationResult resA = profiles.addHost(hostA, "Alpha", true);
-        assertFalse(resA.originChanged);
-        assertTrue(resA.entryChanged);
-        assertEquals("https://gate.team.example", resA.origin);
-        String profileA = profiles.webViewProfile();
-
-        ServerProfiles.ActivationResult resB = profiles.addHost(hostB, "", true);
-        assertFalse(resB.originChanged);
-        assertTrue(resB.entryChanged);
-        assertEquals("pc_beta", resB.host.label);
-        assertEquals(profileA, profiles.webViewProfile());
-        assertNotEquals(resA.host.id, resB.host.id);
+        assertNotNull(addedPublic);
+        assertFalse(addedPublic.originChanged);
+        assertEquals(GateUrlPolicy.DEFAULT_ORIGIN, profiles.activeOrigin());
         assertEquals(2, profiles.count());
 
-        // Switching across origins (Gate -> LAN) flags originChanged=true and isolates profile.
-        GateUrlPolicy.ParsedHost lan = GateUrlPolicy.parseHostInput("http://192.168.1.20:9082", profiles.gateOrigin());
-        assertNotNull(lan);
-        ServerProfiles.ActivationResult resLan = profiles.addHost(lan, null, true);
-        assertTrue(resLan.originChanged);
-        assertNotEquals(profileA, profiles.webViewProfile());
+        // Add LAN gateway and connect immediately.
+        ServerProfiles.ActivationResult addedLan = profiles.addGateway(
+            "http://192.168.1.20:9082/static/",
+            "",
+            true
+        );
+        assertNotNull(addedLan);
+        assertTrue(addedLan.originChanged);
+        assertEquals("http://192.168.1.20:9082", profiles.activeOrigin());
+        assertEquals("192.168.1.20:9082", profiles.activeLabel());
         assertEquals(3, profiles.count());
 
-        // Reloading from store keeps gateOrigin, hosts, and activeHostId intact.
-        ServerProfiles reloaded = new ServerProfiles(store);
-        assertEquals("https://gate.team.example", reloaded.gateOrigin());
-        assertEquals(3, reloaded.count());
-        assertEquals(resLan.host.id, reloaded.activeHostId());
+        // Pairing links and instance IDs are rejected at gateway layer.
+        assertNull(profiles.addGateway("https://conflua.preflite.cn/remote/pair?instance=work01", "", true));
+        assertNull(profiles.addGateway("work01", "", true));
+        assertNull(profiles.addGateway("http://example.com:9082", "", true));
+
+        // Remove default gateway while LAN is active, then restore default gateway.
+        assertNull(profiles.removeGateway(defaultId));
+        assertEquals(2, profiles.count());
+
+        ServerProfiles.ActivationResult restored = profiles.restoreDefaultGateway(true);
+        assertTrue(restored.originChanged);
+        assertEquals(GateUrlPolicy.DEFAULT_ORIGIN, profiles.activeOrigin());
+        assertEquals(3, profiles.count());
     }
 
     @Test
-    public void supportsRenamePreventActiveDeleteAndAutoReportHostLabel() {
+    public void supportsRenameActiveDeleteProtectionAndLanAutoReportOnly() {
         MemoryStore store = new MemoryStore();
         ServerProfiles profiles = new ServerProfiles(store);
+        String defaultId = profiles.activeGatewayId();
 
-        GateUrlPolicy.ParsedHost gateDevice = GateUrlPolicy.parseHostInput("pc_gate_01", profiles.gateOrigin());
-        ServerProfiles.ActivationResult gateRes = profiles.addHost(gateDevice, "Gate PC", false);
-        assertNotNull(gateRes);
-        assertNull(profiles.activeHostId());
+        // Public gateway label must NOT be overwritten by reportHostLabel.
+        assertFalse(profiles.reportHostLabel("WORK-DESK-01"));
+        assertEquals("conflua.preflite.cn", profiles.activeLabel());
 
-        GateUrlPolicy.ParsedHost lan = GateUrlPolicy.parseHostInput("http://192.168.1.20:9082", profiles.gateOrigin());
-        ServerProfiles.ActivationResult lanRes = profiles.addHost(lan, null, true);
-        assertEquals("192.168.1.20:9082", lanRes.host.label);
-        assertFalse(lanRes.host.labelCustomized);
+        // Switch to LAN gateway: reportHostLabel fills default label until user customizes it.
+        ServerProfiles.ActivationResult lan = profiles.addGateway("http://192.168.1.20:9082", "", true);
+        assertNotNull(lan);
+        assertTrue(profiles.reportHostLabel("WORK-DESK-01"));
+        assertEquals("WORK-DESK-01", profiles.activeLabel());
+        assertFalse(profiles.reportHostLabel("WORK-DESK-01"));
 
-        // Auto-report fills hostname when user has not customized label.
-        assertTrue(profiles.reportHostLabel("  DESKTOP-5C03B03  "));
-        assertEquals("DESKTOP-5C03B03", profiles.activeHost().label);
-        assertFalse(profiles.activeHost().labelCustomized);
+        // Manual rename locks custom label against auto-overwrite.
+        assertTrue(profiles.renameGateway(lan.gateway.id, "Studio LAN"));
+        assertEquals("Studio LAN", profiles.activeLabel());
+        assertFalse(profiles.reportHostLabel("OTHER-PC"));
+        assertEquals("Studio LAN", profiles.activeLabel());
 
-        // User rename marks customized and prevents subsequent auto-report overwrite.
-        assertTrue(profiles.rename(lanRes.host.id, "My Studio PC"));
-        assertEquals("My Studio PC", profiles.activeHost().label);
-        assertTrue(profiles.activeHost().labelCustomized);
-        assertFalse(profiles.reportHostLabel("DESKTOP-OTHER"));
-        assertEquals("My Studio PC", profiles.activeHost().label);
+        // Active gateway cannot be removed.
+        assertEquals("cannot_remove_active", profiles.removeGateway(lan.gateway.id));
+        assertEquals("not_found", profiles.removeGateway("missing-id"));
 
-        // Active host cannot be removed, inactive host can.
-        assertEquals("cannot_remove_active", profiles.removeById(lanRes.host.id));
-        assertEquals("not_found", profiles.removeById("missing-id"));
-        assertNull(profiles.removeById(gateRes.host.id));
-        assertFalse(profiles.containsId(gateRes.host.id));
+        // Switch back to default gateway, then remove LAN gateway.
+        ServerProfiles.ActivationResult switched = profiles.selectGateway(defaultId);
+        assertNotNull(switched);
+        assertTrue(switched.originChanged);
+        assertNull(profiles.removeGateway(lan.gateway.id));
+        assertEquals(1, profiles.count());
     }
 
     @Test
-    public void syncsAppearanceAndBuildsShellInfoV2PayloadWithGateAndHosts() {
+    public void syncsAppearanceAndBuildsV3PureGatewayShellInfoJson() {
         MemoryStore store = new MemoryStore();
         ServerProfiles profiles = new ServerProfiles(store);
-
-        profiles.setGateOrigin("https://gate.custom.example", false);
-        profiles.addHost(GateUrlPolicy.parseHostInput("http://192.168.1.20:9082", profiles.gateOrigin()), "Studio PC", true);
+        profiles.addGateway("http://192.168.1.20:9082", "Studio LAN", false);
 
         assertTrue(profiles.syncAppearance("dark", "en-US"));
         assertEquals("dark", profiles.theme());
@@ -157,14 +142,15 @@ public class ServerProfilesTest {
         assertEquals("zh-CN", profiles.locale());
 
         String json = profiles.buildShellInfoJson("0.136.0", MainActivity.formatDeviceLabel("Leon 的手机"));
-        assertTrue(json.contains("\"apiVersion\":2"));
+        assertTrue(json.contains("\"apiVersion\":3"));
         assertTrue(json.contains("\"platform\":\"android\""));
         assertTrue(json.contains("\"deviceLabel\":\"Conflua Android from Leon 的手机\""));
-        assertTrue(json.contains("\"gateOrigin\":\"https://gate.custom.example\""));
-        assertTrue(json.contains("\"defaultGateOrigin\":\"https://conflua.preflite.cn\""));
-        assertTrue(json.contains("\"hosts\":[{"));
-        assertTrue(json.contains("\"hostCount\":1"));
+        assertTrue(json.contains("\"defaultGatewayOrigin\":\"https://conflua.preflite.cn\""));
+        assertTrue(json.contains("\"activeGateway\":{"));
+        assertTrue(json.contains("\"gateways\":[{"));
+        assertTrue(json.contains("\"gatewayCount\":2"));
         assertTrue(json.contains("\"canScanQr\":false"));
+        assertFalse(json.contains("instanceId"));
 
         assertEquals("Conflua Android", MainActivity.formatDeviceLabel(null));
         assertEquals("Conflua Android", MainActivity.formatDeviceLabel("   "));

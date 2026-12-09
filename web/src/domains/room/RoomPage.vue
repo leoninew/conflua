@@ -8,11 +8,12 @@
       <div class="room-initial-actions">
         <AppButton @click="retry">{{ t("room.reload") }}</AppButton>
         <AppButton
-          v-if="initialStateEscapeAction"
+          v-for="action in initialStateEscapeActions"
+          :key="action"
           variant="secondary"
-          @click="triggerInitialStateEscape"
+          @click="triggerInitialStateEscape(action)"
         >
-          {{ initialStateEscapeLabel }}
+          {{ labelForEscapeAction(action) }}
         </AppButton>
       </div>
     </template>
@@ -22,11 +23,12 @@
       <div class="room-initial-actions">
         <AppButton @click="roomsStore.createOpen = true">{{ t("room.create") }}</AppButton>
         <AppButton
-          v-if="initialStateEscapeAction"
+          v-for="action in initialStateEscapeActions"
+          :key="action"
           variant="secondary"
-          @click="triggerInitialStateEscape"
+          @click="triggerInitialStateEscape(action)"
         >
-          {{ initialStateEscapeLabel }}
+          {{ labelForEscapeAction(action) }}
         </AppButton>
       </div>
     </template>
@@ -633,9 +635,10 @@
   import { useOptionalDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import {
     executeHostSwitchAction,
-    resolveInitialStateEscapeAction,
+    resolveInitialStateEscapeActions,
+    type HostSwitchAction,
   } from "@/domains/remote/hostSwitchEntry";
-  import { canOpenAndroidServerSwitcher } from "@/services/capacitorShell";
+  import { canOpenAndroidGatewayManager } from "@/services/capacitorShell";
   import { activePeer, selectDesktopPeer, useRemoteContext } from "@/services/remoteContext";
   import { useRoomsStore } from "@/stores/rooms";
   import { useNavigationActivity } from "@/stores/navigationActivity";
@@ -656,27 +659,29 @@
   const router = useRouter();
   const remote = useRemoteContext();
   const peerSwitcher = useOptionalDesktopPeerSwitcher();
-  const initialStateEscapeAction = computed(() =>
-    resolveInitialStateEscapeAction({
-      isAndroidShell: canOpenAndroidServerSwitcher(),
+  const initialStateEscapeActions = computed(() =>
+    resolveInitialStateEscapeActions({
+      isAndroidShell: canOpenAndroidGatewayManager(),
       accessMode: remote.accessMode.value,
       hasActivePeer: Boolean(activePeer.value),
       canRunWorkspaceSession: true,
     }),
   );
-  const initialStateEscapeLabel = computed(() =>
-    initialStateEscapeAction.value === "back-local" ? t("peers.backLocal") : t("peers.switcher"),
-  );
-  function triggerInitialStateEscape(): void {
-    const action = initialStateEscapeAction.value;
-    if (!action) {
-      return;
+  function labelForEscapeAction(action: HostSwitchAction): string {
+    if (action === "back-local") {
+      return t("peers.backLocal");
     }
+    if (action === "gate-dialog") {
+      return t("peers.switcher");
+    }
+    return t("gateways.switchAction");
+  }
+  function triggerInitialStateEscape(action: HostSwitchAction): void {
     executeHostSwitchAction(action, {
-      openLanSettings: () => {
+      openGatewaySettings: () => {
         void router.push({
           name: "preferences",
-          hash: "#settings-remote-hosts",
+          hash: "#settings-remote-gateways",
           state: { settingsFromMenu: true },
         });
       },

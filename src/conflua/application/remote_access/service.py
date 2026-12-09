@@ -12,19 +12,28 @@ from uuid import uuid4
 
 from conflua.application.dto.remote_access import (
     AccessMode,
+    AddGatewayRequest,
     DeviceGrant,
     LanListenerStatus,
     PairingApprovalResult,
     PendingPairing,
     RemoteAccessSnapshot,
+    RemoteGateway,
     RemoteInstanceConfig,
     SaveLanConfigRequest,
     SaveRemoteConfigRequest,
     TunnelStatus,
+    UpdateGatewayRequest,
+    default_gateway_label,
+    generate_gateway_id,
+    normalize_gateway_label,
     validate_gate_url,
     validate_instance_id,
 )
 from conflua.application.errors.remote_access import (
+    GatewayAlreadyExistsError,
+    GatewayInUseError,
+    GatewayNotFoundError,
     GrantNotFoundError,
     InvalidRemoteConfigError,
     PairingAlreadyDecidedError,
@@ -158,6 +167,26 @@ class RemoteAccessService:
     def get_config(self) -> RemoteInstanceConfig:
         return self._store.get_config()
 
+    def _ensure_identity(self, existing: RemoteInstanceConfig) -> tuple[str, str]:
+        instance_id = (
+            validate_instance_id(existing.instance_id)
+            if existing.instance_id
+            else generate_instance_id()
+        )
+        instance_secret = (
+            existing.instance_secret
+            if existing.instance_id == instance_id and existing.instance_secret
+            else generate_instance_secret()
+        )
+        return instance_id, instance_secret
+
+    def _find_gateway(self, config: RemoteInstanceConfig, gateway_id: str) -> RemoteGateway:
+        normalized_id = gateway_id.strip()
+        for gateway in config.gateways:
+            if gateway.id == normalized_id:
+                return gateway
+        raise GatewayNotFoundError(normalized_id)
+
     def save_config(self, request: SaveRemoteConfigRequest) -> RemoteAccessSnapshot:
         with self._config_lock:
             return self._save_gate_config(request)
@@ -189,12 +218,24 @@ class RemoteAccessService:
         else:
             next_enabled = bool(request.enabled)
 
+        next_gateways = existing.gateways
+        if gate_url and not any(gw.url == gate_url for gw in next_gateways):
+            next_gateways = (
+                *next_gateways,
+                RemoteGateway(
+                    id=generate_gateway_id(),
+                    label=default_gateway_label(gate_url),
+                    url=gate_url,
+                ),
+            )
+
         saved = self._store.save_config(
             enabled=next_enabled,
             gate_url=gate_url,
             instance_id=instance_id,
             instance_secret=instance_secret,
             updated_at=self._now_fn(),
+            gateways=next_gateways,
         )
         if existing.instance_id and existing.instance_id != instance_id:
             with self._lock:
@@ -204,6 +245,102 @@ class RemoteAccessService:
                 self._clear_mode_locked("gate")
         if self._tunnel is not None:
             self._tunnel.apply_config(saved)
+        self.notify_state_changed()
+        return self.get_snapshot()
+
+    def add_gateway(self, request: AddGatewayRequest) -> RemoteAccessSnapshot:
+        with self._config_lock:
+            existing = self._store.get_config()
+            normalized_url = validate_gate_url(request.url)
+            if any(gw.url == normalized_url for gw in existing.gateways):
+                raise GatewayAlreadyExistsError(normalized_url)
+            label = normalize_gateway_label(request.label, normalized_url, allow_fallback=True)
+            gateway = RemoteGateway(
+                id=generate_gateway_id(),
+                label=label,
+                url=normalized_url,
+            )
+            next_gateways = (*existing.gateways, gateway)
+            if request.activate:
+                instance_id, instance_secret = self._ensure_identity(existing)
+                saved = self._store.save_gateways(
+                    gateways=next_gateways,
+                    gate_url=normalized_url,
+                    enabled=True,
+                    instance_id=instance_id,
+                    instance_secret=instance_secret,
+                    updated_at=self._now_fn(),
+                )
+                if self._tunnel is not None:
+                    self._tunnel.apply_config(saved)
+            else:
+                self._store.save_gateways(gateways=next_gateways, updated_at=self._now_fn())
+        self.notify_state_changed()
+        return self.get_snapshot()
+
+    def update_gateway(self, request: UpdateGatewayRequest) -> RemoteAccessSnapshot:
+        with self._config_lock:
+            existing = self._store.get_config()
+            target = self._find_gateway(existing, request.gateway_id)
+            if request.label is None and request.url is None:
+                raise InvalidRemoteConfigError("At least one of label or url must be provided")
+            next_url = validate_gate_url(request.url) if request.url is not None else target.url
+            if next_url != target.url and any(
+                gw.id != target.id and gw.url == next_url for gw in existing.gateways
+            ):
+                raise GatewayAlreadyExistsError(next_url)
+            next_label = (
+                normalize_gateway_label(request.label, next_url, allow_fallback=False)
+                if request.label is not None
+                else target.label
+            )
+            updated_gateway = RemoteGateway(id=target.id, label=next_label, url=next_url)
+            next_gateways = tuple(
+                updated_gateway if gw.id == target.id else gw for gw in existing.gateways
+            )
+            url_changed = next_url != target.url
+            is_selected = existing.gate_url == target.url
+            saved = self._store.save_gateways(
+                gateways=next_gateways,
+                gate_url=next_url if (is_selected and url_changed) else None,
+                updated_at=self._now_fn(),
+            )
+            if existing.enabled and is_selected and url_changed and self._tunnel is not None:
+                self._tunnel.apply_config(saved)
+        self.notify_state_changed()
+        return self.get_snapshot()
+
+    def select_gateway(self, gateway_id: str) -> RemoteAccessSnapshot:
+        with self._config_lock:
+            existing = self._store.get_config()
+            target = self._find_gateway(existing, gateway_id)
+            instance_id, instance_secret = self._ensure_identity(existing)
+            saved = self._store.save_gateways(
+                gateways=existing.gateways,
+                gate_url=target.url,
+                enabled=True,
+                instance_id=instance_id,
+                instance_secret=instance_secret,
+                updated_at=self._now_fn(),
+            )
+            if self._tunnel is not None:
+                self._tunnel.apply_config(saved)
+        self.notify_state_changed()
+        return self.get_snapshot()
+
+    def delete_gateway(self, gateway_id: str) -> RemoteAccessSnapshot:
+        with self._config_lock:
+            existing = self._store.get_config()
+            target = self._find_gateway(existing, gateway_id)
+            if existing.enabled and existing.gate_url == target.url:
+                raise GatewayInUseError(target.id)
+            next_gateways = tuple(gw for gw in existing.gateways if gw.id != target.id)
+            clear_gate_url = existing.gate_url == target.url
+            self._store.save_gateways(
+                gateways=next_gateways,
+                gate_url="" if clear_gate_url else None,
+                updated_at=self._now_fn(),
+            )
         self.notify_state_changed()
         return self.get_snapshot()
 

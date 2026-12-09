@@ -22,7 +22,7 @@
     <span class="remote-instance-mode-tag">{{ modeTag }}</span>
     <span class="remote-instance-action">
       <span class="remote-instance-action-label">{{ actionLabel }}</span>
-      <ArrowLeftRight v-if="canSwitchHost" :size="14" :stroke-width="1.8" aria-hidden="true" />
+      <ArrowLeftRight v-if="canSwitchDevice" :size="14" :stroke-width="1.8" aria-hidden="true" />
       <AppIcon v-else name="chevron" />
     </span>
   </button>
@@ -37,12 +37,7 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import { openInstanceSwitcher } from "@/domains/remote/instanceSwitcher";
-  import {
-    canOpenAndroidServerSwitcher,
-    getAndroidShellInfo,
-    isAndroidShell,
-    openAndroidHostManager,
-  } from "@/services/capacitorShell";
+  import { getAndroidShellInfo, isAndroidShell } from "@/services/capacitorShell";
   import { useRemoteContext } from "@/services/remoteContext";
 
   defineProps<{ rail?: boolean }>();
@@ -53,18 +48,15 @@
 
   const shellInfo = computed(() => getAndroidShellInfo());
   const visible = computed(() => remote.accessMode.value !== "local" || isAndroidShell());
-  const effectiveMode = computed<"lan" | "gate">(() => {
-    if (remote.accessMode.value === "lan" || remote.accessMode.value === "gate") {
-      return remote.accessMode.value;
-    }
-    return shellInfo.value?.activeHost?.mode ?? "gate";
-  });
+  const effectiveMode = computed<"lan" | "gate">(() =>
+    remote.accessMode.value === "lan" ? "lan" : "gate",
+  );
   const modeTag = computed(() => t(`remoteAccess.source.${effectiveMode.value}`));
   const displayLabel = computed(() => {
     if (effectiveMode.value === "lan") {
       return (
         remote.lanLabel.value ||
-        shellInfo.value?.activeHost?.label ||
+        shellInfo.value?.activeGateway?.label ||
         (typeof window !== "undefined" ? window.location.hostname : "") ||
         t("remoteAccess.lanTitle")
       );
@@ -72,32 +64,21 @@
     const knownLabel = remote.knownInstances.value.find(
       (entry) => entry.instanceId === remote.instanceId.value,
     )?.label;
-    return (
-      shellInfo.value?.activeHost?.label ||
-      knownLabel ||
-      remote.instanceId.value ||
-      t("remote.selectInstance")
-    );
+    return knownLabel || remote.instanceId.value || t("remote.selectInstance");
   });
-  const canSwitchHost = computed(
-    () => canOpenAndroidServerSwitcher() || effectiveMode.value === "gate",
-  );
+  const canSwitchDevice = computed(() => effectiveMode.value === "gate");
   const actionLabel = computed(() =>
-    canSwitchHost.value ? t("remote.switchAction") : t("peers.manageHostsShort"),
+    canSwitchDevice.value ? t("remote.switchAction") : t("peers.manageHostsShort"),
   );
   const buttonTitle = computed(() => `${displayLabel.value} (${modeTag.value})`);
   const buttonAriaLabel = computed(() =>
-    canSwitchHost.value
+    canSwitchDevice.value
       ? `${t("remote.currentInstance", { instanceId: displayLabel.value })} · ${t("peers.switcher")}`
       : `${t("remote.currentInstance", { instanceId: displayLabel.value })} · ${t("peers.manageHosts")}`,
   );
 
   function handleAction(): void {
     emit("select");
-    if (canOpenAndroidServerSwitcher()) {
-      openAndroidHostManager("switch");
-      return;
-    }
     if (effectiveMode.value === "gate") {
       openInstanceSwitcher();
       return;

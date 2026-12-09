@@ -86,17 +86,7 @@
             </DropdownMenuContent>
           </DropdownMenuPortal>
         </DropdownMenuRoot>
-        <button
-          v-if="topbarHostSwitchAction"
-          type="button"
-          class="icon-button app-host-switch-trigger"
-          :aria-label="topbarHostSwitchLabel"
-          :title="topbarHostSwitchLabel"
-          @click="triggerTopbarHostSwitch"
-        >
-          <AppIcon :name="topbarHostSwitchAction === 'back-local' ? 'monitor' : 'monitor-cloud'" />
-        </button>
-        <AppMenu v-if="canRunWorkspaceSession" />
+        <AppMenu v-if="showAppMenu" :session-ready="canRunWorkspaceSession" :mobile="mobile" />
       </template>
     </header>
     <div
@@ -167,10 +157,7 @@
   import { useVisualViewport } from "@/composables/useVisualViewport";
   import DesktopPeerModals from "@/domains/remote/DesktopPeerModals.vue";
   import { provideDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
-  import {
-    executeHostSwitchAction,
-    resolveTopbarHostSwitchAction,
-  } from "@/domains/remote/hostSwitchEntry";
+  import { resolveAppMenuHostSwitchAction } from "@/domains/remote/hostSwitchEntry";
   import { closeInstanceSwitcher } from "@/domains/remote/instanceSwitcher";
   import RemoteInstanceDialog from "@/domains/remote/RemoteInstanceDialog.vue";
   import { useMobileNavigation } from "@/domains/room/mobileNavigation";
@@ -178,7 +165,7 @@
   import { translateMessage } from "@/i18n";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
   import {
-    canOpenAndroidServerSwitcher,
+    canOpenAndroidGatewayManager,
     getAndroidShellInfo,
     syncAndroidAppearance,
   } from "@/services/capacitorShell";
@@ -256,16 +243,18 @@
       };
     }
     if (remote.accessMode.value === "lan") {
-      const shellHost = getAndroidShellInfo()?.activeHost;
+      const shellGateway = getAndroidShellInfo()?.activeGateway;
       return {
-        label: remote.lanLabel.value || shellHost?.label || remote.instanceId.value || "LAN",
+        label: remote.lanLabel.value || shellGateway?.label || remote.instanceId.value || "LAN",
         modeLabel: t("remoteAccess.source.lan"),
       };
     }
     if (remote.accessMode.value === "gate") {
-      const shellHost = getAndroidShellInfo()?.activeHost;
+      const knownLabel = remote.knownInstances.value.find(
+        (entry) => entry.instanceId === remote.instanceId.value,
+      )?.label;
       return {
-        label: shellHost?.label || remote.instanceId.value || t("remoteAccess.source.gate"),
+        label: knownLabel || remote.instanceId.value || t("remoteAccess.source.gate"),
         modeLabel: t("remoteAccess.source.gate"),
       };
     }
@@ -290,30 +279,18 @@
     void router.push(homeLocation.value);
   }
 
-  const topbarHostSwitchAction = computed(() =>
-    resolveTopbarHostSwitchAction({
-      isAndroidShell: canOpenAndroidServerSwitcher(),
-      accessMode: remote.accessMode.value,
-      hasActivePeer: Boolean(activePeer.value),
-      canRunWorkspaceSession: canRunWorkspaceSession.value,
-      routeName: currentRoute.name,
-      mobile: mobile.value,
-    }),
+  const showAppMenu = computed(
+    () =>
+      canRunWorkspaceSession.value ||
+      resolveAppMenuHostSwitchAction({
+        isAndroidShell: canOpenAndroidGatewayManager(),
+        accessMode: remote.accessMode.value,
+        hasActivePeer: Boolean(activePeer.value),
+        canRunWorkspaceSession: canRunWorkspaceSession.value,
+        routeName: currentRoute.name,
+        mobile: mobile.value,
+      }) !== null,
   );
-  const topbarHostSwitchLabel = computed(() =>
-    topbarHostSwitchAction.value === "back-local" ? t("peers.backLocal") : t("peers.switcher"),
-  );
-
-  function triggerTopbarHostSwitch(): void {
-    const action = topbarHostSwitchAction.value;
-    if (!action) {
-      return;
-    }
-    executeHostSwitchAction(action, {
-      openLanSettings: openRemoteHostsSettings,
-      returnToLocal: () => void switchTarget(undefined),
-    });
-  }
 
   function openRemoteHostsSettings(): void {
     void router.push({
@@ -543,16 +520,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-weight: 500;
-  }
-  .app-host-switch-trigger {
-    flex: none;
-    width: 34px;
-    height: 34px;
-    color: hsl(var(--primary));
-  }
-  .app-host-switch-trigger :deep(svg) {
-    width: 19px;
-    height: 19px;
   }
   .app-mobile-nav-trigger {
     position: relative;

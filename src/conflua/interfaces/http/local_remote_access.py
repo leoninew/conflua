@@ -10,6 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from conflua.application.errors.remote_access import (
+    GatewayAlreadyExistsError,
+    GatewayInUseError,
+    GatewayNotFoundError,
     GrantNotFoundError,
     InvalidRemoteConfigError,
     PairingAlreadyDecidedError,
@@ -30,6 +33,25 @@ class LocalRemoteAccessController(Protocol):
     def remote_access_approve_pairing(self, request_id: str) -> dict[str, Any]: ...
     def remote_access_reject_pairing(self, request_id: str) -> dict[str, Any]: ...
     def remote_access_revoke_grant(self, grant_id: str) -> dict[str, Any]: ...
+    def remote_access_add_gateway(self, payload: dict[str, Any]) -> dict[str, Any]: ...
+    def remote_access_update_gateway(self, payload: dict[str, Any]) -> dict[str, Any]: ...
+    def remote_access_select_gateway(self, gateway_id: str) -> dict[str, Any]: ...
+    def remote_access_delete_gateway(self, gateway_id: str) -> dict[str, Any]: ...
+
+
+class _AddGatewayBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    url: str
+    label: str | None = None
+    activate: bool = False
+
+
+class _UpdateGatewayBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    label: str | None = None
+    url: str | None = None
 
 
 class _SaveRemoteConfigBody(BaseModel):
@@ -95,9 +117,17 @@ def _require_local_controller(request: Request) -> LocalRemoteAccessController:
 
 
 def _map_error(exc: Exception) -> HTTPException:
-    if isinstance(exc, (PairingNotFoundError, GrantNotFoundError)):
+    if isinstance(exc, (PairingNotFoundError, GrantNotFoundError, GatewayNotFoundError)):
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-    if isinstance(exc, (PairingExpiredError, PairingAlreadyDecidedError)):
+    if isinstance(
+        exc,
+        (
+            PairingExpiredError,
+            PairingAlreadyDecidedError,
+            GatewayAlreadyExistsError,
+            GatewayInUseError,
+        ),
+    ):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, (InvalidRemoteConfigError, RemoteAccessError, ValueError)):
         return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
@@ -224,5 +254,58 @@ async def revoke_local_remote_access_grant(
 ) -> dict[str, Any]:
     try:
         return await run_in_threadpool(controller.remote_access_revoke_grant, grant_id)
+    except Exception as exc:
+        raise _map_error(exc) from None
+
+
+@router.post("/gateways")
+async def add_local_remote_access_gateway(
+    body: _AddGatewayBody,
+    controller: LocalRemoteAccessDependency,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"url": body.url, "activate": body.activate}
+    if body.label is not None:
+        payload["label"] = body.label
+    try:
+        return await run_in_threadpool(controller.remote_access_add_gateway, payload)
+    except Exception as exc:
+        raise _map_error(exc) from None
+
+
+@router.patch("/gateways/{gateway_id}")
+async def update_local_remote_access_gateway(
+    gateway_id: str,
+    body: _UpdateGatewayBody,
+    controller: LocalRemoteAccessDependency,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"gatewayId": gateway_id}
+    if body.label is not None:
+        payload["label"] = body.label
+    if body.url is not None:
+        payload["url"] = body.url
+    try:
+        return await run_in_threadpool(controller.remote_access_update_gateway, payload)
+    except Exception as exc:
+        raise _map_error(exc) from None
+
+
+@router.post("/gateways/{gateway_id}/select")
+async def select_local_remote_access_gateway(
+    gateway_id: str,
+    controller: LocalRemoteAccessDependency,
+) -> dict[str, Any]:
+    try:
+        return await run_in_threadpool(controller.remote_access_select_gateway, gateway_id)
+    except Exception as exc:
+        raise _map_error(exc) from None
+
+
+@router.delete("/gateways/{gateway_id}")
+async def delete_local_remote_access_gateway(
+    gateway_id: str,
+    controller: LocalRemoteAccessDependency,
+) -> dict[str, Any]:
+    try:
+        return await run_in_threadpool(controller.remote_access_delete_gateway, gateway_id)
     except Exception as exc:
         raise _map_error(exc) from None

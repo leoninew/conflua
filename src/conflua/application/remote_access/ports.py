@@ -8,6 +8,7 @@ from conflua.application.dto.remote_access import (
     DeviceGrant,
     LanListenerStatus,
     PairingApprovalResult,
+    RemoteGateway,
     RemoteInstanceConfig,
     TunnelStatus,
 )
@@ -23,6 +24,18 @@ class RemoteAccessStorePort(Protocol):
         gate_url: str,
         instance_id: str,
         instance_secret: str,
+        updated_at: datetime,
+        gateways: tuple[RemoteGateway, ...] | None = None,
+    ) -> RemoteInstanceConfig: ...
+
+    def save_gateways(
+        self,
+        *,
+        gateways: tuple[RemoteGateway, ...],
+        gate_url: str | None = None,
+        enabled: bool | None = None,
+        instance_id: str | None = None,
+        instance_secret: str | None = None,
         updated_at: datetime,
     ) -> RemoteInstanceConfig: ...
 

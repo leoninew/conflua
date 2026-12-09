@@ -35,7 +35,7 @@ final class GateOfflinePage extends WebView {
                 if (PAGE_URL.equals(url)) {
                     pageReady = true;
                     String payload = buildInitPayload(profiles, mode, reason, permissionDenied, appVersion);
-                    view.evaluateJavascript("window.showHostPanel(" + payload + ")", null);
+                    view.evaluateJavascript("window.showGatewayPanel(" + payload + ")", null);
                 }
             }
 
@@ -57,10 +57,9 @@ final class GateOfflinePage extends WebView {
     void showProfiles(ServerProfiles profiles) {
         if (!pageReady) return;
         evaluateJavascript(
-            "window.updateHostState("
+            "window.updateGatewayState("
                 + profiles.listJson() + ","
-                + SimpleJson.quote(profiles.activeHostId()) + ","
-                + SimpleJson.quote(profiles.gateOrigin())
+                + SimpleJson.quote(profiles.activeGatewayId())
                 + ")",
             null
         );
@@ -74,14 +73,9 @@ final class GateOfflinePage extends WebView {
         );
     }
 
-    void showInvalidHost() {
+    void showInvalidGateway(boolean pairingLink) {
         if (!pageReady) return;
-        evaluateJavascript("window.showInvalidHost()", null);
-    }
-
-    void showInvalidGateOrigin() {
-        if (!pageReady) return;
-        evaluateJavascript("window.showInvalidGateOrigin()", null);
+        evaluateJavascript("window.showInvalidGateway(" + pairingLink + ")", null);
     }
 
     void handleBack(Consumer<Boolean> onResult) {
@@ -109,14 +103,11 @@ final class GateOfflinePage extends WebView {
             + "\"appVersion\":" + SimpleJson.quote(appVersion) + ","
             + "\"theme\":" + SimpleJson.quote(profiles.theme()) + ","
             + "\"locale\":" + SimpleJson.quote(profiles.locale()) + ","
-            + "\"gateOrigin\":" + SimpleJson.quote(profiles.gateOrigin()) + ","
-            + "\"defaultGateOrigin\":" + SimpleJson.quote(GateUrlPolicy.DEFAULT_ORIGIN) + ","
-            + "\"activeHostId\":" + SimpleJson.quote(profiles.activeHostId()) + ","
+            + "\"defaultGatewayOrigin\":" + SimpleJson.quote(GateUrlPolicy.DEFAULT_ORIGIN) + ","
+            + "\"activeGatewayId\":" + SimpleJson.quote(profiles.activeGatewayId()) + ","
             + "\"activeOrigin\":" + SimpleJson.quote(profiles.activeOrigin()) + ","
             + "\"activeLabel\":" + SimpleJson.quote(profiles.activeLabel()) + ","
-            + "\"activeMode\":" + SimpleJson.quote(profiles.activeMode()) + ","
-            + "\"hosts\":" + profiles.listJson() + ","
-            + "\"canScanQr\":false"
+            + "\"gateways\":" + profiles.listJson()
             + "}";
     }
 }

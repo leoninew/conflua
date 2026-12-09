@@ -10,14 +10,26 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from conflua.application.dto.preferences import StoredRemoteAccessPreferences
-from conflua.application.dto.remote_access import AccessMode, DeviceGrant, RemoteInstanceConfig
+from conflua.application.dto.preferences import (
+    StoredRemoteAccessPreferences,
+    StoredRemoteGateway,
+)
+from conflua.application.dto.remote_access import (
+    AccessMode,
+    DeviceGrant,
+    RemoteGateway,
+    RemoteInstanceConfig,
+    default_gateway_label,
+    stable_gateway_id,
+    validate_gate_url,
+)
 from conflua.application.dto.remote_peers import (
     CreatePeerRequest,
     PeerError,
     PeerStatus,
     RemotePeerTarget,
 )
+from conflua.application.errors.remote_access import InvalidRemoteConfigError
 from conflua.infrastructure.preferences.store import FilePreferencesStore
 
 _DEFAULT_BUSY_TIMEOUT_MS = 30_000
@@ -57,6 +69,43 @@ def _row_to_grant(row: sqlite3.Row) -> DeviceGrant:
 
 def _is_posix() -> bool:
     return os.name != "nt"
+
+
+def _decode_gateways(
+    stored: StoredRemoteAccessPreferences, *, gate_url: str
+) -> tuple[RemoteGateway, ...]:
+    gateways: list[RemoteGateway] = []
+    seen_urls: set[str] = set()
+    seen_ids: set[str] = set()
+    for item in stored.gateways:
+        try:
+            normalized_url = validate_gate_url(item.url)
+        except InvalidRemoteConfigError:
+            continue
+        if normalized_url in seen_urls:
+            continue
+        gateway_id = item.id.strip() or stable_gateway_id(normalized_url)
+        if gateway_id in seen_ids:
+            gateway_id = stable_gateway_id(normalized_url)
+        cleaned_label = "".join(ch for ch in item.label if ch.isprintable()).strip()[:128]
+        label = cleaned_label or default_gateway_label(normalized_url)
+        seen_urls.add(normalized_url)
+        seen_ids.add(gateway_id)
+        gateways.append(RemoteGateway(id=gateway_id, label=label, url=normalized_url))
+    if gate_url:
+        try:
+            normalized_gate_url = validate_gate_url(gate_url)
+        except InvalidRemoteConfigError:
+            normalized_gate_url = ""
+        if normalized_gate_url and normalized_gate_url not in seen_urls:
+            gateways.append(
+                RemoteGateway(
+                    id=stable_gateway_id(normalized_gate_url),
+                    label=default_gateway_label(normalized_gate_url),
+                    url=normalized_gate_url,
+                )
+            )
+    return tuple(gateways)
 
 
 class SqliteRemoteAccessStore:
@@ -168,14 +217,16 @@ class SqliteRemoteAccessStore:
         stored = self._preferences_store.get_remote_access()
         if stored is None:
             return RemoteInstanceConfig()
+        gate_url = str(stored.gate_url or "")
         return RemoteInstanceConfig(
             enabled=bool(stored.enabled),
-            gate_url=str(stored.gate_url or ""),
+            gate_url=gate_url,
             instance_id=str(stored.instance_id or ""),
             instance_secret=str(stored.instance_secret or ""),
             lan_enabled=stored.lan_enabled,
             lan_port=stored.lan_port,
             lan_host=stored.lan_host,
+            gateways=_decode_gateways(stored, gate_url=gate_url),
         )
 
     def save_config(
@@ -186,15 +237,58 @@ class SqliteRemoteAccessStore:
         instance_id: str,
         instance_secret: str,
         updated_at: datetime,
+        gateways: tuple[RemoteGateway, ...] | None = None,
     ) -> RemoteInstanceConfig:
         with self._lock:
+            current = self.get_config()
+            next_gateways = current.gateways if gateways is None else gateways
+            if (
+                gateways is None
+                and gate_url
+                and not any(gw.url == gate_url for gw in next_gateways)
+            ):
+                next_gateways = (
+                    *next_gateways,
+                    RemoteGateway(
+                        id=stable_gateway_id(gate_url),
+                        label=default_gateway_label(gate_url),
+                        url=gate_url,
+                    ),
+                )
             return self._persist_config(
                 replace(
-                    self.get_config(),
+                    current,
                     enabled=enabled,
                     gate_url=gate_url,
                     instance_id=instance_id,
                     instance_secret=instance_secret,
+                    updated_at=updated_at,
+                    gateways=next_gateways,
+                )
+            )
+
+    def save_gateways(
+        self,
+        *,
+        gateways: tuple[RemoteGateway, ...],
+        gate_url: str | None = None,
+        enabled: bool | None = None,
+        instance_id: str | None = None,
+        instance_secret: str | None = None,
+        updated_at: datetime,
+    ) -> RemoteInstanceConfig:
+        with self._lock:
+            current = self.get_config()
+            return self._persist_config(
+                replace(
+                    current,
+                    gateways=gateways,
+                    gate_url=current.gate_url if gate_url is None else gate_url,
+                    enabled=current.enabled if enabled is None else enabled,
+                    instance_id=current.instance_id if instance_id is None else instance_id,
+                    instance_secret=(
+                        current.instance_secret if instance_secret is None else instance_secret
+                    ),
                     updated_at=updated_at,
                 )
             )
@@ -224,6 +318,10 @@ class SqliteRemoteAccessStore:
                 lanEnabled=config.lan_enabled,
                 lanPort=config.lan_port,
                 lanHost=config.lan_host,
+                gateways=[
+                    StoredRemoteGateway(id=gw.id, label=gw.label, url=gw.url)
+                    for gw in config.gateways
+                ],
             )
         )
         return config

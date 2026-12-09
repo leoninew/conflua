@@ -1,1448 +1,1197 @@
 <!doctype html>
 <html lang="zh-CN">
   <head>
-    <meta charset="UTF-8" />
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
-    />
+    <meta charset="utf-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
-    <meta name="theme-color" content="#ffffff" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+    />
     <title>Conflua</title>
     <style>
       :root {
+        --bg: #ffffff;
+        --surface: #f8fafc;
+        --card: #ffffff;
+        --fg: #0f172a;
+        --muted: #64748b;
+        --border: #e2e8f0;
+        --border-strong: #cbd5e1;
+        --primary: #2563eb;
+        --primary-hover: #1d4ed8;
+        --primary-fg: #ffffff;
+        --primary-soft: rgba(37, 99, 235, 0.1);
+        --danger: #dc2626;
+        --danger-soft: rgba(220, 38, 38, 0.09);
+        --danger-border: rgba(220, 38, 38, 0.32);
+        --warn: #b45309;
+        --warn-soft: rgba(217, 119, 6, 0.12);
+        --warn-border: rgba(217, 119, 6, 0.34);
+        --ok: #15803d;
+        --ok-soft: rgba(22, 163, 74, 0.11);
+        --radius: 8px;
+        --radius-sm: 6px;
+        --radius-xs: 4px;
+        --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+        --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.18);
         color-scheme: light;
-        --background: hsl(216 33% 97%);
-        --card: hsl(0 0% 100%);
-        --muted: hsl(210 40% 96.1%);
-        --foreground: hsl(222 47% 11%);
-        --muted-foreground: hsl(215.4 16.3% 46.9%);
-        --border: hsl(214 25% 89%);
-        --input: hsl(214 25% 85%);
-        --primary: hsl(221.2 83.2% 53.3%);
-        --primary-foreground: hsl(210 40% 98%);
-        --primary-soft: hsl(221.2 83.2% 53.3% / 0.1);
-        --selection-background: hsl(221.2 83.2% 53.3% / 0.12);
-        --success: hsl(158 35% 30%);
-        --success-soft: hsl(158 35% 30% / 0.1);
-        --warning: hsl(32 90% 36%);
-        --warning-soft: hsl(32 90% 36% / 0.12);
-        --destructive: hsl(0 72.2% 50.6%);
-        --destructive-soft: hsl(0 72.2% 50.6% / 0.1);
       }
 
-      :root[data-theme="dark"] {
+      html[data-theme="dark"] {
+        --bg: #0f172a;
+        --surface: #111c33;
+        --card: #1e293b;
+        --fg: #f8fafc;
+        --muted: #94a3b8;
+        --border: #334155;
+        --border-strong: #475569;
+        --primary: #60a5fa;
+        --primary-hover: #3b82f6;
+        --primary-fg: #0f172a;
+        --primary-soft: rgba(96, 165, 250, 0.16);
+        --danger: #f87171;
+        --danger-soft: rgba(248, 113, 113, 0.14);
+        --danger-border: rgba(248, 113, 113, 0.38);
+        --warn: #fbbf24;
+        --warn-soft: rgba(251, 191, 36, 0.14);
+        --warn-border: rgba(251, 191, 36, 0.38);
+        --ok: #4ade80;
+        --ok-soft: rgba(74, 222, 128, 0.14);
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+        --shadow-lg: 0 16px 36px rgba(0, 0, 0, 0.45);
         color-scheme: dark;
-        --background: hsl(220 18% 7%);
-        --card: hsl(220 17% 11%);
-        --muted: hsl(220 14% 17%);
-        --foreground: hsl(210 40% 96%);
-        --muted-foreground: hsl(215 18% 68%);
-        --border: hsl(220 13% 22%);
-        --input: hsl(220 13% 24%);
-        --primary: hsl(217.2 91.2% 59.8%);
-        --primary-foreground: hsl(222.2 47.4% 11.2%);
-        --primary-soft: hsl(217.2 91.2% 59.8% / 0.16);
-        --selection-background: hsl(217.2 91.2% 59.8% / 0.2);
-        --success: hsl(158 45% 62%);
-        --success-soft: hsl(158 45% 62% / 0.15);
-        --warning: hsl(43 96% 56%);
-        --warning-soft: hsl(43 96% 56% / 0.16);
-        --destructive: hsl(0 62.8% 58%);
-        --destructive-soft: hsl(0 62.8% 58% / 0.16);
       }
 
       @media (prefers-color-scheme: dark) {
-        :root:not([data-theme="light"]):not([data-theme="dark"]) {
+        html[data-theme="system"] {
+          --bg: #0f172a;
+          --surface: #111c33;
+          --card: #1e293b;
+          --fg: #f8fafc;
+          --muted: #94a3b8;
+          --border: #334155;
+          --border-strong: #475569;
+          --primary: #60a5fa;
+          --primary-hover: #3b82f6;
+          --primary-fg: #0f172a;
+          --primary-soft: rgba(96, 165, 250, 0.16);
+          --danger: #f87171;
+          --danger-soft: rgba(248, 113, 113, 0.14);
+          --danger-border: rgba(248, 113, 113, 0.38);
+          --warn: #fbbf24;
+          --warn-soft: rgba(251, 191, 36, 0.14);
+          --warn-border: rgba(251, 191, 36, 0.38);
+          --ok: #4ade80;
+          --ok-soft: rgba(74, 222, 128, 0.14);
+          --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+          --shadow-lg: 0 16px 36px rgba(0, 0, 0, 0.45);
           color-scheme: dark;
-          --background: hsl(220 18% 7%);
-          --card: hsl(220 17% 11%);
-          --muted: hsl(220 14% 17%);
-          --foreground: hsl(210 40% 96%);
-          --muted-foreground: hsl(215 18% 68%);
-          --border: hsl(220 13% 22%);
-          --input: hsl(220 13% 24%);
-          --primary: hsl(217.2 91.2% 59.8%);
-          --primary-foreground: hsl(222.2 47.4% 11.2%);
-          --primary-soft: hsl(217.2 91.2% 59.8% / 0.16);
-          --selection-background: hsl(217.2 91.2% 59.8% / 0.2);
-          --success: hsl(158 45% 62%);
-          --success-soft: hsl(158 45% 62% / 0.15);
-          --warning: hsl(43 96% 56%);
-          --warning-soft: hsl(43 96% 56% / 0.16);
-          --destructive: hsl(0 62.8% 58%);
-          --destructive-soft: hsl(0 62.8% 58% / 0.16);
         }
       }
 
       * {
         box-sizing: border-box;
+        -webkit-tap-highlight-color: transparent;
       }
 
       html,
       body {
         margin: 0;
-        height: 100%;
-        background: var(--background);
-        color: var(--foreground);
-        font-family: "Inter", "Noto Sans SC", Roboto, "Segoe UI", sans-serif;
-        font-size: 14px;
-        line-height: 1.5;
-        -webkit-font-smoothing: antialiased;
+        padding: 0;
+        min-height: 100%;
+        background: var(--bg);
+        color: var(--fg);
+        font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
       }
 
-      .shell {
-        min-height: 100%;
+      body {
         display: flex;
         flex-direction: column;
+        min-height: 100dvh;
       }
 
-      .top-header {
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+
+      button {
+        cursor: pointer;
+      }
+
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      .hidden {
+        display: none !important;
+      }
+
+      .app-bar {
         position: sticky;
         top: 0;
         z-index: 10;
         display: flex;
         align-items: center;
-        gap: 8px;
-        height: auto;
+        gap: 10px;
         min-height: calc(52px + env(safe-area-inset-top));
-        padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) 0
-          max(8px, env(safe-area-inset-left));
-        background: var(--card);
+        padding: env(safe-area-inset-top) 12px 0;
+        background: var(--bg);
         border-bottom: 1px solid var(--border);
       }
 
-      .icon-btn {
-        width: 44px;
-        height: 44px;
-        padding: 0;
-        border: 0;
-        border-radius: 6px;
-        background: transparent;
-        color: var(--foreground);
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        flex: none;
-        cursor: pointer;
-      }
-      .icon-btn:active {
-        background: var(--muted);
-      }
-
-      .brand-badge {
-        width: 28px;
-        height: 28px;
-        margin-left: 6px;
-        border-radius: 6px;
-        background: var(--primary);
-        color: var(--primary-foreground);
-        font-size: 14px;
-        font-weight: 700;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        flex: none;
-      }
-
-      .header-title {
+      .app-bar-title {
         flex: 1 1 auto;
         min-width: 0;
         margin: 0;
         font-size: 16px;
-        line-height: 1.4;
         font-weight: 600;
-        white-space: nowrap;
+        line-height: 1.3;
         overflow: hidden;
         text-overflow: ellipsis;
+        white-space: nowrap;
       }
 
-      .btn {
-        min-height: 36px;
-        padding: 0 12px;
-        border-radius: 6px;
-        border: 1px solid var(--border);
-        background: var(--card);
-        color: var(--foreground);
-        font: inherit;
-        font-size: 13px;
-        font-weight: 500;
+      .icon-btn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 6px;
-        white-space: nowrap;
-        cursor: pointer;
+        flex: none;
+        width: 38px;
+        height: 38px;
+        padding: 0;
+        border: 1px solid transparent;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--fg);
       }
-      .btn:disabled {
-        opacity: 0.45;
-        cursor: not-allowed;
+
+      .icon-btn:hover {
+        background: var(--surface);
       }
-      .btn-primary {
-        border-color: transparent;
-        background: var(--primary);
-        color: var(--primary-foreground);
-      }
-      .btn-danger {
-        border-color: transparent;
-        background: var(--destructive);
-        color: #ffffff;
-      }
-      .btn-danger-soft {
-        border-color: transparent;
-        background: var(--destructive-soft);
-        color: var(--destructive);
-      }
-      .btn-full {
-        width: 100%;
-        min-height: 44px;
-        font-size: 14px;
-      }
-      .btn-sm {
-        min-height: 32px;
-        padding: 0 10px;
-        font-size: 12px;
-        border-radius: 4px;
+
+      .icon-btn svg {
+        width: 18px;
+        height: 18px;
       }
 
       .content {
         flex: 1 1 auto;
-        width: 100%;
-        max-width: 520px;
+        width: min(100%, 560px);
         margin: 0 auto;
-        padding: 14px max(14px, env(safe-area-inset-right)) 20px max(14px, env(safe-area-inset-left));
+        padding: 16px 14px calc(24px + env(safe-area-inset-bottom));
         display: flex;
         flex-direction: column;
-        gap: 12px;
+        gap: 14px;
       }
 
-      .section-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        font-size: 12px;
-        color: var(--muted-foreground);
-      }
-
-      .tag {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        min-width: 46px;
-        height: 22px;
-        padding: 0 6px;
-        border-radius: 4px;
-        background: var(--primary-soft);
-        color: var(--primary);
-        font-size: 12px;
-        font-weight: 500;
-        line-height: 1;
-        flex: none;
-      }
-      .tag-warn {
-        background: var(--warning-soft);
-        color: var(--warning);
-      }
-      .tag-success {
-        background: var(--success-soft);
-        color: var(--success);
-      }
-
-      .host-list {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-
-      .host-card {
-        width: 100%;
-        padding: 11px 12px;
-        border-radius: 8px;
-        border: 1px solid var(--border);
-        background: var(--card);
-        color: var(--foreground);
-        text-align: left;
-        font: inherit;
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        cursor: pointer;
-      }
-      .host-card.is-current {
-        background: var(--selection-background);
-        border-color: hsl(221.2 83.2% 53.3% / 0.34);
-      }
-      .host-card.is-static {
-        cursor: default;
-      }
-
-      /* Strict 4-column alignment: 16px icon | flex-1 name | 46px tag | 16px fixed check slot */
-      .host-row-main {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-height: 24px;
-      }
-      .host-icon {
-        width: 16px;
-        height: 16px;
-        flex: none;
-        color: var(--muted-foreground);
-      }
-      .host-card.is-current .host-icon {
-        color: var(--primary);
-      }
-      .host-name {
-        flex: 1 1 auto;
-        min-width: 0;
-        font-size: 14px;
-        font-weight: 500;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .check-slot {
-        width: 16px;
-        height: 16px;
-        flex: none;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        color: var(--primary);
-      }
-      .host-sub {
-        padding-left: 24px;
-        font-size: 12px;
-        color: var(--muted-foreground);
-        overflow-wrap: anywhere;
-      }
-
-      .manage-actions {
-        padding-left: 24px;
-        margin-top: 4px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      .manage-actions-group {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        margin-left: auto;
-      }
-
-      .manage-link-bar {
-        width: 100%;
-        min-height: 44px;
-        padding: 8px 12px;
-        border-radius: 8px;
-        border: 1px dashed var(--border);
-        background: var(--card);
-        color: var(--muted-foreground);
-        font: inherit;
-        font-size: 12px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        cursor: pointer;
-      }
-      .manage-link-bar strong {
-        color: var(--primary);
-        font-weight: 500;
-      }
-
-      .card {
-        padding: 14px;
-        border-radius: 8px;
-        border: 1px solid var(--border);
-        background: var(--card);
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-      }
-
-      .gate-bar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-      }
-      .gate-url {
+      .section-note {
         margin: 0;
         font-size: 13px;
-        font-weight: 500;
-        color: var(--foreground);
-        overflow-wrap: anywhere;
-      }
-      .gate-actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
+        color: var(--muted);
       }
 
-      .offline-card {
-        border-color: hsl(0 72.2% 50.6% / 0.35);
+      .offline-banner {
+        display: grid;
+        gap: 12px;
+        padding: 14px;
+        border: 1px solid var(--warn-border);
+        border-radius: var(--radius);
+        background: var(--warn-soft);
       }
+
       .offline-head {
         display: flex;
         align-items: flex-start;
         gap: 10px;
       }
+
       .offline-icon {
-        width: 36px;
-        height: 36px;
-        border-radius: 6px;
-        background: var(--destructive-soft);
-        color: var(--destructive);
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
         flex: none;
+        width: 20px;
+        height: 20px;
+        margin-top: 2px;
+        color: var(--warn);
       }
+
       .offline-title {
         margin: 0;
         font-size: 15px;
         font-weight: 600;
+        color: var(--fg);
       }
-      .offline-addr {
+
+      .offline-target {
         margin: 2px 0 0;
         font-size: 12px;
-        color: var(--muted-foreground);
-        overflow-wrap: anywhere;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        color: var(--muted);
+        word-break: break-all;
       }
+
       .offline-reason {
-        margin: 6px 0 0;
+        margin: 0;
+        font-size: 13px;
+        color: var(--fg);
+      }
+
+      .offline-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      .section-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .section-title {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--muted);
+      }
+
+      .gateway-list {
+        display: grid;
+        gap: 8px;
+      }
+
+      .gateway-card {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 8px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--card);
+        box-shadow: var(--shadow-sm);
+      }
+
+      .gateway-card.is-active {
+        border-color: var(--primary);
+        background: var(--primary-soft);
+      }
+
+      .gateway-select {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 46px;
+        padding: 4px 4px;
+        border: 0;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        text-align: left;
+      }
+
+      .gateway-icon {
+        flex: none;
+        width: 18px;
+        height: 18px;
+        color: var(--muted);
+      }
+
+      .gateway-card.is-active .gateway-icon {
+        color: var(--primary);
+      }
+
+      .gateway-meta {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: grid;
+        gap: 2px;
+      }
+
+      .gateway-name-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .gateway-name {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 14px;
+        font-weight: 600;
+      }
+
+      .gateway-badge {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 6px;
+        border-radius: var(--radius-xs);
+        font-size: 11px;
+        font-weight: 500;
+        line-height: 1.4;
+        background: var(--surface);
+        color: var(--muted);
+        border: 1px solid var(--border);
+      }
+
+      .gateway-badge.is-current {
+        background: var(--primary);
+        border-color: var(--primary);
+        color: var(--primary-fg);
+      }
+
+      .gateway-origin {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
         font-size: 12px;
-        color: var(--destructive);
-        overflow-wrap: anywhere;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        color: var(--muted);
+      }
+
+      .gateway-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        flex: none;
+      }
+
+      .row-action-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 34px;
+        height: 34px;
+        padding: 0;
+        border: 1px solid transparent;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--muted);
+      }
+
+      .row-action-btn:hover:not(:disabled) {
+        background: var(--surface);
+        color: var(--fg);
+      }
+
+      .row-action-btn.is-danger:hover:not(:disabled) {
+        background: var(--danger-soft);
+        color: var(--danger);
+      }
+
+      .row-action-btn svg {
+        width: 16px;
+        height: 16px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-height: 38px;
+        padding: 0 14px;
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-sm);
+        background: var(--card);
+        color: var(--fg);
+        font-size: 13px;
+        font-weight: 500;
+        white-space: nowrap;
+      }
+
+      .btn:hover:not(:disabled) {
+        background: var(--surface);
+      }
+
+      .btn-primary {
+        border-color: var(--primary);
+        background: var(--primary);
+        color: var(--primary-fg);
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: var(--primary-hover);
+        border-color: var(--primary-hover);
+      }
+
+      .btn-danger {
+        border-color: var(--danger);
+        background: var(--danger);
+        color: #ffffff;
+      }
+
+      .btn-sm {
+        min-height: 32px;
+        padding: 0 10px;
+        font-size: 12px;
+      }
+
+      .btn svg {
+        width: 15px;
+        height: 15px;
+      }
+
+      .form-card {
+        display: grid;
+        gap: 14px;
+        padding: 16px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--card);
       }
 
       .field {
-        display: flex;
-        flex-direction: column;
+        display: grid;
         gap: 6px;
       }
+
       .field label {
         font-size: 13px;
         font-weight: 500;
       }
-      .field input {
+
+      .input {
         width: 100%;
-        min-height: 44px;
-        padding: 8px 12px;
-        border-radius: 6px;
-        border: 1px solid var(--input);
-        background: var(--background);
-        color: var(--foreground);
-        font: inherit;
+        min-height: 40px;
+        padding: 8px 11px;
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-sm);
+        background: var(--bg);
+        color: var(--fg);
         outline: none;
       }
-      .field input:focus {
+
+      .input:focus {
         border-color: var(--primary);
+        box-shadow: 0 0 0 2px var(--primary-soft);
       }
-      .field input[aria-invalid="true"] {
-        border-color: var(--destructive);
-      }
+
       .field-hint {
         margin: 0;
         font-size: 12px;
-        color: var(--muted-foreground);
+        color: var(--muted);
       }
 
       .preview-box {
         padding: 10px 12px;
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border);
+        background: var(--surface);
         font-size: 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-      }
-      .preview-gate {
-        background: var(--primary-soft);
-        border: 1px solid hsl(221.2 83.2% 53.3% / 0.25);
-      }
-      .preview-lan {
-        background: var(--success-soft);
-        border: 1px solid hsl(158 35% 30% / 0.25);
-      }
-      .preview-error {
-        background: var(--destructive-soft);
-        border: 1px solid hsl(0 72.2% 50.6% / 0.28);
-        color: var(--destructive);
-      }
-      .preview-row {
-        display: flex;
-        align-items: center;
-        gap: 6px;
+        display: grid;
+        gap: 2px;
       }
 
-      .footer-bar {
-        margin-top: auto;
-        padding: 10px max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom))
-          max(14px, env(safe-area-inset-left));
-        background: var(--card);
-        border-top: 1px solid var(--border);
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 4px;
+      .preview-box[data-state="ok"] {
+        border-color: rgba(22, 163, 74, 0.35);
+        background: var(--ok-soft);
+        color: var(--ok);
       }
-      .meta-ver {
-        font-size: 11px;
-        color: var(--muted-foreground);
+
+      .preview-box[data-state="error"] {
+        border-color: var(--danger-border);
+        background: var(--danger-soft);
+        color: var(--danger);
+      }
+
+      .preview-code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        color: var(--fg);
+        word-break: break-all;
+      }
+
+      .form-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
       }
 
       .modal-backdrop {
         position: fixed;
         inset: 0;
         z-index: 50;
-        background: hsl(222 30% 10% / 0.45);
         display: flex;
         align-items: center;
         justify-content: center;
         padding: 16px;
+        background: rgba(15, 23, 42, 0.55);
       }
+
       .modal-card {
-        width: 100%;
-        max-width: 380px;
+        width: min(100%, 400px);
+        display: grid;
+        gap: 14px;
         padding: 18px;
-        border-radius: 10px;
         border: 1px solid var(--border);
+        border-radius: var(--radius);
         background: var(--card);
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
+        box-shadow: var(--shadow-lg);
       }
+
       .modal-title {
         margin: 0;
         font-size: 16px;
         font-weight: 600;
       }
-      .modal-desc {
+
+      .modal-body {
         margin: 0;
         font-size: 13px;
-        color: var(--muted-foreground);
-        line-height: 1.5;
+        color: var(--muted);
+        word-break: break-word;
       }
+
       .modal-actions {
         display: flex;
         justify-content: flex-end;
         gap: 8px;
       }
-
-      [hidden] {
-        display: none !important;
-      }
     </style>
   </head>
   <body>
-    <div class="shell">
-      <header class="top-header">
-        <button id="back-btn" class="icon-btn" type="button" hidden>
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M19 12H5M12 19l-7-7 7-7" />
+    <header class="app-bar">
+      <button id="btn-back" type="button" class="icon-btn hidden" aria-label="Back">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 12H5" />
+          <path d="m12 19-7-7 7-7" />
+        </svg>
+      </button>
+      <h1 id="bar-title" class="app-bar-title">网关管理</h1>
+      <button id="btn-top-add" type="button" class="btn btn-primary btn-sm">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 5v14" />
+          <path d="M5 12h14" />
+        </svg>
+        <span id="btn-top-add-text">添加网关</span>
+      </button>
+      <button id="btn-close" type="button" class="icon-btn hidden" aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 6 6 18" />
+          <path d="m6 6 12 12" />
+        </svg>
+      </button>
+    </header>
+
+    <main id="view-list" class="content">
+      <section id="offline-banner" class="offline-banner hidden" role="alert">
+        <div class="offline-head">
+          <svg class="offline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" y1="8" x2="12" y2="12" />
+            <line x1="12" y1="16" x2="12.01" y2="16" />
           </svg>
-        </button>
-        <span id="brand-badge" class="brand-badge" hidden aria-hidden="true">C</span>
-        <h1 id="header-title" class="header-title"></h1>
-        <button id="header-add-btn" class="btn btn-primary" type="button" hidden></button>
-        <span id="header-offline-tag" class="tag tag-warn" hidden></span>
-      </header>
-
-      <main class="content">
-        <!-- Offline status card -->
-        <section id="offline-section" class="card offline-card" hidden>
-          <div class="offline-head">
-            <div class="offline-icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 9v4M12 17h.01" />
-                <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
-              </svg>
-            </div>
-            <div style="flex: 1; min-width: 0">
-              <h2 id="offline-title" class="offline-title"></h2>
-              <p id="offline-addr" class="offline-addr"></p>
-              <p id="offline-reason" class="offline-reason" role="status"></p>
-            </div>
+          <div style="min-width:0;flex:1">
+            <h2 id="offline-title" class="offline-title">当前网关暂时无法连接</h2>
+            <p id="offline-target" class="offline-target"></p>
           </div>
-          <button id="retry-btn" class="btn btn-primary btn-full" type="button"></button>
-        </section>
+        </div>
+        <p id="offline-reason" class="offline-reason"></p>
+        <div class="offline-actions">
+          <button id="btn-retry" type="button" class="btn btn-primary">重试连接</button>
+          <button id="btn-offline-add" type="button" class="btn">添加网关</button>
+        </div>
+      </section>
 
-        <!-- Public Gate origin card (shown in manage and offline views) -->
-        <section id="gate-section" class="card" hidden>
-          <div class="section-head">
-            <span id="gate-heading" style="font-weight: 600; color: var(--foreground)"></span>
-            <span class="tag">Gate</span>
-          </div>
-          <p id="gate-origin-text" class="gate-url"></p>
-          <div class="gate-actions">
-            <button id="gate-edit-btn" class="btn btn-sm" type="button"></button>
-            <button id="gate-open-btn" class="btn btn-sm" type="button"></button>
-            <button id="gate-restore-btn" class="btn btn-sm" type="button"></button>
-          </div>
-        </section>
+      <p id="list-subtitle" class="section-note">
+        网关是连接通路（公网 HTTPS 地址或局域网直连地址）。点击即可切换，无需配对。
+      </p>
 
-        <!-- Device list view (switch / manage / offline escape) -->
-        <section id="list-section" hidden>
-          <div class="section-head" style="margin-bottom: 8px">
-            <span id="list-heading"></span>
-            <span id="list-hint"></span>
-          </div>
-          <ul id="host-list" class="host-list"></ul>
-          <button id="goto-manage-btn" class="manage-link-bar" type="button" style="margin-top: 10px" hidden></button>
-          <button id="offline-add-btn" class="btn btn-full" type="button" style="margin-top: 10px" hidden></button>
-        </section>
+      <div class="section-header">
+        <h2 id="list-heading" class="section-title">已保存网关</h2>
+      </div>
 
-        <!-- Add device view -->
-        <section id="add-section" class="card" hidden>
-          <form id="add-form" novalidate style="display: flex; flex-direction: column; gap: 12px">
-            <div class="field">
-              <label id="address-label" for="host-address"></label>
-              <input
-                id="host-address"
-                type="text"
-                inputmode="url"
-                autocomplete="off"
-                autocapitalize="off"
-                spellcheck="false"
-                required
-              />
-              <p id="address-hint" class="field-hint"></p>
-            </div>
+      <div id="gateway-list" class="gateway-list" role="list"></div>
+    </main>
 
-            <div id="parse-preview" class="preview-box" hidden></div>
+    <main id="view-add" class="content hidden">
+      <p id="add-subtitle" class="section-note">
+        录入公网 HTTPS 网关地址或局域网直连地址；具体设备请在进入网关后的「已连接设备」中添加。
+      </p>
 
-            <div class="field">
-              <label id="name-label" for="host-name"></label>
-              <input id="host-name" maxlength="80" autocomplete="off" />
-              <p id="name-hint" class="field-hint"></p>
-            </div>
-
-            <button id="save-btn" class="btn btn-primary btn-full" type="submit"></button>
-          </form>
-        </section>
-      </main>
-
-      <footer class="footer-bar">
-        <span id="version-meta" class="meta-ver"></span>
-      </footer>
-    </div>
-
-    <!-- Edit Gate Origin modal -->
-    <div id="gate-modal" class="modal-backdrop" role="dialog" aria-modal="true" hidden>
-      <form id="gate-form" class="modal-card" novalidate>
-        <h2 id="gate-modal-title" class="modal-title"></h2>
+      <form id="add-form" class="form-card" novalidate>
         <div class="field">
-          <label id="gate-input-label" for="gate-input"></label>
+          <label id="label-origin" for="input-origin">网关地址</label>
           <input
-            id="gate-input"
+            id="input-origin"
+            class="input"
             type="url"
             inputmode="url"
             autocomplete="off"
-            autocapitalize="off"
+            autocapitalize="none"
             spellcheck="false"
+            placeholder="https://conflua.preflite.cn 或 http://192.168.1.20:9082"
           />
-          <p id="gate-input-hint" class="field-hint"></p>
-          <p id="gate-error" class="offline-reason" hidden></p>
+          <p id="origin-hint" class="field-hint">
+            公网地址必须使用 https://；明文 http:// 仅支持局域网私网地址、localhost 或 .local。
+          </p>
+        </div>
+
+        <div id="origin-preview" class="preview-box hidden" role="status">
+          <span id="origin-preview-title"></span>
+          <span id="origin-preview-code" class="preview-code"></span>
+        </div>
+
+        <div class="field">
+          <label id="label-name" for="input-label">名称（可选）</label>
+          <input
+            id="input-label"
+            class="input"
+            type="text"
+            maxlength="80"
+            autocomplete="off"
+            placeholder="留空默认使用域名或地址"
+          />
+        </div>
+
+        <div class="form-actions">
+          <button id="btn-add-connect" type="submit" class="btn btn-primary">保存并切换</button>
+          <button id="btn-add-save" type="button" class="btn">仅保存</button>
+          <button id="btn-add-cancel" type="button" class="btn">取消</button>
+        </div>
+      </form>
+    </main>
+
+    <div id="modal-rename" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rename-title">
+      <form id="rename-form" class="modal-card" novalidate>
+        <h2 id="rename-title" class="modal-title">重命名网关</h2>
+        <div class="field">
+          <label id="rename-field-label" for="rename-input">名称</label>
+          <input id="rename-input" class="input" type="text" maxlength="80" autocomplete="off" />
         </div>
         <div class="modal-actions">
-          <button id="gate-cancel-btn" class="btn" type="button"></button>
-          <button id="gate-save-btn" class="btn btn-primary" type="submit"></button>
+          <button id="btn-rename-cancel" type="button" class="btn">取消</button>
+          <button id="btn-rename-save" type="submit" class="btn btn-primary">保存</button>
         </div>
       </form>
     </div>
 
-    <!-- Confirm remove modal -->
-    <div id="delete-modal" class="modal-backdrop" role="dialog" aria-modal="true" hidden>
+    <div id="modal-delete" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="delete-title">
       <div class="modal-card">
-        <h2 id="delete-title" class="modal-title"></h2>
-        <p id="delete-desc" class="modal-desc"></p>
+        <h2 id="delete-title" class="modal-title">删除网关</h2>
+        <p id="delete-body" class="modal-body"></p>
         <div class="modal-actions">
-          <button id="delete-cancel-btn" class="btn" type="button"></button>
-          <button id="delete-confirm-btn" class="btn btn-danger" type="button"></button>
+          <button id="btn-delete-cancel" type="button" class="btn">取消</button>
+          <button id="btn-delete-confirm" type="button" class="btn btn-danger">确认删除</button>
         </div>
       </div>
     </div>
 
-    <!-- Rename modal -->
-    <div id="rename-modal" class="modal-backdrop" role="dialog" aria-modal="true" hidden>
-      <form id="rename-form" class="modal-card" novalidate>
-        <h2 id="rename-title" class="modal-title"></h2>
-        <div class="field">
-          <label id="rename-label" for="rename-input"></label>
-          <input id="rename-input" maxlength="80" autocomplete="off" required />
-          <p id="rename-error" class="offline-reason" hidden></p>
-        </div>
-        <div class="modal-actions">
-          <button id="rename-cancel-btn" class="btn" type="button"></button>
-          <button id="rename-confirm-btn" class="btn btn-primary" type="submit"></button>
-        </div>
-      </form>
-    </div>
-
     <script>
-      const I18N = {
-        "zh-CN": {
-          switchTitle: "切换主机",
-          manageTitle: "管理连接",
-          addTitle: "添加主机",
-          offlineTitle: "连接异常",
-          offlineBadge: "离线兜底",
-          cannotConnect: (name) => `无法连接到 ${name}`,
-          addBtn: "+ 添加主机",
-          addNewHost: "+ 添加新主机",
-          retry: "重新连接",
-          grantAndRetry: "授予局域网权限并重试",
-          backAria: "返回",
-          gateHeading: "公网地址（Gate）",
-          gateEdit: "修改地址",
-          gateOpen: "进入公网网关",
-          gateRestore: "恢复默认",
-          gateModalTitle: "配置公网地址",
-          gateInputLabel: "公网网关地址（HTTPS）",
-          gateInputHint: "留空可恢复默认 https://conflua.preflite.cn，仅支持 HTTPS 地址。",
-          gateInvalid: "请输入有效的 HTTPS 公网地址（仅含协议、域名和可选端口）。",
-          savedHosts: (n) => `已连接的设备（${n}）`,
-          switchHint: "点选切换 · 仅切换不删除",
-          manageHint: "重命名与移除",
-          offlineEscapeHeading: "切换到其他已保存设备",
-          offlineEscapeHint: "一键切换逃生",
-          currentBadge: "当前连接",
-          currentDisabledHint: "当前连接不可移除",
-          manageLinkText: "公网地址配置与设备管理",
-          manageLinkAction: "管理连接 ›",
-          rename: "重命名",
-          remove: "移除",
-          addressLabel: "主机地址、配对链接或实例 ID",
-          addressPlaceholder: "粘贴 LAN 地址、Gate 配对链接或输入实例 ID",
-          addressHint: (gate) => `输入纯实例 ID 时自动使用公网地址：${gate}`,
-          nameLabel: "主机名（选填）",
-          namePlaceholder: "留空将在连接后自动读取主机名",
-          nameHint: "局域网连接成功后会自动补全目标电脑主机名。",
-          saveAndConnect: "保存并连接",
-          parsedGate: "已识别公网网关设备",
-          parsedGateOrigin: "已识别公网网关地址",
-          parsedLan: "已识别局域网直连设备",
-          parsedLanNote: "明文局域网仅限可信私网 Wi-Fi",
-          invalidTitle: "地址格式或安全策略不符合要求",
-          invalidDetail: "支持合法实例 ID、HTTPS 公网地址/配对链接，或私网 IPv4/IPv6、回环与 .local 的 HTTP 地址（不含凭据）。",
-          deleteTitle: "移除主机",
-          deleteDesc: (name) => `要从本机移除「${name}」吗？移除后将删除该设备书签，后续可重新添加。`,
-          cancel: "取消",
-          confirmRemove: "确认移除",
-          renameTitle: "重命名主机",
-          renameLabel: "主机名",
-          renameRequired: "请输入主机名。",
-          save: "保存",
-          instancePrefix: "实例",
-          emptyHosts: "暂无已保存设备，点击「+ 添加主机」或进入公网网关选择设备。",
-          emptyEscape: "暂无其他已保存设备，请重试、修改公网地址或添加新设备。",
-        },
-        en: {
-          switchTitle: "Switch Host",
-          manageTitle: "Manage Connections",
-          addTitle: "Add Host",
-          offlineTitle: "Connection Error",
-          offlineBadge: "Offline",
-          cannotConnect: (name) => `Cannot connect to ${name}`,
-          addBtn: "+ Add Host",
-          addNewHost: "+ Add New Host",
-          retry: "Reconnect",
-          grantAndRetry: "Grant LAN Permission & Retry",
-          backAria: "Back",
-          gateHeading: "Public Gate Address",
-          gateEdit: "Edit URL",
-          gateOpen: "Open Gate",
-          gateRestore: "Restore Default",
-          gateModalTitle: "Public Gate Address",
-          gateInputLabel: "Gate origin (HTTPS)",
-          gateInputHint: "Leave empty to restore https://conflua.preflite.cn. HTTPS origin only.",
-          gateInvalid: "Enter a valid HTTPS origin (scheme, host, and optional port only).",
-          savedHosts: (n) => `Connected Devices (${n})`,
-          switchHint: "Tap to switch",
-          manageHint: "Rename or remove",
-          offlineEscapeHeading: "Switch to another saved device",
-          offlineEscapeHint: "Quick fallback",
-          currentBadge: "Current",
-          currentDisabledHint: "Active host cannot be removed",
-          manageLinkText: "Public Gate URL & device management",
-          manageLinkAction: "Manage ›",
-          rename: "Rename",
-          remove: "Remove",
-          addressLabel: "Host address, pairing link, or instance ID",
-          addressPlaceholder: "Paste LAN URL, Gate link, or instance ID",
-          addressHint: (gate) => `Bare instance IDs use public Gate: ${gate}`,
-          nameLabel: "Host name (optional)",
-          namePlaceholder: "Leave empty to detect host name automatically",
-          nameHint: "LAN host name is filled automatically after connecting.",
-          saveAndConnect: "Save & Connect",
-          parsedGate: "Recognized Gate device",
-          parsedGateOrigin: "Recognized Gate endpoint",
-          parsedLan: "Recognized LAN device",
-          parsedLanNote: "Cleartext LAN is restricted to trusted private Wi-Fi",
-          invalidTitle: "Invalid address or blocked by security policy",
-          invalidDetail: "Supports an instance ID, HTTPS Gate URL/pairing link, or private IPv4/IPv6, loopback, or .local HTTP address without credentials.",
-          deleteTitle: "Remove Host",
-          deleteDesc: (name) => `Remove "${name}" from this device? You can add it again later.`,
-          cancel: "Cancel",
-          confirmRemove: "Remove",
-          renameTitle: "Rename Host",
-          renameLabel: "Host name",
-          renameRequired: "Please enter a host name.",
-          save: "Save",
-          instancePrefix: "Instance",
-          emptyHosts: "No saved devices yet. Tap '+ Add Host' or open your Gate server.",
-          emptyEscape: "No other saved devices. Retry, edit the Gate address, or add a new host.",
-        },
-      };
+      (function () {
+        const TEXT = {
+          "zh-CN": {
+            titleManage: "网关管理",
+            titleAdd: "添加网关",
+            titleOffline: "无法连接网关",
+            addGateway: "添加网关",
+            listSubtitle: "网关是连接通路（公网 HTTPS 地址或局域网直连地址）。点击即可切换，无需配对。",
+            listHeading: "已保存网关",
+            offlineTitle: "当前网关暂时无法连接",
+            offlineRetry: "重试连接",
+            offlineRetryPerm: "授予权限并重试",
+            currentTag: "当前",
+            publicTag: "公网",
+            lanTag: "局域网",
+            rename: "重命名",
+            delete: "删除",
+            activeCannotDelete: "当前正在使用的网关不可删除",
+            addSubtitle: "录入公网 HTTPS 网关地址或局域网直连地址；具体设备请在进入网关后的「已连接设备」中添加。",
+            labelOrigin: "网关地址",
+            originPlaceholder: "https://conflua.preflite.cn 或 http://192.168.1.20:9082",
+            originHint: "公网地址必须使用 https://；明文 http:// 仅支持局域网私网地址、localhost 或 .local。",
+            labelName: "名称（可选）",
+            namePlaceholder: "留空默认使用域名或地址",
+            saveAndConnect: "保存并切换",
+            saveOnly: "仅保存",
+            cancel: "取消",
+            save: "保存",
+            renameTitle: "重命名网关",
+            renameField: "网关名称",
+            deleteTitle: "删除网关",
+            deleteBody: "确定要移除网关「{name}」（{origin}）吗？仅移除本机保存的地址，不影响远端服务。",
+            confirmDelete: "确认删除",
+            previewPublic: "识别为公网 HTTPS 网关",
+            previewLan: "识别为局域网直连网关",
+            errInvalid: "请输入有效的网关地址（公网 https:// 或局域网私网 http://）。",
+            errPairingLink: "这是设备配对链接，请仅填写网关地址；具体设备请在进入网关后的「已连接设备」中添加。",
+          },
+          en: {
+            titleManage: "Gateways",
+            titleAdd: "Add Gateway",
+            titleOffline: "Gateway Unavailable",
+            addGateway: "Add Gateway",
+            listSubtitle: "Gateways are connection routes (public HTTPS or local LAN address). Tap to switch without pairing.",
+            listHeading: "Saved Gateways",
+            offlineTitle: "Unable to connect to current gateway",
+            offlineRetry: "Retry",
+            offlineRetryPerm: "Grant Permission & Retry",
+            currentTag: "Active",
+            publicTag: "Public",
+            lanTag: "LAN",
+            rename: "Rename",
+            delete: "Remove",
+            activeCannotDelete: "The active gateway cannot be removed",
+            addSubtitle: "Enter a public HTTPS gateway or local LAN address. Add specific devices inside Connected Devices after opening the gateway.",
+            labelOrigin: "Gateway Address",
+            originPlaceholder: "https://conflua.preflite.cn or http://192.168.1.20:9082",
+            originHint: "Public gateways require https://. Cleartext http:// is restricted to private LAN IPs, localhost, or .local.",
+            labelName: "Name (optional)",
+            namePlaceholder: "Defaults to hostname or address",
+            saveAndConnect: "Save & Switch",
+            saveOnly: "Save Only",
+            cancel: "Cancel",
+            save: "Save",
+            renameTitle: "Rename Gateway",
+            renameField: "Gateway Name",
+            deleteTitle: "Remove Gateway",
+            deleteBody: "Remove gateway \"{name}\" ({origin})? This only removes the saved address on this device.",
+            confirmDelete: "Remove",
+            previewPublic: "Public HTTPS gateway",
+            previewLan: "Local LAN gateway",
+            errInvalid: "Enter a valid gateway address (public https:// or private LAN http://).",
+            errPairingLink: "This is a device pairing link. Enter only the gateway address here; add devices under Connected Devices.",
+          },
+        };
 
-      const state = {
-        initialMode: "switch",
-        view: "switch",
-        previousView: null,
-        reason: null,
-        permissionDenied: false,
-        appVersion: "1.0",
-        theme: "system",
-        locale: "zh-CN",
-        gateOrigin: "https://conflua.preflite.cn",
-        defaultGateOrigin: "https://conflua.preflite.cn",
-        activeHostId: null,
-        activeOrigin: "",
-        activeLabel: "",
-        activeMode: "gate",
-        hosts: [],
-        pendingDelete: null,
-        pendingRename: null,
-        gateModalOpen: false,
-        forceInvalid: false,
-        forceInvalidGate: false,
-      };
+        const state = {
+          view: "list",
+          isOffline: false,
+          reason: "",
+          permissionDenied: false,
+          appVersion: "1.0",
+          theme: "system",
+          locale: "zh-CN",
+          defaultGatewayOrigin: "https://conflua.preflite.cn",
+          activeGatewayId: "",
+          activeOrigin: "",
+          activeLabel: "",
+          gateways: [],
+          renamingId: null,
+          deletingId: null,
+        };
 
-      const $ = (id) => document.getElementById(id);
-      const t = () => I18N[state.locale === "en" ? "en" : "zh-CN"];
-      const navigate = (action, params = {}) => {
-        const search = new URLSearchParams();
-        for (const [k, v] of Object.entries(params)) {
-          if (v !== undefined && v !== null) search.set(k, String(v));
+        const $ = (id) => document.getElementById(id);
+
+        function t(key) {
+          const dict = TEXT[state.locale] || TEXT["zh-CN"];
+          return dict[key] || TEXT["zh-CN"][key] || key;
         }
-        window.location.assign(`https://conflua-settings.invalid/${action}?${search.toString()}`);
-      };
 
-      function applyThemeAttr(theme) {
-        const root = document.documentElement;
-        if (theme === "dark" || theme === "light") {
-          root.dataset.theme = theme;
-        } else {
-          delete root.dataset.theme;
+        function sendAction(path, params) {
+          const query = params ? "?" + new URLSearchParams(params).toString() : "";
+          window.location.href = "https://conflua-settings.invalid" + path + query;
         }
-        const dark =
-          theme === "dark" ||
-          (theme !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-        const meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute("content", dark ? "#171b21" : "#ffffff");
-      }
 
-      function isPrivateLanHost(hostname) {
-        if (!hostname) return false;
-        const host = hostname.toLowerCase();
-        if (host === "localhost" || host.endsWith(".local") || host === "[::1]") return true;
-        if (host.startsWith("[")) {
-          const inner = host.slice(1, -1);
-          const first = parseInt(inner.split(":")[0] || "", 16);
-          return !Number.isNaN(first) && ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80);
-        }
-        const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-        if (!m) return false;
-        const parts = m.slice(1).map(Number);
-        if (parts.some((n) => n > 255)) return false;
-        return parts[0] === 10 || parts[0] === 127 || (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) || (parts[0] === 192 && parts[1] === 168);
-      }
-
-      function previewParseAddress(raw) {
-        const value = (raw || "").trim();
-        if (!value) return null;
-        if (/^[a-zA-Z0-9_-]{4,32}$/.test(value)) {
-          return { ok: true, mode: "gate", origin: state.gateOrigin, instanceId: value };
-        }
-        try {
-          const url = new URL(value);
-          if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || url.hash) {
-            return { ok: false };
+        function isPrivateLanHost(hostname) {
+          if (!hostname) return false;
+          const host = hostname.toLowerCase().replace(/\.$/, "");
+          if (host === "localhost" || host.endsWith(".local")) return true;
+          if (host.startsWith("[") && host.endsWith("]")) {
+            const inner = host.slice(1, -1);
+            if (inner === "::1") return true;
+            const head = inner.split(":")[0];
+            if (!/^[0-9a-f]{1,4}$/.test(head)) return false;
+            const prefix = parseInt(head, 16);
+            return (prefix & 0xfe00) === 0xfc00 || (prefix & 0xffc0) === 0xfe80;
           }
-          const isHttp = url.protocol === "http:";
-          if (isHttp && !isPrivateLanHost(url.hostname)) {
-            return { ok: false };
+          if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+            const parts = host.split(".").map(Number);
+            if (parts.some((n) => n < 0 || n > 255)) return false;
+            return (
+              parts[0] === 10 ||
+              parts[0] === 127 ||
+              (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+              (parts[0] === 192 && parts[1] === 168)
+            );
           }
-          const path = url.pathname || "/";
-          if (isHttp) {
-            if (url.search || !["/", "/static", "/static/"].includes(path)) return { ok: false };
-            return { ok: true, mode: "lan", origin: url.origin, instanceId: null };
+          return false;
+        }
+
+        function previewGatewayInput(raw) {
+          const trimmed = (raw || "").trim();
+          if (!trimmed) return { kind: "empty" };
+          const lower = trimmed.toLowerCase();
+          if (lower.includes("instance=") || lower.includes("/remote/pair")) {
+            return { kind: "pairing_link" };
           }
-          const instance = url.searchParams.get("instance");
-          if (url.search) {
-            const allowedPaths = ["/", "/static", "/static/", "/remote", "/remote/", "/remote/pair", "/remote/pair/", "/remote/picker", "/remote/picker/", "/static/remote/pair", "/static/remote/pair/"];
-            if (!allowedPaths.includes(path) || !instance || !/^[a-zA-Z0-9_-]{4,32}$/.test(instance.trim())) {
-              return { ok: false };
-            }
-            return { ok: true, mode: "gate", origin: url.origin, instanceId: instance.trim() };
+          let parsed;
+          try {
+            parsed = new URL(trimmed);
+          } catch {
+            return { kind: "invalid" };
           }
-          if (!["/", "/static", "/static/", "/remote", "/remote/", "/remote/picker", "/remote/picker/"].includes(path)) {
-            return { ok: false };
+          if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+            return { kind: "invalid" };
           }
-          const lan = isPrivateLanHost(url.hostname) && (path === "/static" || path === "/static/");
-          return { ok: true, mode: lan ? "lan" : "gate", origin: url.origin, instanceId: null };
-        } catch {
-          return { ok: false };
-        }
-      }
-
-      function hostIconSvg() {
-        const ns = "http://www.w3.org/2000/svg";
-        const svg = document.createElementNS(ns, "svg");
-        svg.setAttribute("class", "host-icon");
-        svg.setAttribute("viewBox", "0 0 24 24");
-        svg.setAttribute("fill", "none");
-        svg.setAttribute("stroke", "currentColor");
-        svg.setAttribute("stroke-width", "1.8");
-        svg.setAttribute("aria-hidden", "true");
-        const rect = document.createElementNS(ns, "rect");
-        rect.setAttribute("x", "2");
-        rect.setAttribute("y", "4");
-        rect.setAttribute("width", "20");
-        rect.setAttribute("height", "13");
-        rect.setAttribute("rx", "2");
-        const path = document.createElementNS(ns, "path");
-        path.setAttribute("d", "M8 21h8M12 17v4");
-        svg.append(rect, path);
-        return svg;
-      }
-
-      function checkIconSvg() {
-        const ns = "http://www.w3.org/2000/svg";
-        const svg = document.createElementNS(ns, "svg");
-        svg.setAttribute("width", "16");
-        svg.setAttribute("height", "16");
-        svg.setAttribute("viewBox", "0 0 24 24");
-        svg.setAttribute("fill", "none");
-        svg.setAttribute("stroke", "currentColor");
-        svg.setAttribute("stroke-width", "2.4");
-        svg.setAttribute("stroke-linecap", "round");
-        svg.setAttribute("stroke-linejoin", "round");
-        svg.setAttribute("aria-hidden", "true");
-        const path = document.createElementNS(ns, "path");
-        path.setAttribute("d", "M20 6 9 17l-5-5");
-        svg.append(path);
-        return svg;
-      }
-
-      function formatSubtitle(host, isCurrent) {
-        const dict = t();
-        const cleanedOrigin = host.origin.replace(/^https?:\/\//, "");
-        const parts = [cleanedOrigin];
-        if (host.instanceId) {
-          parts.push(`${dict.instancePrefix} ${host.instanceId}`);
-        }
-        if (isCurrent) {
-          parts.push(dict.currentBadge);
-        }
-        return parts.join(" · ");
-      }
-
-      function renderPreview() {
-        const box = $("parse-preview");
-        const input = $("host-address");
-        const dict = t();
-        const raw = input.value;
-        if (!raw.trim()) {
-          if (state.forceInvalid) {
-            input.setAttribute("aria-invalid", "true");
-            box.hidden = false;
-            box.className = "preview-box preview-error";
-            box.textContent = dict.invalidDetail;
-          } else {
-            input.removeAttribute("aria-invalid");
-            box.hidden = true;
-            box.textContent = "";
+          const path = parsed.pathname || "/";
+          if (path !== "/" && path !== "/static" && path !== "/static/") {
+            return { kind: "invalid" };
           }
-          return;
-        }
-        const parsed = previewParseAddress(raw);
-        box.hidden = false;
-        box.replaceChildren();
-        if (!parsed || !parsed.ok) {
-          input.setAttribute("aria-invalid", "true");
-          box.className = "preview-box preview-error";
-          const title = document.createElement("strong");
-          title.textContent = dict.invalidTitle;
-          const desc = document.createElement("span");
-          desc.textContent = dict.invalidDetail;
-          box.append(title, desc);
-          return;
-        }
-        input.removeAttribute("aria-invalid");
-        box.className = `preview-box ${parsed.mode === "lan" ? "preview-lan" : "preview-gate"}`;
-        const row = document.createElement("div");
-        row.className = "preview-row";
-        const tag = document.createElement("span");
-        tag.className = `tag ${parsed.mode === "lan" ? "tag-success" : ""}`;
-        tag.textContent = parsed.mode === "lan" ? "LAN" : "Gate";
-        const strong = document.createElement("strong");
-        strong.textContent =
-          parsed.mode === "lan"
-            ? dict.parsedLan
-            : parsed.instanceId
-              ? dict.parsedGate
-              : dict.parsedGateOrigin;
-        row.append(tag, strong);
-        const detail = document.createElement("span");
-        detail.style.color = "var(--muted-foreground)";
-        detail.textContent =
-          parsed.mode === "lan"
-            ? `${parsed.origin} · ${dict.parsedLanNote}`
-            : parsed.instanceId
-              ? `${parsed.origin} · ${dict.instancePrefix} ${parsed.instanceId}`
-              : parsed.origin;
-        box.append(row, detail);
-      }
-
-      function renderList() {
-        const dict = t();
-        const ul = $("host-list");
-        ul.replaceChildren();
-        const sorted = [...state.hosts].sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
-        const isOffline = state.view === "offline";
-        const isManage = state.view === "manage";
-        const visible = isOffline ? sorted.filter((h) => h.id !== state.activeHostId) : sorted;
-
-        if (isOffline) {
-          $("list-heading").textContent = dict.offlineEscapeHeading;
-          $("list-hint").textContent = dict.offlineEscapeHint;
-        } else {
-          $("list-heading").textContent = dict.savedHosts(sorted.length);
-          $("list-hint").textContent = isManage ? dict.manageHint : dict.switchHint;
+          const isHttps = parsed.protocol === "https:";
+          const isHttp = parsed.protocol === "http:";
+          if (!isHttps && !isHttp) return { kind: "invalid" };
+          if (isHttp && !isPrivateLanHost(parsed.hostname)) {
+            return { kind: "invalid" };
+          }
+          const origin = parsed.origin.replace(/\/$/, "");
+          return {
+            kind: isHttp ? "lan" : "public",
+            origin,
+          };
         }
 
-        if (visible.length === 0) {
-          const empty = document.createElement("p");
-          empty.className = "field-hint";
-          empty.textContent = isOffline ? dict.emptyEscape : dict.emptyHosts;
-          ul.append(empty);
-          return;
+        function applyStaticCopy() {
+          document.documentElement.lang = state.locale;
+          $("btn-top-add-text").textContent = t("addGateway");
+          $("offline-title").textContent = t("offlineTitle");
+          $("btn-retry").textContent = state.permissionDenied ? t("offlineRetryPerm") : t("offlineRetry");
+          $("btn-offline-add").textContent = t("addGateway");
+          $("list-subtitle").textContent = t("listSubtitle");
+          $("list-heading").textContent = t("listHeading");
+          $("add-subtitle").textContent = t("addSubtitle");
+          $("label-origin").textContent = t("labelOrigin");
+          $("input-origin").placeholder = t("originPlaceholder");
+          $("origin-hint").textContent = t("originHint");
+          $("label-name").textContent = t("labelName");
+          $("input-label").placeholder = t("namePlaceholder");
+          $("btn-add-connect").textContent = t("saveAndConnect");
+          $("btn-add-save").textContent = t("saveOnly");
+          $("btn-add-cancel").textContent = t("cancel");
+          $("rename-title").textContent = t("renameTitle");
+          $("rename-field-label").textContent = t("renameField");
+          $("btn-rename-cancel").textContent = t("cancel");
+          $("btn-rename-save").textContent = t("save");
+          $("delete-title").textContent = t("deleteTitle");
+          $("btn-delete-cancel").textContent = t("cancel");
+          $("btn-delete-confirm").textContent = t("confirmDelete");
         }
 
-        for (const host of visible) {
-          const li = document.createElement("li");
-          const isCurrent = host.id === state.activeHostId;
-          const modeLabel = host.mode === "lan" ? "LAN" : "Gate";
+        function renderHeader() {
+          const isAdd = state.view === "add";
+          $("btn-back").classList.toggle("hidden", !isAdd);
+          $("btn-top-add").classList.toggle("hidden", isAdd);
+          $("btn-close").classList.toggle("hidden", isAdd || state.isOffline);
+          $("bar-title").textContent = isAdd
+            ? t("titleAdd")
+            : state.isOffline
+              ? t("titleOffline")
+              : t("titleManage");
+        }
 
-          if (!isManage) {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = `host-card${isCurrent ? " is-current" : ""}`;
-            btn.onclick = () => navigate("select", { id: host.id });
+        function renderOfflineBanner() {
+          const show = state.isOffline && state.view === "list";
+          $("offline-banner").classList.toggle("hidden", !show);
+          if (!show) return;
+          $("offline-target").textContent =
+            state.activeLabel && state.activeLabel !== state.activeOrigin
+              ? state.activeLabel + " · " + state.activeOrigin
+              : state.activeOrigin;
+          $("offline-reason").textContent = state.reason || "";
+          $("btn-retry").textContent = state.permissionDenied ? t("offlineRetryPerm") : t("offlineRetry");
+        }
 
-            const mainRow = document.createElement("div");
-            mainRow.className = "host-row-main";
-            const name = document.createElement("span");
-            name.className = "host-name";
-            name.textContent = host.label;
-            const tag = document.createElement("span");
-            tag.className = "tag";
-            tag.textContent = modeLabel;
-            const check = document.createElement("span");
-            check.className = "check-slot";
-            if (isCurrent) check.append(checkIconSvg());
-            mainRow.append(hostIconSvg(), name, tag, check);
+        function createSvg(paths) {
+          const ns = "http://www.w3.org/2000/svg";
+          const svg = document.createElementNS(ns, "svg");
+          svg.setAttribute("viewBox", "0 0 24 24");
+          svg.setAttribute("fill", "none");
+          svg.setAttribute("stroke", "currentColor");
+          svg.setAttribute("stroke-width", "2");
+          svg.setAttribute("stroke-linecap", "round");
+          svg.setAttribute("stroke-linejoin", "round");
+          for (const d of paths) {
+            const p = document.createElementNS(ns, "path");
+            p.setAttribute("d", d);
+            svg.appendChild(p);
+          }
+          return svg;
+        }
 
-            const sub = document.createElement("div");
-            sub.className = "host-sub";
-            sub.textContent = formatSubtitle(host, isCurrent);
+        function renderList() {
+          const container = $("gateway-list");
+          container.textContent = "";
 
-            btn.append(mainRow, sub);
-            li.append(btn);
-          } else {
+          for (const gw of state.gateways) {
+            const active = gw.id === state.activeGatewayId;
+            const isLan = typeof gw.origin === "string" && gw.origin.startsWith("http://");
+
             const card = document.createElement("div");
-            card.className = `host-card is-static${isCurrent ? " is-current" : ""}`;
+            card.className = "gateway-card" + (active ? " is-active" : "");
+            card.setAttribute("role", "listitem");
 
-            const mainRow = document.createElement("div");
-            mainRow.className = "host-row-main";
-            const name = document.createElement("span");
-            name.className = "host-name";
-            name.textContent = host.label;
-            const tag = document.createElement("span");
-            tag.className = "tag";
-            tag.textContent = modeLabel;
-            const check = document.createElement("span");
-            check.className = "check-slot";
-            if (isCurrent) check.append(checkIconSvg());
-            mainRow.append(hostIconSvg(), name, tag, check);
+            const selectBtn = document.createElement("button");
+            selectBtn.type = "button";
+            selectBtn.className = "gateway-select";
+            selectBtn.addEventListener("click", () => sendAction("/select", { id: gw.id }));
 
-            const sub = document.createElement("div");
-            sub.className = "host-sub";
-            sub.textContent = formatSubtitle(host, isCurrent);
+            const icon = isLan
+              ? createSvg(["M4 6h16v10H4z", "M8 20h8", "M12 16v4"])
+              : createSvg([
+                  "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z",
+                  "M2 12h20",
+                  "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z",
+                ]);
+            icon.classList.add("gateway-icon");
+
+            const meta = document.createElement("div");
+            meta.className = "gateway-meta";
+
+            const nameRow = document.createElement("div");
+            nameRow.className = "gateway-name-row";
+
+            const nameEl = document.createElement("span");
+            nameEl.className = "gateway-name";
+            nameEl.textContent = gw.label || gw.origin;
+            nameRow.appendChild(nameEl);
+
+            const typeBadge = document.createElement("span");
+            typeBadge.className = "gateway-badge";
+            typeBadge.textContent = isLan ? t("lanTag") : t("publicTag");
+            nameRow.appendChild(typeBadge);
+
+            if (active) {
+              const currentBadge = document.createElement("span");
+              currentBadge.className = "gateway-badge is-current";
+              currentBadge.textContent = t("currentTag");
+              nameRow.appendChild(currentBadge);
+            }
+
+            const originEl = document.createElement("span");
+            originEl.className = "gateway-origin";
+            originEl.textContent = gw.origin;
+
+            meta.appendChild(nameRow);
+            meta.appendChild(originEl);
+            selectBtn.appendChild(icon);
+            selectBtn.appendChild(meta);
 
             const actions = document.createElement("div");
-            actions.className = "manage-actions";
-            if (isCurrent) {
-              const note = document.createElement("span");
-              note.style.fontSize = "11px";
-              note.style.color = "var(--muted-foreground)";
-              note.textContent = dict.currentDisabledHint;
-              actions.append(note);
-            }
-            const group = document.createElement("div");
-            group.className = "manage-actions-group";
+            actions.className = "gateway-actions";
 
             const renameBtn = document.createElement("button");
             renameBtn.type = "button";
-            renameBtn.className = "btn btn-sm";
-            renameBtn.textContent = dict.rename;
-            renameBtn.onclick = () => openRenameModal(host);
+            renameBtn.className = "row-action-btn";
+            renameBtn.title = t("rename");
+            renameBtn.setAttribute("aria-label", t("rename") + " " + (gw.label || gw.origin));
+            renameBtn.appendChild(createSvg(["M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"]));
+            renameBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              openRenameModal(gw);
+            });
 
-            const removeBtn = document.createElement("button");
-            removeBtn.type = "button";
-            removeBtn.className = "btn btn-sm btn-danger-soft";
-            removeBtn.textContent = dict.remove;
-            removeBtn.disabled = isCurrent;
-            removeBtn.onclick = () => openDeleteModal(host);
+            const deleteBtn = document.createElement("button");
+            deleteBtn.type = "button";
+            deleteBtn.className = "row-action-btn is-danger";
+            deleteBtn.disabled = active;
+            deleteBtn.title = active ? t("activeCannotDelete") : t("delete");
+            deleteBtn.setAttribute("aria-label", t("delete") + " " + (gw.label || gw.origin));
+            deleteBtn.appendChild(
+              createSvg(["M3 6h18", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"]),
+            );
+            deleteBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              if (!active) openDeleteModal(gw);
+            });
 
-            group.append(renameBtn, removeBtn);
-            actions.append(group);
-            card.append(mainRow, sub, actions);
-            li.append(card);
+            actions.appendChild(renameBtn);
+            actions.appendChild(deleteBtn);
+
+            card.appendChild(selectBtn);
+            card.appendChild(actions);
+            container.appendChild(card);
           }
-
-          ul.append(li);
-        }
-      }
-
-      function renderModals() {
-        const dict = t();
-        const gateModal = $("gate-modal");
-        if (state.gateModalOpen) {
-          gateModal.hidden = false;
-          $("gate-modal-title").textContent = dict.gateModalTitle;
-          $("gate-input-label").textContent = dict.gateInputLabel;
-          $("gate-input-hint").textContent = dict.gateInputHint;
-          $("gate-cancel-btn").textContent = dict.cancel;
-          $("gate-save-btn").textContent = dict.save;
-          $("gate-error").hidden = !state.forceInvalidGate;
-          $("gate-error").textContent = state.forceInvalidGate ? dict.gateInvalid : "";
-        } else {
-          gateModal.hidden = true;
         }
 
-        const deleteModal = $("delete-modal");
-        if (state.pendingDelete) {
-          deleteModal.hidden = false;
-          $("delete-title").textContent = dict.deleteTitle;
-          $("delete-desc").textContent = dict.deleteDesc(state.pendingDelete.label);
-          $("delete-cancel-btn").textContent = dict.cancel;
-          $("delete-confirm-btn").textContent = dict.confirmRemove;
-        } else {
-          deleteModal.hidden = true;
+        function renderPreview() {
+          const box = $("origin-preview");
+          const result = previewGatewayInput($("input-origin").value);
+          if (result.kind === "empty") {
+            box.classList.add("hidden");
+            return;
+          }
+          box.classList.remove("hidden");
+          if (result.kind === "public" || result.kind === "lan") {
+            box.dataset.state = "ok";
+            $("origin-preview-title").textContent = result.kind === "lan" ? t("previewLan") : t("previewPublic");
+            $("origin-preview-code").textContent = result.origin;
+          } else {
+            box.dataset.state = "error";
+            $("origin-preview-title").textContent = result.kind === "pairing_link" ? t("errPairingLink") : t("errInvalid");
+            $("origin-preview-code").textContent = "";
+          }
         }
 
-        const renameModal = $("rename-modal");
-        if (state.pendingRename) {
-          renameModal.hidden = false;
-          $("rename-title").textContent = dict.renameTitle;
-          $("rename-label").textContent = dict.renameLabel;
-          $("rename-cancel-btn").textContent = dict.cancel;
-          $("rename-confirm-btn").textContent = dict.save;
-        } else {
-          renameModal.hidden = true;
-        }
-      }
-
-      function render() {
-        const dict = t();
-        document.documentElement.lang = state.locale;
-        applyThemeAttr(state.theme);
-
-        const isOffline = state.view === "offline";
-        const isAdd = state.view === "add";
-        const isManage = state.view === "manage";
-        const isSwitch = state.view === "switch";
-
-        $("back-btn").hidden = isOffline;
-        $("back-btn").setAttribute("aria-label", dict.backAria);
-        $("brand-badge").hidden = !isOffline;
-        $("header-offline-tag").hidden = !isOffline;
-        $("header-offline-tag").textContent = dict.offlineBadge;
-        $("header-add-btn").hidden = isOffline || isAdd;
-        $("header-add-btn").textContent = dict.addBtn;
-
-        $("header-title").textContent = isOffline
-          ? dict.offlineTitle
-          : isAdd
-            ? dict.addTitle
-            : isManage
-              ? dict.manageTitle
-              : dict.switchTitle;
-
-        $("offline-section").hidden = !isOffline;
-        if (isOffline) {
-          $("offline-title").textContent = dict.cannotConnect(state.activeLabel || state.activeOrigin);
-          const modeLabel = state.activeMode === "lan" ? "LAN" : "Gate";
-          $("offline-addr").textContent = `${modeLabel} · ${state.activeOrigin}`;
-          $("offline-reason").textContent = state.reason || "";
-          $("retry-btn").textContent = state.permissionDenied ? dict.grantAndRetry : dict.retry;
-        }
-
-        $("gate-section").hidden = !(isManage || isOffline);
-        if (isManage || isOffline) {
-          $("gate-heading").textContent = dict.gateHeading;
-          $("gate-origin-text").textContent = state.gateOrigin;
-          $("gate-edit-btn").textContent = dict.gateEdit;
-          $("gate-open-btn").textContent = dict.gateOpen;
-          $("gate-restore-btn").textContent = dict.gateRestore;
-          $("gate-restore-btn").hidden = state.gateOrigin === state.defaultGateOrigin;
-        }
-
-        $("list-section").hidden = isAdd;
-        if (!isAdd) {
+        function renderAll() {
+          applyStaticCopy();
+          renderHeader();
+          $("view-list").classList.toggle("hidden", state.view !== "list");
+          $("view-add").classList.toggle("hidden", state.view !== "add");
+          renderOfflineBanner();
           renderList();
-        }
-        $("goto-manage-btn").hidden = !isSwitch;
-        if (isSwitch) {
-          $("goto-manage-btn").replaceChildren();
-          const span = document.createElement("span");
-          span.textContent = dict.manageLinkText;
-          const strong = document.createElement("strong");
-          strong.textContent = dict.manageLinkAction;
-          $("goto-manage-btn").append(span, strong);
-        }
-        $("offline-add-btn").hidden = !isOffline;
-        $("offline-add-btn").textContent = dict.addNewHost;
-
-        $("add-section").hidden = !isAdd;
-        if (isAdd) {
-          $("address-label").textContent = dict.addressLabel;
-          $("host-address").placeholder = dict.addressPlaceholder;
-          $("address-hint").textContent = dict.addressHint(state.gateOrigin);
-          $("name-label").textContent = dict.nameLabel;
-          $("host-name").placeholder = dict.namePlaceholder;
-          $("name-hint").textContent = dict.nameHint;
-          $("save-btn").textContent = dict.saveAndConnect;
-          renderPreview();
+          if (state.view === "add") {
+            renderPreview();
+          }
         }
 
-        $("version-meta").textContent = `Conflua Android v${state.appVersion}`;
-        renderModals();
-      }
-
-      function openAddView() {
-        state.previousView = state.view;
-        state.view = "add";
-        state.forceInvalid = false;
-        $("host-address").value = "";
-        $("host-name").value = "";
-        render();
-        $("host-address").focus();
-      }
-
-      function openManageFromSwitch() {
-        state.previousView = "switch";
-        state.view = "manage";
-        render();
-      }
-
-      function openGateModal() {
-        state.gateModalOpen = true;
-        state.forceInvalidGate = false;
-        $("gate-input").value = state.gateOrigin;
-        renderModals();
-        $("gate-input").focus();
-      }
-
-      function openDeleteModal(host) {
-        if (host.id === state.activeHostId) return;
-        state.pendingDelete = host;
-        renderModals();
-      }
-
-      function openRenameModal(host) {
-        state.pendingRename = host;
-        $("rename-input").value = host.label || "";
-        $("rename-error").hidden = true;
-        renderModals();
-        $("rename-input").focus();
-      }
-
-      function handleBackStep() {
-        if (state.gateModalOpen) {
-          state.gateModalOpen = false;
-          state.forceInvalidGate = false;
-          renderModals();
-          return true;
+        function openAddView() {
+          state.view = "add";
+          $("input-origin").value = "";
+          $("input-label").value = "";
+          $("origin-preview").classList.add("hidden");
+          renderAll();
+          setTimeout(() => $("input-origin").focus(), 40);
         }
-        if (state.pendingDelete) {
-          state.pendingDelete = null;
-          renderModals();
-          return true;
+
+        function closeAddView() {
+          state.view = "list";
+          renderAll();
         }
-        if (state.pendingRename) {
-          state.pendingRename = null;
-          renderModals();
-          return true;
+
+        function submitAdd(connectNow) {
+          const rawOrigin = $("input-origin").value.trim();
+          const preview = previewGatewayInput(rawOrigin);
+          if (preview.kind !== "public" && preview.kind !== "lan") {
+            window.showInvalidGateway(preview.kind === "pairing_link");
+            return;
+          }
+          sendAction("/add", {
+            origin: rawOrigin,
+            label: $("input-label").value.trim(),
+            connect: connectNow ? "1" : "0",
+          });
+          if (!connectNow) {
+            closeAddView();
+          }
         }
-        if (state.view === "add" && state.previousView) {
-          state.view = state.previousView;
-          state.previousView = state.view === "manage" && state.initialMode === "switch" ? "switch" : null;
-          state.forceInvalid = false;
-          render();
-          return true;
+
+        function openRenameModal(gw) {
+          state.renamingId = gw.id;
+          $("rename-input").value = gw.label || "";
+          $("modal-rename").classList.remove("hidden");
+          setTimeout(() => {
+            $("rename-input").focus();
+            $("rename-input").select();
+          }, 30);
         }
-        if (state.view === "manage" && state.initialMode === "switch") {
-          state.view = "switch";
-          state.previousView = null;
-          render();
-          return true;
+
+        function closeRenameModal() {
+          state.renamingId = null;
+          $("modal-rename").classList.add("hidden");
         }
-        return false;
-      }
 
-      window.__confluaPanelBack = () => handleBackStep();
-
-      window.showHostPanel = (payload) => {
-        state.initialMode = payload.reason ? "offline" : payload.mode || "switch";
-        state.view = state.initialMode;
-        state.previousView = null;
-        state.reason = payload.reason || null;
-        state.permissionDenied = Boolean(payload.permissionDenied);
-        state.appVersion = payload.appVersion || "1.0";
-        state.theme = payload.theme || "system";
-        state.locale = payload.locale || "zh-CN";
-        state.gateOrigin = payload.gateOrigin || "https://conflua.preflite.cn";
-        state.defaultGateOrigin = payload.defaultGateOrigin || "https://conflua.preflite.cn";
-        state.activeHostId = payload.activeHostId || null;
-        state.activeOrigin = payload.activeOrigin || state.gateOrigin;
-        state.activeLabel = payload.activeLabel || "";
-        state.activeMode = payload.activeMode || "gate";
-        state.hosts = Array.isArray(payload.hosts) ? payload.hosts : [];
-        state.pendingDelete = null;
-        state.pendingRename = null;
-        state.gateModalOpen = false;
-        state.forceInvalid = false;
-        state.forceInvalidGate = false;
-        render();
-      };
-
-      window.updateHostState = (hosts, activeHostId, gateOrigin) => {
-        state.hosts = Array.isArray(hosts) ? hosts : [];
-        state.activeHostId = activeHostId || null;
-        if (gateOrigin) state.gateOrigin = gateOrigin;
-        state.pendingDelete = null;
-        state.pendingRename = null;
-        state.gateModalOpen = false;
-        state.forceInvalidGate = false;
-        render();
-      };
-
-      window.applyAppearance = (theme, locale) => {
-        if (theme) state.theme = theme;
-        if (locale) state.locale = locale;
-        render();
-      };
-
-      window.showInvalidHost = () => {
-        state.forceInvalid = true;
-        renderPreview();
-        $("host-address").focus();
-      };
-
-      window.showInvalidGateOrigin = () => {
-        state.gateModalOpen = true;
-        state.forceInvalidGate = true;
-        renderModals();
-        $("gate-input").focus();
-      };
-
-      $("back-btn").addEventListener("click", () => {
-        if (!handleBackStep()) {
-          navigate("cancel");
+        function openDeleteModal(gw) {
+          state.deletingId = gw.id;
+          $("delete-body").textContent = t("deleteBody")
+            .replace("{name}", gw.label || gw.origin)
+            .replace("{origin}", gw.origin);
+          $("modal-delete").classList.remove("hidden");
         }
-      });
-      $("header-add-btn").addEventListener("click", openAddView);
-      $("offline-add-btn").addEventListener("click", openAddView);
-      $("goto-manage-btn").addEventListener("click", openManageFromSwitch);
-      $("retry-btn").addEventListener("click", () => navigate("retry"));
-      $("gate-edit-btn").addEventListener("click", openGateModal);
-      $("gate-open-btn").addEventListener("click", () => navigate("connect-gate"));
-      $("gate-restore-btn").addEventListener("click", () => navigate("set-gate", { origin: "", connect: "0" }));
 
-      $("host-address").addEventListener("input", () => {
-        state.forceInvalid = false;
-        renderPreview();
-      });
-
-      $("add-form").addEventListener("submit", (event) => {
-        event.preventDefault();
-        const address = $("host-address").value.trim();
-        const parsed = previewParseAddress(address);
-        if (!parsed || !parsed.ok) {
-          state.forceInvalid = true;
-          renderPreview();
-          $("host-address").focus();
-          return;
+        function closeDeleteModal() {
+          state.deletingId = null;
+          $("modal-delete").classList.add("hidden");
         }
-        navigate("save", { address, label: $("host-name").value.trim() });
-      });
 
-      $("gate-cancel-btn").addEventListener("click", () => {
-        state.gateModalOpen = false;
-        state.forceInvalidGate = false;
-        renderModals();
-      });
-      $("gate-form").addEventListener("submit", (event) => {
-        event.preventDefault();
-        const raw = $("gate-input").value.trim();
-        state.forceInvalidGate = false;
-        navigate("set-gate", { origin: raw, connect: "0" });
-      });
+        $("btn-top-add").addEventListener("click", openAddView);
+        $("btn-offline-add").addEventListener("click", openAddView);
+        $("btn-back").addEventListener("click", closeAddView);
+        $("btn-add-cancel").addEventListener("click", closeAddView);
+        $("btn-close").addEventListener("click", () => sendAction("/cancel"));
+        $("btn-retry").addEventListener("click", () => sendAction("/retry"));
+        $("input-origin").addEventListener("input", renderPreview);
 
-      $("delete-cancel-btn").addEventListener("click", () => {
-        state.pendingDelete = null;
-        renderModals();
-      });
-      $("delete-confirm-btn").addEventListener("click", () => {
-        if (!state.pendingDelete) return;
-        const target = state.pendingDelete;
-        state.pendingDelete = null;
-        renderModals();
-        navigate("delete", { id: target.id });
-      });
+        $("add-form").addEventListener("submit", (e) => {
+          e.preventDefault();
+          submitAdd(true);
+        });
+        $("btn-add-save").addEventListener("click", () => submitAdd(false));
 
-      $("rename-cancel-btn").addEventListener("click", () => {
-        state.pendingRename = null;
-        renderModals();
-      });
-      $("rename-form").addEventListener("submit", (event) => {
-        event.preventDefault();
-        if (!state.pendingRename) return;
-        const nextName = $("rename-input").value.trim();
-        if (!nextName) {
-          $("rename-error").textContent = t().renameRequired;
-          $("rename-error").hidden = false;
-          $("rename-input").focus();
-          return;
-        }
-        const target = state.pendingRename;
-        state.pendingRename = null;
-        renderModals();
-        navigate("rename", { id: target.id, label: nextName });
-      });
+        $("btn-rename-cancel").addEventListener("click", closeRenameModal);
+        $("rename-form").addEventListener("submit", (e) => {
+          e.preventDefault();
+          const nextLabel = $("rename-input").value.trim();
+          if (!nextLabel || !state.renamingId) return;
+          const id = state.renamingId;
+          closeRenameModal();
+          sendAction("/rename", { id, label: nextLabel });
+        });
+
+        $("btn-delete-cancel").addEventListener("click", closeDeleteModal);
+        $("btn-delete-confirm").addEventListener("click", () => {
+          if (!state.deletingId) return;
+          const id = state.deletingId;
+          closeDeleteModal();
+          sendAction("/delete", { id });
+        });
+
+        window.applyAppearance = function (theme, locale) {
+          state.theme = theme === "light" || theme === "dark" ? theme : "system";
+          state.locale = locale === "en" ? "en" : "zh-CN";
+          document.documentElement.dataset.theme = state.theme;
+          renderAll();
+        };
+
+        window.showGatewayPanel = function (payload) {
+          if (!payload || typeof payload !== "object") return;
+          state.isOffline = payload.mode === "offline";
+          state.view = payload.mode === "add" ? "add" : "list";
+          state.reason = payload.reason || "";
+          state.permissionDenied = Boolean(payload.permissionDenied);
+          state.appVersion = payload.appVersion || "1.0";
+          state.defaultGatewayOrigin = payload.defaultGatewayOrigin || "https://conflua.preflite.cn";
+          state.activeGatewayId = payload.activeGatewayId || "";
+          state.activeOrigin = payload.activeOrigin || "";
+          state.activeLabel = payload.activeLabel || "";
+          state.gateways = Array.isArray(payload.gateways) ? payload.gateways : [];
+          window.applyAppearance(payload.theme, payload.locale);
+        };
+
+        window.updateGatewayState = function (gateways, activeGatewayId) {
+          state.gateways = Array.isArray(gateways) ? gateways : [];
+          state.activeGatewayId = activeGatewayId || "";
+          const active = state.gateways.find((g) => g.id === state.activeGatewayId);
+          if (active) {
+            state.activeOrigin = active.origin;
+            state.activeLabel = active.label;
+          }
+          renderAll();
+        };
+
+        window.showInvalidGateway = function (pairingLink) {
+          const box = $("origin-preview");
+          box.classList.remove("hidden");
+          box.dataset.state = "error";
+          $("origin-preview-title").textContent = pairingLink ? t("errPairingLink") : t("errInvalid");
+          $("origin-preview-code").textContent = "";
+          $("input-origin").focus();
+        };
+
+        window.__confluaPanelBack = function () {
+          if (!$("modal-delete").classList.contains("hidden")) {
+            closeDeleteModal();
+            return true;
+          }
+          if (!$("modal-rename").classList.contains("hidden")) {
+            closeRenameModal();
+            return true;
+          }
+          if (state.view === "add") {
+            closeAddView();
+            return true;
+          }
+          return false;
+        };
+      })();
     </script>
   </body>
 </html>

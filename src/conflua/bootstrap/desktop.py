@@ -535,6 +535,18 @@ class DesktopWindowBridge:
     def remote_access_revoke_grant(self, grant_id: str) -> dict[str, Any]:
         return self._require_remote_bridge().remote_access_revoke_grant(grant_id)
 
+    def remote_access_add_gateway(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._require_remote_bridge().remote_access_add_gateway(payload)
+
+    def remote_access_update_gateway(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._require_remote_bridge().remote_access_update_gateway(payload)
+
+    def remote_access_select_gateway(self, gateway_id: str) -> dict[str, Any]:
+        return self._require_remote_bridge().remote_access_select_gateway(gateway_id)
+
+    def remote_access_delete_gateway(self, gateway_id: str) -> dict[str, Any]:
+        return self._require_remote_bridge().remote_access_delete_gateway(gateway_id)
+
     def _require_remote_bridge(self) -> DesktopRemoteAccessBridge:
         if self._remote_bridge is None:
             raise RuntimeError("Remote access bridge is unavailable")

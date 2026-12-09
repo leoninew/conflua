@@ -111,6 +111,7 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
                 "hasInstanceSecret": True,
                 "pairingUrl": None,
             },
+            "gateways": [],
             "connectionStatus": "disabled",
             "lastError": None,
             "connectedAt": None,
@@ -157,11 +158,27 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
             "pairingUrl": f"http://192.168.1.5:8443/remote/pair?instance={auto_instance_id}",
         }
 
-        # Clearing gateUrl disables remote access
+        # Clearing gateUrl disables remote access while preserving saved gateways
         cleared = bridge.remote_access_save_config({"gateUrl": ""})
         assert cleared["config"]["enabled"] is False
         assert cleared["config"]["gateUrl"] == ""
         assert cleared["config"]["pairingUrl"] is None
+        assert [gw["url"] for gw in cleared["gateways"]] == ["http://192.168.1.5:8443"]
+
+        # PyWebView single-argument gateway methods manage saved gateways cleanly
+        added_gw = bridge.remote_access_add_gateway(
+            {"url": "https://conflua.preflite.cn/", "label": "Default", "activate": False}
+        )
+        assert [gw["label"] for gw in added_gw["gateways"]] == ["192.168.1.5:8443", "Default"]
+        gw_id = added_gw["gateways"][1]["id"]
+        renamed_gw = bridge.remote_access_update_gateway({"gatewayId": gw_id, "label": "Main Gate"})
+        assert renamed_gw["gateways"][1]["label"] == "Main Gate"
+        selected_gw = bridge.remote_access_select_gateway(gw_id)
+        assert selected_gw["config"]["enabled"] is True
+        assert selected_gw["config"]["gateUrl"] == "https://conflua.preflite.cn"
+        bridge.remote_access_set_enabled(False)
+        deleted_gw = bridge.remote_access_delete_gateway(gw_id)
+        assert [gw["url"] for gw in deleted_gw["gateways"]] == ["http://192.168.1.5:8443"]
 
         saved = bridge.remote_access_save_config(
             {

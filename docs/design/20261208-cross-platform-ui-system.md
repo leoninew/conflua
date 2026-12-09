@@ -274,5 +274,15 @@ Conflua 以一套 `Vue 3 + Reka UI (2.11.0) + Tailwind CSS v4 (4.3.3)` 前端代
 
 ### 8.3 工程门禁与同步项
 
-1. **术语同步**：实施时同步更新 `web/src/i18n/{zh-CN,en}.ts` 与 `docs/design/terminology.md`（界面统一为「项目 / 主机」，代码协议层维持 `Room / roomId`）。
-2. **Android CI 与前端桥接单测补齐**：在 `.github/workflows/build-android.yml` 增加 `./gradlew testDebugUnitTest`；补齐 Web 侧 Android 桥接入口（`AppMenu` / `PairingView` / `InstancePickerView` / 侧栏底部主机卡）组件单测；整理本地 `Makefile` 的 `android-*` 命令入库。
+1. **术语同步**：实施时同步更新 `web/src/i18n/{zh-CN,en}.ts` 与 `docs/design/terminology.md`（界面统一为「项目 / 网关 / 设备」，代码协议层维持 `Room / roomId`）。
+2. **Android CI 与前端桥接单测补齐**：在 `.github/workflows/build-android.yml` 增加 `./gradlew testDebugUnitTest`；补齐 Web 侧 Android 桥接入口（`AppMenu` / `PairingView` / `InstancePickerView` / 侧栏底部设备卡）组件单测；整理本地 `Makefile` 的 `android-*` 命令入库。
+
+### 8.4 2026-12-09 架构演进收口：网关与设备两层分治（`T20–T23`，用户 `#122/#124/#133` 拍板）
+
+- **术语与模型收口**：全端统一使用 **「网关（Gateway）」** 与 **「设备（Device）」**（取代此前混用的「主机」），彻底剥离两层职责：
+  1. **网关管理（PC 端 + 安卓端 + H5 端对称具备）**：仅管理纯通路地址列表（公网 `https://...` 及移动端局域网 `http://私网:端口`），支持列表、切换、添加、重命名、二次确认删除（当前启用中不可删）与恢复默认；**零实例标记、无配对过程**。
+     - **PC 端（`T20`）**：`preferences.json` 的 `remoteAccess` 持久化 `gateways: [{ id, label, url }]`（兼容旧 `gateUrl` 自动迁移），`RemoteAccessStateSnapshot` 暴露 `gateways` 并提供对称 HTTP（`/local/remote-access/gateways` 的 `POST` / `PATCH` / `select` / `DELETE`）与单参数 PyWebView 接口（`remote_access_add_gateway` / `remote_access_update_gateway` / `remote_access_select_gateway` / `remote_access_delete_gateway`），删除启用中网关返回 `409 Conflict`。
+     - **Android 端（`T21`）**：`ServerProfiles` 收口为纯网关列表 `{ id, label, origin, lastUsedAt, labelCustomized }` + `activeGatewayId`（彻底移除 `instanceId`），`__confluaAndroidShell` 升级至 V3（`getShellInfo()` 返回 `apiVersion: 3, defaultGatewayOrigin, activeGateway, gateways, gatewayCount, canScanQr: false`，提供 `openGatewayManager` / `addGateway` / `selectGateway` / `renameGateway` / `removeGateway` / `restoreDefaultGateway` 同步方法并保留旧方法兼容），`mobile/www/index.html` 重构为纯粹的「网关管理」单页与离线兜底页。
+  2. **已连接设备（PC 端 + 安卓端 + H5 端对称具备）**：管理主动连向的 PC/Mac 设备（配对发生在首次访问具体设备时）。PC 端维持左下角 4 列纯净切换与设置页管理；Android / H5 公网 Gate 态下点击侧栏底部设备卡统一弹 Web 共享 `RemoteInstanceDialog` 在当前网关内无缝切设备，不再误唤原生网关页；LAN 态仅展示当前直连设备。
+  3. **已授权设备（仅 PC 端具备）**：保持在 PC 端「设置 → 连接」最底部，集中承接待审批 6 位确认码与已授权外部设备撤销。
+- **入口职责解耦（`T22`）**：移除顶栏重复的独立切主机图标，右上角齿轮菜单中收口为 **「网关」**（只管网关；未授权/异常态下齿轮菜单亦保持可用防死胡同），侧栏底部卡片只管设备，「设置 → 连接」全端对称按 **网关管理 → 已连接设备 → 已授权设备（仅 PC）** 排布。

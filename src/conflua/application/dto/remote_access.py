@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import socket
 from collections.abc import Callable
@@ -8,6 +9,7 @@ from datetime import datetime
 from ipaddress import IPv4Address, IPv4Network
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
+from uuid import uuid4
 
 from conflua.application.errors.remote_access import InvalidRemoteConfigError
 
@@ -106,6 +108,55 @@ def pairing_url_for(gate_url: str, instance_id: str) -> str:
     return f"{base}/remote/pair?instance={instance_id}"
 
 
+def default_gateway_label(url: str) -> str:
+    parsed = urlsplit(url)
+    return parsed.netloc or url
+
+
+def stable_gateway_id(url: str) -> str:
+    digest = hashlib.blake2b(url.encode("utf-8"), digest_size=8).hexdigest()
+    return f"gw_{digest}"
+
+
+def generate_gateway_id() -> str:
+    return f"gw_{uuid4().hex[:16]}"
+
+
+def normalize_gateway_label(raw: str | None, url: str, *, allow_fallback: bool) -> str:
+    value = "" if raw is None else raw
+    if any(ord(ch) < 32 for ch in value):
+        raise InvalidRemoteConfigError("Gateway label cannot contain control characters")
+    cleaned = value.strip()
+    if len(cleaned) > 128:
+        raise InvalidRemoteConfigError("Gateway label cannot exceed 128 characters")
+    if not cleaned:
+        if allow_fallback:
+            return default_gateway_label(url)
+        raise InvalidRemoteConfigError("Gateway label cannot be empty")
+    return cleaned
+
+
+@dataclass(frozen=True)
+class RemoteGateway:
+    id: str
+    label: str
+    url: str
+
+
+@dataclass(frozen=True)
+class AddGatewayRequest:
+    url: str
+    label: str | None = None
+    activate: bool = False
+
+
+@dataclass(frozen=True)
+class UpdateGatewayRequest:
+    gateway_id: str
+    label: str | None = None
+    url: str | None = None
+
+
 @dataclass(frozen=True)
 class RemoteInstanceConfig:
     enabled: bool = False
@@ -116,6 +167,7 @@ class RemoteInstanceConfig:
     lan_enabled: bool = False
     lan_port: int = 9082
     lan_host: str = ""
+    gateways: tuple[RemoteGateway, ...] = ()
 
     def __post_init__(self) -> None:
         if not 1024 <= self.lan_port <= 65535:

@@ -23,13 +23,20 @@ def test_legacy_grant_migration_is_idempotent_and_preserves_token(tmp_path: Path
             ('old', 'home', 'phone', 'fp', 'digest', '2026-01-01', NULL, NULL, NULL);
     """)
     conn.close()
-    (tmp_path / "preferences.json").write_text('{"remoteAccess":{"instanceId":"home"}}')
+    (tmp_path / "preferences.json").write_text(
+        '{"remoteAccess":{"instanceId":"home","gateUrl":"https://legacy.example/"}}'
+    )
     for _ in range(2):
         store = SqliteRemoteAccessStore(db_path)
         try:
             config = store.get_config()
             assert (config.lan_enabled, config.lan_port, config.lan_host) == (False, 9082, "")
             assert config.instance_id == "home"
+            assert config.gate_url == "https://legacy.example/"
+            assert len(config.gateways) == 1
+            assert config.gateways[0].url == "https://legacy.example"
+            assert config.gateways[0].label == "legacy.example"
+            assert config.gateways[0].id == store.get_config().gateways[0].id
             assert store.list_grants()[0].access_mode == "gate"
             assert store.verify_grant_token(
                 instance_id="home",

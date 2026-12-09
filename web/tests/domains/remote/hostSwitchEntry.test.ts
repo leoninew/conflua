@@ -3,14 +3,21 @@ import { describe, expect, it } from "vitest";
 import {
   resolveAppMenuHostSwitchAction,
   resolveInitialStateEscapeAction,
-  resolveTopbarHostSwitchAction,
+  resolveInitialStateEscapeActions,
 } from "@/domains/remote/hostSwitchEntry";
 
 describe("hostSwitchEntry", () => {
-  it("always exposes Android host switcher on non-settings routes regardless of session state", () => {
-    for (const routeName of ["room", "channel", "remote-pair", "remote-picker", undefined]) {
+  it("always exposes Android gateway manager in AppMenu regardless of session state", () => {
+    for (const routeName of [
+      "room",
+      "channel",
+      "remote-pair",
+      "remote-picker",
+      "preferences",
+      undefined,
+    ]) {
       expect(
-        resolveTopbarHostSwitchAction({
+        resolveAppMenuHostSwitchAction({
           isAndroidShell: true,
           accessMode: "lan",
           hasActivePeer: false,
@@ -18,37 +25,18 @@ describe("hostSwitchEntry", () => {
           routeName,
           mobile: true,
         }),
-      ).toBe("android-switch");
+      ).toBe("android-gateway");
     }
-    expect(
-      resolveTopbarHostSwitchAction({
-        isAndroidShell: true,
-        accessMode: "lan",
-        hasActivePeer: false,
-        canRunWorkspaceSession: true,
-        routeName: "preferences",
-        mobile: true,
-      }),
-    ).toBeNull();
   });
 
-  it("exposes Gate dialog everywhere except remote-picker and preferences", () => {
+  it("routes H5 Gate and LAN AppMenu gateway item to gateway settings only when session is authorized", () => {
     expect(
-      resolveTopbarHostSwitchAction({
+      resolveAppMenuHostSwitchAction({
         isAndroidShell: false,
         accessMode: "gate",
         hasActivePeer: false,
         canRunWorkspaceSession: false,
         routeName: "remote-pair",
-      }),
-    ).toBe("gate-dialog");
-    expect(
-      resolveTopbarHostSwitchAction({
-        isAndroidShell: false,
-        accessMode: "gate",
-        hasActivePeer: false,
-        canRunWorkspaceSession: false,
-        routeName: "remote-picker",
       }),
     ).toBeNull();
     expect(
@@ -59,12 +47,9 @@ describe("hostSwitchEntry", () => {
         canRunWorkspaceSession: true,
         routeName: "room",
       }),
-    ).toBe("gate-dialog");
-  });
-
-  it("guards unauthorized H5 LAN from redirecting to settings while allowing authorized LAN", () => {
+    ).toBe("web-gateway-settings");
     expect(
-      resolveTopbarHostSwitchAction({
+      resolveAppMenuHostSwitchAction({
         isAndroidShell: false,
         accessMode: "lan",
         hasActivePeer: false,
@@ -73,15 +58,6 @@ describe("hostSwitchEntry", () => {
       }),
     ).toBeNull();
     expect(
-      resolveTopbarHostSwitchAction({
-        isAndroidShell: false,
-        accessMode: "lan",
-        hasActivePeer: false,
-        canRunWorkspaceSession: true,
-        routeName: "room",
-      }),
-    ).toBe("lan-settings");
-    expect(
       resolveAppMenuHostSwitchAction({
         isAndroidShell: false,
         accessMode: "lan",
@@ -89,18 +65,18 @@ describe("hostSwitchEntry", () => {
         canRunWorkspaceSession: true,
         routeName: "room",
       }),
-    ).toBe("lan-settings");
+    ).toBe("web-gateway-settings");
   });
 
-  it("resolves RoomPage initial-state escape actions for PC remote peer, Android, and remote Web", () => {
+  it("resolves RoomPage initial-state escape actions across PC peer, Android Gate/LAN, and H5", () => {
     expect(
-      resolveInitialStateEscapeAction({
+      resolveInitialStateEscapeActions({
         isAndroidShell: false,
         accessMode: "local",
         hasActivePeer: true,
         canRunWorkspaceSession: true,
       }),
-    ).toBe("back-local");
+    ).toEqual(["back-local"]);
     expect(
       resolveInitialStateEscapeAction({
         isAndroidShell: false,
@@ -110,34 +86,42 @@ describe("hostSwitchEntry", () => {
       }),
     ).toBeNull();
     expect(
-      resolveInitialStateEscapeAction({
+      resolveInitialStateEscapeActions({
+        isAndroidShell: true,
+        accessMode: "gate",
+        hasActivePeer: false,
+        canRunWorkspaceSession: true,
+      }),
+    ).toEqual(["gate-dialog", "android-gateway"]);
+    expect(
+      resolveInitialStateEscapeActions({
         isAndroidShell: true,
         accessMode: "lan",
         hasActivePeer: false,
         canRunWorkspaceSession: true,
       }),
-    ).toBe("android-switch");
+    ).toEqual(["android-gateway"]);
     expect(
-      resolveInitialStateEscapeAction({
+      resolveInitialStateEscapeActions({
         isAndroidShell: false,
         accessMode: "gate",
         hasActivePeer: false,
         canRunWorkspaceSession: true,
       }),
-    ).toBe("gate-dialog");
+    ).toEqual(["gate-dialog"]);
     expect(
-      resolveInitialStateEscapeAction({
+      resolveInitialStateEscapeActions({
         isAndroidShell: false,
         accessMode: "lan",
         hasActivePeer: false,
         canRunWorkspaceSession: true,
       }),
-    ).toBe("lan-settings");
+    ).toEqual(["web-gateway-settings"]);
   });
 
-  it("exposes back-local on narrow desktop viewport when controlling a remote peer", () => {
+  it("exposes back-local in AppMenu on narrow desktop viewport when controlling a remote peer", () => {
     expect(
-      resolveTopbarHostSwitchAction({
+      resolveAppMenuHostSwitchAction({
         isAndroidShell: false,
         accessMode: "local",
         hasActivePeer: true,
@@ -147,7 +131,7 @@ describe("hostSwitchEntry", () => {
       }),
     ).toBe("back-local");
     expect(
-      resolveTopbarHostSwitchAction({
+      resolveAppMenuHostSwitchAction({
         isAndroidShell: false,
         accessMode: "local",
         hasActivePeer: true,

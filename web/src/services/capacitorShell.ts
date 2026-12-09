@@ -2,17 +2,12 @@ import type { ResolvedLanguage } from "@/i18n";
 import type { ThemePreference } from "@/services/preferencesApi";
 import { isDesktopShell } from "@/services/remoteContext";
 
-export type AndroidHostManagerMode = "switch" | "add" | "manage";
+export type AndroidGatewayManagerMode = "list" | "add";
 
-export interface AndroidShellActiveHost {
+export interface AndroidShellGatewayItem {
   id: string;
   label: string;
-  mode: "lan" | "gate";
   origin: string;
-  instanceId?: string;
-}
-
-export interface AndroidShellHostItem extends AndroidShellActiveHost {
   lastUsedAt?: number;
   labelCustomized?: boolean;
 }
@@ -22,35 +17,36 @@ export interface AndroidShellInfo {
   platform: "android";
   appVersion: string;
   deviceLabel: string;
-  gateOrigin?: string;
-  defaultGateOrigin?: string;
-  activeHost: AndroidShellActiveHost | null;
-  hosts?: AndroidShellHostItem[];
-  hostCount: number;
+  defaultGatewayOrigin?: string;
+  activeGateway: AndroidShellGatewayItem | null;
+  gateways?: AndroidShellGatewayItem[];
+  gatewayCount: number;
   canScanQr: boolean;
 }
 
 export interface AndroidShellMutationResult {
   ok: boolean;
   error?: string;
+  gateway?: AndroidShellGatewayItem | null;
   shellInfo?: AndroidShellInfo | null;
 }
 
 interface AndroidShellBridge {
   openServerSwitcher?: () => void;
+  openHostManager?: (mode?: string) => void;
+  openGatewayManager?: (mode?: AndroidGatewayManagerMode) => void;
   getShellInfo?: () => string | AndroidShellInfo | null | undefined;
-  openHostManager?: (mode?: AndroidHostManagerMode) => void;
   syncAppearance?: (theme: ThemePreference, locale: ResolvedLanguage) => void;
   reportHostLabel?: (label: string) => void;
-  setGateOrigin?: (origin: string, connectNow: boolean) => string | AndroidShellMutationResult;
-  addHost?: (
-    input: string,
+  addGateway?: (
+    origin: string,
     label: string,
     connectNow: boolean,
   ) => string | AndroidShellMutationResult;
-  selectHost?: (id: string) => string | AndroidShellMutationResult;
-  renameHost?: (id: string, label: string) => string | AndroidShellMutationResult;
-  removeHost?: (id: string) => string | AndroidShellMutationResult;
+  selectGateway?: (id: string) => string | AndroidShellMutationResult;
+  renameGateway?: (id: string, label: string) => string | AndroidShellMutationResult;
+  removeGateway?: (id: string) => string | AndroidShellMutationResult;
+  restoreDefaultGateway?: (connectNow: boolean) => string | AndroidShellMutationResult;
 }
 
 declare global {
@@ -66,20 +62,17 @@ function androidShell(): AndroidShellBridge | undefined {
   return window.__confluaAndroidShell;
 }
 
-function parseHostItem(value: unknown): AndroidShellHostItem | null {
+function parseGatewayItem(value: unknown): AndroidShellGatewayItem | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;
   }
   const raw = value as Record<string, unknown>;
   const id = typeof raw.id === "string" ? raw.id.trim() : "";
   const label = typeof raw.label === "string" ? raw.label.trim() : "";
-  const mode = raw.mode === "lan" || raw.mode === "gate" ? raw.mode : null;
   const origin = typeof raw.origin === "string" ? raw.origin.trim() : "";
-  if (!id || !mode || !origin) {
+  if (!id || !origin) {
     return null;
   }
-  const instanceId =
-    typeof raw.instanceId === "string" && raw.instanceId.trim() ? raw.instanceId.trim() : undefined;
   const lastUsedAt =
     typeof raw.lastUsedAt === "number" && Number.isFinite(raw.lastUsedAt)
       ? raw.lastUsedAt
@@ -88,10 +81,8 @@ function parseHostItem(value: unknown): AndroidShellHostItem | null {
     typeof raw.labelCustomized === "boolean" ? raw.labelCustomized : undefined;
   return {
     id,
-    label: label || instanceId || origin,
-    mode,
+    label: label || origin,
     origin,
-    ...(instanceId ? { instanceId } : {}),
     ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
     ...(labelCustomized !== undefined ? { labelCustomized } : {}),
   };
@@ -110,32 +101,36 @@ function parseShellInfoValue(rawResult: unknown): AndroidShellInfo | null {
   const apiVersion = typeof body.apiVersion === "number" ? body.apiVersion : 1;
   const appVersion = typeof body.appVersion === "string" ? body.appVersion.trim() : "";
   const deviceLabel = typeof body.deviceLabel === "string" ? body.deviceLabel.trim() : "";
-  const gateOrigin =
-    typeof body.gateOrigin === "string" && body.gateOrigin.trim()
-      ? body.gateOrigin.trim()
-      : undefined;
-  const defaultGateOrigin =
-    typeof body.defaultGateOrigin === "string" && body.defaultGateOrigin.trim()
-      ? body.defaultGateOrigin.trim()
-      : undefined;
-  const hosts = Array.isArray(body.hosts)
-    ? body.hosts.map(parseHostItem).filter((item): item is AndroidShellHostItem => item !== null)
+  const rawDefaultOrigin =
+    typeof body.defaultGatewayOrigin === "string"
+      ? body.defaultGatewayOrigin
+      : typeof body.defaultGateOrigin === "string"
+        ? body.defaultGateOrigin
+        : "";
+  const defaultGatewayOrigin = rawDefaultOrigin.trim() || undefined;
+  const gateways = Array.isArray(body.gateways)
+    ? body.gateways
+        .map(parseGatewayItem)
+        .filter((item): item is AndroidShellGatewayItem => item !== null)
     : undefined;
-  const hostCount =
-    typeof body.hostCount === "number" && Number.isFinite(body.hostCount)
-      ? Math.max(0, Math.floor(body.hostCount))
-      : (hosts?.length ?? 0);
+  const activeGateway = parseGatewayItem(body.activeGateway ?? body.activeHost);
+  const rawCount =
+    typeof body.gatewayCount === "number" && Number.isFinite(body.gatewayCount)
+      ? body.gatewayCount
+      : typeof body.hostCount === "number" && Number.isFinite(body.hostCount)
+        ? body.hostCount
+        : (gateways?.length ?? (activeGateway ? 1 : 0));
+  const gatewayCount = Math.max(0, Math.floor(rawCount));
   const canScanQr = Boolean(body.canScanQr);
   return {
     apiVersion,
     platform: "android",
     appVersion,
     deviceLabel,
-    ...(gateOrigin ? { gateOrigin } : {}),
-    ...(defaultGateOrigin ? { defaultGateOrigin } : {}),
-    activeHost: parseHostItem(body.activeHost),
-    ...(hosts !== undefined ? { hosts } : {}),
-    hostCount,
+    ...(defaultGatewayOrigin ? { defaultGatewayOrigin } : {}),
+    activeGateway,
+    ...(gateways !== undefined ? { gateways } : {}),
+    gatewayCount,
     canScanQr,
   };
 }
@@ -149,10 +144,12 @@ function parseMutationResult(rawResult: unknown): AndroidShellMutationResult {
   const body = parsed as Record<string, unknown>;
   const ok = Boolean(body.ok);
   const error = typeof body.error === "string" && body.error.trim() ? body.error.trim() : undefined;
+  const gateway = body.gateway !== undefined ? parseGatewayItem(body.gateway) : undefined;
   const shellInfo = body.shellInfo !== undefined ? parseShellInfoValue(body.shellInfo) : undefined;
   return {
     ok,
     ...(error ? { error } : {}),
+    ...(gateway !== undefined ? { gateway } : {}),
     ...(shellInfo !== undefined ? { shellInfo } : {}),
   };
 }
@@ -172,36 +169,47 @@ export function getAndroidShellInfo(): AndroidShellInfo | null {
 export function isAndroidShell(): boolean {
   const shell = androidShell();
   return (
+    typeof shell?.openGatewayManager === "function" ||
     typeof shell?.openHostManager === "function" ||
     typeof shell?.openServerSwitcher === "function" ||
     typeof shell?.getShellInfo === "function"
   );
 }
 
-export function canOpenAndroidServerSwitcher(): boolean {
+export function canOpenAndroidGatewayManager(): boolean {
   const shell = androidShell();
   return (
-    typeof shell?.openHostManager === "function" || typeof shell?.openServerSwitcher === "function"
+    typeof shell?.openGatewayManager === "function" ||
+    typeof shell?.openHostManager === "function" ||
+    typeof shell?.openServerSwitcher === "function"
   );
 }
 
-export function canManageAndroidHostsInline(): boolean {
+export function canOpenAndroidServerSwitcher(): boolean {
+  return canOpenAndroidGatewayManager();
+}
+
+export function canManageAndroidGatewaysInline(): boolean {
   const shell = androidShell();
   return (
     typeof shell?.getShellInfo === "function" &&
-    typeof shell?.setGateOrigin === "function" &&
-    typeof shell?.addHost === "function" &&
-    typeof shell?.selectHost === "function" &&
-    typeof shell?.renameHost === "function" &&
-    typeof shell?.removeHost === "function"
+    typeof shell?.addGateway === "function" &&
+    typeof shell?.selectGateway === "function" &&
+    typeof shell?.renameGateway === "function" &&
+    typeof shell?.removeGateway === "function" &&
+    typeof shell?.restoreDefaultGateway === "function"
   );
 }
 
-export function openAndroidHostManager(mode: AndroidHostManagerMode = "switch"): boolean {
+export function openAndroidGatewayManager(mode: AndroidGatewayManagerMode = "list"): boolean {
   try {
     const shell = androidShell();
+    if (typeof shell?.openGatewayManager === "function") {
+      shell.openGatewayManager(mode);
+      return true;
+    }
     if (typeof shell?.openHostManager === "function") {
-      shell.openHostManager(mode);
+      shell.openHostManager(mode === "add" ? "add" : "switch");
       return true;
     }
     if (typeof shell?.openServerSwitcher === "function") {
@@ -215,7 +223,7 @@ export function openAndroidHostManager(mode: AndroidHostManagerMode = "switch"):
 }
 
 export function openAndroidServerSwitcher(): boolean {
-  return openAndroidHostManager("switch");
+  return openAndroidGatewayManager("list");
 }
 
 export function syncAndroidAppearance(theme: ThemePreference, locale: ResolvedLanguage): boolean {
@@ -248,68 +256,65 @@ export function reportAndroidHostLabel(label: string | undefined): boolean {
   }
 }
 
-export function setAndroidGateOrigin(
+export function addAndroidGateway(
   origin: string,
-  connectNow = false,
-): AndroidShellMutationResult {
-  try {
-    const shell = androidShell();
-    if (typeof shell?.setGateOrigin !== "function") {
-      return { ok: false, error: "unavailable" };
-    }
-    return parseMutationResult(shell.setGateOrigin(origin, connectNow));
-  } catch {
-    return { ok: false, error: "bridge_error" };
-  }
-}
-
-export function addAndroidHost(
-  input: string,
   label = "",
   connectNow = true,
 ): AndroidShellMutationResult {
   try {
     const shell = androidShell();
-    if (typeof shell?.addHost !== "function") {
+    if (typeof shell?.addGateway !== "function") {
       return { ok: false, error: "unavailable" };
     }
-    return parseMutationResult(shell.addHost(input, label, connectNow));
+    return parseMutationResult(shell.addGateway(origin, label, connectNow));
   } catch {
     return { ok: false, error: "bridge_error" };
   }
 }
 
-export function selectAndroidHost(id: string): AndroidShellMutationResult {
+export function selectAndroidGateway(id: string): AndroidShellMutationResult {
   try {
     const shell = androidShell();
-    if (typeof shell?.selectHost !== "function") {
+    if (typeof shell?.selectGateway !== "function") {
       return { ok: false, error: "unavailable" };
     }
-    return parseMutationResult(shell.selectHost(id));
+    return parseMutationResult(shell.selectGateway(id));
   } catch {
     return { ok: false, error: "bridge_error" };
   }
 }
 
-export function renameAndroidHost(id: string, label: string): AndroidShellMutationResult {
+export function renameAndroidGateway(id: string, label: string): AndroidShellMutationResult {
   try {
     const shell = androidShell();
-    if (typeof shell?.renameHost !== "function") {
+    if (typeof shell?.renameGateway !== "function") {
       return { ok: false, error: "unavailable" };
     }
-    return parseMutationResult(shell.renameHost(id, label));
+    return parseMutationResult(shell.renameGateway(id, label));
   } catch {
     return { ok: false, error: "bridge_error" };
   }
 }
 
-export function removeAndroidHost(id: string): AndroidShellMutationResult {
+export function removeAndroidGateway(id: string): AndroidShellMutationResult {
   try {
     const shell = androidShell();
-    if (typeof shell?.removeHost !== "function") {
+    if (typeof shell?.removeGateway !== "function") {
       return { ok: false, error: "unavailable" };
     }
-    return parseMutationResult(shell.removeHost(id));
+    return parseMutationResult(shell.removeGateway(id));
+  } catch {
+    return { ok: false, error: "bridge_error" };
+  }
+}
+
+export function restoreAndroidDefaultGateway(connectNow = false): AndroidShellMutationResult {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.restoreDefaultGateway !== "function") {
+      return { ok: false, error: "unavailable" };
+    }
+    return parseMutationResult(shell.restoreDefaultGateway(connectNow));
   } catch {
     return { ok: false, error: "bridge_error" };
   }

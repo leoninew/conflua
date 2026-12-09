@@ -146,15 +146,15 @@ describe("apiClient", () => {
   it.each([
     ["invalid_peer_origin", "私网", "HTTPS origin"],
     ["invalid_peer_instance", "4 至 32 位", "4–32 characters"],
-    ["invalid_peer_label", "非空", "non-empty host name"],
+    ["invalid_peer_label", "非空", "non-empty device name"],
     ["peer_not_found", "重新添加", "add it again"],
     ["peer_offline", "网络连接", "network connection"],
     ["peer_instance_changed", "核对地址和实例 ID", "different instance ID"],
     ["peer_request_rejected", "拒绝了请求", "rejected the request"],
     ["invalid_peer_response", "服务器地址和版本", "server address and version"],
-    ["peer_credentials_changed", "主机授权发生了变化", "host authorization changed"],
-    ["peer_proxy_closing", "代理正在关闭", "proxy for remote hosts is shutting down"],
-  ])("localizes %s with a host-specific message", (code, zh, en) => {
+    ["peer_credentials_changed", "设备授权发生了变化", "device authorization changed"],
+    ["peer_proxy_closing", "代理正在关闭", "proxy for remote devices is shutting down"],
+  ])("localizes %s with a device-specific message", (code, zh, en) => {
     const descriptor = describeApiError(
       new ApiClientError("private", "http_error", { code, requestId: "req-peer" }),
       "peers.failed",

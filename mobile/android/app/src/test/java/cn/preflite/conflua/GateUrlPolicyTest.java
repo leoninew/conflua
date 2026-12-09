@@ -133,62 +133,34 @@ public class GateUrlPolicyTest {
     }
 
     @Test
-    public void parsesLanAndGatePairingLinks() {
-        GateUrlPolicy.ParsedHost lan = GateUrlPolicy.parseHostInput("  http://192.168.1.20:9082/static/  ");
-        assertEquals(new GateUrlPolicy.ParsedHost("lan", "http://192.168.1.20:9082", null), lan);
-        assertEquals("http://192.168.1.20:9082", lan.entryUrl());
-        assertEquals("192.168.1.20:9082", lan.defaultLabel());
+    public void normalizesPurePublicAndLanGatewayInputs() {
+        assertEquals("http://192.168.1.20:9082", GateUrlPolicy.normalizeGatewayInput("  http://192.168.1.20:9082/static/  "));
+        assertEquals("http://192.168.1.20:9082", GateUrlPolicy.normalizeGatewayInput("http://192.168.1.20:9082/static"));
+        assertEquals("http://pc.local:9082", GateUrlPolicy.normalizeGatewayInput("http://pc.local:9082"));
+        assertEquals("http://127.0.0.1:9082", GateUrlPolicy.normalizeGatewayInput("http://127.0.0.1:9082/"));
+        assertEquals("https://conflua.preflite.cn", GateUrlPolicy.normalizeGatewayInput("HTTPS://Conflua.Preflite.cn:443/"));
+        assertEquals("https://gate.example:8443", GateUrlPolicy.normalizeGatewayInput("https://gate.example:8443/static/"));
+        assertEquals("192.168.1.20:9082", GateUrlPolicy.defaultLabelForOrigin("http://192.168.1.20:9082"));
+        assertEquals("conflua.preflite.cn", GateUrlPolicy.defaultLabelForOrigin("https://conflua.preflite.cn"));
 
-        GateUrlPolicy.ParsedHost lanLocal = GateUrlPolicy.parseHostInput("http://pc.local:9082");
-        assertEquals(new GateUrlPolicy.ParsedHost("lan", "http://pc.local:9082", null), lanLocal);
-
-        GateUrlPolicy.ParsedHost gatePair = GateUrlPolicy.parseHostInput(
-            "https://conflua.preflite.cn/remote/pair?instance=inst_9f2a8c"
-        );
-        assertEquals(new GateUrlPolicy.ParsedHost("gate", "https://conflua.preflite.cn", "inst_9f2a8c"), gatePair);
-        assertEquals("https://conflua.preflite.cn/remote/pair?instance=inst_9f2a8c", gatePair.entryUrl());
-        assertEquals("inst_9f2a8c", gatePair.defaultLabel());
-
-        GateUrlPolicy.ParsedHost gateRootQuery = GateUrlPolicy.parseHostInput(
-            "HTTPS://Conflua.Preflite.cn/?instance=Host-01"
-        );
-        assertEquals(new GateUrlPolicy.ParsedHost("gate", "https://conflua.preflite.cn", "Host-01"), gateRootQuery);
-
-        GateUrlPolicy.ParsedHost gateBare = GateUrlPolicy.parseHostInput("https://conflua.preflite.cn");
-        assertEquals(new GateUrlPolicy.ParsedHost("gate", "https://conflua.preflite.cn", null), gateBare);
-        assertFalse(gateBare.isDevice());
-        assertEquals("https://conflua.preflite.cn", gateBare.entryUrl());
-        assertEquals("conflua.preflite.cn", gateBare.defaultLabel());
-
-        GateUrlPolicy.ParsedHost bareInstance = GateUrlPolicy.parseHostInput(
-            "  pc_office_01  ",
-            "https://gate.my-team.example:8443"
-        );
-        assertEquals(
-            new GateUrlPolicy.ParsedHost("gate", "https://gate.my-team.example:8443", "pc_office_01"),
-            bareInstance
-        );
-        assertTrue(bareInstance.isDevice());
-        assertEquals("https://gate.my-team.example:8443/remote/pair?instance=pc_office_01", bareInstance.entryUrl());
-
-        assertEquals("https://gate.example", GateUrlPolicy.normalizeGateOrigin("HTTPS://Gate.Example:443/"));
-        assertNull(GateUrlPolicy.normalizeGateOrigin("http://192.168.1.20:9082"));
-        assertNull(GateUrlPolicy.normalizeGateOrigin("https://gate.example/remote/pair?instance=abcd"));
+        assertTrue(GateUrlPolicy.looksLikePairingLink("https://conflua.preflite.cn/remote/pair?instance=inst_9f2a8c"));
+        assertTrue(GateUrlPolicy.looksLikePairingLink("https://conflua.preflite.cn/?instance=work01"));
+        assertFalse(GateUrlPolicy.looksLikePairingLink("https://conflua.preflite.cn"));
     }
 
     @Test
-    public void rejectsUnsafeOrMalformedHostInputs() {
+    public void rejectsPairingLinksInstancesAndUnsafeGatewayInputs() {
         String[] invalid = {
             null,
             "",
             "   ",
+            "pc_office_01",
+            "https://conflua.preflite.cn/remote/pair?instance=inst_9f2a8c",
+            "https://conflua.preflite.cn/?instance=Host-01",
             "http://conflua.preflite.cn/remote/pair?instance=inst_9f2a8c",
             "http://example.com:9082",
-            "https://user:pass@conflua.preflite.cn/remote/pair?instance=inst_9f2a8c",
-            "https://conflua.preflite.cn/remote/pair?instance=bad!id",
-            "https://conflua.preflite.cn/remote/pair?instance=ab",
-            "https://conflua.preflite.cn/remote/pair?foo=bar",
-            "https://conflua.preflite.cn/remote/pair?instance=abcd&instance=efgh",
+            "https://user:pass@conflua.preflite.cn",
+            "https://conflua.preflite.cn/remote",
             "https://conflua.preflite.cn/unknown/path",
             "https://conflua.preflite.cn/#frag",
             "http://192.168.1.20:9082/api",
@@ -197,7 +169,7 @@ public class GateUrlPolicyTest {
             "file:///etc/hosts"
         };
         for (String value : invalid) {
-            assertNull(value, GateUrlPolicy.parseHostInput(value));
+            assertNull(value, GateUrlPolicy.normalizeGatewayInput(value));
         }
     }
 }

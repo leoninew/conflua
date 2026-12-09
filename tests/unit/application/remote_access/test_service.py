@@ -7,13 +7,18 @@ import pytest
 
 from conflua.application.dto.remote_access import (
     INSTANCE_ID_PATTERN,
+    AddGatewayRequest,
     PairingApprovalResult,
     PendingPairing,
     SaveLanConfigRequest,
     SaveRemoteConfigRequest,
     TunnelStatus,
+    UpdateGatewayRequest,
 )
 from conflua.application.errors.remote_access import (
+    GatewayAlreadyExistsError,
+    GatewayInUseError,
+    GatewayNotFoundError,
     GrantNotFoundError,
     InvalidRemoteConfigError,
     PairingAlreadyDecidedError,
@@ -111,12 +116,93 @@ def test_save_config_accepts_https_and_loopback_http(tmp_path: Path, gate_url: s
         assert url_only.config.instance_id == "pc-work-02"
         assert url_only.config.has_instance_secret is True
 
-        # Clearing gate_url disables remote access while preserving instanceId & secret
+        # Clearing gate_url disables remote access while preserving instanceId, secret, and gateways
         cleared = service.save_config(SaveRemoteConfigRequest(gate_url=""))
         assert cleared.config.enabled is False
         assert cleared.config.gate_url == ""
         assert cleared.config.instance_id == "pc-work-02"
         assert cleared.config.has_instance_secret is True
+        assert [gw.url for gw in cleared.config.gateways] == [
+            gate_url.rstrip("/"),
+            "https://gate2.example",
+            "http://192.168.1.20:8443",
+        ]
+    finally:
+        store.close()
+
+
+def test_multi_gateway_crud_selection_and_active_protection(tmp_path: Path) -> None:
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    tunnel = _make_tunnel_mock()
+    service = RemoteAccessService(store, tunnel=tunnel)
+    try:
+        added_default = service.add_gateway(
+            AddGatewayRequest(url="https://conflua.preflite.cn/", label="  ", activate=False)
+        )
+        assert len(added_default.config.gateways) == 1
+        first = added_default.config.gateways[0]
+        assert first.url == "https://conflua.preflite.cn"
+        assert first.label == "conflua.preflite.cn"
+        assert added_default.config.enabled is False
+        assert added_default.config.gate_url == ""
+        tunnel.apply_config.assert_not_called()
+
+        with pytest.raises(GatewayAlreadyExistsError):
+            service.add_gateway(AddGatewayRequest(url="https://conflua.preflite.cn"))
+
+        added_second = service.add_gateway(
+            AddGatewayRequest(url="https://gate.work.example:8443", label="Work", activate=True)
+        )
+        second = added_second.config.gateways[1]
+        assert second.label == "Work"
+        assert added_second.config.enabled is True
+        assert added_second.config.gate_url == "https://gate.work.example:8443"
+        assert INSTANCE_ID_PATTERN.fullmatch(added_second.config.instance_id)
+        assert added_second.config.has_instance_secret is True
+        assert tunnel.apply_config.call_count == 1
+
+        # Active gateway cannot be deleted
+        with pytest.raises(GatewayInUseError):
+            service.delete_gateway(second.id)
+
+        # Updating active gateway URL reconnects tunnel and updates gateUrl
+        updated = service.update_gateway(
+            UpdateGatewayRequest(
+                gateway_id=second.id,
+                label="Work Updated",
+                url="https://gate2.work.example/",
+            )
+        )
+        assert updated.config.gateways[1].label == "Work Updated"
+        assert updated.config.gateways[1].url == "https://gate2.work.example"
+        assert updated.config.gate_url == "https://gate2.work.example"
+        assert tunnel.apply_config.call_count == 2
+
+        # Validation guards
+        with pytest.raises(InvalidRemoteConfigError):
+            service.update_gateway(UpdateGatewayRequest(gateway_id=first.id))
+        with pytest.raises(InvalidRemoteConfigError):
+            service.update_gateway(UpdateGatewayRequest(gateway_id=first.id, label="   "))
+        with pytest.raises(GatewayAlreadyExistsError):
+            service.update_gateway(
+                UpdateGatewayRequest(gateway_id=first.id, url="https://gate2.work.example")
+            )
+        with pytest.raises(GatewayNotFoundError):
+            service.select_gateway("gw_missing")
+
+        # Switching to first gateway allows deleting second gateway
+        selected = service.select_gateway(first.id)
+        assert selected.config.enabled is True
+        assert selected.config.gate_url == first.url
+        after_delete = service.delete_gateway(second.id)
+        assert [gw.id for gw in after_delete.config.gateways] == [first.id]
+
+        # Disabling active gateway allows deleting it and clears gateUrl
+        service.set_enabled(False)
+        empty_after_delete = service.delete_gateway(first.id)
+        assert empty_after_delete.config.gateways == ()
+        assert empty_after_delete.config.gate_url == ""
+        assert empty_after_delete.config.enabled is False
     finally:
         store.close()
 

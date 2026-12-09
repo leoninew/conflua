@@ -54,10 +54,7 @@
         </div>
 
         <div v-show="activeGroup === 'connection'" id="settings-connection" tabindex="-1">
-          <RemoteAccessCard
-            v-if="remoteAccess.available.value"
-            section-id="settings-remote-access"
-          />
+          <RemoteAccessCard section-id="settings-remote-gateways" />
           <RemoteHostsSettingsCard section-id="settings-remote-hosts" />
           <RemoteAuthSettingsCard
             v-if="remoteAccess.available.value"
@@ -119,7 +116,7 @@
   const activeGroup = ref<SettingsGroupId>("general");
   const activeSections = ref<Record<SettingsGroupId, string>>({
     general: "appearance",
-    connection: "remote-access",
+    connection: "remote-gateways",
     agents: AGENT_RUNTIMES[0].id,
   });
 
@@ -139,15 +136,7 @@
       id: "connection",
       label: "settings.tabConnection",
       items: [
-        ...(remoteAccess.available.value
-          ? [
-              {
-                id: "remote-access",
-                label: "remoteAccess.inboundShort",
-                hint: "remoteAccess.inboundHint",
-              },
-            ]
-          : [{ id: "remote-gate-origin", label: "peers.gateOriginTitle" }]),
+        { id: "remote-gateways", label: "gateways.title" },
         { id: "remote-hosts", label: "peers.hostsTitle" },
         ...(remoteAccess.available.value
           ? [
@@ -185,11 +174,6 @@
   watch(
     () => remoteAccess.available.value,
     (available) => {
-      if (!available) {
-        activeSections.value.connection = "remote-hosts";
-      } else if (activeSections.value.connection === "remote-hosts" && !route.hash) {
-        activeSections.value.connection = "remote-access";
-      }
       if (available && route.hash) {
         void syncHash(route.hash);
       }

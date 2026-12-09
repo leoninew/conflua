@@ -27,6 +27,31 @@ describe("resolveSettingsHash", () => {
   });
 
   it("maps connection hashes in local PC mode and preserves legacy pending/devices/lan/gate links", () => {
+    expect(resolveSettingsHash("#settings-remote-gateways", true)).toEqual({
+      group: "connection",
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-gateways",
+    });
+    expect(resolveSettingsHash("#settings-remote-access", true)).toEqual({
+      group: "connection",
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-gateways",
+    });
+    expect(resolveSettingsHash("#settings-remote-lan", true)).toEqual({
+      group: "connection",
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-lan",
+    });
+    expect(resolveSettingsHash("#settings-remote-gate", true)).toEqual({
+      group: "connection",
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-gate",
+    });
+    expect(resolveSettingsHash("#settings-remote-hosts", true)).toEqual({
+      group: "connection",
+      sectionId: "remote-hosts",
+      elementId: "settings-remote-hosts",
+    });
     expect(resolveSettingsHash("#settings-remote-auth", true)).toEqual({
       group: "connection",
       sectionId: "remote-auth",
@@ -42,30 +67,25 @@ describe("resolveSettingsHash", () => {
       sectionId: "remote-auth",
       elementId: "settings-remote-devices",
     });
-    expect(resolveSettingsHash("#settings-remote-lan", true)).toEqual({
-      group: "connection",
-      sectionId: "remote-access",
-      elementId: "settings-remote-lan",
-    });
-    expect(resolveSettingsHash("#settings-remote-gate", true)).toEqual({
-      group: "connection",
-      sectionId: "remote-access",
-      elementId: "settings-remote-gate",
-    });
-    expect(resolveSettingsHash("#settings-remote-hosts", true)).toEqual({
-      group: "connection",
-      sectionId: "remote-hosts",
-      elementId: "settings-remote-hosts",
-    });
   });
 
-  it("falls back to remote-hosts for remote client views without local access controls", () => {
+  it("maps gateway and fallback hashes cleanly for remote client views", () => {
     expect(resolveSettingsHash("#settings-connection", false)).toEqual({
       group: "connection",
-      sectionId: "remote-hosts",
-      elementId: "settings-remote-hosts",
+      sectionId: "remote-gateways",
+      elementId: "settings-connection",
     });
-    expect(resolveSettingsHash("#settings-remote-access", false)).toEqual({
+    expect(resolveSettingsHash("#settings-remote-gateways", false)).toEqual({
+      group: "connection",
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-gateways",
+    });
+    expect(resolveSettingsHash("#settings-remote-lan", false)).toEqual({
+      group: "connection",
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-gateways",
+    });
+    expect(resolveSettingsHash("#settings-remote-auth", false)).toEqual({
       group: "connection",
       sectionId: "remote-hosts",
       elementId: "settings-remote-hosts",

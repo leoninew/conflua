@@ -1,111 +1,43 @@
 <template>
-  <SettingsCard
-    v-if="!isLocalHostManager"
-    :title="t('peers.gateOriginTitle')"
-    section-id="settings-remote-gate-origin"
-  >
-    <div class="gate-origin-body">
-      <p class="remote-hosts-description">
-        {{
-          androidInline
-            ? t("peers.gateOriginAndroidDescription")
-            : remote.accessMode.value === "lan"
-              ? t("peers.gateOriginWebLanDescription")
-              : t("peers.gateOriginWebGateDescription")
-        }}
-      </p>
-      <form class="gate-origin-form" novalidate @submit.prevent="saveOrNavigateGateOrigin(false)">
-        <div class="gate-origin-input-row">
-          <AppInput
-            id="client-gate-origin-input"
-            v-model="gateOriginInput"
-            :placeholder="defaultGateOriginPlaceholder"
-            :clear-label="t('remoteAccess.clear')"
-            :invalid="Boolean(gateOriginError)"
-            :disabled="gateOriginBusy"
-            autocomplete="off"
-            autocapitalize="off"
-            spellcheck="false"
-            @input="gateOriginError = null"
-          />
-          <div class="gate-origin-actions">
-            <template v-if="androidInline">
-              <AppButton type="submit" variant="secondary" :disabled="gateOriginBusy">
-                {{ t("peers.save") }}
-              </AppButton>
-              <AppButton
-                type="button"
-                variant="primary"
-                :disabled="gateOriginBusy"
-                @click="saveOrNavigateGateOrigin(true)"
-              >
-                {{ t("peers.enterGate") }}
-              </AppButton>
-              <button
-                v-if="canResetDefaultGateOrigin"
-                type="button"
-                class="remote-text-link"
-                :disabled="gateOriginBusy"
-                @click="resetDefaultGateOrigin"
-              >
-                {{ t("peers.restoreDefaultGate") }}
-              </button>
-            </template>
-            <AppButton
-              v-else
-              type="submit"
-              variant="secondary"
-              :disabled="gateOriginBusy || !gateOriginInput.trim()"
-            >
-              {{ t("peers.openGateOrigin") }}
-            </AppButton>
-          </div>
-        </div>
-        <p v-if="gateOriginError" class="field-error" role="alert">
-          {{ gateOriginError }}
-        </p>
-      </form>
-    </div>
-  </SettingsCard>
-
   <SettingsCard :title="t('peers.hostsTitle')" :section-id="sectionId">
     <template #titleSuffix>
-      <span v-if="!loading && unifiedHosts.length > 0" class="hosts-count-badge">
-        {{ t("peers.hostsCount", { count: unifiedHosts.length }) }}
+      <span v-if="!loading && unifiedDevices.length > 0" class="hosts-count-badge">
+        {{ t("peers.hostsCount", { count: unifiedDevices.length }) }}
       </span>
     </template>
     <template #actions>
       <AppButton
-        v-if="isLocalHostManager || androidInline || !androidShellMode"
+        v-if="isLocalHostManager || remote.accessMode.value === 'gate'"
         variant="primary"
         :disabled="loading"
-        @click="openAddHost"
+        @click="openAddDevice"
       >
         <template #icon><AppIcon name="plus" /></template>
         {{ t("peers.add") }}
-      </AppButton>
-      <AppButton
-        v-else-if="canOpenAndroidServerSwitcher()"
-        variant="secondary"
-        @click="openAndroidHostManager('manage')"
-      >
-        {{ t("peers.manageAndSwitchHosts") }}
       </AppButton>
     </template>
 
     <div class="remote-hosts-body">
       <p class="remote-hosts-description">
-        {{ isLocalHostManager ? t("peers.hostsDescription") : t("peers.clientHostsDescription") }}
+        {{
+          isLocalHostManager
+            ? t("peers.hostsDescription")
+            : remote.accessMode.value === "gate"
+              ? t("peers.clientHostsDescription")
+              : t("peers.lanDeviceDescription")
+        }}
       </p>
 
-      <AppLoading v-if="loading && unifiedHosts.length === 0">{{ t("common.loading") }}</AppLoading>
+      <AppLoading v-if="loading && unifiedDevices.length === 0">{{
+        t("common.loading")
+      }}</AppLoading>
       <div v-else-if="loadError" class="remote-hosts-error" role="alert">
         <p class="field-error">{{ translateMessage(loadError) }}</p>
         <button type="button" class="remote-text-link" @click="loadPeers">
           {{ t("common.retry") }}
         </button>
       </div>
-      <p v-else-if="unifiedHosts.length === 0" class="remote-hosts-empty">
+      <p v-else-if="unifiedDevices.length === 0" class="remote-hosts-empty">
         {{ t("peers.noSavedHosts") }}
       </p>
       <table v-else class="remote-hosts-table" :aria-label="t('peers.hostsTitle')">
@@ -119,58 +51,58 @@
           </tr>
         </thead>
         <tbody>
-          <tr v-for="host in unifiedHosts" :key="host.id">
+          <tr v-for="device in unifiedDevices" :key="device.id">
             <td class="remote-host-name-cell">
-              <span class="remote-host-name" :title="host.label">{{ host.label }}</span>
-              <span v-if="host.isCurrent" class="host-current-badge">
+              <span class="remote-host-name" :title="device.label">{{ device.label }}</span>
+              <span v-if="device.isCurrent" class="host-current-badge">
                 {{ t("remote.currentBadge") }}
               </span>
             </td>
             <td>
-              <span class="host-mode-badge">{{ t(`remoteAccess.source.${host.mode}`) }}</span>
+              <span class="host-mode-badge">{{ t(`remoteAccess.source.${device.mode}`) }}</span>
             </td>
             <td :data-label="t('peers.addressColumn')" class="remote-host-address-cell">
-              <span class="remote-host-address" :title="host.address">{{ host.address }}</span>
+              <span class="remote-host-address" :title="device.address">{{ device.address }}</span>
             </td>
             <td v-if="isLocalHostManager" :data-label="t('settings.status')">
-              <span v-if="host.peer" class="host-status-badge" :data-status="host.peer.status">
-                {{ t(`peers.${host.peer.status}`) }}
+              <span v-if="device.peer" class="host-status-badge" :data-status="device.peer.status">
+                {{ t(`peers.${device.peer.status}`) }}
               </span>
             </td>
             <td class="remote-hosts-actions-col">
               <div class="remote-host-row-actions">
                 <button
-                  v-if="host.canSwitch"
+                  v-if="device.canSwitch"
                   type="button"
                   class="remote-text-link"
-                  :disabled="switchingHostId === host.id"
-                  @click="switchToHost(host)"
+                  :disabled="switchingDeviceId === device.id"
+                  @click="switchToDevice(device)"
                 >
                   {{ t("remote.switchAction") }}
                 </button>
                 <button
-                  v-if="host.peer && host.peer.status !== 'authorized'"
+                  v-if="device.peer && device.peer.status !== 'authorized'"
                   type="button"
                   class="remote-text-link"
-                  @click="peerSwitcher.openPairing(host.peer, false)"
+                  @click="peerSwitcher.openPairing(device.peer, false)"
                 >
                   {{ t("peers.rePair") }}
                 </button>
                 <button
-                  v-if="host.canRename"
+                  v-if="device.canRename"
                   type="button"
                   class="remote-text-link"
-                  @click="startRename(host)"
+                  @click="startRename(device)"
                 >
                   {{ t("peers.renameShort") }}
                 </button>
                 <button
-                  v-if="host.canRemove"
+                  v-if="device.canRemove"
                   type="button"
                   class="remote-text-link remote-text-link-danger"
-                  :disabled="host.removeDisabled"
-                  :title="host.removeDisabled ? t('peers.cannotRemoveActive') : undefined"
-                  @click="startRemove(host)"
+                  :disabled="device.removeDisabled"
+                  :title="device.removeDisabled ? t('peers.cannotRemoveActive') : undefined"
+                  @click="startRemove(device)"
                 >
                   {{ t("peers.removeShort") }}
                 </button>
@@ -179,13 +111,13 @@
           </tr>
         </tbody>
       </table>
-      <p v-if="hostActionError" class="field-error" role="alert">{{ hostActionError }}</p>
+      <p v-if="deviceActionError" class="field-error" role="alert">{{ deviceActionError }}</p>
     </div>
   </SettingsCard>
 
   <AppDialog
-    :open="Boolean(renamingHost)"
-    :title="renamingHost ? t('peers.rename', { name: renamingHost.label }) : ''"
+    :open="Boolean(renamingDevice)"
+    :title="renamingDevice ? t('peers.rename', { name: renamingDevice.label }) : ''"
     :busy="renaming"
     @close="closeRename"
   >
@@ -222,13 +154,13 @@
   </AppDialog>
 
   <AppDialog
-    :open="Boolean(removingHost)"
-    :title="removingHost ? t('peers.remove', { name: removingHost.label }) : ''"
+    :open="Boolean(removingDevice)"
+    :title="removingDevice ? t('peers.remove', { name: removingDevice.label }) : ''"
     :busy="removingBusy"
     @close="closeRemove"
   >
     <div class="setup-form">
-      <p>{{ removingHost ? t("peers.deleteConfirm", { name: removingHost.label }) : "" }}</p>
+      <p>{{ removingDevice ? t("peers.deleteConfirm", { name: removingDevice.label }) : "" }}</p>
       <p v-if="removeError" class="field-error" role="alert">{{ removeError }}</p>
       <footer class="dialog-actions">
         <AppButton variant="secondary" :disabled="removingBusy" @click="closeRemove">
@@ -267,15 +199,7 @@
           spellcheck="false"
           @input="clientAddError = null"
         />
-        <p class="remote-hosts-description">
-          {{
-            androidInline
-              ? t("peers.clientAddAndroidHint", {
-                  gateOrigin: shellInfo?.gateOrigin || defaultGateOriginPlaceholder,
-                })
-              : t("peers.clientAddWebHint")
-          }}
-        </p>
+        <p class="remote-hosts-description">{{ t("peers.clientAddWebHint") }}</p>
       </div>
       <div class="setup-field">
         <label for="client-add-host-label">{{ t("peers.optionalName") }}</label>
@@ -317,26 +241,11 @@
   import AppLoading from "@/components/AppLoading.vue";
   import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import { buildAuthorizedTarget, verifyRemoteAccess } from "@/domains/remote/remoteNavigation";
-  import {
-    normalizeHttpsGateOrigin,
-    parseClientHostInput,
-  } from "@/domains/settings/remoteHostValidation";
+  import { parseClientHostInput } from "@/domains/settings/remoteHostValidation";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import { describeApiError } from "@/services/api";
-  import {
-    addAndroidHost,
-    canManageAndroidHostsInline,
-    canOpenAndroidServerSwitcher,
-    getAndroidShellInfo,
-    isAndroidShell,
-    openAndroidHostManager,
-    removeAndroidHost,
-    renameAndroidHost,
-    selectAndroidHost,
-    setAndroidGateOrigin,
-    type AndroidShellInfo,
-  } from "@/services/capacitorShell";
+  import { getAndroidShellInfo } from "@/services/capacitorShell";
   import { activePeer, useRemoteContext } from "@/services/remoteContext";
   import {
     listPeerDirectory,
@@ -345,7 +254,7 @@
   } from "@/services/remotePeersApi";
   import { useToastsStore } from "@/stores/toasts";
 
-  interface UnifiedHostRow {
+  interface UnifiedDeviceRow {
     id: string;
     label: string;
     mode: "lan" | "gate";
@@ -355,7 +264,7 @@
     canRename: boolean;
     canRemove: boolean;
     removeDisabled: boolean;
-    source: "local-peer" | "android" | "web-gate" | "web-lan";
+    source: "local-peer" | "web-gate" | "web-lan";
     peer?: RemotePeerTargetView;
     instanceId?: string;
   }
@@ -368,29 +277,19 @@
   const toasts = useToastsStore();
 
   const isLocalHostManager = computed(() => peerSwitcher.available.value);
-  const androidShellMode = computed(() => !isLocalHostManager.value && isAndroidShell());
-  const androidInline = computed(() => !isLocalHostManager.value && canManageAndroidHostsInline());
-  const shellInfo = ref<AndroidShellInfo | null>(getAndroidShellInfo());
-  const defaultGateOriginPlaceholder = computed(
-    () => shellInfo.value?.defaultGateOrigin || "https://conflua.preflite.cn",
-  );
-
-  const gateOriginInput = ref("");
-  const gateOriginError = ref<string | null>(null);
-  const gateOriginBusy = ref(false);
 
   const targets = ref<RemotePeerTargetView[]>([]);
   const loading = ref(false);
   const loadError = ref<MessageDescriptor | null>(null);
-  const hostActionError = ref<string | null>(null);
-  const switchingHostId = ref<string | null>(null);
+  const deviceActionError = ref<string | null>(null);
+  const switchingDeviceId = ref<string | null>(null);
 
-  const renamingHost = ref<UnifiedHostRow | null>(null);
+  const renamingDevice = ref<UnifiedDeviceRow | null>(null);
   const renameDraft = ref("");
   const renaming = ref(false);
   const renameError = ref<MessageDescriptor | null>(null);
 
-  const removingHost = ref<UnifiedHostRow | null>(null);
+  const removingDevice = ref<UnifiedDeviceRow | null>(null);
   const removingBusy = ref(false);
   const removeError = ref<string | null>(null);
 
@@ -402,27 +301,6 @@
 
   let activeRequest: AbortController | undefined;
 
-  function syncGateOriginDraft(): void {
-    if (androidInline.value) {
-      gateOriginInput.value =
-        shellInfo.value?.gateOrigin || shellInfo.value?.defaultGateOrigin || "";
-      return;
-    }
-    if (remote.accessMode.value === "gate" && typeof window !== "undefined") {
-      gateOriginInput.value = window.location.origin;
-    } else {
-      gateOriginInput.value = "";
-    }
-  }
-
-  watch([androidInline, () => remote.accessMode.value], syncGateOriginDraft, { immediate: true });
-
-  const canResetDefaultGateOrigin = computed(() => {
-    const current = shellInfo.value?.gateOrigin;
-    const fallback = shellInfo.value?.defaultGateOrigin;
-    return Boolean(androidInline.value && current && fallback && current !== fallback);
-  });
-
   function formatPeerAddress(peer: RemotePeerTargetView): string {
     if (peer.mode === "gate" && peer.instanceId) {
       return `${peer.baseUrl} · ${peer.instanceId}`;
@@ -430,7 +308,7 @@
     return peer.baseUrl;
   }
 
-  const unifiedHosts = computed<UnifiedHostRow[]>(() => {
+  const unifiedDevices = computed<UnifiedDeviceRow[]>(() => {
     if (isLocalHostManager.value) {
       return targets.value.map((peer) => ({
         id: peer.targetId,
@@ -445,56 +323,6 @@
         source: "local-peer",
         peer,
       }));
-    }
-
-    if (androidInline.value) {
-      const info = shellInfo.value;
-      const activeId = info?.activeHost?.id;
-      const items = info?.hosts ?? (info?.activeHost ? [info.activeHost] : []);
-      return items.map((item) => {
-        const isCurrent = item.id === activeId;
-        return {
-          id: item.id,
-          label: item.label,
-          mode: item.mode,
-          address:
-            item.mode === "gate" && item.instanceId
-              ? `${item.origin} · ${item.instanceId}`
-              : item.origin,
-          isCurrent,
-          canSwitch: !isCurrent,
-          canRename: true,
-          canRemove: true,
-          removeDisabled: isCurrent,
-          source: "android",
-          instanceId: item.instanceId,
-        };
-      });
-    }
-
-    if (androidShellMode.value) {
-      const active = shellInfo.value?.activeHost;
-      if (!active) {
-        return [];
-      }
-      return [
-        {
-          id: active.id,
-          label: active.label,
-          mode: active.mode,
-          address:
-            active.mode === "gate" && active.instanceId
-              ? `${active.origin} · ${active.instanceId}`
-              : active.origin,
-          isCurrent: true,
-          canSwitch: false,
-          canRename: false,
-          canRemove: false,
-          removeDisabled: true,
-          source: "android",
-          instanceId: active.instanceId,
-        },
-      ];
     }
 
     const origin = typeof window !== "undefined" ? window.location.origin : "";
@@ -518,8 +346,10 @@
       });
     }
 
+    const shellGateway = getAndroidShellInfo()?.activeGateway;
     const lanLabel =
       remote.lanLabel.value ||
+      shellGateway?.label ||
       (typeof window !== "undefined" ? window.location.hostname : "") ||
       t("remoteAccess.lanTitle");
     return [
@@ -538,71 +368,9 @@
     ];
   });
 
-  function applyShellInfo(next?: AndroidShellInfo | null): void {
-    shellInfo.value = next ?? getAndroidShellInfo();
-    syncGateOriginDraft();
-  }
-
-  function mapAndroidError(code: string | undefined): string {
-    if (code === "cannot_remove_active") {
-      return t("peers.cannotRemoveActive");
-    }
-    return t("peers.failed");
-  }
-
-  function saveOrNavigateGateOrigin(connectNow: boolean): void {
-    gateOriginError.value = null;
-    const normalized = normalizeHttpsGateOrigin(gateOriginInput.value);
-    if (!normalized) {
-      gateOriginError.value = t("peers.invalidHttpsGateOrigin");
-      return;
-    }
-    if (androidInline.value) {
-      gateOriginBusy.value = true;
-      try {
-        const result = setAndroidGateOrigin(normalized, connectNow);
-        if (!result.ok) {
-          gateOriginError.value = mapAndroidError(result.error);
-          return;
-        }
-        applyShellInfo(result.shellInfo);
-        toasts.success({ key: "peers.gateOriginSaved" });
-      } finally {
-        gateOriginBusy.value = false;
-      }
-      return;
-    }
-    if (typeof window !== "undefined") {
-      if (normalized === window.location.origin) {
-        toasts.success({ key: "peers.gateOriginSaved" });
-        return;
-      }
-      window.location.assign(normalized);
-    }
-  }
-
-  function resetDefaultGateOrigin(): void {
-    gateOriginError.value = null;
-    gateOriginBusy.value = true;
-    try {
-      const result = setAndroidGateOrigin("", false);
-      if (!result.ok) {
-        gateOriginError.value = mapAndroidError(result.error);
-        return;
-      }
-      applyShellInfo(result.shellInfo);
-      toasts.success({ key: "peers.gateOriginRestored" });
-    } finally {
-      gateOriginBusy.value = false;
-    }
-  }
-
   async function loadPeers(): Promise<void> {
     if (!isLocalHostManager.value) {
       targets.value = [];
-      if (androidShellMode.value) {
-        applyShellInfo();
-      }
       return;
     }
     activeRequest?.abort();
@@ -627,7 +395,7 @@
     }
   }
 
-  function openAddHost(): void {
+  function openAddDevice(): void {
     if (isLocalHostManager.value) {
       peerSwitcher.managing.value = true;
       return;
@@ -647,8 +415,8 @@
   }
 
   async function switchWebGateInstance(instanceId: string, label?: string): Promise<void> {
-    switchingHostId.value = instanceId;
-    hostActionError.value = null;
+    switchingDeviceId.value = instanceId;
+    deviceActionError.value = null;
     try {
       remote.enableRemoteMode(instanceId);
       remote.selectInstance(instanceId, label);
@@ -662,28 +430,14 @@
         });
       }
     } finally {
-      switchingHostId.value = null;
+      switchingDeviceId.value = null;
     }
   }
 
-  async function switchToHost(host: UnifiedHostRow): Promise<void> {
-    hostActionError.value = null;
-    if (host.source === "android") {
-      switchingHostId.value = host.id;
-      try {
-        const result = selectAndroidHost(host.id);
-        if (!result.ok) {
-          hostActionError.value = mapAndroidError(result.error);
-          return;
-        }
-        applyShellInfo(result.shellInfo);
-      } finally {
-        switchingHostId.value = null;
-      }
-      return;
-    }
-    if (host.source === "web-gate" && host.instanceId) {
-      await switchWebGateInstance(host.instanceId, host.label);
+  async function switchToDevice(device: UnifiedDeviceRow): Promise<void> {
+    deviceActionError.value = null;
+    if (device.source === "web-gate" && device.instanceId) {
+      await switchWebGateInstance(device.instanceId, device.label);
     }
   }
 
@@ -695,35 +449,13 @@
     const raw = clientAddInput.value.trim();
     const label = clientAddLabel.value.trim();
     const parsed = parseClientHostInput(raw);
-    if (!parsed) {
+    if (!parsed || parsed.kind === "lan") {
       clientAddError.value = t("peers.clientAddInvalid");
-      return;
-    }
-
-    if (androidInline.value) {
-      clientAddBusy.value = true;
-      try {
-        const result = addAndroidHost(raw, label, true);
-        if (!result.ok) {
-          clientAddError.value = mapAndroidError(result.error);
-          return;
-        }
-        applyShellInfo(result.shellInfo);
-        clientAddOpen.value = false;
-      } finally {
-        clientAddBusy.value = false;
-      }
       return;
     }
 
     clientAddBusy.value = true;
     try {
-      if (parsed.kind === "lan") {
-        if (typeof window !== "undefined") {
-          window.location.assign(parsed.url);
-        }
-        return;
-      }
       if (parsed.kind === "gate-link") {
         if (typeof window !== "undefined" && parsed.origin !== window.location.origin) {
           window.location.assign(parsed.url);
@@ -733,27 +465,16 @@
         await switchWebGateInstance(parsed.instanceId, label || undefined);
         return;
       }
-      if (remote.accessMode.value === "gate") {
-        clientAddOpen.value = false;
-        await switchWebGateInstance(parsed.instanceId, label || undefined);
-        return;
-      }
-      const fallbackOrigin = normalizeHttpsGateOrigin(gateOriginInput.value);
-      if (fallbackOrigin && typeof window !== "undefined") {
-        window.location.assign(
-          `${fallbackOrigin}/remote/pair?instance=${encodeURIComponent(parsed.instanceId)}`,
-        );
-        return;
-      }
-      clientAddError.value = t("peers.clientAddNeedsGateOrigin");
+      clientAddOpen.value = false;
+      await switchWebGateInstance(parsed.instanceId, label || undefined);
     } finally {
       clientAddBusy.value = false;
     }
   }
 
-  function startRename(host: UnifiedHostRow): void {
-    renamingHost.value = host;
-    renameDraft.value = host.label;
+  function startRename(device: UnifiedDeviceRow): void {
+    renamingDevice.value = device;
+    renameDraft.value = device.label;
     renameError.value = null;
   }
 
@@ -761,12 +482,12 @@
     if (renaming.value) {
       return;
     }
-    renamingHost.value = null;
+    renamingDevice.value = null;
     renameError.value = null;
   }
 
   async function commitRename(): Promise<void> {
-    const target = renamingHost.value;
+    const target = renamingDevice.value;
     if (!target || renaming.value) {
       return;
     }
@@ -788,17 +509,10 @@
           item.targetId === updated.targetId ? updated : item,
         );
         peerSwitcher.notifyPeersChanged();
-      } else if (target.source === "android") {
-        const result = renameAndroidHost(target.id, nextLabel);
-        if (!result.ok) {
-          renameError.value = { key: "peers.failed" };
-          return;
-        }
-        applyShellInfo(result.shellInfo);
       } else if (target.source === "web-gate" && target.instanceId) {
         remote.rememberInstance(target.instanceId, nextLabel);
       }
-      renamingHost.value = null;
+      renamingDevice.value = null;
       toasts.success({ key: "peers.renamed" });
     } catch (caught) {
       renameError.value = describeApiError(caught, "peers.failed");
@@ -807,15 +521,15 @@
     }
   }
 
-  function startRemove(host: UnifiedHostRow): void {
-    if (host.removeDisabled) {
+  function startRemove(device: UnifiedDeviceRow): void {
+    if (device.removeDisabled) {
       return;
     }
-    if (host.source === "local-peer" && host.peer) {
-      peerSwitcher.removing.value = host.peer;
+    if (device.source === "local-peer" && device.peer) {
+      peerSwitcher.removing.value = device.peer;
       return;
     }
-    removingHost.value = host;
+    removingDevice.value = device;
     removeError.value = null;
   }
 
@@ -823,29 +537,22 @@
     if (removingBusy.value) {
       return;
     }
-    removingHost.value = null;
+    removingDevice.value = null;
     removeError.value = null;
   }
 
   function confirmRemove(): void {
-    const target = removingHost.value;
+    const target = removingDevice.value;
     if (!target || removingBusy.value) {
       return;
     }
     removingBusy.value = true;
     removeError.value = null;
     try {
-      if (target.source === "android") {
-        const result = removeAndroidHost(target.id);
-        if (!result.ok) {
-          removeError.value = mapAndroidError(result.error);
-          return;
-        }
-        applyShellInfo(result.shellInfo);
-      } else if (target.source === "web-gate" && target.instanceId) {
+      if (target.source === "web-gate" && target.instanceId) {
         remote.forgetInstance(target.instanceId);
       }
-      removingHost.value = null;
+      removingDevice.value = null;
     } finally {
       removingBusy.value = false;
     }
@@ -865,31 +572,6 @@
 </script>
 
 <style scoped>
-  .gate-origin-body {
-    display: grid;
-    gap: 10px;
-  }
-  .gate-origin-form {
-    display: grid;
-    gap: 6px;
-    max-width: 42rem;
-  }
-  .gate-origin-input-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
-  .gate-origin-input-row > :first-child {
-    flex: 1 1 240px;
-    min-width: 0;
-  }
-  .gate-origin-actions {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
   .hosts-count-badge {
     display: inline-flex;
     align-items: center;
@@ -1050,6 +732,13 @@
   }
   .remote-text-link-danger:hover:not(:disabled) {
     background: hsl(var(--destructive) / 0.1);
+  }
+  @media (hover: none), (pointer: coarse) {
+    .remote-text-link {
+      min-height: 38px;
+      padding: 6px 8px;
+      margin-inline: -8px;
+    }
   }
   @media (max-width: 720px) {
     .remote-hosts-table,

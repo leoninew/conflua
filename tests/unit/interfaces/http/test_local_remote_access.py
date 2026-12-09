@@ -113,3 +113,79 @@ def test_local_remote_access_guards_remote_non_loopback_and_cross_origin(
             )
     finally:
         runtime.close()
+
+
+def test_local_remote_access_gateway_http_endpoints(tmp_path: Path) -> None:
+    runtime = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=tmp_path,
+        settings=load_settings(),
+    )
+    app = FastAPI()
+    app.state.local_remote_access = runtime.bridge
+    app.include_router(router)
+    try:
+        with TestClient(app) as client:
+            added = client.post(
+                "/local/remote-access/gateways",
+                json={"url": "https://conflua.preflite.cn/", "activate": True},
+            )
+            assert added.status_code == 200
+            payload = added.json()
+            assert payload["config"]["enabled"] is True
+            assert payload["config"]["gateUrl"] == "https://conflua.preflite.cn"
+            assert len(payload["gateways"]) == 1
+            gw_id = payload["gateways"][0]["id"]
+            assert payload["gateways"][0]["label"] == "conflua.preflite.cn"
+
+            duplicate = client.post(
+                "/local/remote-access/gateways",
+                json={"url": "https://conflua.preflite.cn"},
+            )
+            assert duplicate.status_code == 409
+
+            in_use_delete = client.delete(f"/local/remote-access/gateways/{gw_id}")
+            assert in_use_delete.status_code == 409
+
+            second = client.post(
+                "/local/remote-access/gateways",
+                json={"url": "https://gate2.example", "label": "Second", "activate": False},
+            )
+            assert second.status_code == 200
+            second_id = second.json()["gateways"][1]["id"]
+
+            updated = client.patch(
+                f"/local/remote-access/gateways/{second_id}",
+                json={"label": "Office Gate", "url": "https://office.gate.example/"},
+            )
+            assert updated.status_code == 200
+            assert updated.json()["gateways"][1] == {
+                "id": second_id,
+                "label": "Office Gate",
+                "url": "https://office.gate.example",
+            }
+
+            selected = client.post(f"/local/remote-access/gateways/{second_id}/select")
+            assert selected.status_code == 200
+            assert selected.json()["config"]["gateUrl"] == "https://office.gate.example"
+
+            deleted = client.delete(f"/local/remote-access/gateways/{gw_id}")
+            assert deleted.status_code == 200
+            assert [gw["id"] for gw in deleted.json()["gateways"]] == [second_id]
+
+            assert client.post("/local/remote-access/gateways/missing/select").status_code == 404
+            assert client.patch("/local/remote-access/gateways/missing", json={}).status_code == 404
+            assert (
+                client.patch(f"/local/remote-access/gateways/{second_id}", json={}).status_code
+                == 400
+            )
+            assert (
+                client.post(
+                    "/local/remote-access/gateways",
+                    json={"url": "https://x.example", "extra": 1},
+                ).status_code
+                == 422
+            )
+    finally:
+        runtime.close()

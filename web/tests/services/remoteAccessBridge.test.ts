@@ -48,6 +48,8 @@ describe("desktop remote access bridge", () => {
       { ...base, grants: [{}] },
       { ...base, lan: { ...lan, addresses: [{}] } },
       { ...base, lan: { ...lan, status: "connected" } },
+      { ...base, gateways: "not-an-array" },
+      { ...base, gateways: [{ id: "gw-1" }] },
       {
         ...base,
         pendingPairings: [
@@ -301,6 +303,117 @@ describe("desktop remote access bridge", () => {
       }
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("supports multi-gateway CRUD over both PyWebView single-arg and local HTTP transports", async () => {
+    const gateway = { id: "gw-1", label: "Team Gate", url: "https://gate.team.example" };
+    const withGateway = { ...base, gateways: [gateway] };
+    const api = {
+      remote_access_get_state: vi.fn().mockResolvedValue(withGateway),
+      remote_access_add_gateway: vi.fn().mockResolvedValue(withGateway),
+      remote_access_update_gateway: vi.fn().mockResolvedValue({
+        ...base,
+        gateways: [{ ...gateway, label: "Renamed" }],
+      }),
+      remote_access_select_gateway: vi.fn().mockResolvedValue({
+        ...withGateway,
+        config: { ...base.config, enabled: true, gateUrl: gateway.url },
+      }),
+      remote_access_delete_gateway: vi.fn().mockResolvedValue({ ...base, gateways: [] }),
+    };
+    const nativeWindow = new EventTarget() as EventTarget & {
+      pywebview?: { api: Record<string, unknown> };
+    };
+    nativeWindow.pywebview = { api };
+    vi.stubGlobal("window", nativeWindow);
+
+    let service = await import("@/services/remoteAccessBridge");
+    let bridge = service.useRemoteAccessBridge();
+    await bridge.addGateway({ url: gateway.url, label: gateway.label, activate: true });
+    expect(api.remote_access_add_gateway).toHaveBeenCalledWith({
+      url: gateway.url,
+      label: gateway.label,
+      activate: true,
+    });
+    expect(bridge.snapshot.value?.gateways).toEqual([gateway]);
+    await bridge.updateGateway("gw-1", { label: "Renamed" });
+    expect(api.remote_access_update_gateway).toHaveBeenCalledWith({
+      gatewayId: "gw-1",
+      label: "Renamed",
+    });
+    await bridge.selectGateway("gw-1");
+    expect(api.remote_access_select_gateway).toHaveBeenCalledWith("gw-1");
+    await bridge.deleteGateway("gw-1");
+    expect(api.remote_access_delete_gateway).toHaveBeenCalledWith("gw-1");
+
+    vi.resetModules();
+    vi.stubGlobal("window", new EventTarget());
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/local/remote-access/state") {
+        return { ok: true, status: 200, json: async () => withGateway };
+      }
+      if (url === "/local/remote-access/gateways" && init?.method === "POST") {
+        return { ok: true, status: 200, json: async () => withGateway };
+      }
+      if (url === "/local/remote-access/gateways/gw-1" && init?.method === "PATCH") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ...base, gateways: [{ ...gateway, label: "Renamed" }] }),
+        };
+      }
+      if (url === "/local/remote-access/gateways/gw-1/select" && init?.method === "POST") {
+        return { ok: true, status: 200, json: async () => withGateway };
+      }
+      if (url === "/local/remote-access/gateways/gw-1" && init?.method === "DELETE") {
+        return { ok: true, status: 200, json: async () => ({ ...base, gateways: [] }) };
+      }
+      return { ok: false, status: 404, json: async () => ({ detail: "Not found" }) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { apiClient } = await import("@/services/api");
+    const originalAdapter = apiClient.defaults.adapter;
+    apiClient.defaults.adapter = (async (config) => ({
+      config,
+      data: { version: "1.0.0", sessionNameMaxLength: 40, remoteAccessVisible: true },
+      headers: { "content-type": "application/json" },
+      status: 200,
+      statusText: "OK",
+    })) as typeof apiClient.defaults.adapter;
+    try {
+      service = await import("@/services/remoteAccessBridge");
+      const { setGateAvailable } = await import("@/services/remoteContext");
+      bridge = service.useRemoteAccessBridge();
+      setGateAvailable(false);
+      await bridge.addGateway({ url: gateway.url, label: gateway.label });
+      await bridge.updateGateway("gw-1", { label: "Renamed" });
+      await bridge.selectGateway("gw-1");
+      await bridge.deleteGateway("gw-1");
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/local/remote-access/gateways",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ url: gateway.url, label: gateway.label }),
+        }),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/local/remote-access/gateways/gw-1",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ label: "Renamed" }),
+        }),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/local/remote-access/gateways/gw-1/select",
+        expect.objectContaining({ method: "POST" }),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/local/remote-access/gateways/gw-1",
+        expect.objectContaining({ method: "DELETE" }),
+      );
+    } finally {
+      apiClient.defaults.adapter = originalAdapter;
     }
   });
 });

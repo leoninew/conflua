@@ -19,9 +19,9 @@
 
       <RemoteInstancePicker mode="page" @busy-change="busy = $event" />
 
-      <footer v-if="canOpenAndroidServerSwitcher()">
-        <AppButton variant="secondary" @click="openAndroidServerSwitcher()">
-          {{ t("appMenu.switchServer") }}
+      <footer v-if="canOpenAndroidGatewayManager()">
+        <AppButton variant="secondary" @click="openAndroidGatewayManager('list')">
+          {{ t("gateways.switchAction") }}
         </AppButton>
       </footer>
     </div>
@@ -37,8 +37,8 @@
   import AppButton from "@/components/AppButton.vue";
   import RemoteInstancePicker from "@/domains/remote/RemoteInstancePicker.vue";
   import {
-    canOpenAndroidServerSwitcher,
-    openAndroidServerSwitcher,
+    canOpenAndroidGatewayManager,
+    openAndroidGatewayManager,
   } from "@/services/capacitorShell";
   import { INSTANCE_QUERY_PARAM, useRemoteContext } from "@/services/remoteContext";
 

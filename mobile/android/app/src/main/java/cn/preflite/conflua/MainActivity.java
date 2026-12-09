@@ -80,7 +80,7 @@ public class MainActivity extends BridgeActivity {
             } else {
                 localNetworkPermissionDenied = true;
                 showOfflinePage(
-                    profiles.activeEntryUrl(),
+                    profiles.activeOrigin(),
                     getString(R.string.local_network_permission_required),
                     true
                 );
@@ -166,7 +166,7 @@ public class MainActivity extends BridgeActivity {
         if ((profile != null && !multiProfile)
             || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
             || !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            showOfflinePage(profiles.activeEntryUrl(), getString(R.string.webview_update_required), false);
+            showOfflinePage(profiles.activeOrigin(), getString(R.string.webview_update_required), false);
             return;
         }
         if (needsLocalNetworkPermission(gateOrigin)) {
@@ -184,16 +184,16 @@ public class MainActivity extends BridgeActivity {
 
     private void startServer() {
         ServerWebView webView = (ServerWebView) bridge.getWebView();
-        String entryUrl = profiles.activeEntryUrl();
+        String origin = profiles.activeOrigin();
         try {
             WebViewEgress.configure(gateOrigin, this::runOnUiThread, () -> {
                 if (isFinishing() || isDestroyed()) return;
                 networkReady = true;
-                loadTimeout.start(entryUrl);
-                webView.start(gateOrigin, entryUrl);
+                loadTimeout.start(origin);
+                webView.start(gateOrigin);
             });
         } catch (IOException | IllegalArgumentException failure) {
-            showOfflinePage(entryUrl, getString(R.string.webview_policy_failed), false);
+            showOfflinePage(origin, getString(R.string.webview_policy_failed), false);
         }
     }
 
@@ -211,18 +211,23 @@ public class MainActivity extends BridgeActivity {
         if (isFinishing() || isDestroyed() || offlinePage != null) {
             return;
         }
-        String target = (url != null && !url.isEmpty()) ? url : profiles.activeEntryUrl();
+        String target = (url != null && !url.isEmpty()) ? url : profiles.activeOrigin();
         showOfflinePage(target, getString(R.string.gate_timeout_error), false);
     }
 
     private final class ShellActions {
         @JavascriptInterface
         public void openServerSwitcher() {
-            openHostManager("switch");
+            openGatewayManager("list");
         }
 
         @JavascriptInterface
         public void openHostManager(String mode) {
+            openGatewayManager("add".equals(mode) ? "add" : "list");
+        }
+
+        @JavascriptInterface
+        public void openGatewayManager(String mode) {
             String normalized = normalizePanelMode(mode);
             runOnUiThread(() -> showPanel(null, normalized, false));
         }
@@ -233,10 +238,16 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
-        public String setGateOrigin(String origin, boolean connectNow) {
-            ServerProfiles.ActivationResult result = profiles.setGateOrigin(origin, connectNow);
+        public String addGateway(String origin, String label, boolean connectNow) {
+            if (GateUrlPolicy.normalizeGatewayInput(origin) == null) {
+                String code = GateUrlPolicy.looksLikePairingLink(origin)
+                    ? "pairing_link_not_allowed"
+                    : "invalid_gateway_address";
+                return errorJson(code);
+            }
+            ServerProfiles.ActivationResult result = profiles.addGateway(origin, label, connectNow);
             if (result == null) {
-                return errorJson("invalid_gate_origin");
+                return errorJson("invalid_gateway_address");
             }
             if (connectNow) {
                 runOnUiThread(() -> applyActivation(result));
@@ -245,47 +256,27 @@ public class MainActivity extends BridgeActivity {
                     if (offlinePage != null) offlinePage.showProfiles(profiles);
                 });
             }
-            return "{\"ok\":true,\"gateOrigin\":" + SimpleJson.quote(profiles.gateOrigin())
-                + ",\"shellInfo\":" + shellInfoJson() + "}";
+            String gatewayJson = result.gateway != null ? result.gateway.toJson() : "null";
+            return "{\"ok\":true,\"gateway\":" + gatewayJson + ",\"shellInfo\":" + shellInfoJson() + "}";
         }
 
         @JavascriptInterface
-        public String addHost(String input, String label, boolean connectNow) {
-            GateUrlPolicy.ParsedHost parsed = GateUrlPolicy.parseHostInput(input, profiles.gateOrigin());
-            if (parsed == null) {
-                return errorJson("invalid_host_address");
-            }
-            ServerProfiles.ActivationResult result = profiles.addHost(parsed, label, connectNow);
-            if (result == null) {
-                return errorJson("invalid_host_address");
-            }
-            if (connectNow) {
-                runOnUiThread(() -> applyActivation(result));
-            } else {
-                runOnUiThread(() -> {
-                    if (offlinePage != null) offlinePage.showProfiles(profiles);
-                });
-            }
-            String hostJson = result.host != null ? result.host.toJson() : "null";
-            return "{\"ok\":true,\"host\":" + hostJson + ",\"shellInfo\":" + shellInfoJson() + "}";
-        }
-
-        @JavascriptInterface
-        public String selectHost(String id) {
-            ServerProfiles.ActivationResult result = profiles.selectById(id);
+        public String selectGateway(String id) {
+            ServerProfiles.ActivationResult result = profiles.selectGateway(id);
             if (result == null) {
                 return errorJson("not_found");
             }
             runOnUiThread(() -> applyActivation(result));
-            return "{\"ok\":true,\"shellInfo\":" + shellInfoJson() + "}";
+            String gatewayJson = result.gateway != null ? result.gateway.toJson() : "null";
+            return "{\"ok\":true,\"gateway\":" + gatewayJson + ",\"shellInfo\":" + shellInfoJson() + "}";
         }
 
         @JavascriptInterface
-        public String renameHost(String id, String label) {
+        public String renameGateway(String id, String label) {
             if (!profiles.containsId(id)) {
                 return errorJson("not_found");
             }
-            if (!profiles.rename(id, label)) {
+            if (!profiles.renameGateway(id, label)) {
                 return errorJson("invalid_label");
             }
             runOnUiThread(() -> {
@@ -295,8 +286,8 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
-        public String removeHost(String id) {
-            String error = profiles.removeById(id);
+        public String removeGateway(String id) {
+            String error = profiles.removeGateway(id);
             if (error != null) {
                 return errorJson(error);
             }
@@ -304,6 +295,20 @@ public class MainActivity extends BridgeActivity {
                 if (offlinePage != null) offlinePage.showProfiles(profiles);
             });
             return "{\"ok\":true,\"shellInfo\":" + shellInfoJson() + "}";
+        }
+
+        @JavascriptInterface
+        public String restoreDefaultGateway(boolean connectNow) {
+            ServerProfiles.ActivationResult result = profiles.restoreDefaultGateway(connectNow);
+            if (connectNow) {
+                runOnUiThread(() -> applyActivation(result));
+            } else {
+                runOnUiThread(() -> {
+                    if (offlinePage != null) offlinePage.showProfiles(profiles);
+                });
+            }
+            String gatewayJson = result.gateway != null ? result.gateway.toJson() : "null";
+            return "{\"ok\":true,\"gateway\":" + gatewayJson + ",\"shellInfo\":" + shellInfoJson() + "}";
         }
 
         @JavascriptInterface
@@ -336,10 +341,10 @@ public class MainActivity extends BridgeActivity {
     }
 
     private static String normalizePanelMode(String mode) {
-        if ("add".equals(mode) || "manage".equals(mode) || "switch".equals(mode)) {
-            return mode;
+        if ("add".equals(mode)) {
+            return "add";
         }
-        return "switch";
+        return "list";
     }
 
     private String appVersionName() {
@@ -554,7 +559,7 @@ public class MainActivity extends BridgeActivity {
             localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK);
             return;
         }
-        String retryUrl = failedUrl != null ? failedUrl : profiles.activeEntryUrl();
+        String retryUrl = failedUrl != null ? failedUrl : profiles.activeOrigin();
         dismissOfflinePage();
         if (!networkReady) {
             recreate();
@@ -579,49 +584,54 @@ public class MainActivity extends BridgeActivity {
             case "/cancel" -> {
                 if (failedUrl == null) dismissOfflinePage();
             }
-            case "/set-gate" -> {
-                boolean connect = "1".equals(url.getQueryParameter("connect")) || "true".equals(url.getQueryParameter("connect"));
-                ServerProfiles.ActivationResult result = profiles.setGateOrigin(url.getQueryParameter("origin"), connect);
-                if (result == null) {
-                    offlinePage.showInvalidGateOrigin();
+            case "/add" -> {
+                String rawOrigin = url.getQueryParameter("origin");
+                if (rawOrigin == null) {
+                    rawOrigin = url.getQueryParameter("address");
+                }
+                if (GateUrlPolicy.normalizeGatewayInput(rawOrigin) == null) {
+                    offlinePage.showInvalidGateway(GateUrlPolicy.looksLikePairingLink(rawOrigin));
                     return;
                 }
-                if (connect) {
+                String connectParam = url.getQueryParameter("connect");
+                boolean connectNow = connectParam == null || "1".equals(connectParam) || "true".equals(connectParam);
+                ServerProfiles.ActivationResult result = profiles.addGateway(rawOrigin, url.getQueryParameter("label"), connectNow);
+                if (result == null) {
+                    offlinePage.showInvalidGateway(false);
+                    return;
+                }
+                if (connectNow) {
                     applyActivation(result);
                 } else {
                     offlinePage.showProfiles(profiles);
                 }
             }
-            case "/connect-gate" -> applyActivation(profiles.connectGateOrigin());
-            case "/save" -> {
-                String rawAddress = url.getQueryParameter("address");
-                if (rawAddress == null) {
-                    rawAddress = url.getQueryParameter("origin");
-                }
-                GateUrlPolicy.ParsedHost parsed = GateUrlPolicy.parseHostInput(rawAddress, profiles.gateOrigin());
-                if (parsed == null) {
-                    offlinePage.showInvalidHost();
-                    return;
-                }
-                applyActivation(profiles.addHost(parsed, url.getQueryParameter("label"), true));
-            }
             case "/select" -> {
-                ServerProfiles.ActivationResult result = profiles.selectById(url.getQueryParameter("id"));
+                ServerProfiles.ActivationResult result = profiles.selectGateway(url.getQueryParameter("id"));
                 if (result != null) {
                     applyActivation(result);
                 }
             }
             case "/rename" -> {
-                if (profiles.rename(url.getQueryParameter("id"), url.getQueryParameter("label"))) {
+                if (profiles.renameGateway(url.getQueryParameter("id"), url.getQueryParameter("label"))) {
                     offlinePage.showProfiles(profiles);
                 }
             }
             case "/delete" -> {
-                if (profiles.removeById(url.getQueryParameter("id")) == null) {
+                if (profiles.removeGateway(url.getQueryParameter("id")) == null) {
                     offlinePage.showProfiles(profiles);
                 }
             }
-            case "/restore" -> applyActivation(profiles.setGateOrigin("", true));
+            case "/restore" -> {
+                String connectParam = url.getQueryParameter("connect");
+                boolean connectNow = connectParam == null || "1".equals(connectParam) || "true".equals(connectParam);
+                ServerProfiles.ActivationResult result = profiles.restoreDefaultGateway(connectNow);
+                if (connectNow) {
+                    applyActivation(result);
+                } else {
+                    offlinePage.showProfiles(profiles);
+                }
+            }
             default -> {}
         }
     }
@@ -635,7 +645,6 @@ public class MainActivity extends BridgeActivity {
             recreate();
             return;
         }
-        String nextEntry = result.entryUrl;
         boolean wasOffline = failedUrl != null;
         dismissOfflinePage();
         if (!networkReady) {
@@ -643,10 +652,9 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         lastRootBackAt = -1;
-        WebView webView = bridge.getWebView();
-        if (result.entryChanged || wasOffline) {
-            loadTimeout.start(nextEntry);
-            webView.loadUrl(nextEntry);
+        if (wasOffline) {
+            loadTimeout.start(result.origin);
+            bridge.getWebView().loadUrl(result.origin);
         }
     }
 

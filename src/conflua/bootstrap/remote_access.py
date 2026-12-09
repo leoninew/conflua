@@ -13,11 +13,13 @@ from typing import Any
 from fastapi import APIRouter, FastAPI
 
 from conflua.application.dto.remote_access import (
+    AddGatewayRequest,
     DeviceGrant,
     PendingPairing,
     RemoteAccessSnapshot,
     SaveLanConfigRequest,
     SaveRemoteConfigRequest,
+    UpdateGatewayRequest,
 )
 from conflua.application.dto.remote_peers import PeerError
 from conflua.application.remote_access.peer_service import RemotePeerService
@@ -160,6 +162,10 @@ def snapshot_to_bridge_dict(
             "hasInstanceSecret": snapshot.config.has_instance_secret,
             "pairingUrl": snapshot.config.pairing_url or None,
         },
+        "gateways": [
+            {"id": gateway.id, "label": gateway.label, "url": gateway.url}
+            for gateway in snapshot.config.gateways
+        ],
         "connectionStatus": snapshot.connection_status,
         "lastError": snapshot.last_error,
         "connectedAt": _format_dt(snapshot.connected_at),
@@ -312,6 +318,50 @@ class DesktopRemoteAccessBridge:
             raise ValueError("grantId must be a non-empty string")
         self._service.revoke_grant(grant_id.strip())
         return self._bridge_dict(self._service.get_snapshot())
+
+    def remote_access_add_gateway(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict) or payload.keys() - {"url", "label", "activate"}:
+            raise ValueError("Invalid gateway payload fields")
+        url = payload.get("url")
+        label = payload.get("label")
+        activate = payload.get("activate", False)
+        if not isinstance(url, str):
+            raise ValueError("url must be a string")
+        if label is not None and not isinstance(label, str):
+            raise ValueError("label must be a string when provided")
+        if not isinstance(activate, bool):
+            raise ValueError("activate must be a boolean when provided")
+        snapshot = self._service.add_gateway(
+            AddGatewayRequest(url=url, label=label, activate=activate)
+        )
+        return self._bridge_dict(snapshot)
+
+    def remote_access_update_gateway(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict) or payload.keys() - {"gatewayId", "label", "url"}:
+            raise ValueError("Invalid gateway update payload fields")
+        gateway_id = payload.get("gatewayId")
+        label = payload.get("label")
+        url = payload.get("url")
+        if not isinstance(gateway_id, str) or not gateway_id.strip():
+            raise ValueError("gatewayId must be a non-empty string")
+        if label is not None and not isinstance(label, str):
+            raise ValueError("label must be a string when provided")
+        if url is not None and not isinstance(url, str):
+            raise ValueError("url must be a string when provided")
+        snapshot = self._service.update_gateway(
+            UpdateGatewayRequest(gateway_id=gateway_id, label=label, url=url)
+        )
+        return self._bridge_dict(snapshot)
+
+    def remote_access_select_gateway(self, gateway_id: str) -> dict[str, Any]:
+        if not isinstance(gateway_id, str) or not gateway_id.strip():
+            raise ValueError("gatewayId must be a non-empty string")
+        return self._bridge_dict(self._service.select_gateway(gateway_id))
+
+    def remote_access_delete_gateway(self, gateway_id: str) -> dict[str, Any]:
+        if not isinstance(gateway_id, str) or not gateway_id.strip():
+            raise ValueError("gatewayId must be a non-empty string")
+        return self._bridge_dict(self._service.delete_gateway(gateway_id))
 
 
 class DesktopRemoteAccessRuntime:

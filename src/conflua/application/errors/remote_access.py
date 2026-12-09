@@ -31,3 +31,18 @@ class PairingAlreadyDecidedError(RemoteAccessError):
 class GrantNotFoundError(RemoteAccessError):
     def __init__(self, grant_id: str) -> None:
         super().__init__("grant_not_found", f"Device grant not found: {grant_id}")
+
+
+class GatewayNotFoundError(RemoteAccessError):
+    def __init__(self, gateway_id: str) -> None:
+        super().__init__("gateway_not_found", f"Gateway not found: {gateway_id}")
+
+
+class GatewayAlreadyExistsError(RemoteAccessError):
+    def __init__(self, url: str) -> None:
+        super().__init__("gateway_already_exists", f"Gateway already exists: {url}")
+
+
+class GatewayInUseError(RemoteAccessError):
+    def __init__(self, gateway_id: str) -> None:
+        super().__init__("gateway_in_use", f"Active gateway cannot be deleted: {gateway_id}")

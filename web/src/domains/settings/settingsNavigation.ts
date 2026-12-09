@@ -19,8 +19,38 @@ const GENERAL_MAP: Record<string, { sectionId: string; elementId: string }> = {
 const CONNECTION_MAP: Record<string, { sectionId: string; elementId: string; localOnly: boolean }> =
   {
     "#settings-connection": {
-      sectionId: "remote-access",
+      sectionId: "remote-gateways",
       elementId: "settings-connection",
+      localOnly: false,
+    },
+    "#settings-remote-gateways": {
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-gateways",
+      localOnly: false,
+    },
+    "#settings-remote-access": {
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-gateways",
+      localOnly: false,
+    },
+    "#settings-remote-lan": {
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-lan",
+      localOnly: true,
+    },
+    "#settings-remote-gate": {
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-gate",
+      localOnly: true,
+    },
+    "#settings-remote-gate-origin": {
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-gate-origin",
+      localOnly: false,
+    },
+    "#settings-remote-hosts": {
+      sectionId: "remote-hosts",
+      elementId: "settings-remote-hosts",
       localOnly: false,
     },
     "#settings-remote-auth": {
@@ -38,31 +68,6 @@ const CONNECTION_MAP: Record<string, { sectionId: string; elementId: string; loc
       elementId: "settings-remote-devices",
       localOnly: true,
     },
-    "#settings-remote-access": {
-      sectionId: "remote-access",
-      elementId: "settings-remote-access",
-      localOnly: true,
-    },
-    "#settings-remote-lan": {
-      sectionId: "remote-access",
-      elementId: "settings-remote-lan",
-      localOnly: true,
-    },
-    "#settings-remote-gate": {
-      sectionId: "remote-access",
-      elementId: "settings-remote-gate",
-      localOnly: true,
-    },
-    "#settings-remote-gate-origin": {
-      sectionId: "remote-gate-origin",
-      elementId: "settings-remote-gate-origin",
-      localOnly: false,
-    },
-    "#settings-remote-hosts": {
-      sectionId: "remote-hosts",
-      elementId: "settings-remote-hosts",
-      localOnly: false,
-    },
   };
 
 export function resolveSettingsHash(
@@ -78,7 +83,14 @@ export function resolveSettingsHash(
   }
   const connection = CONNECTION_MAP[hash];
   if (connection) {
-    if (!localAccessAvailable && (connection.localOnly || hash === "#settings-connection")) {
+    if (!localAccessAvailable && connection.localOnly) {
+      if (connection.sectionId === "remote-gateways") {
+        return {
+          group: "connection",
+          sectionId: "remote-gateways",
+          elementId: "settings-remote-gateways",
+        };
+      }
       return {
         group: "connection",
         sectionId: "remote-hosts",

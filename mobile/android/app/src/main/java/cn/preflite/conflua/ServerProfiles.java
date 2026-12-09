@@ -18,47 +18,32 @@ final class ServerProfiles {
         void save(Map<String, String> values, String... removals);
     }
 
-    static final class HostRecord {
+    static final class GatewayRecord {
         final String id;
         final String label;
-        final String mode;
         final String origin;
-        final String instanceId;
         final long lastUsedAt;
         final boolean labelCustomized;
 
-        HostRecord(
+        GatewayRecord(
             String id,
             String label,
-            String mode,
             String origin,
-            String instanceId,
             long lastUsedAt,
             boolean labelCustomized
         ) {
             this.id = id;
             this.label = label;
-            this.mode = mode;
             this.origin = origin;
-            this.instanceId = instanceId;
             this.lastUsedAt = lastUsedAt;
             this.labelCustomized = labelCustomized;
-        }
-
-        String entryUrl() {
-            if (GateUrlPolicy.MODE_GATE.equals(mode) && instanceId != null) {
-                return origin + "/remote/pair?instance=" + instanceId;
-            }
-            return origin;
         }
 
         String toJson() {
             return "{"
                 + "\"id\":" + SimpleJson.quote(id) + ","
                 + "\"label\":" + SimpleJson.quote(label) + ","
-                + "\"mode\":" + SimpleJson.quote(mode) + ","
                 + "\"origin\":" + SimpleJson.quote(origin) + ","
-                + "\"instanceId\":" + SimpleJson.quote(instanceId) + ","
                 + "\"lastUsedAt\":" + lastUsedAt + ","
                 + "\"labelCustomized\":" + labelCustomized
                 + "}";
@@ -66,38 +51,29 @@ final class ServerProfiles {
     }
 
     static final class ActivationResult {
-        final HostRecord host;
+        final GatewayRecord gateway;
         final String origin;
-        final String entryUrl;
         final boolean originChanged;
-        final boolean entryChanged;
 
-        ActivationResult(
-            HostRecord host,
-            String origin,
-            String entryUrl,
-            boolean originChanged,
-            boolean entryChanged
-        ) {
-            this.host = host;
+        ActivationResult(GatewayRecord gateway, String origin, boolean originChanged) {
+            this.gateway = gateway;
             this.origin = origin;
-            this.entryUrl = entryUrl;
             this.originChanged = originChanged;
-            this.entryChanged = entryChanged;
         }
     }
 
     private static final int MAX_LABEL_LENGTH = 80;
-    private static final String KEY_GATE_ORIGIN = "gate_origin";
-    private static final String KEY_HOSTS = "hosts";
-    private static final String KEY_ACTIVE_HOST_ID = "active_host_id";
+    private static final String KEY_GATEWAYS = "gateways";
+    private static final String KEY_ACTIVE_GATEWAY_ID = "active_gateway_id";
     private static final String KEY_UI_THEME = "ui_theme";
     private static final String KEY_UI_LOCALE = "ui_locale";
 
+    // Legacy keys from previous mixed host/gateway iterations; cleared on persist.
+    private static final String[] LEGACY_KEYS = { "gate_origin", "hosts", "active_host_id" };
+
     private final Store store;
-    private final Map<String, HostRecord> hosts = new LinkedHashMap<>();
-    private String gateOrigin;
-    private String activeHostId;
+    private final Map<String, GatewayRecord> gateways = new LinkedHashMap<>();
+    private String activeGatewayId;
     private String theme;
     private String locale;
 
@@ -107,58 +83,61 @@ final class ServerProfiles {
 
     ServerProfiles(Store store) {
         this.store = store;
-        String storedGate = GateUrlPolicy.normalizeGateOrigin(store.getString(KEY_GATE_ORIGIN, null));
-        this.gateOrigin = storedGate != null ? storedGate : GateUrlPolicy.DEFAULT_ORIGIN;
         this.theme = normalizeTheme(store.getString(KEY_UI_THEME, "system"));
         this.locale = normalizeLocale(store.getString(KEY_UI_LOCALE, defaultLocale()));
 
-        List<Map<String, Object>> saved = SimpleJson.parseObjectArray(store.getString(KEY_HOSTS, "[]"));
+        List<Map<String, Object>> saved = SimpleJson.parseObjectArray(store.getString(KEY_GATEWAYS, "[]"));
         for (Map<String, Object> raw : saved) {
-            HostRecord record = decodeRecord(raw);
+            GatewayRecord record = decodeRecord(raw);
             if (record != null) {
-                hosts.put(record.id, record);
+                gateways.put(record.id, record);
             }
         }
 
-        String storedActive = store.getString(KEY_ACTIVE_HOST_ID, null);
-        this.activeHostId = (storedActive != null && hosts.containsKey(storedActive)) ? storedActive : null;
+        if (gateways.isEmpty()) {
+            GatewayRecord def = defaultGatewayRecord(System.currentTimeMillis());
+            gateways.put(def.id, def);
+        }
+
+        String storedActive = store.getString(KEY_ACTIVE_GATEWAY_ID, null);
+        if (storedActive != null && gateways.containsKey(storedActive)) {
+            this.activeGatewayId = storedActive;
+        } else {
+            this.activeGatewayId = listRecords().get(0).id;
+        }
         persist();
     }
 
-    synchronized String gateOrigin() {
-        return gateOrigin;
+    synchronized GatewayRecord activeGateway() {
+        GatewayRecord active = activeGatewayId == null ? null : gateways.get(activeGatewayId);
+        if (active != null) {
+            return active;
+        }
+        if (gateways.isEmpty()) {
+            GatewayRecord def = defaultGatewayRecord(System.currentTimeMillis());
+            gateways.put(def.id, def);
+            activeGatewayId = def.id;
+            return def;
+        }
+        GatewayRecord first = listRecords().get(0);
+        activeGatewayId = first.id;
+        return first;
     }
 
-    synchronized HostRecord activeHost() {
-        return activeHostId == null ? null : hosts.get(activeHostId);
-    }
-
-    synchronized String activeHostId() {
-        return activeHost() != null ? activeHostId : null;
+    synchronized String activeGatewayId() {
+        return activeGateway().id;
     }
 
     synchronized String activeOrigin() {
-        HostRecord active = activeHost();
-        return active != null ? active.origin : gateOrigin;
-    }
-
-    synchronized String activeEntryUrl() {
-        HostRecord active = activeHost();
-        return active != null ? active.entryUrl() : gateOrigin;
-    }
-
-    synchronized String activeMode() {
-        HostRecord active = activeHost();
-        return active != null ? active.mode : GateUrlPolicy.MODE_GATE;
+        return activeGateway().origin;
     }
 
     synchronized String activeLabel() {
-        HostRecord active = activeHost();
-        return active != null ? active.label : hostLabelForOrigin(gateOrigin);
+        return activeGateway().label;
     }
 
     synchronized int count() {
-        return hosts.size();
+        return gateways.size();
     }
 
     synchronized String theme() {
@@ -174,18 +153,18 @@ final class ServerProfiles {
     }
 
     synchronized boolean containsId(String id) {
-        return id != null && hosts.containsKey(id);
+        return id != null && gateways.containsKey(id);
     }
 
-    synchronized List<HostRecord> listRecords() {
-        List<HostRecord> list = new ArrayList<>(hosts.values());
-        list.sort(Comparator.comparingLong((HostRecord r) -> r.lastUsedAt).reversed());
+    synchronized List<GatewayRecord> listRecords() {
+        List<GatewayRecord> list = new ArrayList<>(gateways.values());
+        list.sort(Comparator.comparingLong((GatewayRecord r) -> r.lastUsedAt).reversed());
         return list;
     }
 
     synchronized String listJson() {
         StringBuilder sb = new StringBuilder("[");
-        List<HostRecord> list = listRecords();
+        List<GatewayRecord> list = listRecords();
         for (int i = 0; i < list.size(); i++) {
             if (i > 0) sb.append(',');
             sb.append(list.get(i).toJson());
@@ -193,61 +172,15 @@ final class ServerProfiles {
         return sb.append(']').toString();
     }
 
-    synchronized ActivationResult setGateOrigin(String rawOrigin, boolean connectNow) {
-        String trimmed = rawOrigin == null ? "" : rawOrigin.trim();
-        String nextGate;
-        if (trimmed.isEmpty()) {
-            nextGate = GateUrlPolicy.DEFAULT_ORIGIN;
-        } else {
-            nextGate = GateUrlPolicy.normalizeGateOrigin(trimmed);
-            if (nextGate == null) {
-                return null;
-            }
-        }
-        String prevOrigin = activeOrigin();
-        String prevEntry = activeEntryUrl();
-        gateOrigin = nextGate;
-        if (connectNow) {
-            activeHostId = null;
-        }
-        persist();
-        String nextOrigin = activeOrigin();
-        String nextEntry = activeEntryUrl();
-        return new ActivationResult(
-            activeHost(),
-            nextOrigin,
-            nextEntry,
-            !prevOrigin.equals(nextOrigin),
-            !prevEntry.equals(nextEntry)
-        );
-    }
-
-    synchronized ActivationResult connectGateOrigin() {
-        String prevOrigin = activeOrigin();
-        String prevEntry = activeEntryUrl();
-        activeHostId = null;
-        persist();
-        return new ActivationResult(
-            null,
-            gateOrigin,
-            gateOrigin,
-            !prevOrigin.equals(gateOrigin),
-            !prevEntry.equals(gateOrigin)
-        );
-    }
-
-    synchronized ActivationResult addHost(GateUrlPolicy.ParsedHost parsed, String rawLabel, boolean connectNow) {
-        if (parsed == null) {
+    synchronized ActivationResult addGateway(String rawOrigin, String rawLabel, boolean connectNow) {
+        String origin = GateUrlPolicy.normalizeGatewayInput(rawOrigin);
+        if (origin == null) {
             return null;
         }
-        if (!parsed.isDevice()) {
-            return setGateOrigin(parsed.origin, connectNow);
-        }
 
         String prevOrigin = activeOrigin();
-        String prevEntry = activeEntryUrl();
-        String id = uuidOf(parsed.hostKey());
-        HostRecord existing = hosts.get(id);
+        String id = uuidOf(origin);
+        GatewayRecord existing = gateways.get(id);
         String sanitized = sanitizeLabel(rawLabel);
 
         String resolvedLabel;
@@ -259,78 +192,53 @@ final class ServerProfiles {
             resolvedLabel = existing.label;
             customized = existing.labelCustomized;
         } else {
-            resolvedLabel = parsed.defaultLabel();
+            resolvedLabel = GateUrlPolicy.defaultLabelForOrigin(origin);
             customized = false;
         }
 
-        HostRecord saved = new HostRecord(
-            id,
-            resolvedLabel,
-            parsed.mode,
-            parsed.origin,
-            parsed.instanceId,
-            System.currentTimeMillis(),
-            customized
-        );
-        hosts.put(id, saved);
+        long timestamp = connectNow || existing == null ? System.currentTimeMillis() : existing.lastUsedAt;
+        GatewayRecord saved = new GatewayRecord(id, resolvedLabel, origin, timestamp, customized);
+        gateways.put(id, saved);
         if (connectNow) {
-            activeHostId = id;
+            activeGatewayId = id;
         }
         persist();
 
         String nextOrigin = activeOrigin();
-        String nextEntry = activeEntryUrl();
-        return new ActivationResult(
-            saved,
-            nextOrigin,
-            nextEntry,
-            !prevOrigin.equals(nextOrigin),
-            !prevEntry.equals(nextEntry)
-        );
+        return new ActivationResult(saved, nextOrigin, !prevOrigin.equals(nextOrigin));
     }
 
-    synchronized ActivationResult selectById(String id) {
-        HostRecord target = id == null ? null : hosts.get(id);
+    synchronized ActivationResult selectGateway(String id) {
+        GatewayRecord target = id == null ? null : gateways.get(id);
         if (target == null) {
             return null;
         }
         String prevOrigin = activeOrigin();
-        String prevEntry = activeEntryUrl();
-        HostRecord touched = new HostRecord(
+        GatewayRecord touched = new GatewayRecord(
             target.id,
             target.label,
-            target.mode,
             target.origin,
-            target.instanceId,
             System.currentTimeMillis(),
             target.labelCustomized
         );
-        hosts.put(touched.id, touched);
-        activeHostId = touched.id;
+        gateways.put(touched.id, touched);
+        activeGatewayId = touched.id;
         persist();
-        return new ActivationResult(
-            touched,
-            touched.origin,
-            touched.entryUrl(),
-            !prevOrigin.equals(touched.origin),
-            !prevEntry.equals(touched.entryUrl())
-        );
+        return new ActivationResult(touched, touched.origin, !prevOrigin.equals(touched.origin));
     }
 
-    synchronized boolean rename(String id, String rawLabel) {
-        HostRecord target = id == null ? null : hosts.get(id);
+    synchronized boolean renameGateway(String id, String rawLabel) {
+        GatewayRecord target = id == null ? null : gateways.get(id);
         String sanitized = sanitizeLabel(rawLabel);
         if (target == null || sanitized.isEmpty()) {
             return false;
         }
-        hosts.put(
+        gateways.put(
             id,
-            new HostRecord(
+            new GatewayRecord(
                 target.id,
                 sanitized,
-                target.mode,
                 target.origin,
-                target.instanceId,
                 target.lastUsedAt,
                 true
             )
@@ -339,35 +247,60 @@ final class ServerProfiles {
         return true;
     }
 
-    synchronized String removeById(String id) {
-        if (id == null || !hosts.containsKey(id)) {
+    synchronized String removeGateway(String id) {
+        if (id == null || !gateways.containsKey(id)) {
             return "not_found";
         }
-        if (id.equals(activeHostId)) {
+        if (id.equals(activeGatewayId())) {
             return "cannot_remove_active";
         }
-        hosts.remove(id);
+        gateways.remove(id);
         persist();
         return null;
     }
 
+    synchronized ActivationResult restoreDefaultGateway(boolean connectNow) {
+        String prevOrigin = activeOrigin();
+        String defaultId = uuidOf(GateUrlPolicy.DEFAULT_ORIGIN);
+        GatewayRecord existing = gateways.get(defaultId);
+        GatewayRecord target;
+        if (existing != null) {
+            target = connectNow
+                ? new GatewayRecord(
+                    existing.id,
+                    existing.label,
+                    existing.origin,
+                    System.currentTimeMillis(),
+                    existing.labelCustomized
+                )
+                : existing;
+        } else {
+            target = defaultGatewayRecord(System.currentTimeMillis());
+        }
+        gateways.put(target.id, target);
+        if (connectNow) {
+            activeGatewayId = target.id;
+        }
+        persist();
+        String nextOrigin = activeOrigin();
+        return new ActivationResult(target, nextOrigin, !prevOrigin.equals(nextOrigin));
+    }
+
     synchronized boolean reportHostLabel(String rawLabel) {
-        HostRecord active = activeHost();
-        if (active == null || active.labelCustomized) {
+        GatewayRecord active = activeGateway();
+        if (!GateUrlPolicy.isPrivateLanOrigin(active.origin) || active.labelCustomized) {
             return false;
         }
         String sanitized = sanitizeLabel(rawLabel);
         if (sanitized.isEmpty() || sanitized.equals(active.label)) {
             return false;
         }
-        hosts.put(
+        gateways.put(
             active.id,
-            new HostRecord(
+            new GatewayRecord(
                 active.id,
                 sanitized,
-                active.mode,
                 active.origin,
-                active.instanceId,
                 active.lastUsedAt,
                 false
             )
@@ -389,84 +322,49 @@ final class ServerProfiles {
     }
 
     synchronized String buildShellInfoJson(String appVersion, String deviceLabel) {
-        HostRecord active = activeHost();
-        String activeJson;
-        if (active != null) {
-            activeJson = "{"
-                + "\"id\":" + SimpleJson.quote(active.id) + ","
-                + "\"label\":" + SimpleJson.quote(active.label) + ","
-                + "\"mode\":" + SimpleJson.quote(active.mode) + ","
-                + "\"origin\":" + SimpleJson.quote(active.origin) + ","
-                + "\"instanceId\":" + SimpleJson.quote(active.instanceId)
-                + "}";
-        } else {
-            activeJson = "{"
-                + "\"id\":" + SimpleJson.quote(uuidOf(gateOrigin)) + ","
-                + "\"label\":" + SimpleJson.quote(hostLabelForOrigin(gateOrigin)) + ","
-                + "\"mode\":" + SimpleJson.quote(GateUrlPolicy.MODE_GATE) + ","
-                + "\"origin\":" + SimpleJson.quote(gateOrigin) + ","
-                + "\"instanceId\":null"
-                + "}";
-        }
+        GatewayRecord active = activeGateway();
         return "{"
-            + "\"apiVersion\":2,"
+            + "\"apiVersion\":3,"
             + "\"platform\":\"android\","
             + "\"appVersion\":" + SimpleJson.quote(appVersion) + ","
             + "\"deviceLabel\":" + SimpleJson.quote(deviceLabel) + ","
-            + "\"gateOrigin\":" + SimpleJson.quote(gateOrigin) + ","
-            + "\"defaultGateOrigin\":" + SimpleJson.quote(GateUrlPolicy.DEFAULT_ORIGIN) + ","
-            + "\"activeHost\":" + activeJson + ","
-            + "\"hosts\":" + listJson() + ","
-            + "\"hostCount\":" + hosts.size() + ","
+            + "\"defaultGatewayOrigin\":" + SimpleJson.quote(GateUrlPolicy.DEFAULT_ORIGIN) + ","
+            + "\"activeGateway\":" + active.toJson() + ","
+            + "\"gateways\":" + listJson() + ","
+            + "\"gatewayCount\":" + gateways.size() + ","
             + "\"canScanQr\":false"
             + "}";
     }
 
-    private HostRecord decodeRecord(Map<String, Object> raw) {
-        String origin = GateUrlPolicy.normalize(asString(raw.get("origin")));
+    private GatewayRecord decodeRecord(Map<String, Object> raw) {
+        String origin = GateUrlPolicy.normalizeGatewayInput(asString(raw.get("origin")));
         if (origin == null) {
-            return null;
-        }
-        String rawInstance = asString(raw.get("instanceId"));
-        String instanceId = GateUrlPolicy.isValidInstanceId(rawInstance) ? rawInstance : null;
-        String rawMode = asString(raw.get("mode"));
-        String mode;
-        if (GateUrlPolicy.isPrivateLanOrigin(origin)) {
-            mode = GateUrlPolicy.MODE_LAN;
-            instanceId = null;
-        } else if (GateUrlPolicy.MODE_LAN.equals(rawMode) && instanceId == null && GateUrlPolicy.isLocalNetworkOrigin(origin)) {
-            mode = GateUrlPolicy.MODE_LAN;
-        } else {
-            mode = GateUrlPolicy.MODE_GATE;
-        }
-
-        GateUrlPolicy.ParsedHost parsed = new GateUrlPolicy.ParsedHost(mode, origin, instanceId);
-        if (!parsed.isDevice()) {
             return null;
         }
         String storedLabel = sanitizeLabel(asString(raw.get("label")));
         boolean customized = raw.get("labelCustomized") instanceof Boolean flag && flag;
-        String label = storedLabel.isEmpty() ? parsed.defaultLabel() : storedLabel;
+        String label = storedLabel.isEmpty() ? GateUrlPolicy.defaultLabelForOrigin(origin) : storedLabel;
         long lastUsedAt = asLong(raw.get("lastUsedAt"));
-        return new HostRecord(uuidOf(parsed.hostKey()), label, mode, origin, instanceId, lastUsedAt, customized);
+        return new GatewayRecord(uuidOf(origin), label, origin, lastUsedAt, customized);
+    }
+
+    private static GatewayRecord defaultGatewayRecord(long timestamp) {
+        return new GatewayRecord(
+            uuidOf(GateUrlPolicy.DEFAULT_ORIGIN),
+            GateUrlPolicy.defaultLabelForOrigin(GateUrlPolicy.DEFAULT_ORIGIN),
+            GateUrlPolicy.DEFAULT_ORIGIN,
+            timestamp,
+            false
+        );
     }
 
     private void persist() {
         Map<String, String> values = new LinkedHashMap<>();
-        values.put(KEY_GATE_ORIGIN, gateOrigin);
-        values.put(KEY_HOSTS, listJson());
+        values.put(KEY_GATEWAYS, listJson());
+        values.put(KEY_ACTIVE_GATEWAY_ID, activeGatewayId());
         values.put(KEY_UI_THEME, theme);
         values.put(KEY_UI_LOCALE, locale);
-        if (activeHostId != null) {
-            values.put(KEY_ACTIVE_HOST_ID, activeHostId);
-            store.save(values);
-        } else {
-            store.save(values, KEY_ACTIVE_HOST_ID);
-        }
-    }
-
-    private static String hostLabelForOrigin(String origin) {
-        return new GateUrlPolicy.ParsedHost(GateUrlPolicy.MODE_GATE, origin, null).defaultLabel();
+        store.save(values, LEGACY_KEYS);
     }
 
     static String uuidOf(String key) {

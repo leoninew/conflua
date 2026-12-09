@@ -1,8 +1,9 @@
 import { openInstanceSwitcher } from "@/domains/remote/instanceSwitcher";
-import { openAndroidHostManager } from "@/services/capacitorShell";
+import { openAndroidGatewayManager } from "@/services/capacitorShell";
 import type { AccessMode } from "@/services/remoteContext";
 
-export type HostSwitchAction = "android-switch" | "gate-dialog" | "lan-settings" | "back-local";
+export type HostSwitchAction =
+  "android-gateway" | "web-gateway-settings" | "gate-dialog" | "back-local";
 
 export interface HostSwitchContext {
   isAndroidShell: boolean;
@@ -13,18 +14,12 @@ export interface HostSwitchContext {
   mobile?: boolean;
 }
 
-export function resolveTopbarHostSwitchAction(ctx: HostSwitchContext): HostSwitchAction | null {
-  if (ctx.routeName === "preferences") {
-    return null;
-  }
+export function resolveAppMenuHostSwitchAction(ctx: HostSwitchContext): HostSwitchAction | null {
   if (ctx.isAndroidShell) {
-    return "android-switch";
+    return "android-gateway";
   }
-  if (ctx.accessMode === "gate") {
-    return ctx.routeName === "remote-picker" ? null : "gate-dialog";
-  }
-  if (ctx.accessMode === "lan") {
-    return ctx.canRunWorkspaceSession ? "lan-settings" : null;
+  if (ctx.accessMode === "gate" || ctx.accessMode === "lan") {
+    return ctx.canRunWorkspaceSession ? "web-gateway-settings" : null;
   }
   if (ctx.mobile && ctx.hasActivePeer) {
     return "back-local";
@@ -32,52 +27,43 @@ export function resolveTopbarHostSwitchAction(ctx: HostSwitchContext): HostSwitc
   return null;
 }
 
-export function resolveAppMenuHostSwitchAction(ctx: HostSwitchContext): HostSwitchAction | null {
+export function resolveInitialStateEscapeActions(ctx: HostSwitchContext): HostSwitchAction[] {
+  if (ctx.hasActivePeer) {
+    return ["back-local"];
+  }
   if (ctx.isAndroidShell) {
-    return "android-switch";
+    return ctx.accessMode === "gate" ? ["gate-dialog", "android-gateway"] : ["android-gateway"];
   }
   if (ctx.accessMode === "gate") {
-    return "gate-dialog";
+    return ["gate-dialog"];
   }
   if (ctx.accessMode === "lan" && ctx.canRunWorkspaceSession) {
-    return "lan-settings";
+    return ["web-gateway-settings"];
   }
-  return null;
+  return [];
 }
 
 export function resolveInitialStateEscapeAction(ctx: HostSwitchContext): HostSwitchAction | null {
-  if (ctx.hasActivePeer) {
-    return "back-local";
-  }
-  if (ctx.isAndroidShell) {
-    return "android-switch";
-  }
-  if (ctx.accessMode === "gate") {
-    return "gate-dialog";
-  }
-  if (ctx.accessMode === "lan" && ctx.canRunWorkspaceSession) {
-    return "lan-settings";
-  }
-  return null;
+  return resolveInitialStateEscapeActions(ctx)[0] ?? null;
 }
 
 export function executeHostSwitchAction(
   action: HostSwitchAction,
   handlers: {
-    openLanSettings: () => void;
+    openGatewaySettings: () => void;
     returnToLocal: () => void;
   },
 ): void {
-  if (action === "android-switch") {
-    openAndroidHostManager("switch");
+  if (action === "android-gateway") {
+    openAndroidGatewayManager("list");
+    return;
+  }
+  if (action === "web-gateway-settings") {
+    handlers.openGatewaySettings();
     return;
   }
   if (action === "gate-dialog") {
     openInstanceSwitcher();
-    return;
-  }
-  if (action === "lan-settings") {
-    handlers.openLanSettings();
     return;
   }
   handlers.returnToLocal();

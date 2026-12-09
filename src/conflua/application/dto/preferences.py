@@ -222,6 +222,14 @@ class StoredAgentPreferences(BaseModel):
     claude: StoredClaudeAgentPreferences | None = None
 
 
+class StoredRemoteGateway(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    id: str
+    label: str
+    url: str
+
+
 class StoredRemoteAccessPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -232,6 +240,7 @@ class StoredRemoteAccessPreferences(BaseModel):
     lan_enabled: bool = Field(default=False, alias="lanEnabled")
     lan_port: int = Field(default=9082, alias="lanPort", ge=1024, le=65535)
     lan_host: str = Field(default="", alias="lanHost")
+    gateways: list[StoredRemoteGateway] = Field(default_factory=list)
 
 
 class StoredPreferences(BaseModel):
