@@ -2,10 +2,16 @@
   <section v-if="standalone" :id="sectionId" class="remote-hosts-standalone" tabindex="-1">
     <header class="entity-section-header">
       <h2 class="entity-section-title">{{ t("peers.savedDevices") }}</h2>
-      <AppButton v-if="canAddDevice" variant="primary" :disabled="loading" @click="openAddDevice">
-        <template #icon><AppIcon name="plus" /></template>
-        {{ t("peers.add") }}
-      </AppButton>
+      <button
+        v-if="canAddDevice"
+        type="button"
+        class="remote-text-link"
+        :disabled="loading"
+        @click="openAddDevice"
+      >
+        <AppIcon name="plus" />
+        <span>{{ t("peers.add") }}</span>
+      </button>
     </header>
 
     <div class="remote-hosts-body">
@@ -115,10 +121,16 @@
 
   <SettingsCard v-else :title="t('peers.hostsTitle')" :section-id="sectionId">
     <template #actions>
-      <AppButton v-if="canAddDevice" variant="primary" :disabled="loading" @click="openAddDevice">
-        <template #icon><AppIcon name="plus" /></template>
-        {{ t("peers.add") }}
-      </AppButton>
+      <button
+        v-if="canAddDevice"
+        type="button"
+        class="remote-text-link"
+        :disabled="loading"
+        @click="openAddDevice"
+      >
+        <AppIcon name="plus" />
+        <span>{{ t("peers.add") }}</span>
+      </button>
     </template>
 
     <div class="remote-hosts-body">
@@ -1396,6 +1408,7 @@
   .remote-text-link {
     display: inline-flex;
     align-items: center;
+    gap: 4px;
     padding: 2px 6px;
     margin-inline: -6px;
     border: 0;
@@ -1408,11 +1421,27 @@
     cursor: pointer;
     white-space: nowrap;
   }
+  .remote-text-link :deep(svg) {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
   .remote-text-link:hover:not(:disabled) {
     background: hsl(var(--primary) / 0.1);
+  }
+  .remote-text-link:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 1px;
   }
   .remote-text-link:disabled {
     opacity: 0.4;
     cursor: not-allowed;
+  }
+  @media (hover: none), (pointer: coarse) {
+    .remote-text-link {
+      min-height: 38px;
+      padding: 6px 8px;
+      margin-inline: -8px;
+    }
   }
 </style>

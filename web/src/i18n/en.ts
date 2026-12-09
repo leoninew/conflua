@@ -22,6 +22,7 @@ export default {
     enable: "Enable",
     disable: "Disable",
     refresh: "Refresh",
+    accessUrl: "Access address",
     cannotDeleteActive:
       "The active gateway cannot be deleted. Disable it or switch to another gateway first.",
     restoreDefault: "Restore default public gateway",
@@ -130,8 +131,6 @@ export default {
   },
   remoteAccess: {
     authTitle: "Authorized devices",
-    authDescription:
-      "Manage external devices allowed to connect to this PC; pending pairing requests appear here.",
     pendingCountBadge: "{count} pending",
     inboundTitle: "This PC access (LAN & Gate)",
     inboundShort: "This PC access",
@@ -163,9 +162,6 @@ export default {
       auth_error: "Authentication failed",
       error: "Connection error",
     },
-    qrCode: "QR code",
-    qrLabel: "Pairing link QR code",
-    qrTooLong: "The pairing link is too long for this QR code. Copy the link instead.",
     copy: "Copy access address",
     copied: "Copied",
     pending: "Pending requests",
@@ -931,7 +927,6 @@ export default {
     tabConnection: "Connection",
     appearanceTitle: "Appearance & theme",
     backToWorkspace: "Back to workspace",
-    currentHost: "Current device",
     userName: "Profile",
     clearUserName: "Clear display name",
     title: "Settings",

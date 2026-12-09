@@ -14,8 +14,6 @@
       </span>
     </template>
     <div class="remote-section">
-      <p class="remote-section-desc">{{ t("remoteAccess.authDescription") }}</p>
-
       <ul
         v-if="bridge.snapshot.value.pendingPairings.length"
         id="settings-remote-pending"
@@ -169,7 +167,6 @@
     display: grid;
     gap: 12px;
   }
-  .remote-section-desc,
   .remote-empty-text {
     margin: 0;
     color: hsl(var(--muted-foreground));

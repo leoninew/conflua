@@ -400,3 +400,58 @@ def test_projects_scan_filters_workspace_and_sidechains(tmp_path: Path) -> None:
     assert info.id == sid and info.name == "title"
     assert store.list_sessions("d:/projects/other") == []
     assert store.path_for("../escape") is None
+
+
+def test_projects_scan_skips_claude_internal_command_tags_for_session_name(tmp_path: Path) -> None:
+    project = tmp_path / "D--Projects-Repo"
+    project.mkdir(parents=True)
+    sid_with_prompt = str(uuid4())
+    sid_command_only = str(uuid4())
+
+    rows_with_prompt = [
+        {
+            "type": "user",
+            "isMeta": True,
+            "cwd": r"D:\Projects\Repo",
+            "message": {"content": "<local-command-caveat>caveat</local-command-caveat>"},
+        },
+        {
+            "type": "user",
+            "cwd": r"D:\Projects\Repo",
+            "message": {
+                "content": (
+                    "<command-name>/model</command-name>\n"
+                    "<command-message>model</command-message>\n"
+                    "<command-args></command-args>"
+                )
+            },
+        },
+        {
+            "type": "user",
+            "cwd": r"D:\Projects\Repo",
+            "message": {"content": "<local-command-stdout>Set model</local-command-stdout>"},
+        },
+        {
+            "type": "user",
+            "cwd": r"D:\Projects\Repo",
+            "message": {
+                "content": [
+                    {"type": "text", "text": "<system-reminder>internal</system-reminder>"},
+                    {"type": "text", "text": "<ide_opened_file>a.py</ide_opened_file>\njust hi"},
+                ]
+            },
+        },
+    ]
+    rows_command_only = rows_with_prompt[:3]
+
+    (project / f"{sid_with_prompt}.jsonl").write_text(
+        "\n".join(json.dumps(row) for row in rows_with_prompt), encoding="utf-8"
+    )
+    (project / f"{sid_command_only}.jsonl").write_text(
+        "\n".join(json.dumps(row) for row in rows_command_only), encoding="utf-8"
+    )
+
+    store = ClaudeSessionStore(tmp_path)
+    sessions = {info.id: info for info in store.list_sessions("d:/projects/repo")}
+    assert sessions[sid_with_prompt].name == "just hi"
+    assert sessions[sid_command_only].name == "未命名会话"

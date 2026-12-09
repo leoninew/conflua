@@ -59,23 +59,27 @@
   min-width: 0;
   min-height: 34px;
   padding: 0 10px;
-  border: 0;
+  border: 1px solid hsl(var(--primary) / 0.45);
   border-radius: 7px;
-  background: transparent;
+  background: hsl(var(--primary) / 0.06);
   color: hsl(var(--foreground));
   font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
   text-align: left;
   cursor: pointer;
-  transition: background 150ms;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
 }
 
 .remote-instance-button:hover:not(:disabled),
 .remote-instance-button[data-state="open"] {
-  background: hsl(var(--muted));
+  border-color: hsl(var(--primary) / 0.7);
+  background: hsl(var(--primary) / 0.12);
 }
 
 .remote-instance-button:active:not(:disabled) {
+  border-color: hsl(var(--primary) / 0.8);
   background: var(--selection-background);
 }
 
@@ -83,7 +87,7 @@
   flex: none;
   width: 16px;
   height: 16px;
-  color: hsl(var(--muted-foreground));
+  color: hsl(var(--primary));
 }
 
 .remote-instance-id {

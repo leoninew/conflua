@@ -46,12 +46,14 @@
                 @update:model-value="schedulePortSave"
                 @blur="flushPortSave"
               />
-              <RemoteLinkActions
+              <button
                 v-if="lanUrl"
-                :url="lanUrl"
-                :copied="copied === lanUrl"
-                @copy="copyLink(lanUrl)"
-              />
+                type="button"
+                class="remote-text-link lan-copy-link"
+                @click="copyLink(lanUrl)"
+              >
+                {{ t(copied === lanUrl ? "remoteAccess.copied" : "remoteAccess.copy") }}
+              </button>
             </div>
           </div>
         </form>
@@ -64,15 +66,16 @@
 
     <SettingsCard :title="t('gateways.title')" :section-id="sectionId">
       <template #actions>
-        <AppButton
+        <button
           v-if="(isPcLocal && bridge.snapshot.value) || androidInline"
-          variant="primary"
+          type="button"
+          class="remote-text-link"
           :disabled="busy"
           @click="openAddDialog"
         >
-          <template #icon><AppIcon name="plus" /></template>
-          {{ t("gateways.add") }}
-        </AppButton>
+          <AppIcon name="plus" />
+          <span>{{ t("gateways.add") }}</span>
+        </button>
         <AppButton
           v-else-if="androidLegacy"
           variant="secondary"
@@ -140,6 +143,14 @@
                         :side-offset="4"
                         :collision-padding="12"
                       >
+                        <DropdownMenuItem
+                          v-if="pcGatewayAccessUrl(gw)"
+                          class="room-menu-action"
+                          :disabled="busy"
+                          @select="copyAccessUrl(pcGatewayAccessUrl(gw))"
+                        >
+                          <AppIcon name="copy" />{{ t("gateways.accessUrl") }}
+                        </DropdownMenuItem>
                         <DropdownMenuItem
                           v-if="isPcGatewayActive(gw)"
                           class="room-menu-action"
@@ -247,6 +258,14 @@
                     :side-offset="4"
                     :collision-padding="12"
                   >
+                    <DropdownMenuItem
+                      v-if="androidGatewayAccessUrl(gw)"
+                      class="room-menu-action"
+                      :disabled="busy || Boolean(pendingSwitch)"
+                      @select="copyAccessUrl(androidGatewayAccessUrl(gw))"
+                    >
+                      <AppIcon name="copy" />{{ t("gateways.accessUrl") }}
+                    </DropdownMenuItem>
                     <DropdownMenuItem
                       v-if="isAndroidGatewayActive(gw)"
                       class="room-menu-action"
@@ -473,7 +492,6 @@
     normalizeHttpsGateOrigin,
     normalizePcGatewayUrl,
   } from "@/domains/settings/remoteHostValidation";
-  import RemoteLinkActions from "@/domains/settings/RemoteLinkActions.vue";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import {
     addAndroidGateway,
@@ -691,6 +709,47 @@
 
   function isAndroidGatewayActive(gw: AndroidShellGatewayItem): boolean {
     return shellInfo.value?.activeGateway?.id === gw.id;
+  }
+
+  function pcGatewayAccessUrl(gw: RemoteGatewayItem): string | null {
+    const config = bridge.snapshot.value?.config;
+    if (!config) {
+      return null;
+    }
+    const base = gw.url.replace(/\/+$/, "");
+    if (config.gateUrl.replace(/\/+$/, "") === base && config.pairingUrl) {
+      return config.pairingUrl;
+    }
+    if (!config.instanceId) {
+      return null;
+    }
+    return `${base}/remote/pair?instance=${encodeURIComponent(config.instanceId)}`;
+  }
+
+  function androidGatewayAccessUrl(gw: AndroidShellGatewayItem): string | null {
+    if (!isAndroidGatewayActive(gw)) {
+      return null;
+    }
+    const base = gw.origin.replace(/\/+$/, "");
+    if (remote.accessMode.value === "gate" && remote.instanceId.value) {
+      return `${base}/remote/pair?instance=${encodeURIComponent(remote.instanceId.value)}`;
+    }
+    if (remote.accessMode.value === "lan") {
+      return base;
+    }
+    return null;
+  }
+
+  async function copyAccessUrl(url: string | null): Promise<void> {
+    if (!url) {
+      return;
+    }
+    try {
+      await copyText(url);
+      toasts.success({ key: "remoteAccess.copied" });
+    } catch {
+      toasts.error({ key: "remoteAccess.copyFailed" });
+    }
   }
 
   function applyShellInfo(next?: AndroidShellInfo | null): void {
@@ -1281,12 +1340,17 @@
     align-items: center;
     gap: 12px;
   }
+  .lan-copy-link {
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+  }
   .remote-section .field-error {
     margin: 0;
   }
   .remote-text-link {
     display: inline-flex;
     align-items: center;
+    gap: 4px;
     padding: 2px 6px;
     margin-inline: -6px;
     border: 0;
@@ -1300,6 +1364,11 @@
     text-decoration: none;
     white-space: nowrap;
     cursor: pointer;
+  }
+  .remote-text-link :deep(svg) {
+    width: 14px;
+    height: 14px;
+    flex: none;
   }
   .remote-text-link:hover:not(:disabled) {
     background: hsl(var(--primary) / 0.1);

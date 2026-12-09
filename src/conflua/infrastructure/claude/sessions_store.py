@@ -1,4 +1,5 @@
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -7,16 +8,39 @@ from uuid import UUID
 from conflua.application.dto.members import SessionInfo
 from conflua.domain.rooms.rules import normalize_workspace_identity
 
+_INTERNAL_PROMPT_TAGS = (
+    "command-name",
+    "command-message",
+    "command-args",
+    "local-command-caveat",
+    "local-command-stdout",
+    "local-command-stderr",
+    "system-reminder",
+    "task-notification",
+    "ide_opened_file",
+    "ide_selection",
+)
+_INTERNAL_PROMPT_BLOCK_RE = re.compile(
+    r"<(?P<tag>" + "|".join(_INTERNAL_PROMPT_TAGS) + r")(?:\s[^>]*)?>.*?</(?P=tag)>",
+    re.DOTALL,
+)
+
+
+def _clean_prompt_text(text: str) -> str:
+    return _INTERNAL_PROMPT_BLOCK_RE.sub("", text).strip()
+
 
 def _first_text(content: Any) -> str:
     if isinstance(content, str):
-        return content.strip()
+        return _clean_prompt_text(content)
     if isinstance(content, list):
         for part in content:
             if isinstance(part, dict) and part.get("type") == "text":
                 text = part.get("text")
-                if isinstance(text, str) and text.strip():
-                    return text.strip()
+                if isinstance(text, str):
+                    cleaned = _clean_prompt_text(text)
+                    if cleaned:
+                        return cleaned
     return ""
 
 
