@@ -93,7 +93,11 @@
     () => effectiveMode.value === "lan" && !props.sessionReady && canOpenAndroidGatewayManager(),
   );
   const canInteract = computed(
-    () => canSwitchDevice.value || props.sessionReady || useAndroidGatewayFallback.value,
+    () =>
+      props.headerIcon ||
+      canSwitchDevice.value ||
+      props.sessionReady ||
+      useAndroidGatewayFallback.value,
   );
   const actionLabel = computed(() => {
     if (canSwitchDevice.value) {
@@ -104,8 +108,13 @@
     }
     return t("peers.manageHostsShort");
   });
-  const buttonTitle = computed(() => `${displayLabel.value} (${modeTag.value})`);
+  const buttonTitle = computed(() =>
+    props.headerIcon ? t("peers.connectionsTitle") : `${displayLabel.value} (${modeTag.value})`,
+  );
   const buttonAriaLabel = computed(() => {
+    if (props.headerIcon) {
+      return t("peers.connectionsTitle");
+    }
     if (canSwitchDevice.value) {
       return `${t("remote.currentInstance", { instanceId: displayLabel.value })} · ${t("peers.switcher")}`;
     }
@@ -120,6 +129,13 @@
       return;
     }
     emit("select");
+    if (props.headerIcon) {
+      void router.push({
+        name: "connections",
+        state: { fromAppHeader: true },
+      });
+      return;
+    }
     if (effectiveMode.value === "gate") {
       openInstanceSwitcher();
       return;
@@ -129,9 +145,8 @@
       return;
     }
     void router.push({
-      name: "preferences",
-      hash: "#settings-remote-hosts",
-      state: { settingsFromMenu: true },
+      name: "connections",
+      state: { fromAppHeader: true },
     });
   }
 </script>

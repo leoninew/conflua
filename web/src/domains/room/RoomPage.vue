@@ -7,14 +7,6 @@
       <p role="alert">{{ translateMessage(loadError) }}</p>
       <div class="room-initial-actions">
         <AppButton @click="retry">{{ t("room.reload") }}</AppButton>
-        <AppButton
-          v-for="action in initialStateEscapeActions"
-          :key="action"
-          variant="secondary"
-          @click="triggerInitialStateEscape(action)"
-        >
-          {{ labelForEscapeAction(action) }}
-        </AppButton>
       </div>
     </template>
     <template v-else>
@@ -22,14 +14,6 @@
       <h1>{{ t("room.empty") }}</h1>
       <div class="room-initial-actions">
         <AppButton @click="roomsStore.createOpen = true">{{ t("room.create") }}</AppButton>
-        <AppButton
-          v-for="action in initialStateEscapeActions"
-          :key="action"
-          variant="secondary"
-          @click="triggerInitialStateEscape(action)"
-        >
-          {{ labelForEscapeAction(action) }}
-        </AppButton>
       </div>
     </template>
   </div>
@@ -708,14 +692,6 @@
     type Task,
     type TaskStatus,
   } from "@/services/taskApi";
-  import { useOptionalDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
-  import {
-    executeHostSwitchAction,
-    resolveInitialStateEscapeActions,
-    type HostSwitchAction,
-  } from "@/domains/remote/hostSwitchEntry";
-  import { canOpenAndroidGatewayManager } from "@/services/capacitorShell";
-  import { activePeer, selectDesktopPeer, useRemoteContext } from "@/services/remoteContext";
   import { useRoomsStore } from "@/stores/rooms";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useChannelsStore } from "@/stores/channels";
@@ -733,43 +709,6 @@
   const props = defineProps<{ roomId?: string; channelId?: string }>();
   const { t } = useI18n();
   const router = useRouter();
-  const remote = useRemoteContext();
-  const peerSwitcher = useOptionalDesktopPeerSwitcher();
-  const initialStateEscapeActions = computed(() =>
-    resolveInitialStateEscapeActions({
-      isAndroidShell: canOpenAndroidGatewayManager(),
-      accessMode: remote.accessMode.value,
-      hasActivePeer: Boolean(activePeer.value),
-      canRunWorkspaceSession: true,
-    }),
-  );
-  function labelForEscapeAction(action: HostSwitchAction): string {
-    if (action === "back-local") {
-      return t("peers.backLocal");
-    }
-    if (action === "gate-dialog") {
-      return t("peers.switcher");
-    }
-    return t("gateways.switchAction");
-  }
-  function triggerInitialStateEscape(action: HostSwitchAction): void {
-    executeHostSwitchAction(action, {
-      openGatewaySettings: () => {
-        void router.push({
-          name: "preferences",
-          hash: "#settings-remote-gateways",
-          state: { settingsFromMenu: true },
-        });
-      },
-      returnToLocal: () => {
-        if (peerSwitcher) {
-          peerSwitcher.select(undefined);
-        } else {
-          selectDesktopPeer(undefined);
-        }
-      },
-    });
-  }
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
   const preferencesStore = usePreferencesStore();

@@ -1,33 +1,14 @@
 <template>
-  <SettingsCard :title="t('peers.hostsTitle')" :section-id="sectionId">
-    <template #titleSuffix>
-      <span v-if="!loading && unifiedDevices.length > 0" class="hosts-count-badge">
-        {{ t("peers.hostsCount", { count: unifiedDevices.length }) }}
-      </span>
-    </template>
-    <template #actions>
-      <AppButton
-        v-if="isLocalHostManager || remote.accessMode.value === 'gate'"
-        variant="primary"
-        :disabled="loading"
-        @click="openAddDevice"
-      >
+  <section v-if="standalone" :id="sectionId" class="remote-hosts-standalone" tabindex="-1">
+    <header class="entity-section-header">
+      <h2 class="entity-section-title">{{ t("peers.savedDevices") }}</h2>
+      <AppButton v-if="canAddDevice" variant="primary" :disabled="loading" @click="openAddDevice">
         <template #icon><AppIcon name="plus" /></template>
         {{ t("peers.add") }}
       </AppButton>
-    </template>
+    </header>
 
     <div class="remote-hosts-body">
-      <p class="remote-hosts-description">
-        {{
-          isLocalHostManager
-            ? t("peers.hostsDescription")
-            : remote.accessMode.value === "gate"
-              ? t("peers.clientHostsDescription")
-              : t("peers.lanDeviceDescription")
-        }}
-      </p>
-
       <AppLoading v-if="loading && unifiedDevices.length === 0">{{
         t("common.loading")
       }}</AppLoading>
@@ -40,77 +21,207 @@
       <p v-else-if="unifiedDevices.length === 0" class="remote-hosts-empty">
         {{ t("peers.noSavedHosts") }}
       </p>
-      <table v-else class="remote-hosts-table" :aria-label="t('peers.hostsTitle')">
-        <thead>
-          <tr>
-            <th scope="col">{{ t("peers.name") }}</th>
-            <th scope="col">{{ t("peers.connection") }}</th>
-            <th scope="col">{{ t("peers.addressColumn") }}</th>
-            <th v-if="isLocalHostManager" scope="col">{{ t("settings.status") }}</th>
-            <th scope="col" class="remote-hosts-actions-col">{{ t("remoteAccess.actions") }}</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="device in unifiedDevices" :key="device.id">
-            <td class="remote-host-name-cell">
-              <span class="remote-host-name" :title="device.label">{{ device.label }}</span>
-              <span v-if="device.isCurrent" class="host-current-badge">
-                {{ t("remote.currentBadge") }}
+      <ul v-else class="entity-card-list" :aria-label="t('peers.connectionsTitle')">
+        <li
+          v-for="device in unifiedDevices"
+          :key="device.id"
+          class="entity-card"
+          :class="{ 'is-active': device.isCurrent }"
+          :aria-current="device.isCurrent ? 'true' : undefined"
+        >
+          <button
+            type="button"
+            class="entity-card-select"
+            :class="{ 'is-static': !device.canSwitch }"
+            :disabled="Boolean(switchingDeviceId)"
+            @click="handleDeviceRowClick(device)"
+          >
+            <AppIcon
+              :name="device.mode === 'local' ? 'monitor' : 'monitor-cloud'"
+              class="entity-card-icon"
+            />
+            <span class="entity-card-meta">
+              <span class="entity-card-name-row">
+                <span class="entity-card-name" :title="device.label">{{ device.label }}</span>
+                <span v-if="showModeBadge" class="entity-mode-badge">{{
+                  modeLabel(device.mode)
+                }}</span>
+                <span
+                  v-if="isLocalHostManager && device.peer"
+                  class="host-status-badge"
+                  :data-status="device.peer.status"
+                >
+                  {{ t(`peers.${device.peer.status}`) }}
+                </span>
               </span>
-            </td>
-            <td>
-              <span class="host-mode-badge">{{ t(`remoteAccess.source.${device.mode}`) }}</span>
-            </td>
-            <td :data-label="t('peers.addressColumn')" class="remote-host-address-cell">
-              <span class="remote-host-address" :title="device.address">{{ device.address }}</span>
-            </td>
-            <td v-if="isLocalHostManager" :data-label="t('settings.status')">
-              <span v-if="device.peer" class="host-status-badge" :data-status="device.peer.status">
-                {{ t(`peers.${device.peer.status}`) }}
-              </span>
-            </td>
-            <td class="remote-hosts-actions-col">
-              <div class="remote-host-row-actions">
+              <span class="entity-card-sub" :title="device.address">{{ device.address }}</span>
+            </span>
+          </button>
+          <div class="entity-card-actions">
+            <AppSpinner v-if="switchingDeviceId === device.id" class="entity-card-spinner" />
+            <DropdownMenuRoot v-if="hasRowMenu(device)" :modal="false">
+              <DropdownMenuTrigger as-child>
                 <button
-                  v-if="device.canSwitch"
                   type="button"
-                  class="remote-text-link"
+                  class="icon-button entity-card-more"
                   :disabled="switchingDeviceId === device.id"
-                  @click="switchToDevice(device)"
+                  :aria-label="t('peers.manageDevice', { name: device.label })"
+                  :title="t('peers.manageDevice', { name: device.label })"
+                  @click.stop
                 >
-                  {{ t("remote.switchAction") }}
+                  <AppIcon name="more" />
                 </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent
+                  class="room-switcher-menu"
+                  :aria-label="t('peers.manageDevice', { name: device.label })"
+                  side="bottom"
+                  align="end"
+                  :side-offset="4"
+                  :collision-padding="12"
+                >
+                  <DropdownMenuItem
+                    v-if="device.peer && device.peer.status !== 'authorized'"
+                    class="room-menu-action"
+                    @select="peerSwitcher.openPairing(device.peer, false)"
+                  >
+                    <AppIcon name="refresh" />{{ t("peers.rePair") }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    v-if="device.canRename"
+                    class="room-menu-action"
+                    @select="startRename(device)"
+                  >
+                    <AppIcon name="edit" />{{ t("peers.renameShort") }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    v-if="device.canRemove"
+                    class="room-menu-action room-menu-danger"
+                    :disabled="device.removeDisabled"
+                    @select="startRemove(device)"
+                  >
+                    <AppIcon name="trash" />{{ t("peers.removeShort") }}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
+          </div>
+        </li>
+      </ul>
+      <p v-if="deviceActionError" class="field-error" role="alert">{{ deviceActionError }}</p>
+    </div>
+  </section>
+
+  <SettingsCard v-else :title="t('peers.hostsTitle')" :section-id="sectionId">
+    <template #actions>
+      <AppButton v-if="canAddDevice" variant="primary" :disabled="loading" @click="openAddDevice">
+        <template #icon><AppIcon name="plus" /></template>
+        {{ t("peers.add") }}
+      </AppButton>
+    </template>
+
+    <div class="remote-hosts-body">
+      <AppLoading v-if="loading && unifiedDevices.length === 0">{{
+        t("common.loading")
+      }}</AppLoading>
+      <div v-else-if="loadError" class="remote-hosts-error" role="alert">
+        <p class="field-error">{{ translateMessage(loadError) }}</p>
+        <button type="button" class="remote-text-link" @click="loadPeers">
+          {{ t("common.retry") }}
+        </button>
+      </div>
+      <p v-else-if="unifiedDevices.length === 0" class="remote-hosts-empty">
+        {{ t("peers.noSavedHosts") }}
+      </p>
+      <ul v-else class="entity-card-list" :aria-label="t('peers.hostsTitle')">
+        <li
+          v-for="device in unifiedDevices"
+          :key="device.id"
+          class="entity-card"
+          :class="{ 'is-active': device.isCurrent }"
+          :aria-current="device.isCurrent ? 'true' : undefined"
+        >
+          <button
+            type="button"
+            class="entity-card-select"
+            :class="{ 'is-static': !device.canSwitch }"
+            :disabled="Boolean(switchingDeviceId)"
+            @click="handleDeviceRowClick(device)"
+          >
+            <AppIcon
+              :name="device.mode === 'local' ? 'monitor' : 'monitor-cloud'"
+              class="entity-card-icon"
+            />
+            <span class="entity-card-meta">
+              <span class="entity-card-name-row">
+                <span class="entity-card-name" :title="device.label">{{ device.label }}</span>
+                <span v-if="showModeBadge" class="entity-mode-badge">{{
+                  modeLabel(device.mode)
+                }}</span>
+                <span
+                  v-if="isLocalHostManager && device.peer"
+                  class="host-status-badge"
+                  :data-status="device.peer.status"
+                >
+                  {{ t(`peers.${device.peer.status}`) }}
+                </span>
+              </span>
+              <span class="entity-card-sub" :title="device.address">{{ device.address }}</span>
+            </span>
+          </button>
+          <div class="entity-card-actions">
+            <AppSpinner v-if="switchingDeviceId === device.id" class="entity-card-spinner" />
+            <DropdownMenuRoot v-if="hasRowMenu(device)" :modal="false">
+              <DropdownMenuTrigger as-child>
                 <button
-                  v-if="device.peer && device.peer.status !== 'authorized'"
                   type="button"
-                  class="remote-text-link"
-                  @click="peerSwitcher.openPairing(device.peer, false)"
+                  class="icon-button entity-card-more"
+                  :disabled="switchingDeviceId === device.id"
+                  :aria-label="t('peers.manageDevice', { name: device.label })"
+                  :title="t('peers.manageDevice', { name: device.label })"
+                  @click.stop
                 >
-                  {{ t("peers.rePair") }}
+                  <AppIcon name="more" />
                 </button>
-                <button
-                  v-if="device.canRename"
-                  type="button"
-                  class="remote-text-link"
-                  @click="startRename(device)"
+              </DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent
+                  class="room-switcher-menu"
+                  :aria-label="t('peers.manageDevice', { name: device.label })"
+                  side="bottom"
+                  align="end"
+                  :side-offset="4"
+                  :collision-padding="12"
                 >
-                  {{ t("peers.renameShort") }}
-                </button>
-                <button
-                  v-if="device.canRemove"
-                  type="button"
-                  class="remote-text-link remote-text-link-danger"
-                  :disabled="device.removeDisabled"
-                  :title="device.removeDisabled ? t('peers.cannotRemoveActive') : undefined"
-                  @click="startRemove(device)"
-                >
-                  {{ t("peers.removeShort") }}
-                </button>
-              </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+                  <DropdownMenuItem
+                    v-if="device.peer && device.peer.status !== 'authorized'"
+                    class="room-menu-action"
+                    @select="peerSwitcher.openPairing(device.peer, false)"
+                  >
+                    <AppIcon name="refresh" />{{ t("peers.rePair") }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    v-if="device.canRename"
+                    class="room-menu-action"
+                    @select="startRename(device)"
+                  >
+                    <AppIcon name="edit" />{{ t("peers.renameShort") }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    v-if="device.canRemove"
+                    class="room-menu-action room-menu-danger"
+                    :disabled="device.removeDisabled"
+                    @select="startRemove(device)"
+                  >
+                    <AppIcon name="trash" />{{ t("peers.removeShort") }}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
+          </div>
+        </li>
+      </ul>
       <p v-if="deviceActionError" class="field-error" role="alert">{{ deviceActionError }}</p>
     </div>
   </SettingsCard>
@@ -199,7 +310,6 @@
           spellcheck="false"
           @input="clientAddError = null"
         />
-        <p class="remote-hosts-description">{{ t("peers.clientAddWebHint") }}</p>
       </div>
       <div class="setup-field">
         <label for="client-add-host-label">{{ t("peers.optionalName") }}</label>
@@ -230,6 +340,13 @@
 </template>
 
 <script setup lang="ts">
+  import {
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal,
+    DropdownMenuRoot,
+    DropdownMenuTrigger,
+  } from "reka-ui";
   import { computed, onScopeDispose, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import { useRouter } from "vue-router";
@@ -239,15 +356,21 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
   import AppLoading from "@/components/AppLoading.vue";
+  import AppSpinner from "@/components/AppSpinner.vue";
   import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import { buildAuthorizedTarget, verifyRemoteAccess } from "@/domains/remote/remoteNavigation";
   import { parseClientHostInput } from "@/domains/settings/remoteHostValidation";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import { describeApiError } from "@/services/api";
-  import { getAndroidShellInfo } from "@/services/capacitorShell";
+  import {
+    canManageAndroidGatewaysInline,
+    getAndroidShellInfo,
+    renameAndroidGateway,
+  } from "@/services/capacitorShell";
   import { activePeer, useRemoteContext } from "@/services/remoteContext";
   import {
+    checkPeerAccess,
     listPeerDirectory,
     renamePeer,
     type RemotePeerTargetView,
@@ -257,19 +380,29 @@
   interface UnifiedDeviceRow {
     id: string;
     label: string;
-    mode: "lan" | "gate";
+    mode: "local" | "lan" | "gate";
     address: string;
     isCurrent: boolean;
     canSwitch: boolean;
     canRename: boolean;
     canRemove: boolean;
     removeDisabled: boolean;
-    source: "local-peer" | "web-gate" | "web-lan";
+    source: "local-self" | "local-peer" | "web-gate" | "web-lan";
     peer?: RemotePeerTargetView;
     instanceId?: string;
+    androidGatewayId?: string;
   }
 
-  defineProps<{ sectionId: string }>();
+  const props = withDefaults(
+    defineProps<{
+      sectionId?: string;
+      standalone?: boolean;
+    }>(),
+    {
+      sectionId: "settings-remote-hosts",
+      standalone: false,
+    },
+  );
   const { t } = useI18n();
   const router = useRouter();
   const remote = useRemoteContext();
@@ -277,12 +410,17 @@
   const toasts = useToastsStore();
 
   const isLocalHostManager = computed(() => peerSwitcher.available.value);
+  const canAddDevice = computed(
+    () => isLocalHostManager.value || remote.accessMode.value === "gate",
+  );
+  const showModeBadge = computed(() => isLocalHostManager.value);
 
   const targets = ref<RemotePeerTargetView[]>([]);
   const loading = ref(false);
   const loadError = ref<MessageDescriptor | null>(null);
   const deviceActionError = ref<string | null>(null);
   const switchingDeviceId = ref<string | null>(null);
+  const androidShellVersion = ref(0);
 
   const renamingDevice = ref<UnifiedDeviceRow | null>(null);
   const renameDraft = ref("");
@@ -300,6 +438,7 @@
   const clientAddError = ref<string | null>(null);
 
   let activeRequest: AbortController | undefined;
+  const switchController = new AbortController();
 
   function formatPeerAddress(peer: RemotePeerTargetView): string {
     if (peer.mode === "gate" && peer.instanceId) {
@@ -308,21 +447,53 @@
     return peer.baseUrl;
   }
 
+  function modeLabel(mode: UnifiedDeviceRow["mode"]): string {
+    return mode === "local" ? t("peers.localTag") : t(`remoteAccess.source.${mode}`);
+  }
+
+  function hasRowMenu(device: UnifiedDeviceRow): boolean {
+    return (
+      device.canRename ||
+      device.canRemove ||
+      Boolean(device.peer && device.peer.status !== "authorized")
+    );
+  }
+
   const unifiedDevices = computed<UnifiedDeviceRow[]>(() => {
+    void androidShellVersion.value;
     if (isLocalHostManager.value) {
-      return targets.value.map((peer) => ({
-        id: peer.targetId,
-        label: peer.label,
-        mode: peer.mode,
-        address: formatPeerAddress(peer),
-        isCurrent: peer.targetId === activePeer.value?.targetId,
-        canSwitch: false,
-        canRename: true,
-        canRemove: true,
-        removeDisabled: false,
-        source: "local-peer",
-        peer,
-      }));
+      const peerRows: UnifiedDeviceRow[] = targets.value.map((peer) => {
+        const isCurrent = peer.targetId === activePeer.value?.targetId;
+        return {
+          id: peer.targetId,
+          label: peer.label,
+          mode: peer.mode,
+          address: formatPeerAddress(peer),
+          isCurrent,
+          canSwitch: !isCurrent,
+          canRename: true,
+          canRemove: true,
+          removeDisabled: isCurrent,
+          source: "local-peer",
+          peer,
+        };
+      });
+      if (!props.standalone) {
+        return peerRows;
+      }
+      const localSelf: UnifiedDeviceRow = {
+        id: "__local__",
+        label: peerSwitcher.localLabel.value || t("peers.local"),
+        mode: "local",
+        address: t("peers.local"),
+        isCurrent: !activePeer.value,
+        canSwitch: Boolean(activePeer.value),
+        canRename: false,
+        canRemove: false,
+        removeDisabled: true,
+        source: "local-self",
+      };
+      return [localSelf, ...peerRows];
     }
 
     const origin = typeof window !== "undefined" ? window.location.origin : "";
@@ -360,10 +531,11 @@
         address: origin,
         isCurrent: true,
         canSwitch: false,
-        canRename: false,
-        canRemove: false,
+        canRename: true,
+        canRemove: true,
         removeDisabled: true,
         source: "web-lan",
+        androidGatewayId: shellGateway?.id,
       },
     ];
   });
@@ -434,11 +606,60 @@
     }
   }
 
-  async function switchToDevice(device: UnifiedDeviceRow): Promise<void> {
+  async function switchLocalPeer(peer: RemotePeerTargetView): Promise<void> {
+    switchingDeviceId.value = peer.targetId;
     deviceActionError.value = null;
+    const { signal } = switchController;
+    try {
+      const { state, target } = await checkPeerAccess(peer.targetId, signal);
+      if (signal.aborted) {
+        return;
+      }
+      if (state === "offline") {
+        toasts.error({ key: "remote.offlineNotice", params: { instanceId: peer.label } });
+        return;
+      }
+      if (state === "authorized") {
+        peerSwitcher.select(target);
+      } else {
+        peerSwitcher.openPairing(target, false);
+      }
+    } catch (caught) {
+      if (!signal.aborted) {
+        const described = describeApiError(caught, "peers.failed");
+        deviceActionError.value = translateMessage(described);
+        toasts.error(described);
+      }
+    } finally {
+      if (switchingDeviceId.value === peer.targetId) {
+        switchingDeviceId.value = null;
+      }
+    }
+  }
+
+  async function switchToDevice(device: UnifiedDeviceRow): Promise<void> {
+    if (!device.canSwitch || switchingDeviceId.value) {
+      return;
+    }
+    deviceActionError.value = null;
+    if (device.source === "local-self") {
+      peerSwitcher.select(undefined);
+      return;
+    }
+    if (device.source === "local-peer" && device.peer) {
+      await switchLocalPeer(device.peer);
+      return;
+    }
     if (device.source === "web-gate" && device.instanceId) {
       await switchWebGateInstance(device.instanceId, device.label);
     }
+  }
+
+  function handleDeviceRowClick(device: UnifiedDeviceRow): void {
+    if (!device.canSwitch || switchingDeviceId.value) {
+      return;
+    }
+    void switchToDevice(device);
   }
 
   async function submitClientAdd(): Promise<void> {
@@ -511,6 +732,16 @@
         peerSwitcher.notifyPeersChanged();
       } else if (target.source === "web-gate" && target.instanceId) {
         remote.rememberInstance(target.instanceId, nextLabel);
+      } else if (target.source === "web-lan") {
+        if (target.androidGatewayId && canManageAndroidGatewaysInline()) {
+          const result = renameAndroidGateway(target.androidGatewayId, nextLabel);
+          if (!result.ok) {
+            renameError.value = { key: "peers.failed" };
+            return;
+          }
+          androidShellVersion.value++;
+        }
+        remote.renameLanLabel(nextLabel);
       }
       renamingDevice.value = null;
       toasts.success({ key: "peers.renamed" });
@@ -568,26 +799,33 @@
 
   onScopeDispose(() => {
     activeRequest?.abort();
+    switchController.abort();
   });
 </script>
 
 <style scoped>
-  .hosts-count-badge {
-    display: inline-flex;
+  .remote-hosts-standalone {
+    display: grid;
+    gap: 12px;
+    outline: none;
+  }
+  .entity-section-header {
+    display: flex;
     align-items: center;
-    padding: 1px 6px;
-    border-radius: 4px;
-    background: hsl(var(--muted));
-    color: hsl(var(--muted-foreground));
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .entity-section-title {
+    margin: 0;
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
-    font-weight: 500;
+    font-weight: 600;
+    color: hsl(var(--muted-foreground));
   }
   .remote-hosts-body {
     display: grid;
     gap: 10px;
   }
-  .remote-hosts-description,
   .remote-hosts-empty {
     margin: 0;
     color: hsl(var(--muted-foreground));
@@ -603,57 +841,104 @@
   .remote-hosts-error .field-error {
     margin: 0;
   }
-  .remote-hosts-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
+  .entity-card-list {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
-  .remote-hosts-table th,
-  .remote-hosts-table td {
-    padding: 9px 8px;
-    text-align: left;
-    vertical-align: middle;
-  }
-  .remote-hosts-table th:first-child,
-  .remote-hosts-table td:first-child {
-    padding-inline-start: 0;
-  }
-  .remote-hosts-table th:last-child,
-  .remote-hosts-table td:last-child {
-    padding-inline-end: 0;
-  }
-  .remote-hosts-table th {
-    color: hsl(var(--muted-foreground));
-    font-weight: 400;
-  }
-  .remote-hosts-table tbody tr {
-    border-top: 1px solid hsl(var(--border));
-  }
-  .remote-hosts-table tbody tr:hover {
-    background: hsl(var(--muted) / 0.45);
-  }
-  .remote-host-name-cell {
+  .entity-card {
     display: flex;
     align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 10px;
+    background: hsl(var(--card));
+    box-shadow: 0 1px 2px rgb(15 23 42 / 0.05);
+    transition:
+      border-color 120ms ease,
+      background-color 120ms ease;
+  }
+  .entity-card:hover {
+    border-color: hsl(var(--muted-foreground) / 0.4);
+  }
+  .entity-card.is-active {
+    border-color: hsl(var(--primary) / 0.6);
+    background: var(--selection-background);
+  }
+  .entity-card-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 46px;
+    padding: 4px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+  }
+  .entity-card-select.is-static {
+    cursor: default;
+  }
+  .entity-card-select:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 1px;
+  }
+  .entity-card-icon {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    color: hsl(var(--muted-foreground));
+  }
+  .entity-card.is-active .entity-card-icon {
+    color: hsl(var(--primary));
+  }
+  .entity-card-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+  }
+  .entity-card-name-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
     min-width: 0;
   }
-  .remote-host-name {
-    font-weight: 500;
+  .entity-card-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 600;
     color: hsl(var(--foreground));
-    overflow-wrap: anywhere;
   }
-  .remote-host-address {
-    color: hsl(var(--muted-foreground));
+  .entity-card.is-active .entity-card-name {
+    color: hsl(var(--primary));
+  }
+  .entity-card-sub {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    overflow-wrap: anywhere;
+    color: hsl(var(--muted-foreground));
   }
-  .host-mode-badge {
+  .entity-mode-badge {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 44px;
+    flex: none;
+    min-width: 40px;
     padding: 1px 6px;
     border-radius: 4px;
     background: hsl(var(--primary) / 0.1);
@@ -663,21 +948,10 @@
     font-weight: 500;
     white-space: nowrap;
   }
-  .host-current-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: hsl(var(--primary) / 0.14);
-    color: hsl(var(--primary));
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
-    font-weight: 500;
-    white-space: nowrap;
-  }
   .host-status-badge {
     display: inline-flex;
     align-items: center;
+    flex: none;
     padding: 1px 6px;
     border-radius: 4px;
     background: hsl(var(--muted));
@@ -695,15 +969,24 @@
     background: hsl(var(--warning) / 0.16);
     color: hsl(var(--warning));
   }
-  .remote-hosts-actions-col {
-    text-align: right !important;
-    white-space: nowrap;
-  }
-  .remote-host-row-actions {
+  .entity-card-actions {
     display: inline-flex;
     align-items: center;
-    justify-content: flex-end;
-    gap: 10px;
+    gap: 4px;
+    flex: none;
+  }
+  .entity-card-spinner {
+    width: 14px;
+    height: 14px;
+  }
+  .entity-card-more {
+    width: 34px;
+    height: 34px;
+    color: hsl(var(--muted-foreground));
+  }
+  .entity-card-more :deep(svg) {
+    width: 17px;
+    height: 17px;
   }
   .remote-text-link {
     display: inline-flex;
@@ -726,62 +1009,5 @@
   .remote-text-link:disabled {
     opacity: 0.4;
     cursor: not-allowed;
-  }
-  .remote-text-link-danger {
-    color: hsl(var(--destructive));
-  }
-  .remote-text-link-danger:hover:not(:disabled) {
-    background: hsl(var(--destructive) / 0.1);
-  }
-  @media (hover: none), (pointer: coarse) {
-    .remote-text-link {
-      min-height: 38px;
-      padding: 6px 8px;
-      margin-inline: -8px;
-    }
-  }
-  @media (max-width: 720px) {
-    .remote-hosts-table,
-    .remote-hosts-table tbody {
-      display: block;
-      width: 100%;
-    }
-    .remote-hosts-table thead {
-      display: none;
-    }
-    .remote-hosts-table tbody tr {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 6px 12px;
-      padding: 12px 0;
-    }
-    .remote-hosts-table td {
-      display: block;
-      padding: 0;
-    }
-    .remote-hosts-table td:nth-child(1) {
-      grid-column: 1;
-      display: flex;
-    }
-    .remote-hosts-table td:nth-child(2) {
-      grid-column: 2;
-      justify-self: end;
-    }
-    .remote-hosts-table td[data-label] {
-      grid-column: 1 / -1;
-    }
-    .remote-hosts-table td[data-label]::before {
-      content: attr(data-label) ": ";
-      color: hsl(var(--muted-foreground));
-    }
-    .remote-hosts-actions-col {
-      grid-column: 1 / -1;
-      text-align: left !important;
-      padding-top: 2px;
-    }
-    .remote-host-row-actions {
-      justify-content: flex-start;
-      gap: 14px;
-    }
   }
 </style>

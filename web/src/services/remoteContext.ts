@@ -38,6 +38,7 @@ type RevokedListener = (code: RemoteRevocationCode) => void;
 
 const KNOWN_INSTANCES_STORAGE_KEY = "conflua:remote:instances";
 const CURRENT_INSTANCE_STORAGE_KEY = "conflua:remote:current-instance";
+const LAN_LABEL_STORAGE_KEY = "conflua:remote:lan-label";
 const MAX_KNOWN_INSTANCES = 20;
 
 export type AccessMode = "local" | "gate" | "lan";
@@ -232,6 +233,31 @@ function writeCurrentInstanceToStorage(id: string | undefined): void {
   }
 }
 
+function readStoredLanLabel(): string | undefined {
+  const storage = safeStorage();
+  if (!storage) {
+    return undefined;
+  }
+  try {
+    const raw = storage.getItem(LAN_LABEL_STORAGE_KEY);
+    return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeStoredLanLabel(label: string): void {
+  const storage = safeStorage();
+  if (!storage) {
+    return;
+  }
+  try {
+    storage.setItem(LAN_LABEL_STORAGE_KEY, label);
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
 export function rememberInstance(id: string, label?: string): boolean {
   const normalized = normalizeInstanceId(id);
   if (!normalized) {
@@ -309,9 +335,19 @@ export function enableLanMode(id: string, label?: string): void {
   selectDesktopPeer(undefined);
   accessMode.value = "lan";
   instanceId.value = id;
-  lanLabel.value = label;
+  lanLabel.value = readStoredLanLabel() || label;
   sessionGeneration++;
   authState.value = "unknown";
+}
+
+export function renameLanLabel(label: string): boolean {
+  const trimmed = label.trim();
+  if (!trimmed) {
+    return false;
+  }
+  lanLabel.value = trimmed;
+  writeStoredLanLabel(trimmed);
+  return true;
 }
 
 export function isRemoteAuthorized(): boolean {
@@ -554,6 +590,7 @@ export function useRemoteContext() {
     selectInstance,
     rememberInstance,
     forgetInstance,
+    renameLanLabel,
     markAuthorized,
     markUnpaired,
     markOffline,

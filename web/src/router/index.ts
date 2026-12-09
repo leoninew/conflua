@@ -7,6 +7,7 @@ import {
   type RouterHistory,
 } from "vue-router";
 
+import ConnectionsPage from "@/domains/remote/ConnectionsPage.vue";
 import InstancePickerView from "@/domains/remote/InstancePickerView.vue";
 import PairingView from "@/domains/remote/PairingView.vue";
 import {
@@ -43,6 +44,11 @@ export const routes: RouteRecordRaw[] = [
     path: "/preferences",
     name: "preferences",
     component: SettingsPage,
+  },
+  {
+    path: "/connections",
+    name: "connections",
+    component: ConnectionsPage,
   },
   {
     path: "/",
@@ -109,7 +115,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
         remote.selectInstance(rawInstance);
       }
     } else {
-      if (to.name === "remote-picker") {
+      if (to.name === "remote-picker" || to.name === "connections") {
         return true;
       }
       const activeId = remote.instanceId.value;
@@ -131,7 +137,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
 
     const targetInstanceId = remote.instanceId.value!;
 
-    if (to.name === "remote-picker") {
+    if (to.name === "remote-picker" || to.name === "connections") {
       return true;
     }
 
@@ -179,7 +185,12 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
       return;
     }
     const current = appRouter.currentRoute.value;
-    if (!current.name || current.name === "remote-pair" || current.name === "remote-picker") {
+    if (
+      !current.name ||
+      current.name === "remote-pair" ||
+      current.name === "remote-picker" ||
+      current.name === "connections"
+    ) {
       return;
     }
     const activeId = getActiveInstanceId();

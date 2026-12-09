@@ -54,6 +54,9 @@ export default {
   },
   peers: {
     switcher: "Switch device",
+    connectionsTitle: "Connections",
+    savedDevices: "Saved devices",
+    manageDevice: "Manage device: {name}",
     local: "This PC",
     localTag: "Local",
     backLocal: "Return to this PC",

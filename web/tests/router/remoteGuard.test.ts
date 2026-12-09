@@ -4,6 +4,7 @@ import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from "ax
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryHistory } from "vue-router";
 
+vi.mock("@/domains/remote/ConnectionsPage.vue", () => ({ default: {} }));
 vi.mock("@/domains/remote/InstancePickerView.vue", () => ({ default: {} }));
 vi.mock("@/domains/remote/PairingView.vue", () => ({ default: {} }));
 vi.mock("@/domains/room/RoomPage.vue", () => ({ default: {} }));
@@ -240,5 +241,43 @@ describe("remote router guard", () => {
       "/channel/0SD1234567890?instance=pc-home-01",
     );
     expect(axios.AxiosHeaders).toBeDefined();
+  });
+
+  it("allows /connections in unpaired Gate, empty-instance Gate, unpaired LAN, and stays on revocation", async () => {
+    // 1) Unpaired Gate instance can still open /connections without being bounced to /remote/pair
+    enableRemoteMode("pc-offline-01");
+    adapterMock.mockResolvedValue(mockResponse({ state: "offline", instanceId: "pc-offline-01" }));
+    const gateRouter = createAppRouter(createMemoryHistory());
+    await gateRouter.push("/connections");
+    expect(gateRouter.currentRoute.value.name).toBe("connections");
+
+    // Revocation while already on /connections keeps the user on /connections
+    notifyRemoteRevoked("grant_revoked");
+    await Promise.resolve();
+    expect(gateRouter.currentRoute.value.name).toBe("connections");
+
+    // 2) Gate with no active instance can also open /connections directly
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    adapterMock.mockReset();
+    adapterMock
+      .mockResolvedValueOnce(mockResponse({ state: "unpaired" }))
+      .mockResolvedValueOnce(mockResponse({}, 200));
+    const emptyGateRouter = createAppRouter(createMemoryHistory());
+    await emptyGateRouter.push("/connections");
+    expect(emptyGateRouter.currentRoute.value.name).toBe("connections");
+
+    // 3) Unpaired LAN can open /connections directly
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    adapterMock.mockReset();
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
+      config.url === "/lan/access"
+        ? mockResponse({ mode: "lan", instanceId: "pc-lan-01", state: "unpaired", label: "Desk" })
+        : mockResponse({}, 404),
+    );
+    const lanRouter = createAppRouter(createMemoryHistory());
+    await lanRouter.push("/connections");
+    expect(lanRouter.currentRoute.value.name).toBe("connections");
   });
 });

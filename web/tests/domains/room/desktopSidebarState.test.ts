@@ -60,6 +60,15 @@ describe("desktopSidebarState", () => {
         mobile: true,
         desktopSidebarMounted: false,
         isSettingsRoute: false,
+        routeName: "connections",
+        hasDeviceSwitcher: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowHeaderDeviceSwitcher({
+        mobile: true,
+        desktopSidebarMounted: false,
+        isSettingsRoute: false,
         routeName: "channel",
         hasDeviceSwitcher: false,
       }),

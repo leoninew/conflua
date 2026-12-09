@@ -27,26 +27,6 @@ export function resolveAppMenuHostSwitchAction(ctx: HostSwitchContext): HostSwit
   return null;
 }
 
-export function resolveInitialStateEscapeActions(ctx: HostSwitchContext): HostSwitchAction[] {
-  if (ctx.hasActivePeer) {
-    return ["back-local"];
-  }
-  if (ctx.isAndroidShell) {
-    return ctx.accessMode === "gate" ? ["gate-dialog", "android-gateway"] : ["android-gateway"];
-  }
-  if (ctx.accessMode === "gate") {
-    return ["gate-dialog"];
-  }
-  if (ctx.accessMode === "lan" && ctx.canRunWorkspaceSession) {
-    return ["web-gateway-settings"];
-  }
-  return [];
-}
-
-export function resolveInitialStateEscapeAction(ctx: HostSwitchContext): HostSwitchAction | null {
-  return resolveInitialStateEscapeActions(ctx)[0] ?? null;
-}
-
 export function executeHostSwitchAction(
   action: HostSwitchAction,
   handlers: {

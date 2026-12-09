@@ -196,12 +196,6 @@
         gap: 14px;
       }
 
-      .section-note {
-        margin: 0;
-        font-size: 13px;
-        color: var(--muted);
-      }
-
       .offline-banner {
         display: grid;
         gap: 12px;
@@ -542,20 +536,6 @@
         height: 15px;
       }
 
-      .footer-actions {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        padding-top: 4px;
-      }
-
-      .version-meta {
-        font-size: 12px;
-        color: var(--muted);
-      }
-
       .field {
         display: grid;
         gap: 6px;
@@ -706,10 +686,6 @@
         </button>
       </div>
 
-      <p id="list-subtitle" class="section-note">
-        网关是连接通路（公网 HTTPS 地址或局域网直连地址）。点击即可切换，无需配对。
-      </p>
-
       <div class="section-header">
         <h2 id="list-heading" class="section-title">已保存网关</h2>
         <button id="btn-list-add" type="button" class="btn btn-primary btn-sm">
@@ -722,19 +698,11 @@
       </div>
 
       <div id="gateway-list" class="gateway-list" role="list"></div>
-
-      <footer class="footer-actions">
-        <button id="btn-restore-default" type="button" class="btn btn-sm hidden">恢复默认公网网关</button>
-        <span id="version-meta" class="version-meta"></span>
-      </footer>
     </main>
 
     <div id="modal-add" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="add-title">
       <form id="add-form" class="modal-card" novalidate>
         <h2 id="add-title" class="modal-title">添加网关</h2>
-        <p id="add-subtitle" class="modal-body">
-          录入公网 HTTPS 网关地址或局域网直连地址；具体设备请在进入网关后的「已连接设备」中添加。
-        </p>
 
         <div class="field">
           <label id="label-origin" for="input-origin">网关地址</label>
@@ -812,12 +780,10 @@
             titleOffline: "无法连接网关",
             back: "返回",
             addGateway: "添加网关",
-            listSubtitle: "网关是连接通路（公网 HTTPS 地址或局域网直连地址）。点击即可切换，无需配对。",
             listHeading: "已保存网关",
             offlineTitle: "当前网关暂时无法连接",
             offlineRetry: "重试连接",
             offlineRetryPerm: "授予权限并重试",
-            restoreDefault: "恢复默认公网网关",
             publicTag: "公网",
             lanTag: "局域网",
             connecting: "连接中…",
@@ -825,7 +791,6 @@
             rename: "重命名",
             delete: "删除",
             activeCannotDelete: "当前正在使用的网关不可删除",
-            addSubtitle: "录入公网 HTTPS 网关地址或局域网直连地址；具体设备请在进入网关后的「已连接设备」中添加。",
             labelOrigin: "网关地址",
             originPlaceholder: "https://conflua.preflite.cn 或 http://192.168.1.20:9082",
             originHint: "公网地址必须使用 https://；明文 http:// 仅支持局域网私网地址、localhost 或 .local。",
@@ -851,12 +816,10 @@
             titleOffline: "Gateway Unavailable",
             back: "Back",
             addGateway: "Add Gateway",
-            listSubtitle: "Gateways are connection routes (public HTTPS or local LAN address). Tap to switch without pairing.",
             listHeading: "Saved Gateways",
             offlineTitle: "Unable to connect to current gateway",
             offlineRetry: "Retry",
             offlineRetryPerm: "Grant Permission & Retry",
-            restoreDefault: "Restore Default Public Gateway",
             publicTag: "Public",
             lanTag: "LAN",
             connecting: "Connecting…",
@@ -864,7 +827,6 @@
             rename: "Rename",
             delete: "Remove",
             activeCannotDelete: "The active gateway cannot be removed",
-            addSubtitle: "Enter a public HTTPS gateway or local LAN address. Add specific devices inside Connected Devices after opening the gateway.",
             labelOrigin: "Gateway Address",
             originPlaceholder: "https://conflua.preflite.cn or http://192.168.1.20:9082",
             originHint: "Public gateways require https://. Cleartext http:// is restricted to private LAN IPs, localhost, or .local.",
@@ -890,10 +852,8 @@
           isOffline: false,
           reason: "",
           permissionDenied: false,
-          appVersion: "1.0",
           theme: "system",
           locale: "zh-CN",
-          defaultGatewayOrigin: "https://conflua.preflite.cn",
           activeGatewayId: "",
           activeOrigin: "",
           activeLabel: "",
@@ -982,11 +942,8 @@
           $("offline-title").textContent = t("offlineTitle");
           $("btn-retry").textContent = state.permissionDenied ? t("offlineRetryPerm") : t("offlineRetry");
           $("btn-offline-add").textContent = t("addGateway");
-          $("list-subtitle").textContent = t("listSubtitle");
           $("list-heading").textContent = t("listHeading");
-          $("btn-restore-default").textContent = t("restoreDefault");
           $("add-title").textContent = t("titleAdd");
-          $("add-subtitle").textContent = t("addSubtitle");
           $("label-origin").textContent = t("labelOrigin");
           $("input-origin").placeholder = t("originPlaceholder");
           $("origin-hint").textContent = t("originHint");
@@ -1002,7 +959,6 @@
           $("delete-title").textContent = t("deleteTitle");
           $("btn-delete-cancel").textContent = t("cancel");
           $("btn-delete-confirm").textContent = t("confirmDelete");
-          $("version-meta").textContent = "Conflua Android v" + state.appVersion;
         }
 
         function renderHeader() {
@@ -1071,9 +1027,7 @@
           const container = $("gateway-list");
           container.textContent = "";
 
-          let hasDefault = false;
           for (const gw of state.gateways) {
-            if (gw.origin === state.defaultGatewayOrigin) hasDefault = true;
             const active = gw.id === state.activeGatewayId;
             const isSwitching = state.switchingId === gw.id;
             const isMenuOpen = state.openMenuId === gw.id;
@@ -1203,9 +1157,6 @@
             card.appendChild(menuWrap);
             container.appendChild(card);
           }
-
-          const showRestore = !hasDefault || state.activeOrigin !== state.defaultGatewayOrigin;
-          $("btn-restore-default").classList.toggle("hidden", !showRestore);
         }
 
         function renderPreview() {
@@ -1326,11 +1277,6 @@
 
         $("btn-close").addEventListener("click", () => sendAction("/cancel"));
         $("btn-retry").addEventListener("click", () => sendAction("/retry"));
-        $("btn-restore-default").addEventListener("click", () => {
-          state.switchError = null;
-          renderSwitchErrorBanner();
-          sendAction("/restore", { connect: "1" });
-        });
         $("btn-switch-error-close").addEventListener("click", () => {
           state.switchError = null;
           renderSwitchErrorBanner();
@@ -1373,8 +1319,6 @@
           state.isOffline = payload.mode === "offline";
           state.reason = payload.reason || "";
           state.permissionDenied = Boolean(payload.permissionDenied);
-          state.appVersion = payload.appVersion || "1.0";
-          state.defaultGatewayOrigin = payload.defaultGatewayOrigin || "https://conflua.preflite.cn";
           state.activeGatewayId = payload.activeGatewayId || "";
           state.activeOrigin = payload.activeOrigin || "";
           state.activeLabel = payload.activeLabel || "";

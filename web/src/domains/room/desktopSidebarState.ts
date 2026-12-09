@@ -19,7 +19,12 @@ export interface HeaderDeviceSwitcherContext {
 }
 
 export function shouldShowHeaderDeviceSwitcher(ctx: HeaderDeviceSwitcherContext): boolean {
-  if (ctx.isSettingsRoute || ctx.routeName === "remote-picker" || !ctx.hasDeviceSwitcher) {
+  if (
+    ctx.isSettingsRoute ||
+    ctx.routeName === "connections" ||
+    ctx.routeName === "remote-picker" ||
+    !ctx.hasDeviceSwitcher
+  ) {
     return false;
   }
   if (ctx.mobile) {

@@ -47,6 +47,9 @@ export default {
   },
   peers: {
     switcher: "切换设备",
+    connectionsTitle: "连接管理",
+    savedDevices: "已保存设备",
+    manageDevice: "管理设备：{name}",
     local: "本机",
     localTag: "本机",
     backLocal: "切回本机",

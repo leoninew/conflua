@@ -1,11 +1,6 @@
 <template>
   <div class="remote-access" tabindex="-1">
     <SettingsCard :title="t('gateways.title')" :section-id="sectionId">
-      <template #titleSuffix>
-        <span v-if="gatewayCount > 0" class="gateways-count-badge">
-          {{ t("gateways.count", { count: gatewayCount }) }}
-        </span>
-      </template>
       <template #actions>
         <AppButton
           v-if="(isPcLocal && bridge.snapshot.value) || androidInline"
@@ -29,104 +24,104 @@
         <AppLoading v-if="!bridge.snapshot.value">{{ t("common.loading") }}</AppLoading>
         <template v-else>
           <section id="settings-remote-gate" class="remote-subblock" tabindex="-1">
-            <p class="remote-section-desc">{{ t("gateways.pcDescription") }}</p>
             <p v-if="!pcGateways.length" class="remote-empty-text">{{ t("gateways.empty") }}</p>
-            <table v-else class="gateways-table" :aria-label="t('gateways.title')">
-              <thead>
-                <tr>
-                  <th scope="col">{{ t("gateways.name") }}</th>
-                  <th scope="col">{{ t("gateways.addressColumn") }}</th>
-                  <th scope="col" class="gateways-actions-col">{{ t("remoteAccess.actions") }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="gw in pcGateways"
-                  :key="gw.id"
-                  :class="{ 'is-active-gateway': isPcGatewayActive(gw) }"
+            <ul v-else class="entity-card-list" :aria-label="t('gateways.title')">
+              <li
+                v-for="gw in pcGateways"
+                :key="gw.id"
+                class="entity-card entity-card-pc"
+                :class="{ 'is-active': isPcGatewayActive(gw) }"
+              >
+                <button
+                  type="button"
+                  class="entity-card-select"
+                  :class="{ 'is-static': isPcGatewayActive(gw) }"
+                  :disabled="busy"
+                  :aria-current="isPcGatewayActive(gw) ? 'true' : undefined"
+                  @click="!isPcGatewayActive(gw) && selectPcGateway(gw)"
                 >
-                  <td class="gateway-name-cell">
-                    <span class="gateway-name" :title="gw.label">{{ gw.label }}</span>
-                    <span
-                      v-if="isPcGatewayActive(gw)"
-                      class="access-status-badge"
-                      :data-status="bridge.snapshot.value.connectionStatus"
-                    >
-                      {{ t(`remoteAccess.status.${bridge.snapshot.value.connectionStatus}`) }}
-                    </span>
-                  </td>
-                  <td :data-label="t('gateways.addressColumn')" class="gateway-address-cell">
-                    <span class="gateway-address" :title="gw.url">{{ gw.url }}</span>
-                  </td>
-                  <td class="gateways-actions-col">
-                    <div class="gateway-row-actions">
-                      <RemoteLinkActions
-                        v-if="isPcGatewayActive(gw) && gateUrlForPairing"
-                        :url="gateUrlForPairing"
-                        :copied="copied === gateUrlForPairing"
-                        @copy="copyLink(gateUrlForPairing)"
-                      />
-                      <button
+                  <AppIcon name="globe" class="entity-card-icon" />
+                  <span class="entity-card-meta">
+                    <span class="entity-card-name-row">
+                      <span class="entity-card-name" :title="gw.label">{{ gw.label }}</span>
+                      <span
                         v-if="isPcGatewayActive(gw)"
-                        type="button"
-                        class="remote-text-link"
-                        :disabled="busy"
-                        @click="disablePcGateway"
+                        class="access-status-badge"
+                        :data-status="bridge.snapshot.value.connectionStatus"
                       >
-                        {{ t("gateways.disable") }}
-                      </button>
+                        {{ t(`remoteAccess.status.${bridge.snapshot.value.connectionStatus}`) }}
+                      </span>
+                    </span>
+                    <span class="entity-card-sub" :title="gw.url">{{ gw.url }}</span>
+                  </span>
+                </button>
+                <div class="entity-card-actions">
+                  <RemoteLinkActions
+                    v-if="isPcGatewayActive(gw) && gateUrlForPairing"
+                    :url="gateUrlForPairing"
+                    :copied="copied === gateUrlForPairing"
+                    @copy="copyLink(gateUrlForPairing)"
+                  />
+                  <button
+                    v-if="isPcGatewayActive(gw)"
+                    type="button"
+                    class="remote-text-link"
+                    :disabled="busy"
+                    @click.stop="disablePcGateway"
+                  >
+                    {{ t("gateways.disable") }}
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    class="remote-text-link"
+                    :disabled="busy"
+                    @click.stop="selectPcGateway(gw)"
+                  >
+                    {{ t("gateways.enable") }}
+                  </button>
+                  <DropdownMenuRoot :modal="false">
+                    <DropdownMenuTrigger as-child>
                       <button
-                        v-else
                         type="button"
-                        class="remote-text-link"
+                        class="icon-button entity-card-more"
                         :disabled="busy"
-                        @click="selectPcGateway(gw)"
+                        :aria-label="t('gateways.manage', { name: gw.label })"
+                        :title="t('gateways.manage', { name: gw.label })"
+                        @click.stop
                       >
-                        {{ t("gateways.enable") }}
+                        <AppIcon name="more" />
                       </button>
-                      <DropdownMenuRoot :modal="false">
-                        <DropdownMenuTrigger as-child>
-                          <button
-                            type="button"
-                            class="icon-button gateway-more-button"
-                            :disabled="busy"
-                            :aria-label="t('gateways.manage', { name: gw.label })"
-                            :title="t('gateways.manage', { name: gw.label })"
-                          >
-                            <AppIcon name="more" />
-                          </button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuPortal>
-                          <DropdownMenuContent
-                            class="room-switcher-menu"
-                            :aria-label="t('gateways.manage', { name: gw.label })"
-                            side="bottom"
-                            align="end"
-                            :side-offset="4"
-                            :collision-padding="12"
-                          >
-                            <DropdownMenuItem
-                              class="room-menu-action"
-                              :disabled="busy"
-                              @select="startRename({ id: gw.id, label: gw.label, source: 'pc' })"
-                            >
-                              <AppIcon name="edit" />{{ t("peers.renameShort") }}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              class="room-menu-action room-menu-danger"
-                              :disabled="busy || isPcGatewayActive(gw)"
-                              @select="startDelete({ id: gw.id, label: gw.label, source: 'pc' })"
-                            >
-                              <AppIcon name="trash" />{{ t("common.delete") }}
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenuPortal>
-                      </DropdownMenuRoot>
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuPortal>
+                      <DropdownMenuContent
+                        class="room-switcher-menu"
+                        :aria-label="t('gateways.manage', { name: gw.label })"
+                        side="bottom"
+                        align="end"
+                        :side-offset="4"
+                        :collision-padding="12"
+                      >
+                        <DropdownMenuItem
+                          class="room-menu-action"
+                          :disabled="busy"
+                          @select="startRename({ id: gw.id, label: gw.label, source: 'pc' })"
+                        >
+                          <AppIcon name="edit" />{{ t("peers.renameShort") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          class="room-menu-action room-menu-danger"
+                          :disabled="busy || isPcGatewayActive(gw)"
+                          @select="startDelete({ id: gw.id, label: gw.label, source: 'pc' })"
+                        >
+                          <AppIcon name="trash" />{{ t("common.delete") }}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenuPortal>
+                  </DropdownMenuRoot>
+                </div>
+              </li>
+            </ul>
             <p v-if="bridge.snapshot.value.lastError" class="field-error" role="alert">
               {{ bridge.snapshot.value.lastError }}
             </p>
@@ -198,87 +193,84 @@
         class="remote-section"
         tabindex="-1"
       >
-        <p class="remote-section-desc">{{ t("gateways.androidDescription") }}</p>
         <p v-if="!androidGateways.length" class="remote-empty-text">{{ t("gateways.empty") }}</p>
-        <table v-else class="gateways-table" :aria-label="t('gateways.title')">
-          <thead>
-            <tr>
-              <th scope="col">{{ t("gateways.name") }}</th>
-              <th scope="col">{{ t("gateways.addressColumn") }}</th>
-              <th scope="col" class="gateways-actions-col">{{ t("remoteAccess.actions") }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="gw in androidGateways"
-              :key="gw.id"
-              :class="{ 'is-active-gateway': isAndroidGatewayActive(gw) }"
+        <ul v-else class="entity-card-list" :aria-label="t('gateways.title')">
+          <li
+            v-for="gw in androidGateways"
+            :key="gw.id"
+            class="entity-card"
+            :class="{ 'is-active': isAndroidGatewayActive(gw) }"
+          >
+            <button
+              type="button"
+              class="entity-card-select"
+              :class="{ 'is-static': isAndroidGatewayActive(gw) }"
+              :disabled="busy || Boolean(pendingSwitch)"
               :aria-current="isAndroidGatewayActive(gw) ? 'true' : undefined"
+              @click="handleAndroidGatewayRowClick(gw)"
             >
-              <td class="gateway-name-cell">
-                <span class="gateway-name" :title="gw.label">{{ gw.label }}</span>
-              </td>
-              <td :data-label="t('gateways.addressColumn')" class="gateway-address-cell">
-                <span class="gateway-address" :title="gw.origin">{{ gw.origin }}</span>
-              </td>
-              <td class="gateways-actions-col">
-                <div class="gateway-row-actions">
+              <AppIcon
+                :name="gw.origin.startsWith('http://') ? 'monitor-cloud' : 'globe'"
+                class="entity-card-icon"
+              />
+              <span class="entity-card-meta">
+                <span class="entity-card-name-row">
+                  <span class="entity-card-name" :title="gw.label">{{ gw.label }}</span>
+                </span>
+                <span class="entity-card-sub" :title="gw.origin">{{ gw.origin }}</span>
+              </span>
+            </button>
+            <div class="entity-card-actions">
+              <span
+                v-if="pendingSwitch?.gatewayId === gw.id"
+                class="gateway-switching-indicator"
+                role="status"
+              >
+                <AppSpinner class="gateway-switching-spinner" />
+                <span>{{ t("gateways.switching") }}</span>
+              </span>
+              <DropdownMenuRoot :modal="false">
+                <DropdownMenuTrigger as-child>
                   <button
-                    v-if="!isAndroidGatewayActive(gw)"
                     type="button"
-                    class="remote-text-link"
+                    class="icon-button entity-card-more"
                     :disabled="busy || Boolean(pendingSwitch)"
-                    @click="selectAndroidGatewayItem(gw)"
+                    :aria-label="t('gateways.manage', { name: gw.label })"
+                    :title="t('gateways.manage', { name: gw.label })"
+                    @click.stop
                   >
-                    {{
-                      pendingSwitch?.gatewayId === gw.id
-                        ? t("gateways.switching")
-                        : t("remote.switchAction")
-                    }}
+                    <AppIcon name="more" />
                   </button>
-                  <DropdownMenuRoot :modal="false">
-                    <DropdownMenuTrigger as-child>
-                      <button
-                        type="button"
-                        class="icon-button gateway-more-button"
-                        :disabled="busy || Boolean(pendingSwitch)"
-                        :aria-label="t('gateways.manage', { name: gw.label })"
-                        :title="t('gateways.manage', { name: gw.label })"
-                      >
-                        <AppIcon name="more" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuPortal>
-                      <DropdownMenuContent
-                        class="room-switcher-menu"
-                        :aria-label="t('gateways.manage', { name: gw.label })"
-                        side="bottom"
-                        align="end"
-                        :side-offset="4"
-                        :collision-padding="12"
-                      >
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          :disabled="busy || Boolean(pendingSwitch)"
-                          @select="startRename({ id: gw.id, label: gw.label, source: 'android' })"
-                        >
-                          <AppIcon name="edit" />{{ t("peers.renameShort") }}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          class="room-menu-action room-menu-danger"
-                          :disabled="busy || Boolean(pendingSwitch) || isAndroidGatewayActive(gw)"
-                          @select="startDelete({ id: gw.id, label: gw.label, source: 'android' })"
-                        >
-                          <AppIcon name="trash" />{{ t("common.delete") }}
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenuPortal>
-                  </DropdownMenuRoot>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                </DropdownMenuTrigger>
+                <DropdownMenuPortal>
+                  <DropdownMenuContent
+                    class="room-switcher-menu"
+                    :aria-label="t('gateways.manage', { name: gw.label })"
+                    side="bottom"
+                    align="end"
+                    :side-offset="4"
+                    :collision-padding="12"
+                  >
+                    <DropdownMenuItem
+                      class="room-menu-action"
+                      :disabled="busy || Boolean(pendingSwitch)"
+                      @select="startRename({ id: gw.id, label: gw.label, source: 'android' })"
+                    >
+                      <AppIcon name="edit" />{{ t("peers.renameShort") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="room-menu-action room-menu-danger"
+                      :disabled="busy || Boolean(pendingSwitch) || isAndroidGatewayActive(gw)"
+                      @select="startDelete({ id: gw.id, label: gw.label, source: 'android' })"
+                    >
+                      <AppIcon name="trash" />{{ t("common.delete") }}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenuPortal>
+              </DropdownMenuRoot>
+            </div>
+          </li>
+        </ul>
       </div>
 
       <div
@@ -287,21 +279,27 @@
         class="remote-section"
         tabindex="-1"
       >
-        <p class="remote-section-desc">{{ t("gateways.androidLegacyDescription") }}</p>
-        <div v-if="shellInfo?.activeGateway" class="gateway-current-row">
-          <span class="gateway-name">{{ shellInfo.activeGateway.label }}</span>
-          <span class="gateway-address">{{ shellInfo.activeGateway.origin }}</span>
-        </div>
+        <ul v-if="shellInfo?.activeGateway" class="entity-card-list">
+          <li class="entity-card is-active">
+            <div class="entity-card-select is-static">
+              <AppIcon
+                :name="
+                  shellInfo.activeGateway.origin.startsWith('http://') ? 'monitor-cloud' : 'globe'
+                "
+                class="entity-card-icon"
+              />
+              <span class="entity-card-meta">
+                <span class="entity-card-name-row">
+                  <span class="entity-card-name">{{ shellInfo.activeGateway.label }}</span>
+                </span>
+                <span class="entity-card-sub">{{ shellInfo.activeGateway.origin }}</span>
+              </span>
+            </div>
+          </li>
+        </ul>
       </div>
 
       <div v-else id="settings-remote-gate-origin" class="remote-section" tabindex="-1">
-        <p class="remote-section-desc">
-          {{
-            remote.accessMode.value === "lan"
-              ? t("gateways.h5LanDescription")
-              : t("gateways.h5GateDescription")
-          }}
-        </p>
         <form class="gate-origin-form" novalidate @submit.prevent="navigateH5Gateway">
           <div class="gate-origin-input-row">
             <AppInput
@@ -354,9 +352,6 @@
           spellcheck="false"
           @input="addError = null"
         />
-        <p class="remote-section-desc">
-          {{ androidInline ? t("gateways.androidUrlHint") : t("gateways.pcUrlHint") }}
-        </p>
       </div>
       <div class="setup-field">
         <label for="add-gateway-label">{{ t("gateways.optionalName") }}</label>
@@ -467,6 +462,7 @@
   import AppInput from "@/components/AppInput.vue";
   import AppLoading from "@/components/AppLoading.vue";
   import AppSelect from "@/components/AppSelect.vue";
+  import AppSpinner from "@/components/AppSpinner.vue";
   import { probeGatewayReachability } from "@/domains/settings/gatewayPreflight";
   import {
     normalizeAndroidGatewayOrigin,
@@ -543,15 +539,6 @@
       return info.gateways;
     }
     return info.activeGateway ? [info.activeGateway] : [];
-  });
-  const gatewayCount = computed(() => {
-    if (isPcLocal.value) {
-      return pcGateways.value.length;
-    }
-    if (androidInline.value) {
-      return androidGateways.value.length;
-    }
-    return 0;
   });
 
   const defaultGatewayPlaceholder = computed(
@@ -770,6 +757,13 @@
 
   function disablePcGateway(): void {
     void run(() => bridge.setEnabled(false));
+  }
+
+  function handleAndroidGatewayRowClick(gw: AndroidShellGatewayItem): void {
+    if (isAndroidGatewayActive(gw) || busy.value || pendingSwitch.value) {
+      return;
+    }
+    selectAndroidGatewayItem(gw);
   }
 
   function selectAndroidGatewayItem(gw: AndroidShellGatewayItem): void {
@@ -1061,22 +1055,10 @@
     --remote-control-width: 22rem;
     outline: none;
   }
-  .gateways-count-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 6px;
-    border-radius: 4px;
-    background: hsl(var(--muted));
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 500;
-  }
   .remote-section {
     display: grid;
     gap: 12px;
   }
-  .remote-section-desc,
   .remote-empty-text {
     margin: 0;
     color: hsl(var(--muted-foreground));
@@ -1112,91 +1094,127 @@
     border: 0;
     border-top: 1px solid hsl(var(--border));
   }
-  .gateways-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
+  .entity-card-list {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
-  .gateways-table th,
-  .gateways-table td {
-    padding: 9px 8px;
-    text-align: left;
-    vertical-align: middle;
+  .entity-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 10px;
+    background: hsl(var(--card));
+    box-shadow: 0 1px 2px rgb(15 23 42 / 0.05);
+    transition:
+      border-color 120ms ease,
+      background-color 120ms ease;
   }
-  .gateways-table th:first-child,
-  .gateways-table td:first-child {
-    padding-inline-start: 0;
+  .entity-card:hover {
+    border-color: hsl(var(--muted-foreground) / 0.4);
   }
-  .gateways-table th:last-child,
-  .gateways-table td:last-child {
-    padding-inline-end: 0;
-  }
-  .gateways-table th {
-    color: hsl(var(--muted-foreground));
-    font-weight: 400;
-  }
-  .gateways-table tbody tr {
-    border-top: 1px solid hsl(var(--border));
-  }
-  .gateways-table tbody tr:hover {
-    background: hsl(var(--muted) / 0.45);
-  }
-  .gateways-table tbody tr.is-active-gateway {
+  .entity-card.is-active {
+    border-color: hsl(var(--primary) / 0.6);
     background: var(--selection-background);
   }
-  .gateways-table tbody tr.is-active-gateway .gateway-name {
+  .entity-card-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 46px;
+    padding: 4px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+  }
+  .entity-card-select.is-static {
+    cursor: default;
+  }
+  .entity-card-select:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 1px;
+  }
+  .entity-card-icon {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    color: hsl(var(--muted-foreground));
+  }
+  .entity-card.is-active .entity-card-icon {
     color: hsl(var(--primary));
   }
-  .gateway-name-cell {
+  .entity-card-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+  }
+  .entity-card-name-row {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
     min-width: 0;
   }
-  .gateway-name {
-    font-weight: 500;
-    color: hsl(var(--foreground));
-    overflow-wrap: anywhere;
-  }
-  .gateway-address {
-    color: hsl(var(--muted-foreground));
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    overflow-wrap: anywhere;
-  }
-  .gateway-more-button {
-    width: 28px;
-    height: 28px;
-    color: hsl(var(--muted-foreground));
-  }
-  .gateway-more-button :deep(svg) {
-    width: 16px;
-    height: 16px;
-  }
-  .gateways-actions-col {
-    text-align: right !important;
+  .entity-card-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 600;
+    color: hsl(var(--foreground));
   }
-  .gateway-row-actions {
+  .entity-card.is-active .entity-card-name {
+    color: hsl(var(--primary));
+  }
+  .entity-card-sub {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    color: hsl(var(--muted-foreground));
+  }
+  .entity-card-actions {
     display: inline-flex;
     align-items: center;
     justify-content: flex-end;
     flex-wrap: wrap;
-    gap: 10px;
-  }
-  .gateway-footer-actions {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-  .gateway-current-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
     gap: 8px;
+    flex: none;
+  }
+  .entity-card-more {
+    width: 34px;
+    height: 34px;
+    color: hsl(var(--muted-foreground));
+  }
+  .entity-card-more :deep(svg) {
+    width: 17px;
+    height: 17px;
+  }
+  .gateway-switching-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
+    white-space: nowrap;
+  }
+  .gateway-switching-spinner {
+    width: 13px;
+    height: 13px;
   }
   .gate-origin-form {
     display: grid;
@@ -1283,12 +1301,6 @@
     opacity: 0.4;
     cursor: not-allowed;
   }
-  .remote-text-link-danger {
-    color: hsl(var(--destructive));
-  }
-  .remote-text-link-danger:hover:not(:disabled) {
-    background: hsl(var(--destructive) / 0.1);
-  }
   @media (hover: none), (pointer: coarse) {
     .remote-text-link {
       min-height: 38px;
@@ -1303,38 +1315,11 @@
     .lan-port-row {
       grid-template-columns: minmax(0, 7.5rem) auto;
     }
-    .gateways-table,
-    .gateways-table tbody {
-      display: block;
-      width: 100%;
+    .entity-card-pc {
+      flex-wrap: wrap;
     }
-    .gateways-table thead {
-      display: none;
-    }
-    .gateways-table tbody tr {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      gap: 6px;
-      padding: 12px 0;
-    }
-    .gateways-table td {
-      display: block;
-      padding: 0;
-    }
-    .gateways-table td:nth-child(1) {
-      display: flex;
-    }
-    .gateways-table td[data-label]::before {
-      content: attr(data-label) ": ";
-      color: hsl(var(--muted-foreground));
-    }
-    .gateways-actions-col {
-      text-align: left !important;
-      padding-top: 2px;
-    }
-    .gateway-row-actions {
-      justify-content: flex-start;
-      gap: 14px;
+    .entity-card-pc .entity-card-actions {
+      margin-inline-start: auto;
     }
   }
 </style>

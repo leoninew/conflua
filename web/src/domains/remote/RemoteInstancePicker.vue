@@ -27,16 +27,41 @@
               {{ t("remote.lastUsed", { time: formatDateTime(item.lastUsedAt) }) }}
             </span>
           </button>
-          <button
-            type="button"
-            class="icon-button remote-instance-remove"
-            :aria-label="t('remote.forgetInstance', { instanceId: item.instanceId })"
-            :title="t('remote.forgetInstance', { instanceId: item.instanceId })"
-            :disabled="connecting"
-            @click="remote.forgetInstance(item.instanceId)"
-          >
-            <AppIcon name="close" />
-          </button>
+          <DropdownMenuRoot :modal="false">
+            <DropdownMenuTrigger as-child>
+              <button
+                type="button"
+                class="icon-button remote-instance-more"
+                :aria-label="t('peers.manageDevice', { name: item.label || item.instanceId })"
+                :title="t('peers.manageDevice', { name: item.label || item.instanceId })"
+                :disabled="connecting"
+                @click.stop
+              >
+                <AppIcon name="more" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuContent
+                class="room-switcher-menu"
+                :aria-label="t('peers.manageDevice', { name: item.label || item.instanceId })"
+                side="bottom"
+                align="end"
+                :side-offset="4"
+                :collision-padding="12"
+              >
+                <DropdownMenuItem class="room-menu-action" @select="startRename(item)">
+                  <AppIcon name="edit" />{{ t("peers.renameShort") }}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  class="room-menu-action room-menu-danger"
+                  :disabled="mode === 'dialog' && isCurrentInstance(item.instanceId)"
+                  @select="startRemove(item)"
+                >
+                  <AppIcon name="trash" />{{ t("peers.removeShort") }}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenuRoot>
         </li>
       </ul>
       <p v-else class="remote-empty">{{ t("remote.noKnownInstances") }}</p>
@@ -73,14 +98,81 @@
       <p v-else class="remote-field-hint">{{ t("remote.instanceIdHint") }}</p>
     </form>
   </div>
+
+  <AppDialog
+    :open="Boolean(renamingItem)"
+    :title="
+      renamingItem ? t('peers.rename', { name: renamingItem.label || renamingItem.instanceId }) : ''
+    "
+    :busy="false"
+    @close="closeRename"
+  >
+    <form class="setup-form" novalidate @submit.prevent="commitRename">
+      <div class="setup-field">
+        <label for="remote-picker-rename-input">{{ t("peers.name") }}</label>
+        <AppInput
+          id="remote-picker-rename-input"
+          v-model="renameDraft"
+          :invalid="Boolean(renameError)"
+          :clear-label="t('remoteAccess.clear')"
+          autocomplete="off"
+          @input="renameError = undefined"
+        />
+        <p v-if="renameError" class="field-error" role="alert">{{ renameError }}</p>
+      </div>
+      <footer class="dialog-actions">
+        <AppButton variant="secondary" @click="closeRename">
+          {{ t("common.cancel") }}
+        </AppButton>
+        <AppButton type="submit" variant="primary">
+          {{ t("peers.save") }}
+        </AppButton>
+      </footer>
+    </form>
+  </AppDialog>
+
+  <AppDialog
+    :open="Boolean(removingItem)"
+    :title="
+      removingItem ? t('peers.remove', { name: removingItem.label || removingItem.instanceId }) : ''
+    "
+    :busy="false"
+    @close="closeRemove"
+  >
+    <div class="setup-form">
+      <p>
+        {{
+          removingItem
+            ? t("peers.deleteConfirm", { name: removingItem.label || removingItem.instanceId })
+            : ""
+        }}
+      </p>
+      <footer class="dialog-actions">
+        <AppButton variant="secondary" @click="closeRemove">
+          {{ t("common.cancel") }}
+        </AppButton>
+        <AppButton variant="warning" @click="confirmRemove">
+          {{ t("peers.removeShort") }}
+        </AppButton>
+      </footer>
+    </div>
+  </AppDialog>
 </template>
 
 <script setup lang="ts">
+  import {
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal,
+    DropdownMenuRoot,
+    DropdownMenuTrigger,
+  } from "reka-ui";
   import { computed, onBeforeUnmount, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import { useRoute, useRouter } from "vue-router";
 
   import AppButton from "@/components/AppButton.vue";
+  import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
   import { extractGateInstanceId } from "@/domains/remote/desktopPeerAddress";
@@ -89,7 +181,8 @@
     sanitizeRedirectTarget,
     verifyRemoteAccess,
   } from "@/domains/remote/remoteNavigation";
-  import { useRemoteContext } from "@/services/remoteContext";
+  import { useRemoteContext, type RemoteInstanceRecord } from "@/services/remoteContext";
+  import { useToastsStore } from "@/stores/toasts";
   import { formatDateTime } from "@/utils/time";
 
   const props = withDefaults(
@@ -107,6 +200,7 @@
   const route = useRoute();
   const router = useRouter();
   const remote = useRemoteContext();
+  const toasts = useToastsStore();
 
   const inputId = computed(() =>
     props.mode === "dialog" ? "remote-dialog-instance-id" : "remote-instance-id",
@@ -120,6 +214,10 @@
   );
   const validationError = ref<string>();
   const connecting = ref(false);
+  const renamingItem = ref<RemoteInstanceRecord | null>(null);
+  const renameDraft = ref("");
+  const renameError = ref<string>();
+  const removingItem = ref<RemoteInstanceRecord | null>(null);
   let activeController: AbortController | undefined;
 
   watch(connecting, (value) => {
@@ -192,6 +290,53 @@
 
   function connectManual(): void {
     void connectTo(manualInput.value);
+  }
+
+  function startRename(item: RemoteInstanceRecord): void {
+    renamingItem.value = item;
+    renameDraft.value = item.label || item.instanceId;
+    renameError.value = undefined;
+  }
+
+  function closeRename(): void {
+    renamingItem.value = null;
+    renameError.value = undefined;
+  }
+
+  function commitRename(): void {
+    const target = renamingItem.value;
+    if (!target) {
+      return;
+    }
+    const nextLabel = renameDraft.value.trim();
+    if (!nextLabel) {
+      renameError.value = t("peers.requiredName");
+      return;
+    }
+    remote.rememberInstance(target.instanceId, nextLabel);
+    renamingItem.value = null;
+    renameError.value = undefined;
+    toasts.success({ key: "peers.renamed" });
+  }
+
+  function startRemove(item: RemoteInstanceRecord): void {
+    if (props.mode === "dialog" && isCurrentInstance(item.instanceId)) {
+      return;
+    }
+    removingItem.value = item;
+  }
+
+  function closeRemove(): void {
+    removingItem.value = null;
+  }
+
+  function confirmRemove(): void {
+    const target = removingItem.value;
+    if (!target) {
+      return;
+    }
+    remote.forgetInstance(target.instanceId);
+    removingItem.value = null;
   }
 
   onBeforeUnmount(() => {
@@ -317,10 +462,15 @@
     line-height: var(--line-height-caption);
     color: hsl(var(--muted-foreground));
   }
-  .remote-instance-remove {
+  .remote-instance-more {
     flex: none;
-    width: 36px;
-    height: 36px;
+    width: 32px;
+    height: 32px;
+    color: hsl(var(--muted-foreground));
+  }
+  .remote-instance-more :deep(svg) {
+    width: 16px;
+    height: 16px;
   }
   .remote-empty {
     margin: 0;

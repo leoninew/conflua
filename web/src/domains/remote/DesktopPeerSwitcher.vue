@@ -1,19 +1,27 @@
 <template>
+  <AppTooltip v-if="headerIcon" :text="t('peers.connectionsTitle')">
+    <button
+      type="button"
+      class="icon-button desktop-peer-rail-trigger desktop-peer-header-trigger"
+      :class="{ 'is-remote': Boolean(activePeer) }"
+      :aria-label="t('peers.connectionsTitle')"
+      @click="openConnectionsPage"
+    >
+      <AppIcon :name="activePeer ? 'monitor-cloud' : 'monitor'" />
+    </button>
+  </AppTooltip>
   <MenubarRoot
+    v-else
     class="desktop-peer-menubar"
-    :class="{ 'is-rail': rail, 'is-header-icon': headerIcon }"
+    :class="{ 'is-rail': rail }"
     :aria-label="t('peers.switcher')"
     @update:model-value="refreshMenu"
   >
     <MenubarMenu value="peers">
-      <AppTooltip v-if="rail || headerIcon" :text="triggerTitle">
+      <AppTooltip v-if="rail" :text="triggerTitle">
         <MenubarTrigger
-          class="icon-button desktop-peer-rail-trigger"
-          :class="{
-            'room-panel-restore': rail,
-            'desktop-peer-header-trigger': headerIcon,
-            'is-remote': Boolean(activePeer),
-          }"
+          class="icon-button room-panel-restore desktop-peer-rail-trigger"
+          :class="{ 'is-remote': Boolean(activePeer) }"
           :disabled="connecting"
           :aria-label="`${t('peers.switcher')} · ${activeDisplayName}`"
         >
@@ -37,8 +45,8 @@
       <MenubarPortal :disabled="inDrawer">
         <MenubarContent
           class="room-switcher-menu desktop-peer-menu"
-          :side="headerIcon ? 'bottom' : rail ? 'right' : 'top'"
-          :align="headerIcon || rail ? 'end' : 'start'"
+          :side="rail ? 'right' : 'top'"
+          :align="rail ? 'end' : 'start'"
           :side-offset="8"
           :collision-padding="12"
           :aria-label="t('peers.switcher')"
@@ -165,6 +173,14 @@
   function add() {
     emit("select");
     managing.value = true;
+  }
+
+  function openConnectionsPage() {
+    emit("select");
+    void router.push({
+      name: "connections",
+      state: { fromAppHeader: true },
+    });
   }
 
   function manageHosts() {

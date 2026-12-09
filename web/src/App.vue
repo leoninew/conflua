@@ -1,10 +1,15 @@
 <template>
   <div class="app-shell">
-    <header class="app-header" :class="{ 'is-settings-header': isSettingsRoute }">
-      <template v-if="isSettingsRoute">
-        <h1 class="app-settings-title">{{ t("settings.title") }}</h1>
+    <header class="app-header" :class="{ 'is-settings-header': isSecondaryHeader }">
+      <template v-if="isSecondaryHeader">
+        <h1 class="app-settings-title">
+          {{ isConnectionsRoute ? t("peers.connectionsTitle") : t("settings.title") }}
+        </h1>
         <div class="app-navigation-spacer" />
-        <div v-if="!mobile && activeHostSummary" class="app-settings-host-summary">
+        <div
+          v-if="isSettingsRoute && !mobile && activeHostSummary"
+          class="app-settings-host-summary"
+        >
           <span class="app-settings-host-prefix">{{ t("settings.currentHost") }}</span>
           <strong class="app-settings-host-name" :title="activeHostSummary.label">{{
             activeHostSummary.label
@@ -15,7 +20,7 @@
           type="button"
           class="app-settings-back"
           :aria-label="t('settings.backToWorkspace')"
-          @click="leaveSettings"
+          @click="leaveSecondaryPage"
         >
           <AppIcon name="arrow-left" />
           <span>{{ t("settings.back") }}</span>
@@ -111,12 +116,15 @@
       <button type="button" @click="preferences.load">{{ t("common.retry") }}</button>
     </div>
     <main>
-      <RouterView v-if="!switching && !peerBlocked" v-slot="{ Component, route }">
+      <RouterView
+        v-if="!switching && (!peerBlocked || isConnectionsRoute)"
+        v-slot="{ Component, route }"
+      >
         <KeepAlive :max="1">
           <component :is="Component" :key="keepAliveKey(route)" />
         </KeepAlive>
       </RouterView>
-      <div v-else-if="peerBlocked" class="preferences-alert" role="status">
+      <div v-else-if="peerBlocked && !isConnectionsRoute" class="preferences-alert" role="status">
         {{ t("peers.needsPairing", { name: activePeer?.label }) }}
         <button type="button" @click="switchTarget(undefined)">{{ t("peers.backLocal") }}</button>
       </div>
@@ -226,8 +234,14 @@
     () => currentRoute.name === "remote-picker" || currentRoute.name === "remote-pair",
   );
   const isSettingsRoute = computed(() => currentRoute.name === "preferences");
+  const isConnectionsRoute = computed(() => currentRoute.name === "connections");
+  const isSecondaryHeader = computed(() => isSettingsRoute.value || isConnectionsRoute.value);
   const showRoomNavigation = computed(
-    () => canRunWorkspaceSession.value && !isRemoteRoute.value && !isSettingsRoute.value,
+    () =>
+      canRunWorkspaceSession.value &&
+      !isRemoteRoute.value &&
+      !isSettingsRoute.value &&
+      !isConnectionsRoute.value,
   );
   const showRemoteHostButton = computed(
     () => remote.accessMode.value !== "local" || isAndroidShell(),
@@ -281,9 +295,12 @@
     }
   });
 
-  function leaveSettings(): void {
-    const state = window.history.state as { settingsFromMenu?: boolean } | null;
-    if (state?.settingsFromMenu && window.history.length > 1) {
+  function leaveSecondaryPage(): void {
+    const state = window.history.state as {
+      settingsFromMenu?: boolean;
+      fromAppHeader?: boolean;
+    } | null;
+    if ((state?.settingsFromMenu || state?.fromAppHeader) && window.history.length > 1) {
       router.back();
       return;
     }
@@ -319,6 +336,9 @@
         : "";
     if (route.name === "remote-picker") {
       return "remote-picker";
+    }
+    if (route.name === "connections") {
+      return "connections";
     }
     if (route.name === "remote-pair") {
       return `remote-pair${instanceSuffix}`;

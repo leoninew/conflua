@@ -18,6 +18,7 @@ import {
   onRemoteInstanceChange,
   onRemoteRevoked,
   rememberInstance,
+  renameLanLabel,
   resetRemoteContextForTest,
   resolveRemoteApiUrl,
   selectInstance,
@@ -185,5 +186,27 @@ describe("remoteContext", () => {
     const resource = "/api/channel/c1/image?id=123#preview";
     expect(resolveRemoteApiUrl(resource)).toBe(resource);
     expect(selectInstance("other-pc")).toBe(false);
+  });
+
+  it("persists custom LAN device labels without writing storage during enableLanMode", () => {
+    const local = memoryStorage();
+    vi.stubGlobal("window", {
+      localStorage: local,
+      location: { origin: "http://192.168.1.20:9082", pathname: "/", search: "" },
+    });
+
+    enableLanMode("lan-pc-1", "WORK-PC");
+    expect(useRemoteContext().lanLabel.value).toBe("WORK-PC");
+    expect(local.length).toBe(0);
+
+    expect(renameLanLabel("   ")).toBe(false);
+    expect(local.length).toBe(0);
+
+    expect(renameLanLabel("  Studio Desktop  ")).toBe(true);
+    expect(useRemoteContext().lanLabel.value).toBe("Studio Desktop");
+
+    resetRemoteContextForTest();
+    enableLanMode("lan-pc-1", "WORK-PC");
+    expect(useRemoteContext().lanLabel.value).toBe("Studio Desktop");
   });
 });
