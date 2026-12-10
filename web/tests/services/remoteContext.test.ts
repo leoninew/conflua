@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import errorsFixture from "../../../gate/protocol/v1/fixtures/errors.json";
-import { appCacheKey } from "@/services/cacheKeys";
+import { appCacheKey, channelCacheKey, clientCacheKey } from "@/services/cacheKeys";
 import {
   appendRemoteInstanceQuery,
   enableLanMode,
@@ -237,5 +237,36 @@ describe("remoteContext", () => {
     resetRemoteContextForTest();
     enableLanMode("lan-pc-1", "WORK-PC");
     expect(useRemoteContext().lanLabel.value).toBe("Studio Desktop");
+  });
+
+  it("purges instance-scoped localStorage and sessionStorage when forgetting an instance", () => {
+    const local = memoryStorage();
+    const session = memoryStorage();
+    vi.stubGlobal("window", {
+      localStorage: local,
+      sessionStorage: session,
+      location: { pathname: "/", search: "" },
+    });
+
+    enableRemoteMode("pc-home-01");
+    rememberInstance("pc-home-01", "Home PC");
+    rememberInstance("pc-work-02", "Work PC");
+
+    const homeSelected = appCacheKey("selected-room", { kind: "instance", id: "pc-home-01" });
+    const homeDraft = channelCacheKey("r1", "c1", "draft", { kind: "instance", id: "pc-home-01" });
+    const workSelected = appCacheKey("selected-room", { kind: "instance", id: "pc-work-02" });
+    const clientTheme = clientCacheKey("theme");
+
+    local.setItem(homeSelected, JSON.stringify("r1"));
+    session.setItem(homeDraft, "draft");
+    local.setItem(workSelected, JSON.stringify("r2"));
+    local.setItem(clientTheme, JSON.stringify("dark"));
+
+    forgetInstance("pc-home-01");
+
+    expect(local.getItem(homeSelected)).toBeNull();
+    expect(session.getItem(homeDraft)).toBeNull();
+    expect(local.getItem(workSelected)).toBe(JSON.stringify("r2"));
+    expect(local.getItem(clientTheme)).toBe(JSON.stringify("dark"));
   });
 });

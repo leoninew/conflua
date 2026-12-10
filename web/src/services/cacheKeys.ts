@@ -1,7 +1,23 @@
 import { activePeerId, getGateInstanceId } from "@/services/remoteContext";
 
-type RoomResource = "channels" | "channels-order" | "selected-channel";
-type ChannelResource =
+export type ClientResource = "theme" | "language" | "device-label";
+export type RemoteResource = "instances" | "current-instance" | "lan-label";
+export type MobileSessionResource = "splash-shown";
+
+export type DeviceCacheScope =
+  { kind: "local" } | { kind: "peer"; id: string } | { kind: "instance"; id: string };
+
+export type AppResource =
+  | "appearance"
+  | "selected-room"
+  | "rooms-order"
+  | "panels"
+  | "message-dots-initialized"
+  | "member-model-filter"
+  | "member-new-session";
+
+export type RoomResource = "channels" | "channels-order" | "selected-channel";
+export type ChannelResource =
   | "draft"
   | "publication"
   | "skills"
@@ -12,7 +28,28 @@ type ChannelResource =
   | "seen-seq"
   | "task-dag-positions";
 
-function cacheNamespacePrefix(): string {
+export function clientCacheKey(resource: ClientResource): string {
+  return `conflua:client:${resource}`;
+}
+
+export function remoteCacheKey(resource: RemoteResource): string {
+  return `conflua:remote:${resource}`;
+}
+
+export function mobileSessionCacheKey(resource: MobileSessionResource): string {
+  return `conflua:mobile:${resource}`;
+}
+
+export function deviceCachePrefix(scope?: DeviceCacheScope): string {
+  if (scope) {
+    if (scope.kind === "peer") {
+      return `conflua:p:${encodeURIComponent(scope.id)}:`;
+    }
+    if (scope.kind === "instance") {
+      return `conflua:i:${encodeURIComponent(scope.id)}:`;
+    }
+    return "conflua:";
+  }
   if (activePeerId.value) {
     return `conflua:p:${encodeURIComponent(activePeerId.value)}:`;
   }
@@ -20,21 +57,17 @@ function cacheNamespacePrefix(): string {
   return activeInstanceId ? `conflua:i:${encodeURIComponent(activeInstanceId)}:` : "conflua:";
 }
 
-export function appCacheKey(
-  resource:
-    | "appearance"
-    | "rooms-order"
-    | "panels"
-    | "message-dots-initialized"
-    | "member-model-filter"
-    | "member-new-session",
-): string {
-  return `${cacheNamespacePrefix()}app:${resource}`;
+export function appCacheKey(resource: AppResource, scope?: DeviceCacheScope): string {
+  return `${deviceCachePrefix(scope)}app:${resource}`;
 }
 
-export function roomCacheKey(roomId: string, resource?: RoomResource): string {
-  const scope = `${cacheNamespacePrefix()}room:${encodeURIComponent(roomId)}`;
-  return resource ? `${scope}:${resource}` : scope;
+export function roomCacheKey(
+  roomId: string,
+  resource?: RoomResource,
+  scope?: DeviceCacheScope,
+): string {
+  const base = `${deviceCachePrefix(scope)}room:${encodeURIComponent(roomId)}`;
+  return resource ? `${base}:${resource}` : base;
 }
 
 export function channelResourceKey(scope: string, resource: ChannelResource): string {
@@ -45,7 +78,8 @@ export function channelCacheKey(
   roomId: string,
   channelId: string,
   resource?: ChannelResource,
+  scope?: DeviceCacheScope,
 ): string {
-  const scope = `${roomCacheKey(roomId)}:channel:${encodeURIComponent(channelId)}`;
-  return resource ? channelResourceKey(scope, resource) : scope;
+  const base = `${roomCacheKey(roomId, undefined, scope)}:channel:${encodeURIComponent(channelId)}`;
+  return resource ? channelResourceKey(base, resource) : base;
 }

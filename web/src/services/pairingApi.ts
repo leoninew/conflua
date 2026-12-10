@@ -1,4 +1,5 @@
 import { ApiClientError, apiClient } from "@/services/api";
+import { clientCacheKey } from "@/services/cacheKeys";
 import { getAndroidShellInfo } from "@/services/capacitorShell";
 import {
   GATE_ERROR_CODES,
@@ -58,7 +59,7 @@ function assertValidInstanceId(instanceId: string): void {
   }
 }
 
-export const CLIENT_DEVICE_LABEL_STORAGE_KEY = "conflua:client:device-label";
+export const CLIENT_DEVICE_LABEL_STORAGE_KEY = clientCacheKey("device-label");
 const CLIENT_DEVICE_LABEL_MAX_LENGTH = 64;
 
 export function hasClientDeviceLabelControlCharacters(value: string): boolean {

@@ -1,10 +1,9 @@
-import { roomCacheKey } from "@/services/cacheKeys";
+import { deviceCachePrefix, roomCacheKey } from "@/services/cacheKeys";
 
-export function removeRoomCacheStorage(roomId: string): void {
-  if (typeof window === "undefined") {
+function removeByPrefix(prefix: string): void {
+  if (typeof window === "undefined" || !prefix) {
     return;
   }
-  const prefix = `${roomCacheKey(roomId)}:`;
   for (const kind of ["localStorage", "sessionStorage"] as const) {
     try {
       const storage = window[kind];
@@ -18,4 +17,20 @@ export function removeRoomCacheStorage(roomId: string): void {
       continue;
     }
   }
+}
+
+export function removeRoomCacheStorage(roomId: string): void {
+  removeByPrefix(`${roomCacheKey(roomId)}:`);
+}
+
+export function removeDeviceCacheStorage(scope: { kind: "peer" | "instance"; id: string }): void {
+  const id = scope.id.trim();
+  if (!id) {
+    return;
+  }
+  const prefix = deviceCachePrefix({ kind: scope.kind, id });
+  if (prefix === deviceCachePrefix({ kind: "local" })) {
+    return;
+  }
+  removeByPrefix(prefix);
 }

@@ -1,0 +1,109 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  createRoomSelectionStorage,
+  resolveEntryRoomId,
+  resolveStoredEntryRoomId,
+} from "@/domains/room/roomSelection";
+import { appCacheKey } from "@/services/cacheKeys";
+import {
+  enableRemoteMode,
+  resetRemoteContextForTest,
+  selectDesktopPeer,
+  selectInstance,
+} from "@/services/remoteContext";
+import { desktopPeer } from "../../fixtures/desktopPeer";
+
+function memoryStorage(): Storage {
+  const values = new Map<string, string>();
+  return {
+    get length() {
+      return values.size;
+    },
+    key: (index) => [...values.keys()][index] ?? null,
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => void values.set(key, value),
+    removeItem: (key) => void values.delete(key),
+    clear: () => values.clear(),
+  };
+}
+
+describe("roomSelection", () => {
+  let local: Storage;
+
+  beforeEach(() => {
+    resetRemoteContextForTest();
+    local = memoryStorage();
+    vi.stubGlobal("window", { localStorage: local });
+  });
+
+  afterEach(() => {
+    resetRemoteContextForTest();
+    vi.unstubAllGlobals();
+  });
+
+  it("resolves entry room by priority: preferredRoomId -> rooms-order first -> rooms[0]", () => {
+    const rooms = [{ id: "r1" }, { id: "r2" }, { id: "r3" }];
+
+    expect(resolveEntryRoomId([])).toBeUndefined();
+    expect(
+      resolveEntryRoomId(rooms, {
+        preferredRoomId: "r2",
+        orderedRoomIds: ["r3", "r1", "r2"],
+      }),
+    ).toBe("r2");
+    expect(
+      resolveEntryRoomId(rooms, {
+        preferredRoomId: "deleted-room",
+        orderedRoomIds: ["r3", "r1"],
+      }),
+    ).toBe("r3");
+    expect(resolveEntryRoomId(rooms, { orderedRoomIds: ["stale-only"] })).toBe("r1");
+    expect(resolveEntryRoomId(rooms)).toBe("r1");
+  });
+
+  it("clears stale selected-room and falls back to stored rooms-order or rooms[0]", () => {
+    const selection = createRoomSelectionStorage();
+    selection.save("removed-room");
+    local.setItem(appCacheKey("rooms-order"), JSON.stringify(["r3", "r2"]));
+
+    expect(resolveStoredEntryRoomId([{ id: "r1" }, { id: "r2" }, { id: "r3" }])).toBe("r3");
+    expect(selection.load()).toBeUndefined();
+    expect(local.getItem(appCacheKey("selected-room"))).toBeNull();
+  });
+
+  it("isolates selected-room independently across local PC, desktop peers, and Gate instances", () => {
+    const selection = createRoomSelectionStorage();
+    const rooms = [{ id: "p1" }, { id: "p2" }, { id: "p3" }];
+
+    // Local PC selects p2
+    selection.save("p2");
+    expect(resolveStoredEntryRoomId(rooms)).toBe("p2");
+
+    // Switch to desktop peer A (never visited -> falls back to peer's rooms-order or p1)
+    selectDesktopPeer(desktopPeer({ targetId: "peer-a" }));
+    local.setItem(appCacheKey("rooms-order"), JSON.stringify(["p3", "p1"]));
+    expect(resolveStoredEntryRoomId(rooms)).toBe("p3");
+    selection.save("p1");
+
+    // Switch back to local PC -> still p2
+    selectDesktopPeer(undefined);
+    expect(resolveStoredEntryRoomId(rooms)).toBe("p2");
+
+    // Switch back to desktop peer A -> restores p1
+    selectDesktopPeer(desktopPeer({ targetId: "peer-a" }));
+    expect(resolveStoredEntryRoomId(rooms)).toBe("p1");
+
+    // Gate multi-instance isolation
+    resetRemoteContextForTest();
+    enableRemoteMode("pc-home-01");
+    selection.save("p2");
+    selectInstance("pc-work-02");
+    expect(resolveStoredEntryRoomId(rooms)).toBe("p1");
+    selection.save("p3");
+    selectInstance("pc-home-01");
+    expect(resolveStoredEntryRoomId(rooms)).toBe("p2");
+    selectInstance("pc-work-02");
+    expect(resolveStoredEntryRoomId(rooms)).toBe("p3");
+  });
+});

@@ -28,6 +28,7 @@ import {
   type RemoteRevocationTarget,
 } from "@/services/remoteContext";
 import { ApiClientError } from "@/services/api";
+import { mobileSessionCacheKey } from "@/services/cacheKeys";
 
 export function sanitizeRedirectTarget(raw: unknown): string | undefined {
   const candidate = Array.isArray(raw) ? raw[0] : raw;
@@ -153,7 +154,6 @@ export async function ensureRemoteModeDetected(to: {
   return isRemoteMode();
 }
 
-const MOBILE_WEB_SPLASH_SHOWN_KEY = "conflua:mobile:splash-shown";
 const MOBILE_VIEWPORT_MEDIA_QUERY = "(max-width: 720px)";
 
 export function isMobileViewport(): boolean {
@@ -183,10 +183,11 @@ export function claimMobileWebColdSplash(): boolean {
   }
   try {
     const storage = window.sessionStorage;
-    if (!storage || storage.getItem(MOBILE_WEB_SPLASH_SHOWN_KEY) === "1") {
+    const splashKey = mobileSessionCacheKey("splash-shown");
+    if (!storage || storage.getItem(splashKey) === "1") {
       return false;
     }
-    storage.setItem(MOBILE_WEB_SPLASH_SHOWN_KEY, "1");
+    storage.setItem(splashKey, "1");
     return true;
   } catch {
     return false;

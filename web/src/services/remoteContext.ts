@@ -1,5 +1,7 @@
 import { computed, readonly, ref } from "vue";
 
+import { remoteCacheKey } from "@/services/cacheKeys";
+import { removeDeviceCacheStorage } from "@/services/cacheStorage";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import type { RemotePeerTargetView } from "@/services/remotePeersApi";
 
@@ -36,9 +38,6 @@ export type RemoteInstanceRecord = {
 type InstanceChangeListener = (nextId: string | undefined, prevId: string | undefined) => void;
 type RevokedListener = (code: RemoteRevocationCode) => void;
 
-const KNOWN_INSTANCES_STORAGE_KEY = "conflua:remote:instances";
-const CURRENT_INSTANCE_STORAGE_KEY = "conflua:remote:current-instance";
-const LAN_LABEL_STORAGE_KEY = "conflua:remote:lan-label";
 const MAX_KNOWN_INSTANCES = 20;
 
 export type AccessMode = "local" | "gate" | "lan";
@@ -174,7 +173,7 @@ function readKnownInstancesFromStorage(): RemoteInstanceRecord[] {
     return [];
   }
   try {
-    const raw = readJSON<unknown>(storage, KNOWN_INSTANCES_STORAGE_KEY, []);
+    const raw = readJSON<unknown>(storage, remoteCacheKey("instances"), []);
     if (!Array.isArray(raw)) {
       return [];
     }
@@ -199,7 +198,7 @@ function writeKnownInstancesToStorage(records: readonly RemoteInstanceRecord[]):
     return;
   }
   try {
-    writeJSON(storage, KNOWN_INSTANCES_STORAGE_KEY, records);
+    writeJSON(storage, remoteCacheKey("instances"), records);
   } catch {
     // Ignore storage quota or private-mode errors.
   }
@@ -211,7 +210,7 @@ function readCurrentInstanceFromStorage(): string | undefined {
     return undefined;
   }
   try {
-    return normalizeInstanceId(storage.getItem(CURRENT_INSTANCE_STORAGE_KEY));
+    return normalizeInstanceId(storage.getItem(remoteCacheKey("current-instance")));
   } catch {
     return undefined;
   }
@@ -224,9 +223,9 @@ function writeCurrentInstanceToStorage(id: string | undefined): void {
   }
   try {
     if (id) {
-      storage.setItem(CURRENT_INSTANCE_STORAGE_KEY, id);
+      storage.setItem(remoteCacheKey("current-instance"), id);
     } else {
-      storage.removeItem(CURRENT_INSTANCE_STORAGE_KEY);
+      storage.removeItem(remoteCacheKey("current-instance"));
     }
   } catch {
     // Ignore storage quota or private-mode errors.
@@ -239,7 +238,7 @@ function readStoredLanLabel(): string | undefined {
     return undefined;
   }
   try {
-    const raw = storage.getItem(LAN_LABEL_STORAGE_KEY);
+    const raw = storage.getItem(remoteCacheKey("lan-label"));
     return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
   } catch {
     return undefined;
@@ -252,7 +251,7 @@ function writeStoredLanLabel(label: string): void {
     return;
   }
   try {
-    storage.setItem(LAN_LABEL_STORAGE_KEY, label);
+    storage.setItem(remoteCacheKey("lan-label"), label);
   } catch {
     // Ignore storage quota or private-mode errors.
   }
@@ -287,6 +286,7 @@ export function forgetInstance(id: string): void {
   const next = knownInstances.value.filter((entry) => entry.instanceId !== normalized);
   knownInstances.value = next;
   writeKnownInstancesToStorage(next);
+  removeDeviceCacheStorage({ kind: "instance", id: normalized });
   if (instanceId.value === normalized) {
     selectInstance(undefined);
   }

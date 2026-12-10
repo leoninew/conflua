@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClientError } from "@/services/api";
 import { clearRoom, deleteRoom, fetchRooms, updateRoom } from "@/services/roomApi";
 import { appCacheKey, channelCacheKey, roomCacheKey } from "@/services/cacheKeys";
+import {
+  enableRemoteMode,
+  resetRemoteContextForTest,
+  selectInstance,
+} from "@/services/remoteContext";
 import { useChannelsStore } from "@/stores/channels";
 import { useRoomsStore } from "@/stores/rooms";
 
@@ -37,6 +42,7 @@ describe("room state", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    resetRemoteContextForTest();
     local = storageFixture();
     session = storageFixture();
     vi.stubGlobal("window", { localStorage: local, sessionStorage: session });
@@ -44,6 +50,7 @@ describe("room state", () => {
   });
 
   afterEach(() => {
+    resetRemoteContextForTest();
     vi.unstubAllGlobals();
   });
 
@@ -442,5 +449,42 @@ describe("room state", () => {
         (message) => message.seq,
       ),
     ).toEqual(expected);
+  });
+
+  it("remembers selected room per device, recovers after reset, and clears selected-room on eviction", async () => {
+    const store = useRoomsStore();
+    const first = { ...roomFixture().room, id: "room-1" };
+    const second = { ...first, id: "room-2" };
+    const third = { ...first, id: "room-3" };
+
+    enableRemoteMode("pc-home-01");
+    store.rooms = [first, second, third];
+    store.rememberRoom("room-2");
+    expect(store.preferredRoomId()).toBe("room-2");
+    expect(local.getItem(appCacheKey("selected-room"))).toBe(JSON.stringify("room-2"));
+
+    // Switch to another device and reset memory state
+    selectInstance("pc-work-02");
+    store.reset();
+    store.rooms = [first, second, third];
+    local.setItem(appCacheKey("rooms-order"), JSON.stringify(["room-3", "room-1"]));
+    expect(store.entryRoomId()).toBe("room-3");
+    store.rememberRoom("room-3");
+
+    // Switch back to first device and reset -> restores room-2 from device cache
+    selectInstance("pc-home-01");
+    store.reset();
+    store.rooms = [first, second, third];
+    expect(store.entryRoomId()).toBe("room-2");
+
+    // Deleting a non-selected room keeps selected-room intact
+    vi.mocked(deleteRoom).mockResolvedValue();
+    await store.remove("room-3");
+    expect(local.getItem(appCacheKey("selected-room"))).toBe(JSON.stringify("room-2"));
+
+    // Deleting the selected room clears selected-room and falls back cleanly
+    await store.remove("room-2");
+    expect(local.getItem(appCacheKey("selected-room"))).toBeNull();
+    expect(store.entryRoomId()).toBe("room-1");
   });
 });

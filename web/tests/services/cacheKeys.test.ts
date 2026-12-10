@@ -4,14 +4,20 @@ import {
   appCacheKey,
   channelCacheKey,
   channelResourceKey,
+  clientCacheKey,
+  deviceCachePrefix,
+  mobileSessionCacheKey,
+  remoteCacheKey,
   roomCacheKey,
 } from "@/services/cacheKeys";
 import { removeRoomCacheStorage } from "@/services/cacheStorage";
 import {
   enableRemoteMode,
   resetRemoteContextForTest,
+  selectDesktopPeer,
   selectInstance,
 } from "@/services/remoteContext";
+import { desktopPeer } from "../fixtures/desktopPeer";
 
 function memoryStorage(): Storage {
   const values = new Map<string, string>();
@@ -96,5 +102,36 @@ describe("cacheKeys", () => {
     expect(session.getItem(homeDraftKey)).toBeNull();
     expect(local.getItem(workOrderKey)).toBe('["b"]');
     expect(session.getItem(workDraftKey)).toBe("work draft");
+  });
+
+  it("exposes unified 4-layer storage keys and explicit device scopes", () => {
+    expect(clientCacheKey("theme")).toBe("conflua:client:theme");
+    expect(clientCacheKey("language")).toBe("conflua:client:language");
+    expect(clientCacheKey("device-label")).toBe("conflua:client:device-label");
+
+    expect(remoteCacheKey("instances")).toBe("conflua:remote:instances");
+    expect(remoteCacheKey("current-instance")).toBe("conflua:remote:current-instance");
+    expect(remoteCacheKey("lan-label")).toBe("conflua:remote:lan-label");
+
+    expect(mobileSessionCacheKey("splash-shown")).toBe("conflua:mobile:splash-shown");
+
+    expect(deviceCachePrefix({ kind: "local" })).toBe("conflua:");
+    expect(deviceCachePrefix({ kind: "peer", id: "peer /2" })).toBe("conflua:p:peer%20%2F2:");
+    expect(deviceCachePrefix({ kind: "instance", id: "pc-home-01" })).toBe("conflua:i:pc-home-01:");
+
+    expect(appCacheKey("selected-room")).toBe("conflua:app:selected-room");
+    expect(appCacheKey("appearance", { kind: "instance", id: "pc-home-01" })).toBe(
+      "conflua:i:pc-home-01:app:appearance",
+    );
+    expect(appCacheKey("selected-room", { kind: "peer", id: "peer-1" })).toBe(
+      "conflua:p:peer-1:app:selected-room",
+    );
+
+    // Active peer overrides local prefix dynamically
+    selectDesktopPeer(desktopPeer({ targetId: "peer /2" }));
+    expect(deviceCachePrefix()).toBe("conflua:p:peer%20%2F2:");
+    expect(appCacheKey("selected-room")).toBe("conflua:p:peer%20%2F2:app:selected-room");
+    // Explicit scope still overrides active peer
+    expect(appCacheKey("selected-room", { kind: "local" })).toBe("conflua:app:selected-room");
   });
 });

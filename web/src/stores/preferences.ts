@@ -4,7 +4,7 @@ import { computed, ref } from "vue";
 import { normalizeUserName, validateUserName } from "@/domains/settings/userName";
 import type { MessageDescriptor, ResolvedLanguage } from "@/i18n";
 import { ApiClientError } from "@/services/api";
-import { appCacheKey } from "@/services/cacheKeys";
+import { appCacheKey, clientCacheKey } from "@/services/cacheKeys";
 import { syncAndroidAppearance } from "@/services/capacitorShell";
 import {
   DEFAULT_AGENT_PREFERENCES,
@@ -30,9 +30,6 @@ import {
 import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import { useSessionModelsStore } from "@/stores/sessionModels";
-
-const CLIENT_THEME_STORAGE_KEY = "conflua:client:theme";
-const CLIENT_LANGUAGE_STORAGE_KEY = "conflua:client:language";
 
 type CachedAppearance = {
   theme?: unknown;
@@ -64,7 +61,7 @@ function readClientTheme(): ThemePreference | null {
     if (!storage) {
       return null;
     }
-    const stored = readJSON<unknown>(storage, CLIENT_THEME_STORAGE_KEY, null);
+    const stored = readJSON<unknown>(storage, clientCacheKey("theme"), null);
     return isThemePreference(stored) ? stored : null;
   } catch {
     return null;
@@ -77,7 +74,7 @@ function writeClientTheme(theme: ThemePreference): void {
     if (!storage) {
       return;
     }
-    writeJSON(storage, CLIENT_THEME_STORAGE_KEY, theme);
+    writeJSON(storage, clientCacheKey("theme"), theme);
   } catch {
     // Ignore storage quota or private-mode errors.
   }
@@ -89,7 +86,7 @@ function readClientLanguage(): LanguagePreference | null {
     if (!storage) {
       return null;
     }
-    const stored = readJSON<unknown>(storage, CLIENT_LANGUAGE_STORAGE_KEY, null);
+    const stored = readJSON<unknown>(storage, clientCacheKey("language"), null);
     return isLanguagePreference(stored) ? stored : null;
   } catch {
     return null;
@@ -102,7 +99,7 @@ function writeClientLanguage(language: LanguagePreference): void {
     if (!storage) {
       return;
     }
-    writeJSON(storage, CLIENT_LANGUAGE_STORAGE_KEY, language);
+    writeJSON(storage, clientCacheKey("language"), language);
   } catch {
     // Ignore storage quota or private-mode errors.
   }
@@ -140,7 +137,7 @@ function readCachedAppearance(restoreLastInstance = false): {
     if (!cached && restoreLastInstance && !activePeerId.value && !getActiveInstanceId()) {
       const storedInstanceId = readStoredCurrentInstanceId();
       if (storedInstanceId) {
-        const remoteKey = `conflua:i:${encodeURIComponent(storedInstanceId)}:app:appearance`;
+        const remoteKey = appCacheKey("appearance", { kind: "instance", id: storedInstanceId });
         cached = readJSON<CachedAppearance | null>(storage, remoteKey, null);
       }
     }

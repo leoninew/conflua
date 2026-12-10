@@ -591,7 +591,7 @@
     watch,
     watchPostEffect,
   } from "vue";
-  import { useRouter } from "vue-router";
+  import { useRoute, useRouter } from "vue-router";
   import { useI18n } from "vue-i18n";
   import { translateMessage } from "@/i18n";
   import type { MessageDescriptor } from "@/i18n";
@@ -712,6 +712,7 @@
 
   const props = defineProps<{ roomId?: string; channelId?: string }>();
   const { t } = useI18n();
+  const currentRoute = useRoute();
   const router = useRouter();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
@@ -1569,7 +1570,16 @@
       } else if (props.channelId) {
         await openDirectChannel(props.channelId);
       } else if (roomsStore.rooms.length) {
-        await router.replace({ name: "room-entry", params: { roomId: roomsStore.rooms[0].id } });
+        const targetRoomId = roomsStore.entryRoomId();
+        if (targetRoomId) {
+          await router.replace({
+            name: "room-entry",
+            params: { roomId: targetRoomId },
+            query: currentRoute.query,
+          });
+        } else {
+          loading.value = false;
+        }
       } else {
         loading.value = false;
       }
@@ -1592,7 +1602,7 @@
     roomPanel.reset();
     currentRoomId.value = roomId;
     currentChannelId.value = undefined;
-    roomsStore.recentRoomId = roomId;
+    roomsStore.rememberRoom(roomId);
     channelCreateOpen.value = false;
     try {
       await channelsStore.load(roomId);

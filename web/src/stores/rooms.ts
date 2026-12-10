@@ -4,6 +4,11 @@ import { ref } from "vue";
 import { ApiClientError } from "@/services/api";
 import { useChannelsStore } from "@/stores/channels";
 import { snapshotScope } from "@/domains/channel/channelRoutes";
+import {
+  createRoomSelectionStorage,
+  readStoredRoomOrder,
+  resolveEntryRoomId,
+} from "@/domains/room/roomSelection";
 import { roomCacheKey } from "@/services/cacheKeys";
 import { removeRoomCacheStorage } from "@/services/cacheStorage";
 
@@ -29,6 +34,7 @@ function orderedMessages(messages: RoomMessage[]): RoomMessage[] {
 }
 
 export const useRoomsStore = defineStore("rooms", () => {
+  const selectionStorage = createRoomSelectionStorage();
   const rooms = ref<Room[]>([]);
   const loadFailed = ref(false);
   const recentRoomId = ref<string>();
@@ -110,6 +116,29 @@ export const useRoomsStore = defineStore("rooms", () => {
     if (recentRoomId.value === roomId) {
       recentRoomId.value = undefined;
     }
+    if (selectionStorage.load() === roomId) {
+      selectionStorage.remove();
+    }
+  }
+
+  function rememberRoom(roomId: string): void {
+    recentRoomId.value = roomId;
+    selectionStorage.save(roomId);
+  }
+
+  function preferredRoomId(): string | undefined {
+    return recentRoomId.value ?? selectionStorage.load();
+  }
+
+  function entryRoomId(): string | undefined {
+    const storedId = selectionStorage.load();
+    if (storedId && !rooms.value.some((room) => room.id === storedId)) {
+      selectionStorage.remove();
+    }
+    return resolveEntryRoomId(rooms.value, {
+      preferredRoomId: recentRoomId.value ?? storedId,
+      orderedRoomIds: readStoredRoomOrder(),
+    });
   }
 
   async function remove(roomId: string, options?: DeleteRoomOptions): Promise<void> {
@@ -253,6 +282,9 @@ export const useRoomsStore = defineStore("rooms", () => {
     rooms,
     loadFailed,
     recentRoomId,
+    rememberRoom,
+    preferredRoomId,
+    entryRoomId,
     createOpen,
     snapshots,
     snapshotKey,

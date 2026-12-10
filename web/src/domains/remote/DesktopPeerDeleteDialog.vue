@@ -27,6 +27,7 @@
   import AppDialog from "@/components/AppDialog.vue";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import { describeApiError } from "@/services/api";
+  import { removeDeviceCacheStorage } from "@/services/cacheStorage";
   import { deletePeer, type RemotePeerTargetView } from "@/services/remotePeersApi";
 
   const props = defineProps<{ target: RemotePeerTargetView }>();
@@ -46,6 +47,7 @@
     error.value = undefined;
     try {
       await deletePeer(props.target.targetId);
+      removeDeviceCacheStorage({ kind: "peer", id: props.target.targetId });
       if (!signal.aborted) {
         emit("deleted", props.target.targetId);
       }
