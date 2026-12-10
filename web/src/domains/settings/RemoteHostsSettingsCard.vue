@@ -244,7 +244,11 @@
   import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import { resolveLanDeviceLabel } from "@/domains/remote/remoteDeviceLabel";
   import { buildAuthorizedTarget, verifyRemoteAccess } from "@/domains/remote/remoteNavigation";
-  import { probeGatewayReachability } from "@/domains/settings/gatewayPreflight";
+  import {
+    gatewayPreflightErrorKey,
+    probeGatewayReachability,
+    type GatewayPreflightResult,
+  } from "@/domains/settings/gatewayPreflight";
   import {
     filterLocalPeersByGateway,
     parseClientHostInput,
@@ -260,7 +264,6 @@
     addAndroidGateway,
     canManageAndroidGatewaysInline,
     getAndroidShellInfo,
-    renameAndroidGateway,
   } from "@/services/capacitorShell";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import { activePeer, useRemoteContext } from "@/services/remoteContext";
@@ -285,7 +288,6 @@
     source: "local-self" | "local-peer" | "web-gate" | "web-lan";
     peer?: RemotePeerTargetView;
     instanceId?: string;
-    androidGatewayId?: string;
   }
 
   const props = withDefaults(
@@ -470,7 +472,6 @@
       canRemove: true,
       removeDisabled: true,
       source: "web-lan",
-      androidGatewayId: shellGateway?.id,
     };
     return [currentLanRow];
   });
@@ -578,15 +579,15 @@
   async function navigateWithReachabilityCheck(
     probeOrigin: string,
     targetUrl: string,
-  ): Promise<boolean> {
+  ): Promise<GatewayPreflightResult> {
     const check = await probeGatewayReachability(probeOrigin);
     if (!check.ok) {
-      return false;
+      return check;
     }
     if (typeof window !== "undefined") {
       window.location.assign(targetUrl);
     }
-    return true;
+    return check;
   }
 
   async function enterCurrentLanDevice(deviceId: string): Promise<void> {
@@ -707,10 +708,11 @@
 
       clientAddBusy.value = true;
       try {
-        if (await navigateWithReachabilityCheck(normalizedOrigin, parsed.url)) {
+        const probe = await navigateWithReachabilityCheck(normalizedOrigin, parsed.url);
+        if (probe.ok) {
           clientAddOpen.value = false;
         } else {
-          clientAddError.value = t("gateways.unreachable");
+          clientAddError.value = t(gatewayPreflightErrorKey(probe.reason));
         }
       } finally {
         clientAddBusy.value = false;
@@ -734,10 +736,11 @@
 
     clientAddBusy.value = true;
     try {
-      if (await navigateWithReachabilityCheck(normalizedLanOrigin, normalizedLanOrigin)) {
+      const probe = await navigateWithReachabilityCheck(normalizedLanOrigin, normalizedLanOrigin);
+      if (probe.ok) {
         clientAddOpen.value = false;
       } else {
-        clientAddError.value = t("gateways.unreachable");
+        clientAddError.value = t(gatewayPreflightErrorKey(probe.reason));
       }
     } finally {
       clientAddBusy.value = false;
@@ -784,14 +787,6 @@
       } else if (target.source === "web-gate" && target.instanceId) {
         remote.rememberInstance(target.instanceId, nextLabel);
       } else if (target.source === "web-lan") {
-        if (target.androidGatewayId && canManageAndroidGatewaysInline()) {
-          const result = renameAndroidGateway(target.androidGatewayId, nextLabel);
-          if (!result.ok) {
-            renameError.value = { key: "peers.failed" };
-            return;
-          }
-          androidShellVersion.value++;
-        }
         remote.renameLanLabel(nextLabel);
       }
       renamingDevice.value = null;

@@ -97,8 +97,16 @@ describe("remoteContext", () => {
 
     rememberInstance("pc-work-02", "Office Desktop");
     expect(remote.knownInstances.value.map((item) => item.instanceId)).toEqual([
-      "pc-work-02",
       "pc-home-01",
+      "pc-work-02",
+    ]);
+
+    // Switching back to or renaming an existing device preserves stable list order
+    markAuthorized("pc-home-01");
+    rememberInstance("pc-work-02", "Office Desktop");
+    expect(remote.knownInstances.value.map((item) => item.instanceId)).toEqual([
+      "pc-home-01",
+      "pc-work-02",
     ]);
 
     resetRemoteContextForTest();
@@ -110,10 +118,10 @@ describe("remoteContext", () => {
 
     expect(isRemoteMode()).toBe(true);
     expect(useRemoteContext().knownInstances.value.map((item) => item.instanceId)).toEqual([
-      "pc-work-02",
       "pc-home-01",
+      "pc-work-02",
     ]);
-    expect(useRemoteContext().knownInstances.value[0].label).toBe("Office Desktop");
+    expect(useRemoteContext().knownInstances.value[1].label).toBe("Office Desktop");
 
     // Refreshing /remote/pair restores current instance without recording an unauthorized ID
     resetRemoteContextForTest();
@@ -125,15 +133,15 @@ describe("remoteContext", () => {
     enableRemoteMode();
     expect(getActiveInstanceId()).toBe("pc-home-01");
     expect(useRemoteContext().knownInstances.value.map((item) => item.instanceId)).toEqual([
-      "pc-work-02",
       "pc-home-01",
+      "pc-work-02",
     ]);
 
     enableRemoteMode("pc-unpaired-04");
     expect(getActiveInstanceId()).toBe("pc-unpaired-04");
     expect(useRemoteContext().knownInstances.value.map((item) => item.instanceId)).toEqual([
-      "pc-work-02",
       "pc-home-01",
+      "pc-work-02",
     ]);
 
     forgetInstance("pc-work-02");

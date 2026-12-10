@@ -83,14 +83,22 @@ public class MainActivity extends BridgeActivity {
         final String origin;
         final boolean fromPanel;
         final boolean stayOnConnections;
+        final boolean isAdd;
+        final String rawOrigin;
+        final String label;
+        final boolean connectNow;
 
-        PendingSwitch(
+        private PendingSwitch(
             long generation,
             String requestId,
             String gatewayId,
             String origin,
             boolean fromPanel,
-            boolean stayOnConnections
+            boolean stayOnConnections,
+            boolean isAdd,
+            String rawOrigin,
+            String label,
+            boolean connectNow
         ) {
             this.generation = generation;
             this.requestId = requestId;
@@ -98,6 +106,57 @@ public class MainActivity extends BridgeActivity {
             this.origin = origin;
             this.fromPanel = fromPanel;
             this.stayOnConnections = stayOnConnections;
+            this.isAdd = isAdd;
+            this.rawOrigin = rawOrigin;
+            this.label = label;
+            this.connectNow = connectNow;
+        }
+
+        static PendingSwitch forSelect(
+            long generation,
+            String requestId,
+            String gatewayId,
+            String origin,
+            boolean fromPanel,
+            boolean stayOnConnections
+        ) {
+            return new PendingSwitch(
+                generation,
+                requestId,
+                gatewayId,
+                origin,
+                fromPanel,
+                stayOnConnections,
+                false,
+                null,
+                null,
+                true
+            );
+        }
+
+        static PendingSwitch forAdd(
+            long generation,
+            String requestId,
+            String gatewayId,
+            String origin,
+            String rawOrigin,
+            String label,
+            boolean connectNow,
+            boolean fromPanel,
+            boolean stayOnConnections
+        ) {
+            return new PendingSwitch(
+                generation,
+                requestId,
+                gatewayId,
+                origin,
+                fromPanel,
+                stayOnConnections,
+                true,
+                rawOrigin,
+                label,
+                connectNow
+            );
         }
     }
 
@@ -425,13 +484,6 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
-        public void reportHostLabel(String label) {
-            if (profiles.reportHostLabel(label)) {
-                refreshOfflineProfilesOnUiThread();
-            }
-        }
-
-        @JavascriptInterface
         public boolean consumePendingConnectionsLanding() {
             return connectionsLanding.consume();
         }
@@ -449,6 +501,14 @@ public class MainActivity extends BridgeActivity {
         boolean hasFailedUrl
     ) {
         return connectNow && (hasFailedUrl || targetOrigin == null || !targetOrigin.equals(activeOrigin));
+    }
+
+    static boolean shouldAddPreflight(
+        String targetOrigin,
+        String activeOrigin,
+        boolean hasFailedUrl
+    ) {
+        return hasFailedUrl || targetOrigin == null || !targetOrigin.equals(activeOrigin);
     }
 
     private static boolean parseConnectParam(String connectParam) {
@@ -485,6 +545,25 @@ public class MainActivity extends BridgeActivity {
         return GatewayDispatchResult.ok(result.gateway);
     }
 
+    private ServerProfiles.GatewayRecord previewGatewayRecord(String normalizedOrigin, String rawLabel) {
+        String id = ServerProfiles.uuidOf(normalizedOrigin);
+        ServerProfiles.GatewayRecord existing = profiles.getById(id);
+        String sanitized = ServerProfiles.sanitizeLabel(rawLabel);
+        String resolvedLabel;
+        boolean customized;
+        if (!sanitized.isEmpty()) {
+            resolvedLabel = sanitized;
+            customized = true;
+        } else if (existing != null) {
+            resolvedLabel = existing.label;
+            customized = existing.labelCustomized;
+        } else {
+            resolvedLabel = GateUrlPolicy.defaultLabelForOrigin(normalizedOrigin);
+            customized = false;
+        }
+        return new ServerProfiles.GatewayRecord(id, resolvedLabel, normalizedOrigin, 0L, customized);
+    }
+
     private GatewayDispatchResult performAddGateway(
         String rawOrigin,
         String label,
@@ -498,17 +577,23 @@ public class MainActivity extends BridgeActivity {
             String code = pairingLink ? "pairing_link_not_allowed" : "invalid_gateway_address";
             return GatewayDispatchResult.error(code, pairingLink);
         }
-        boolean needsPreflight = shouldConnectPreflight(
-            connectNow,
-            normalized,
-            profiles.activeOrigin(),
-            failedUrl != null
-        );
-        ServerProfiles.ActivationResult result = profiles.addGateway(rawOrigin, label, connectNow && !needsPreflight);
+        if (shouldAddPreflight(normalized, profiles.activeOrigin(), failedUrl != null)) {
+            ServerProfiles.GatewayRecord preview = previewGatewayRecord(normalized, label);
+            String requestId = startPreflightAdd(
+                preview,
+                rawOrigin,
+                label,
+                connectNow,
+                fromPanel,
+                stayOnConnections
+            );
+            return GatewayDispatchResult.pending(requestId, preview);
+        }
+        ServerProfiles.ActivationResult result = profiles.addGateway(rawOrigin, label, connectNow);
         if (result == null || result.gateway == null) {
             return GatewayDispatchResult.error("invalid_gateway_address", false);
         }
-        return dispatchGatewayResult(result, connectNow, needsPreflight, fromPanel, stayOnConnections);
+        return dispatchGatewayResult(result, connectNow, false, fromPanel, stayOnConnections);
     }
 
     private GatewayDispatchResult performSelectGateway(
@@ -600,7 +685,7 @@ public class MainActivity extends BridgeActivity {
         long generation = switchGeneration.incrementAndGet();
         connectionsLanding.onSwitchStarted();
         String requestId = "gw-switch-" + generation;
-        PendingSwitch request = new PendingSwitch(
+        PendingSwitch request = PendingSwitch.forSelect(
             generation,
             requestId,
             target.id,
@@ -608,21 +693,51 @@ public class MainActivity extends BridgeActivity {
             fromPanel,
             stayOnConnections
         );
+        enqueuePreflight(request);
+        return requestId;
+    }
+
+    private String startPreflightAdd(
+        ServerProfiles.GatewayRecord preview,
+        String rawOrigin,
+        String label,
+        boolean connectNow,
+        boolean fromPanel,
+        boolean stayOnConnections
+    ) {
+        long generation = switchGeneration.incrementAndGet();
+        connectionsLanding.onSwitchStarted();
+        String requestId = "gw-switch-" + generation;
+        PendingSwitch request = PendingSwitch.forAdd(
+            generation,
+            requestId,
+            preview.id,
+            preview.origin,
+            rawOrigin,
+            label,
+            connectNow,
+            fromPanel,
+            stayOnConnections
+        );
+        enqueuePreflight(request);
+        return requestId;
+    }
+
+    private void enqueuePreflight(PendingSwitch request) {
         runOnUiThread(() -> {
-            if (isFinishing() || isDestroyed() || switchGeneration.get() != generation) {
+            if (isFinishing() || isDestroyed() || switchGeneration.get() != request.generation) {
                 return;
             }
-            if (fromPanel && offlinePage != null) {
-                offlinePage.showSwitchPending(target.id);
+            if (request.fromPanel && offlinePage != null) {
+                offlinePage.showSwitchPending(request.gatewayId);
             }
-            if (needsLocalNetworkPermission(target.origin)) {
+            if (needsLocalNetworkPermission(request.origin)) {
                 pendingPermissionSwitch = request;
                 localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK);
                 return;
             }
             runReachabilityProbe(request);
         });
-        return requestId;
     }
 
     private void runReachabilityProbe(PendingSwitch request) {
@@ -632,18 +747,70 @@ public class MainActivity extends BridgeActivity {
                 if (isFinishing() || isDestroyed() || switchGeneration.get() != request.generation) {
                     return;
                 }
-                if (result.reachable) {
-                    ServerProfiles.ActivationResult activated = profiles.selectGateway(request.gatewayId);
-                    if (activated == null) {
-                        deliverSwitchFailure(request, "not_found", getString(R.string.gateway_probe_unreachable));
-                        return;
-                    }
-                    applyActivation(activated, request.stayOnConnections);
+                if (!result.reachable) {
+                    deliverSwitchFailure(request, result.errorCode, formatProbeErrorMessage(result));
                     return;
                 }
-                deliverSwitchFailure(request, result.errorCode, formatProbeErrorMessage(result));
+                if (request.isAdd) {
+                    ServerProfiles.ActivationResult saved = profiles.addGateway(
+                        request.rawOrigin,
+                        request.label,
+                        request.connectNow
+                    );
+                    if (saved == null || saved.gateway == null) {
+                        deliverSwitchFailure(
+                            request,
+                            "invalid_gateway_address",
+                            getString(R.string.gateway_probe_unreachable)
+                        );
+                        return;
+                    }
+                    if (request.connectNow) {
+                        if (!applyActivation(saved, request.stayOnConnections)) {
+                            deliverSwitchSuccess(request, saved.gateway);
+                        }
+                        return;
+                    }
+                    deliverSwitchSuccess(request, saved.gateway);
+                    return;
+                }
+                ServerProfiles.ActivationResult activated = profiles.selectGateway(request.gatewayId);
+                if (activated == null) {
+                    deliverSwitchFailure(request, "not_found", getString(R.string.gateway_probe_unreachable));
+                    return;
+                }
+                if (!applyActivation(activated, request.stayOnConnections)) {
+                    deliverSwitchSuccess(request, activated.gateway);
+                }
             });
         });
+    }
+
+    private void deliverSwitchSuccess(PendingSwitch request, ServerProfiles.GatewayRecord gateway) {
+        if (request.fromPanel) {
+            if (offlinePage != null) {
+                offlinePage.showSwitchPending(null);
+                offlinePage.showProfiles(profiles);
+            }
+            return;
+        }
+        if (bridge == null || bridge.getWebView() == null) {
+            return;
+        }
+        String gatewayId = gateway != null ? gateway.id : request.gatewayId;
+        String origin = gateway != null ? gateway.origin : request.origin;
+        String detailJson = buildSwitchResultDetailJson(
+            request.requestId,
+            gatewayId,
+            origin,
+            true,
+            null,
+            null,
+            shellInfoJson()
+        );
+        String script = "window.dispatchEvent(new CustomEvent(\"conflua-gateway-switch-result\",{detail:"
+            + detailJson + "}))";
+        bridge.getWebView().evaluateJavascript(script, null);
     }
 
     private String formatProbeErrorMessage(GatewayReachabilityProbe.Result result) {
@@ -910,31 +1077,32 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void applyActivation(ServerProfiles.ActivationResult result, boolean stayOnConnections) {
-        if (result == null || isFinishing() || isDestroyed()) return;
+    private boolean applyActivation(ServerProfiles.ActivationResult result, boolean stayOnConnections) {
+        if (result == null || isFinishing() || isDestroyed()) return false;
         loadTimeout.cancel();
         if (result.originChanged) {
             connectionsLanding.onActivation(stayOnConnections, true);
             flushCookies();
             dismissOfflinePage();
             recreate();
-            return;
+            return true;
         }
         boolean wasOffline = failedUrl != null;
         dismissOfflinePage();
         if (!networkReady) {
             connectionsLanding.onActivation(stayOnConnections, true);
             recreate();
-            return;
+            return true;
         }
         lastRootBackAt = -1;
         if (wasOffline) {
             connectionsLanding.onActivation(stayOnConnections, true);
             loadTimeout.start(result.origin);
             bridge.getWebView().loadUrl(result.origin);
-            return;
+            return true;
         }
         connectionsLanding.onActivation(stayOnConnections, false);
+        return false;
     }
 
     private void handleSystemBack() {

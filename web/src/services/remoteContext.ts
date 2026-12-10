@@ -262,17 +262,18 @@ export function rememberInstance(id: string, label?: string): boolean {
   if (!normalized) {
     return false;
   }
-  const existing = knownInstances.value.find((entry) => entry.instanceId === normalized);
+  const existingIndex = knownInstances.value.findIndex((entry) => entry.instanceId === normalized);
+  const existing = existingIndex >= 0 ? knownInstances.value[existingIndex] : undefined;
   const trimmedLabel = label?.trim();
   const nextRecord: RemoteInstanceRecord = {
     instanceId: normalized,
     ...(trimmedLabel ? { label: trimmedLabel } : existing?.label ? { label: existing.label } : {}),
     lastUsedAt: new Date().toISOString(),
   };
-  const next = [
-    nextRecord,
-    ...knownInstances.value.filter((entry) => entry.instanceId !== normalized),
-  ].slice(0, MAX_KNOWN_INSTANCES);
+  const next =
+    existingIndex >= 0
+      ? knownInstances.value.map((entry, index) => (index === existingIndex ? nextRecord : entry))
+      : [...knownInstances.value, nextRecord].slice(-MAX_KNOWN_INSTANCES);
   knownInstances.value = next;
   writeKnownInstancesToStorage(next);
   return true;

@@ -387,7 +387,10 @@
   import AppLoading from "@/components/AppLoading.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
   import { accessStatusTone } from "@/domains/settings/accessStatusTone";
-  import { probeGatewayReachability } from "@/domains/settings/gatewayPreflight";
+  import {
+    gatewayPreflightErrorKey,
+    probeGatewayReachability,
+  } from "@/domains/settings/gatewayPreflight";
   import {
     normalizeAndroidGatewayOrigin,
     normalizeHttpsGateOrigin,
@@ -673,7 +676,7 @@
     try {
       const probe = await probeGatewayReachability(normalized);
       if (!probe.ok) {
-        h5GatewayError.value = t("gateways.unreachable");
+        h5GatewayError.value = t(gatewayPreflightErrorKey(probe.reason));
         return;
       }
       const targetUrl = props.stayOnConnectionsOnSwitch ? `${normalized}/connections` : normalized;
@@ -713,6 +716,11 @@
       }
       addBusy.value = true;
       try {
+        const probe = await probeGatewayReachability(normalized);
+        if (!probe.ok) {
+          addError.value = t(gatewayPreflightErrorKey(probe.reason));
+          return;
+        }
         await bridge.addGateway({
           url: normalized,
           ...(label ? { label } : {}),

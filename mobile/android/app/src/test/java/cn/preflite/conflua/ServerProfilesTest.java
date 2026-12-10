@@ -6,8 +6,11 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import org.junit.Test;
 
 public class ServerProfilesTest {
@@ -92,27 +95,22 @@ public class ServerProfilesTest {
     }
 
     @Test
-    public void supportsRenameActiveDeleteProtectionAndLanAutoReportOnly() {
+    public void keepsHostPortDefaultForUnnamedLanGatewayAndSupportsRenameAndDeleteProtection() {
         MemoryStore store = new MemoryStore();
         ServerProfiles profiles = new ServerProfiles(store);
         String defaultId = profiles.activeGatewayId();
 
-        // Public gateway label must NOT be overwritten by reportHostLabel.
-        assertFalse(profiles.reportHostLabel("WORK-DESK-01"));
-        assertEquals("conflua.preflite.cn", profiles.activeLabel());
-
-        // Switch to LAN gateway: reportHostLabel fills default label until user customizes it.
+        // Adding a LAN gateway without a custom name uses host:port as gateway label.
         ServerProfiles.ActivationResult lan = profiles.addGateway("http://192.168.1.20:9082", "", true);
         assertNotNull(lan);
-        assertTrue(profiles.reportHostLabel("WORK-DESK-01"));
-        assertEquals("WORK-DESK-01", profiles.activeLabel());
-        assertFalse(profiles.reportHostLabel("WORK-DESK-01"));
+        assertEquals("192.168.1.20:9082", profiles.activeLabel());
+        assertFalse(lan.gateway.labelCustomized);
 
-        // Manual rename locks custom label against auto-overwrite.
+        // Manual rename marks label as customized and persists across reload.
         assertTrue(profiles.renameGateway(lan.gateway.id, "Studio LAN"));
         assertEquals("Studio LAN", profiles.activeLabel());
-        assertFalse(profiles.reportHostLabel("OTHER-PC"));
-        assertEquals("Studio LAN", profiles.activeLabel());
+        ServerProfiles reloadedCustomized = new ServerProfiles(store);
+        assertEquals("Studio LAN", reloadedCustomized.activeLabel());
 
         // Active gateway cannot be removed.
         assertEquals("cannot_remove_active", profiles.removeGateway(lan.gateway.id));
@@ -124,6 +122,15 @@ public class ServerProfilesTest {
         assertTrue(switched.originChanged);
         assertNull(profiles.removeGateway(lan.gateway.id));
         assertEquals(1, profiles.count());
+
+        // Previously auto-filled uncustomized LAN gateway label self-heals back to host:port on load.
+        MemoryStore staleStore = new MemoryStore();
+        staleStore.data.put(
+            "gateways",
+            "[{\"id\":\"lan-1\",\"label\":\"WORK-DESK-01\",\"origin\":\"http://10.12.34.56:9082\",\"lastUsedAt\":1,\"labelCustomized\":false}]"
+        );
+        ServerProfiles healed = new ServerProfiles(staleStore);
+        assertEquals("10.12.34.56:9082", healed.activeLabel());
     }
 
     @Test
@@ -161,5 +168,45 @@ public class ServerProfilesTest {
         String longLabel = DeviceLabelResolver.formatDeviceLabel("A".repeat(80));
         assertEquals(64, longLabel.length());
         assertTrue(longLabel.startsWith("Conflua Android from "));
+    }
+
+    @Test
+    public void preservesGatewayOrderWhenSwitchingAndReloading() {
+        MemoryStore store = new MemoryStore();
+        ServerProfiles profiles = new ServerProfiles(store);
+        String defaultId = profiles.activeGatewayId();
+
+        ServerProfiles.ActivationResult teamGate = profiles.addGateway(
+            "https://gate.my-team.example:8443",
+            "Team Gate",
+            false
+        );
+        ServerProfiles.ActivationResult lan = profiles.addGateway(
+            "http://192.168.1.20:9082",
+            "Studio LAN",
+            false
+        );
+        assertNotNull(teamGate);
+        assertNotNull(lan);
+
+        List<String> expectedOrder = Arrays.asList(defaultId, teamGate.gateway.id, lan.gateway.id);
+        assertEquals(expectedOrder, recordIds(profiles));
+
+        assertNotNull(profiles.selectGateway(lan.gateway.id));
+        assertEquals(expectedOrder, recordIds(profiles));
+
+        assertNotNull(profiles.selectGateway(teamGate.gateway.id));
+        assertEquals(expectedOrder, recordIds(profiles));
+
+        assertTrue(profiles.renameGateway(teamGate.gateway.id, "Team Gate Renamed"));
+        assertEquals(expectedOrder, recordIds(profiles));
+
+        ServerProfiles reloaded = new ServerProfiles(store);
+        assertEquals(teamGate.gateway.id, reloaded.activeGatewayId());
+        assertEquals(expectedOrder, recordIds(reloaded));
+    }
+
+    private static List<String> recordIds(ServerProfiles profiles) {
+        return profiles.listRecords().stream().map(record -> record.id).collect(Collectors.toList());
     }
 }

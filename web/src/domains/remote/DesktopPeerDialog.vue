@@ -50,6 +50,10 @@
   import AppInput from "@/components/AppInput.vue";
   import AppSelect from "@/components/AppSelect.vue";
   import { parseRemotePeerAddress } from "@/domains/remote/desktopPeerAddress";
+  import {
+    gatewayPreflightErrorKey,
+    probeGatewayReachability,
+  } from "@/domains/settings/gatewayPreflight";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import { describeApiError } from "@/services/api";
   import { createPeer, type RemotePeerTargetView } from "@/services/remotePeersApi";
@@ -87,6 +91,14 @@
     busy.value = true;
     error.value = undefined;
     try {
+      const probe = await probeGatewayReachability(parsed.baseUrl);
+      if (signal.aborted) {
+        return;
+      }
+      if (!probe.ok) {
+        error.value = { key: gatewayPreflightErrorKey(probe.reason) };
+        return;
+      }
       const peer = await createPeer({
         mode: parsed.mode,
         baseUrl: parsed.baseUrl,

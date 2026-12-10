@@ -74,7 +74,13 @@ public final class ConnectionsLandingStateTest {
         String activeOrigin = "https://conflua.preflite.cn";
         String newLanOrigin = "http://192.168.1.20:9082";
 
-        // connectNow == false: neither preflight nor connectionsLanding is triggered.
+        // Adding any non-active gateway always requires preflight before persistence, even when connectNow == false.
+        assertTrue(MainActivity.shouldAddPreflight(newLanOrigin, activeOrigin, false));
+        assertTrue(MainActivity.shouldAddPreflight(newLanOrigin, activeOrigin, true));
+        assertFalse(MainActivity.shouldAddPreflight(activeOrigin, activeOrigin, false));
+        assertTrue(MainActivity.shouldAddPreflight(activeOrigin, activeOrigin, true));
+
+        // connectNow == false: neither connect preflight nor connectionsLanding is triggered.
         assertFalse(MainActivity.shouldConnectPreflight(false, newLanOrigin, activeOrigin, false));
         assertFalse(MainActivity.shouldConnectPreflight(false, newLanOrigin, activeOrigin, true));
 

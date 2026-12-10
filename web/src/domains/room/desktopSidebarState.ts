@@ -20,6 +20,7 @@ export interface HeaderDeviceSwitcherContext {
 
 export function shouldShowHeaderDeviceSwitcher(ctx: HeaderDeviceSwitcherContext): boolean {
   if (
+    !ctx.mobile ||
     ctx.isSettingsRoute ||
     ctx.routeName === "connections" ||
     ctx.routeName === "client-settings" ||

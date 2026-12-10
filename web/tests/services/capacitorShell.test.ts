@@ -12,7 +12,6 @@ import {
   reloadAndroidGateway,
   removeAndroidGateway,
   renameAndroidGateway,
-  reportAndroidHostLabel,
   restoreAndroidDefaultGateway,
   selectAndroidGateway,
   subscribeAndroidGatewaySwitchResult,
@@ -32,16 +31,14 @@ describe("Android shell bridge", () => {
     expect(isAndroidShell()).toBe(false);
     expect(getAndroidShellInfo()).toBeNull();
     expect(syncAndroidAppearance("dark", "zh-CN")).toBe(false);
-    expect(reportAndroidHostLabel("WORK-DESK")).toBe(false);
     expect(canManageAndroidGatewaysInline()).toBe(false);
     expect(consumeAndroidPendingConnectionsLanding()).toBe(false);
     expect(notifyAndroidAppReady()).toBe(false);
   });
 
-  it("parses legacy V2 activeHost gracefully and forwards appearance and host label", () => {
+  it("parses legacy V2 activeHost gracefully and forwards appearance", () => {
     const shell = {
       syncAppearance: vi.fn(),
-      reportHostLabel: vi.fn(),
       getShellInfo: vi.fn(() =>
         JSON.stringify({
           apiVersion: 2,
@@ -80,10 +77,6 @@ describe("Android shell bridge", () => {
 
     expect(syncAndroidAppearance("dark", "en")).toBe(true);
     expect(shell.syncAppearance).toHaveBeenCalledWith("dark", "en");
-
-    expect(reportAndroidHostLabel("  WORK-DESK-01  ")).toBe(true);
-    expect(shell.reportHostLabel).toHaveBeenCalledWith("WORK-DESK-01");
-    expect(reportAndroidHostLabel("   ")).toBe(false);
     expect(canManageAndroidGatewaysInline()).toBe(false);
   });
 
@@ -308,16 +301,12 @@ describe("Android shell bridge", () => {
         syncAppearance() {
           throw new Error("sync failed");
         },
-        reportHostLabel() {
-          throw new Error("report failed");
-        },
         notifyAppReady,
       },
     });
     expect(isAndroidShell()).toBe(true);
     expect(getAndroidShellInfo()).toBeNull();
     expect(syncAndroidAppearance("system", "zh-CN")).toBe(false);
-    expect(reportAndroidHostLabel("WORK")).toBe(false);
     expect(consumeAndroidPendingConnectionsLanding()).toBe(false);
     expect(notifyAndroidAppReady()).toBe(true);
     expect(notifyAppReady).toHaveBeenCalledTimes(1);

@@ -286,7 +286,11 @@ describe("Remote settings cards and unified mode badges", () => {
       sectionId: "settings-remote-auth",
     });
     expect(authHtml).toContain("remote-mode-badge");
+    expect(authHtml).toContain('class="status-badge" data-tone="warning"');
     expect(authHtml).toContain("123456");
+    expect(authHtml).toContain("remote-pending-info");
+    expect(authHtml).not.toContain("remote-pending-fp");
+    expect(authHtml).not.toContain("pending-count-badge");
     expect(authHtml).not.toContain("source-badge");
 
     resetRemoteContextForTest();

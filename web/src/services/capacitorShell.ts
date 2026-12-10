@@ -47,7 +47,6 @@ export interface AndroidGatewaySwitchResultDetail {
 interface AndroidShellBridge {
   getShellInfo?: () => string | AndroidShellInfo | null | undefined;
   syncAppearance?: (theme: ThemePreference, locale: ResolvedLanguage) => void;
-  reportHostLabel?: (label: string) => void;
   consumePendingConnectionsLanding?: () => boolean;
   notifyAppReady?: () => void;
   addGateway?: (
@@ -272,23 +271,6 @@ export function syncAndroidAppearance(theme: ThemePreference, locale: ResolvedLa
       return false;
     }
     shell.syncAppearance(theme, locale);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function reportAndroidHostLabel(label: string | undefined): boolean {
-  const trimmed = label?.trim();
-  if (!trimmed) {
-    return false;
-  }
-  try {
-    const shell = androidShell();
-    if (typeof shell?.reportHostLabel !== "function") {
-      return false;
-    }
-    shell.reportHostLabel(trimmed);
     return true;
   } catch {
     return false;

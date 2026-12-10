@@ -1,8 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { probeGatewayReachability } from "@/domains/settings/gatewayPreflight";
+import {
+  gatewayPreflightErrorKey,
+  probeGatewayReachability,
+} from "@/domains/settings/gatewayPreflight";
 
 describe("probeGatewayReachability", () => {
+  it("maps preflight failure reasons to i18n keys", () => {
+    expect(gatewayPreflightErrorKey("timeout")).toBe("gateways.timeout");
+    expect(gatewayPreflightErrorKey("network")).toBe("gateways.unreachable");
+    expect(gatewayPreflightErrorKey(undefined)).toBe("gateways.unreachable");
+  });
   it("resolves ok when no-cors fetch succeeds", async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
     const result = await probeGatewayReachability("https://gate.example.com", 1000, fetchMock);

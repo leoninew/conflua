@@ -5,6 +5,12 @@ export interface GatewayPreflightResult {
   reason?: "timeout" | "network";
 }
 
+export function gatewayPreflightErrorKey(
+  reason?: GatewayPreflightResult["reason"],
+): "gateways.timeout" | "gateways.unreachable" {
+  return reason === "timeout" ? "gateways.timeout" : "gateways.unreachable";
+}
+
 export async function probeGatewayReachability(
   origin: string,
   timeoutMs = DEFAULT_GATEWAY_PREFLIGHT_TIMEOUT_MS,

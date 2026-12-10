@@ -3,7 +3,6 @@ package cn.preflite.conflua;
 import android.content.SharedPreferences;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -161,9 +160,7 @@ final class ServerProfiles {
     }
 
     synchronized List<GatewayRecord> listRecords() {
-        List<GatewayRecord> list = new ArrayList<>(gateways.values());
-        list.sort(Comparator.comparingLong((GatewayRecord r) -> r.lastUsedAt).reversed());
-        return list;
+        return new ArrayList<>(gateways.values());
     }
 
     synchronized String listJson() {
@@ -290,29 +287,6 @@ final class ServerProfiles {
         return new ActivationResult(target, nextOrigin, !prevOrigin.equals(nextOrigin));
     }
 
-    synchronized boolean reportHostLabel(String rawLabel) {
-        GatewayRecord active = activeGateway();
-        if (!GateUrlPolicy.isPrivateLanOrigin(active.origin) || active.labelCustomized) {
-            return false;
-        }
-        String sanitized = sanitizeLabel(rawLabel);
-        if (sanitized.isEmpty() || sanitized.equals(active.label)) {
-            return false;
-        }
-        gateways.put(
-            active.id,
-            new GatewayRecord(
-                active.id,
-                sanitized,
-                active.origin,
-                active.lastUsedAt,
-                false
-            )
-        );
-        persist();
-        return true;
-    }
-
     synchronized boolean syncAppearance(String rawTheme, String rawLocale) {
         String nextTheme = rawTheme == null || rawTheme.trim().isEmpty() ? theme : normalizeTheme(rawTheme);
         String nextLocale = rawLocale == null || rawLocale.trim().isEmpty() ? locale : normalizeLocale(rawLocale);
@@ -347,7 +321,9 @@ final class ServerProfiles {
         }
         String storedLabel = sanitizeLabel(asString(raw.get("label")));
         boolean customized = raw.get("labelCustomized") instanceof Boolean flag && flag;
-        String label = storedLabel.isEmpty() ? GateUrlPolicy.defaultLabelForOrigin(origin) : storedLabel;
+        String label = customized && !storedLabel.isEmpty()
+            ? storedLabel
+            : GateUrlPolicy.defaultLabelForOrigin(origin);
         long lastUsedAt = asLong(raw.get("lastUsedAt"));
         return new GatewayRecord(uuidOf(origin), label, origin, lastUsedAt, customized);
     }
