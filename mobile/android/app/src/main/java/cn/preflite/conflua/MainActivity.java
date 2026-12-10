@@ -2,22 +2,16 @@ package cn.preflite.conflua;
 
 import android.Manifest;
 import android.content.ActivityNotFoundException;
-import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
-import android.graphics.Color;
-import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.provider.Settings;
-import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -25,10 +19,6 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebHistoryItem;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
-import android.widget.FrameLayout;
-import android.widget.ImageView;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
@@ -46,20 +36,45 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Supplier;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
 
     private static final String PREFERENCES = "conflua_android";
-    private static final String STATE_PENDING_DEVICE_SELECTION = "conflua.pending_device_selection";
+    private static final String STATE_PENDING_CONNECTIONS_LANDING = "conflua.pending_connections_landing";
     private static final long EXIT_WINDOW_MS = 2000;
-    private static final long MIN_COLD_SPLASH_MS = 700;
-    private static final long MAX_COLD_SPLASH_MS = 4500;
-    private static final long FALLBACK_AFTER_PAGE_FINISHED_MS = 450;
     private static final String HANDLE_BACK =
         "typeof window.__confluaHandleBack === 'function' ? window.__confluaHandleBack() : false";
+
+    static final class ConnectionsLandingState {
+        private final AtomicBoolean pending = new AtomicBoolean(false);
+
+        void restore(boolean isColdLaunch, boolean savedPending) {
+            pending.set(!isColdLaunch && savedPending);
+        }
+
+        boolean save() {
+            return pending.get();
+        }
+
+        void onSwitchStarted() {
+            pending.set(false);
+        }
+
+        void onSwitchFailed() {
+            pending.set(false);
+        }
+
+        void onActivation(boolean stayOnConnections, boolean willReloadOrRecreate) {
+            pending.set(stayOnConnections && willReloadOrRecreate);
+        }
+
+        boolean consume() {
+            return pending.getAndSet(false);
+        }
+    }
 
     private static final class PendingSwitch {
         final long generation;
@@ -67,17 +82,58 @@ public class MainActivity extends BridgeActivity {
         final String gatewayId;
         final String origin;
         final boolean fromPanel;
+        final boolean stayOnConnections;
 
-        PendingSwitch(long generation, String requestId, String gatewayId, String origin, boolean fromPanel) {
+        PendingSwitch(
+            long generation,
+            String requestId,
+            String gatewayId,
+            String origin,
+            boolean fromPanel,
+            boolean stayOnConnections
+        ) {
             this.generation = generation;
             this.requestId = requestId;
             this.gatewayId = gatewayId;
             this.origin = origin;
             this.fromPanel = fromPanel;
+            this.stayOnConnections = stayOnConnections;
+        }
+    }
+
+    private static final class GatewayDispatchResult {
+        final String errorCode;
+        final boolean pairingLink;
+        final String pendingRequestId;
+        final ServerProfiles.GatewayRecord gateway;
+
+        private GatewayDispatchResult(
+            String errorCode,
+            boolean pairingLink,
+            String pendingRequestId,
+            ServerProfiles.GatewayRecord gateway
+        ) {
+            this.errorCode = errorCode;
+            this.pairingLink = pairingLink;
+            this.pendingRequestId = pendingRequestId;
+            this.gateway = gateway;
+        }
+
+        static GatewayDispatchResult error(String code, boolean pairingLink) {
+            return new GatewayDispatchResult(code, pairingLink, null, null);
+        }
+
+        static GatewayDispatchResult pending(String requestId, ServerProfiles.GatewayRecord gateway) {
+            return new GatewayDispatchResult(null, false, requestId, gateway);
+        }
+
+        static GatewayDispatchResult ok(ServerProfiles.GatewayRecord gateway) {
+            return new GatewayDispatchResult(null, false, null, gateway);
         }
     }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ColdSplashOverlay coldSplash = new ColdSplashOverlay(mainHandler);
     private final GatewayReachabilityProbe reachabilityProbe = new GatewayReachabilityProbe();
     private final ExecutorService probeExecutor = Executors.newCachedThreadPool(task -> {
         Thread thread = new Thread(task, "conflua-gateway-probe");
@@ -110,13 +166,7 @@ public class MainActivity extends BridgeActivity {
     private PendingSwitch pendingPermissionSwitch;
     private long lastRootBackAt = -1;
     private boolean backInProgress;
-    private volatile boolean pendingDeviceSelectionOnLaunch;
-    private boolean coldSplashActive;
-    private boolean coldSplashReady;
-    private long coldSplashStartedAtMs;
-    private View coldSplashOverlay;
-    private final Runnable coldSplashDismissTask = () -> dismissColdSplashOverlay(true);
-    private final Runnable coldSplashFallbackTask = this::markColdSplashReady;
+    private final ConnectionsLandingState connectionsLanding = new ConnectionsLandingState();
     private final ActivityResultLauncher<String> localNetworkPermission = registerForActivityResult(
         new ActivityResultContracts.RequestPermission(),
         granted -> {
@@ -157,17 +207,18 @@ public class MainActivity extends BridgeActivity {
         SplashScreen.installSplashScreen(this);
         CookieManager.getInstance().setAcceptCookie(true);
         boolean isColdLaunch = savedInstanceState == null;
-        pendingDeviceSelectionOnLaunch = isColdLaunch
-            || savedInstanceState.getBoolean(STATE_PENDING_DEVICE_SELECTION, false);
-        coldSplashActive = isColdLaunch;
+        connectionsLanding.restore(
+            isColdLaunch,
+            savedInstanceState != null
+                && savedInstanceState.getBoolean(STATE_PENDING_CONNECTIONS_LANDING, false)
+        );
+        coldSplash.arm(isColdLaunch);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
         if (profiles != null) {
             applySystemBarAppearance(profiles.theme());
         }
-        if (coldSplashActive) {
-            showColdSplashOverlay();
-        }
+        coldSplash.showIfArmed(this, isDarkAppearance(profiles != null ? profiles.theme() : "system"));
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -178,7 +229,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onSaveInstanceState(Bundle outState) {
-        outState.putBoolean(STATE_PENDING_DEVICE_SELECTION, pendingDeviceSelectionOnLaunch);
+        outState.putBoolean(STATE_PENDING_CONNECTIONS_LANDING, connectionsLanding.save());
         super.onSaveInstanceState(outState);
     }
 
@@ -283,10 +334,7 @@ public class MainActivity extends BridgeActivity {
 
     private void onMainPageFinished(String url) {
         loadTimeout.onPageFinished(url);
-        if (coldSplashActive && !coldSplashReady) {
-            mainHandler.removeCallbacks(coldSplashFallbackTask);
-            mainHandler.postDelayed(coldSplashFallbackTask, FALLBACK_AFTER_PAGE_FINISHED_MS);
-        }
+        coldSplash.scheduleFallbackReady();
     }
 
     private void handleLoadTimeout(String url) {
@@ -299,77 +347,43 @@ public class MainActivity extends BridgeActivity {
 
     private final class ShellActions {
         @JavascriptInterface
-        public void openServerSwitcher() {
-            openGatewayManager("list");
-        }
-
-        @JavascriptInterface
-        public void openHostManager(String mode) {
-            openGatewayManager("add".equals(mode) ? "add" : "list");
-        }
-
-        @JavascriptInterface
-        public void openGatewayManager(String mode) {
-            String normalized = normalizePanelMode(mode);
-            runOnUiThread(() -> showPanel(null, normalized, false));
-        }
-
-        @JavascriptInterface
         public String getShellInfo() {
             return shellInfoJson();
         }
 
         @JavascriptInterface
         public String addGateway(String origin, String label, boolean connectNow) {
-            String normalized = GateUrlPolicy.normalizeGatewayInput(origin);
-            if (normalized == null) {
-                String code = GateUrlPolicy.looksLikePairingLink(origin)
-                    ? "pairing_link_not_allowed"
-                    : "invalid_gateway_address";
-                return errorJson(code);
-            }
-            boolean needsPreflight = connectNow && (!normalized.equals(profiles.activeOrigin()) || failedUrl != null);
-            ServerProfiles.ActivationResult result = profiles.addGateway(origin, label, connectNow && !needsPreflight);
-            if (result == null || result.gateway == null) {
-                return errorJson("invalid_gateway_address");
-            }
-            if (needsPreflight) {
-                String requestId = startPreflightSwitch(result.gateway, false);
-                return pendingSwitchJson(requestId, result.gateway);
-            }
-            if (connectNow) {
-                runOnUiThread(() -> applyActivation(result));
-            } else {
-                runOnUiThread(() -> {
-                    if (offlinePage != null) offlinePage.showProfiles(profiles);
-                });
-            }
-            return "{\"ok\":true,\"gateway\":" + result.gateway.toJson() + ",\"shellInfo\":" + shellInfoJson() + "}";
+            return addGatewayInternal(origin, label, connectNow, false);
+        }
+
+        @JavascriptInterface
+        public String addGatewayAndStayOnConnections(String origin, String label, boolean connectNow) {
+            return addGatewayInternal(origin, label, connectNow, true);
+        }
+
+        private String addGatewayInternal(String origin, String label, boolean connectNow, boolean stayOnConnections) {
+            return formatGatewayDispatchJson(
+                performAddGateway(origin, label, connectNow, false, stayOnConnections)
+            );
         }
 
         @JavascriptInterface
         public String selectGateway(String id) {
-            ServerProfiles.GatewayRecord target = profiles.getById(id);
-            if (target == null) {
-                return errorJson("not_found");
-            }
-            boolean needsPreflight = !target.origin.equals(profiles.activeOrigin()) || failedUrl != null;
-            if (needsPreflight) {
-                String requestId = startPreflightSwitch(target, false);
-                return pendingSwitchJson(requestId, target);
-            }
-            ServerProfiles.ActivationResult result = profiles.selectGateway(id);
-            if (result == null) {
-                return errorJson("not_found");
-            }
-            runOnUiThread(() -> applyActivation(result));
-            String gatewayJson = result.gateway != null ? result.gateway.toJson() : "null";
-            return "{\"ok\":true,\"gateway\":" + gatewayJson + ",\"shellInfo\":" + shellInfoJson() + "}";
+            return selectGatewayInternal(id, false);
+        }
+
+        @JavascriptInterface
+        public String selectGatewayAndStayOnConnections(String id) {
+            return selectGatewayInternal(id, true);
+        }
+
+        private String selectGatewayInternal(String id, boolean stayOnConnections) {
+            return formatGatewayDispatchJson(performSelectGateway(id, false, stayOnConnections));
         }
 
         @JavascriptInterface
         public void reloadGateway() {
-            runOnUiThread(() -> reloadActiveGateway());
+            runOnUiThread(MainActivity.this::reloadActiveGateway);
         }
 
         @JavascriptInterface
@@ -380,9 +394,7 @@ public class MainActivity extends BridgeActivity {
             if (!profiles.renameGateway(id, label)) {
                 return errorJson("invalid_label");
             }
-            runOnUiThread(() -> {
-                if (offlinePage != null) offlinePage.showProfiles(profiles);
-            });
+            refreshOfflineProfilesOnUiThread();
             return "{\"ok\":true,\"shellInfo\":" + shellInfoJson() + "}";
         }
 
@@ -392,30 +404,13 @@ public class MainActivity extends BridgeActivity {
             if (error != null) {
                 return errorJson(error);
             }
-            runOnUiThread(() -> {
-                if (offlinePage != null) offlinePage.showProfiles(profiles);
-            });
+            refreshOfflineProfilesOnUiThread();
             return "{\"ok\":true,\"shellInfo\":" + shellInfoJson() + "}";
         }
 
         @JavascriptInterface
         public String restoreDefaultGateway(boolean connectNow) {
-            boolean needsPreflight = connectNow
-                && (!GateUrlPolicy.DEFAULT_ORIGIN.equals(profiles.activeOrigin()) || failedUrl != null);
-            ServerProfiles.ActivationResult result = profiles.restoreDefaultGateway(connectNow && !needsPreflight);
-            if (needsPreflight) {
-                String requestId = startPreflightSwitch(result.gateway, false);
-                return pendingSwitchJson(requestId, result.gateway);
-            }
-            if (connectNow) {
-                runOnUiThread(() -> applyActivation(result));
-            } else {
-                runOnUiThread(() -> {
-                    if (offlinePage != null) offlinePage.showProfiles(profiles);
-                });
-            }
-            String gatewayJson = result.gateway != null ? result.gateway.toJson() : "null";
-            return "{\"ok\":true,\"gateway\":" + gatewayJson + ",\"shellInfo\":" + shellInfoJson() + "}";
+            return formatGatewayDispatchJson(performRestoreDefaultGateway(connectNow, false, false));
         }
 
         @JavascriptInterface
@@ -432,27 +427,142 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void reportHostLabel(String label) {
             if (profiles.reportHostLabel(label)) {
-                runOnUiThread(() -> {
-                    if (offlinePage != null) offlinePage.showProfiles(profiles);
-                });
+                refreshOfflineProfilesOnUiThread();
             }
         }
 
         @JavascriptInterface
-        public boolean consumeInitialDeviceSelection() {
-            boolean pending = pendingDeviceSelectionOnLaunch;
-            pendingDeviceSelectionOnLaunch = false;
-            return pending;
+        public boolean consumePendingConnectionsLanding() {
+            return connectionsLanding.consume();
         }
 
         @JavascriptInterface
         public void notifyAppReady() {
-            runOnUiThread(MainActivity.this::markColdSplashReady);
+            runOnUiThread(coldSplash::markReady);
         }
     }
 
+    static boolean shouldConnectPreflight(
+        boolean connectNow,
+        String targetOrigin,
+        String activeOrigin,
+        boolean hasFailedUrl
+    ) {
+        return connectNow && (hasFailedUrl || targetOrigin == null || !targetOrigin.equals(activeOrigin));
+    }
+
+    private static boolean parseConnectParam(String connectParam) {
+        return connectParam == null || "1".equals(connectParam) || "true".equals(connectParam);
+    }
+
+    private void refreshOfflineProfilesOnUiThread() {
+        runOnUiThread(() -> {
+            if (offlinePage != null) {
+                offlinePage.showProfiles(profiles);
+            }
+        });
+    }
+
+    private GatewayDispatchResult dispatchGatewayResult(
+        ServerProfiles.ActivationResult result,
+        boolean connectNow,
+        boolean needsPreflight,
+        boolean fromPanel,
+        boolean stayOnConnections
+    ) {
+        if (needsPreflight) {
+            if (fromPanel && offlinePage != null) {
+                offlinePage.showProfiles(profiles);
+            }
+            String requestId = startPreflightSwitch(result.gateway, fromPanel, stayOnConnections);
+            return GatewayDispatchResult.pending(requestId, result.gateway);
+        }
+        if (connectNow) {
+            runOnUiThread(() -> applyActivation(result, stayOnConnections));
+        } else {
+            refreshOfflineProfilesOnUiThread();
+        }
+        return GatewayDispatchResult.ok(result.gateway);
+    }
+
+    private GatewayDispatchResult performAddGateway(
+        String rawOrigin,
+        String label,
+        boolean connectNow,
+        boolean fromPanel,
+        boolean stayOnConnections
+    ) {
+        String normalized = GateUrlPolicy.normalizeGatewayInput(rawOrigin);
+        if (normalized == null) {
+            boolean pairingLink = GateUrlPolicy.looksLikePairingLink(rawOrigin);
+            String code = pairingLink ? "pairing_link_not_allowed" : "invalid_gateway_address";
+            return GatewayDispatchResult.error(code, pairingLink);
+        }
+        boolean needsPreflight = shouldConnectPreflight(
+            connectNow,
+            normalized,
+            profiles.activeOrigin(),
+            failedUrl != null
+        );
+        ServerProfiles.ActivationResult result = profiles.addGateway(rawOrigin, label, connectNow && !needsPreflight);
+        if (result == null || result.gateway == null) {
+            return GatewayDispatchResult.error("invalid_gateway_address", false);
+        }
+        return dispatchGatewayResult(result, connectNow, needsPreflight, fromPanel, stayOnConnections);
+    }
+
+    private GatewayDispatchResult performSelectGateway(
+        String id,
+        boolean fromPanel,
+        boolean stayOnConnections
+    ) {
+        ServerProfiles.GatewayRecord target = profiles.getById(id);
+        if (target == null) {
+            return GatewayDispatchResult.error("not_found", false);
+        }
+        if (shouldConnectPreflight(true, target.origin, profiles.activeOrigin(), failedUrl != null)) {
+            String requestId = startPreflightSwitch(target, fromPanel, stayOnConnections);
+            return GatewayDispatchResult.pending(requestId, target);
+        }
+        ServerProfiles.ActivationResult result = profiles.selectGateway(target.id);
+        if (result == null) {
+            return GatewayDispatchResult.error("not_found", false);
+        }
+        runOnUiThread(() -> applyActivation(result, stayOnConnections));
+        return GatewayDispatchResult.ok(result.gateway);
+    }
+
+    private GatewayDispatchResult performRestoreDefaultGateway(
+        boolean connectNow,
+        boolean fromPanel,
+        boolean stayOnConnections
+    ) {
+        boolean needsPreflight = shouldConnectPreflight(
+            connectNow,
+            GateUrlPolicy.DEFAULT_ORIGIN,
+            profiles.activeOrigin(),
+            failedUrl != null
+        );
+        ServerProfiles.ActivationResult result = profiles.restoreDefaultGateway(connectNow && !needsPreflight);
+        return dispatchGatewayResult(result, connectNow, needsPreflight, fromPanel, stayOnConnections);
+    }
+
+    private String formatGatewayDispatchJson(GatewayDispatchResult outcome) {
+        if (outcome.errorCode != null) {
+            return errorJson(outcome.errorCode);
+        }
+        if (outcome.pendingRequestId != null) {
+            return pendingSwitchJson(outcome.pendingRequestId, outcome.gateway);
+        }
+        String gatewayJson = outcome.gateway != null ? outcome.gateway.toJson() : "null";
+        return "{\"ok\":true,\"gateway\":" + gatewayJson + ",\"shellInfo\":" + shellInfoJson() + "}";
+    }
+
     private String shellInfoJson() {
-        return profiles.buildShellInfoJson(appVersionName(), defaultDeviceLabel());
+        return profiles.buildShellInfoJson(
+            appVersionName(),
+            DeviceLabelResolver.resolveDefaultDeviceLabel(getContentResolver())
+        );
     }
 
     private String pendingSwitchJson(String requestId, ServerProfiles.GatewayRecord gateway) {
@@ -482,10 +592,22 @@ public class MainActivity extends BridgeActivity {
             + "}";
     }
 
-    private String startPreflightSwitch(ServerProfiles.GatewayRecord target, boolean fromPanel) {
+    private String startPreflightSwitch(
+        ServerProfiles.GatewayRecord target,
+        boolean fromPanel,
+        boolean stayOnConnections
+    ) {
         long generation = switchGeneration.incrementAndGet();
+        connectionsLanding.onSwitchStarted();
         String requestId = "gw-switch-" + generation;
-        PendingSwitch request = new PendingSwitch(generation, requestId, target.id, target.origin, fromPanel);
+        PendingSwitch request = new PendingSwitch(
+            generation,
+            requestId,
+            target.id,
+            target.origin,
+            fromPanel,
+            stayOnConnections
+        );
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed() || switchGeneration.get() != generation) {
                 return;
@@ -516,7 +638,7 @@ public class MainActivity extends BridgeActivity {
                         deliverSwitchFailure(request, "not_found", getString(R.string.gateway_probe_unreachable));
                         return;
                     }
-                    applyActivation(activated);
+                    applyActivation(activated, request.stayOnConnections);
                     return;
                 }
                 deliverSwitchFailure(request, result.errorCode, formatProbeErrorMessage(result));
@@ -538,6 +660,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void deliverSwitchFailure(PendingSwitch request, String errorCode, String message) {
+        connectionsLanding.onSwitchFailed();
         if (request.fromPanel) {
             if (offlinePage != null) {
                 offlinePage.showProfiles(profiles);
@@ -566,13 +689,6 @@ public class MainActivity extends BridgeActivity {
         return "{\"ok\":false,\"error\":" + SimpleJson.quote(code) + "}";
     }
 
-    private static String normalizePanelMode(String mode) {
-        if ("add".equals(mode)) {
-            return "add";
-        }
-        return "list";
-    }
-
     private String appVersionName() {
         try {
             PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
@@ -583,100 +699,6 @@ public class MainActivity extends BridgeActivity {
             // Fall back to default version string.
         }
         return "1.0";
-    }
-
-    private static final String DEVICE_LABEL_PREFIX = "Conflua Android";
-    private static final String DEVICE_LABEL_FROM = DEVICE_LABEL_PREFIX + " from ";
-    private static final int MAX_DEVICE_LABEL_LENGTH = 64;
-
-    static String resolveDeviceName(String... candidates) {
-        if (candidates == null) {
-            return "";
-        }
-        for (String candidate : candidates) {
-            String cleaned = sanitizeDeviceName(candidate);
-            if (!cleaned.isEmpty() && !"unknown".equalsIgnoreCase(cleaned)) {
-                return cleaned;
-            }
-        }
-        return "";
-    }
-
-    static String formatDeviceLabel(String deviceName) {
-        String cleaned = sanitizeDeviceName(deviceName);
-        if (cleaned.isEmpty() || "unknown".equalsIgnoreCase(cleaned)) {
-            return DEVICE_LABEL_PREFIX;
-        }
-        int maxNameLength = MAX_DEVICE_LABEL_LENGTH - DEVICE_LABEL_FROM.length();
-        String truncated = truncateSafely(cleaned, maxNameLength).trim();
-        if (truncated.isEmpty()) {
-            return DEVICE_LABEL_PREFIX;
-        }
-        return DEVICE_LABEL_FROM + truncated;
-    }
-
-    private static String sanitizeDeviceName(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return "";
-        }
-        StringBuilder out = new StringBuilder(raw.length());
-        boolean previousSpace = false;
-        for (int i = 0; i < raw.length(); ) {
-            int cp = raw.codePointAt(i);
-            int charCount = Character.charCount(cp);
-            i += charCount;
-            if (Character.isISOControl(cp)) {
-                if (out.length() > 0 && !previousSpace) {
-                    out.append(' ');
-                    previousSpace = true;
-                }
-                continue;
-            }
-            if (Character.isWhitespace(cp)) {
-                if (out.length() > 0 && !previousSpace) {
-                    out.append(' ');
-                    previousSpace = true;
-                }
-                continue;
-            }
-            out.appendCodePoint(cp);
-            previousSpace = false;
-        }
-        return out.toString().trim();
-    }
-
-    private static String truncateSafely(String value, int maxChars) {
-        if (value.length() <= maxChars) {
-            return value;
-        }
-        int end = 0;
-        while (end < value.length()) {
-            int step = Character.charCount(value.codePointAt(end));
-            if (end + step > maxChars) {
-                break;
-            }
-            end += step;
-        }
-        return value.substring(0, end);
-    }
-
-    private static String readSettingSafely(Supplier<String> reader) {
-        try {
-            return reader.get();
-        } catch (RuntimeException ignored) {
-            return null;
-        }
-    }
-
-    private String defaultDeviceLabel() {
-        ContentResolver resolver = getContentResolver();
-        String deviceName = resolveDeviceName(
-            readSettingSafely(() -> Settings.Global.getString(resolver, Settings.Global.DEVICE_NAME)),
-            readSettingSafely(() -> Settings.Secure.getString(resolver, "bluetooth_name")),
-            readSettingSafely(() -> Settings.System.getString(resolver, "device_name")),
-            Build.MODEL
-        );
-        return formatDeviceLabel(deviceName);
     }
 
     private boolean isDarkAppearance(String theme) {
@@ -700,105 +722,6 @@ public class MainActivity extends BridgeActivity {
         if (controller != null) {
             controller.setAppearanceLightStatusBars(!dark);
             controller.setAppearanceLightNavigationBars(!dark);
-        }
-    }
-
-    private int dp(int value) {
-        return Math.round(
-            TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP,
-                value,
-                getResources().getDisplayMetrics()
-            )
-        );
-    }
-
-    private void showColdSplashOverlay() {
-        ViewGroup content = findViewById(android.R.id.content);
-        if (content == null || coldSplashOverlay != null) {
-            return;
-        }
-        boolean dark = isDarkAppearance(profiles != null ? profiles.theme() : "system");
-        FrameLayout overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(dark ? Color.parseColor("#0F1116") : Color.parseColor("#F5F7FA"));
-        overlay.setClickable(true);
-        overlay.setFocusable(true);
-
-        LinearLayout center = new LinearLayout(this);
-        center.setOrientation(LinearLayout.VERTICAL);
-        center.setGravity(Gravity.CENTER);
-
-        ImageView icon = new ImageView(this);
-        icon.setImageResource(R.mipmap.ic_launcher);
-        int iconSize = dp(76);
-        center.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
-
-        TextView title = new TextView(this);
-        title.setText(R.string.app_name);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(dark ? Color.parseColor("#F1F5F9") : Color.parseColor("#0F172A"));
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        titleParams.topMargin = dp(14);
-        center.addView(title, titleParams);
-
-        FrameLayout.LayoutParams centerParams = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.CENTER
-        );
-        overlay.addView(center, centerParams);
-        content.addView(
-            overlay,
-            new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        );
-        coldSplashOverlay = overlay;
-        coldSplashStartedAtMs = SystemClock.elapsedRealtime();
-        mainHandler.postDelayed(coldSplashDismissTask, MAX_COLD_SPLASH_MS);
-    }
-
-    private void markColdSplashReady() {
-        if (!coldSplashActive || coldSplashReady) {
-            return;
-        }
-        coldSplashReady = true;
-        mainHandler.removeCallbacks(coldSplashFallbackTask);
-        long elapsed = SystemClock.elapsedRealtime() - coldSplashStartedAtMs;
-        long remaining = Math.max(0L, MIN_COLD_SPLASH_MS - elapsed);
-        mainHandler.removeCallbacks(coldSplashDismissTask);
-        if (remaining == 0L) {
-            dismissColdSplashOverlay(true);
-        } else {
-            mainHandler.postDelayed(coldSplashDismissTask, remaining);
-        }
-    }
-
-    private void dismissColdSplashOverlay(boolean animate) {
-        mainHandler.removeCallbacks(coldSplashDismissTask);
-        mainHandler.removeCallbacks(coldSplashFallbackTask);
-        coldSplashActive = false;
-        View overlay = coldSplashOverlay;
-        coldSplashOverlay = null;
-        if (overlay == null) {
-            return;
-        }
-        if (animate && overlay.getParent() instanceof ViewGroup) {
-            overlay.animate()
-                .alpha(0f)
-                .setDuration(200L)
-                .withEndAction(() -> removeOverlayFromParent(overlay))
-                .start();
-            return;
-        }
-        removeOverlayFromParent(overlay);
-    }
-
-    private static void removeOverlayFromParent(View view) {
-        if (view.getParent() instanceof ViewGroup parent) {
-            parent.removeView(view);
         }
     }
 
@@ -828,7 +751,7 @@ public class MainActivity extends BridgeActivity {
         pendingPermissionSwitch = null;
         probeExecutor.shutdownNow();
         loadTimeout.cancel();
-        dismissColdSplashOverlay(false);
+        coldSplash.dismiss(false);
         dismissOfflinePage();
         super.onDestroy();
     }
@@ -854,7 +777,7 @@ public class MainActivity extends BridgeActivity {
 
     private void showPanel(String reason, String mode, boolean permissionDenied) {
         loadTimeout.cancel();
-        dismissColdSplashOverlay(false);
+        coldSplash.dismiss(false);
         if (offlinePage != null || isFinishing() || isDestroyed()) return;
         bridge.getWebView().setVisibility(View.INVISIBLE);
         offlinePage = new GateOfflinePage(
@@ -956,44 +879,18 @@ public class MainActivity extends BridgeActivity {
                 if (rawOrigin == null) {
                     rawOrigin = url.getQueryParameter("address");
                 }
-                String normalized = GateUrlPolicy.normalizeGatewayInput(rawOrigin);
-                if (normalized == null) {
-                    offlinePage.showInvalidGateway(GateUrlPolicy.looksLikePairingLink(rawOrigin));
-                    return;
-                }
-                String connectParam = url.getQueryParameter("connect");
-                boolean connectNow = connectParam == null || "1".equals(connectParam) || "true".equals(connectParam);
-                boolean needsPreflight = connectNow && (!normalized.equals(profiles.activeOrigin()) || failedUrl != null);
-                ServerProfiles.ActivationResult result = profiles.addGateway(rawOrigin, url.getQueryParameter("label"), connectNow && !needsPreflight);
-                if (result == null || result.gateway == null) {
-                    offlinePage.showInvalidGateway(false);
-                    return;
-                }
-                if (needsPreflight) {
-                    offlinePage.showProfiles(profiles);
-                    startPreflightSwitch(result.gateway, true);
-                    return;
-                }
-                if (connectNow) {
-                    applyActivation(result);
-                } else {
-                    offlinePage.showProfiles(profiles);
+                GatewayDispatchResult outcome = performAddGateway(
+                    rawOrigin,
+                    url.getQueryParameter("label"),
+                    parseConnectParam(url.getQueryParameter("connect")),
+                    true,
+                    false
+                );
+                if (outcome.errorCode != null) {
+                    offlinePage.showInvalidGateway(outcome.pairingLink);
                 }
             }
-            case "/select" -> {
-                ServerProfiles.GatewayRecord target = profiles.getById(url.getQueryParameter("id"));
-                if (target == null) {
-                    return;
-                }
-                if (!target.origin.equals(profiles.activeOrigin()) || failedUrl != null) {
-                    startPreflightSwitch(target, true);
-                    return;
-                }
-                ServerProfiles.ActivationResult result = profiles.selectGateway(target.id);
-                if (result != null) {
-                    applyActivation(result);
-                }
-            }
+            case "/select" -> performSelectGateway(url.getQueryParameter("id"), true, false);
             case "/rename" -> {
                 if (profiles.renameGateway(url.getQueryParameter("id"), url.getQueryParameter("label"))) {
                     offlinePage.showProfiles(profiles);
@@ -1004,32 +901,20 @@ public class MainActivity extends BridgeActivity {
                     offlinePage.showProfiles(profiles);
                 }
             }
-            case "/restore" -> {
-                String connectParam = url.getQueryParameter("connect");
-                boolean connectNow = connectParam == null || "1".equals(connectParam) || "true".equals(connectParam);
-                boolean needsPreflight = connectNow
-                    && (!GateUrlPolicy.DEFAULT_ORIGIN.equals(profiles.activeOrigin()) || failedUrl != null);
-                ServerProfiles.ActivationResult result = profiles.restoreDefaultGateway(connectNow && !needsPreflight);
-                if (needsPreflight) {
-                    offlinePage.showProfiles(profiles);
-                    startPreflightSwitch(result.gateway, true);
-                    return;
-                }
-                if (connectNow) {
-                    applyActivation(result);
-                } else {
-                    offlinePage.showProfiles(profiles);
-                }
-            }
+            case "/restore" -> performRestoreDefaultGateway(
+                parseConnectParam(url.getQueryParameter("connect")),
+                true,
+                false
+            );
             default -> {}
         }
     }
 
-    private void applyActivation(ServerProfiles.ActivationResult result) {
+    private void applyActivation(ServerProfiles.ActivationResult result, boolean stayOnConnections) {
         if (result == null || isFinishing() || isDestroyed()) return;
         loadTimeout.cancel();
         if (result.originChanged) {
-            pendingDeviceSelectionOnLaunch = false;
+            connectionsLanding.onActivation(stayOnConnections, true);
             flushCookies();
             dismissOfflinePage();
             recreate();
@@ -1038,15 +923,18 @@ public class MainActivity extends BridgeActivity {
         boolean wasOffline = failedUrl != null;
         dismissOfflinePage();
         if (!networkReady) {
-            pendingDeviceSelectionOnLaunch = false;
+            connectionsLanding.onActivation(stayOnConnections, true);
             recreate();
             return;
         }
         lastRootBackAt = -1;
         if (wasOffline) {
+            connectionsLanding.onActivation(stayOnConnections, true);
             loadTimeout.start(result.origin);
             bridge.getWebView().loadUrl(result.origin);
+            return;
         }
+        connectionsLanding.onActivation(stayOnConnections, false);
     }
 
     private void handleSystemBack() {

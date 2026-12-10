@@ -141,7 +141,7 @@ public class ServerProfilesTest {
         assertEquals("system", profiles.theme());
         assertEquals("zh-CN", profiles.locale());
 
-        String json = profiles.buildShellInfoJson("0.136.0", MainActivity.formatDeviceLabel("Leon 的手机"));
+        String json = profiles.buildShellInfoJson("0.136.0", DeviceLabelResolver.formatDeviceLabel("Leon 的手机"));
         assertTrue(json.contains("\"apiVersion\":3"));
         assertTrue(json.contains("\"platform\":\"android\""));
         assertTrue(json.contains("\"deviceLabel\":\"Conflua Android from Leon 的手机\""));
@@ -152,13 +152,13 @@ public class ServerProfilesTest {
         assertTrue(json.contains("\"canScanQr\":false"));
         assertFalse(json.contains("instanceId"));
 
-        assertEquals("Conflua Android", MainActivity.formatDeviceLabel(null));
-        assertEquals("Conflua Android", MainActivity.formatDeviceLabel("   "));
-        assertEquals("Conflua Android", MainActivity.formatDeviceLabel("unknown"));
-        assertEquals("Conflua Android from Leon Phone", MainActivity.formatDeviceLabel("  Leon\n\tPhone  "));
-        assertEquals("Leon 的手机", MainActivity.resolveDeviceName(null, "unknown", "Leon 的手机", "Pixel 9"));
-        assertEquals("Pixel 9", MainActivity.resolveDeviceName("", "   ", "unknown", "Pixel 9"));
-        String longLabel = MainActivity.formatDeviceLabel("A".repeat(80));
+        assertEquals("Conflua Android", DeviceLabelResolver.formatDeviceLabel(null));
+        assertEquals("Conflua Android", DeviceLabelResolver.formatDeviceLabel("   "));
+        assertEquals("Conflua Android", DeviceLabelResolver.formatDeviceLabel("unknown"));
+        assertEquals("Conflua Android from Leon Phone", DeviceLabelResolver.formatDeviceLabel("  Leon\n\tPhone  "));
+        assertEquals("Leon 的手机", DeviceLabelResolver.resolveDeviceName(null, "unknown", "Leon 的手机", "Pixel 9"));
+        assertEquals("Pixel 9", DeviceLabelResolver.resolveDeviceName("", "   ", "unknown", "Pixel 9"));
+        String longLabel = DeviceLabelResolver.formatDeviceLabel("A".repeat(80));
         assertEquals(64, longLabel.length());
         assertTrue(longLabel.startsWith("Conflua Android from "));
     }
