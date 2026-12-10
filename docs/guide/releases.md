@@ -21,18 +21,29 @@ uv run --locked --no-sync python scripts/version-calc.py --version 0.106.0 --no-
 
 版本从执行时 `HEAD` 可达的全部提交计算，按从旧到新的顺序处理：主版本固定为 `0`，提交标题以 `feat` 开头时次版本加一、修订号归零，其他提交使修订号加一。计算不依赖已有 tag，也不计入未提交修改；默认只输出结果。
 
-`src/conflua/__init__.py` 中的 `__version__` 是 Python 侧唯一版本真源，`pyproject.toml` 通过 Hatchling 动态读取该值，`uv.lock` 也不再固化项目版本号。应用命令统一更新 `src/conflua/__init__.py` 和三份插件清单（`plugins/conflua/` 下各宿主 `plugin.json`），写入失败时自动回滚；脚本不提交或创建 tag，也不更新已安装环境。
+`src/conflua/__init__.py` 中的 `__version__` 是 Python 侧唯一版本真源，`pyproject.toml` 通过 Hatchling 动态读取该值，`uv.lock` 也不再固化项目版本号。应用命令统一更新 `src/conflua/__init__.py`、三份插件清单（`plugins/conflua/plugin.json`、`plugins/conflua/.codex-plugin/plugin.json`、`plugins/conflua/.claude-plugin/plugin.json`），以及 `mobile/android/app/build.gradle` 中的默认 `androidVersionName` 与 `androidVersionCode`（按 `max(1, major*1_000_000 + minor*1_000 + patch)` 计算，要求 `minor < 1000`、`patch < 1000` 且不超过 int32 上限，同时保留 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE` 环境变量覆盖）；任一文件写入失败时自动回滚全部变更；脚本不提交或创建 tag，也不更新已安装环境。
 
 “关于”通过 `/api/app` 读取当前服务代码的 `__version__`，CLI `--version` 也直接读取同一真源。源码运行、wheel 安装和 WebView EXE 使用同一规则，版本随代码发布；本机另一个 tool 或虚拟环境的安装元数据不参与取值。`make binary` 会校验运行版本与三份插件清单、发布 tag 一致，ZIP 文件名沿用该版本。
 
 ## GitHub Release 与持续构建
 
+### 桌面端（Windows / macOS）
+
 [Build desktop](../../.github/workflows/build-desktop.yml) 支持三类触发：
 
-- `develop` 分支 `push`：在 Windows x64、macOS Intel（`macos-15-intel`）和 macOS Apple Silicon（`macos-15`）runner 上检出当前提交，依次执行 `make deps`、版本一致性校验、`make check`、`make test`、`make binary` 与平台产物核验，但不上传 Actions Artifacts、也不发布 GitHub Release（同一分支并发推送自动取消旧运行）。
-- `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全部三平台构建与验证后，将三个已验证 ZIP 上传为 Actions Artifacts 并由同一发布 job 挂到 GitHub Release 的 **Assets**。
+- `develop` 分支 `push`：在 Windows x64、macOS Intel（`macos-15-intel`）和 macOS Apple Silicon（`macos-15`）runner 上检出当前提交，依次执行 `make deps`、版本一致性校验、`make check`、`make test`、`make binary`、`scripts/binary.py --smoke`（CLI 与 stdio MCP 冒烟检查）及平台产物核验，但不上传 Actions Artifacts、也不发布 GitHub Release（同一分支并发推送自动取消旧运行）。
+- `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全部三平台构建与验证后，将三个已验证 ZIP 上传为 Actions Artifacts，并由同一发布 job 生成对应的 `.sha256` 校验文件（`conflua-<version>-windows-x64.zip.sha256`、`conflua-<version>-macos-amd64.zip.sha256`、`conflua-<version>-macos-arm64.zip.sha256`），与 ZIP 一并挂到 GitHub Release 的 **Assets**（供桌面应用内更新校验）。
 
-tag 必须等于 `src/conflua/__init__.py` 的 `__version__` 前加 `v`。首次创建 Release，重跑时复用该 Release 并覆盖同名 ZIP。各平台 ZIP 在仓库页的 **Releases** 下载，**Packages** 用于独立的包仓库。
+tag 必须等于 `src/conflua/__init__.py` 的 `__version__` 前加 `v`。首次创建 Release，重跑时复用该 Release 并覆盖同名资产。
+
+### Android APK
+
+[Build Android](../../.github/workflows/build-android.yml) 同样支持 `develop` 分支 `push`、`v*` tag `push` 与手动 `workflow_dispatch`（`tag` 为可选输入）：
+
+- `develop` 分支 `push` 或不填 `tag` 的 `workflow_dispatch`：在 `ubuntu-latest` 上安装 mobile 依赖并执行 `cap:sync`、`./gradlew testDebugUnitTest`、构建并核验 Debug APK（`conflua-<short_sha>-android-debug.apk`）；当 4 个 Keystore Secrets 均已配置时同步构建并校验签名 Release APK（`conflua-<short_sha>-android-release.apk`），仅上传 Actions Artifacts，不发布 GitHub Release。
+- `v*` tag `push` 或填写 `tag` 的 `workflow_dispatch`：按 tag 检出并校验 `vMAJOR.MINOR.PATCH`，由 tag 计算 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE`（`max(1, major*1000000 + minor*1000 + patch)`），上传 Debug APK Artifact（`conflua-<version>-android-debug.apk`）；当 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 均已配置时，构建并通过 `apksigner` 校验签名 Release APK（`conflua-<version>-android.apk`），生成 `conflua-<version>-android.apk.sha256`，将 APK 与 `.sha256` 一并上传至对应 GitHub Release 的 **Assets**（供 Android 应用内更新校验）。若缺少任一 Keystore Secret，则仅产出 Debug APK Artifact 并在 Job Summary 中提示跳过 Release 上传。
+
+Keystore 生成与 GitHub Secrets 配置见 [Android 外壳文档](../../mobile/README.md#6-github-actions-自动打包与-keystore-secrets-配置)。各平台压缩包、APK 与 `.sha256` 校验文件在仓库页的 **Releases** 下载，**Packages** 用于独立的包仓库。
 
 ## GitLab 项目准备
 

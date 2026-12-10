@@ -186,7 +186,7 @@ adb -s 192.168.1.30:39745 logcat -s Capacitor Chromium
 仓库已配置 [.github/workflows/build-android.yml](../.github/workflows/build-android.yml)：
 
 - 推送到 `develop` 或手动触发（不填 `tag`）：自动构建并上传 Debug APK Artifact（配置了 Keystore Secrets 时也会同步构建签名 Release APK Artifact）；
-- 推送 `v*` Tag 或手动触发并填写 `tag`：自动按 Tag 计算 `versionName` 与 `versionCode`，在 4 个 Keystore Secrets 均已配置时构建签名 Release APK（`conflua-<version>-android.apk`）并用 `apksigner` 校验后自动上传到对应 GitHub Release；若未配置 Secrets，则仅产出 Debug APK Artifact 并在 Job Summary 中提示跳过 Release 上传。
+- 推送 `v*` Tag 或手动触发并填写 `tag`：自动按 Tag 计算 `versionName` 与 `versionCode`，在 4 个 Keystore Secrets 均已配置时构建签名 Release APK（`conflua-<version>-android.apk`）并用 `apksigner` 校验、生成 `conflua-<version>-android.apk.sha256` 后一并上传到对应 GitHub Release；若未配置 Secrets，则仅产出 Debug APK Artifact 并在 Job Summary 中提示跳过 Release 上传。
 
 ### 第一步：生成签名 Keystore（仅需执行一次，离线妥善备份）
 

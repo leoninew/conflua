@@ -18,8 +18,8 @@ def releaseStorePassword = keystoreProperties.getProperty('storePassword') ?: Sy
 def releaseKeyAlias = keystoreProperties.getProperty('keyAlias') ?: System.getenv('CONFLUA_ANDROID_KEY_ALIAS')
 def releaseKeyPassword = keystoreProperties.getProperty('keyPassword') ?: System.getenv('CONFLUA_ANDROID_KEY_PASSWORD')
 def hasReleaseSigning = [releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword].every { it != null && !it.trim().isEmpty() }
-def androidVersionName = System.getenv('CONFLUA_ANDROID_VERSION_NAME') ?: '0.139.0'
-def androidVersionCode = (System.getenv('CONFLUA_ANDROID_VERSION_CODE') ?: '139000').toInteger()
+def androidVersionName = System.getenv('CONFLUA_ANDROID_VERSION_NAME') ?: '0.149.1'
+def androidVersionCode = (System.getenv('CONFLUA_ANDROID_VERSION_CODE') ?: '149001').toInteger()
 
 android {
     namespace = "cn.preflite.conflua"
