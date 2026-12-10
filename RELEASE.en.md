@@ -2,6 +2,23 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-10
+
+- Refined cross-platform connection management and added standalone mobile client settings: kept a persistent Connections (`/connections`) button in the workspace header with Gateways on top, Connected Devices filtered by the active gateway below, and scope-aware return to the workspace; switching to a LAN gateway opens the chat room in one step while switching to a public Gate gateway lands back on Connections to choose a device; mobile clients can open standalone Client Settings (`/client-settings`) from the Connections header gear to configure local appearance, language, default device name, GitHub, and About without writing back to the controlled PC, while the gear menu inside a remote-controlled workspace is restricted to local appearance and About with remote system settings blocked.
+- Improved mobile cold launch and UI polish: added branded cold-start splash screens on Android and mobile Web that dismiss once the first view is ready, resuming directly into the last workspace instead of forcing a device-picker redirect; creating a channel on mobile opens the Members tab automatically; desktop project tabs support drag reordering; and badges, cards, typography, shadows, and light/dark themes were unified across views.
+- Tightened remote pairing security and notifications: enforced a 3-minute (180-second) maximum lifetime for pairing requests across the desktop backend, LAN direct mode, and Go Gate with automatic expiry cleanup; persisted remote devices to Connected Devices only after pairing succeeds; removed confirmation codes from the desktop top pairing banner and added local dismissal without cancelling pending requests; and simplified the pairing view with a read-only target device field and device-name submission.
+- Synced the Android shell README, remote access and mobile guide, Settings group overview, and troubleshooting documentation.
+
+Commits: `5605caa`, `6c7baad`, `0fe7191`, `cafb8fb`, `bd262aa`.
+
+## 2026-12-09
+
+- Separated remote access into Gateway and Device layers with a dedicated Connections page: desktop supports saving, switching, enabling, and disabling multiple public Gate servers with Local Network and Gateways split into separate settings cards; the Android shell manages gateway origins only with manual reload support, and both Android and Web preflight gateway reachability before switching so unreachable targets stay on the current page with inline errors; the standalone Connections page remains reachable when unpaired or revoked to switch, rename, remove, or re-pair saved devices, overflow menus replace scattered action controls, and direct access-address copying replaces QR code previews.
+- Refined the mobile workspace and cross-platform controls: converted mobile channels and members into workspace tabs with a collapsible composer, touch-friendly member/group menus, safe-area padding, and an Android ADB setup guide; moved device switching to the header, displayed the active device in the settings header while disabling local settings under remote control, and stripped internal command tags from generated Claude session titles.
+- Switched archived channel listing across the backend, CLI, and Web to paginated response bodies with offset pagination instead of the `X-Conflua-Total-Count` header.
+
+Commits: `80d5e6d`, `fee14d5`, `3f45991`, `30a118c`, `31e935d`, `fa13811`, `d55791d`.
+
 ## 2026-12-08
 
 - Redesigned cross-platform navigation, project switching, and Settings layout: unified UI terminology around “Project” and “Host” (while keeping `Room` routes and APIs compatible); replaced desktop horizontal project tabs with a single-button header switcher and overview popover supporting live name/path search, path summaries, reordering, inline edit/delete, and `Cmd/Ctrl+K`; consolidated mobile navigation into a single-row header with safe-area support and a shared bottom sheet; reorganized Settings with a back header and single-level side navigation, compact appearance/language controls, Connection sections ordered as Local Access → Remote Hosts → Authorization, and an agent model filter input that only appears when unselected models are expanded.
