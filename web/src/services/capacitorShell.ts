@@ -1,4 +1,9 @@
 import type { ResolvedLanguage } from "@/i18n";
+import {
+  APP_UPDATE_STATE_EVENT,
+  parseAppUpdateSnapshot,
+  type AppUpdateSnapshot,
+} from "@/services/appUpdateTypes";
 import type { ThemePreference } from "@/services/preferencesApi";
 import { isDesktopShell } from "@/services/remoteContext";
 
@@ -59,6 +64,11 @@ interface AndroidShellBridge {
   notifyAppReady?: () => void;
   speakText?: (utteranceId: string, text: string, lang: string) => boolean;
   stopSpeaking?: () => void;
+  getAppUpdateState?: () => string | AppUpdateSnapshot | null | undefined;
+  checkForAppUpdate?: (manual: boolean) => string | AppUpdateSnapshot | null | undefined;
+  downloadAppUpdate?: () => string | AppUpdateSnapshot | null | undefined;
+  cancelAppUpdateDownload?: () => string | AppUpdateSnapshot | null | undefined;
+  installAppUpdate?: () => string | AppUpdateSnapshot | null | undefined;
   addGateway?: (
     origin: string,
     label: string,
@@ -476,5 +486,93 @@ export function subscribeAndroidSpeechState(
   window.addEventListener(ANDROID_SPEECH_STATE_EVENT, handler);
   return () => {
     window.removeEventListener(ANDROID_SPEECH_STATE_EVENT, handler);
+  };
+}
+
+export function canAndroidAppUpdate(): boolean {
+  const shell = androidShell();
+  return (
+    typeof shell?.getAppUpdateState === "function" &&
+    typeof shell?.checkForAppUpdate === "function" &&
+    typeof shell?.downloadAppUpdate === "function"
+  );
+}
+
+export function getAndroidAppUpdateState(): AppUpdateSnapshot | null {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.getAppUpdateState !== "function") {
+      return null;
+    }
+    return parseAppUpdateSnapshot(shell.getAppUpdateState());
+  } catch {
+    return null;
+  }
+}
+
+export function checkAndroidAppUpdate(manual = true): AppUpdateSnapshot | null {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.checkForAppUpdate !== "function") {
+      return null;
+    }
+    return parseAppUpdateSnapshot(shell.checkForAppUpdate(manual));
+  } catch {
+    return null;
+  }
+}
+
+export function downloadAndroidAppUpdate(): AppUpdateSnapshot | null {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.downloadAppUpdate !== "function") {
+      return null;
+    }
+    return parseAppUpdateSnapshot(shell.downloadAppUpdate());
+  } catch {
+    return null;
+  }
+}
+
+export function cancelAndroidAppUpdateDownload(): AppUpdateSnapshot | null {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.cancelAppUpdateDownload !== "function") {
+      return null;
+    }
+    return parseAppUpdateSnapshot(shell.cancelAppUpdateDownload());
+  } catch {
+    return null;
+  }
+}
+
+export function installAndroidAppUpdate(): AppUpdateSnapshot | null {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.installAppUpdate !== "function") {
+      return null;
+    }
+    return parseAppUpdateSnapshot(shell.installAppUpdate());
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeAndroidAppUpdateState(
+  listener: (snapshot: AppUpdateSnapshot) => void,
+): () => void {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+    return () => {};
+  }
+  const handler = (event: Event) => {
+    const customEvent = event as CustomEvent<unknown>;
+    const parsed = parseAppUpdateSnapshot(customEvent.detail);
+    if (parsed && parsed.platform === "android") {
+      listener(parsed);
+    }
+  };
+  window.addEventListener(APP_UPDATE_STATE_EVENT, handler);
+  return () => {
+    window.removeEventListener(APP_UPDATE_STATE_EVENT, handler);
   };
 }

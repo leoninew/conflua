@@ -38,6 +38,7 @@ from conflua.bootstrap.desktop_runtime import (
     clear_runtime_endpoint,
     write_runtime_endpoint,
 )
+from conflua.bootstrap.desktop_update import DesktopUpdateManager
 from conflua.bootstrap.http import build_app
 from conflua.bootstrap.logging import configure_logging
 from conflua.bootstrap.paths import load_app_settings, resource_root, user_data_root
@@ -488,10 +489,12 @@ class DesktopWindowBridge:
         exit_bridge: DesktopExitBridge,
         path_bridge: DesktopPathBridge,
         remote_bridge: DesktopRemoteAccessBridge | None = None,
+        update_manager: DesktopUpdateManager | None = None,
     ) -> None:
         self._exit_bridge = exit_bridge
         self._path_bridge = path_bridge
         self._remote_bridge = remote_bridge
+        self._update_manager = update_manager
 
     def confirm_exit(self, close_sessions: bool = False) -> dict[str, Any]:
         return self._exit_bridge.confirm_exit(close_sessions)
@@ -551,6 +554,29 @@ class DesktopWindowBridge:
         if self._remote_bridge is None:
             raise RuntimeError("Remote access bridge is unavailable")
         return self._remote_bridge
+
+    def app_update_get_state(self) -> dict[str, Any]:
+        return self._require_update_manager().get_state()
+
+    def app_update_check(self, manual: bool = True) -> dict[str, Any]:
+        return self._require_update_manager().check_for_update(bool(manual))
+
+    def app_update_download(self) -> dict[str, Any]:
+        return self._require_update_manager().download_update()
+
+    def app_update_cancel(self) -> dict[str, Any]:
+        return self._require_update_manager().cancel_download()
+
+    def app_update_install(self) -> dict[str, Any]:
+        return self._require_update_manager().install_update()
+
+    def app_update_open_download(self) -> dict[str, Any]:
+        return self._require_update_manager().open_download_location()
+
+    def _require_update_manager(self) -> DesktopUpdateManager:
+        if self._update_manager is None:
+            raise RuntimeError("Desktop update manager is unavailable")
+        return self._update_manager
 
 
 def _active_exit_session_ids(app: FastAPI | None) -> list[str]:
@@ -671,6 +697,8 @@ def run_desktop(
         if callable(set_loop_shutdown):
             set_loop_shutdown(remote_runtime.close_async)
 
+        update_manager = DesktopUpdateManager(user_root=active_user_root)
+        update_manager.cleanup_stale_downloads()
         try:
             app = api_server.app
 
@@ -690,6 +718,7 @@ def run_desktop(
                         logger.exception("Unable to finish desktop exit notifications")
 
             def handle_confirmed_close() -> None:
+                update_manager.close()
                 remote_runtime.close()
                 if on_confirmed_close is not None:
                     on_confirmed_close()
@@ -700,8 +729,14 @@ def run_desktop(
                 notify_offline,
                 handle_confirmed_close,
             )
+            update_manager.set_exit_trigger(lambda: exit_bridge.confirm_exit(close_sessions=False))
             path_bridge = DesktopPathBridge(webview_api)
-            window_bridge = DesktopWindowBridge(exit_bridge, path_bridge, remote_runtime.bridge)
+            window_bridge = DesktopWindowBridge(
+                exit_bridge,
+                path_bridge,
+                remote_runtime.bridge,
+                update_manager,
+            )
             window = webview_api.create_window(
                 title="Conflua",
                 url=f"{api_server.url}/static/",
@@ -718,6 +753,7 @@ def run_desktop(
                 raise RuntimeError("PyWebView did not create the desktop window")
             exit_bridge._window = window
             path_bridge._window = window
+            update_manager.attach_window(window)
             remote_runtime.attach_window(window)
             remote_runtime.start()
             if getattr(sys, "frozen", False):
@@ -777,6 +813,7 @@ def run_desktop(
         finally:
             if reveal_timer is not None:
                 reveal_timer.cancel()
+            update_manager.close()
             remote_runtime.close()
             clear_runtime_endpoint(active_user_root)
     logger.info("Desktop window closed")

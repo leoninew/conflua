@@ -16,12 +16,13 @@
         <button
           type="button"
           class="icon-button app-menu-trigger"
-          :aria-label="t('appMenu.title')"
-          :title="t('appMenu.title')"
+          :aria-label="menuTriggerLabel"
+          :title="menuTriggerLabel"
           @pointerenter="handleTriggerPointerEnter"
           @pointerleave="handlePointerLeave"
         >
           <AppIcon name="settings" />
+          <span v-if="appUpdate.hasUpdate.value" class="app-menu-update-dot" aria-hidden="true" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuPortal>
@@ -82,7 +83,9 @@
             class="room-menu-action"
             @select="openAbout"
           >
-            <AppIcon name="info" />{{ t("appMenu.about") }}
+            <AppIcon name="info" />
+            <span>{{ t("appMenu.about") }}</span>
+            <span v-if="appUpdate.hasUpdate.value" class="app-menu-item-dot" aria-hidden="true" />
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenuPortal>
@@ -112,6 +115,7 @@
           <dd>{{ buildTimeDisplay }}</dd>
         </div>
       </dl>
+      <AppUpdateSection compact />
     </div>
   </AppDialog>
 </template>
@@ -130,6 +134,7 @@
 
   import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
+  import AppUpdateSection from "@/components/AppUpdateSection.vue";
   import { resolveAppMenuVisibility } from "@/components/appMenuPolicy";
   import {
     BRAND_ICON_URL,
@@ -138,6 +143,7 @@
     getCachedAppVersion,
     loadAppVersion,
   } from "@/services/appMeta";
+  import { useAppUpdate } from "@/services/appUpdate";
   import { activePeer, useRemoteContext } from "@/services/remoteContext";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
@@ -155,6 +161,12 @@
   const preferences = usePreferencesStore();
   const toasts = useToastsStore();
   const remote = useRemoteContext();
+  const appUpdate = useAppUpdate();
+  const menuTriggerLabel = computed(() =>
+    appUpdate.hasUpdate.value
+      ? `${t("appMenu.title")} (${t("appUpdate.badgeHint")})`
+      : t("appMenu.title"),
+  );
   const isRemoteControlled = computed(
     () => Boolean(activePeer.value) || remote.accessMode.value !== "local",
   );
@@ -269,9 +281,29 @@
     gap: 4px;
   }
   .app-menu-trigger {
+    position: relative;
     flex: none;
     width: 32px;
     height: 32px;
+  }
+  .app-menu-update-dot {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: hsl(var(--primary));
+    box-shadow: 0 0 0 1.5px hsl(var(--background));
+    pointer-events: none;
+  }
+  .app-menu-item-dot {
+    margin-left: auto;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: hsl(var(--primary));
+    flex: none;
   }
   .app-menu-trigger :deep(svg) {
     width: 20px;

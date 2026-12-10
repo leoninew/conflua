@@ -7,6 +7,7 @@ import { useClientDeviceLabelForm } from "@/domains/remote/clientDeviceLabelForm
 import ClientSettingsPage from "@/domains/remote/ClientSettingsPage.vue";
 import { i18n } from "@/i18n";
 import { resetAppVersionCacheForTest } from "@/services/appMeta";
+import { checkForAppUpdate, resetAppUpdateForTest } from "@/services/appUpdate";
 import {
   CLIENT_DEVICE_LABEL_STORAGE_KEY,
   defaultDeviceLabel,
@@ -49,12 +50,14 @@ describe("ClientSettingsPage", () => {
   beforeEach(() => {
     resetRemoteContextForTest();
     resetAppVersionCacheForTest();
+    resetAppUpdateForTest();
     i18n.global.locale.value = "zh-CN";
   });
 
   afterEach(() => {
     resetRemoteContextForTest();
     resetAppVersionCacheForTest();
+    resetAppUpdateForTest();
     i18n.global.locale.value = "en";
     vi.unstubAllGlobals();
   });
@@ -158,5 +161,55 @@ describe("ClientSettingsPage", () => {
     expect(form.save()).toEqual({ ok: true, kind: "reset", value: null });
     expect(readClientDeviceLabel()).toBeNull();
     expect(defaultDeviceLabel()).toBe("Conflua Android (Pixel 9)");
+  });
+
+  it("renders Android GitHub Release update controls inside the About card when supported", async () => {
+    const { storage } = memoryStorage();
+    const availablePayload = JSON.stringify({
+      platform: "android",
+      status: "available",
+      currentVersion: "0.139.0",
+      latestVersion: "0.140.0",
+      releaseTag: "v0.140.0",
+      releaseName: "Conflua v0.140.0",
+      releaseUrl: "https://github.com/leoninew/conflua/releases/tag/v0.140.0",
+      releaseNotes: "Added Android in-app update",
+      assetName: "conflua-0.140.0-android.apk",
+      assetSize: 5 * 1024 * 1024,
+      downloadedBytes: 0,
+      totalBytes: 5 * 1024 * 1024,
+      progress: null,
+      downloadedPath: null,
+      canApplyInPlace: true,
+      errorCode: null,
+      errorMessage: null,
+      checkedAt: Date.now(),
+    });
+    vi.stubGlobal("window", {
+      localStorage: storage,
+      navigator: { language: "zh-CN", languages: ["zh-CN"] },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      __confluaAndroidShell: {
+        getShellInfo: () =>
+          JSON.stringify({
+            apiVersion: 3,
+            platform: "android",
+            appVersion: "0.139.0",
+            deviceLabel: "Conflua Android (Pixel 9)",
+          }),
+        getAppUpdateState: () => availablePayload,
+        checkForAppUpdate: () => availablePayload,
+        downloadAppUpdate: () => availablePayload,
+        cancelAppUpdateDownload: () => availablePayload,
+        installAppUpdate: () => availablePayload,
+      },
+    });
+
+    await checkForAppUpdate(true);
+    const html = await renderClientSettings();
+    expect(html).toContain("发现新版本 v0.140.0");
+    expect(html).toContain("下载更新");
+    expect(html).toContain("https://github.com/leoninew/conflua/releases/tag/v0.140.0");
   });
 });

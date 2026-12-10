@@ -52,6 +52,7 @@
           <LanguageSettingsCard section-id="settings-language" />
           <AutoReadSettingsCard section-id="settings-auto-read" />
           <UserNameSettingsCard section-id="settings-user-name" />
+          <AppUpdateSettingsCard v-if="showDesktopUpdateCard" section-id="settings-app-update" />
         </div>
 
         <div v-show="activeGroup === 'connection'" id="settings-connection" tabindex="-1">
@@ -96,6 +97,7 @@
 
   import AgentSettingsCard from "@/domains/settings/AgentSettingsCard.vue";
   import AppearanceSettingsCard from "@/domains/settings/AppearanceSettingsCard.vue";
+  import AppUpdateSettingsCard from "@/domains/settings/AppUpdateSettingsCard.vue";
   import AutoReadSettingsCard from "@/domains/settings/AutoReadSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
   import RemoteAuthSettingsCard from "@/domains/settings/RemoteAuthSettingsCard.vue";
@@ -109,12 +111,17 @@
     resolveScrollActiveSection,
   } from "@/domains/settings/settingsScrollSpy";
   import UserNameSettingsCard from "@/domains/settings/UserNameSettingsCard.vue";
+  import { useAppUpdate } from "@/services/appUpdate";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 
   const { t } = useI18n();
   const route = useRoute();
   const remoteAccess = useRemoteAccessBridge();
+  const appUpdate = useAppUpdate();
+  const showDesktopUpdateCard = computed(
+    () => appUpdate.available.value && appUpdate.platform.value === "desktop",
+  );
   const pageRoot = useTemplateRef<HTMLElement>("pageRoot");
 
   const activeGroup = ref<SettingsGroupId>("general");
@@ -135,6 +142,7 @@
         { id: "language", label: "settings.language" },
         { id: "auto-read", label: "settings.autoReadTitle" },
         { id: "user-name", label: "settings.userName" },
+        ...(showDesktopUpdateCard.value ? [{ id: "app-update", label: "appUpdate.title" }] : []),
       ],
     },
     {

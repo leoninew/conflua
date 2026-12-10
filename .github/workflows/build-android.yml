@@ -244,16 +244,19 @@ jobs:
           set -euo pipefail
           apk="dist/${{ needs.build.outputs.release_apk_name }}"
           test -s "$apk"
+          sha_file="${apk}.sha256"
+          (cd dist && sha256sum "$(basename "$apk")" > "$(basename "$sha_file")")
+          test -s "$sha_file"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$apk" \
+            gh release upload "$RELEASE_TAG" "$apk" "$sha_file" \
               --repo "$GITHUB_REPOSITORY" --clobber
           else
-            if gh release create "$RELEASE_TAG" "$apk" \
+            if gh release create "$RELEASE_TAG" "$apk" "$sha_file" \
               --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
               --title "Conflua $RELEASE_TAG" --draft; then
               gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
             else
-              gh release upload "$RELEASE_TAG" "$apk" \
+              gh release upload "$RELEASE_TAG" "$apk" "$sha_file" \
                 --repo "$GITHUB_REPOSITORY" --clobber
             fi
           fi

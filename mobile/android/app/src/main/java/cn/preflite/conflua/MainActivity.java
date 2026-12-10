@@ -227,6 +227,19 @@ public class MainActivity extends BridgeActivity {
     private boolean backInProgress;
     private final ConnectionsLandingState connectionsLanding = new ConnectionsLandingState();
     private AndroidSpeechBridge speechBridge;
+    private AppUpdateManager updateManager;
+    private final ActivityResultLauncher<Intent> installPermissionLauncher =
+        registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                if (updateManager == null) {
+                    return;
+                }
+                boolean granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                    || getPackageManager().canRequestPackageInstalls();
+                updateManager.onInstallPermissionResult(granted);
+            }
+        );
     private final ActivityResultLauncher<String> localNetworkPermission = registerForActivityResult(
         new ActivityResultContracts.RequestPermission(),
         granted -> {
@@ -506,6 +519,36 @@ public class MainActivity extends BridgeActivity {
                 speechBridge.stop();
             }
         }
+
+        @JavascriptInterface
+        public String getAppUpdateState() {
+            AppUpdateManager manager = ensureUpdateManager();
+            return manager != null ? manager.getStateJson() : errorJson("unavailable");
+        }
+
+        @JavascriptInterface
+        public String checkForAppUpdate(boolean manual) {
+            AppUpdateManager manager = ensureUpdateManager();
+            return manager != null ? manager.checkForUpdate(manual) : errorJson("unavailable");
+        }
+
+        @JavascriptInterface
+        public String downloadAppUpdate() {
+            AppUpdateManager manager = ensureUpdateManager();
+            return manager != null ? manager.downloadUpdate() : errorJson("unavailable");
+        }
+
+        @JavascriptInterface
+        public String cancelAppUpdateDownload() {
+            AppUpdateManager manager = ensureUpdateManager();
+            return manager != null ? manager.cancelDownload() : errorJson("unavailable");
+        }
+
+        @JavascriptInterface
+        public String installAppUpdate() {
+            AppUpdateManager manager = ensureUpdateManager();
+            return manager != null ? manager.installUpdate() : errorJson("unavailable");
+        }
     }
 
     private synchronized AndroidSpeechBridge ensureSpeechBridge() {
@@ -526,6 +569,75 @@ public class MainActivity extends BridgeActivity {
             String detailJson = AndroidSpeechBridge.buildStateEventDetailJson(utteranceId, state);
             String script = "window.dispatchEvent(new CustomEvent(\"conflua-tts-state\",{detail:"
                 + detailJson + "}))";
+            bridge.getWebView().evaluateJavascript(script, null);
+        });
+    }
+
+    private synchronized AppUpdateManager ensureUpdateManager() {
+        if (isFinishing() || isDestroyed()) {
+            return null;
+        }
+        if (updateManager == null) {
+            updateManager = new AppUpdateManager(
+                this,
+                appVersionName(),
+                appVersionCode(),
+                new AppUpdateManager.HostCallbacks() {
+                    @Override
+                    public void onStateChanged(String snapshotJson) {
+                        deliverAppUpdateState(snapshotJson);
+                    }
+
+                    @Override
+                    public void onRequestInstallPermission(Intent settingsIntent) {
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            try {
+                                installPermissionLauncher.launch(settingsIntent);
+                            } catch (ActivityNotFoundException error) {
+                                Toast.makeText(
+                                    MainActivity.this,
+                                    R.string.no_external_browser,
+                                    Toast.LENGTH_SHORT
+                                ).show();
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onLaunchInstaller(Intent installIntent) {
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            try {
+                                startActivity(installIntent);
+                            } catch (ActivityNotFoundException error) {
+                                Toast.makeText(
+                                    MainActivity.this,
+                                    R.string.no_external_browser,
+                                    Toast.LENGTH_SHORT
+                                ).show();
+                            }
+                        });
+                    }
+                }
+            );
+            updateManager.cleanupStaleDownloadsAsync();
+        }
+        return updateManager;
+    }
+
+    private void deliverAppUpdateState(String snapshotJson) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
+                return;
+            }
+            String script =
+                "window.dispatchEvent(new CustomEvent(\"conflua-app-update-state\",{detail:"
+                    + snapshotJson + "}))";
             bridge.getWebView().evaluateJavascript(script, null);
         });
     }
@@ -904,6 +1016,23 @@ public class MainActivity extends BridgeActivity {
         return "1.0";
     }
 
+    private long appVersionCode() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (info != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    return info.getLongVersionCode();
+                }
+                @SuppressWarnings("deprecation")
+                long legacy = info.versionCode;
+                return legacy;
+            }
+        } catch (PackageManager.NameNotFoundException ignored) {
+            // Fall back to 0.
+        }
+        return 0L;
+    }
+
     private boolean isDarkAppearance(String theme) {
         if ("dark".equals(theme)) {
             return true;
@@ -957,6 +1086,10 @@ public class MainActivity extends BridgeActivity {
         if (speechBridge != null) {
             speechBridge.shutdown();
             speechBridge = null;
+        }
+        if (updateManager != null) {
+            updateManager.shutdown();
+            updateManager = null;
         }
         coldSplash.dismiss(false);
         dismissOfflinePage();

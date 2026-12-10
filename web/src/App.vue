@@ -34,11 +34,24 @@
           v-if="showConnectionsClientSettingsButton"
           type="button"
           class="icon-button app-secondary-settings-trigger"
-          :aria-label="t('settings.title')"
-          :title="t('settings.title')"
+          :aria-label="
+            appUpdate.hasUpdate.value
+              ? `${t('settings.title')} (${t('appUpdate.badgeHint')})`
+              : t('settings.title')
+          "
+          :title="
+            appUpdate.hasUpdate.value
+              ? `${t('settings.title')} (${t('appUpdate.badgeHint')})`
+              : t('settings.title')
+          "
           @click="openClientSettings"
         >
           <AppIcon name="settings" />
+          <span
+            v-if="appUpdate.hasUpdate.value"
+            class="app-secondary-update-dot"
+            aria-hidden="true"
+          />
         </button>
       </template>
       <template v-else>
@@ -176,6 +189,7 @@
   } from "@/domains/room/desktopSidebarState";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
   import { translateMessage } from "@/i18n";
+  import { initAppUpdate, useAppUpdate } from "@/services/appUpdate";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
   import {
     getAndroidShellInfo,
@@ -206,6 +220,7 @@
     () => !!activePeer.value && activePeer.value.status !== "authorized",
   );
   const preferences = usePreferencesStore();
+  const appUpdate = useAppUpdate();
   const activity = useNavigationActivity();
   const remote = useRemoteContext();
   const remoteAccess = useRemoteAccessBridge();
@@ -436,6 +451,7 @@
     mobileQuery.addEventListener("change", syncMobileViewport);
     window.addEventListener("pywebviewready", updateDesktopShell);
     updateDesktopShell();
+    initAppUpdate();
     syncAndroidAppearance(preferences.theme, preferences.resolvedLanguage);
     mounted.value = true;
 
@@ -605,6 +621,20 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .app-secondary-settings-trigger {
+    position: relative;
+  }
+  .app-secondary-update-dot {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: hsl(var(--primary));
+    box-shadow: 0 0 0 1.5px hsl(var(--background));
+    pointer-events: none;
   }
   .app-navigation-spacer {
     flex: 1 1 auto;

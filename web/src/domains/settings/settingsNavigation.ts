@@ -15,6 +15,7 @@ const GENERAL_MAP: Record<string, { sectionId: string; elementId: string }> = {
   "#settings-language": { sectionId: "language", elementId: "settings-language" },
   "#settings-auto-read": { sectionId: "auto-read", elementId: "settings-auto-read" },
   "#settings-user-name": { sectionId: "user-name", elementId: "settings-user-name" },
+  "#settings-app-update": { sectionId: "app-update", elementId: "settings-app-update" },
 };
 
 const CONNECTION_MAP: Record<string, { sectionId: string; elementId: string; localOnly: boolean }> =

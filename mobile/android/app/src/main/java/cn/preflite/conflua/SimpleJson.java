@@ -46,6 +46,34 @@ final class SimpleJson {
         return out.toString();
     }
 
+    static Map<String, Object> parseObject(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        Parser parser = new Parser(raw);
+        parser.skipWhitespace();
+        Map<String, Object> obj = parser.readObject();
+        if (obj == null) {
+            return null;
+        }
+        parser.skipWhitespace();
+        return parser.isAtEnd() ? obj : null;
+    }
+
+    static List<Object> parseArray(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        Parser parser = new Parser(raw);
+        parser.skipWhitespace();
+        List<Object> array = parser.readArray();
+        if (array == null) {
+            return null;
+        }
+        parser.skipWhitespace();
+        return parser.isAtEnd() ? array : null;
+    }
+
     static List<Map<String, Object>> parseObjectArray(String raw) {
         List<Map<String, Object>> result = new ArrayList<>();
         if (raw == null || raw.trim().isEmpty()) {
@@ -90,6 +118,10 @@ final class SimpleJson {
             while (pos < text.length() && Character.isWhitespace(text.charAt(pos))) {
                 pos++;
             }
+        }
+
+        boolean isAtEnd() {
+            return pos >= text.length();
         }
 
         boolean peek(char ch) {
@@ -140,6 +172,33 @@ final class SimpleJson {
             }
         }
 
+        List<Object> readArray() {
+            if (!consume('[')) {
+                return null;
+            }
+            List<Object> list = new ArrayList<>();
+            skipWhitespace();
+            if (consume(']')) {
+                return list;
+            }
+            while (true) {
+                skipWhitespace();
+                Object val = readValue();
+                if (val == INVALID) {
+                    return null;
+                }
+                list.add(val);
+                skipWhitespace();
+                if (consume(',')) {
+                    continue;
+                }
+                if (consume(']')) {
+                    return list;
+                }
+                return null;
+            }
+        }
+
         private static final Object INVALID = new Object();
 
         Object readValue() {
@@ -147,6 +206,14 @@ final class SimpleJson {
                 return INVALID;
             }
             char ch = text.charAt(pos);
+            if (ch == '{') {
+                Map<String, Object> obj = readObject();
+                return obj == null ? INVALID : obj;
+            }
+            if (ch == '[') {
+                List<Object> arr = readArray();
+                return arr == null ? INVALID : arr;
+            }
             if (ch == '"') {
                 String str = readString();
                 return str == null ? INVALID : str;
@@ -173,7 +240,10 @@ final class SimpleJson {
                 }
                 try {
                     String num = text.substring(start, pos);
-                    return num.contains(".") ? Double.parseDouble(num) : Long.parseLong(num);
+                    if (num.contains(".")) {
+                        return Double.valueOf(num);
+                    }
+                    return Long.valueOf(num);
                 } catch (NumberFormatException error) {
                     return INVALID;
                 }

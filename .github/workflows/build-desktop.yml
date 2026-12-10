@@ -188,14 +188,19 @@ jobs:
             "dist/conflua-$version-macos-amd64.zip"
             "dist/conflua-$version-macos-arm64.zip"
           )
+          release_files=()
           for archive in "${archives[@]}"; do
             test -s "$archive"
+            sha_file="${archive}.sha256"
+            (cd dist && sha256sum "$(basename "$archive")" > "$(basename "$sha_file")")
+            test -s "$sha_file"
+            release_files+=("$archive" "$sha_file")
           done
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "${archives[@]}" \
+            gh release upload "$RELEASE_TAG" "${release_files[@]}" \
               --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$RELEASE_TAG" "${archives[@]}" \
+            gh release create "$RELEASE_TAG" "${release_files[@]}" \
               --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
               --title "Conflua $RELEASE_TAG" --draft
           fi

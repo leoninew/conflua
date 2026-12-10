@@ -60,6 +60,7 @@
           <dd>{{ buildTimeDisplay }}</dd>
         </div>
       </dl>
+      <AppUpdateSection />
     </SettingsCard>
   </div>
 </template>
@@ -71,6 +72,7 @@
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
+  import AppUpdateSection from "@/components/AppUpdateSection.vue";
   import { useClientDeviceLabelForm } from "@/domains/remote/clientDeviceLabelForm";
   import AppearanceSettingsCard from "@/domains/settings/AppearanceSettingsCard.vue";
   import AutoReadSettingsCard from "@/domains/settings/AutoReadSettingsCard.vue";
