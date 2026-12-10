@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { formatAppVersion } from "@/services/appMeta";
 import {
   cancelAppUpdateDownload,
   checkForAppUpdate,
@@ -162,6 +163,9 @@ describe("appUpdate service", () => {
     expect(update.available.value).toBe(true);
     expect(checkForAppUpdateBridge).toHaveBeenCalledWith(false);
     expect(update.hasUpdate.value).toBe(true);
+    expect(update.releaseUrl.value).toBe(
+      "https://github.com/leoninew/conflua/releases/tag/v0.140.0",
+    );
 
     await downloadAppUpdate();
     expect(update.state.value?.status).toBe("downloading");
@@ -234,5 +238,9 @@ describe("appUpdate service", () => {
 
     await installAppUpdate();
     expect(update.state.value?.status).toBe("installing");
+    expect(update.releaseUrl.value).toBe("https://github.com/leoninew/conflua/releases");
+    expect(formatAppVersion("0.149.1")).toBe("v0.149.1");
+    expect(formatAppVersion("v0.149.1")).toBe("v0.149.1");
+    expect(formatAppVersion("  ")).toBe("");
   });
 });

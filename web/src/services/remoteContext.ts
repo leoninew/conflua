@@ -184,9 +184,7 @@ function readKnownInstancesFromStorage(): RemoteInstanceRecord[] {
         deduped.set(normalized.instanceId, normalized);
       }
     }
-    return [...deduped.values()]
-      .sort((left, right) => right.lastUsedAt.localeCompare(left.lastUsedAt))
-      .slice(0, MAX_KNOWN_INSTANCES);
+    return [...deduped.values()].slice(-MAX_KNOWN_INSTANCES);
   } catch {
     return [];
   }

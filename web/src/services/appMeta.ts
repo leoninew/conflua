@@ -11,6 +11,14 @@ export function getBuildTimeIso(): string {
   return typeof __APP_BUILD_TIME__ === "string" ? __APP_BUILD_TIME__ : "";
 }
 
+export function formatAppVersion(version: string): string {
+  const trimmed = version.trim();
+  if (!trimmed) {
+    return "";
+  }
+  return /^v/i.test(trimmed) ? `v${trimmed.slice(1)}` : `v${trimmed}`;
+}
+
 export function getCachedAppVersion(): string | null {
   return getAndroidShellInfo()?.appVersion?.trim() || cachedVersion;
 }

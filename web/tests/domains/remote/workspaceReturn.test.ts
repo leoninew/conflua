@@ -101,5 +101,15 @@ describe("workspaceReturn", () => {
         accessMode: "local",
       }),
     ).toEqual({ name: "room" });
+
+    expect(
+      resolveSecondaryBackTarget({
+        recorded: null,
+        currentScope: "remote:",
+        remoteMode: true,
+        canRunWorkspaceSession: false,
+        accessMode: "gate",
+      }),
+    ).toEqual({ name: "connections" });
   });
 });

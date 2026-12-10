@@ -104,10 +104,9 @@
       <dl class="about-version">
         <div class="about-meta-row">
           <dt>{{ t("appMenu.version") }}</dt>
-          <dd>
-            {{
-              loadingVersion ? t("common.loading") : (version ?? t("appMenu.versionUnavailable"))
-            }}
+          <dd class="about-version-value">
+            <span>{{ versionDisplay }}</span>
+            <AppNewVersionLink />
           </dd>
         </div>
         <div v-if="buildTimeDisplay" class="about-meta-row">
@@ -115,7 +114,6 @@
           <dd>{{ buildTimeDisplay }}</dd>
         </div>
       </dl>
-      <AppUpdateSection compact />
     </div>
   </AppDialog>
 </template>
@@ -134,11 +132,12 @@
 
   import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
-  import AppUpdateSection from "@/components/AppUpdateSection.vue";
+  import AppNewVersionLink from "@/components/AppNewVersionLink.vue";
   import { resolveAppMenuVisibility } from "@/components/appMenuPolicy";
   import {
     BRAND_ICON_URL,
     GITHUB_REPOSITORY_URL,
+    formatAppVersion,
     getBuildTimeIso,
     getCachedAppVersion,
     loadAppVersion,
@@ -185,6 +184,13 @@
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
   const version = ref<string | null>(getCachedAppVersion());
   const loadingVersion = ref(false);
+  const versionDisplay = computed(() => {
+    if (loadingVersion.value) {
+      return t("common.loading");
+    }
+    const formatted = version.value ? formatAppVersion(version.value) : "";
+    return formatted || t("appMenu.versionUnavailable");
+  });
   const buildTimeIso = getBuildTimeIso();
   const buildTimeDisplay = computed(() => (buildTimeIso ? formatDateTime(buildTimeIso) : ""));
   const themeIcons = { system: "monitor", light: "sun", dark: "moon" } as const;
@@ -258,6 +264,7 @@
   async function openAbout(): Promise<void> {
     closeMenu();
     aboutOpen.value = true;
+    void appUpdate.refresh();
     const cached = getCachedAppVersion();
     if (cached !== null) {
       version.value = cached;
@@ -355,6 +362,12 @@
     text-align: left;
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
+  }
+  .about-version-value {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
   }
 </style>
 

@@ -4,19 +4,6 @@
     :title="t('remoteAccess.authTitle')"
     :section-id="sectionId"
   >
-    <template #titleSuffix>
-      <span
-        v-if="bridge.snapshot.value.pendingPairings.length"
-        class="status-badge"
-        data-tone="warning"
-      >
-        {{
-          t("remoteAccess.pendingCountBadge", {
-            count: bridge.snapshot.value.pendingPairings.length,
-          })
-        }}
-      </span>
-    </template>
     <div class="remote-section">
       <ul
         v-if="bridge.snapshot.value.pendingPairings.length"
@@ -196,11 +183,10 @@
     justify-content: space-between;
     gap: 16px;
     min-height: 44px;
-    padding: 6px 12px 6px 14px;
+    padding: 6px 12px;
     border: 1px solid hsl(var(--border));
     border-radius: var(--radius-md);
     background: hsl(var(--card));
-    box-shadow: inset 3px 0 0 hsl(var(--warning));
   }
   .remote-pending-info {
     display: flex;

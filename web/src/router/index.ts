@@ -9,7 +9,6 @@ import {
 
 import ClientSettingsPage from "@/domains/remote/ClientSettingsPage.vue";
 import ConnectionsPage from "@/domains/remote/ConnectionsPage.vue";
-import InstancePickerView from "@/domains/remote/InstancePickerView.vue";
 import PairingView from "@/domains/remote/PairingView.vue";
 import {
   buildAuthorizedTarget,
@@ -35,7 +34,7 @@ export const routes: RouteRecordRaw[] = [
   {
     path: "/remote",
     name: "remote-picker",
-    component: InstancePickerView,
+    component: ConnectionsPage,
   },
   {
     path: "/remote/pair",
@@ -130,7 +129,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
       if (!isValidInstanceId(rawInstance)) {
         remote.setErrorCode("invalid_instance_routing");
         return {
-          name: "remote-picker",
+          name: "connections",
           query: { error: "invalid_instance_routing" },
           replace: true,
         };
@@ -139,19 +138,21 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
         remote.selectInstance(rawInstance);
       }
     } else {
-      if (
-        to.name === "remote-picker" ||
-        to.name === "connections" ||
-        to.name === "client-settings"
-      ) {
+      if (to.name === "remote-picker") {
+        const error = typeof to.query.error === "string" ? to.query.error : undefined;
+        return {
+          name: "connections",
+          ...(error ? { query: { error } } : {}),
+          replace: true,
+        };
+      }
+      if (to.name === "connections" || to.name === "client-settings") {
         return true;
       }
       const activeId = remote.instanceId.value;
       if (!activeId) {
-        const redirect = sanitizeRedirectTarget(to.fullPath);
         return {
-          name: "remote-picker",
-          ...(redirect ? { query: { redirect } } : {}),
+          name: "connections",
           replace: true,
         };
       }
@@ -171,7 +172,14 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
 
     const targetInstanceId = remote.instanceId.value!;
 
-    if (to.name === "remote-picker" || to.name === "connections" || to.name === "client-settings") {
+    if (to.name === "remote-picker") {
+      return {
+        name: "connections",
+        replace: true,
+      };
+    }
+
+    if (to.name === "connections" || to.name === "client-settings") {
       return true;
     }
 
@@ -237,7 +245,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     }
     const activeId = getActiveInstanceId();
     if (!activeId) {
-      void appRouter.replace({ name: "remote-picker" });
+      void appRouter.replace({ name: "connections" });
       return;
     }
     const redirect = !isRemotePath(current.path)

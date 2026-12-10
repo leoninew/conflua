@@ -685,15 +685,6 @@
     const currentOrigin =
       typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
 
-    if (parsed.kind === "instance-id") {
-      if (remote.accessMode.value !== "gate") {
-        clientAddError.value = t("peers.clientAddLanNeedsFullUrl");
-        return;
-      }
-      await connectWebGateInstance(parsed.instanceId, label || undefined);
-      return;
-    }
-
     if (parsed.kind === "gate-link") {
       const normalizedOrigin = parsed.origin.replace(/\/+$/, "");
       if (remote.accessMode.value === "gate" && normalizedOrigin === currentOrigin) {

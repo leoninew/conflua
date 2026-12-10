@@ -300,7 +300,7 @@
   );
   const homeLocation = computed(() =>
     remote.remoteMode.value && !canRunWorkspaceSession.value
-      ? { name: remote.accessMode.value === "lan" ? "remote-pair" : "remote-picker" }
+      ? { name: remote.accessMode.value === "lan" ? "remote-pair" : "connections" }
       : { name: "room" },
   );
   const isRemoteControlled = computed(

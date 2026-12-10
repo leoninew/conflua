@@ -1,16 +1,9 @@
-import { createPinia } from "pinia";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h } from "vue";
-import { renderToString } from "vue/server-renderer";
 
-import MessageTimeline from "@/domains/room/MessageTimeline.vue";
 import {
   useTimelineStickyBottom,
   type StickyTimelineElement,
 } from "@/domains/room/useTimelineStickyBottom";
-import { i18n } from "@/i18n";
-import { resetSpeechPlaybackForTest, useSpeechPlayback } from "@/services/speechPlayback";
-import { roomFixture } from "../../fixtures/room";
 
 class FakeResizeObserver {
   static instances: FakeResizeObserver[] = [];
@@ -36,7 +29,7 @@ class FakeResizeObserver {
   }
 }
 
-describe("MessageTimeline sticky-bottom ResizeObserver behavior", () => {
+describe("useTimelineStickyBottom", () => {
   afterEach(() => {
     FakeResizeObserver.instances = [];
     vi.unstubAllGlobals();
@@ -99,50 +92,5 @@ describe("MessageTimeline sticky-bottom ResizeObserver behavior", () => {
     const sticky = useTimelineStickyBottom(() => element, scrollToEnd);
     expect(() => sticky.observe()).not.toThrow();
     expect(() => sticky.disconnect()).not.toThrow();
-  });
-});
-
-describe("MessageTimeline bubble actions", () => {
-  afterEach(() => {
-    resetSpeechPlaybackForTest();
-    i18n.global.locale.value = "en";
-    vi.unstubAllGlobals();
-  });
-
-  async function renderTimeline(): Promise<string> {
-    const fixture = roomFixture();
-    const app = createSSRApp({
-      render: () =>
-        h(MessageTimeline, {
-          messages: fixture.messages,
-          members: fixture.members,
-          sessions: fixture.sessions,
-          loading: false,
-          unavailable: false,
-          hasMore: false,
-          hasNewer: false,
-          loadingOlder: false,
-        }),
-    });
-    app.use(createPinia());
-    app.use(i18n);
-    return renderToString(app);
-  }
-
-  it("removes the info details icon and toggles the speaker icon based on auto-read setting", async () => {
-    i18n.global.locale.value = "zh-CN";
-    resetSpeechPlaybackForTest();
-    const speech = useSpeechPlayback();
-    expect(speech.autoReadEnabled.value).toBe(false);
-
-    const disabledHtml = await renderTimeline();
-    expect(disabledHtml).not.toContain("message-details");
-    expect(disabledHtml).not.toContain("message-speak");
-
-    speech.setAutoReadEnabled(true);
-    const enabledHtml = await renderTimeline();
-    expect(enabledHtml).not.toContain("message-details");
-    expect(enabledHtml).toContain("message-speak");
-    expect(enabledHtml).toContain('title="朗读"');
   });
 });

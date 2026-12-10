@@ -35,7 +35,7 @@ describe("remoteHostValidation", () => {
     expect(normalizePcGatewayUrl("")).toBeNull();
   });
 
-  it("validates Android pure gateway origins and rejects pairing links or bare device IDs", () => {
+  it("validates Android pure gateway origins and rejects pairing links or non-URL inputs", () => {
     expect(normalizeAndroidGatewayOrigin("https://conflua.preflite.cn/static/")).toEqual({
       ok: true,
       origin: "https://conflua.preflite.cn",
@@ -54,7 +54,7 @@ describe("remoteHostValidation", () => {
     });
     expect(normalizeAndroidGatewayOrigin("pc-home-01")).toEqual({
       ok: false,
-      reason: "instance_not_allowed",
+      reason: "invalid",
     });
     expect(normalizeAndroidGatewayOrigin("http://public.example.com:9082")).toEqual({
       ok: false,
@@ -66,10 +66,14 @@ describe("remoteHostValidation", () => {
     });
   });
 
-  it("parses LAN URLs, full Gate pairing links, and bare device IDs", () => {
+  it("parses HTTP/HTTPS LAN URLs and Gate pairing links, and rejects bare device IDs", () => {
     expect(parseClientHostInput("http://192.168.1.20:9082")).toEqual({
       kind: "lan",
       url: "http://192.168.1.20:9082",
+    });
+    expect(parseClientHostInput("https://192.168.1.20:9082")).toEqual({
+      kind: "lan",
+      url: "https://192.168.1.20:9082",
     });
     expect(parseClientHostInput("http://192.168.1.20:9082/static/")).toEqual({
       kind: "lan",
@@ -83,10 +87,8 @@ describe("remoteHostValidation", () => {
       origin: "https://conflua.preflite.cn",
       instanceId: "pc-home-01",
     });
-    expect(parseClientHostInput("studio-mac-01")).toEqual({
-      kind: "instance-id",
-      instanceId: "studio-mac-01",
-    });
+    expect(parseClientHostInput("studio-mac-01")).toBeNull();
+    expect(parseClientHostInput("pc-home-01")).toBeNull();
     expect(parseClientHostInput("http://public.example.com:9082")).toBeNull();
     expect(parseClientHostInput("bad")).toBeNull();
   });

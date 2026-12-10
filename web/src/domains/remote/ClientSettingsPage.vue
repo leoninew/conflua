@@ -31,36 +31,35 @@
       </form>
     </SettingsCard>
 
-    <SettingsCard title="GitHub" section-id="client-settings-github">
-      <a
-        class="client-link-card"
-        :href="GITHUB_REPOSITORY_URL"
-        target="_blank"
-        rel="noopener noreferrer"
-        :aria-label="t('appMenu.githubRepository')"
-      >
-        <AppIcon name="github" class="client-link-icon" />
-        <span class="client-link-url">github.com/leoninew/conflua</span>
-        <AppIcon name="external-link" class="client-link-external" />
-      </a>
-    </SettingsCard>
-
     <SettingsCard :title="t('appMenu.about')" section-id="client-settings-about">
       <dl class="client-about-meta">
         <div class="client-about-row">
           <dt>{{ t("appMenu.version") }}</dt>
-          <dd>
-            {{
-              loadingVersion ? t("common.loading") : (version ?? t("appMenu.versionUnavailable"))
-            }}
+          <dd class="client-about-version-value">
+            <span>{{ versionDisplay }}</span>
+            <AppNewVersionLink />
           </dd>
         </div>
         <div v-if="buildTimeDisplay" class="client-about-row">
           <dt>{{ t("appMenu.buildTime") }}</dt>
           <dd>{{ buildTimeDisplay }}</dd>
         </div>
+        <div class="client-about-row">
+          <dt>GitHub</dt>
+          <dd>
+            <a
+              class="client-about-link"
+              :href="GITHUB_REPOSITORY_URL"
+              target="_blank"
+              rel="noopener noreferrer"
+              :aria-label="t('appMenu.githubRepository')"
+            >
+              <span>github.com/leoninew/conflua</span>
+              <AppIcon name="external-link" class="client-about-link-icon" />
+            </a>
+          </dd>
+        </div>
       </dl>
-      <AppUpdateSection />
     </SettingsCard>
   </div>
 </template>
@@ -72,7 +71,7 @@
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
-  import AppUpdateSection from "@/components/AppUpdateSection.vue";
+  import AppNewVersionLink from "@/components/AppNewVersionLink.vue";
   import { useClientDeviceLabelForm } from "@/domains/remote/clientDeviceLabelForm";
   import AppearanceSettingsCard from "@/domains/settings/AppearanceSettingsCard.vue";
   import AutoReadSettingsCard from "@/domains/settings/AutoReadSettingsCard.vue";
@@ -80,10 +79,12 @@
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import {
     GITHUB_REPOSITORY_URL,
+    formatAppVersion,
     getBuildTimeIso,
     getCachedAppVersion,
     loadAppVersion,
   } from "@/services/appMeta";
+  import { useAppUpdate } from "@/services/appUpdate";
   import { useToastsStore } from "@/stores/toasts";
   import { formatDateTime } from "@/utils/time";
 
@@ -100,8 +101,16 @@
   const deviceLabelErrorId = useId();
   const deviceLabelHintId = useId();
 
+  const appUpdate = useAppUpdate();
   const version = ref<string | null>(getCachedAppVersion());
   const loadingVersion = ref(false);
+  const versionDisplay = computed(() => {
+    if (loadingVersion.value) {
+      return t("common.loading");
+    }
+    const formatted = version.value ? formatAppVersion(version.value) : "";
+    return formatted || t("appMenu.versionUnavailable");
+  });
 
   async function refreshVersion(): Promise<void> {
     const cached = getCachedAppVersion();
@@ -133,11 +142,13 @@
 
   onMounted(() => {
     void refreshVersion();
+    void appUpdate.refresh();
   });
 
   onActivated(() => {
     deviceForm.syncFromStorage();
     void refreshVersion();
+    void appUpdate.refresh();
   });
 </script>
 
@@ -174,48 +185,26 @@
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
   }
-  .client-link-card {
-    display: flex;
+  .client-about-link {
+    display: inline-flex;
     align-items: center;
-    gap: 10px;
-    min-height: 40px;
-    padding: 8px 12px;
-    border: 1px solid hsl(var(--border));
-    border-radius: var(--radius-sm);
-    background: hsl(var(--card));
-    color: hsl(var(--foreground));
+    gap: 6px;
+    color: hsl(var(--primary));
     text-decoration: none;
-    transition:
-      background-color 120ms ease,
-      border-color 120ms ease;
+    overflow-wrap: anywhere;
   }
-  .client-link-card:hover {
-    background: hsl(var(--muted) / 0.5);
-    border-color: hsl(var(--foreground) / 0.2);
+  .client-about-link:hover {
+    text-decoration: underline;
   }
-  .client-link-card:focus-visible {
+  .client-about-link:focus-visible {
     outline: 2px solid hsl(var(--primary));
     outline-offset: 2px;
+    border-radius: 3px;
   }
-  .client-link-icon {
+  .client-about-link-icon {
     flex: none;
-    width: 16px;
-    height: 16px;
-    color: hsl(var(--foreground));
-  }
-  .client-link-url {
-    flex: 1 1 auto;
-    min-width: 0;
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .client-link-external {
-    flex: none;
-    width: 16px;
-    height: 16px;
+    width: 14px;
+    height: 14px;
     color: hsl(var(--muted-foreground));
   }
   .client-about-meta {
@@ -241,6 +230,12 @@
     line-height: var(--line-height-body);
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
+  }
+  .client-about-version-value {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
   }
   @media (max-width: 720px) {
     .client-settings-page {

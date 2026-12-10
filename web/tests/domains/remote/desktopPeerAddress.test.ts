@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { extractGateInstanceId, parseRemotePeerAddress } from "@/domains/remote/desktopPeerAddress";
+import { parseRemotePeerAddress } from "@/domains/remote/desktopPeerAddress";
 
 describe("parseRemotePeerAddress", () => {
   it("parses LAN origins when mode is lan and rejects gate links", () => {
@@ -73,24 +73,7 @@ describe("parseRemotePeerAddress", () => {
     expect(parseRemotePeerAddress("lan", "http://192.168.1.10:9082/extra")).toBeNull();
     expect(parseRemotePeerAddress("lan", "http://user:pass@192.168.1.10:9082")).toBeNull();
     expect(parseRemotePeerAddress("lan", "http://192.168.1.10:9082#frag")).toBeNull();
-  });
-});
-
-describe("extractGateInstanceId", () => {
-  it("extracts plain instance IDs and full Gate pairing URLs", () => {
-    expect(extractGateInstanceId("pc-home-01")).toBe("pc-home-01");
-    expect(extractGateInstanceId("  studio_02  ")).toBe("studio_02");
-    expect(extractGateInstanceId("https://gate.example.com/remote/pair?instance=pc-home-01")).toBe(
-      "pc-home-01",
-    );
-    expect(extractGateInstanceId("https://gate.example.com/?instance=mac-mini")).toBe("mac-mini");
-    expect(extractGateInstanceId("?instance=work_01")).toBe("work_01");
-  });
-
-  it("rejects empty or invalid inputs", () => {
-    expect(extractGateInstanceId("")).toBeUndefined();
-    expect(extractGateInstanceId("bad")).toBeUndefined();
-    expect(extractGateInstanceId("https://gate.example.com/remote/pair")).toBeUndefined();
-    expect(extractGateInstanceId("https://gate.example.com/?instance=no")).toBeUndefined();
+    expect(parseRemotePeerAddress("lan", "pc-home-01")).toBeNull();
+    expect(parseRemotePeerAddress("gate", "pc-home-01")).toBeNull();
   });
 });

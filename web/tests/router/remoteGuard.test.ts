@@ -6,7 +6,6 @@ import { createMemoryHistory } from "vue-router";
 
 vi.mock("@/domains/remote/ClientSettingsPage.vue", () => ({ default: {} }));
 vi.mock("@/domains/remote/ConnectionsPage.vue", () => ({ default: {} }));
-vi.mock("@/domains/remote/InstancePickerView.vue", () => ({ default: {} }));
 vi.mock("@/domains/remote/PairingView.vue", () => ({ default: {} }));
 vi.mock("@/domains/room/RoomPage.vue", () => ({ default: {} }));
 vi.mock("@/domains/settings/SettingsPage.vue", () => ({ default: {} }));
@@ -250,11 +249,11 @@ describe("remote router guard", () => {
     expect(appRouter.currentRoute.value.query.instance).toBe("pc-home-01");
   });
 
-  it("rejects invalid instance query IDs and resets stores when switching instances", async () => {
+  it("rejects invalid instance query IDs to /connections and resets stores when switching instances", async () => {
     const appRouter = createAppRouter(createMemoryHistory());
 
     await appRouter.push("/?instance=bad!");
-    expect(appRouter.currentRoute.value.name).toBe("remote-picker");
+    expect(appRouter.currentRoute.value.name).toBe("connections");
     expect(appRouter.currentRoute.value.query.error).toBe("invalid_instance_routing");
 
     adapterMock
@@ -462,5 +461,31 @@ describe("remote router guard", () => {
     await deepLinkRouter.push("/?instance=pc-home-01");
     expect(deepLinkRouter.currentRoute.value.name).toBe("room");
     expect(deepLinkRouter.currentRoute.value.query.instance).toBe("pc-home-01");
+  });
+
+  it("redirects empty-instance Gate entry and legacy /remote path to /connections", async () => {
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) => {
+      if (config.url === "/gate/access") {
+        const response = mockResponse(
+          { code: "invalid_instance_routing", error: "Missing instance", requestId: "req-1" },
+          400,
+        );
+        throw new axios.AxiosError("Bad Request", undefined, config, undefined, {
+          ...response,
+          config,
+        });
+      }
+      return mockResponse("<!doctype html><html></html>", 200, { "content-type": "text/html" });
+    });
+    const firstLaunchRouter = createAppRouter(createMemoryHistory());
+    await firstLaunchRouter.push("/");
+    expect(firstLaunchRouter.currentRoute.value.name).toBe("connections");
+
+    await firstLaunchRouter.push("/remote?error=invalid_instance_routing");
+    expect(firstLaunchRouter.currentRoute.value.name).toBe("connections");
+    expect(firstLaunchRouter.currentRoute.value.query.error).toBe("invalid_instance_routing");
+
+    await firstLaunchRouter.push("/remote?instance=pc-home-01");
+    expect(firstLaunchRouter.currentRoute.value.name).toBe("connections");
   });
 });

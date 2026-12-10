@@ -1,4 +1,4 @@
-import { extractGateInstanceId, parseRemotePeerAddress } from "@/domains/remote/desktopPeerAddress";
+import { parseRemotePeerAddress } from "@/domains/remote/desktopPeerAddress";
 
 export function normalizeHttpsGateOrigin(raw: string): string | null {
   const trimmed = raw.trim();
@@ -67,9 +67,6 @@ export function normalizeAndroidGatewayOrigin(raw: string): AndroidGatewayValida
     return { ok: false, reason: "invalid" };
   }
   if (!trimmed.includes("://")) {
-    if (extractGateInstanceId(trimmed)) {
-      return { ok: false, reason: "instance_not_allowed" };
-    }
     return { ok: false, reason: "invalid" };
   }
   let url: URL;
@@ -110,8 +107,7 @@ export function normalizeAndroidGatewayOrigin(raw: string): AndroidGatewayValida
 
 export type ParsedClientHostInput =
   | { kind: "lan"; url: string }
-  | { kind: "gate-link"; url: string; origin: string; instanceId: string }
-  | { kind: "instance-id"; instanceId: string };
+  | { kind: "gate-link"; url: string; origin: string; instanceId: string };
 
 export function parseClientHostInput(raw: string): ParsedClientHostInput | null {
   const trimmed = raw.trim();
@@ -131,10 +127,6 @@ export function parseClientHostInput(raw: string): ParsedClientHostInput | null 
       origin: gate.baseUrl,
       instanceId: gate.instanceId,
     };
-  }
-  const instanceId = extractGateInstanceId(trimmed);
-  if (instanceId && !trimmed.includes("://")) {
-    return { kind: "instance-id", instanceId };
   }
   return null;
 }

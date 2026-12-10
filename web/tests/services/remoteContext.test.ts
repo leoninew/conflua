@@ -46,6 +46,7 @@ describe("remoteContext", () => {
 
   afterEach(() => {
     resetRemoteContextForTest();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -76,6 +77,8 @@ describe("remoteContext", () => {
   });
 
   it("activates remote mode from /remote or ?instance= and only persists known instances after authorization", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-10T10:00:00.000Z"));
     const local = memoryStorage();
     vi.stubGlobal("window", {
       localStorage: local,
@@ -95,6 +98,7 @@ describe("remoteContext", () => {
     markAuthorized("pc-home-01");
     expect(remote.knownInstances.value.map((item) => item.instanceId)).toEqual(["pc-home-01"]);
 
+    vi.advanceTimersByTime(1000);
     rememberInstance("pc-work-02", "Office Desktop");
     expect(remote.knownInstances.value.map((item) => item.instanceId)).toEqual([
       "pc-home-01",
@@ -102,7 +106,9 @@ describe("remoteContext", () => {
     ]);
 
     // Switching back to or renaming an existing device preserves stable list order
+    vi.advanceTimersByTime(1000);
     markAuthorized("pc-home-01");
+    vi.advanceTimersByTime(1000);
     rememberInstance("pc-work-02", "Office Desktop");
     expect(remote.knownInstances.value.map((item) => item.instanceId)).toEqual([
       "pc-home-01",

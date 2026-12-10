@@ -70,12 +70,12 @@ export function resolveSecondaryBackTarget(options: {
   }
   if (options.remoteMode) {
     if (!options.canRunWorkspaceSession) {
-      return { name: options.accessMode === "lan" ? "remote-pair" : "remote-picker" };
+      return { name: options.accessMode === "lan" ? "remote-pair" : "connections" };
     }
     if (options.instanceId) {
       return buildAuthorizedTarget(options.instanceId);
     }
-    return { name: options.accessMode === "lan" ? "room" : "remote-picker" };
+    return { name: options.accessMode === "lan" ? "room" : "connections" };
   }
   return { name: "room" };
 }

@@ -14,7 +14,7 @@
           <AppInput
             id="remote-target-instance"
             :model-value="targetDeviceDisplay"
-            :clear-label="t('remote.clearInstanceId')"
+            :clear-label="t('remoteAccess.clear')"
             readonly
             aria-readonly="true"
             autocomplete="off"
@@ -329,7 +329,7 @@
   async function refreshAccess(force = false): Promise<void> {
     const id = currentInstanceId.value;
     if (!id) {
-      await router.replace({ name: "remote-picker" });
+      await router.replace({ name: "connections" });
       return;
     }
     stopWork();

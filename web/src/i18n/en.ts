@@ -30,14 +30,14 @@ export default {
     invalidAndroidOrigin:
       "Enter a valid public HTTPS gateway URL or a private LAN HTTP URL without paths or query parameters.",
     instanceNotAllowed:
-      "Enter a gateway address only. Add device pairing links or device IDs from the device list after entering the gateway.",
+      "Enter a gateway address only. Add device pairing URLs from the device list after entering the gateway.",
     urlLabel: "Gateway address",
     pcUrlPlaceholder: "https://conflua.preflite.cn",
     androidUrlPlaceholder: "https://conflua.preflite.cn or http://192.168.1.10:9082",
     pcUrlHint:
       "Enter a public or self-hosted gateway URL (HTTP/HTTPS without credentials or query parameters).",
     androidUrlHint:
-      "Enter a public HTTPS gateway or local network URL. No pairing or device ID needed.",
+      "Enter a public HTTPS gateway URL or a local network HTTP URL. No pairing or query parameters needed.",
     renameTitle: "Rename {name}",
     deleteTitle: "Delete {name}",
     deleteConfirm: "Delete gateway “{name}”?",
@@ -76,7 +76,7 @@ export default {
     lanDeviceDescription:
       "Connected directly to this device over LAN. Use Gateways above to switch to another gateway or LAN address.",
     noSavedHosts: "No connected devices yet.",
-    addressColumn: "Address / ID",
+    addressColumn: "Address",
     rePair: "Re-pair",
     renameShort: "Rename",
     removeShort: "Remove",
@@ -95,18 +95,11 @@ export default {
       "Enter a valid HTTPS gateway origin without paths, query parameters, or credentials.",
     gateOriginSaved: "Public gateway updated",
     gateOriginRestored: "Restored default public gateway",
-    clientAddInputLabel: "Device address or ID",
-    clientAddInputPlaceholder: "Enter device ID, Gate pairing link, or LAN URL",
-    clientAddAndroidHint:
-      "Enter a 4–32 character device ID, or paste a pairing link containing ?instance=... (gateway: {gateOrigin}).",
-    clientAddWebHint:
-      "Enter a 4–32 character device ID, or paste a pairing link containing ?instance=....",
+    clientAddInputLabel: "Pairing address",
+    clientAddInputPlaceholder:
+      "https://gate.example.com/remote/pair?instance=... or http://192.168.1.10:9082",
     clientAddInvalid:
-      "Enter a valid device ID, an HTTPS pairing link, or a local network URL such as http://192.168.1.10:9082.",
-    clientAddLanNeedsFullUrl:
-      "Connected over LAN. Enter a full local network URL or HTTPS pairing link.",
-    clientAddNeedsGateOrigin:
-      "Enter an HTTPS public gateway URL above first, or paste a full Gate pairing link.",
+      "Enter a valid HTTP/HTTPS pairing URL (such as https://gate.example.com/remote/pair?instance=... or http://192.168.1.10:9082).",
     saved: "Device saved",
     name: "Device name",
     optionalName: "Device name (optional)",
@@ -131,7 +124,6 @@ export default {
   },
   remoteAccess: {
     authTitle: "Authorized devices",
-    pendingCountBadge: "{count} pending",
     inboundTitle: "This PC access (LAN & Gate)",
     inboundShort: "This PC access",
     inboundHint: "LAN / Gate",
@@ -1126,17 +1118,7 @@ export default {
     currentInstance: "Current device: {instanceId}",
     currentBadge: "Current",
     pickerTitle: "Connect to a device",
-    pickerSubtitle:
-      "Choose a recent device, or paste a pairing link / enter a device ID to continue.",
-    switcherSubtitle:
-      "Choose another paired device on this gateway, or paste a pairing link / enter a device ID.",
     connectOtherInstance: "Connect another device",
-    instanceIdLabel: "Device ID or pairing link",
-    instanceIdPlaceholder: "Paste pairing link or enter device ID (e.g. pc-home-01)",
-    clearInstanceId: "Clear device ID",
-    instanceIdHint:
-      "Paste a Gate pairing link directly, or enter 4–32 letters, numbers, hyphens, or underscores.",
-    instanceIdInvalid: "Enter a valid device ID or a pairing link containing ?instance=....",
     connectInstance: "Connect",
     connectingInstance: "Checking access…",
     knownInstances: "Connected devices",

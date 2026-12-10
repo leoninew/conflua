@@ -424,6 +424,7 @@
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
   box-shadow: var(--shadow-lg);
+  outline: none;
 }
 .dialog-overlay {
   position: fixed;

@@ -13,11 +13,6 @@ const config = {
   },
   test: {
     environment: "node",
-    testTransformMode: {
-      web: [
-        "**/{AppMenu,ClientSettingsPage,MessageTimeline,PairingView,InstancePickerView,RemoteGatewaysCard,DesktopPeerSwitcher,RoomSwitcher,SettingsPage}.test.ts",
-      ],
-    },
     globals: true,
   } satisfies InlineConfig,
 };

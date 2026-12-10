@@ -1,5 +1,6 @@
 import { computed, readonly, ref } from "vue";
 
+import { GITHUB_REPOSITORY_URL } from "@/services/appMeta";
 import {
   hasActionableUpdate,
   type AppUpdatePlatform,
@@ -188,11 +189,22 @@ export function useAppUpdate() {
   const available = computed(() => supportedPlatform.value !== null || detectPlatform() !== null);
   const hasUpdate = computed(() => hasActionableUpdate(snapshot.value));
   const platform = computed(() => supportedPlatform.value ?? detectPlatform());
+  const releaseUrl = computed(() => {
+    const current = snapshot.value;
+    if (current?.releaseUrl) {
+      return current.releaseUrl;
+    }
+    if (current?.releaseTag) {
+      return `${GITHUB_REPOSITORY_URL}/releases/tag/${encodeURIComponent(current.releaseTag)}`;
+    }
+    return `${GITHUB_REPOSITORY_URL}/releases`;
+  });
   return {
     available,
     platform,
     state: readonly(snapshot),
     hasUpdate,
+    releaseUrl,
     refresh: refreshAppUpdateState,
     checkForUpdate: checkForAppUpdate,
     downloadUpdate: downloadAppUpdate,
