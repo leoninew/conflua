@@ -735,7 +735,7 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  min-width: 40px;
+  min-width: 34px;
   padding: 1px 6px;
   border-radius: var(--radius-xs);
   background: hsl(var(--primary) / 0.1);
@@ -744,6 +744,10 @@
   line-height: var(--line-height-micro);
   font-weight: 500;
   white-space: nowrap;
+}
+.remote-mode-badge.is-local {
+  background: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
 }
 .status-badge {
   display: inline-flex;

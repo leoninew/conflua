@@ -15,7 +15,7 @@
   <button
     v-else-if="visible"
     type="button"
-    class="remote-instance-button"
+    class="remote-instance-button is-remote"
     :aria-label="buttonAriaLabel"
     :title="buttonTitle"
     @click="handleAction"

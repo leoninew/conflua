@@ -17,6 +17,16 @@ describe("resolveAppMenuVisibility", () => {
     expect(resolveAppMenuVisibility({ isRemoteControlled: true, sessionReady: true })).toEqual({
       showQuickThemeButton: true,
       showAppearanceItem: true,
+      appearanceMobileOnly: true,
+      showSettingsItem: false,
+      showHelpItem: false,
+      showGithubItem: false,
+      showAboutItem: true,
+    });
+
+    expect(resolveAppMenuVisibility({ isRemoteControlled: true, sessionReady: false })).toEqual({
+      showQuickThemeButton: false,
+      showAppearanceItem: true,
       appearanceMobileOnly: false,
       showSettingsItem: false,
       showHelpItem: false,

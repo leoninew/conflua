@@ -18,6 +18,8 @@
           class="icon-button app-menu-trigger"
           :aria-label="menuTriggerLabel"
           :title="menuTriggerLabel"
+          @keydown="handleTriggerKeydown"
+          @pointerdown="handleTriggerPointerDown"
           @pointerenter="handleTriggerPointerEnter"
           @pointerleave="handlePointerLeave"
         >
@@ -33,6 +35,8 @@
           align="end"
           :side-offset="8"
           :collision-padding="12"
+          @open-auto-focus="handleOpenAutoFocus"
+          @close-auto-focus="handleCloseAutoFocus"
           @pointerenter="cancelClose"
           @pointerleave="handlePointerLeave"
         >
@@ -182,6 +186,8 @@
   const menuOpen = ref(false);
   const aboutOpen = ref(false);
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  let openedByPointer = false;
+  let suppressCloseAutoFocus = false;
   const version = ref<string | null>(getCachedAppVersion());
   const loadingVersion = ref(false);
   const versionDisplay = computed(() => {
@@ -230,11 +236,25 @@
     menuOpen.value = false;
   }
 
+  function handleTriggerKeydown(): void {
+    openedByPointer = false;
+    suppressCloseAutoFocus = false;
+  }
+
+  function handleTriggerPointerDown(): void {
+    openedByPointer = true;
+    suppressCloseAutoFocus = true;
+  }
+
   function handleTriggerPointerEnter(event: PointerEvent): void {
     if (event.pointerType === "touch") {
       return;
     }
     cancelClose();
+    if (!menuOpen.value) {
+      openedByPointer = true;
+      suppressCloseAutoFocus = true;
+    }
     menuOpen.value = true;
   }
 
@@ -244,9 +264,24 @@
     }
     cancelClose();
     closeTimer = setTimeout(() => {
+      suppressCloseAutoFocus = true;
       menuOpen.value = false;
       closeTimer = undefined;
     }, 160);
+  }
+
+  function handleOpenAutoFocus(event: Event): void {
+    if (openedByPointer) {
+      event.preventDefault();
+    }
+  }
+
+  function handleCloseAutoFocus(event: Event): void {
+    if (openedByPointer || suppressCloseAutoFocus) {
+      event.preventDefault();
+    }
+    openedByPointer = false;
+    suppressCloseAutoFocus = false;
   }
 
   onBeforeUnmount(cancelClose);

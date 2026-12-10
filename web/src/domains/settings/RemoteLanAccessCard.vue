@@ -10,14 +10,24 @@
       </span>
     </template>
     <template #actions>
-      <button
-        type="button"
-        class="remote-text-link"
-        :disabled="busy || refreshingAdapters"
-        @click="refreshAdapters"
-      >
-        {{ t("remoteAccess.refreshAdapters") }}
-      </button>
+      <div class="remote-header-actions">
+        <button
+          type="button"
+          class="remote-text-link"
+          :disabled="busy || refreshingAdapters"
+          @click="refreshAdapters"
+        >
+          {{ t("remoteAccess.refreshAdapters") }}
+        </button>
+        <button
+          type="button"
+          class="remote-text-link"
+          :disabled="busy || !lanUrl"
+          @click="lanUrl && copyLink(lanUrl)"
+        >
+          {{ t(copied && copied === lanUrl ? "remoteAccess.copied" : "remoteAccess.copy") }}
+        </button>
+      </div>
     </template>
 
     <div class="remote-section">
@@ -45,14 +55,6 @@
               @update:model-value="schedulePortSave"
               @blur="flushPortSave"
             />
-            <button
-              v-if="lanUrl"
-              type="button"
-              class="remote-text-link lan-copy-link"
-              @click="copyLink(lanUrl)"
-            >
-              {{ t(copied === lanUrl ? "remoteAccess.copied" : "remoteAccess.copy") }}
-            </button>
           </div>
         </div>
       </form>
@@ -235,15 +237,12 @@
     gap: 12px;
   }
   .lan-port-row {
-    display: grid;
-    grid-template-columns: 7.5rem auto;
-    justify-content: start;
-    align-items: center;
-    gap: 12px;
+    width: 7.5rem;
   }
-  .lan-copy-link {
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
+  .remote-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 16px;
   }
   .remote-section .field-error {
     margin: 0;

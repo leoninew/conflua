@@ -19,7 +19,6 @@ export default {
     enable: "Enable",
     disable: "Disable",
     refresh: "Refresh",
-    accessUrl: "Access address",
     cannotDeleteActive:
       "The active gateway cannot be deleted. Disable it or switch to another gateway first.",
     restoreDefault: "Restore default public gateway",
@@ -155,7 +154,7 @@ export default {
       auth_error: "Authentication failed",
       error: "Connection error",
     },
-    copy: "Copy access address",
+    copy: "Copy address",
     copied: "Copied",
     pending: "Pending requests",
     noPending: "No pending requests.",

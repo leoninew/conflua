@@ -31,12 +31,19 @@
       <MenubarTrigger
         v-else
         class="remote-instance-button"
+        :class="{ 'is-remote': Boolean(activePeer) }"
         :disabled="connecting"
         :title="triggerTitle"
         :aria-label="`${t('peers.switcher')} · ${activeDisplayName}`"
       >
         <AppIcon :name="activePeer ? 'monitor-cloud' : 'monitor'" class="remote-instance-icon" />
         <span class="remote-instance-id">{{ activeDisplayName }}</span>
+        <span
+          v-if="activePeer || localLabel"
+          class="remote-mode-badge"
+          :class="{ 'is-local': !activePeer }"
+          >{{ activeModeTag }}</span
+        >
         <span class="remote-instance-action">
           <span class="remote-instance-action-label">{{ t("peers.switcher") }}</span>
           <ArrowLeftRight :size="14" :stroke-width="1.8" aria-hidden="true" />
@@ -59,7 +66,7 @@
           >
             <AppIcon name="monitor" />
             <span class="remote-instance-id">{{ localDisplayName }}</span>
-            <span class="remote-mode-badge">{{ t("peers.localTag") }}</span>
+            <span class="remote-mode-badge is-local">{{ t("peers.localTag") }}</span>
             <span class="peer-menu-check" aria-hidden="true">
               <AppIcon v-if="!activePeer" name="check" />
             </span>
@@ -129,6 +136,9 @@
   const connecting = ref(false);
   const localDisplayName = computed(() => localLabel.value || t("peers.local"));
   const activeDisplayName = computed(() => activePeer.value?.label ?? localDisplayName.value);
+  const activeModeTag = computed(() =>
+    activePeer.value ? t(`remoteAccess.source.${activePeer.value.mode}`) : t("peers.localTag"),
+  );
   const triggerTitle = computed(() => {
     if (activePeer.value) {
       return `${t("peers.switcher")} · ${activePeer.value.label} (${t(`remoteAccess.source.${activePeer.value.mode}`)})`;

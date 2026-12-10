@@ -1,16 +1,29 @@
 <template>
   <SettingsCard :title="t('gateways.title')" :section-id="sectionId">
     <template #actions>
-      <button
+      <div
         v-if="(isPcLocal && bridge.snapshot.value) || androidInline"
-        type="button"
-        class="remote-text-link"
-        :disabled="busy"
-        @click="openAddDialog"
+        class="remote-header-actions"
       >
-        <AppIcon name="plus" />
-        <span>{{ t("gateways.add") }}</span>
-      </button>
+        <button type="button" class="remote-text-link" :disabled="busy" @click="openAddDialog">
+          <AppIcon name="plus" />
+          <span>{{ t("gateways.add") }}</span>
+        </button>
+        <button
+          type="button"
+          class="remote-text-link"
+          :disabled="busy || !activeAccessUrl"
+          @click="copyAccessUrl(activeAccessUrl)"
+        >
+          {{
+            t(
+              copiedUrl && copiedUrl === activeAccessUrl
+                ? "remoteAccess.copied"
+                : "remoteAccess.copy",
+            )
+          }}
+        </button>
+      </div>
     </template>
 
     <div v-if="isPcLocal" class="remote-section">
@@ -71,14 +84,6 @@
                       :side-offset="4"
                       :collision-padding="12"
                     >
-                      <DropdownMenuItem
-                        v-if="pcGatewayAccessUrl(gw)"
-                        class="room-menu-action"
-                        :disabled="busy"
-                        @select="copyAccessUrl(pcGatewayAccessUrl(gw))"
-                      >
-                        <AppIcon name="copy" />{{ t("gateways.accessUrl") }}
-                      </DropdownMenuItem>
                       <DropdownMenuItem
                         v-if="isPcGatewayActive(gw)"
                         class="room-menu-action"
@@ -186,14 +191,6 @@
                   :side-offset="4"
                   :collision-padding="12"
                 >
-                  <DropdownMenuItem
-                    v-if="androidGatewayAccessUrl(gw)"
-                    class="room-menu-action"
-                    :disabled="busy || Boolean(pendingSwitch)"
-                    @select="copyAccessUrl(androidGatewayAccessUrl(gw))"
-                  >
-                    <AppIcon name="copy" />{{ t("gateways.accessUrl") }}
-                  </DropdownMenuItem>
                   <DropdownMenuItem
                     v-if="isAndroidGatewayActive(gw)"
                     class="room-menu-action"
@@ -374,7 +371,7 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, ref, watch } from "vue";
+  import { computed, onBeforeUnmount, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
@@ -574,12 +571,40 @@
     return null;
   }
 
+  const activeAccessUrl = computed<string | null>(() => {
+    if (isPcLocal.value) {
+      const active = pcGateways.value.find((gw) => isPcGatewayActive(gw));
+      return active ? pcGatewayAccessUrl(active) : null;
+    }
+    if (androidInline.value) {
+      const active = androidGateways.value.find((gw) => isAndroidGatewayActive(gw));
+      return active ? androidGatewayAccessUrl(active) : null;
+    }
+    return null;
+  });
+
+  const copiedUrl = ref("");
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+
+  onBeforeUnmount(() => {
+    if (copiedTimer) {
+      clearTimeout(copiedTimer);
+    }
+  });
+
   async function copyAccessUrl(url: string | null): Promise<void> {
     if (!url) {
       return;
     }
     try {
       await copyText(url);
+      copiedUrl.value = url;
+      if (copiedTimer) {
+        clearTimeout(copiedTimer);
+      }
+      copiedTimer = setTimeout(() => {
+        copiedUrl.value = "";
+      }, 1500);
       toasts.success({ key: "remoteAccess.copied" });
     } catch {
       toasts.error({ key: "remoteAccess.copyFailed" });
@@ -908,6 +933,11 @@
   }
   .remote-section .field-error {
     margin: 0;
+  }
+  .remote-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 16px;
   }
   .remote-text-link {
     display: inline-flex;

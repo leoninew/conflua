@@ -14,8 +14,8 @@
         size-unit="px"
         :order="0"
         :default-size="panelPreferences.collapsed.navigation ? 40 : initialNavigationWidth"
-        :min-size="160"
-        :max-size="400"
+        :min-size="220"
+        :max-size="420"
         :collapsed-size="40"
         collapsible
       >
@@ -89,8 +89,8 @@
         size-unit="px"
         :order="2"
         :default-size="panelPreferences.collapsed.details ? 40 : initialDetailsWidth"
-        :min-size="160"
-        :max-size="400"
+        :min-size="220"
+        :max-size="420"
         :collapsed-size="40"
         collapsible
       >
@@ -185,7 +185,7 @@
     collapseDetails: [];
     detailsVisibilityChange: [visible: boolean];
   }>();
-  const initialNavigationWidth = 240;
+  const initialNavigationWidth = 280;
   const initialDetailsWidth = 300;
   const panelPreferences = usePanelPreferencesStore();
   const navigationPanel = ref<InstanceType<typeof SplitterPanel>>();

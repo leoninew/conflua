@@ -16,7 +16,7 @@ export function resolveAppMenuVisibility(options: {
     return {
       showQuickThemeButton: options.sessionReady,
       showAppearanceItem: true,
-      appearanceMobileOnly: false,
+      appearanceMobileOnly: options.sessionReady,
       showSettingsItem: false,
       showHelpItem: false,
       showGithubItem: false,

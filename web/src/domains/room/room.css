@@ -42,7 +42,16 @@
 
 .room-sidebar-panel > .room-panel-footer {
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 8px 6px 4px;
+  border-top: 1px solid hsl(var(--border) / 0.75);
+}
+
+.room-sidebar-panel > .room-panel-footer .room-panel-collapse {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
 }
 
 .desktop-peer-menubar {
@@ -54,14 +63,14 @@
 .remote-instance-button {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 34px;
+  min-height: 36px;
   padding: 0 10px;
-  border: 1px solid hsl(var(--primary) / 0.45);
-  border-radius: var(--radius-sm);
-  background: hsl(var(--primary) / 0.06);
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius-md);
+  background: hsl(var(--background) / 0.65);
   color: hsl(var(--foreground));
   font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
@@ -69,17 +78,34 @@
   cursor: pointer;
   transition:
     background-color 150ms ease,
-    border-color 150ms ease;
+    border-color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .remote-instance-button:hover:not(:disabled),
 .remote-instance-button[data-state="open"] {
-  border-color: hsl(var(--primary) / 0.7);
-  background: hsl(var(--primary) / 0.12);
+  border-color: hsl(var(--foreground) / 0.22);
+  background: hsl(var(--muted) / 0.7);
 }
 
 .remote-instance-button:active:not(:disabled) {
-  border-color: hsl(var(--primary) / 0.8);
+  border-color: hsl(var(--foreground) / 0.3);
+  background: hsl(var(--muted));
+}
+
+.remote-instance-button.is-remote {
+  border-color: hsl(var(--primary) / 0.35);
+  background: hsl(var(--primary) / 0.05);
+}
+
+.remote-instance-button.is-remote:hover:not(:disabled),
+.remote-instance-button.is-remote[data-state="open"] {
+  border-color: hsl(var(--primary) / 0.55);
+  background: hsl(var(--primary) / 0.1);
+}
+
+.remote-instance-button.is-remote:active:not(:disabled) {
+  border-color: hsl(var(--primary) / 0.7);
   background: var(--selection-background);
 }
 
@@ -87,6 +113,16 @@
   flex: none;
   width: 16px;
   height: 16px;
+  color: hsl(var(--muted-foreground));
+  transition: color 150ms ease;
+}
+
+.remote-instance-button:hover:not(:disabled) .remote-instance-icon,
+.remote-instance-button[data-state="open"] .remote-instance-icon {
+  color: hsl(var(--foreground));
+}
+
+.remote-instance-button.is-remote .remote-instance-icon {
   color: hsl(var(--primary));
 }
 
@@ -105,11 +141,21 @@
   gap: 4px;
   flex: none;
   margin-left: auto;
-  color: hsl(var(--primary));
+  color: hsl(var(--muted-foreground));
   font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
   font-weight: 500;
   white-space: nowrap;
+  transition: color 150ms ease;
+}
+
+.remote-instance-button:hover:not(:disabled) .remote-instance-action,
+.remote-instance-button[data-state="open"] .remote-instance-action {
+  color: hsl(var(--foreground));
+}
+
+.remote-instance-button.is-remote .remote-instance-action {
+  color: hsl(var(--primary));
 }
 
 .remote-instance-action svg {
@@ -699,6 +745,10 @@
 .icon-button:hover:not(:disabled) {
   background: hsl(var(--muted));
   color: hsl(var(--foreground));
+}
+.icon-button:focus-visible {
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
+  outline-offset: 2px;
 }
 .icon-button:disabled {
   opacity: 0.45;
