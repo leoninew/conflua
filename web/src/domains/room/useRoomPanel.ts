@@ -16,6 +16,10 @@ export function normalizeMainTabForViewport(tab: RoomMainTab, mobile: boolean): 
   return tab;
 }
 
+export function createdChannelMainTab(current: RoomMainTab, mobile: boolean): RoomMainTab {
+  return mobile ? "members" : current;
+}
+
 type PanelTarget =
   | { kind: "message"; message: RoomMessage }
   | { kind: "task"; id: string }

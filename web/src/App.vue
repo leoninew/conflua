@@ -17,6 +17,7 @@
         </template>
         <div class="app-navigation-spacer" />
         <button
+          v-if="showSecondaryBackButton"
           type="button"
           class="app-settings-back"
           :aria-label="t('settings.backToWorkspace')"
@@ -101,6 +102,17 @@
     <AppToasts />
     <RemoteInstanceDialog />
     <DesktopExitDialog />
+    <div
+      v-if="mobileWebSplash"
+      class="mobile-splash-overlay"
+      :class="{ 'is-fading': mobileWebSplashFading }"
+      aria-hidden="true"
+    >
+      <div class="mobile-splash-center">
+        <img class="mobile-splash-icon" :src="brandIconUrl" alt="" width="76" height="76" />
+        <span class="mobile-splash-title">Conflua</span>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -129,6 +141,10 @@
     resolveGateDeviceLabel,
     resolveLanDeviceLabel,
   } from "@/domains/remote/remoteDeviceLabel";
+  import {
+    claimMobileWebColdSplash,
+    isAwaitingInitialDeviceSelection,
+  } from "@/domains/remote/remoteNavigation";
   import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
   import RemoteInstanceDialog from "@/domains/remote/RemoteInstanceDialog.vue";
   import {
@@ -142,6 +158,7 @@
     canOpenAndroidGatewayManager,
     getAndroidShellInfo,
     isAndroidShell,
+    notifyAndroidAppReady,
     syncAndroidAppearance,
   } from "@/services/capacitorShell";
   import { initRemoteAccessBridge, useRemoteAccessBridge } from "@/services/remoteAccessBridge";
@@ -201,6 +218,14 @@
   const isSettingsRoute = computed(() => currentRoute.name === "preferences");
   const isConnectionsRoute = computed(() => currentRoute.name === "connections");
   const isSecondaryHeader = computed(() => isSettingsRoute.value || isConnectionsRoute.value);
+  const showSecondaryBackButton = computed(
+    () => !(isConnectionsRoute.value && isAwaitingInitialDeviceSelection.value),
+  );
+  const mobileWebSplash = ref(claimMobileWebColdSplash());
+  const mobileWebSplashFading = ref(false);
+  let mobileWebSplashTimer: ReturnType<typeof setTimeout> | undefined;
+  let mobileWebSplashFadeTimer: ReturnType<typeof setTimeout> | undefined;
+  let mobileWebSplashSafetyTimer: ReturnType<typeof setTimeout> | undefined;
   const showRoomNavigation = computed(
     () =>
       canRunWorkspaceSession.value &&
@@ -329,16 +354,49 @@
     }
   }
 
+  function dismissMobileWebSplash(): void {
+    if (!mobileWebSplash.value || mobileWebSplashFading.value) {
+      return;
+    }
+    mobileWebSplashFading.value = true;
+    mobileWebSplashFadeTimer = setTimeout(() => {
+      mobileWebSplash.value = false;
+      mobileWebSplashFading.value = false;
+    }, 200);
+  }
+
   onMounted(() => {
     mobileQuery.addEventListener("change", syncMobileViewport);
     window.addEventListener("pywebviewready", updateDesktopShell);
     updateDesktopShell();
     syncAndroidAppearance(preferences.theme, preferences.resolvedLanguage);
     mounted.value = true;
+
+    const splashStartedAt = Date.now();
+    if (mobileWebSplash.value) {
+      mobileWebSplashSafetyTimer = setTimeout(dismissMobileWebSplash, 3500);
+    }
+    void router.isReady().then(async () => {
+      await nextTick();
+      notifyAndroidAppReady();
+      if (mobileWebSplash.value) {
+        const remaining = Math.max(0, 650 - (Date.now() - splashStartedAt));
+        mobileWebSplashTimer = setTimeout(dismissMobileWebSplash, remaining);
+      }
+    });
   });
   onScopeDispose(() => {
     mobileQuery.removeEventListener("change", syncMobileViewport);
     window.removeEventListener("pywebviewready", updateDesktopShell);
+    if (mobileWebSplashTimer !== undefined) {
+      clearTimeout(mobileWebSplashTimer);
+    }
+    if (mobileWebSplashFadeTimer !== undefined) {
+      clearTimeout(mobileWebSplashFadeTimer);
+    }
+    if (mobileWebSplashSafetyTimer !== undefined) {
+      clearTimeout(mobileWebSplashSafetyTimer);
+    }
   });
 
   watch(
@@ -507,5 +565,37 @@
     color: hsl(var(--primary));
     font-weight: 500;
     text-decoration: none;
+  }
+  .mobile-splash-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: hsl(var(--background));
+    opacity: 1;
+    transition: opacity 200ms ease;
+  }
+  .mobile-splash-overlay.is-fading {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .mobile-splash-center {
+    display: grid;
+    justify-items: center;
+    gap: 14px;
+  }
+  .mobile-splash-icon {
+    width: 76px;
+    height: 76px;
+    border-radius: 18px;
+  }
+  .mobile-splash-title {
+    font-size: 22px;
+    font-weight: 700;
+    line-height: 1.25;
+    color: hsl(var(--foreground));
+    letter-spacing: -0.01em;
   }
 </style>

@@ -3,6 +3,7 @@ import { ref } from "vue";
 import { describe, expect, it } from "vitest";
 
 import {
+  createdChannelMainTab,
   isMobileOnlyMainTab,
   normalizeMainTabForViewport,
   useRoomPanel,
@@ -448,6 +449,13 @@ describe("room panel", () => {
       expect(isMobileOnlyMainTab(tab)).toBe(false);
       expect(normalizeMainTabForViewport(tab, true)).toBe(tab);
       expect(normalizeMainTabForViewport(tab, false)).toBe(tab);
+    }
+  });
+
+  it("opens the members tab after creating a channel on mobile while preserving desktop tabs", () => {
+    for (const tab of ["channels", "members", "chat", "tasks"] as const) {
+      expect(createdChannelMainTab(tab, true)).toBe("members");
+      expect(createdChannelMainTab(tab, false)).toBe(tab);
     }
   });
 });

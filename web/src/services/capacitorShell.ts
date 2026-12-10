@@ -53,6 +53,8 @@ interface AndroidShellBridge {
   getShellInfo?: () => string | AndroidShellInfo | null | undefined;
   syncAppearance?: (theme: ThemePreference, locale: ResolvedLanguage) => void;
   reportHostLabel?: (label: string) => void;
+  consumeInitialDeviceSelection?: () => boolean;
+  notifyAppReady?: () => void;
   addGateway?: (
     origin: string,
     label: string,
@@ -413,5 +415,30 @@ export function restoreAndroidDefaultGateway(connectNow = false): AndroidShellMu
     return parseMutationResult(shell.restoreDefaultGateway(connectNow));
   } catch {
     return { ok: false, error: "bridge_error" };
+  }
+}
+
+export function consumeAndroidInitialDeviceSelection(): boolean {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.consumeInitialDeviceSelection !== "function") {
+      return false;
+    }
+    return Boolean(shell.consumeInitialDeviceSelection());
+  } catch {
+    return false;
+  }
+}
+
+export function notifyAndroidAppReady(): boolean {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.notifyAppReady !== "function") {
+      return false;
+    }
+    shell.notifyAppReady();
+    return true;
+  } catch {
+    return false;
   }
 }

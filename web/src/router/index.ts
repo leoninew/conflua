@@ -12,8 +12,11 @@ import InstancePickerView from "@/domains/remote/InstancePickerView.vue";
 import PairingView from "@/domains/remote/PairingView.vue";
 import {
   buildAuthorizedTarget,
+  clearInitialDeviceSelectionLanding,
   ensureRemoteModeDetected,
+  markInitialDeviceSelectionLanding,
   sanitizeRedirectTarget,
+  shouldRedirectStartupToDevicePicker,
   verifyRemoteAccess,
 } from "@/domains/remote/remoteNavigation";
 import RoomPage from "@/domains/room/RoomPage.vue";
@@ -83,6 +86,14 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     const remoteActive = await ensureRemoteModeDetected(to);
     if (!remoteActive) {
       return true;
+    }
+
+    if (shouldRedirectStartupToDevicePicker(to)) {
+      markInitialDeviceSelectionLanding();
+      return {
+        name: "connections",
+        replace: true,
+      };
     }
 
     const hasInstanceParam = INSTANCE_QUERY_PARAM in to.query;
@@ -180,7 +191,13 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     return true;
   });
 
-  return onRemoteRevoked(() => {
+  const stopAfterEach = appRouter.afterEach((to) => {
+    if (to.name && to.name !== "connections") {
+      clearInitialDeviceSelectionLanding();
+    }
+  });
+
+  const stopRevoked = onRemoteRevoked(() => {
     if (activePeerId.value) {
       return;
     }
@@ -209,6 +226,11 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
       },
     });
   });
+
+  return () => {
+    stopRevoked();
+    stopAfterEach();
+  };
 }
 
 export function createAppRouter(

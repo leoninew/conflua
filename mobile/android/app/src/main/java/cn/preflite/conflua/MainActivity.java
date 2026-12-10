@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -14,6 +16,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -21,11 +25,16 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebHistoryItem;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.WebViewCompat;
@@ -44,7 +53,11 @@ import org.json.JSONObject;
 public class MainActivity extends BridgeActivity {
 
     private static final String PREFERENCES = "conflua_android";
+    private static final String STATE_PENDING_DEVICE_SELECTION = "conflua.pending_device_selection";
     private static final long EXIT_WINDOW_MS = 2000;
+    private static final long MIN_COLD_SPLASH_MS = 700;
+    private static final long MAX_COLD_SPLASH_MS = 4500;
+    private static final long FALLBACK_AFTER_PAGE_FINISHED_MS = 450;
     private static final String HANDLE_BACK =
         "typeof window.__confluaHandleBack === 'function' ? window.__confluaHandleBack() : false";
 
@@ -97,6 +110,13 @@ public class MainActivity extends BridgeActivity {
     private PendingSwitch pendingPermissionSwitch;
     private long lastRootBackAt = -1;
     private boolean backInProgress;
+    private volatile boolean pendingDeviceSelectionOnLaunch;
+    private boolean coldSplashActive;
+    private boolean coldSplashReady;
+    private long coldSplashStartedAtMs;
+    private View coldSplashOverlay;
+    private final Runnable coldSplashDismissTask = () -> dismissColdSplashOverlay(true);
+    private final Runnable coldSplashFallbackTask = this::markColdSplashReady;
     private final ActivityResultLauncher<String> localNetworkPermission = registerForActivityResult(
         new ActivityResultContracts.RequestPermission(),
         granted -> {
@@ -134,11 +154,19 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        SplashScreen.installSplashScreen(this);
         CookieManager.getInstance().setAcceptCookie(true);
+        boolean isColdLaunch = savedInstanceState == null;
+        pendingDeviceSelectionOnLaunch = isColdLaunch
+            || savedInstanceState.getBoolean(STATE_PENDING_DEVICE_SELECTION, false);
+        coldSplashActive = isColdLaunch;
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
         if (profiles != null) {
             applySystemBarAppearance(profiles.theme());
+        }
+        if (coldSplashActive) {
+            showColdSplashOverlay();
         }
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
@@ -146,6 +174,12 @@ public class MainActivity extends BridgeActivity {
                 handleSystemBack();
             }
         });
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        outState.putBoolean(STATE_PENDING_DEVICE_SELECTION, pendingDeviceSelectionOnLaunch);
+        super.onSaveInstanceState(outState);
     }
 
     @Override
@@ -249,6 +283,10 @@ public class MainActivity extends BridgeActivity {
 
     private void onMainPageFinished(String url) {
         loadTimeout.onPageFinished(url);
+        if (coldSplashActive && !coldSplashReady) {
+            mainHandler.removeCallbacks(coldSplashFallbackTask);
+            mainHandler.postDelayed(coldSplashFallbackTask, FALLBACK_AFTER_PAGE_FINISHED_MS);
+        }
     }
 
     private void handleLoadTimeout(String url) {
@@ -398,6 +436,18 @@ public class MainActivity extends BridgeActivity {
                     if (offlinePage != null) offlinePage.showProfiles(profiles);
                 });
             }
+        }
+
+        @JavascriptInterface
+        public boolean consumeInitialDeviceSelection() {
+            boolean pending = pendingDeviceSelectionOnLaunch;
+            pendingDeviceSelectionOnLaunch = false;
+            return pending;
+        }
+
+        @JavascriptInterface
+        public void notifyAppReady() {
+            runOnUiThread(MainActivity.this::markColdSplashReady);
         }
     }
 
@@ -629,17 +679,20 @@ public class MainActivity extends BridgeActivity {
         return formatDeviceLabel(deviceName);
     }
 
+    private boolean isDarkAppearance(String theme) {
+        if ("dark".equals(theme)) {
+            return true;
+        }
+        if ("light".equals(theme)) {
+            return false;
+        }
+        int uiMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return uiMode == Configuration.UI_MODE_NIGHT_YES;
+    }
+
     private void applySystemBarAppearance(String theme) {
         if (getWindow() == null) return;
-        boolean dark;
-        if ("dark".equals(theme)) {
-            dark = true;
-        } else if ("light".equals(theme)) {
-            dark = false;
-        } else {
-            int uiMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-            dark = uiMode == Configuration.UI_MODE_NIGHT_YES;
-        }
+        boolean dark = isDarkAppearance(theme);
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
             getWindow(),
             getWindow().getDecorView()
@@ -647,6 +700,105 @@ public class MainActivity extends BridgeActivity {
         if (controller != null) {
             controller.setAppearanceLightStatusBars(!dark);
             controller.setAppearanceLightNavigationBars(!dark);
+        }
+    }
+
+    private int dp(int value) {
+        return Math.round(
+            TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                value,
+                getResources().getDisplayMetrics()
+            )
+        );
+    }
+
+    private void showColdSplashOverlay() {
+        ViewGroup content = findViewById(android.R.id.content);
+        if (content == null || coldSplashOverlay != null) {
+            return;
+        }
+        boolean dark = isDarkAppearance(profiles != null ? profiles.theme() : "system");
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(dark ? Color.parseColor("#0F172A") : Color.WHITE);
+        overlay.setClickable(true);
+        overlay.setFocusable(true);
+
+        LinearLayout center = new LinearLayout(this);
+        center.setOrientation(LinearLayout.VERTICAL);
+        center.setGravity(Gravity.CENTER);
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.mipmap.ic_launcher);
+        int iconSize = dp(76);
+        center.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
+
+        TextView title = new TextView(this);
+        title.setText(R.string.app_name);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(dark ? Color.parseColor("#F8FAFC") : Color.parseColor("#0F172A"));
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        titleParams.topMargin = dp(14);
+        center.addView(title, titleParams);
+
+        FrameLayout.LayoutParams centerParams = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER
+        );
+        overlay.addView(center, centerParams);
+        content.addView(
+            overlay,
+            new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        );
+        coldSplashOverlay = overlay;
+        coldSplashStartedAtMs = SystemClock.elapsedRealtime();
+        mainHandler.postDelayed(coldSplashDismissTask, MAX_COLD_SPLASH_MS);
+    }
+
+    private void markColdSplashReady() {
+        if (!coldSplashActive || coldSplashReady) {
+            return;
+        }
+        coldSplashReady = true;
+        mainHandler.removeCallbacks(coldSplashFallbackTask);
+        long elapsed = SystemClock.elapsedRealtime() - coldSplashStartedAtMs;
+        long remaining = Math.max(0L, MIN_COLD_SPLASH_MS - elapsed);
+        mainHandler.removeCallbacks(coldSplashDismissTask);
+        if (remaining == 0L) {
+            dismissColdSplashOverlay(true);
+        } else {
+            mainHandler.postDelayed(coldSplashDismissTask, remaining);
+        }
+    }
+
+    private void dismissColdSplashOverlay(boolean animate) {
+        mainHandler.removeCallbacks(coldSplashDismissTask);
+        mainHandler.removeCallbacks(coldSplashFallbackTask);
+        coldSplashActive = false;
+        View overlay = coldSplashOverlay;
+        coldSplashOverlay = null;
+        if (overlay == null) {
+            return;
+        }
+        if (animate && overlay.getParent() instanceof ViewGroup) {
+            overlay.animate()
+                .alpha(0f)
+                .setDuration(200L)
+                .withEndAction(() -> removeOverlayFromParent(overlay))
+                .start();
+            return;
+        }
+        removeOverlayFromParent(overlay);
+    }
+
+    private static void removeOverlayFromParent(View view) {
+        if (view.getParent() instanceof ViewGroup parent) {
+            parent.removeView(view);
         }
     }
 
@@ -676,6 +828,7 @@ public class MainActivity extends BridgeActivity {
         pendingPermissionSwitch = null;
         probeExecutor.shutdownNow();
         loadTimeout.cancel();
+        dismissColdSplashOverlay(false);
         dismissOfflinePage();
         super.onDestroy();
     }
@@ -701,6 +854,7 @@ public class MainActivity extends BridgeActivity {
 
     private void showPanel(String reason, String mode, boolean permissionDenied) {
         loadTimeout.cancel();
+        dismissColdSplashOverlay(false);
         if (offlinePage != null || isFinishing() || isDestroyed()) return;
         bridge.getWebView().setVisibility(View.INVISIBLE);
         offlinePage = new GateOfflinePage(
@@ -875,6 +1029,7 @@ public class MainActivity extends BridgeActivity {
         if (result == null || isFinishing() || isDestroyed()) return;
         loadTimeout.cancel();
         if (result.originChanged) {
+            pendingDeviceSelectionOnLaunch = false;
             flushCookies();
             dismissOfflinePage();
             recreate();
@@ -883,6 +1038,7 @@ public class MainActivity extends BridgeActivity {
         boolean wasOffline = failedUrl != null;
         dismissOfflinePage();
         if (!networkReady) {
+            pendingDeviceSelectionOnLaunch = false;
             recreate();
             return;
         }

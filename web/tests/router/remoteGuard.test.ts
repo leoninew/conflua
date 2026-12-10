@@ -10,7 +10,11 @@ vi.mock("@/domains/remote/PairingView.vue", () => ({ default: {} }));
 vi.mock("@/domains/room/RoomPage.vue", () => ({ default: {} }));
 vi.mock("@/domains/settings/SettingsPage.vue", () => ({ default: {} }));
 
-import { buildAuthorizedTarget, resetRemoteProbeForTest } from "@/domains/remote/remoteNavigation";
+import {
+  buildAuthorizedTarget,
+  isAwaitingInitialDeviceSelection,
+  resetRemoteProbeForTest,
+} from "@/domains/remote/remoteNavigation";
 import { createAppRouter } from "@/router";
 import { apiClient } from "@/services/api";
 import {
@@ -279,5 +283,100 @@ describe("remote router guard", () => {
     const lanRouter = createAppRouter(createMemoryHistory());
     await lanRouter.push("/connections");
     expect(lanRouter.currentRoute.value.name).toBe("connections");
+  });
+
+  it("lands on /connections on Android cold start in both Gate and LAN modes, then allows entering workspace", async () => {
+    let pending = true;
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: memoryStorage(),
+      location: { pathname: "/", search: "" },
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ platform: "android", gatewayCount: 1 }),
+        consumeInitialDeviceSelection: () => {
+          const current = pending;
+          pending = false;
+          return current;
+        },
+      },
+    });
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
+      config.url === "/gate/access"
+        ? mockResponse({ state: "authorized", instanceId: "pc-home-01" })
+        : mockResponse({}, 200),
+    );
+
+    const gateRouter = createAppRouter(createMemoryHistory());
+    await gateRouter.push("/");
+    expect(gateRouter.currentRoute.value.name).toBe("connections");
+    expect(isAwaitingInitialDeviceSelection.value).toBe(true);
+
+    // Selecting a device clears the initial landing flag and enters the room
+    await gateRouter.push("/?instance=pc-home-01");
+    expect(gateRouter.currentRoute.value.name).toBe("room");
+    expect(isAwaitingInitialDeviceSelection.value).toBe(false);
+
+    // Simulates gateway-switch recreate() in LAN mode where pending is false
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
+      config.url === "/lan/access"
+        ? mockResponse({ mode: "lan", instanceId: "pc-lan-01", state: "authorized", label: "Desk" })
+        : mockResponse({}, 404),
+    );
+    const recreatedLanRouter = createAppRouter(createMemoryHistory());
+    await recreatedLanRouter.push("/");
+    expect(recreatedLanRouter.currentRoute.value.name).toBe("room");
+    expect(isAwaitingInitialDeviceSelection.value).toBe(false);
+
+    // Cold start directly in LAN mode lands on /connections
+    pending = true;
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    const coldLanRouter = createAppRouter(createMemoryHistory());
+    await coldLanRouter.push("/");
+    expect(coldLanRouter.currentRoute.value.name).toBe("connections");
+    expect(isAwaitingInitialDeviceSelection.value).toBe(true);
+  });
+
+  it("redirects mobile browser cold root entry to /connections once per session and preserves explicit deep links", async () => {
+    const session = memoryStorage();
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: session,
+      location: { pathname: "/", search: "" },
+      matchMedia: (query: string) => ({ matches: query.includes("720px") }),
+    });
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
+      config.url === "/gate/access"
+        ? mockResponse({ state: "authorized", instanceId: "pc-home-01" })
+        : mockResponse({}, 200),
+    );
+
+    const appRouter = createAppRouter(createMemoryHistory());
+    await appRouter.push("/");
+    expect(appRouter.currentRoute.value.name).toBe("connections");
+    expect(isAwaitingInitialDeviceSelection.value).toBe(true);
+
+    // Subsequent in-session root entry (or reload) enters room directly
+    await appRouter.push("/");
+    expect(appRouter.currentRoute.value.name).toBe("room");
+    expect(isAwaitingInitialDeviceSelection.value).toBe(false);
+
+    // Explicit ?instance= deep link on a fresh mobile session is not hijacked
+    const freshSession = memoryStorage();
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: freshSession,
+      location: { pathname: "/", search: "?instance=pc-home-01" },
+      matchMedia: (query: string) => ({ matches: query.includes("720px") }),
+    });
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    const deepLinkRouter = createAppRouter(createMemoryHistory());
+    await deepLinkRouter.push("/?instance=pc-home-01");
+    expect(deepLinkRouter.currentRoute.value.name).toBe("room");
+    expect(deepLinkRouter.currentRoute.value.query.instance).toBe("pc-home-01");
+    expect(isAwaitingInitialDeviceSelection.value).toBe(false);
   });
 });

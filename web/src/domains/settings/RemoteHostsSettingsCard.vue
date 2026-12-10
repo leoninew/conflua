@@ -592,110 +592,10 @@
       return [localSelf, ...peerRows];
     }
 
-    const origin = typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
-    if (remote.accessMode.value === "gate") {
-      const gateRows: UnifiedDeviceRow[] = remote.knownInstances.value.map((item) => {
-        const isCurrent = item.instanceId === remote.instanceId.value;
-        return {
-          id: item.instanceId,
-          label: item.label || item.instanceId,
-          mode: "gate",
-          address: origin ? `${origin} · ${item.instanceId}` : item.instanceId,
-          isCurrent,
-          canSwitch: !isCurrent,
-          canRename: true,
-          canRemove: true,
-          removeDisabled: isCurrent,
-          source: "web-gate",
-          instanceId: item.instanceId,
-        };
-      });
-      const extraSaved: UnifiedDeviceRow[] = remote.savedConnections.value
-        .filter((item) => !(item.mode === "gate" && item.origin === origin))
-        .map((item) => ({
-          id: item.id,
-          label: item.label,
-          mode: item.mode,
-          address:
-            item.mode === "gate" && item.instanceId
-              ? `${item.origin} · ${item.instanceId}`
-              : item.origin,
-          isCurrent: false,
-          canSwitch: true,
-          canRename: true,
-          canRemove: true,
-          removeDisabled: false,
-          source: "saved-link",
-          targetUrl: item.url,
-          targetOrigin: item.origin,
-        }));
-      return [...gateRows, ...extraSaved];
-    }
-
-    const shellInfo = getAndroidShellInfo();
-    const shellGateway = shellInfo?.activeGateway;
-    const lanLabel = resolveLanDeviceLabel({
-      lanLabel: remote.lanLabel.value,
-      gatewayLabel: shellGateway?.label,
-      hostname: typeof window !== "undefined" ? window.location.hostname : "",
-      fallback: t("remoteAccess.lanTitle"),
-    });
-
-    if (androidInline.value && shellInfo?.gateways?.length) {
-      const lanGateways = shellInfo.gateways.filter((gw) => gw.origin.startsWith("http://"));
-      const rows: UnifiedDeviceRow[] = lanGateways.map((gw) => {
-        const normalizedOrigin = gw.origin.replace(/\/+$/, "");
-        const isCurrent = gw.id === shellGateway?.id || normalizedOrigin === origin;
-        return {
-          id: gw.id,
-          label: isCurrent ? lanLabel : gw.label || gw.origin,
-          mode: "lan",
-          address: gw.origin,
-          isCurrent,
-          canSwitch: !isCurrent,
-          canRename: true,
-          canRemove: true,
-          removeDisabled: isCurrent,
-          source: "android-lan",
-          androidGatewayId: gw.id,
-          targetOrigin: normalizedOrigin,
-          targetUrl: normalizedOrigin,
-        };
-      });
-      if (!rows.some((row) => row.isCurrent)) {
-        rows.unshift({
-          id: remote.instanceId.value || "lan-current",
-          label: lanLabel,
-          mode: "lan",
-          address: origin,
-          isCurrent: true,
-          canSwitch: false,
-          canRename: true,
-          canRemove: true,
-          removeDisabled: true,
-          source: "web-lan",
-          androidGatewayId: shellGateway?.id,
-        });
-      }
-      return rows;
-    }
-
-    const currentLanRow: UnifiedDeviceRow = {
-      id: remote.instanceId.value || "lan-current",
-      label: lanLabel,
-      mode: "lan",
-      address: origin,
-      isCurrent: true,
-      canSwitch: false,
-      canRename: true,
-      canRemove: true,
-      removeDisabled: true,
-      source: "web-lan",
-      androidGatewayId: shellGateway?.id,
-    };
-    const savedRows: UnifiedDeviceRow[] = remote.savedConnections.value
-      .filter((item) => !(item.mode === "lan" && item.origin === origin))
-      .map((item) => ({
+    function toSavedLinkRow(
+      item: (typeof remote.savedConnections.value)[number],
+    ): UnifiedDeviceRow {
+      return {
         id: item.id,
         label: item.label,
         mode: item.mode,
@@ -711,7 +611,123 @@
         source: "saved-link",
         targetUrl: item.url,
         targetOrigin: item.origin,
-      }));
+      };
+    }
+
+    function toAndroidLanRow(
+      gw: NonNullable<NonNullable<ReturnType<typeof getAndroidShellInfo>>["gateways"]>[number],
+      label: string,
+      isCurrent: boolean,
+    ): UnifiedDeviceRow {
+      const normalizedOrigin = gw.origin.replace(/\/+$/, "");
+      return {
+        id: gw.id,
+        label,
+        mode: "lan",
+        address: gw.origin,
+        isCurrent,
+        canSwitch: props.standalone ? true : !isCurrent,
+        canRename: true,
+        canRemove: true,
+        removeDisabled: isCurrent,
+        source: "android-lan",
+        androidGatewayId: gw.id,
+        targetOrigin: normalizedOrigin,
+        targetUrl: normalizedOrigin,
+      };
+    }
+
+    const origin = typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
+    const shellInfo = getAndroidShellInfo();
+    if (remote.accessMode.value === "gate") {
+      const gateRows: UnifiedDeviceRow[] = remote.knownInstances.value.map((item) => {
+        const isCurrent = item.instanceId === remote.instanceId.value;
+        return {
+          id: item.instanceId,
+          label: item.label || item.instanceId,
+          mode: "gate",
+          address: origin ? `${origin} · ${item.instanceId}` : item.instanceId,
+          isCurrent,
+          canSwitch: props.standalone ? true : !isCurrent,
+          canRename: true,
+          canRemove: true,
+          removeDisabled: isCurrent,
+          source: "web-gate",
+          instanceId: item.instanceId,
+        };
+      });
+      const extraSaved: UnifiedDeviceRow[] = remote.savedConnections.value
+        .filter((item) => !(item.mode === "gate" && item.origin === origin))
+        .map(toSavedLinkRow);
+      if (androidInline.value && shellInfo?.gateways?.length) {
+        const savedOrigins = new Set(extraSaved.map((row) => row.targetOrigin).filter(Boolean));
+        const androidLanRows = shellInfo.gateways
+          .filter(
+            (gw) =>
+              gw.origin.startsWith("http://") && !savedOrigins.has(gw.origin.replace(/\/+$/, "")),
+          )
+          .map((gw) => toAndroidLanRow(gw, gw.label || gw.origin, false));
+        return [...gateRows, ...extraSaved, ...androidLanRows];
+      }
+      return [...gateRows, ...extraSaved];
+    }
+
+    const shellGateway = shellInfo?.activeGateway;
+    const lanLabel = resolveLanDeviceLabel({
+      lanLabel: remote.lanLabel.value,
+      gatewayLabel: shellGateway?.label,
+      hostname: typeof window !== "undefined" ? window.location.hostname : "",
+      fallback: t("remoteAccess.lanTitle"),
+    });
+
+    if (androidInline.value && shellInfo?.gateways?.length) {
+      const lanGateways = shellInfo.gateways.filter((gw) => gw.origin.startsWith("http://"));
+      const rows: UnifiedDeviceRow[] = lanGateways.map((gw) => {
+        const normalizedOrigin = gw.origin.replace(/\/+$/, "");
+        const isCurrent = gw.id === shellGateway?.id || normalizedOrigin === origin;
+        return toAndroidLanRow(gw, isCurrent ? lanLabel : gw.label || gw.origin, isCurrent);
+      });
+      if (!rows.some((row) => row.isCurrent)) {
+        rows.unshift({
+          id: remote.instanceId.value || "lan-current",
+          label: lanLabel,
+          mode: "lan",
+          address: origin,
+          isCurrent: true,
+          canSwitch: props.standalone,
+          canRename: true,
+          canRemove: true,
+          removeDisabled: true,
+          source: "web-lan",
+          androidGatewayId: shellGateway?.id,
+        });
+      }
+      const rowOrigins = new Set(rows.map((row) => row.targetOrigin).filter(Boolean));
+      const extraSaved = remote.savedConnections.value
+        .filter(
+          (item) =>
+            !(item.mode === "lan" && item.origin === origin) && !rowOrigins.has(item.origin),
+        )
+        .map(toSavedLinkRow);
+      return [...rows, ...extraSaved];
+    }
+
+    const currentLanRow: UnifiedDeviceRow = {
+      id: remote.instanceId.value || "lan-current",
+      label: lanLabel,
+      mode: "lan",
+      address: origin,
+      isCurrent: true,
+      canSwitch: props.standalone,
+      canRename: true,
+      canRemove: true,
+      removeDisabled: true,
+      source: "web-lan",
+      androidGatewayId: shellGateway?.id,
+    };
+    const savedRows: UnifiedDeviceRow[] = remote.savedConnections.value
+      .filter((item) => !(item.mode === "lan" && item.origin === origin))
+      .map(toSavedLinkRow);
     return [currentLanRow, ...savedRows];
   });
 
@@ -852,6 +868,24 @@
     }
   }
 
+  async function enterCurrentLanDevice(deviceId: string): Promise<void> {
+    switchingDeviceId.value = deviceId;
+    deviceActionError.value = null;
+    try {
+      const instanceId = remote.instanceId.value;
+      const access = instanceId ? await verifyRemoteAccess(instanceId) : "unpaired";
+      if (access === "authorized") {
+        await router.push({ name: "room" });
+      } else {
+        await router.push({ name: "remote-pair" });
+      }
+    } finally {
+      if (switchingDeviceId.value === deviceId) {
+        switchingDeviceId.value = null;
+      }
+    }
+  }
+
   async function switchToDevice(device: UnifiedDeviceRow): Promise<void> {
     if (!device.canSwitch || switchingDeviceId.value || pendingAndroidSwitch.value) {
       return;
@@ -869,7 +903,15 @@
       await switchWebGateInstance(device.instanceId, device.label);
       return;
     }
+    if (device.source === "web-lan" && props.standalone) {
+      await enterCurrentLanDevice(device.id);
+      return;
+    }
     if (device.source === "android-lan" && device.androidGatewayId) {
+      if (device.isCurrent && props.standalone) {
+        await enterCurrentLanDevice(device.id);
+        return;
+      }
       switchingDeviceId.value = device.id;
       const result = selectAndroidGateway(device.androidGatewayId);
       if (!result.ok) {

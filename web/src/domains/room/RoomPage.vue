@@ -630,7 +630,11 @@
   import { useMessageQueue } from "@/domains/room/useMessageQueue";
   import { useMemberInterrupt } from "@/domains/room/useMemberInterrupt";
   import { useMemberResume } from "@/domains/room/useMemberResume";
-  import { normalizeMainTabForViewport, useRoomPanel } from "@/domains/room/useRoomPanel";
+  import {
+    createdChannelMainTab,
+    normalizeMainTabForViewport,
+    useRoomPanel,
+  } from "@/domains/room/useRoomPanel";
   import { useRoomCapabilities } from "@/domains/room/useRoomCapabilities";
   import { draftSnapshot, useRoomDraft } from "@/domains/room/useRoomDraft";
   import { useRoomResourceOrder } from "@/domains/room/useRoomResourceOrder";
@@ -1743,9 +1747,7 @@
       return;
     }
     await selectChannel(channelId);
-    if (mobile.value) {
-      activeMainTab.value = "chat";
-    }
+    activeMainTab.value = createdChannelMainTab(activeMainTab.value, mobile.value);
   }
 
   function syncDraftTargetsWhenUnmounted(

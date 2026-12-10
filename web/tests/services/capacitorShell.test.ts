@@ -6,8 +6,10 @@ import {
   canManageAndroidGatewaysInline,
   canOpenAndroidGatewayManager,
   canOpenAndroidServerSwitcher,
+  consumeAndroidInitialDeviceSelection,
   getAndroidShellInfo,
   isAndroidShell,
+  notifyAndroidAppReady,
   openAndroidGatewayManager,
   openAndroidServerSwitcher,
   parseAndroidGatewaySwitchResult,
@@ -278,5 +280,29 @@ describe("Android shell bridge", () => {
     expect(getAndroidShellInfo()).toBeNull();
     expect(syncAndroidAppearance("system", "zh-CN")).toBe(false);
     expect(reportAndroidHostLabel("WORK")).toBe(false);
+    expect(consumeAndroidInitialDeviceSelection()).toBe(false);
+    expect(notifyAndroidAppReady()).toBe(false);
+  });
+
+  it("consumes Android cold-start device selection and notifies readiness", () => {
+    let pending = true;
+    const notifyAppReady = vi.fn();
+    const consumeInitialDeviceSelection = vi.fn(() => {
+      const value = pending;
+      pending = false;
+      return value;
+    });
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ platform: "android" }),
+        consumeInitialDeviceSelection,
+        notifyAppReady,
+      },
+    });
+
+    expect(consumeAndroidInitialDeviceSelection()).toBe(true);
+    expect(consumeAndroidInitialDeviceSelection()).toBe(false);
+    expect(notifyAndroidAppReady()).toBe(true);
+    expect(notifyAppReady).toHaveBeenCalledTimes(1);
   });
 });

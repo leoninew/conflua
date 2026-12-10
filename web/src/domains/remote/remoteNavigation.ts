@@ -1,6 +1,11 @@
+import { readonly, ref } from "vue";
 import type { LocationQueryRaw } from "vue-router";
 
-import { reportAndroidHostLabel } from "@/services/capacitorShell";
+import {
+  consumeAndroidInitialDeviceSelection,
+  isAndroidShell,
+  reportAndroidHostLabel,
+} from "@/services/capacitorShell";
 import {
   checkGateAccess,
   checkLanAccess,
@@ -149,8 +154,91 @@ export async function ensureRemoteModeDetected(to: {
   return isRemoteMode();
 }
 
+const MOBILE_SESSION_STARTED_STORAGE_KEY = "conflua:mobile:session-started";
+const MOBILE_WEB_SPLASH_SHOWN_KEY = "conflua:mobile:splash-shown";
+const MOBILE_VIEWPORT_MEDIA_QUERY = "(max-width: 720px)";
+
+const awaitingInitialDeviceSelection = ref(false);
+export const isAwaitingInitialDeviceSelection = readonly(awaitingInitialDeviceSelection);
+
+export function markInitialDeviceSelectionLanding(): void {
+  awaitingInitialDeviceSelection.value = true;
+}
+
+export function clearInitialDeviceSelectionLanding(): void {
+  awaitingInitialDeviceSelection.value = false;
+}
+
+export function isMobileViewport(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia(MOBILE_VIEWPORT_MEDIA_QUERY).matches === true
+  );
+}
+
+function consumeMobileWebInitialDeviceSelection(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  try {
+    const storage = window.sessionStorage;
+    if (!storage) {
+      return false;
+    }
+    const started = storage.getItem(MOBILE_SESSION_STARTED_STORAGE_KEY) === "1";
+    storage.setItem(MOBILE_SESSION_STARTED_STORAGE_KEY, "1");
+    return !started;
+  } catch {
+    return false;
+  }
+}
+
+export function shouldRedirectStartupToDevicePicker(to: {
+  name?: unknown;
+  query: Record<string, unknown>;
+}): boolean {
+  if (isDesktopShell()) {
+    return false;
+  }
+  if (isAndroidShell()) {
+    if (to.name !== "room" && to.name !== "room-entry" && to.name !== "channel") {
+      return false;
+    }
+    return consumeAndroidInitialDeviceSelection();
+  }
+  if (!isMobileViewport()) {
+    return false;
+  }
+  const hasExplicitInstance = INSTANCE_QUERY_PARAM in to.query;
+  const consumed = consumeMobileWebInitialDeviceSelection();
+  return consumed && to.name === "room" && !hasExplicitInstance;
+}
+
+export function claimMobileWebColdSplash(): boolean {
+  if (
+    typeof window === "undefined" ||
+    isDesktopShell() ||
+    isAndroidShell() ||
+    !isMobileViewport()
+  ) {
+    return false;
+  }
+  try {
+    const storage = window.sessionStorage;
+    if (!storage || storage.getItem(MOBILE_WEB_SPLASH_SHOWN_KEY) === "1") {
+      return false;
+    }
+    storage.setItem(MOBILE_WEB_SPLASH_SHOWN_KEY, "1");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function resetRemoteProbeForTest(): void {
   probePromise = undefined;
+  awaitingInitialDeviceSelection.value = false;
 }
 
 export async function verifyRemoteAccess(

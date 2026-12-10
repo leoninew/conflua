@@ -2,13 +2,8 @@
   <section class="remote-shell">
     <div class="remote-card">
       <header class="remote-pair-header">
-        <div>
-          <h1>{{ t("remote.pairingTitle") }}</h1>
-          <p class="remote-subtitle">{{ t("remote.pairingSubtitle") }}</p>
-        </div>
-        <AppButton v-if="!isLan" variant="secondary" @click="goToPicker">
-          {{ t("remote.switchInstance") }}
-        </AppButton>
+        <h1>{{ t("remote.pairingTitle") }}</h1>
+        <p class="remote-subtitle">{{ t("remote.pairingSubtitle") }}</p>
       </header>
 
       <div class="remote-target-row">
@@ -456,13 +451,6 @@
     border: 1px solid hsl(var(--border));
     border-radius: var(--radius);
     background: hsl(var(--card));
-  }
-  .remote-pair-header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
   }
   .remote-pair-header h1 {
     margin: 0;
