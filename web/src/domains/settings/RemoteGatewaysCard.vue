@@ -259,7 +259,7 @@
   </SettingsCard>
 
   <AppDialog :open="addOpen" :title="t('gateways.add')" :busy="addBusy" @close="closeAddDialog">
-    <form class="setup-form" novalidate @submit.prevent="submitAdd(true)">
+    <form class="setup-form" novalidate @submit.prevent="submitAdd">
       <div class="setup-field">
         <label for="add-gateway-url">{{ t("gateways.urlLabel") }}</label>
         <AppInput
@@ -292,16 +292,13 @@
         <AppButton variant="secondary" :disabled="addBusy" @click="closeAddDialog">
           {{ t("common.cancel") }}
         </AppButton>
-        <AppButton type="button" variant="secondary" :disabled="addBusy" @click="submitAdd(false)">
-          {{ t("peers.save") }}
-        </AppButton>
         <AppButton
           type="submit"
           variant="primary"
           :loading="addBusy"
           :loading-label="t('settings.saving')"
         >
-          {{ t("gateways.saveAndUse") }}
+          {{ t("peers.save") }}
         </AppButton>
       </footer>
     </form>
@@ -701,7 +698,7 @@
     addError.value = null;
   }
 
-  async function submitAdd(activate: boolean): Promise<void> {
+  async function submitAdd(): Promise<void> {
     if (addBusy.value) {
       return;
     }
@@ -724,7 +721,7 @@
         await bridge.addGateway({
           url: normalized,
           ...(label ? { label } : {}),
-          activate,
+          activate: false,
         });
         addOpen.value = false;
         toasts.success({ key: "gateways.added" });
@@ -748,14 +745,7 @@
       addBusy.value = true;
       let keepBusyForProbe = false;
       try {
-        const result = addAndroidGateway(validated.origin, label, activate, {
-          stayOnConnections:
-            activate &&
-            shouldStayOnConnectionsAfterGatewaySwitch(
-              validated.origin,
-              props.stayOnConnectionsOnSwitch,
-            ),
-        });
+        const result = addAndroidGateway(validated.origin, label, false);
         if (!result.ok) {
           addError.value = result.message || mapAndroidError(result.error);
           return;

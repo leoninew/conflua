@@ -38,7 +38,6 @@ export default {
       "Enter a public or self-hosted gateway URL (HTTP/HTTPS without credentials or query parameters).",
     androidUrlHint:
       "Enter a public HTTPS gateway or local network URL. No pairing or device ID needed.",
-    saveAndUse: "Save & use",
     renameTitle: "Rename {name}",
     deleteTitle: "Delete {name}",
     deleteConfirm: "Delete gateway “{name}”?",
@@ -109,7 +108,6 @@ export default {
     clientAddNeedsGateOrigin:
       "Enter an HTTPS public gateway URL above first, or paste a full Gate pairing link.",
     saved: "Device saved",
-    saveAndConnect: "Save & connect",
     name: "Device name",
     optionalName: "Device name (optional)",
     requiredName: "Enter a device name.",

@@ -740,8 +740,7 @@
 
         <div class="modal-actions">
           <button id="btn-add-cancel" type="button" class="btn">取消</button>
-          <button id="btn-add-save" type="button" class="btn">仅保存</button>
-          <button id="btn-add-connect" type="submit" class="btn btn-primary">保存并切换</button>
+          <button id="btn-add-save" type="submit" class="btn btn-primary">保存</button>
         </div>
       </form>
     </div>
@@ -797,8 +796,6 @@
             originHint: "公网地址必须使用 https://；明文 http:// 仅支持局域网私网地址、localhost 或 .local。",
             labelName: "名称（可选）",
             namePlaceholder: "留空默认使用域名或地址",
-            saveAndConnect: "保存并切换",
-            saveOnly: "仅保存",
             cancel: "取消",
             save: "保存",
             renameTitle: "重命名网关",
@@ -834,8 +831,6 @@
             originHint: "Public gateways require https://. Cleartext http:// is restricted to private LAN IPs, localhost, or .local.",
             labelName: "Name (optional)",
             namePlaceholder: "Defaults to hostname or address",
-            saveAndConnect: "Save & Switch",
-            saveOnly: "Save Only",
             cancel: "Cancel",
             save: "Save",
             renameTitle: "Rename Gateway",
@@ -951,8 +946,7 @@
           $("origin-hint").textContent = t("originHint");
           $("label-name").textContent = t("labelName");
           $("input-label").placeholder = t("namePlaceholder");
-          $("btn-add-connect").textContent = t("saveAndConnect");
-          $("btn-add-save").textContent = t("saveOnly");
+          $("btn-add-save").textContent = t("save");
           $("btn-add-cancel").textContent = t("cancel");
           $("rename-title").textContent = t("renameTitle");
           $("rename-field-label").textContent = t("renameField");
@@ -1229,7 +1223,7 @@
           $("modal-add").classList.add("hidden");
         }
 
-        function submitAdd(connectNow) {
+        function submitAdd() {
           const rawOrigin = $("input-origin").value.trim();
           const preview = previewGatewayInput(rawOrigin);
           if (preview.kind !== "public" && preview.kind !== "lan") {
@@ -1243,7 +1237,7 @@
           sendAction("/add", {
             origin: rawOrigin,
             label,
-            connect: connectNow ? "1" : "0",
+            connect: "0",
           });
         }
 
@@ -1311,9 +1305,8 @@
 
         $("add-form").addEventListener("submit", (e) => {
           e.preventDefault();
-          submitAdd(true);
+          submitAdd();
         });
-        $("btn-add-save").addEventListener("click", () => submitAdd(false));
 
         $("btn-rename-cancel").addEventListener("click", closeRenameModal);
         $("rename-form").addEventListener("submit", (e) => {

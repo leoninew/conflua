@@ -214,9 +214,9 @@
           type="submit"
           variant="primary"
           :loading="clientAddBusy"
-          :loading-label="t('remote.connectingInstance')"
+          :loading-label="t('settings.saving')"
         >
-          {{ t("remote.connectInstance") }}
+          {{ t("peers.save") }}
         </AppButton>
       </footer>
     </form>
