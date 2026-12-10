@@ -8,9 +8,11 @@ Rules (x is fixed at 0):
 
 ``--no-dry-run`` updates the single Python version source in
 ``src/conflua/__init__.py`` (which ``pyproject.toml`` reads dynamically via
-Hatchling, so neither ``pyproject.toml`` nor ``uv.lock`` needs to change) and
-the Conflua plugin manifests. The target defaults to this script's repository,
-independently of the current working directory.
+Hatchling, so neither ``pyproject.toml`` nor ``uv.lock`` needs to change),
+the Conflua plugin manifests, and the default ``androidVersionName`` /
+``androidVersionCode`` values in ``mobile/android/app/build.gradle``.
+The target defaults to this script's repository, independently of the current
+working directory.
 The About dialog and CLI ``--version`` use this runtime version in source and
 packaged applications.
 
@@ -38,6 +40,16 @@ PLUGIN_MANIFESTS = (
     "plugins/conflua/plugin.json",
     "plugins/conflua/.codex-plugin/plugin.json",
     "plugins/conflua/.claude-plugin/plugin.json",
+)
+ANDROID_BUILD_GRADLE = "mobile/android/app/build.gradle"
+ANDROID_VERSION_CODE_MAX = 2_147_483_647
+ANDROID_VERSION_NAME_RE = re.compile(
+    rb"^(\s*def\s+androidVersionName\s*=\s*System\.getenv\(\s*'CONFLUA_ANDROID_VERSION_NAME'\s*\)\s*\?:\s*')([^']+)(')",
+    re.MULTILINE,
+)
+ANDROID_VERSION_CODE_RE = re.compile(
+    rb"^(\s*def\s+androidVersionCode\s*=\s*\(\s*System\.getenv\(\s*'CONFLUA_ANDROID_VERSION_CODE'\s*\)\s*\?:\s*')([0-9]+)('\s*\)\.toInteger\(\))",
+    re.MULTILINE,
 )
 COMMIT_FIELD_COUNT = 3
 
@@ -157,6 +169,60 @@ def prepare_plugin_version_update(path: Path, version: str) -> tuple[str, bytes,
     return previous, original, updated
 
 
+def calculate_android_version_code(version: str) -> int:
+    """Compute Android versionCode matching .github/workflows/build-android.yml."""
+    match = SEMVER_RE.fullmatch(version)
+    if match is None:
+        raise ValueError(f"invalid version {version!r}; expected MAJOR.MINOR.PATCH")
+    major, minor, patch = (int(part) for part in match.groups())
+    if minor >= 1000 or patch >= 1000:
+        raise ValueError(
+            f"version {version!r} exceeds Android versionCode component limit (< 1000)"
+        )
+    code = major * 1_000_000 + minor * 1_000 + patch
+    if code > ANDROID_VERSION_CODE_MAX:
+        raise ValueError(
+            f"Android versionCode {code} for {version!r} exceeds int32 max"
+            f" ({ANDROID_VERSION_CODE_MAX})"
+        )
+    return max(1, code)
+
+
+def prepare_android_version_update(
+    path: Path, repository: Path, version: str
+) -> tuple[str, int, int, bytes, bytes]:
+    """Return current Android versionName/versionCode, target code, original, and updated body."""
+    relative_path = path.relative_to(repository).as_posix()
+    if not path.is_file():
+        raise RuntimeError(f"target repository has no Android Gradle file: {relative_path}")
+    original = path.read_bytes()
+    name_matches = list(ANDROID_VERSION_NAME_RE.finditer(original))
+    if len(name_matches) != 1:
+        raise RuntimeError(f"expected one default androidVersionName in {relative_path}")
+    code_matches = list(ANDROID_VERSION_CODE_RE.finditer(original))
+    if len(code_matches) != 1:
+        raise RuntimeError(f"expected one default androidVersionCode in {relative_path}")
+
+    name_match = name_matches[0]
+    code_match = code_matches[0]
+    previous_name = name_match.group(2).decode("utf-8")
+    previous_code = int(code_match.group(2).decode("utf-8"))
+    target_code = calculate_android_version_code(version)
+
+    replacements = sorted(
+        (
+            (name_match.span(2), version.encode("utf-8")),
+            (code_match.span(2), str(target_code).encode("utf-8")),
+        ),
+        key=lambda item: item[0][0],
+        reverse=True,
+    )
+    updated = original
+    for (start, end), replacement in replacements:
+        updated = updated[:start] + replacement + updated[end:]
+    return previous_name, previous_code, target_code, original, updated
+
+
 def restore_version_files(version_files: dict[Path, bytes]) -> None:
     """Restore version metadata after an unsuccessful write."""
     for path, content in version_files.items():
@@ -164,7 +230,7 @@ def restore_version_files(version_files: dict[Path, bytes]) -> None:
 
 
 def apply_version(repository: Path, version: str) -> None:
-    """Update the single Python version source and plugin manifests as one operation."""
+    """Update the Python version source, plugin manifests, and Android Gradle defaults."""
     package_updates = {
         path: prepare_package_version_update(path, repository, version)
         for path in package_version_files(repository)
@@ -173,14 +239,24 @@ def apply_version(repository: Path, version: str) -> None:
         path: prepare_plugin_version_update(path, version)
         for path in (repository / relative for relative in PLUGIN_MANIFESTS)
     }
+    android_path = repository / ANDROID_BUILD_GRADLE
+    android_update = prepare_android_version_update(android_path, repository, version)
+    previous_android_name, previous_android_code, target_android_code, android_orig, android_new = (
+        android_update
+    )
+
     version_updates = package_updates | plugin_updates
+    all_writes: dict[Path, tuple[bytes, bytes]] = {
+        path: (original, updated) for path, (_, original, updated) in version_updates.items()
+    }
+    all_writes[android_path] = (android_orig, android_new)
 
     try:
-        for path, (_, original, updated) in version_updates.items():
+        for path, (original, updated) in all_writes.items():
             if updated != original:
                 path.write_bytes(updated)
     except OSError:
-        original_versions = {path: original for path, (_, original, _) in version_updates.items()}
+        original_versions = {path: original for path, (original, _) in all_writes.items()}
         restore_version_files(original_versions)
         raise
 
@@ -191,6 +267,18 @@ def apply_version(repository: Path, version: str) -> None:
             write_output(f"unchanged {relative_path} -> {field} = {version!r}")
         else:
             write_output(f"updated {relative_path} -> {field} {previous_version!r} -> {version!r}")
+
+    android_rel = android_path.relative_to(repository).as_posix()
+    if previous_android_name == version and previous_android_code == target_android_code:
+        write_output(
+            f"unchanged {android_rel} -> versionName = {version!r},"
+            f" versionCode = {target_android_code}"
+        )
+    else:
+        write_output(
+            f"updated {android_rel} -> versionName {previous_android_name!r} -> {version!r},"
+            f" versionCode {previous_android_code} -> {target_android_code}"
+        )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -235,6 +323,7 @@ def main(argv: list[str] | None = None) -> int:
         version = calculate_version(repository)
         write_output()
     write_output(f"version: {version}")
+    write_output(f"android_version_code: {calculate_android_version_code(version)}")
     if not args.dry_run:
         apply_version(repository, version)
     return 0
