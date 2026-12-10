@@ -42,6 +42,7 @@
           :data-message-id="message.id"
           :class="{
             'is-selected': message.id === selectedMessageId,
+            'is-speaking': speech.speakingMessageId.value === message.id,
             'is-user': findMember(message.senderId)?.kind === 'human',
           }"
           tabindex="0"
@@ -111,14 +112,29 @@
                       <AppIcon name="reply" />
                     </button>
                     <button
+                      v-if="speech.autoReadEnabled.value"
                       type="button"
-                      class="message-details icon-button"
-                      :aria-label="t('queue.viewMessage', { seq: message.seq })"
-                      :aria-expanded="message.id === selectedMessageId && detailsOpen"
-                      :title="t('timeline.view')"
-                      @click.stop="$emit('viewDetails', message.id)"
+                      class="message-speak icon-button"
+                      :class="{ 'is-active': speech.speakingMessageId.value === message.id }"
+                      :aria-label="
+                        t(
+                          speech.speakingMessageId.value === message.id
+                            ? 'timeline.stopSpeakMessage'
+                            : 'timeline.speakMessage',
+                          { seq: message.seq },
+                        )
+                      "
+                      :aria-pressed="speech.speakingMessageId.value === message.id"
+                      :title="
+                        t(
+                          speech.speakingMessageId.value === message.id
+                            ? 'timeline.stopSpeak'
+                            : 'timeline.speak',
+                        )
+                      "
+                      @click.stop="toggleSpeakMessage(message)"
                     >
-                      <AppIcon name="info" />
+                      <AppIcon name="volume" />
                     </button>
                   </div>
                 </div>
@@ -184,6 +200,7 @@
   import { messageText } from "@/domains/room/inlineSkills";
   import { renderMessage } from "@/domains/room/messageMarkdown";
   import type { Member, RoomMessage, Session } from "@/services/roomApi";
+  import { useSpeechPlayback } from "@/services/speechPlayback";
   import { useToastsStore } from "@/stores/toasts";
   import { formatDate, formatMinute, sameLocalDay } from "@/utils/time";
 
@@ -195,7 +212,6 @@
       sessions: Session[];
       skillDescriptions?: ReadonlyMap<string, string>;
       selectedMessageId?: string;
-      detailsOpen: boolean;
       loading: boolean;
       skeletonVisible?: boolean;
       refreshing?: boolean;
@@ -217,7 +233,6 @@
     reply: [message: RoomMessage];
     reference: [messageId: string];
     select: [messageId: string];
-    viewDetails: [messageId: string];
     selectMember: [memberId: string];
     loadOlder: [];
     latest: [];
@@ -228,9 +243,14 @@
   const lightboxImages = ref<LightboxImage[]>([]);
   const lightboxIndex = ref(0);
   const sticky = useTimelineStickyBottom(() => timeline.value, scrollToEnd);
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const displayMemberName = useMemberDisplayName();
+  const speech = useSpeechPlayback();
   const toasts = useToastsStore();
+
+  function toggleSpeakMessage(message: RoomMessage): void {
+    speech.toggleMessageSpeech(message.id, message.content, locale.value);
+  }
   const rows = computed(() =>
     props.messages.map((message) => {
       const rendered = renderMessage(message.content, message.capabilities, {

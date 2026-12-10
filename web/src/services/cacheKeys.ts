@@ -1,6 +1,6 @@
 import { activePeerId, getGateInstanceId } from "@/services/remoteContext";
 
-export type ClientResource = "theme" | "language" | "device-label";
+export type ClientResource = "theme" | "language" | "device-label" | "auto-read-aloud";
 export type RemoteResource = "instances" | "current-instance" | "lan-label";
 export type MobileSessionResource = "splash-shown";
 

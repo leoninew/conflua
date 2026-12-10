@@ -50,6 +50,7 @@
         <div v-show="activeGroup === 'general'" id="settings-general" tabindex="-1">
           <AppearanceSettingsCard section-id="settings-appearance" />
           <LanguageSettingsCard section-id="settings-language" />
+          <AutoReadSettingsCard section-id="settings-auto-read" />
           <UserNameSettingsCard section-id="settings-user-name" />
         </div>
 
@@ -95,6 +96,7 @@
 
   import AgentSettingsCard from "@/domains/settings/AgentSettingsCard.vue";
   import AppearanceSettingsCard from "@/domains/settings/AppearanceSettingsCard.vue";
+  import AutoReadSettingsCard from "@/domains/settings/AutoReadSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
   import RemoteAuthSettingsCard from "@/domains/settings/RemoteAuthSettingsCard.vue";
   import RemoteGatewaysCard from "@/domains/settings/RemoteGatewaysCard.vue";
@@ -131,6 +133,7 @@
       items: [
         { id: "appearance", label: "settings.appearanceTitle" },
         { id: "language", label: "settings.language" },
+        { id: "auto-read", label: "settings.autoReadTitle" },
         { id: "user-name", label: "settings.userName" },
       ],
     },

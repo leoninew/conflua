@@ -87,6 +87,8 @@ describe("ClientSettingsPage", () => {
 
     expect(html).toContain('id="client-settings-appearance"');
     expect(html).toContain('id="client-settings-language"');
+    expect(html).toContain('id="client-settings-auto-read"');
+    expect(html).toContain("自动朗读");
     expect(html).toContain('id="client-settings-device-label"');
     expect(html).toContain('id="client-settings-github"');
     expect(html).toContain('id="client-settings-about"');

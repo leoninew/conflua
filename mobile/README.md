@@ -10,6 +10,7 @@
     - `getShellInfo()`：返回 JSON 字符串，包含 `apiVersion: 3`、`platform: "android"`、`appVersion`、`deviceLabel`（默认 `Conflua Android from <设备名>`）、`defaultGatewayOrigin`、`activeGateway`、`gateways` 纯地址列表（**零 `instanceId`**）、`gatewayCount` 与 `canScanQr: false`；
     - 网关内联管理与切换：`addGateway(origin, label, connectNow)`、`addGatewayAndStayOnConnections(origin, label, connectNow)`、`selectGateway(id)`、`selectGatewayAndStayOnConnections(id)`、`reloadGateway()`、`renameGateway(id, label)`、`removeGateway(id)`、`restoreDefaultGateway(connectNow)`。除 `reloadGateway()` 无返回值外，其余方法统一返回 `{ ok, error?, pending?, requestId?, gateway?, shellInfo? }` 供 Web 端「连接管理」直接操作；新增非当前活跃网关与跨 Origin 切换前均先做可达性预检，不可达时不写入网关列表并通过 `conflua-gateway-switch-result` 事件异步通知前端；
     - 外观与生命周期同步：`syncAppearance(theme, locale)`（同步应用内深浅色与中英双语到原生离线页及系统状态栏/导航栏）、`consumePendingConnectionsLanding()`（跨源重载后一次性消费「落回连接管理页」标记）、`notifyAppReady()`（通知原生壳首屏就绪并收起冷启动开屏页）；
+    - 本地语音朗读：`speakText(utteranceId, text, lang)` / `stopSpeaking()`（按需懒初始化系统 `android.speech.tts.TextToSpeech` 朗读文本并停止播报，状态通过 `conflua-tts-state` 事件异步回传前端）；
   - `web/src/services/mobileBack.ts` 暴露 `window.__confluaHandleBack?.(): boolean`（LIFO 栈），供 Android 原生返回键按顺序先关闭前端打开的浮层（图片预览/模态弹窗、成员终端抽屉、项目 Bottom Sheet/展开搜索框、右侧详情/左侧导航抽屉），忙碌态模态弹窗会消费返回事件但不关闭也不穿透；全部未消费时返回 `false` 交还原生离线页、`webView.goBack()` 或根页双击退出。
 
 ## 网关与设备两层分离

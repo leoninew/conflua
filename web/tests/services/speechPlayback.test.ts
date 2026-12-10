@@ -1,0 +1,166 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ANDROID_SPEECH_STATE_EVENT } from "@/services/capacitorShell";
+import {
+  AUTO_READ_STORAGE_KEY,
+  resetSpeechPlaybackForTest,
+  useSpeechPlayback,
+} from "@/services/speechPlayback";
+
+function createMemoryStorage() {
+  const entries = new Map<string, string>();
+  return {
+    entries,
+    storage: {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        entries.set(key, value);
+      },
+      removeItem: (key: string) => {
+        entries.delete(key);
+      },
+    },
+  };
+}
+
+class FakeUtterance {
+  lang = "";
+  onend: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(readonly text: string) {}
+}
+
+describe("speechPlayback", () => {
+  beforeEach(() => {
+    resetSpeechPlaybackForTest();
+  });
+
+  afterEach(() => {
+    resetSpeechPlaybackForTest();
+    vi.unstubAllGlobals();
+  });
+
+  it("defaults autoReadEnabled to false, persists client preference, and stops playback when disabled", () => {
+    const { entries, storage } = createMemoryStorage();
+    const spoken: FakeUtterance[] = [];
+    const cancel = vi.fn();
+    vi.stubGlobal("SpeechSynthesisUtterance", FakeUtterance);
+    vi.stubGlobal("window", {
+      localStorage: storage,
+      speechSynthesis: {
+        speak: vi.fn((u: FakeUtterance) => spoken.push(u)),
+        cancel,
+      },
+    });
+
+    resetSpeechPlaybackForTest();
+    const speech = useSpeechPlayback();
+    expect(speech.autoReadEnabled.value).toBe(false);
+
+    speech.setAutoReadEnabled(true);
+    expect(speech.autoReadEnabled.value).toBe(true);
+    expect(entries.get(AUTO_READ_STORAGE_KEY)).toBe("true");
+
+    expect(speech.enqueueMessageSpeech("m1", "第一条消息。")).toBe(true);
+    expect(speech.speakingMessageId.value).toBe("m1");
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0].lang).toBe("zh-CN");
+
+    speech.setAutoReadEnabled(false);
+    expect(speech.autoReadEnabled.value).toBe(false);
+    expect(entries.get(AUTO_READ_STORAGE_KEY)).toBe("false");
+    expect(speech.speakingMessageId.value).toBeNull();
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it("queues multiple messages sequentially on Web speechSynthesis and supports toggle stop", () => {
+    const { storage } = createMemoryStorage();
+    const spoken: FakeUtterance[] = [];
+    const cancel = vi.fn();
+    vi.stubGlobal("SpeechSynthesisUtterance", FakeUtterance);
+    vi.stubGlobal("window", {
+      localStorage: storage,
+      speechSynthesis: {
+        speak: vi.fn((u: FakeUtterance) => spoken.push(u)),
+        cancel,
+      },
+    });
+
+    resetSpeechPlaybackForTest();
+    const speech = useSpeechPlayback();
+
+    expect(speech.enqueueMessageSpeech("m1", "First message.")).toBe(true);
+    expect(speech.enqueueMessageSpeech("m2", "Second message.")).toBe(true);
+    expect(speech.speakingMessageId.value).toBe("m1");
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0].text).toBe("First message.");
+    expect(spoken[0].lang).toBe("en-US");
+
+    // Finishing m1 automatically advances to m2
+    spoken[0].onend?.();
+    expect(speech.speakingMessageId.value).toBe("m2");
+    expect(spoken).toHaveLength(2);
+    expect(spoken[1].text).toBe("Second message.");
+
+    // Toggling the active message stops playback
+    expect(speech.toggleMessageSpeech("m2", "Second message.")).toBe(false);
+    expect(speech.speakingMessageId.value).toBeNull();
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it("uses Android native TTS bridge when available and advances on conflua-tts-state events", () => {
+    const { storage } = createMemoryStorage();
+    const listeners = new Map<string, Set<(event: Event) => void>>();
+    const speakText = vi.fn(() => true);
+    const stopSpeaking = vi.fn();
+
+    vi.stubGlobal("window", {
+      localStorage: storage,
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ platform: "android" }),
+        speakText,
+        stopSpeaking,
+      },
+      addEventListener: (type: string, fn: (event: Event) => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: (event: Event) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    });
+
+    const emitTts = (detail: { utteranceId: string; state: string }) => {
+      for (const fn of listeners.get(ANDROID_SPEECH_STATE_EVENT) ?? []) {
+        fn({ detail } as unknown as Event);
+      }
+    };
+
+    resetSpeechPlaybackForTest();
+    const speech = useSpeechPlayback();
+    expect(speech.enqueueMessageSpeech("m1", "构建完成。")).toBe(true);
+    expect(speech.speakingMessageId.value).toBe("m1");
+    expect(speakText).toHaveBeenCalledTimes(1);
+    const [utteranceId, text, lang] = speakText.mock.calls[0] as unknown as [
+      string,
+      string,
+      string,
+    ];
+    expect(text).toBe("构建完成。");
+    expect(lang).toBe("zh-CN");
+
+    emitTts({ utteranceId, state: "start" });
+    expect(speech.speakingMessageId.value).toBe("m1");
+
+    emitTts({ utteranceId, state: "done" });
+    expect(speech.speakingMessageId.value).toBeNull();
+
+    // Stop invokes native stopSpeaking
+    expect(speech.toggleMessageSpeech("m2", "继续播报。")).toBe(true);
+    expect(speech.speakingMessageId.value).toBe("m2");
+    speech.stopSpeech();
+    expect(stopSpeaking).toHaveBeenCalled();
+    expect(speech.speakingMessageId.value).toBeNull();
+  });
+});

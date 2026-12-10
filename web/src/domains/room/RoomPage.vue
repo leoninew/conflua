@@ -293,7 +293,6 @@
             :sessions="snapshot.sessions"
             :skill-descriptions="skillDescriptions"
             :selected-message-id="detailMessage?.id"
-            :details-open="drawerOpen"
             :loading="loading && !messagesCurrent"
             :skeleton-visible="skeletonVisible"
             :refreshing="loading && messagesCurrent"
@@ -303,7 +302,6 @@
             @reply="quoteMessage"
             @reference="showReference"
             @select="selectMessage"
-            @view-details="viewMessageDetails"
             @select-member="selectTimelineMember"
           />
           <footer v-if="isArchivedChannel" class="archived-banner">
@@ -688,6 +686,7 @@
   } from "@/services/roomApi";
   import { canOpenMemberTerminal } from "@/services/memberTerminal";
   import { subscribeRoomEvents } from "@/services/roomEvents";
+  import { useSpeechPlayback } from "@/services/speechPlayback";
   import { fetchChannel, type Channel, type UpdateChannel } from "@/services/channelApi";
   import {
     createTask,
@@ -711,7 +710,8 @@
     { kind: "edit" | "delete"; task: Task } | { kind: "create"; parentTaskId?: string };
 
   const props = defineProps<{ roomId?: string; channelId?: string }>();
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const speech = useSpeechPlayback();
   const currentRoute = useRoute();
   const router = useRouter();
   const roomsStore = useRoomsStore();
@@ -1308,6 +1308,25 @@
         current.eventId = page.nextEventId;
         const newest = current.messages.at(-1);
         if (newest && newest.seq > previousSeq) {
+          if (
+            speech.autoReadEnabled.value &&
+            active.value &&
+            activeMainTab.value === "chat" &&
+            !isArchivedChannel.value &&
+            (typeof document === "undefined" || document.visibilityState === "visible")
+          ) {
+            const incomingAgentMessages = current.messages.filter((item) => {
+              if (item.seq <= previousSeq) {
+                return false;
+              }
+              return (
+                current.members.find((member) => member.id === item.senderId)?.kind === "agent"
+              );
+            });
+            for (const item of incomingAgentMessages) {
+              speech.enqueueMessageSpeech(item.id, item.content, locale.value);
+            }
+          }
           if (activeMainTab.value !== "tasks") {
             roomPanel.followLatestMessage(newest, previousLast?.id);
           }
@@ -1841,11 +1860,6 @@
       roomPanel.selectMessage(message);
       composer.value?.selectSenderIfEmpty(message.senderId);
     }
-  }
-
-  function viewMessageDetails(messageId: string): void {
-    selectMessage(messageId);
-    roomPanel.openDrawer();
   }
 
   async function selectQueueMessage(messageId: string): Promise<void> {
@@ -2711,7 +2725,12 @@
     sessionsLoading.value = false;
     refreshingSessions.value = false;
     capabilities.pause();
+    speech.stopSpeech();
   }
+
+  watch([currentRoomId, currentChannelId], () => {
+    speech.stopSpeech();
+  });
 
   onDeactivated(() => {
     active.value = false;

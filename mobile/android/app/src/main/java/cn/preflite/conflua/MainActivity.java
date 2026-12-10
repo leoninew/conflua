@@ -226,6 +226,7 @@ public class MainActivity extends BridgeActivity {
     private long lastRootBackAt = -1;
     private boolean backInProgress;
     private final ConnectionsLandingState connectionsLanding = new ConnectionsLandingState();
+    private AndroidSpeechBridge speechBridge;
     private final ActivityResultLauncher<String> localNetworkPermission = registerForActivityResult(
         new ActivityResultContracts.RequestPermission(),
         granted -> {
@@ -492,6 +493,41 @@ public class MainActivity extends BridgeActivity {
         public void notifyAppReady() {
             runOnUiThread(coldSplash::markReady);
         }
+
+        @JavascriptInterface
+        public boolean speakText(String utteranceId, String text, String lang) {
+            AndroidSpeechBridge tts = ensureSpeechBridge();
+            return tts != null && tts.speak(utteranceId, text, lang);
+        }
+
+        @JavascriptInterface
+        public void stopSpeaking() {
+            if (speechBridge != null) {
+                speechBridge.stop();
+            }
+        }
+    }
+
+    private synchronized AndroidSpeechBridge ensureSpeechBridge() {
+        if (isFinishing() || isDestroyed()) {
+            return null;
+        }
+        if (speechBridge == null) {
+            speechBridge = new AndroidSpeechBridge(this, this::deliverSpeechState);
+        }
+        return speechBridge;
+    }
+
+    private void deliverSpeechState(String utteranceId, String state) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
+                return;
+            }
+            String detailJson = AndroidSpeechBridge.buildStateEventDetailJson(utteranceId, state);
+            String script = "window.dispatchEvent(new CustomEvent(\"conflua-tts-state\",{detail:"
+                + detailJson + "}))";
+            bridge.getWebView().evaluateJavascript(script, null);
+        });
     }
 
     static boolean shouldConnectPreflight(
@@ -918,6 +954,10 @@ public class MainActivity extends BridgeActivity {
         pendingPermissionSwitch = null;
         probeExecutor.shutdownNow();
         loadTimeout.cancel();
+        if (speechBridge != null) {
+            speechBridge.shutdown();
+            speechBridge = null;
+        }
         coldSplash.dismiss(false);
         dismissOfflinePage();
         super.onDestroy();

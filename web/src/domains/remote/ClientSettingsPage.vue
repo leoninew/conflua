@@ -2,6 +2,7 @@
   <div class="client-settings-page">
     <AppearanceSettingsCard section-id="client-settings-appearance" local-only />
     <LanguageSettingsCard section-id="client-settings-language" local-only />
+    <AutoReadSettingsCard section-id="client-settings-auto-read" />
 
     <SettingsCard :title="t('remote.deviceLabel')" section-id="client-settings-device-label">
       <form class="client-device-form" novalidate @submit.prevent="saveDeviceLabel">
@@ -72,6 +73,7 @@
   import AppInput from "@/components/AppInput.vue";
   import { useClientDeviceLabelForm } from "@/domains/remote/clientDeviceLabelForm";
   import AppearanceSettingsCard from "@/domains/settings/AppearanceSettingsCard.vue";
+  import AutoReadSettingsCard from "@/domains/settings/AutoReadSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import {

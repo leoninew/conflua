@@ -15,7 +15,7 @@ const config = {
     environment: "node",
     testTransformMode: {
       web: [
-        "**/{AppMenu,ClientSettingsPage,PairingView,InstancePickerView,RemoteGatewaysCard,DesktopPeerSwitcher,RoomSwitcher,SettingsPage}.test.ts",
+        "**/{AppMenu,ClientSettingsPage,MessageTimeline,PairingView,InstancePickerView,RemoteGatewaysCard,DesktopPeerSwitcher,RoomSwitcher,SettingsPage}.test.ts",
       ],
     },
     globals: true,

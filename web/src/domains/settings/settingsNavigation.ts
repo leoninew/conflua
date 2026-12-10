@@ -13,6 +13,7 @@ const GENERAL_MAP: Record<string, { sectionId: string; elementId: string }> = {
   "#settings-general": { sectionId: "appearance", elementId: "settings-general" },
   "#settings-appearance": { sectionId: "appearance", elementId: "settings-appearance" },
   "#settings-language": { sectionId: "language", elementId: "settings-language" },
+  "#settings-auto-read": { sectionId: "auto-read", elementId: "settings-auto-read" },
   "#settings-user-name": { sectionId: "user-name", elementId: "settings-user-name" },
 };
 

@@ -19,6 +19,11 @@ describe("resolveSettingsHash", () => {
       sectionId: "language",
       elementId: "settings-language",
     });
+    expect(resolveSettingsHash("#settings-auto-read", false)).toEqual({
+      group: "general",
+      sectionId: "auto-read",
+      elementId: "settings-auto-read",
+    });
     expect(resolveSettingsHash("#settings-user-name", false)).toEqual({
       group: "general",
       sectionId: "user-name",

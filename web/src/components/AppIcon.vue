@@ -67,6 +67,7 @@
     Terminal,
     Trash2,
     UserRound,
+    Volume2,
     Waypoints,
     X,
     ZoomIn,
@@ -148,6 +149,7 @@
     terminal: Terminal,
     trash: Trash2,
     user: UserRound,
+    volume: Volume2,
     "zoom-in": ZoomIn,
     "zoom-out": ZoomOut,
   };

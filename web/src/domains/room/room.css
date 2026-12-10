@@ -909,12 +909,17 @@
   background: hsl(var(--foreground) / 0.07);
   color: hsl(var(--foreground));
 }
+.message-actions .message-speak.is-active {
+  color: hsl(var(--primary));
+  background: hsl(var(--primary) / 0.1);
+}
 .detail-copyable-id .icon-button:hover:not(:disabled) {
   background: transparent;
 }
 .message:hover .message-actions,
 .message:focus-within .message-actions,
-.message.is-selected .message-actions {
+.message.is-selected .message-actions,
+.message.is-speaking .message-actions {
   opacity: 1;
   visibility: visible;
 }
@@ -2222,7 +2227,8 @@
     visibility: visible;
     gap: 2px;
   }
-  .message.is-selected .message-actions {
+  .message.is-selected .message-actions,
+  .message.is-speaking .message-actions {
     opacity: 1;
   }
   .room-workbench .icon-button,

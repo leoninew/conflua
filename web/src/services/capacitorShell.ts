@@ -23,6 +23,14 @@ export interface AndroidShellInfo {
 }
 
 export const ANDROID_GATEWAY_SWITCH_RESULT_EVENT = "conflua-gateway-switch-result";
+export const ANDROID_SPEECH_STATE_EVENT = "conflua-tts-state";
+
+export type AndroidSpeechState = "start" | "done" | "error" | "stopped";
+
+export interface AndroidSpeechStateDetail {
+  utteranceId: string;
+  state: AndroidSpeechState;
+}
 
 export interface AndroidShellMutationResult {
   ok: boolean;
@@ -49,6 +57,8 @@ interface AndroidShellBridge {
   syncAppearance?: (theme: ThemePreference, locale: ResolvedLanguage) => void;
   consumePendingConnectionsLanding?: () => boolean;
   notifyAppReady?: () => void;
+  speakText?: (utteranceId: string, text: string, lang: string) => boolean;
+  stopSpeaking?: () => void;
   addGateway?: (
     origin: string,
     label: string,
@@ -394,4 +404,77 @@ export function notifyAndroidAppReady(): boolean {
   } catch {
     return false;
   }
+}
+
+export function canAndroidSpeak(): boolean {
+  const shell = androidShell();
+  return typeof shell?.speakText === "function" && typeof shell?.stopSpeaking === "function";
+}
+
+export function speakAndroidText(utteranceId: string, text: string, lang: string): boolean {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.speakText !== "function") {
+      return false;
+    }
+    return Boolean(shell.speakText(utteranceId, text, lang));
+  } catch {
+    return false;
+  }
+}
+
+export function stopAndroidSpeaking(): boolean {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.stopSpeaking !== "function") {
+      return false;
+    }
+    shell.stopSpeaking();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function parseAndroidSpeechState(rawDetail: unknown): AndroidSpeechStateDetail | null {
+  let parsed: unknown = rawDetail;
+  if (typeof rawDetail === "string") {
+    try {
+      parsed = JSON.parse(rawDetail) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const body = parsed as Record<string, unknown>;
+  const utteranceId = typeof body.utteranceId === "string" ? body.utteranceId.trim() : "";
+  const state = body.state;
+  if (
+    !utteranceId ||
+    (state !== "start" && state !== "done" && state !== "error" && state !== "stopped")
+  ) {
+    return null;
+  }
+  return { utteranceId, state };
+}
+
+export function subscribeAndroidSpeechState(
+  listener: (detail: AndroidSpeechStateDetail) => void,
+): () => void {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+    return () => {};
+  }
+  const handler = (event: Event) => {
+    const customEvent = event as CustomEvent<unknown>;
+    const detail = parseAndroidSpeechState(customEvent.detail);
+    if (detail) {
+      listener(detail);
+    }
+  };
+  window.addEventListener(ANDROID_SPEECH_STATE_EVENT, handler);
+  return () => {
+    window.removeEventListener(ANDROID_SPEECH_STATE_EVENT, handler);
+  };
 }
