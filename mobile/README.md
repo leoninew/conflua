@@ -6,23 +6,29 @@
 - 双模接入支持公网 HTTPS Gate 和局域网 HTTP 直连。默认 Gate 为 `https://conflua.preflite.cn`。
 - 前端适配钩子：
   - `web/src/services/pwa.ts` 通过 `isCapacitorNative()` 识别原生壳并跳过浏览器 `/sw.js` 注册；
-  - `window.__confluaAndroidShell`（V3 纯网关契约）提供：`getShellInfo()`（返回 `defaultGatewayOrigin`、`activeGateway`、`gateways` 纯地址列表、`gatewayCount`、`Conflua Android from <设备名>` 设备标识与 `canScanQr: false`，**零 `instanceId`**）、内联同步管理方法（`addGateway(origin, label, connectNow)`、`selectGateway(id)`、`renameGateway(id, label)`、`removeGateway(id)`、`restoreDefaultGateway(connectNow)`，统一返回 `{ ok, error?, gateway?, shellInfo? }` 供 Web「设置 → 连接 → 网关管理」直接内联管理）、`openGatewayManager("list" | "add")`（呼出原生「网关管理」界面，旧版 `openHostManager` / `openServerSwitcher` 保留兼容转发）、`syncAppearance(theme, locale)`（同步应用内深浅色与中英双语到原生面板及系统状态栏）、`reportHostLabel(label)`（仅当前为局域网网关且未自定义名称时自动回填设备名）；
-  - `web/src/services/mobileBack.ts` 暴露 `window.__confluaHandleBack?.(): boolean`（LIFO 栈），供 Android 原生返回键按顺序先关闭前端打开的浮层（图片预览/模态弹窗、成员终端抽屉、项目 Bottom Sheet/展开搜索框、右侧详情/左侧导航抽屉），忙碌态模态弹窗会消费返回事件但不关闭也不穿透；全部未消费时返回 `false` 交还原生面板栈、`webView.goBack()` 或根页双击退出。
+  - `window.__confluaAndroidShell`（V3 纯网关契约）提供以下桥接方法：
+    - `getShellInfo()`：返回 JSON 字符串，包含 `apiVersion: 3`、`platform: "android"`、`appVersion`、`deviceLabel`（默认 `Conflua Android from <设备名>`）、`defaultGatewayOrigin`、`activeGateway`、`gateways` 纯地址列表（**零 `instanceId`**）、`gatewayCount` 与 `canScanQr: false`；
+    - 网关内联管理与切换：`addGateway(origin, label, connectNow)`、`addGatewayAndStayOnConnections(origin, label, connectNow)`、`selectGateway(id)`、`selectGatewayAndStayOnConnections(id)`、`reloadGateway()`、`renameGateway(id, label)`、`removeGateway(id)`、`restoreDefaultGateway(connectNow)`。除 `reloadGateway()` 无返回值外，其余方法统一返回 `{ ok, error?, pending?, requestId?, gateway?, shellInfo? }` 供 Web 端「连接管理」直接操作；跨 Origin 切换前先做可达性预检，失败时通过 `conflua-gateway-switch-result` 事件异步通知前端；
+    - 外观、主机名与生命周期同步：`syncAppearance(theme, locale)`（同步应用内深浅色与中英双语到原生离线页及系统状态栏/导航栏）、`reportHostLabel(label)`（仅当前为局域网网关且未自定义名称时自动回填设备名）、`consumePendingConnectionsLanding()`（跨源重载后一次性消费「落回连接管理页」标记）、`notifyAppReady()`（通知原生壳首屏就绪并收起冷启动开屏页）；
+  - `web/src/services/mobileBack.ts` 暴露 `window.__confluaHandleBack?.(): boolean`（LIFO 栈），供 Android 原生返回键按顺序先关闭前端打开的浮层（图片预览/模态弹窗、成员终端抽屉、项目 Bottom Sheet/展开搜索框、右侧详情/左侧导航抽屉），忙碌态模态弹窗会消费返回事件但不关闭也不穿透；全部未消费时返回 `false` 交还原生离线页、`webView.goBack()` 或根页双击退出。
 
 ## 网关与设备两层分离
 
 | 层级 | 概念与入口 | 规则 |
 | --- | --- | --- |
-| **网关（Gateway）** | 连接通路地址：公网 HTTPS 网关（默认 `https://conflua.preflite.cn`）或局域网直连网关（如 `http://192.168.1.20:9082`） | 由 Android 原生壳维护纯地址列表（`{ id, label, origin }`），**不存也不展示实例标记，无配对过程**；右上角齿轮 →「网关」、原生离线兜底页与「设置 → 连接 → 网关管理」共享同一份列表。 |
-| **设备（Device）** | 运行 Python WebView 的具体 PC / Mac 设备 | 进入网关后在 Web 层完成 6 位码配对与多设备切换（公网网关下点击左侧栏底部当前设备卡直接弹出 Web 设备切换窗，并在「设置 → 连接 → 已连接设备」管理列表）。 |
+| **网关（Gateway）** | 连接通路地址：公网 HTTPS 网关（默认 `https://conflua.preflite.cn`）或局域网直连网关（如 `http://192.168.1.20:9082`） | 由 Android 原生壳维护纯地址列表（`{ id, label, origin }`），**不存也不展示实例标记，无配对过程**；聊天室顶栏右上角「连接管理」（`/connections`）上半部分与原生离线兜底页共享同一份列表。 |
+| **设备（Device）** | 运行 Conflua 的具体 PC / Mac 设备 | 在「连接管理」（`/connections`）下半部分「已连接设备」按当前激活网关过滤展示；仅配对授权完成后的设备会列入已连接设备，首次接入在 Web 配对页完成 6 位确认码配对。 |
 
 原生壳按协议、主机和端口隔离 WebView Profile 与出站代理策略。明文 `http://` 仅允许 RFC 1918 IPv4（`10/8`、`172.16/12`、`192.168/16`）、IPv6 私网和链路本地（`fc00::/7`、`fe80::/10`）、回环地址（`127/8`、`::1`、`localhost`）和手机能解析的 `.local` 主机名。Android 网络配置允许壳发起明文连接，原生 URL 策略和 WebView 限制实际目标。公网明文 HTTP、带账号凭据的 URL、HTTPS 页面中的 HTTP 混合内容、非当前站点的明文接口请求均被拒绝。允许的外站链接交给系统浏览器打开。请在可信 Wi-Fi 上使用明文 LAN。
 
-## 添加、切换与管理网关
+## 启动流程、连接管理与客户端设置
 
-1. **右上角齿轮 →「网关」 / 离线兜底页**：打开原生「网关管理」界面，点击已保存网关即可切换（自动隔离 `WebViewProfile` 与 Cookie）；支持添加纯网关地址、重命名、二次确认删除（当前使用中的网关不可删除）与恢复默认公网网关。主文档加载超过 10 秒自动触发超时逃生页。
-2. **「设置 → 连接」**：卡片 1「网关管理」通过 `__confluaAndroidShell` 内联复用同一份网关列表；卡片 2「已连接设备」在公网网关下管理当前网关内的 PC/Mac 设备（LAN 模式下仅展示当前直连设备）。
-3. **跨源隔离与持久化**：应用保存最近使用的网关，跨 Origin 切换自动持久化并隔离各自 WebView Cookie。首次访问具体设备时按页面提示完成配对（目标 PC 审批列表以 `Conflua Android from <设备名>` 标识）。
+1. **冷启动直达聊天室**：冷启动经原生开屏页加载上次激活网关，Web 首屏就绪调用 `notifyAppReady()` 后直接进入上次聊天室，不再强制跳转选设备页。
+2. **连接管理（`/connections`）**：聊天室顶栏右上角常驻「连接管理」图标。页面上半部分为「网关」（支持添加、切换、刷新、重命名、删除非激活网关与恢复默认公网网关），下半部分为「已连接设备」（按当前激活网关过滤）：
+   - **切换局域网（LAN）网关**：一步直达该设备聊天室（未配对时进入配对页）；
+   - **切换公网（Gate）网关**：两步切换，切源重载后通过 `consumePendingConnectionsLanding()` 落回「连接管理」页，再在下方选择或添加具体设备。
+3. **客户端设置（`/client-settings`）与聊天室齿轮边界**：在「连接管理」页右上角点击齿轮进入独立客户端设置页，仅管理客户端本地的外观、语言、默认设备名称、GitHub 与关于，**绝不写回被控 PC**。进入被控设备聊天室后，顶栏齿轮菜单仅保留客户端本地外观与关于，不暴露被控 PC 的系统设置入口。
+4. **跨源隔离与离线兜底**：应用持久化最近使用的网关并按 Origin 隔离 `WebViewProfile` 与 Cookie。主文档加载超过 10 秒超时或断网失败时自动拉起原生离线兜底页，提供重试与原生网关切换入口。首次配对时，目标 PC 审批列表以 `Conflua Android from <设备名>`（或客户端设置中自定义的设备名称）标识。
 
 ## 1. 本机工具链准备（Windows）
 
@@ -151,7 +157,7 @@ adb logcat -s Capacitor Chromium
 
 1. 确认手机已通过 USB 连接且 `adb devices` 显示为 `device`。
 2. 在电脑 Chrome 地址栏打开 `chrome://inspect/#devices`。
-3. 在目标设备下方找到 `cn.preflite.conflua` 对应的 WebView 条目，点击 **inspect**。在 Network 检查访问探测和 WebSocket，在 Application 检查 Gate 的 `conflua_grant_*` 或 LAN 的 `conflua_lan_grant`，也可在 Console 检查 `typeof window.__confluaAndroidShell?.openServerSwitcher` 与返回键消费逻辑。
+3. 在目标设备下方找到 `cn.preflite.conflua` 对应的 WebView 条目，点击 **inspect**。在 Network 检查访问探测和 WebSocket，在 Application 检查 Gate 的 `conflua_grant_*` 或 LAN 的 `conflua_lan_grant`，也可在 Console 检查 `window.__confluaAndroidShell?.getShellInfo()` 与返回键消费逻辑。
 
 ### Android 11 及以上的无线调试
 
@@ -167,9 +173,9 @@ adb -s 192.168.1.30:39745 logcat -s Capacitor Chromium
 
 ### 双模真机验证
 
-1. 使用包含当前 Web 构建的被控端 PC。开启「设置 → 连接 → 网关管理 → 局域网（LAN）」，确认监听状态、网卡 IPv4 和端口（默认 `9082`）。在 PC 防火墙上允许专用网络访问该 TCP 端口。手机和 PC 接入相互可达的同一局域网，先在手机浏览器打开直连链接，确认能抵达配对页。
-2. 在 Android 应用右上角齿轮 →「网关」中分别保存公网 HTTPS 网关（如 `https://conflua.preflite.cn`）和 PC 的 LAN 网关地址（如 `http://192.168.1.20:9082`）。切换至 LAN 网关后确认根路径跳转到 `/static/` 并自动回填设备名；申请配对并在 PC「设置 → 连接 → 已授权设备」核对六位码（来源显示 `Conflua Android from <设备名>`）。批准后发消息，检查 WebSocket 实时更新、相册发图、图片点击轻量预览和系统「返回」逐层关闭面板的行为。
-3. 切回公网网关后点击左侧抽屉底部的当前设备卡，确认直接弹出 Web 设备切换窗在当前网关内切换不同设备；再切回 LAN 网关，确认两边已有授权仍可用。用 `adb shell am force-stop cn.preflite.conflua` 停止应用，再从手机启动器打开，确认恢复最近网关和会话。连接失败或超过 10 秒超时时检查离线页的重试与网关切换入口。
+1. 使用包含当前 Web 构建的被控端 PC。开启「设置 → 连接 → 局域网」，确认监听状态、网卡 IPv4 和端口（默认 `9082`）。在 PC 防火墙上允许专用网络访问该 TCP 端口。手机和 PC 接入相互可达的同一局域网，先在手机浏览器打开直连链接，确认能抵达配对页。
+2. 在 Android 应用顶栏右上角点击「连接管理」（`/connections`），在「网关」中分别保存公网 HTTPS 网关（如 `https://conflua.preflite.cn`）和 PC 的 LAN 网关地址（如 `http://192.168.1.20:9082`）。切换至 LAN 网关后确认根路径跳转到 `/static/`、自动回填设备名并一步直达配对页或聊天室；申请配对并在 PC「设置 → 连接 → 已授权设备」核对 6 位确认码（来源显示 `Conflua Android from <设备名>`，有效时间上限 3 分钟）。批准后发消息，检查 WebSocket 实时更新、相册发图、图片点击轻量预览和系统「返回」逐层关闭面板的行为。
+3. 在「连接管理」切回公网网关，确认切源重载后落回「连接管理」并在下方「已连接设备」中选择具体设备进入聊天室；验证「连接管理」右上角齿轮可打开 `/client-settings`（客户端本地外观、语言、设备名称、GitHub 与关于），而聊天室顶栏齿轮菜单仅保留本地外观与关于。再切回 LAN 网关，确认两边已有授权仍可用。用 `adb shell am force-stop cn.preflite.conflua` 停止应用，再从手机启动器打开，确认经开屏页直接恢复最近网关与聊天室。连接失败或超过 10 秒超时时检查原生离线兜底页的重试与网关切换入口。
 4. 在 PC 撤销该手机的 LAN 设备授权，确认应用断流并退回配对页。验证添加公网 HTTP 地址会被拒绝，并检查允许的 HTTPS 外链由系统浏览器打开。
 5. 若手机浏览器也无法打开 LAN 地址，检查是否选中了 VPN 或虚拟网卡、Wi-Fi 是否隔离客户端，以及防火墙是否放行了配置的端口。
 
