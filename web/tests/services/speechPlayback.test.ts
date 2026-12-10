@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANDROID_SPEECH_STATE_EVENT } from "@/services/capacitorShell";
 import {
   AUTO_READ_STORAGE_KEY,
+  planIncomingSpeech,
   resetSpeechPlaybackForTest,
   useSpeechPlayback,
 } from "@/services/speechPlayback";
@@ -162,5 +163,54 @@ describe("speechPlayback", () => {
     speech.stopSpeech();
     expect(stopSpeaking).toHaveBeenCalled();
     expect(speech.speakingMessageId.value).toBeNull();
+  });
+
+  it("plans sequential agent speech while stopping current playback when a human message arrives", () => {
+    const resolveKind = (senderId: string) => {
+      if (senderId === "human-1") {
+        return "human" as const;
+      }
+      if (senderId.startsWith("agent-")) {
+        return "agent" as const;
+      }
+      return undefined;
+    };
+
+    const agentOnly = planIncomingSpeech(
+      [
+        { id: "m1", seq: 1, senderId: "agent-1", content: "old" },
+        { id: "m3", seq: 3, senderId: "agent-2", content: "third" },
+        { id: "m2", seq: 2, senderId: "agent-1", content: "second" },
+      ],
+      1,
+      resolveKind,
+    );
+    expect(agentOnly.stopCurrent).toBe(false);
+    expect(agentOnly.enqueueMessages.map((item) => item.id)).toEqual(["m2", "m3"]);
+
+    const humanInterrupt = planIncomingSpeech(
+      [
+        { id: "m1", seq: 1, senderId: "agent-1", content: "old" },
+        { id: "m2", seq: 2, senderId: "agent-1", content: "stale agent" },
+        { id: "m3", seq: 3, senderId: "human-1", content: "new user message" },
+      ],
+      1,
+      resolveKind,
+    );
+    expect(humanInterrupt.stopCurrent).toBe(true);
+    expect(humanInterrupt.enqueueMessages).toEqual([]);
+
+    const mixedBatch = planIncomingSpeech(
+      [
+        { id: "m2", seq: 2, senderId: "agent-1", content: "before human" },
+        { id: "m3", seq: 3, senderId: "human-1", content: "user prompt" },
+        { id: "m4", seq: 4, senderId: "agent-1", content: "after human 1" },
+        { id: "m5", seq: 5, senderId: "agent-2", content: "after human 2" },
+      ],
+      1,
+      resolveKind,
+    );
+    expect(mixedBatch.stopCurrent).toBe(true);
+    expect(mixedBatch.enqueueMessages.map((item) => item.id)).toEqual(["m4", "m5"]);
   });
 });

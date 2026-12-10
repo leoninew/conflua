@@ -686,7 +686,7 @@
   } from "@/services/roomApi";
   import { canOpenMemberTerminal } from "@/services/memberTerminal";
   import { subscribeRoomEvents } from "@/services/roomEvents";
-  import { useSpeechPlayback } from "@/services/speechPlayback";
+  import { planIncomingSpeech, useSpeechPlayback } from "@/services/speechPlayback";
   import { fetchChannel, type Channel, type UpdateChannel } from "@/services/channelApi";
   import {
     createTask,
@@ -1308,22 +1308,23 @@
         current.eventId = page.nextEventId;
         const newest = current.messages.at(-1);
         if (newest && newest.seq > previousSeq) {
+          const speechPlan = planIncomingSpeech(
+            current.messages,
+            previousSeq,
+            (senderId) => current.members.find((member) => member.id === senderId)?.kind,
+          );
+          if (speechPlan.stopCurrent) {
+            speech.stopSpeech();
+          }
           if (
+            speechPlan.enqueueMessages.length > 0 &&
             speech.autoReadEnabled.value &&
             active.value &&
             activeMainTab.value === "chat" &&
             !isArchivedChannel.value &&
             (typeof document === "undefined" || document.visibilityState === "visible")
           ) {
-            const incomingAgentMessages = current.messages.filter((item) => {
-              if (item.seq <= previousSeq) {
-                return false;
-              }
-              return (
-                current.members.find((member) => member.id === item.senderId)?.kind === "agent"
-              );
-            });
-            for (const item of incomingAgentMessages) {
+            for (const item of speechPlan.enqueueMessages) {
               speech.enqueueMessageSpeech(item.id, item.content, locale.value);
             }
           }
@@ -2017,6 +2018,7 @@
       if (!current()) {
         return;
       }
+      speech.stopSpeech();
       if (activeMainTab.value !== "tasks") {
         roomPanel.selectMessage(sentMessage);
       } else {

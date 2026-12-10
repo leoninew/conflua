@@ -263,6 +263,40 @@ export function toggleMessageSpeech(
   return enqueueMessageSpeech(messageId, content, fallbackLocale);
 }
 
+export interface IncomingSpeechMessage {
+  id: string;
+  seq: number;
+  senderId: string;
+  content: string;
+}
+
+export interface IncomingSpeechPlan<T extends IncomingSpeechMessage = IncomingSpeechMessage> {
+  stopCurrent: boolean;
+  enqueueMessages: T[];
+}
+
+export function planIncomingSpeech<T extends IncomingSpeechMessage>(
+  messages: readonly T[],
+  previousSeq: number,
+  resolveMemberKind: (senderId: string) => "human" | "agent" | undefined,
+): IncomingSpeechPlan<T> {
+  let stopCurrent = false;
+  let enqueueMessages: T[] = [];
+  const incoming = messages
+    .filter((item) => item.seq > previousSeq)
+    .sort((left, right) => left.seq - right.seq);
+  for (const item of incoming) {
+    const kind = resolveMemberKind(item.senderId);
+    if (kind === "human") {
+      stopCurrent = true;
+      enqueueMessages = [];
+    } else if (kind === "agent") {
+      enqueueMessages.push(item);
+    }
+  }
+  return { stopCurrent, enqueueMessages };
+}
+
 export function useSpeechPlayback() {
   return {
     autoReadEnabled: readonly(autoReadEnabled),

@@ -30,7 +30,7 @@ export default {
     invalidAndroidOrigin:
       "Enter a valid public HTTPS gateway URL or a private LAN HTTP URL without paths or query parameters.",
     instanceNotAllowed:
-      "Enter a gateway address only. Add device pairing URLs from the device list after entering the gateway.",
+      "Enter a gateway address only. Add device addresses from the device list after entering the gateway.",
     urlLabel: "Gateway address",
     pcUrlPlaceholder: "https://conflua.preflite.cn",
     androidUrlPlaceholder: "https://conflua.preflite.cn or http://192.168.1.10:9082",
@@ -95,20 +95,20 @@ export default {
       "Enter a valid HTTPS gateway origin without paths, query parameters, or credentials.",
     gateOriginSaved: "Public gateway updated",
     gateOriginRestored: "Restored default public gateway",
-    clientAddInputLabel: "Pairing address",
+    clientAddInputLabel: "Device address",
     clientAddInputPlaceholder:
       "https://gate.example.com/remote/pair?instance=... or http://192.168.1.10:9082",
     clientAddInvalid:
-      "Enter a valid HTTP/HTTPS pairing URL (such as https://gate.example.com/remote/pair?instance=... or http://192.168.1.10:9082).",
+      "Enter a valid HTTP/HTTPS device address (such as https://gate.example.com/remote/pair?instance=... or http://192.168.1.10:9082).",
     saved: "Device saved",
     name: "Device name",
     optionalName: "Device name (optional)",
     requiredName: "Enter a device name.",
     connection: "Connection type",
-    address: "Remote address",
-    invalidLanAddress: "Enter a local network URL from Settings, such as http://192.168.1.10:9082.",
-    invalidGateAddress:
-      "Paste an HTTPS gateway pairing link from Settings (including ?instance=...).",
+    address: "Device address",
+    invalidLanAddress:
+      "Enter a local network device address from Settings, such as http://192.168.1.10:9082.",
+    invalidGateAddress: "Paste an HTTPS device address from Settings (including ?instance=...).",
     rename: "Rename {name}",
     remove: "Remove {name}",
     deleteConfirm: "Remove {name} and its saved authorization from this PC?",
