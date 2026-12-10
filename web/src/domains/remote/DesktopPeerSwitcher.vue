@@ -179,16 +179,18 @@
     emit("select");
     void router.push({
       name: "connections",
-      state: { fromAppHeader: true },
     });
   }
 
   function manageHosts() {
     emit("select");
+    if (activePeer.value) {
+      void router.push({ name: "connections" });
+      return;
+    }
     void router.push({
       name: "preferences",
       hash: "#settings-remote-hosts",
-      state: { settingsFromMenu: true },
     });
   }
 

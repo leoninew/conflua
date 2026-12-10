@@ -3,9 +3,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClientError } from "@/services/api";
 import { applyCodexProxy, fetchPreferences, updatePreferences } from "@/services/preferencesApi";
+import {
+  enableRemoteMode,
+  resetRemoteContextForTest,
+  selectDesktopPeer,
+} from "@/services/remoteContext";
 import { fetchMemberModels, updateMemberModel } from "@/services/roomApi";
 import { usePreferencesStore } from "@/stores/preferences";
 import { useSessionModelsStore } from "@/stores/sessionModels";
+import { desktopPeer } from "../fixtures/desktopPeer";
 
 vi.mock(import("@/services/preferencesApi"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -22,6 +28,7 @@ vi.mock("@/services/roomApi", () => ({
 describe("preferences", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    resetRemoteContextForTest();
     setActivePinia(createPinia());
   });
 
@@ -640,6 +647,143 @@ describe("preferences", () => {
       const store = usePreferencesStore();
       expect(store.resolvedLanguage).toBe("zh-CN");
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("saves theme locally without calling remote PATCH in remote mode and preserves it across remote loads", async () => {
+    const entries = new Map<string, string>();
+    const syncAppearance = vi.fn();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => entries.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          entries.set(key, value);
+        },
+        removeItem: (key: string) => {
+          entries.delete(key);
+        },
+      },
+      navigator: { language: "zh-CN", languages: ["zh-CN"] },
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ platform: "android" }),
+        syncAppearance,
+      },
+    });
+    try {
+      enableRemoteMode("pc-home-01");
+      const store = usePreferencesStore();
+      expect(await store.saveTheme("dark")).toBe(true);
+      expect(updatePreferences).not.toHaveBeenCalled();
+      expect(store.theme).toBe("dark");
+      expect(JSON.parse(entries.get("conflua:client:theme") ?? "null")).toBe("dark");
+      expect(syncAppearance).toHaveBeenCalledWith("dark", "zh-CN");
+
+      // Subsequent remote load must not overwrite the client's locally chosen theme
+      vi.mocked(fetchPreferences).mockResolvedValue({
+        language: "en",
+        resolvedLanguage: "en",
+        theme: "light",
+        userName: "Remote PC",
+      });
+      expect(await store.load()).toBe(true);
+      expect(store.theme).toBe("dark");
+      expect(store.resolvedLanguage).toBe("en");
+      expect(store.userName).toBe("Remote PC");
+      expect(syncAppearance).toHaveBeenLastCalledWith("dark", "en");
+
+      // Controlling a desktop peer also keeps theme changes local without PATCH
+      resetRemoteContextForTest();
+      selectDesktopPeer(desktopPeer({ targetId: "peer-1", status: "authorized" }));
+      store.reset();
+      expect(store.theme).toBe("dark");
+      expect(await store.saveTheme("light")).toBe(true);
+      expect(updatePreferences).not.toHaveBeenCalled();
+      expect(store.theme).toBe("light");
+
+      // Returning to local PC resumes normal server-backed theme saving
+      selectDesktopPeer(undefined);
+      store.reset();
+      vi.mocked(updatePreferences).mockResolvedValue({
+        language: "zh-CN",
+        resolvedLanguage: "zh-CN",
+        theme: "dark",
+      });
+      expect(await store.saveTheme("dark")).toBe(true);
+      expect(updatePreferences).toHaveBeenCalledWith({ theme: "dark" });
+    } finally {
+      resetRemoteContextForTest();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("isolates client local language, supports localOnly without remote PATCH, and hydrates on cold start", async () => {
+    const entries = new Map<string, string>();
+    const syncAppearance = vi.fn();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => entries.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          entries.set(key, value);
+        },
+        removeItem: (key: string) => {
+          entries.delete(key);
+        },
+      },
+      navigator: { language: "zh-CN", languages: ["zh-CN"] },
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ platform: "android" }),
+        syncAppearance,
+      },
+    });
+    try {
+      // Explicit localOnly saves theme & language locally even when in local mode (e.g. offline client settings)
+      const store = usePreferencesStore();
+      expect(await store.save("en", { localOnly: true })).toBe(true);
+      expect(await store.saveTheme("dark", { localOnly: true })).toBe(true);
+      expect(updatePreferences).not.toHaveBeenCalled();
+      expect(store.language).toBe("en");
+      expect(store.resolvedLanguage).toBe("en");
+      expect(store.theme).toBe("dark");
+      expect(JSON.parse(entries.get("conflua:client:language") ?? "null")).toBe("en");
+      expect(syncAppearance).toHaveBeenLastCalledWith("dark", "en");
+
+      // Cold start on mobile/remote restores saved client language and theme without reverting to system
+      setActivePinia(createPinia());
+      enableRemoteMode("pc-home-01");
+      const hydrated = usePreferencesStore();
+      expect(hydrated.language).toBe("en");
+      expect(hydrated.resolvedLanguage).toBe("en");
+      expect(hydrated.theme).toBe("dark");
+
+      // Remote preferences.load() must not overwrite client local language or theme
+      vi.mocked(fetchPreferences).mockResolvedValue({
+        language: "zh-CN",
+        resolvedLanguage: "zh-CN",
+        theme: "light",
+        userName: "PC Host",
+      });
+      expect(await hydrated.load()).toBe(true);
+      expect(hydrated.language).toBe("en");
+      expect(hydrated.resolvedLanguage).toBe("en");
+      expect(hydrated.theme).toBe("dark");
+      expect(syncAppearance).toHaveBeenLastCalledWith("dark", "en");
+
+      // Remote save("system") updates local client language without PATCH and resolves from navigator
+      expect(await hydrated.save("system")).toBe(true);
+      expect(updatePreferences).not.toHaveBeenCalled();
+      expect(hydrated.language).toBe("system");
+      expect(hydrated.resolvedLanguage).toBe("zh-CN");
+      expect(syncAppearance).toHaveBeenLastCalledWith("dark", "zh-CN");
+
+      // reset() in remote mode preserves client local theme and language
+      expect(await hydrated.save("en")).toBe(true);
+      hydrated.reset();
+      expect(hydrated.language).toBe("en");
+      expect(hydrated.resolvedLanguage).toBe("en");
+      expect(hydrated.theme).toBe("dark");
+    } finally {
+      resetRemoteContextForTest();
       vi.unstubAllGlobals();
     }
   });

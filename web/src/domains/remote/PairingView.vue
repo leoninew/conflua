@@ -80,6 +80,7 @@
                 :placeholder="t('remote.deviceLabelPlaceholder')"
                 :disabled="submitting"
                 maxlength="64"
+                @update:model-value="deviceLabelTouched = true"
               />
               <AppButton
                 type="submit"
@@ -101,7 +102,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onBeforeUnmount, ref, watch } from "vue";
+  import { computed, onActivated, onBeforeUnmount, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import { useRoute, useRouter } from "vue-router";
 
@@ -154,8 +155,15 @@
   const phase = ref<PairingPhase>("checking");
   const ticket = ref<PairingTicket>();
   const deviceLabel = ref(defaultDeviceLabel());
+  const deviceLabelTouched = ref(false);
   const submitting = ref(false);
   const errorNotice = ref<string>();
+
+  function syncDefaultDeviceLabel(): void {
+    if (!deviceLabelTouched.value) {
+      deviceLabel.value = defaultDeviceLabel();
+    }
+  }
 
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let activeController: AbortController | undefined;
@@ -430,10 +438,15 @@
   watch(
     currentInstanceId,
     () => {
+      syncDefaultDeviceLabel();
       void refreshAccess();
     },
     { immediate: true },
   );
+
+  onActivated(() => {
+    syncDefaultDeviceLabel();
+  });
 
   onBeforeUnmount(() => {
     stopWork();

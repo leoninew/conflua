@@ -1,0 +1,81 @@
+import type { LocationQuery, RouteLocationRaw } from "vue-router";
+
+import { buildAuthorizedTarget } from "@/domains/remote/remoteNavigation";
+
+export interface WorkspaceRouteSnapshot {
+  path: string;
+  query: LocationQuery;
+  hash: string;
+}
+
+export interface ScopedWorkspaceLocation {
+  scope: string;
+  location: WorkspaceRouteSnapshot;
+}
+
+const WORKSPACE_ROUTE_NAMES = new Set<string | symbol | null | undefined>([
+  "room",
+  "room-entry",
+  "channel",
+]);
+
+export function isWorkspaceRouteName(name: string | symbol | null | undefined): boolean {
+  return WORKSPACE_ROUTE_NAMES.has(name);
+}
+
+export function resolveWorkspaceScopeKey(options: {
+  activePeerId?: string;
+  remoteMode: boolean;
+  instanceId?: string;
+}): string {
+  if (options.activePeerId) {
+    return `peer:${options.activePeerId}`;
+  }
+  if (options.remoteMode) {
+    return `remote:${options.instanceId ?? ""}`;
+  }
+  return "local";
+}
+
+export function snapshotWorkspaceLocation(route: {
+  path: string;
+  query: LocationQuery;
+  hash: string;
+}): WorkspaceRouteSnapshot {
+  return {
+    path: route.path,
+    query: { ...route.query },
+    hash: route.hash,
+  };
+}
+
+export function resolveSecondaryBackTarget(options: {
+  recorded: ScopedWorkspaceLocation | null;
+  currentScope: string;
+  remoteMode: boolean;
+  canRunWorkspaceSession: boolean;
+  accessMode: "local" | "gate" | "lan";
+  instanceId?: string;
+}): RouteLocationRaw {
+  if (
+    options.canRunWorkspaceSession &&
+    options.recorded &&
+    options.recorded.scope === options.currentScope
+  ) {
+    return {
+      path: options.recorded.location.path,
+      query: { ...options.recorded.location.query },
+      hash: options.recorded.location.hash,
+    };
+  }
+  if (options.remoteMode) {
+    if (!options.canRunWorkspaceSession) {
+      return { name: options.accessMode === "lan" ? "remote-pair" : "remote-picker" };
+    }
+    if (options.instanceId) {
+      return buildAuthorizedTarget(options.instanceId);
+    }
+    return { name: options.accessMode === "lan" ? "room" : "remote-picker" };
+  }
+  return { name: "room" };
+}

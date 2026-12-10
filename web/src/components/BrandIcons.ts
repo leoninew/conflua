@@ -12,7 +12,10 @@ const GROK_ICON_PATH =
 const CLAUDE_ICON_PATH =
   "M14.77 10.40L21.59 8.53 Q22.34 9.23 22.04 10.21L15.20 12.00L20.47 13.51 Q20.79 14.36 20.09 14.92L14.77 13.60L19.80 18.57 Q19.57 19.57 18.57 19.80L13.60 14.77L14.92 20.09 Q14.36 20.79 13.51 20.47L12.00 15.20L10.21 22.04 Q9.23 22.34 8.53 21.59L10.40 14.77L6.46 18.58 Q5.57 18.43 5.42 17.54L9.23 13.60L2.41 15.47 Q1.66 14.77 1.96 13.79L8.80 12.00L3.53 10.49 Q3.21 9.64 3.91 9.08L9.23 10.40L4.20 5.43 Q4.43 4.43 5.43 4.20L10.40 9.23L9.08 3.91 Q9.64 3.21 10.49 3.53L12.00 8.80L13.79 1.96 Q14.77 1.66 15.47 2.41L13.60 9.23L17.54 5.42 Q18.43 5.57 18.58 6.46Z";
 
-function createBrandIcon(name: string, path: string, fillRule?: "evenodd") {
+const GITHUB_ICON_PATH =
+  "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.4 7.4 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z";
+
+function createBrandIcon(name: string, path: string, fillRule?: "evenodd", viewBox = "0 0 24 24") {
   return defineComponent({
     name,
     props: {
@@ -27,7 +30,7 @@ function createBrandIcon(name: string, path: string, fillRule?: "evenodd") {
             xmlns: "http://www.w3.org/2000/svg",
             width: props.size,
             height: props.size,
-            viewBox: "0 0 24 24",
+            viewBox,
             fill: "currentColor",
             "fill-rule": fillRule,
           },
@@ -41,3 +44,9 @@ export const CodexBrandIcon = createBrandIcon("CodexBrandIcon", CODEX_ICON_PATH)
 export const AntigravityBrandIcon = createBrandIcon("AntigravityBrandIcon", ANTIGRAVITY_ICON_PATH);
 export const GrokBrandIcon = createBrandIcon("GrokBrandIcon", GROK_ICON_PATH, "evenodd");
 export const ClaudeBrandIcon = createBrandIcon("ClaudeBrandIcon", CLAUDE_ICON_PATH);
+export const GitHubBrandIcon = createBrandIcon(
+  "GitHubBrandIcon",
+  GITHUB_ICON_PATH,
+  undefined,
+  "0 0 16 16",
+);

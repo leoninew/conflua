@@ -7,13 +7,18 @@ import pairingFixture from "../../../gate/protocol/v1/fixtures/pairing.json";
 import { createAppI18n } from "@/i18n";
 import { ApiClientError, apiClient, describeApiError } from "@/services/api";
 import {
+  CLIENT_DEVICE_LABEL_STORAGE_KEY,
   checkGateAccess,
   checkLanAccess,
   claimPairing,
   createPairing,
   defaultDeviceLabel,
   fetchPairingStatus,
+  getDefaultSystemDeviceLabel,
+  hasClientDeviceLabelControlCharacters,
   probeGateAccess,
+  readClientDeviceLabel,
+  writeClientDeviceLabel,
 } from "@/services/pairingApi";
 import {
   enableLanMode,
@@ -67,6 +72,55 @@ describe("pairingApi", () => {
           }),
       },
     });
+    expect(defaultDeviceLabel()).toBe("Conflua Android (Pixel 9)");
+  });
+
+  it("persists client device label, enforces 64-char limit, prioritizes custom label, and restores default when cleared", () => {
+    const entries = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => entries.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          entries.set(key, value);
+        },
+        removeItem: (key: string) => {
+          entries.delete(key);
+        },
+      },
+      __confluaAndroidShell: {
+        getShellInfo: () =>
+          JSON.stringify({
+            apiVersion: 3,
+            platform: "android",
+            appVersion: "1.5.0",
+            deviceLabel: "Conflua Android (Pixel 9)",
+          }),
+      },
+    });
+
+    expect(getDefaultSystemDeviceLabel()).toBe("Conflua Android (Pixel 9)");
+    expect(readClientDeviceLabel()).toBeNull();
+    expect(defaultDeviceLabel()).toBe("Conflua Android (Pixel 9)");
+
+    // Saving a custom device label trims whitespace and overrides system default
+    expect(writeClientDeviceLabel("  My Pixel Phone  ")).toBe("My Pixel Phone");
+    expect(entries.get(CLIENT_DEVICE_LABEL_STORAGE_KEY)).toBe("My Pixel Phone");
+    expect(readClientDeviceLabel()).toBe("My Pixel Phone");
+    expect(defaultDeviceLabel()).toBe("My Pixel Phone");
+
+    // Limits stored label to 64 characters
+    const longLabel = "A".repeat(80);
+    expect(writeClientDeviceLabel(longLabel)).toHaveLength(64);
+    expect(readClientDeviceLabel()).toHaveLength(64);
+
+    // Detects control characters
+    expect(hasClientDeviceLabelControlCharacters("Phone\nOne")).toBe(true);
+    expect(hasClientDeviceLabelControlCharacters("Phone One")).toBe(false);
+
+    // Clearing to blank removes the storage key and falls back to system default
+    expect(writeClientDeviceLabel("   ")).toBeNull();
+    expect(entries.has(CLIENT_DEVICE_LABEL_STORAGE_KEY)).toBe(false);
+    expect(readClientDeviceLabel()).toBeNull();
     expect(defaultDeviceLabel()).toBe("Conflua Android (Pixel 9)");
   });
 

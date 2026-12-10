@@ -33,23 +33,12 @@ export type RemoteInstanceRecord = {
   lastUsedAt: string;
 };
 
-export type SavedClientConnection = {
-  id: string;
-  label: string;
-  mode: "lan" | "gate";
-  url: string;
-  origin: string;
-  instanceId?: string;
-  lastUsedAt: string;
-};
-
 type InstanceChangeListener = (nextId: string | undefined, prevId: string | undefined) => void;
 type RevokedListener = (code: RemoteRevocationCode) => void;
 
 const KNOWN_INSTANCES_STORAGE_KEY = "conflua:remote:instances";
 const CURRENT_INSTANCE_STORAGE_KEY = "conflua:remote:current-instance";
 const LAN_LABEL_STORAGE_KEY = "conflua:remote:lan-label";
-const SAVED_CONNECTIONS_STORAGE_KEY = "conflua:remote:saved-connections";
 const MAX_KNOWN_INSTANCES = 20;
 
 export type AccessMode = "local" | "gate" | "lan";
@@ -63,7 +52,6 @@ const instanceId = ref<string | undefined>(undefined);
 const authState = ref<RemoteAuthState>("unknown");
 const lastErrorCode = ref<string | undefined>(undefined);
 const knownInstances = ref<RemoteInstanceRecord[]>([]);
-const savedConnections = ref<SavedClientConnection[]>([]);
 const gateAvailable = ref<boolean | undefined>(undefined);
 let sessionGeneration = 0;
 
@@ -270,149 +258,6 @@ function writeStoredLanLabel(label: string): void {
   }
 }
 
-function readSavedConnectionsFromStorage(): SavedClientConnection[] {
-  const storage = safeStorage();
-  if (!storage) {
-    return [];
-  }
-  const raw = readJSON<unknown>(storage, SAVED_CONNECTIONS_STORAGE_KEY, []);
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  const seen = new Set<string>();
-  const records: SavedClientConnection[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) {
-      continue;
-    }
-    const entry = item as Record<string, unknown>;
-    const id = typeof entry.id === "string" ? entry.id.trim() : "";
-    const url = typeof entry.url === "string" ? entry.url.trim() : "";
-    const origin = typeof entry.origin === "string" ? entry.origin.trim() : "";
-    const mode = entry.mode === "lan" || entry.mode === "gate" ? entry.mode : null;
-    if (!id || !url || !origin || !mode || seen.has(id)) {
-      continue;
-    }
-    seen.add(id);
-    const label =
-      typeof entry.label === "string" && entry.label.trim() ? entry.label.trim() : origin;
-    const instanceIdValue =
-      typeof entry.instanceId === "string" && isValidInstanceId(entry.instanceId.trim())
-        ? entry.instanceId.trim()
-        : undefined;
-    const lastUsedAt =
-      typeof entry.lastUsedAt === "string" && entry.lastUsedAt
-        ? entry.lastUsedAt
-        : new Date(0).toISOString();
-    records.push({
-      id,
-      label,
-      mode,
-      url,
-      origin,
-      ...(instanceIdValue ? { instanceId: instanceIdValue } : {}),
-      lastUsedAt,
-    });
-    if (records.length >= MAX_KNOWN_INSTANCES) {
-      break;
-    }
-  }
-  return records;
-}
-
-function writeSavedConnectionsToStorage(records: SavedClientConnection[]): void {
-  const storage = safeStorage();
-  if (!storage) {
-    return;
-  }
-  writeJSON(storage, SAVED_CONNECTIONS_STORAGE_KEY, records.slice(0, MAX_KNOWN_INSTANCES));
-}
-
-function defaultSavedConnectionLabel(
-  origin: string,
-  mode: "lan" | "gate",
-  instanceIdValue?: string,
-): string {
-  if (mode === "gate" && instanceIdValue) {
-    return instanceIdValue;
-  }
-  try {
-    return new URL(origin).host || origin;
-  } catch {
-    return origin;
-  }
-}
-
-export function rememberSavedConnection(input: {
-  mode: "lan" | "gate";
-  url: string;
-  origin: string;
-  instanceId?: string;
-  label?: string;
-}): SavedClientConnection | null {
-  const url = input.url.trim();
-  const origin = input.origin.trim().replace(/\/+$/, "");
-  if (!url || !origin) {
-    return null;
-  }
-  const normalizedInstanceId =
-    input.mode === "gate" && input.instanceId ? normalizeInstanceId(input.instanceId) : undefined;
-  const id =
-    input.mode === "gate" && normalizedInstanceId
-      ? `gate:${origin}:${normalizedInstanceId}`
-      : `lan:${origin}`;
-  const current = savedConnections.value.length
-    ? savedConnections.value
-    : readSavedConnectionsFromStorage();
-  const existing = current.find((entry) => entry.id === id);
-  const trimmedLabel = input.label?.trim();
-  const nextRecord: SavedClientConnection = {
-    id,
-    label:
-      trimmedLabel ||
-      existing?.label ||
-      defaultSavedConnectionLabel(origin, input.mode, normalizedInstanceId),
-    mode: input.mode,
-    url,
-    origin,
-    ...(normalizedInstanceId ? { instanceId: normalizedInstanceId } : {}),
-    lastUsedAt: new Date().toISOString(),
-  };
-  const next = [nextRecord, ...current.filter((entry) => entry.id !== id)].slice(
-    0,
-    MAX_KNOWN_INSTANCES,
-  );
-  savedConnections.value = next;
-  writeSavedConnectionsToStorage(next);
-  return nextRecord;
-}
-
-export function renameSavedConnection(id: string, label: string): boolean {
-  const trimmed = label.trim();
-  if (!trimmed) {
-    return false;
-  }
-  const current = savedConnections.value.length
-    ? savedConnections.value
-    : readSavedConnectionsFromStorage();
-  if (!current.some((entry) => entry.id === id)) {
-    return false;
-  }
-  const next = current.map((entry) => (entry.id === id ? { ...entry, label: trimmed } : entry));
-  savedConnections.value = next;
-  writeSavedConnectionsToStorage(next);
-  return true;
-}
-
-export function forgetSavedConnection(id: string): void {
-  const current = savedConnections.value.length
-    ? savedConnections.value
-    : readSavedConnectionsFromStorage();
-  const next = current.filter((entry) => entry.id !== id);
-  savedConnections.value = next;
-  writeSavedConnectionsToStorage(next);
-}
-
 export function rememberInstance(id: string, label?: string): boolean {
   const normalized = normalizeInstanceId(id);
   if (!normalized) {
@@ -488,7 +333,6 @@ export function enableLanMode(id: string, label?: string): void {
   accessMode.value = "lan";
   instanceId.value = id;
   lanLabel.value = readStoredLanLabel() || label;
-  savedConnections.value = readSavedConnectionsFromStorage();
   sessionGeneration++;
   authState.value = "unknown";
 }
@@ -689,12 +533,10 @@ export function initializeRemoteContextFromLocation(
     authState.value = "unknown";
     lastErrorCode.value = undefined;
     knownInstances.value = [];
-    savedConnections.value = [];
     gateAvailable.value = false;
     return;
   }
   knownInstances.value = readKnownInstancesFromStorage();
-  savedConnections.value = readSavedConnectionsFromStorage();
   if (!isRemoteEntryLocation(location)) {
     return;
   }
@@ -725,7 +567,6 @@ export function resetRemoteContextForTest(): void {
   authState.value = "unknown";
   lastErrorCode.value = undefined;
   knownInstances.value = [];
-  savedConnections.value = [];
   gateAvailable.value = undefined;
   sessionGeneration = 0;
   instanceChangeListeners.clear();
@@ -741,15 +582,11 @@ export function useRemoteContext() {
     authState: readonly(authState),
     lastErrorCode: readonly(lastErrorCode),
     knownInstances: readonly(knownInstances),
-    savedConnections: readonly(savedConnections),
     gateAvailable: readonly(gateAvailable),
     isAuthorized: computed(() => isRemoteAuthorized()),
     selectInstance,
     rememberInstance,
     forgetInstance,
-    rememberSavedConnection,
-    renameSavedConnection,
-    forgetSavedConnection,
     renameLanLabel,
     markAuthorized,
     markUnpaired,

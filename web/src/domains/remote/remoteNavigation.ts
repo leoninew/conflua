@@ -1,8 +1,7 @@
-import { readonly, ref } from "vue";
 import type { LocationQueryRaw } from "vue-router";
 
 import {
-  consumeAndroidInitialDeviceSelection,
+  consumeAndroidPendingConnectionsLanding,
   isAndroidShell,
   reportAndroidHostLabel,
 } from "@/services/capacitorShell";
@@ -154,20 +153,8 @@ export async function ensureRemoteModeDetected(to: {
   return isRemoteMode();
 }
 
-const MOBILE_SESSION_STARTED_STORAGE_KEY = "conflua:mobile:session-started";
 const MOBILE_WEB_SPLASH_SHOWN_KEY = "conflua:mobile:splash-shown";
 const MOBILE_VIEWPORT_MEDIA_QUERY = "(max-width: 720px)";
-
-const awaitingInitialDeviceSelection = ref(false);
-export const isAwaitingInitialDeviceSelection = readonly(awaitingInitialDeviceSelection);
-
-export function markInitialDeviceSelectionLanding(): void {
-  awaitingInitialDeviceSelection.value = true;
-}
-
-export function clearInitialDeviceSelectionLanding(): void {
-  awaitingInitialDeviceSelection.value = false;
-}
 
 export function isMobileViewport(): boolean {
   return (
@@ -177,42 +164,12 @@ export function isMobileViewport(): boolean {
   );
 }
 
-function consumeMobileWebInitialDeviceSelection(): boolean {
-  if (typeof window === "undefined") {
+export function shouldLandOnConnectionsAfterGatewaySwitch(to: { name?: unknown }): boolean {
+  if (isDesktopShell() || !isAndroidShell()) {
     return false;
   }
-  try {
-    const storage = window.sessionStorage;
-    if (!storage) {
-      return false;
-    }
-    const started = storage.getItem(MOBILE_SESSION_STARTED_STORAGE_KEY) === "1";
-    storage.setItem(MOBILE_SESSION_STARTED_STORAGE_KEY, "1");
-    return !started;
-  } catch {
-    return false;
-  }
-}
-
-export function shouldRedirectStartupToDevicePicker(to: {
-  name?: unknown;
-  query: Record<string, unknown>;
-}): boolean {
-  if (isDesktopShell()) {
-    return false;
-  }
-  if (isAndroidShell()) {
-    if (to.name !== "room" && to.name !== "room-entry" && to.name !== "channel") {
-      return false;
-    }
-    return consumeAndroidInitialDeviceSelection();
-  }
-  if (!isMobileViewport()) {
-    return false;
-  }
-  const hasExplicitInstance = INSTANCE_QUERY_PARAM in to.query;
-  const consumed = consumeMobileWebInitialDeviceSelection();
-  return consumed && to.name === "room" && !hasExplicitInstance;
+  const pending = consumeAndroidPendingConnectionsLanding();
+  return pending && to.name !== "connections";
 }
 
 export function claimMobileWebColdSplash(): boolean {
@@ -238,7 +195,6 @@ export function claimMobileWebColdSplash(): boolean {
 
 export function resetRemoteProbeForTest(): void {
   probePromise = undefined;
-  awaitingInitialDeviceSelection.value = false;
 }
 
 export async function verifyRemoteAccess(

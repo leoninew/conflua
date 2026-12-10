@@ -138,3 +138,46 @@ export function parseClientHostInput(raw: string): ParsedClientHostInput | null 
   }
   return null;
 }
+
+export function normalizeGatewayOrigin(raw: string | undefined): string {
+  if (!raw) {
+    return "";
+  }
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) {
+    return "";
+  }
+  try {
+    return new URL(trimmed).origin.toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
+export function filterLocalPeersByGateway<T extends { mode: "lan" | "gate"; baseUrl: string }>(
+  peers: readonly T[],
+  activeGatewayUrl: string | undefined,
+  enabled: boolean,
+): T[] {
+  const activeOrigin = enabled ? normalizeGatewayOrigin(activeGatewayUrl) : "";
+  return peers.filter((peer) => {
+    if (peer.mode !== "gate") {
+      return true;
+    }
+    return Boolean(activeOrigin) && normalizeGatewayOrigin(peer.baseUrl) === activeOrigin;
+  });
+}
+
+export function isLanGatewayOrigin(origin: string | undefined): boolean {
+  return Boolean(origin && /^http:\/\//i.test(origin.trim()));
+}
+
+export function shouldStayOnConnectionsAfterGatewaySwitch(
+  origin: string | undefined,
+  stayOnConnectionsOnSwitch: boolean,
+): boolean {
+  if (!stayOnConnectionsOnSwitch) {
+    return false;
+  }
+  return !isLanGatewayOrigin(origin);
+}

@@ -20,11 +20,25 @@
           v-if="showSecondaryBackButton"
           type="button"
           class="app-settings-back"
-          :aria-label="t('settings.backToWorkspace')"
+          :aria-label="
+            isClientSettingsRoute
+              ? t('clientSettings.backToConnections')
+              : t('settings.backToWorkspace')
+          "
           @click="leaveSecondaryPage"
         >
           <AppIcon name="arrow-left" />
           <span>{{ t("settings.back") }}</span>
+        </button>
+        <button
+          v-if="showConnectionsClientSettingsButton"
+          type="button"
+          class="icon-button app-secondary-settings-trigger"
+          :aria-label="t('settings.title')"
+          :title="t('settings.title')"
+          @click="openClientSettings"
+        >
+          <AppIcon name="settings" />
         </button>
       </template>
       <template v-else>
@@ -90,21 +104,24 @@
     </div>
     <main>
       <RouterView
-        v-if="!switching && (!peerBlocked || isConnectionsRoute)"
+        v-if="!switching && (!peerBlocked || isConnectionsRoute || isClientSettingsRoute)"
         v-slot="{ Component, route }"
       >
         <KeepAlive :max="1">
           <component :is="Component" :key="keepAliveKey(route)" />
         </KeepAlive>
       </RouterView>
-      <div v-else-if="peerBlocked && !isConnectionsRoute" class="preferences-alert" role="status">
+      <div
+        v-else-if="peerBlocked && !isConnectionsRoute && !isClientSettingsRoute"
+        class="preferences-alert"
+        role="status"
+      >
         {{ t("peers.needsPairing", { name: activePeer?.label }) }}
         <button type="button" @click="switchTarget(undefined)">{{ t("peers.backLocal") }}</button>
       </div>
     </main>
     <DesktopPeerModals v-if="desktopPeersEnabled" />
     <AppToasts />
-    <RemoteInstanceDialog />
     <DesktopExitDialog />
     <div
       v-if="mobileWebSplash"
@@ -139,19 +156,20 @@
   import DesktopPeerModals from "@/domains/remote/DesktopPeerModals.vue";
   import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
   import { provideDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
-  import { resolveAppMenuHostSwitchAction } from "@/domains/remote/hostSwitchEntry";
-  import { closeInstanceSwitcher } from "@/domains/remote/instanceSwitcher";
   import { usePendingPairingAlert } from "@/domains/remote/pendingPairingAlert";
   import {
     resolveGateDeviceLabel,
     resolveLanDeviceLabel,
   } from "@/domains/remote/remoteDeviceLabel";
-  import {
-    claimMobileWebColdSplash,
-    isAwaitingInitialDeviceSelection,
-  } from "@/domains/remote/remoteNavigation";
+  import { claimMobileWebColdSplash } from "@/domains/remote/remoteNavigation";
   import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
-  import RemoteInstanceDialog from "@/domains/remote/RemoteInstanceDialog.vue";
+  import {
+    isWorkspaceRouteName,
+    resolveSecondaryBackTarget,
+    resolveWorkspaceScopeKey,
+    snapshotWorkspaceLocation,
+    type ScopedWorkspaceLocation,
+  } from "@/domains/remote/workspaceReturn";
   import {
     shouldShowHeaderDeviceSwitcher,
     useDesktopSidebarMounted,
@@ -160,12 +178,12 @@
   import { translateMessage } from "@/i18n";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
   import {
-    canOpenAndroidGatewayManager,
     getAndroidShellInfo,
     isAndroidShell,
     notifyAndroidAppReady,
     syncAndroidAppearance,
   } from "@/services/capacitorShell";
+  import { useBackHandler } from "@/services/mobileBack";
   import { initRemoteAccessBridge, useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import {
     activePeer,
@@ -227,9 +245,18 @@
   );
   const isSettingsRoute = computed(() => currentRoute.name === "preferences");
   const isConnectionsRoute = computed(() => currentRoute.name === "connections");
-  const isSecondaryHeader = computed(() => isSettingsRoute.value || isConnectionsRoute.value);
+  const isClientSettingsRoute = computed(() => currentRoute.name === "client-settings");
+  const isSecondaryHeader = computed(
+    () => isSettingsRoute.value || isConnectionsRoute.value || isClientSettingsRoute.value,
+  );
   const showSecondaryBackButton = computed(
-    () => !(isConnectionsRoute.value && isAwaitingInitialDeviceSelection.value),
+    () => !isConnectionsRoute.value || canRunWorkspaceSession.value,
+  );
+  const showConnectionsClientSettingsButton = computed(
+    () =>
+      isConnectionsRoute.value &&
+      !desktopShell.value &&
+      (mobile.value || isAndroidShell() || remote.accessMode.value !== "local"),
   );
   const mobileWebSplash = ref(claimMobileWebColdSplash());
   const mobileWebSplashFading = ref(false);
@@ -241,7 +268,8 @@
       canRunWorkspaceSession.value &&
       !isRemoteRoute.value &&
       !isSettingsRoute.value &&
-      !isConnectionsRoute.value,
+      !isConnectionsRoute.value &&
+      !isClientSettingsRoute.value,
   );
   const showRemoteHostButton = computed(
     () => remote.accessMode.value !== "local" || isAndroidShell(),
@@ -285,36 +313,62 @@
     return peerSwitcher.localLabel.value || t("peers.local");
   });
 
-  watch(isRemoteRoute, (onRemoteRoute) => {
-    if (onRemoteRoute) {
-      closeInstanceSwitcher();
-    }
-  });
+  const workspaceScopeKey = computed(() =>
+    resolveWorkspaceScopeKey({
+      activePeerId: activePeerId.value,
+      remoteMode: remote.remoteMode.value,
+      instanceId: remote.instanceId.value,
+    }),
+  );
+  let lastWorkspaceReturn: ScopedWorkspaceLocation | null = null;
 
-  function leaveSecondaryPage(): void {
-    const state = window.history.state as {
-      settingsFromMenu?: boolean;
-      fromAppHeader?: boolean;
-    } | null;
-    if ((state?.settingsFromMenu || state?.fromAppHeader) && window.history.length > 1) {
-      router.back();
-      return;
-    }
-    void router.push(homeLocation.value);
+  watch(
+    [
+      () => currentRoute.name,
+      () => currentRoute.fullPath,
+      workspaceScopeKey,
+      canRunWorkspaceSession,
+    ],
+    ([routeName, , scope, sessionAllowed]) => {
+      if (!sessionAllowed || (lastWorkspaceReturn && lastWorkspaceReturn.scope !== scope)) {
+        lastWorkspaceReturn = null;
+      }
+      if (sessionAllowed && isWorkspaceRouteName(routeName)) {
+        lastWorkspaceReturn = {
+          scope,
+          location: snapshotWorkspaceLocation(currentRoute),
+        };
+      }
+    },
+    { immediate: true },
+  );
+
+  function openClientSettings(): void {
+    void router.push({ name: "client-settings" });
   }
 
-  const showAppMenu = computed(
-    () =>
-      canRunWorkspaceSession.value ||
-      resolveAppMenuHostSwitchAction({
-        isAndroidShell: canOpenAndroidGatewayManager(),
-        accessMode: remote.accessMode.value,
-        hasActivePeer: Boolean(activePeer.value),
-        canRunWorkspaceSession: canRunWorkspaceSession.value,
-        routeName: currentRoute.name,
-        mobile: mobile.value,
-      }) !== null,
+  function leaveSecondaryPage(): void {
+    if (isClientSettingsRoute.value) {
+      void router.push({ name: "connections" });
+      return;
+    }
+    const target = resolveSecondaryBackTarget({
+      recorded: lastWorkspaceReturn,
+      currentScope: workspaceScopeKey.value,
+      remoteMode: remote.remoteMode.value,
+      canRunWorkspaceSession: canRunWorkspaceSession.value,
+      accessMode: remote.accessMode.value,
+      instanceId: remote.instanceId.value,
+    });
+    void router.push(target);
+  }
+
+  useBackHandler(
+    () => isSecondaryHeader.value && showSecondaryBackButton.value,
+    leaveSecondaryPage,
   );
+
+  const showAppMenu = computed(() => canRunWorkspaceSession.value);
 
   function keepAliveKey(route: RouteLocationNormalizedLoaded): string {
     const instanceSuffix = activePeerId.value
@@ -327,6 +381,9 @@
     }
     if (route.name === "connections") {
       return "connections";
+    }
+    if (route.name === "client-settings") {
+      return "client-settings";
     }
     if (route.name === "remote-pair") {
       return `remote-pair${instanceSuffix}`;
@@ -503,6 +560,15 @@
   .app-settings-back :deep(svg) {
     width: 16px;
     height: 16px;
+  }
+  .app-secondary-settings-trigger {
+    flex: none;
+    width: 32px;
+    height: 32px;
+  }
+  .app-secondary-settings-trigger :deep(svg) {
+    width: 20px;
+    height: 20px;
   }
   .app-settings-title {
     flex: none;

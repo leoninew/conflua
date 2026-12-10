@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  filterLocalPeersByGateway,
+  isLanGatewayOrigin,
   normalizeAndroidGatewayOrigin,
   normalizeHttpsGateOrigin,
   normalizePcGatewayUrl,
   parseClientHostInput,
+  shouldStayOnConnectionsAfterGatewaySwitch,
 } from "@/domains/settings/remoteHostValidation";
 
 describe("remoteHostValidation", () => {
@@ -86,5 +89,38 @@ describe("remoteHostValidation", () => {
     });
     expect(parseClientHostInput("http://public.example.com:9082")).toBeNull();
     expect(parseClientHostInput("bad")).toBeNull();
+  });
+
+  it("filters PC local gate peers by active gateway origin while always keeping LAN peers", () => {
+    const peers = [
+      { id: "lan-1", mode: "lan" as const, baseUrl: "http://192.168.1.20:9082" },
+      { id: "gate-a", mode: "gate" as const, baseUrl: "https://gate-a.example.com/" },
+      { id: "gate-b", mode: "gate" as const, baseUrl: "https://gate-b.example.com" },
+    ];
+
+    expect(
+      filterLocalPeersByGateway(peers, "https://GATE-A.example.com", true).map((p) => p.id),
+    ).toEqual(["lan-1", "gate-a"]);
+
+    expect(
+      filterLocalPeersByGateway(peers, "https://gate-b.example.com/", true).map((p) => p.id),
+    ).toEqual(["lan-1", "gate-b"]);
+
+    expect(
+      filterLocalPeersByGateway(peers, "https://gate-a.example.com", false).map((p) => p.id),
+    ).toEqual(["lan-1"]);
+  });
+
+  it("stays on /connections for Gate gateways and enters chat directly for LAN gateways", () => {
+    expect(isLanGatewayOrigin("http://192.168.1.20:9082")).toBe(true);
+    expect(isLanGatewayOrigin("https://conflua.preflite.cn")).toBe(false);
+
+    expect(shouldStayOnConnectionsAfterGatewaySwitch("https://conflua.preflite.cn", true)).toBe(
+      true,
+    );
+    expect(shouldStayOnConnectionsAfterGatewaySwitch("http://192.168.1.20:9082", true)).toBe(false);
+    expect(shouldStayOnConnectionsAfterGatewaySwitch("https://conflua.preflite.cn", false)).toBe(
+      false,
+    );
   });
 });

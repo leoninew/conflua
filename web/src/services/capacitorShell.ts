@@ -2,8 +2,6 @@ import type { ResolvedLanguage } from "@/i18n";
 import type { ThemePreference } from "@/services/preferencesApi";
 import { isDesktopShell } from "@/services/remoteContext";
 
-export type AndroidGatewayManagerMode = "list" | "add";
-
 export interface AndroidShellGatewayItem {
   id: string;
   label: string;
@@ -47,20 +45,23 @@ export interface AndroidGatewaySwitchResultDetail {
 }
 
 interface AndroidShellBridge {
-  openServerSwitcher?: () => void;
-  openHostManager?: (mode?: string) => void;
-  openGatewayManager?: (mode?: AndroidGatewayManagerMode) => void;
   getShellInfo?: () => string | AndroidShellInfo | null | undefined;
   syncAppearance?: (theme: ThemePreference, locale: ResolvedLanguage) => void;
   reportHostLabel?: (label: string) => void;
-  consumeInitialDeviceSelection?: () => boolean;
+  consumePendingConnectionsLanding?: () => boolean;
   notifyAppReady?: () => void;
   addGateway?: (
     origin: string,
     label: string,
     connectNow: boolean,
   ) => string | AndroidShellMutationResult;
+  addGatewayAndStayOnConnections?: (
+    origin: string,
+    label: string,
+    connectNow: boolean,
+  ) => string | AndroidShellMutationResult;
   selectGateway?: (id: string) => string | AndroidShellMutationResult;
+  selectGatewayAndStayOnConnections?: (id: string) => string | AndroidShellMutationResult;
   reloadGateway?: () => void;
   renameGateway?: (id: string, label: string) => string | AndroidShellMutationResult;
   removeGateway?: (id: string) => string | AndroidShellMutationResult;
@@ -249,25 +250,7 @@ export function getAndroidShellInfo(): AndroidShellInfo | null {
 
 export function isAndroidShell(): boolean {
   const shell = androidShell();
-  return (
-    typeof shell?.openGatewayManager === "function" ||
-    typeof shell?.openHostManager === "function" ||
-    typeof shell?.openServerSwitcher === "function" ||
-    typeof shell?.getShellInfo === "function"
-  );
-}
-
-export function canOpenAndroidGatewayManager(): boolean {
-  const shell = androidShell();
-  return (
-    typeof shell?.openGatewayManager === "function" ||
-    typeof shell?.openHostManager === "function" ||
-    typeof shell?.openServerSwitcher === "function"
-  );
-}
-
-export function canOpenAndroidServerSwitcher(): boolean {
-  return canOpenAndroidGatewayManager();
+  return typeof shell?.getShellInfo === "function";
 }
 
 export function canManageAndroidGatewaysInline(): boolean {
@@ -280,31 +263,6 @@ export function canManageAndroidGatewaysInline(): boolean {
     typeof shell?.removeGateway === "function" &&
     typeof shell?.restoreDefaultGateway === "function"
   );
-}
-
-export function openAndroidGatewayManager(mode: AndroidGatewayManagerMode = "list"): boolean {
-  try {
-    const shell = androidShell();
-    if (typeof shell?.openGatewayManager === "function") {
-      shell.openGatewayManager(mode);
-      return true;
-    }
-    if (typeof shell?.openHostManager === "function") {
-      shell.openHostManager(mode === "add" ? "add" : "switch");
-      return true;
-    }
-    if (typeof shell?.openServerSwitcher === "function") {
-      shell.openServerSwitcher();
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-export function openAndroidServerSwitcher(): boolean {
-  return openAndroidGatewayManager("list");
 }
 
 export function syncAndroidAppearance(theme: ThemePreference, locale: ResolvedLanguage): boolean {
@@ -341,9 +299,13 @@ export function addAndroidGateway(
   origin: string,
   label = "",
   connectNow = true,
+  options?: { stayOnConnections?: boolean },
 ): AndroidShellMutationResult {
   try {
     const shell = androidShell();
+    if (options?.stayOnConnections && typeof shell?.addGatewayAndStayOnConnections === "function") {
+      return parseMutationResult(shell.addGatewayAndStayOnConnections(origin, label, connectNow));
+    }
     if (typeof shell?.addGateway !== "function") {
       return { ok: false, error: "unavailable" };
     }
@@ -353,9 +315,18 @@ export function addAndroidGateway(
   }
 }
 
-export function selectAndroidGateway(id: string): AndroidShellMutationResult {
+export function selectAndroidGateway(
+  id: string,
+  options?: { stayOnConnections?: boolean },
+): AndroidShellMutationResult {
   try {
     const shell = androidShell();
+    if (
+      options?.stayOnConnections &&
+      typeof shell?.selectGatewayAndStayOnConnections === "function"
+    ) {
+      return parseMutationResult(shell.selectGatewayAndStayOnConnections(id));
+    }
     if (typeof shell?.selectGateway !== "function") {
       return { ok: false, error: "unavailable" };
     }
@@ -418,13 +389,13 @@ export function restoreAndroidDefaultGateway(connectNow = false): AndroidShellMu
   }
 }
 
-export function consumeAndroidInitialDeviceSelection(): boolean {
+export function consumeAndroidPendingConnectionsLanding(): boolean {
   try {
     const shell = androidShell();
-    if (typeof shell?.consumeInitialDeviceSelection !== "function") {
+    if (typeof shell?.consumePendingConnectionsLanding !== "function") {
       return false;
     }
-    return Boolean(shell.consumeInitialDeviceSelection());
+    return Boolean(shell.consumePendingConnectionsLanding());
   } catch {
     return false;
   }

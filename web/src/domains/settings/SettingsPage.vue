@@ -54,7 +54,8 @@
         </div>
 
         <div v-show="activeGroup === 'connection'" id="settings-connection" tabindex="-1">
-          <RemoteAccessCard section-id="settings-remote-gateways" />
+          <RemoteLanAccessCard />
+          <RemoteGatewaysCard section-id="settings-remote-gateways" />
           <RemoteHostsSettingsCard section-id="settings-remote-hosts" />
           <RemoteAuthSettingsCard
             v-if="remoteAccess.available.value"
@@ -95,9 +96,10 @@
   import AgentSettingsCard from "@/domains/settings/AgentSettingsCard.vue";
   import AppearanceSettingsCard from "@/domains/settings/AppearanceSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
-  import RemoteAccessCard from "@/domains/settings/RemoteAccessCard.vue";
   import RemoteAuthSettingsCard from "@/domains/settings/RemoteAuthSettingsCard.vue";
+  import RemoteGatewaysCard from "@/domains/settings/RemoteGatewaysCard.vue";
   import RemoteHostsSettingsCard from "@/domains/settings/RemoteHostsSettingsCard.vue";
+  import RemoteLanAccessCard from "@/domains/settings/RemoteLanAccessCard.vue";
   import SettingsNav, { type SettingsNavGroup } from "@/domains/settings/SettingsNav.vue";
   import { resolveSettingsHash, type SettingsGroupId } from "@/domains/settings/settingsNavigation";
   import {
@@ -349,15 +351,10 @@
     min-width: 0;
     max-width: 920px;
   }
-  .settings-content > div > :deep(.settings-section:first-child),
-  .settings-content > div > .remote-access > :deep(.settings-section:first-child) {
+  .settings-content > div > :deep(.settings-section:first-of-type) {
     border-top: 0;
   }
-  .settings-content > div > :deep(.settings-section:first-child .settings-card-header),
-  .settings-content
-    > div
-    > .remote-access
-    > :deep(.settings-section:first-child .settings-card-header) {
+  .settings-content > div > :deep(.settings-section:first-of-type .settings-card-header) {
     padding-top: 4px;
   }
   .settings-back-to-top {

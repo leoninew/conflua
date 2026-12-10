@@ -75,7 +75,7 @@ describe("desktopSidebarState", () => {
     ).toBe(false);
   });
 
-  it("shows desktop header device switcher only as fallback when workbench sidebar is not mounted", () => {
+  it("always shows desktop header device switcher in workspace regardless of sidebar mount state", () => {
     expect(
       shouldShowHeaderDeviceSwitcher({
         mobile: false,
@@ -84,7 +84,7 @@ describe("desktopSidebarState", () => {
         routeName: "channel",
         hasDeviceSwitcher: true,
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       shouldShowHeaderDeviceSwitcher({
         mobile: false,

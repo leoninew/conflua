@@ -6,6 +6,7 @@ import {
   isValidInstanceId,
   useRemoteContext,
 } from "@/services/remoteContext";
+import { browserStorage } from "@/services/storage";
 
 export type GateAccessState = "authorized" | "unpaired" | "revoked" | "offline";
 
@@ -57,7 +58,24 @@ function assertValidInstanceId(instanceId: string): void {
   }
 }
 
-export function defaultDeviceLabel(): string {
+export const CLIENT_DEVICE_LABEL_STORAGE_KEY = "conflua:client:device-label";
+const CLIENT_DEVICE_LABEL_MAX_LENGTH = 64;
+
+export function hasClientDeviceLabelControlCharacters(value: string): boolean {
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code < 32 || code === 127) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeClientDeviceLabel(value: string): string {
+  return Array.from(value.trim()).slice(0, CLIENT_DEVICE_LABEL_MAX_LENGTH).join("");
+}
+
+export function getDefaultSystemDeviceLabel(): string {
   const shellLabel = getAndroidShellInfo()?.deviceLabel?.trim();
   if (shellLabel) {
     return shellLabel;
@@ -85,6 +103,45 @@ export function defaultDeviceLabel(): string {
     return "Firefox Browser";
   }
   return "Web Browser";
+}
+
+export function readClientDeviceLabel(): string | null {
+  try {
+    const storage = browserStorage();
+    if (!storage) {
+      return null;
+    }
+    const raw = storage.getItem(CLIENT_DEVICE_LABEL_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const normalized = normalizeClientDeviceLabel(raw);
+    return normalized || null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeClientDeviceLabel(value: string): string | null {
+  const normalized = normalizeClientDeviceLabel(value);
+  try {
+    const storage = browserStorage();
+    if (!storage) {
+      return normalized || null;
+    }
+    if (!normalized) {
+      storage.removeItem(CLIENT_DEVICE_LABEL_STORAGE_KEY);
+      return null;
+    }
+    storage.setItem(CLIENT_DEVICE_LABEL_STORAGE_KEY, normalized);
+    return normalized;
+  } catch {
+    return normalized || null;
+  }
+}
+
+export function defaultDeviceLabel(): string {
+  return readClientDeviceLabel() ?? getDefaultSystemDeviceLabel();
 }
 
 function isGateAccessResponse(value: unknown): value is GateAccessResponse {

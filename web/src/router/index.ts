@@ -7,16 +7,15 @@ import {
   type RouterHistory,
 } from "vue-router";
 
+import ClientSettingsPage from "@/domains/remote/ClientSettingsPage.vue";
 import ConnectionsPage from "@/domains/remote/ConnectionsPage.vue";
 import InstancePickerView from "@/domains/remote/InstancePickerView.vue";
 import PairingView from "@/domains/remote/PairingView.vue";
 import {
   buildAuthorizedTarget,
-  clearInitialDeviceSelectionLanding,
   ensureRemoteModeDetected,
-  markInitialDeviceSelectionLanding,
   sanitizeRedirectTarget,
-  shouldRedirectStartupToDevicePicker,
+  shouldLandOnConnectionsAfterGatewaySwitch,
   verifyRemoteAccess,
 } from "@/domains/remote/remoteNavigation";
 import RoomPage from "@/domains/room/RoomPage.vue";
@@ -54,6 +53,11 @@ export const routes: RouteRecordRaw[] = [
     component: ConnectionsPage,
   },
   {
+    path: "/client-settings",
+    name: "client-settings",
+    component: ClientSettingsPage,
+  },
+  {
     path: "/",
     name: "room",
     component: RoomPage,
@@ -77,7 +81,14 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
 
   appRouter.beforeEach(async (to) => {
     if (isDesktopShell()) {
-      if (to.name === "remote-picker" || to.name === "remote-pair") {
+      if (to.name === "client-settings") {
+        return { name: activePeerId.value ? "connections" : "preferences", replace: true };
+      }
+      if (
+        to.name === "remote-picker" ||
+        to.name === "remote-pair" ||
+        (to.name === "preferences" && Boolean(activePeerId.value))
+      ) {
         return { name: "room", replace: true };
       }
       return true;
@@ -85,11 +96,13 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
 
     const remoteActive = await ensureRemoteModeDetected(to);
     if (!remoteActive) {
+      if (to.name === "preferences" && Boolean(activePeerId.value)) {
+        return { name: "room", replace: true };
+      }
       return true;
     }
 
-    if (shouldRedirectStartupToDevicePicker(to)) {
-      markInitialDeviceSelectionLanding();
+    if (shouldLandOnConnectionsAfterGatewaySwitch(to)) {
       return {
         name: "connections",
         replace: true,
@@ -126,7 +139,11 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
         remote.selectInstance(rawInstance);
       }
     } else {
-      if (to.name === "remote-picker" || to.name === "connections") {
+      if (
+        to.name === "remote-picker" ||
+        to.name === "connections" ||
+        to.name === "client-settings"
+      ) {
         return true;
       }
       const activeId = remote.instanceId.value;
@@ -135,6 +152,12 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
         return {
           name: "remote-picker",
           ...(redirect ? { query: { redirect } } : {}),
+          replace: true,
+        };
+      }
+      if (to.name === "preferences") {
+        return {
+          ...buildAuthorizedTarget(activeId),
           replace: true,
         };
       }
@@ -148,8 +171,15 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
 
     const targetInstanceId = remote.instanceId.value!;
 
-    if (to.name === "remote-picker" || to.name === "connections") {
+    if (to.name === "remote-picker" || to.name === "connections" || to.name === "client-settings") {
       return true;
+    }
+
+    if (to.name === "preferences") {
+      return {
+        ...buildAuthorizedTarget(targetInstanceId),
+        replace: true,
+      };
     }
 
     if (to.name === "remote-pair") {
@@ -191,12 +221,6 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     return true;
   });
 
-  const stopAfterEach = appRouter.afterEach((to) => {
-    if (to.name && to.name !== "connections") {
-      clearInitialDeviceSelectionLanding();
-    }
-  });
-
   const stopRevoked = onRemoteRevoked(() => {
     if (activePeerId.value) {
       return;
@@ -206,7 +230,8 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
       !current.name ||
       current.name === "remote-pair" ||
       current.name === "remote-picker" ||
-      current.name === "connections"
+      current.name === "connections" ||
+      current.name === "client-settings"
     ) {
       return;
     }
@@ -229,7 +254,6 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
 
   return () => {
     stopRevoked();
-    stopAfterEach();
   };
 }
 

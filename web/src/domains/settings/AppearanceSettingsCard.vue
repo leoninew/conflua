@@ -4,9 +4,9 @@
       class="segmented-options"
       orientation="horizontal"
       :aria-label="t('settings.appearanceTitle')"
-      :aria-busy="preferences.saving"
+      :aria-busy="localOnly ? false : preferences.saving"
       :model-value="preferences.theme"
-      :disabled="preferences.loading || loadFailed"
+      :disabled="localOnly ? false : preferences.loading || loadFailed"
       @update:model-value="selectTheme"
     >
       <RadioGroupItem
@@ -33,7 +33,9 @@
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
 
-  defineProps<{ sectionId: string }>();
+  const props = withDefaults(defineProps<{ sectionId: string; localOnly?: boolean }>(), {
+    localOnly: false,
+  });
   const { t } = useI18n();
   const preferences = usePreferencesStore();
   const toasts = useToastsStore();
@@ -50,72 +52,11 @@
   async function selectTheme(value: unknown): Promise<void> {
     const option = themeOptions.value.find((entry) => entry.value === value);
     if (option && option.value !== preferences.theme) {
-      if (await preferences.saveTheme(option.value)) {
+      if (
+        await preferences.saveTheme(option.value, props.localOnly ? { localOnly: true } : undefined)
+      ) {
         toasts.success({ key: "appMenu.themeSaved" });
       }
     }
   }
 </script>
-
-<style scoped>
-  .segmented-options {
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: 2px;
-    width: fit-content;
-    max-width: 100%;
-    padding: 3px;
-    border: 1px solid hsl(var(--border));
-    border-radius: 6px;
-    background: hsl(var(--muted));
-    vertical-align: middle;
-  }
-  .segmented-option {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    min-height: 32px;
-    padding: 4px 12px;
-    border-radius: 4px;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    font-weight: 400;
-    white-space: nowrap;
-  }
-  .segmented-option-icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
-  }
-  .segmented-option:not(:disabled) {
-    cursor: pointer;
-  }
-  .segmented-option:not(:disabled):hover {
-    color: hsl(var(--foreground));
-  }
-  .segmented-option[data-state="checked"] {
-    background: hsl(var(--primary) / 0.16);
-    color: hsl(var(--primary));
-    font-weight: 500;
-  }
-  .segmented-option:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: -2px;
-  }
-  @media (max-width: 480px) {
-    .segmented-options {
-      display: flex;
-      width: 100%;
-    }
-    .segmented-option {
-      flex: 1 1 auto;
-    }
-  }
-  @media (hover: none), (pointer: coarse) {
-    .segmented-option {
-      min-height: 38px;
-    }
-  }
-</style>

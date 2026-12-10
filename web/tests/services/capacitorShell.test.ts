@@ -4,14 +4,10 @@ import {
   ANDROID_GATEWAY_SWITCH_RESULT_EVENT,
   addAndroidGateway,
   canManageAndroidGatewaysInline,
-  canOpenAndroidGatewayManager,
-  canOpenAndroidServerSwitcher,
-  consumeAndroidInitialDeviceSelection,
+  consumeAndroidPendingConnectionsLanding,
   getAndroidShellInfo,
   isAndroidShell,
   notifyAndroidAppReady,
-  openAndroidGatewayManager,
-  openAndroidServerSwitcher,
   parseAndroidGatewaySwitchResult,
   reloadAndroidGateway,
   removeAndroidGateway,
@@ -29,35 +25,21 @@ describe("Android shell bridge", () => {
   it.each([
     ["without window", undefined],
     ["in a browser", {}],
-    ["with a non-callable hook", { __confluaAndroidShell: { openServerSwitcher: true } }],
+    ["with a non-callable hook", { __confluaAndroidShell: { getShellInfo: true } }],
     ["in Capacitor without the hook", { Capacitor: { isNativePlatform: () => true } }],
   ])("is unavailable %s", (_label, browserWindow) => {
     vi.stubGlobal("window", browserWindow);
     expect(isAndroidShell()).toBe(false);
-    expect(canOpenAndroidGatewayManager()).toBe(false);
-    expect(canOpenAndroidServerSwitcher()).toBe(false);
-    expect(openAndroidServerSwitcher()).toBe(false);
-    expect(openAndroidGatewayManager("add")).toBe(false);
     expect(getAndroidShellInfo()).toBeNull();
     expect(syncAndroidAppearance("dark", "zh-CN")).toBe(false);
     expect(reportAndroidHostLabel("WORK-DESK")).toBe(false);
     expect(canManageAndroidGatewaysInline()).toBe(false);
+    expect(consumeAndroidPendingConnectionsLanding()).toBe(false);
+    expect(notifyAndroidAppReady()).toBe(false);
   });
 
-  it("invokes the legacy zero-argument hook with the native shell as its receiver", () => {
-    const shell = { openServerSwitcher: vi.fn() };
-    vi.stubGlobal("window", { __confluaAndroidShell: shell });
-    expect(isAndroidShell()).toBe(true);
-    expect(canOpenAndroidGatewayManager()).toBe(true);
-    expect(openAndroidGatewayManager("list")).toBe(true);
-    expect(shell.openServerSwitcher.mock.calls).toEqual([[]]);
-    expect(shell.openServerSwitcher.mock.contexts).toEqual([shell]);
-  });
-
-  it("falls back to legacy openHostManager and parses legacy V2 activeHost gracefully", () => {
+  it("parses legacy V2 activeHost gracefully and forwards appearance and host label", () => {
     const shell = {
-      openServerSwitcher: vi.fn(),
-      openHostManager: vi.fn(),
       syncAppearance: vi.fn(),
       reportHostLabel: vi.fn(),
       getShellInfo: vi.fn(() =>
@@ -81,11 +63,6 @@ describe("Android shell bridge", () => {
     vi.stubGlobal("window", { __confluaAndroidShell: shell });
 
     expect(isAndroidShell()).toBe(true);
-    expect(canOpenAndroidGatewayManager()).toBe(true);
-    expect(openAndroidGatewayManager("add")).toBe(true);
-    expect(shell.openHostManager).toHaveBeenCalledWith("add");
-    expect(shell.openServerSwitcher).not.toHaveBeenCalled();
-
     expect(getAndroidShellInfo()).toEqual({
       apiVersion: 2,
       platform: "android",
@@ -110,7 +87,7 @@ describe("Android shell bridge", () => {
     expect(canManageAndroidGatewaysInline()).toBe(false);
   });
 
-  it("supports V3 pure-gateway getShellInfo, openGatewayManager, and inline CRUD mutations", () => {
+  it("supports V3 pure-gateway getShellInfo and inline CRUD mutations", () => {
     const updatedInfo = {
       apiVersion: 3,
       platform: "android",
@@ -137,7 +114,6 @@ describe("Android shell bridge", () => {
       canScanQr: false,
     };
     const shell = {
-      openGatewayManager: vi.fn(),
       getShellInfo: vi.fn(() => JSON.stringify(updatedInfo)),
       addGateway: vi.fn(() =>
         JSON.stringify({ ok: true, gateway: updatedInfo.activeGateway, shellInfo: updatedInfo }),
@@ -150,8 +126,6 @@ describe("Android shell bridge", () => {
     vi.stubGlobal("window", { __confluaAndroidShell: shell });
 
     expect(canManageAndroidGatewaysInline()).toBe(true);
-    expect(openAndroidGatewayManager("list")).toBe(true);
-    expect(shell.openGatewayManager).toHaveBeenCalledWith("list");
     expect(getAndroidShellInfo()).toEqual(updatedInfo);
 
     const added = addAndroidGateway("https://gate.team.example", "Team Gate", true);
@@ -169,6 +143,78 @@ describe("Android shell bridge", () => {
     });
     expect(restoreAndroidDefaultGateway(false).ok).toBe(true);
     expect(shell.restoreDefaultGateway).toHaveBeenCalledWith(false);
+  });
+
+  it("supports stayOnConnections for both addAndroidGateway and selectAndroidGateway with fallback", () => {
+    const addGateway = vi.fn(() => JSON.stringify({ ok: true }));
+    const addGatewayAndStayOnConnections = vi.fn(() =>
+      JSON.stringify({ ok: true, pending: true, requestId: "req-add-stay-1" }),
+    );
+    const selectGateway = vi.fn(() => JSON.stringify({ ok: true }));
+    const selectGatewayAndStayOnConnections = vi.fn(() =>
+      JSON.stringify({ ok: true, pending: true, requestId: "req-select-stay-1" }),
+    );
+    let pendingLanding = true;
+    const consumePendingConnectionsLanding = vi.fn(() => {
+      const value = pendingLanding;
+      pendingLanding = false;
+      return value;
+    });
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ platform: "android" }),
+        addGateway,
+        addGatewayAndStayOnConnections,
+        selectGateway,
+        selectGatewayAndStayOnConnections,
+        consumePendingConnectionsLanding,
+      },
+    });
+
+    expect(
+      addAndroidGateway("https://gate.team.example", "Team Gate", true, {
+        stayOnConnections: true,
+      }),
+    ).toEqual({
+      ok: true,
+      pending: true,
+      requestId: "req-add-stay-1",
+    });
+    expect(addGatewayAndStayOnConnections).toHaveBeenCalledWith(
+      "https://gate.team.example",
+      "Team Gate",
+      true,
+    );
+    expect(addGateway).not.toHaveBeenCalled();
+
+    expect(selectAndroidGateway("gw-2", { stayOnConnections: true })).toEqual({
+      ok: true,
+      pending: true,
+      requestId: "req-select-stay-1",
+    });
+    expect(selectGatewayAndStayOnConnections).toHaveBeenCalledWith("gw-2");
+    expect(selectGateway).not.toHaveBeenCalled();
+
+    expect(consumeAndroidPendingConnectionsLanding()).toBe(true);
+    expect(consumeAndroidPendingConnectionsLanding()).toBe(false);
+
+    // Falls back to addGateway/selectGateway when stayOnConnections hooks are absent
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ platform: "android" }),
+        addGateway,
+        selectGateway,
+      },
+    });
+    expect(
+      addAndroidGateway("https://gate.team.example", "Team Gate", true, {
+        stayOnConnections: true,
+      }),
+    ).toEqual({ ok: true });
+    expect(addGateway).toHaveBeenCalledWith("https://gate.team.example", "Team Gate", true);
+    expect(selectAndroidGateway("gw-3", { stayOnConnections: true })).toEqual({ ok: true });
+    expect(selectGateway).toHaveBeenCalledWith("gw-3");
+    expect(consumeAndroidPendingConnectionsLanding()).toBe(false);
   });
 
   it("parses pending async gateway switch responses and subscribes to switch result events", () => {
@@ -225,18 +271,12 @@ describe("Android shell bridge", () => {
   });
 
   it("ignores an Android hook in a desktop WebView", () => {
-    const open = vi.fn();
-    const openGatewayManager = vi.fn();
     vi.stubGlobal("window", {
       pywebview: {},
-      __confluaAndroidShell: { openServerSwitcher: open, openGatewayManager },
+      __confluaAndroidShell: { getShellInfo: () => JSON.stringify({ platform: "android" }) },
     });
     expect(isAndroidShell()).toBe(false);
-    expect(canOpenAndroidGatewayManager()).toBe(false);
-    expect(openAndroidServerSwitcher()).toBe(false);
-    expect(openAndroidGatewayManager("add")).toBe(false);
-    expect(open).not.toHaveBeenCalled();
-    expect(openGatewayManager).not.toHaveBeenCalled();
+    expect(getAndroidShellInfo()).toBeNull();
   });
 
   it("reloads the active Android gateway via native hook or falls back to window.location.reload", () => {
@@ -258,12 +298,10 @@ describe("Android shell bridge", () => {
     expect(locationReload).toHaveBeenCalledTimes(1);
   });
 
-  it("returns false or null when native hooks throw or return malformed JSON", () => {
+  it("returns false or null when native hooks throw or return malformed JSON and notifies readiness", () => {
+    const notifyAppReady = vi.fn();
     vi.stubGlobal("window", {
       __confluaAndroidShell: {
-        openGatewayManager() {
-          throw new Error("Activity unavailable");
-        },
         getShellInfo() {
           return "{broken json";
         },
@@ -273,35 +311,14 @@ describe("Android shell bridge", () => {
         reportHostLabel() {
           throw new Error("report failed");
         },
-      },
-    });
-    expect(canOpenAndroidGatewayManager()).toBe(true);
-    expect(openAndroidGatewayManager("list")).toBe(false);
-    expect(getAndroidShellInfo()).toBeNull();
-    expect(syncAndroidAppearance("system", "zh-CN")).toBe(false);
-    expect(reportAndroidHostLabel("WORK")).toBe(false);
-    expect(consumeAndroidInitialDeviceSelection()).toBe(false);
-    expect(notifyAndroidAppReady()).toBe(false);
-  });
-
-  it("consumes Android cold-start device selection and notifies readiness", () => {
-    let pending = true;
-    const notifyAppReady = vi.fn();
-    const consumeInitialDeviceSelection = vi.fn(() => {
-      const value = pending;
-      pending = false;
-      return value;
-    });
-    vi.stubGlobal("window", {
-      __confluaAndroidShell: {
-        getShellInfo: () => JSON.stringify({ platform: "android" }),
-        consumeInitialDeviceSelection,
         notifyAppReady,
       },
     });
-
-    expect(consumeAndroidInitialDeviceSelection()).toBe(true);
-    expect(consumeAndroidInitialDeviceSelection()).toBe(false);
+    expect(isAndroidShell()).toBe(true);
+    expect(getAndroidShellInfo()).toBeNull();
+    expect(syncAndroidAppearance("system", "zh-CN")).toBe(false);
+    expect(reportAndroidHostLabel("WORK")).toBe(false);
+    expect(consumeAndroidPendingConnectionsLanding()).toBe(false);
     expect(notifyAndroidAppReady()).toBe(true);
     expect(notifyAppReady).toHaveBeenCalledTimes(1);
   });

@@ -22,13 +22,11 @@ export function shouldShowHeaderDeviceSwitcher(ctx: HeaderDeviceSwitcherContext)
   if (
     ctx.isSettingsRoute ||
     ctx.routeName === "connections" ||
+    ctx.routeName === "client-settings" ||
     ctx.routeName === "remote-picker" ||
     !ctx.hasDeviceSwitcher
   ) {
     return false;
   }
-  if (ctx.mobile) {
-    return true;
-  }
-  return !ctx.desktopSidebarMounted;
+  return true;
 }

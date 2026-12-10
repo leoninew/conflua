@@ -4,17 +4,14 @@ import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from "ax
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryHistory } from "vue-router";
 
+vi.mock("@/domains/remote/ClientSettingsPage.vue", () => ({ default: {} }));
 vi.mock("@/domains/remote/ConnectionsPage.vue", () => ({ default: {} }));
 vi.mock("@/domains/remote/InstancePickerView.vue", () => ({ default: {} }));
 vi.mock("@/domains/remote/PairingView.vue", () => ({ default: {} }));
 vi.mock("@/domains/room/RoomPage.vue", () => ({ default: {} }));
 vi.mock("@/domains/settings/SettingsPage.vue", () => ({ default: {} }));
 
-import {
-  buildAuthorizedTarget,
-  isAwaitingInitialDeviceSelection,
-  resetRemoteProbeForTest,
-} from "@/domains/remote/remoteNavigation";
+import { buildAuthorizedTarget, resetRemoteProbeForTest } from "@/domains/remote/remoteNavigation";
 import { createAppRouter } from "@/router";
 import { apiClient } from "@/services/api";
 import {
@@ -23,10 +20,12 @@ import {
   markAuthorized,
   notifyRemoteRevoked,
   resetRemoteContextForTest,
+  selectDesktopPeer,
   useRemoteContext,
 } from "@/services/remoteContext";
 import { bindRemoteStoreLifecycle } from "@/stores/remoteSession";
 import { useRoomsStore } from "@/stores/rooms";
+import { desktopPeer } from "../fixtures/desktopPeer";
 
 const adapterMock = vi.fn();
 let originalAdapter: typeof apiClient.defaults.adapter;
@@ -86,7 +85,7 @@ describe("remote router guard", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps desktop pywebview on business routes and blocks /remote", async () => {
+  it("keeps desktop pywebview on business routes, blocks /remote, and blocks /preferences only when controlling a remote peer", async () => {
     vi.stubGlobal("window", {
       pywebview: { api: {} },
       localStorage: memoryStorage(),
@@ -97,6 +96,20 @@ describe("remote router guard", () => {
     await appRouter.push("/remote");
     expect(appRouter.currentRoute.value.name).toBe("room");
     expect(adapterMock).not.toHaveBeenCalled();
+
+    // Local PC without activePeer can open /preferences, and /client-settings redirects to /preferences
+    await appRouter.push("/preferences");
+    expect(appRouter.currentRoute.value.name).toBe("preferences");
+    await appRouter.push("/client-settings");
+    expect(appRouter.currentRoute.value.name).toBe("preferences");
+
+    // Controlling a remote peer redirects /preferences to room and /client-settings to connections
+    await appRouter.push("/");
+    selectDesktopPeer(desktopPeer({ targetId: "peer-1", status: "authorized" }));
+    await appRouter.push("/preferences");
+    expect(appRouter.currentRoute.value.name).toBe("room");
+    await appRouter.push("/client-settings");
+    expect(appRouter.currentRoute.value.name).toBe("connections");
   });
 
   it("leaves local web untouched when /gate/access returns HTML fallback", async () => {
@@ -175,9 +188,38 @@ describe("remote router guard", () => {
       .mockResolvedValueOnce(mockResponse({ state: "authorized", instanceId: "pc-home-01" }))
       .mockResolvedValueOnce(mockResponse({}, 200));
     const appRouter = createAppRouter(createMemoryHistory());
-    await appRouter.push("/preferences");
-    expect(appRouter.currentRoute.value.fullPath).toBe("/preferences?instance=pc-home-01");
+    await appRouter.push("/room/r1");
+    expect(appRouter.currentRoute.value.fullPath).toBe("/room/r1?instance=pc-home-01");
     expect(useRemoteContext().accessMode.value).toBe("gate");
+  });
+
+  it("redirects /preferences back to room in remote Gate and LAN modes", async () => {
+    // 1) Gate mode redirects /preferences to room with instance query
+    adapterMock
+      .mockResolvedValueOnce(mockResponse({ state: "authorized", instanceId: "pc-home-01" }))
+      .mockResolvedValueOnce(mockResponse({}, 200));
+    const gateRouter = createAppRouter(createMemoryHistory());
+    await gateRouter.push("/preferences?instance=pc-home-01");
+    expect(gateRouter.currentRoute.value.name).toBe("room");
+    expect(gateRouter.currentRoute.value.query.instance).toBe("pc-home-01");
+
+    await gateRouter.push("/preferences");
+    expect(gateRouter.currentRoute.value.name).toBe("room");
+    expect(gateRouter.currentRoute.value.query.instance).toBe("pc-home-01");
+
+    // 2) LAN mode redirects /preferences to room without instance query
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    adapterMock.mockReset();
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
+      config.url === "/lan/access"
+        ? mockResponse({ mode: "lan", instanceId: "pc-lan-01", state: "authorized", label: "Desk" })
+        : mockResponse({}, 404),
+    );
+    const lanRouter = createAppRouter(createMemoryHistory());
+    await lanRouter.push("/preferences");
+    expect(lanRouter.currentRoute.value.name).toBe("room");
+    expect(lanRouter.currentRoute.value.query.instance).toBeUndefined();
   });
 
   it("checks /gate/access on deep links, routes unpaired to /remote/pair, and preserves ?instance=", async () => {
@@ -203,8 +245,8 @@ describe("remote router guard", () => {
     ]);
 
     // Subsequent internal navigation without explicit ?instance= keeps active instance in URL
-    await appRouter.push("/preferences");
-    expect(appRouter.currentRoute.value.name).toBe("preferences");
+    await appRouter.push("/channel/c2");
+    expect(appRouter.currentRoute.value.name).toBe("channel");
     expect(appRouter.currentRoute.value.query.instance).toBe("pc-home-01");
   });
 
@@ -289,17 +331,65 @@ describe("remote router guard", () => {
     expect(lanRouter.currentRoute.value.name).toBe("connections");
   });
 
-  it("lands on /connections on Android cold start in both Gate and LAN modes, then allows entering workspace", async () => {
-    let pending = true;
+  it("allows /client-settings in unpaired/empty/authorized Gate and LAN modes and stays on revocation", async () => {
+    // 1) Unpaired Gate instance can open /client-settings and stay when revoked
+    enableRemoteMode("pc-offline-01");
+    adapterMock.mockResolvedValue(mockResponse({ state: "offline", instanceId: "pc-offline-01" }));
+    const gateRouter = createAppRouter(createMemoryHistory());
+    await gateRouter.push("/client-settings");
+    expect(gateRouter.currentRoute.value.name).toBe("client-settings");
+
+    notifyRemoteRevoked("grant_revoked");
+    await Promise.resolve();
+    expect(gateRouter.currentRoute.value.name).toBe("client-settings");
+
+    // 2) Gate with no active instance can open /client-settings directly
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    adapterMock.mockReset();
+    adapterMock
+      .mockResolvedValueOnce(mockResponse({ state: "unpaired" }))
+      .mockResolvedValueOnce(mockResponse({}, 200));
+    const emptyGateRouter = createAppRouter(createMemoryHistory());
+    await emptyGateRouter.push("/client-settings");
+    expect(emptyGateRouter.currentRoute.value.name).toBe("client-settings");
+
+    // 3) Authorized Gate with ?instance= can open /client-settings directly
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    adapterMock.mockReset();
+    adapterMock
+      .mockResolvedValueOnce(mockResponse({ state: "authorized", instanceId: "pc-home-01" }))
+      .mockResolvedValueOnce(mockResponse({}, 200));
+    const authGateRouter = createAppRouter(createMemoryHistory());
+    await authGateRouter.push("/client-settings?instance=pc-home-01");
+    expect(authGateRouter.currentRoute.value.name).toBe("client-settings");
+
+    // 4) Unpaired LAN can open /client-settings directly
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    adapterMock.mockReset();
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
+      config.url === "/lan/access"
+        ? mockResponse({ mode: "lan", instanceId: "pc-lan-01", state: "unpaired", label: "Desk" })
+        : mockResponse({}, 404),
+    );
+    const lanRouter = createAppRouter(createMemoryHistory());
+    await lanRouter.push("/client-settings");
+    expect(lanRouter.currentRoute.value.name).toBe("client-settings");
+  });
+
+  it("enters workspace directly on Android cold start and lands on /connections only after gateway switch", async () => {
+    let pendingConnectionsLanding = false;
     vi.stubGlobal("window", {
       localStorage: memoryStorage(),
       sessionStorage: memoryStorage(),
       location: { pathname: "/", search: "" },
       __confluaAndroidShell: {
-        getShellInfo: () => JSON.stringify({ platform: "android", gatewayCount: 1 }),
-        consumeInitialDeviceSelection: () => {
-          const current = pending;
-          pending = false;
+        getShellInfo: () => JSON.stringify({ platform: "android", gatewayCount: 2 }),
+        consumePendingConnectionsLanding: () => {
+          const current = pendingConnectionsLanding;
+          pendingConnectionsLanding = false;
           return current;
         },
       },
@@ -310,17 +400,12 @@ describe("remote router guard", () => {
         : mockResponse({}, 200),
     );
 
-    const gateRouter = createAppRouter(createMemoryHistory());
-    await gateRouter.push("/");
-    expect(gateRouter.currentRoute.value.name).toBe("connections");
-    expect(isAwaitingInitialDeviceSelection.value).toBe(true);
+    // Cold start in Gate mode enters the chat room directly
+    const coldGateRouter = createAppRouter(createMemoryHistory());
+    await coldGateRouter.push("/");
+    expect(coldGateRouter.currentRoute.value.name).toBe("room");
 
-    // Selecting a device clears the initial landing flag and enters the room
-    await gateRouter.push("/?instance=pc-home-01");
-    expect(gateRouter.currentRoute.value.name).toBe("room");
-    expect(isAwaitingInitialDeviceSelection.value).toBe(false);
-
-    // Simulates gateway-switch recreate() in LAN mode where pending is false
+    // Cold start in LAN mode also enters the chat room directly
     resetRemoteContextForTest();
     resetRemoteProbeForTest();
     adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
@@ -328,22 +413,24 @@ describe("remote router guard", () => {
         ? mockResponse({ mode: "lan", instanceId: "pc-lan-01", state: "authorized", label: "Desk" })
         : mockResponse({}, 404),
     );
-    const recreatedLanRouter = createAppRouter(createMemoryHistory());
-    await recreatedLanRouter.push("/");
-    expect(recreatedLanRouter.currentRoute.value.name).toBe("room");
-    expect(isAwaitingInitialDeviceSelection.value).toBe(false);
-
-    // Cold start directly in LAN mode lands on /connections
-    pending = true;
-    resetRemoteContextForTest();
-    resetRemoteProbeForTest();
     const coldLanRouter = createAppRouter(createMemoryHistory());
     await coldLanRouter.push("/");
-    expect(coldLanRouter.currentRoute.value.name).toBe("connections");
-    expect(isAwaitingInitialDeviceSelection.value).toBe(true);
+    expect(coldLanRouter.currentRoute.value.name).toBe("room");
+
+    // Switching gateway from /connections sets consumePendingConnectionsLanding() = true once
+    pendingConnectionsLanding = true;
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    const switchedRouter = createAppRouter(createMemoryHistory());
+    await switchedRouter.push("/");
+    expect(switchedRouter.currentRoute.value.name).toBe("connections");
+
+    // Subsequent navigation enters room cleanly after the flag is consumed
+    await switchedRouter.push("/");
+    expect(switchedRouter.currentRoute.value.name).toBe("room");
   });
 
-  it("redirects mobile browser cold root entry to /connections once per session and preserves explicit deep links", async () => {
+  it("enters workspace directly on mobile browser cold start and preserves explicit deep links", async () => {
     const session = memoryStorage();
     vi.stubGlobal("window", {
       localStorage: memoryStorage(),
@@ -359,15 +446,9 @@ describe("remote router guard", () => {
 
     const appRouter = createAppRouter(createMemoryHistory());
     await appRouter.push("/");
-    expect(appRouter.currentRoute.value.name).toBe("connections");
-    expect(isAwaitingInitialDeviceSelection.value).toBe(true);
-
-    // Subsequent in-session root entry (or reload) enters room directly
-    await appRouter.push("/");
     expect(appRouter.currentRoute.value.name).toBe("room");
-    expect(isAwaitingInitialDeviceSelection.value).toBe(false);
 
-    // Explicit ?instance= deep link on a fresh mobile session is not hijacked
+    // Explicit ?instance= deep link on a fresh mobile session is preserved
     const freshSession = memoryStorage();
     vi.stubGlobal("window", {
       localStorage: memoryStorage(),
@@ -381,6 +462,5 @@ describe("remote router guard", () => {
     await deepLinkRouter.push("/?instance=pc-home-01");
     expect(deepLinkRouter.currentRoute.value.name).toBe("room");
     expect(deepLinkRouter.currentRoute.value.query.instance).toBe("pc-home-01");
-    expect(isAwaitingInitialDeviceSelection.value).toBe(false);
   });
 });

@@ -4,17 +4,19 @@ import { createSSRApp, h, ref, type Component } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { renderToString } from "vue/server-renderer";
 
+import ConnectionsPage from "@/domains/remote/ConnectionsPage.vue";
 import { provideDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
 import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
-import RemoteAccessCard from "@/domains/settings/RemoteAccessCard.vue";
 import RemoteAuthSettingsCard from "@/domains/settings/RemoteAuthSettingsCard.vue";
+import RemoteGatewaysCard from "@/domains/settings/RemoteGatewaysCard.vue";
 import RemoteHostsSettingsCard from "@/domains/settings/RemoteHostsSettingsCard.vue";
+import RemoteLanAccessCard from "@/domains/settings/RemoteLanAccessCard.vue";
 import { i18n } from "@/i18n";
 import type { RemoteAccessStateSnapshot } from "@/services/remoteAccessBridge";
 import {
+  enableLanMode,
   enableRemoteMode,
   markAuthorized,
-  rememberSavedConnection,
   resetRemoteContextForTest,
 } from "@/services/remoteContext";
 
@@ -136,13 +138,32 @@ describe("Remote settings cards and unified mode badges", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders RemoteAccessCard gateway title without bottom address subline", async () => {
+  it("renders RemoteLanAccessCard for PC local LAN settings and hides it when bridge is unavailable", async () => {
     vi.stubGlobal("window", {
       pywebview: { api: {} },
       location: { origin: "http://127.0.0.1:9082" },
     });
 
-    const html = await renderComponent(RemoteAccessCard, { sectionId: "settings-remote-gateways" });
+    const pcHtml = await renderComponent(RemoteLanAccessCard);
+    expect(pcHtml).toContain('id="settings-remote-lan"');
+    expect(pcHtml).toContain("局域网");
+    expect(pcHtml).toContain('data-tone="success"');
+    expect(pcHtml).toContain("9082");
+
+    bridgeAvailable.value = false;
+    const remoteHtml = await renderComponent(RemoteLanAccessCard);
+    expect(remoteHtml).not.toContain('id="settings-remote-lan"');
+  });
+
+  it("renders RemoteGatewaysCard gateway title without bottom address subline", async () => {
+    vi.stubGlobal("window", {
+      pywebview: { api: {} },
+      location: { origin: "http://127.0.0.1:9082" },
+    });
+
+    const html = await renderComponent(RemoteGatewaysCard, {
+      sectionId: "settings-remote-gateways",
+    });
 
     expect(html).toContain(">网关<");
     expect(html).not.toContain("网关管理");
@@ -154,18 +175,13 @@ describe("Remote settings cards and unified mode badges", () => {
     expect(html).not.toContain(">https://gate.example.com<");
   });
 
-  it("renders RemoteHostsSettingsCard without bottom address subline and uses unified remote-mode-badge", async () => {
+  it("renders RemoteHostsSettingsCard for active Gate and LAN gateways without bottom address sublines", async () => {
+    bridgeAvailable.value = false;
     vi.stubGlobal("window", {
-      location: { origin: "https://gate.example.com", pathname: "/preferences", search: "" },
+      location: { origin: "https://gate.example.com", pathname: "/connections", search: "" },
     });
     enableRemoteMode("pc-home-01");
     markAuthorized("pc-home-01");
-    rememberSavedConnection({
-      mode: "lan",
-      url: "http://192.168.1.20:9082",
-      origin: "http://192.168.1.20:9082",
-      label: "Lab LAN",
-    });
 
     for (const standalone of [false, true]) {
       const html = await renderComponent(
@@ -179,13 +195,86 @@ describe("Remote settings cards and unified mode badges", () => {
       );
 
       expect(html).toContain("pc-home-01");
-      expect(html).toContain("Lab LAN");
       expect(html).toContain("remote-mode-badge");
       expect(html).not.toContain("entity-mode-badge");
       expect(html).not.toContain("entity-card-sub");
       expect(html).not.toContain(">https://gate.example.com · pc-home-01<");
-      expect(html).not.toContain(">http://192.168.1.20:9082<");
     }
+
+    // Remote LAN mode only shows the active LAN device and excludes other Android LAN gateways
+    resetRemoteContextForTest();
+    vi.stubGlobal("window", {
+      location: {
+        origin: "http://192.168.1.20:9082",
+        hostname: "192.168.1.20",
+        pathname: "/connections",
+        search: "",
+      },
+      __confluaAndroidShell: {
+        getShellInfo: () =>
+          JSON.stringify({
+            apiVersion: 3,
+            platform: "android",
+            appVersion: "1.5.0",
+            deviceLabel: "Pixel",
+            defaultGatewayOrigin: "https://gate.example.com",
+            activeGateway: {
+              id: "gw-lan-1",
+              label: "Office LAN",
+              origin: "http://192.168.1.20:9082",
+            },
+            gateways: [
+              { id: "gw-lan-1", label: "Office LAN", origin: "http://192.168.1.20:9082" },
+              { id: "gw-lan-2", label: "Studio LAN", origin: "http://192.168.1.21:9082" },
+            ],
+            gatewayCount: 2,
+          }),
+        selectGateway: vi.fn(),
+        addGateway: vi.fn(),
+        renameGateway: vi.fn(),
+        removeGateway: vi.fn(),
+        restoreDefaultGateway: vi.fn(),
+      },
+    });
+    enableLanMode("pc-office-01", "Office Desk");
+
+    const lanHtml = await renderComponent(
+      RemoteHostsSettingsCard,
+      { sectionId: "connections-devices", standalone: true },
+      {
+        beforeRender: () => {
+          provideDesktopPeerSwitcher(ref(false), ref(false), vi.fn());
+        },
+      },
+    );
+    expect(lanHtml).toContain("Office Desk");
+    expect(lanHtml).toContain("remote-mode-badge");
+    expect(lanHtml).not.toContain("Studio LAN");
+  });
+
+  it("renders ConnectionsPage with top Gateways section (no LAN inbound card) and bottom Connected devices section", async () => {
+    vi.stubGlobal("window", {
+      pywebview: { api: {} },
+      location: { origin: "http://127.0.0.1:9082", pathname: "/connections", search: "" },
+    });
+
+    const html = await renderComponent(
+      ConnectionsPage,
+      {},
+      {
+        path: "/connections",
+        beforeRender: () => {
+          provideDesktopPeerSwitcher(ref(true), ref(false), vi.fn());
+        },
+      },
+    );
+
+    expect(html).toContain('id="connections-gateways"');
+    expect(html).toContain('id="connections-devices"');
+    expect(html).toContain(">网关<");
+    expect(html).toContain(">已连接设备<");
+    expect(html).toContain("Public Gate");
+    expect(html).not.toContain('id="settings-remote-lan"');
   });
 
   it("uses unified remote-mode-badge across RemoteAuthSettingsCard and RemoteInstanceButton", async () => {

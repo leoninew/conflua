@@ -77,6 +77,7 @@
     AntigravityBrandIcon,
     ClaudeBrandIcon,
     CodexBrandIcon,
+    GitHubBrandIcon,
     GrokBrandIcon,
   } from "@/components/BrandIcons";
 
@@ -110,6 +111,7 @@
     "folder-open": FolderOpen,
     "folder-plus": FolderPlus,
     "git-branch": GitBranch,
+    github: GitHubBrandIcon,
     globe: Globe,
     grip: GripVertical,
     grok: GrokBrandIcon,

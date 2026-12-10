@@ -3,13 +3,10 @@ export default {
     title: "Gateways",
     count: "{count}",
     add: "Add gateway",
-    openNativeManager: "Manage gateways",
     switchAction: "Switch gateway",
     pcDescription: "Save and enable public gateway tunnels so external devices can reach this PC.",
     androidDescription:
       "Manage saved gateway addresses (public HTTPS or local network). Switching gateways only changes the connection path without pairing.",
-    androidLegacyDescription:
-      "This app version uses the native gateway manager to switch and manage gateways.",
     h5GateDescription:
       "Currently connected through this public gateway. Enter another HTTPS gateway URL to switch.",
     h5LanDescription:
@@ -51,6 +48,11 @@ export default {
     deleted: "Gateway deleted",
     manage: "Manage gateway: {name}",
     switching: "Switching…",
+    timeout: "Connecting to this gateway timed out. Check the address and network, then try again.",
+    sslError:
+      "HTTPS certificate verification failed for this gateway. Check its TLS configuration.",
+    localNetworkPermissionDenied:
+      "Local network permission was denied. Allow local network access in system settings and try again.",
     unreachable: "Unable to reach this gateway. Check the address and network, then try again.",
     failed: "Gateway request failed. Check the address and try again.",
   },
@@ -1041,6 +1043,14 @@ export default {
     buildTime: "Built at",
     themeSaved: "Appearance updated",
     cycleTheme: "Appearance: {current}. Switch to {next}",
+  },
+  clientSettings: {
+    backToConnections: "Back to connections",
+    deviceLabelHint:
+      "Default device name used when requesting pairing. Leave blank to use the system default.",
+    deviceLabelSaved: "Device name saved",
+    deviceLabelReset: "Restored default device name",
+    deviceLabelControlCharacters: "Device name cannot contain control characters or line breaks.",
   },
   lightbox: {
     title: "Image preview",

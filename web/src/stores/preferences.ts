@@ -23,11 +23,16 @@ import type {
 import {
   activePeerId,
   getActiveInstanceId,
+  isDesktopShell,
+  isLocalTarget,
   readStoredCurrentInstanceId,
 } from "@/services/remoteContext";
 import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import { useSessionModelsStore } from "@/stores/sessionModels";
+
+const CLIENT_THEME_STORAGE_KEY = "conflua:client:theme";
+const CLIENT_LANGUAGE_STORAGE_KEY = "conflua:client:language";
 
 type CachedAppearance = {
   theme?: unknown;
@@ -38,8 +43,69 @@ function isThemePreference(value: unknown): value is ThemePreference {
   return value === "system" || value === "light" || value === "dark";
 }
 
+function isLanguagePreference(value: unknown): value is LanguagePreference {
+  return value === "system" || value === "zh-CN" || value === "en";
+}
+
 function isResolvedLanguage(value: unknown): value is ResolvedLanguage {
   return value === "zh-CN" || value === "en";
+}
+
+function resolveLanguagePreference(pref: LanguagePreference): ResolvedLanguage {
+  if (pref === "zh-CN" || pref === "en") {
+    return pref;
+  }
+  return detectDefaultLanguage();
+}
+
+function readClientTheme(): ThemePreference | null {
+  try {
+    const storage = browserStorage();
+    if (!storage) {
+      return null;
+    }
+    const stored = readJSON<unknown>(storage, CLIENT_THEME_STORAGE_KEY, null);
+    return isThemePreference(stored) ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeClientTheme(theme: ThemePreference): void {
+  try {
+    const storage = browserStorage();
+    if (!storage) {
+      return;
+    }
+    writeJSON(storage, CLIENT_THEME_STORAGE_KEY, theme);
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+function readClientLanguage(): LanguagePreference | null {
+  try {
+    const storage = browserStorage();
+    if (!storage) {
+      return null;
+    }
+    const stored = readJSON<unknown>(storage, CLIENT_LANGUAGE_STORAGE_KEY, null);
+    return isLanguagePreference(stored) ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeClientLanguage(language: LanguagePreference): void {
+  try {
+    const storage = browserStorage();
+    if (!storage) {
+      return;
+    }
+    writeJSON(storage, CLIENT_LANGUAGE_STORAGE_KEY, language);
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
 }
 
 function detectDefaultLanguage(): ResolvedLanguage {
@@ -60,13 +126,14 @@ function detectDefaultLanguage(): ResolvedLanguage {
 
 function readCachedAppearance(restoreLastInstance = false): {
   theme: ThemePreference;
+  language: LanguagePreference;
   resolvedLanguage: ResolvedLanguage;
 } {
   const defaultLanguage = detectDefaultLanguage();
   try {
     const storage = browserStorage();
     if (!storage) {
-      return { theme: "system", resolvedLanguage: defaultLanguage };
+      return { theme: "system", language: "system", resolvedLanguage: defaultLanguage };
     }
     const primaryKey = appCacheKey("appearance");
     let cached = readJSON<CachedAppearance | null>(storage, primaryKey, null);
@@ -77,14 +144,21 @@ function readCachedAppearance(restoreLastInstance = false): {
         cached = readJSON<CachedAppearance | null>(storage, remoteKey, null);
       }
     }
-    return {
-      theme: isThemePreference(cached?.theme) ? cached.theme : "system",
-      resolvedLanguage: isResolvedLanguage(cached?.resolvedLanguage)
+    const useClientPrefs = !isLocalTarget() || (restoreLastInstance && !isDesktopShell());
+    const clientTheme = useClientPrefs ? readClientTheme() : null;
+    const clientLanguage = useClientPrefs ? readClientLanguage() : null;
+    const resolvedLanguage = clientLanguage
+      ? resolveLanguagePreference(clientLanguage)
+      : isResolvedLanguage(cached?.resolvedLanguage)
         ? cached.resolvedLanguage
-        : defaultLanguage,
+        : defaultLanguage;
+    return {
+      theme: clientTheme ?? (isThemePreference(cached?.theme) ? cached.theme : "system"),
+      language: clientLanguage ?? "system",
+      resolvedLanguage,
     };
   } catch {
-    return { theme: "system", resolvedLanguage: defaultLanguage };
+    return { theme: "system", language: "system", resolvedLanguage: defaultLanguage };
   }
 }
 
@@ -142,7 +216,7 @@ function agentsMatchUpdate(
 
 export const usePreferencesStore = defineStore("preferences", () => {
   const cachedAppearance = readCachedAppearance(true);
-  const language = ref<LanguagePreference>("system");
+  const language = ref<LanguagePreference>(cachedAppearance.language);
   const resolvedLanguage = ref<ResolvedLanguage>(cachedAppearance.resolvedLanguage);
   const theme = ref<ThemePreference>(cachedAppearance.theme);
   const userName = ref("");
@@ -160,12 +234,20 @@ export const usePreferencesStore = defineStore("preferences", () => {
   let generation = 0;
 
   function apply(preferences: Preferences): void {
-    language.value = preferences.language;
-    resolvedLanguage.value = preferences.resolvedLanguage;
-    theme.value = preferences.theme;
+    const clientLanguage = !isLocalTarget() ? readClientLanguage() : null;
+    const effectiveLanguage = clientLanguage ?? preferences.language;
+    const effectiveResolvedLanguage = clientLanguage
+      ? resolveLanguagePreference(clientLanguage)
+      : preferences.resolvedLanguage;
+    const effectiveTheme = !isLocalTarget()
+      ? (readClientTheme() ?? preferences.theme)
+      : preferences.theme;
+    language.value = effectiveLanguage;
+    resolvedLanguage.value = effectiveResolvedLanguage;
+    theme.value = effectiveTheme;
     userName.value = preferences.userName ?? "";
-    writeCachedAppearance(preferences.theme, preferences.resolvedLanguage);
-    syncAndroidAppearance(preferences.theme, preferences.resolvedLanguage);
+    writeCachedAppearance(effectiveTheme, effectiveResolvedLanguage);
+    syncAndroidAppearance(effectiveTheme, effectiveResolvedLanguage);
     if (preferences.agents) {
       agents.value = {
         codex: {
@@ -268,11 +350,29 @@ export const usePreferencesStore = defineStore("preferences", () => {
     }
   }
 
-  function save(language: LanguagePreference): Promise<boolean> {
-    return saveUpdate({ language });
+  function save(next: LanguagePreference, options?: { localOnly?: boolean }): Promise<boolean> {
+    if (options?.localOnly || !isLocalTarget()) {
+      const nextResolved = resolveLanguagePreference(next);
+      language.value = next;
+      resolvedLanguage.value = nextResolved;
+      error.value = null;
+      writeClientLanguage(next);
+      writeCachedAppearance(theme.value, nextResolved);
+      syncAndroidAppearance(theme.value, nextResolved);
+      return Promise.resolve(true);
+    }
+    return saveUpdate({ language: next });
   }
 
-  function saveTheme(next: ThemePreference): Promise<boolean> {
+  function saveTheme(next: ThemePreference, options?: { localOnly?: boolean }): Promise<boolean> {
+    if (options?.localOnly || !isLocalTarget()) {
+      theme.value = next;
+      error.value = null;
+      writeClientTheme(next);
+      writeCachedAppearance(next, resolvedLanguage.value);
+      syncAndroidAppearance(next, resolvedLanguage.value);
+      return Promise.resolve(true);
+    }
     return saveUpdate({ theme: next });
   }
 
@@ -307,7 +407,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
   function reset(): void {
     generation++;
     const cached = readCachedAppearance();
-    language.value = "system";
+    language.value = cached.language;
     resolvedLanguage.value = cached.resolvedLanguage;
     theme.value = cached.theme;
     userName.value = "";
