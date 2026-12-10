@@ -47,10 +47,28 @@ describe("translations", () => {
     expect(i18n.global.t("member.you")).toBe("User");
     expect(i18n.global.t("sidebar.allMembers")).toBe("All");
     expect(i18n.global.t("member.session", { name: "Frontend session" })).toBe("Frontend session");
+    expect(i18n.global.t("remote.pickerTitle")).toBe("Connect to a device");
+    expect(i18n.global.t("settings.appearanceTitle")).toBe("Appearance");
+    expect(i18n.global.t("gateways.title")).toBe("Gateways");
+    expect(i18n.global.t("remoteAccess.pendingNotice", { device: "iPhone" })).toBe(
+      "Pairing request from iPhone",
+    );
+    expect(i18n.global.t("remoteAccess.dismissPendingNotice")).toBe("Dismiss pairing notice");
     i18n.global.locale.value = "zh-CN";
     expect(i18n.global.t("member.you")).toBe("用户");
     expect(i18n.global.t("sidebar.allMembers")).toBe("全部");
     expect(i18n.global.t("member.session", { name: "前端会话" })).toBe("前端会话");
+    expect(i18n.global.t("remote.pickerTitle")).toBe("连接到设备");
+    expect(i18n.global.t("settings.appearanceTitle")).toBe("外观");
+    expect(i18n.global.t("gateways.title")).toBe("网关");
+    expect(i18n.global.t("peers.lanDeviceDescription")).toContain("「网关」");
+    expect(i18n.global.t("peers.lanDeviceDescription")).not.toContain("「网关管理」");
+    expect(i18n.global.t("peers.invalidGateAddress")).toContain("「网关」");
+    expect(i18n.global.t("peers.invalidGateAddress")).not.toContain("「网关管理」");
+    expect(i18n.global.t("remoteAccess.pendingNotice", { device: "iPhone" })).toBe(
+      "来自 iPhone 的配对请求",
+    );
+    expect(i18n.global.t("remoteAccess.dismissPendingNotice")).toBe("关闭配对提示");
     i18n.global.locale.value = "en";
   });
 });

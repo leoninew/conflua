@@ -24,7 +24,7 @@
   >
     <AppIcon name="monitor-cloud" class="remote-instance-icon" />
     <span class="remote-instance-id">{{ displayLabel }}</span>
-    <span class="remote-instance-mode-tag">{{ modeTag }}</span>
+    <span class="remote-mode-badge">{{ modeTag }}</span>
     <span v-if="canInteract" class="remote-instance-action">
       <span class="remote-instance-action-label">{{ actionLabel }}</span>
       <ArrowLeftRight
@@ -168,20 +168,5 @@
   .remote-header-host-button :deep(svg) {
     width: 20px;
     height: 20px;
-  }
-  .remote-instance-mode-tag {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    min-width: 40px;
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: hsl(var(--primary) / 0.1);
-    color: hsl(var(--primary));
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
-    font-weight: 500;
-    white-space: nowrap;
   }
 </style>

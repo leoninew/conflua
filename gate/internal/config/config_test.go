@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"conflua/gate/internal/config"
+	v1 "conflua/gate/protocol/v1"
 )
 
 func TestConfigValidationModes(t *testing.T) {
@@ -322,5 +324,45 @@ func TestInstanceAuthLogsStructuredReasonsWithoutSecrets(t *testing.T) {
 		if strings.Contains(logs, forbidden) {
 			t.Fatalf("slog output leaked plaintext secret %q:\n%s", forbidden, logs)
 		}
+	}
+}
+
+func TestConfigPairingTTLBounds(t *testing.T) {
+	if config.MaxPairingTTL != 3*time.Minute {
+		t.Fatalf("expected MaxPairingTTL=3m, got %s", config.MaxPairingTTL)
+	}
+	def := config.Default()
+	if def.PairingTTL != 120*time.Second {
+		t.Fatalf("expected default PairingTTL=120s, got %s", def.PairingTTL)
+	}
+	if def.PairingTTL > config.MaxPairingTTL {
+		t.Fatalf("default PairingTTL %s exceeds MaxPairingTTL %s", def.PairingTTL, config.MaxPairingTTL)
+	}
+	if v1.PairingTTLSeconds > v1.MaxPairingTTLSeconds || v1.MaxPairingTTLSeconds != 180 {
+		t.Fatalf("unexpected protocol pairing TTL constants: default=%d max=%d", v1.PairingTTLSeconds, v1.MaxPairingTTLSeconds)
+	}
+
+	atMax := config.Default()
+	atMax.AllowInsecureHTTP = true
+	atMax.PairingTTL = 3 * time.Minute
+	if err := atMax.Validate(); err != nil {
+		t.Fatalf("expected PairingTTL=3m to be valid, got %v", err)
+	}
+
+	overMax := config.Default()
+	overMax.AllowInsecureHTTP = true
+	overMax.PairingTTL = 181 * time.Second
+	if err := overMax.Validate(); err == nil {
+		t.Fatal("expected Validate to fail when PairingTTL exceeds 3m")
+	}
+
+	zeroTTL := config.Default()
+	zeroTTL.AllowInsecureHTTP = true
+	zeroTTL.PairingTTL = 0
+	if err := zeroTTL.Validate(); err != nil {
+		t.Fatalf("expected zero PairingTTL to fall back to default, got %v", err)
+	}
+	if zeroTTL.PairingTTL != 120*time.Second {
+		t.Fatalf("expected default PairingTTL=120s after Validate, got %s", zeroTTL.PairingTTL)
 	}
 }

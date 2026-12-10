@@ -693,7 +693,7 @@
     height: 26px;
     padding: 0;
     border: 0;
-    border-radius: 5px;
+    border-radius: var(--radius-xs);
     background: transparent;
     color: hsl(var(--muted-foreground) / 0.72);
     transform: translateY(-50%);

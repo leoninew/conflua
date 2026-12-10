@@ -34,6 +34,7 @@
             class="entity-card-select"
             :class="{ 'is-static': !device.canSwitch }"
             :disabled="Boolean(switchingDeviceId)"
+            :title="device.address"
             @click="handleDeviceRowClick(device)"
           >
             <AppIcon
@@ -43,18 +44,17 @@
             <span class="entity-card-meta">
               <span class="entity-card-name-row">
                 <span class="entity-card-name" :title="device.label">{{ device.label }}</span>
-                <span v-if="showModeBadge" class="entity-mode-badge">{{
+                <span v-if="showModeBadge" class="remote-mode-badge">{{
                   modeLabel(device.mode)
                 }}</span>
                 <span
                   v-if="isLocalHostManager && device.peer"
-                  class="host-status-badge"
-                  :data-status="device.peer.status"
+                  class="status-badge"
+                  :data-tone="peerStatusTone(device.peer.status)"
                 >
                   {{ t(`peers.${device.peer.status}`) }}
                 </span>
               </span>
-              <span class="entity-card-sub" :title="device.address">{{ device.address }}</span>
             </span>
           </button>
           <div class="entity-card-actions">
@@ -147,6 +147,7 @@
             class="entity-card-select"
             :class="{ 'is-static': !device.canSwitch }"
             :disabled="Boolean(switchingDeviceId)"
+            :title="device.address"
             @click="handleDeviceRowClick(device)"
           >
             <AppIcon
@@ -156,18 +157,17 @@
             <span class="entity-card-meta">
               <span class="entity-card-name-row">
                 <span class="entity-card-name" :title="device.label">{{ device.label }}</span>
-                <span v-if="showModeBadge" class="entity-mode-badge">{{
+                <span v-if="showModeBadge" class="remote-mode-badge">{{
                   modeLabel(device.mode)
                 }}</span>
                 <span
                   v-if="isLocalHostManager && device.peer"
-                  class="host-status-badge"
-                  :data-status="device.peer.status"
+                  class="status-badge"
+                  :data-tone="peerStatusTone(device.peer.status)"
                 >
                   {{ t(`peers.${device.peer.status}`) }}
                 </span>
               </span>
-              <span class="entity-card-sub" :title="device.address">{{ device.address }}</span>
             </span>
           </button>
           <div class="entity-card-actions">
@@ -547,6 +547,18 @@
     return mode === "local" ? t("peers.localTag") : t(`remoteAccess.source.${mode}`);
   }
 
+  function peerStatusTone(
+    status: RemotePeerTargetView["status"],
+  ): "neutral" | "success" | "warning" {
+    if (status === "authorized") {
+      return "success";
+    }
+    if (status === "revoked") {
+      return "warning";
+    }
+    return "neutral";
+  }
+
   function hasRowMenu(device: UnifiedDeviceRow): boolean {
     return (
       device.canRename ||
@@ -790,9 +802,12 @@
     deviceActionError.value = null;
     try {
       remote.enableRemoteMode(instanceId);
-      remote.selectInstance(instanceId, label);
+      remote.selectInstance(instanceId);
       const access = await verifyRemoteAccess(instanceId);
       if (access === "authorized") {
+        if (label) {
+          remote.rememberInstance(instanceId, label);
+        }
         await router.push(buildAuthorizedTarget(instanceId));
       } else {
         await router.push({
@@ -968,8 +983,8 @@
     label: string | undefined,
     connectNow: boolean,
   ): Promise<void> {
-    remote.rememberInstance(instanceId, label);
     if (!connectNow) {
+      remote.rememberInstance(instanceId, label);
       clientAddOpen.value = false;
       toasts.success({ key: "peers.saved" });
       return;
@@ -1040,14 +1055,14 @@
         return;
       }
 
-      remote.rememberSavedConnection({
-        mode: "gate",
-        url: parsed.url,
-        origin: normalizedOrigin,
-        instanceId: parsed.instanceId,
-        label: label || undefined,
-      });
       if (!connectNow) {
+        remote.rememberSavedConnection({
+          mode: "gate",
+          url: parsed.url,
+          origin: normalizedOrigin,
+          instanceId: parsed.instanceId,
+          label: label || undefined,
+        });
         clientAddOpen.value = false;
         toasts.success({ key: "peers.saved" });
         return;
@@ -1055,6 +1070,13 @@
       clientAddBusy.value = true;
       try {
         if (await navigateWithReachabilityCheck(normalizedOrigin, parsed.url)) {
+          remote.rememberSavedConnection({
+            mode: "gate",
+            url: parsed.url,
+            origin: normalizedOrigin,
+            instanceId: parsed.instanceId,
+            label: label || undefined,
+          });
           clientAddOpen.value = false;
         } else {
           clientAddError.value = t("gateways.unreachable");
@@ -1080,13 +1102,13 @@
       return;
     }
 
-    remote.rememberSavedConnection({
-      mode: "lan",
-      url: normalizedLanOrigin,
-      origin: normalizedLanOrigin,
-      label: label || undefined,
-    });
     if (!connectNow) {
+      remote.rememberSavedConnection({
+        mode: "lan",
+        url: normalizedLanOrigin,
+        origin: normalizedLanOrigin,
+        label: label || undefined,
+      });
       clientAddOpen.value = false;
       toasts.success({ key: "peers.saved" });
       return;
@@ -1094,6 +1116,12 @@
     clientAddBusy.value = true;
     try {
       if (await navigateWithReachabilityCheck(normalizedLanOrigin, normalizedLanOrigin)) {
+        remote.rememberSavedConnection({
+          mode: "lan",
+          url: normalizedLanOrigin,
+          origin: normalizedLanOrigin,
+          label: label || undefined,
+        });
         clientAddOpen.value = false;
       } else {
         clientAddError.value = t("gateways.unreachable");
@@ -1274,152 +1302,9 @@
   .remote-hosts-error .field-error {
     margin: 0;
   }
-  .entity-card-list {
-    display: grid;
-    gap: 8px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .entity-card {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 8px;
-    border: 1px solid hsl(var(--border));
-    border-radius: 10px;
-    background: hsl(var(--card));
-    box-shadow: 0 1px 2px rgb(15 23 42 / 0.05);
-    transition:
-      border-color 120ms ease,
-      background-color 120ms ease;
-  }
-  .entity-card:hover {
-    border-color: hsl(var(--muted-foreground) / 0.4);
-  }
-  .entity-card.is-active {
-    border-color: hsl(var(--primary) / 0.6);
-    background: var(--selection-background);
-  }
-  .entity-card-select {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 46px;
-    padding: 4px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    text-align: left;
-    cursor: pointer;
-  }
-  .entity-card-select.is-static {
-    cursor: default;
-  }
-  .entity-card-select:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 1px;
-  }
-  .entity-card-icon {
-    flex: none;
-    width: 18px;
-    height: 18px;
-    color: hsl(var(--muted-foreground));
-  }
-  .entity-card.is-active .entity-card-icon {
-    color: hsl(var(--primary));
-  }
-  .entity-card-meta {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: grid;
-    gap: 2px;
-  }
-  .entity-card-name-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    min-width: 0;
-  }
-  .entity-card-name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    font-weight: 600;
-    color: hsl(var(--foreground));
-  }
-  .entity-card.is-active .entity-card-name {
-    color: hsl(var(--primary));
-  }
-  .entity-card-sub {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    color: hsl(var(--muted-foreground));
-  }
-  .entity-mode-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    min-width: 40px;
-    padding: 1px 6px;
-    border-radius: 4px;
-    background: hsl(var(--primary) / 0.1);
-    color: hsl(var(--primary));
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  .host-status-badge {
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-    padding: 1px 6px;
-    border-radius: 4px;
-    background: hsl(var(--muted));
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  .host-status-badge[data-status="authorized"] {
-    background: hsl(var(--success) / 0.14);
-    color: hsl(var(--success));
-  }
-  .host-status-badge[data-status="revoked"] {
-    background: hsl(var(--warning) / 0.16);
-    color: hsl(var(--warning));
-  }
-  .entity-card-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex: none;
-  }
   .entity-card-spinner {
     width: 14px;
     height: 14px;
-  }
-  .entity-card-more {
-    width: 34px;
-    height: 34px;
-    color: hsl(var(--muted-foreground));
-  }
-  .entity-card-more :deep(svg) {
-    width: 17px;
-    height: 17px;
   }
   .remote-text-link {
     display: inline-flex;

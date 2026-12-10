@@ -447,7 +447,7 @@ export function forgetInstance(id: string): void {
   }
 }
 
-export function selectInstance(nextId: string | undefined, label?: string): boolean {
+export function selectInstance(nextId: string | undefined): boolean {
   if (accessMode.value === "lan") {
     return false;
   }
@@ -457,9 +457,6 @@ export function selectInstance(nextId: string | undefined, label?: string): bool
   const previous = instanceId.value;
   instanceId.value = nextId;
   writeCurrentInstanceToStorage(nextId);
-  if (nextId) {
-    rememberInstance(nextId, label);
-  }
   if (previous !== nextId) {
     sessionGeneration++;
     authState.value = "unknown";
@@ -529,7 +526,6 @@ export function enableRemoteMode(preferredInstanceId?: string): void {
     const stored = readCurrentInstanceFromStorage();
     if (stored) {
       instanceId.value = stored;
-      rememberInstance(stored);
       for (const listener of instanceChangeListeners) {
         listener(stored, undefined);
       }
@@ -549,12 +545,15 @@ export function setGateAvailable(available: boolean): void {
   }
 }
 
-export function markAuthorized(targetInstanceId?: string): void {
-  if (accessMode.value !== "lan" && targetInstanceId && isValidInstanceId(targetInstanceId)) {
-    if (instanceId.value !== targetInstanceId) {
-      selectInstance(targetInstanceId);
-    } else {
-      rememberInstance(targetInstanceId);
+export function markAuthorized(targetInstanceId?: string, label?: string): void {
+  if (accessMode.value !== "lan") {
+    const resolvedId =
+      targetInstanceId && isValidInstanceId(targetInstanceId) ? targetInstanceId : instanceId.value;
+    if (resolvedId) {
+      if (instanceId.value !== resolvedId) {
+        selectInstance(resolvedId);
+      }
+      rememberInstance(resolvedId, label);
     }
   }
   authState.value = "authorized";
@@ -713,10 +712,8 @@ export function initializeRemoteContextFromLocation(
   const stored = readCurrentInstanceFromStorage();
   if (stored && !isRemotePath(location?.pathname ?? "")) {
     instanceId.value = stored;
-    rememberInstance(stored);
   } else if (stored && location?.pathname?.includes("/remote/pair")) {
     instanceId.value = stored;
-    rememberInstance(stored);
   }
 }
 

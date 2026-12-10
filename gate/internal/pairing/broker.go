@@ -152,7 +152,11 @@ func (b *Broker) HandlePairDecision(instanceID string, decision v1.PairDecisionP
 		rec.Status = v1.PairingApproved
 		rec.GrantID = decision.GrantID
 		rec.TokenBytes = []byte(decision.DeviceToken)
-		rec.ClaimExpiresAt = now.Add(b.cfg.ClaimMemoryTTL)
+		claimExpiresAt := now.Add(b.cfg.ClaimMemoryTTL)
+		if claimExpiresAt.After(rec.ExpiresAt) {
+			claimExpiresAt = rec.ExpiresAt
+		}
+		rec.ClaimExpiresAt = claimExpiresAt
 		slog.Info("pairing decision received", "instanceId", instanceID, "requestId", decision.RequestID, "approved", true, "grantId", decision.GrantID)
 	} else if !decision.Approved {
 		rec.Status = v1.PairingRejected
@@ -281,7 +285,8 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 		v1.WriteError(w, r, v1.CodeUpstreamTimeout)
 		return
 	}
-	expiresAt := now.Add(b.cfg.PairingTTL)
+	pairingTTL := b.effectivePairingTTL()
+	expiresAt := now.Add(pairingTTL)
 	rec := &pairRecord{
 		RequestID:   reqID,
 		InstanceID:  instanceID,
@@ -336,8 +341,19 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Info("pairing created", "instanceId", instanceID, "requestId", rec.RequestID, "clientIP", clientIP)
-	b.setCookie(w, r, v1.ClaimCookieName, rec.ClaimSecret, int(b.cfg.PairingTTL.Seconds()))
+	b.setCookie(w, r, v1.ClaimCookieName, rec.ClaimSecret, int(pairingTTL.Seconds()))
 	writeJSON(w, http.StatusOK, rec.toTicket(now, true))
+}
+
+func (b *Broker) effectivePairingTTL() time.Duration {
+	ttl := b.cfg.PairingTTL
+	if ttl <= 0 {
+		ttl = time.Duration(v1.PairingTTLSeconds) * time.Second
+	}
+	if ttl > config.MaxPairingTTL {
+		return config.MaxPairingTTL
+	}
+	return ttl
 }
 
 func (b *Broker) HandlePairingStatus(w http.ResponseWriter, r *http.Request, requestID string) {

@@ -686,7 +686,7 @@
     min-height: 40px;
     padding: 6px 8px;
     border: 1px solid hsl(var(--border));
-    border-radius: calc(var(--radius) - 2px);
+    border-radius: var(--radius-sm);
     background: hsl(var(--card));
     color: hsl(var(--foreground));
     cursor: pointer;

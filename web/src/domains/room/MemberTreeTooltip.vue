@@ -118,13 +118,13 @@
     max-width: min(320px, calc(100vw - 24px));
     padding: 10px 12px;
     border: 1px solid hsl(var(--border));
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     background: hsl(var(--popover));
     color: hsl(var(--popover-foreground));
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
     overflow-wrap: anywhere;
-    box-shadow: 0 4px 16px hsl(222 30% 10% / 0.12);
+    box-shadow: var(--shadow-md);
   }
 
   .member-tree-tooltip-fields {

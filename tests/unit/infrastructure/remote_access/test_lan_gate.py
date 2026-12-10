@@ -9,7 +9,10 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from conflua.application.dto.remote_access import SaveLanConfigRequest
-from conflua.application.remote_access.service import RemoteAccessService
+from conflua.application.remote_access.service import MAX_PAIRING_TTL, RemoteAccessService
+from conflua.infrastructure.remote_access.lan_gate import (
+    _TTL as LAN_PAIRING_TTL,
+)
 from conflua.infrastructure.remote_access.lan_gate import (
     LanAccessAsgiGate,
     LanConnectionRegistry,
@@ -118,8 +121,11 @@ def test_browser_pairing_approval_claim_origin_and_revocation(
     assert (
         "conflua_lan_pair_claim=" in cookie
         and "HttpOnly" in cookie
+        and "Max-Age=120" in cookie
         and "Path=/lan/pairing" in cookie
     )
+    assert LAN_PAIRING_TTL <= MAX_PAIRING_TTL
+    assert timedelta(seconds=120) <= MAX_PAIRING_TTL
     ticket = created.json()
     path = "/lan/pairing/" + ticket["requestId"]
     assert ticket == {

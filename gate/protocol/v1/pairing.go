@@ -5,6 +5,7 @@ const (
 	ClaimCookieName       = "conflua_claim"
 	GrantMaxAgeSeconds    = 15552000
 	PairingTTLSeconds     = 120
+	MaxPairingTTLSeconds  = 180
 	ClaimMemoryTTLSeconds = 60
 )
 

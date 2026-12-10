@@ -63,7 +63,7 @@
           <dl class="detail-message-meta">
             <dt>{{ t("tasks.status") }}</dt>
             <dd class="task-detail-status">
-              <span class="task-status-badge" :data-state="task.status">
+              <span class="status-badge" :data-tone="taskStatusTone(task.status)">
                 {{ t(`tasks.states.${task.status}`) }}
               </span>
             </dd>
@@ -121,6 +121,7 @@
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import { truncateMemberName, useMemberDisplayName } from "@/domains/room/memberDisplayName";
+  import { taskStatusTone } from "@/domains/room/taskStatusTone";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import type { Member } from "@/services/roomApi";
   import type { Task } from "@/services/taskApi";
@@ -203,29 +204,6 @@
   .task-detail-status {
     display: inline-flex;
     align-items: center;
-  }
-  .task-status-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 0;
-    background: transparent;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  .task-status-badge[data-state="in_progress"] {
-    color: hsl(var(--primary));
-  }
-  .task-status-badge[data-state="blocked"] {
-    color: hsl(var(--warning));
-  }
-  .task-status-badge[data-state="done"] {
-    color: hsl(var(--success));
-  }
-  .task-status-badge[data-state="cancelled"] {
-    color: hsl(var(--muted-foreground) / 0.75);
   }
   .task-detail-text {
     margin: 8px 0 0;

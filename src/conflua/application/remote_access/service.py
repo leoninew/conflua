@@ -7,7 +7,8 @@ import socket
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from conflua.application.dto.remote_access import (
@@ -47,6 +48,7 @@ from conflua.application.remote_access.ports import (
 )
 
 _MAX_DECIDED_HISTORY = 512
+MAX_PAIRING_TTL = timedelta(minutes=3)
 _INSTANCE_ID_MAX_LENGTH = 32
 _INSTANCE_SUFFIX_LENGTH = 8
 _INSTANCE_SUFFIX_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
@@ -394,6 +396,9 @@ class RemoteAccessService:
         now = self._now_fn()
         if pending.expires_at <= now:
             return False
+        max_expires_at = now + MAX_PAIRING_TTL
+        if pending.expires_at > max_expires_at:
+            pending = replace(pending, expires_at=max_expires_at)
         with self._lock:
             config = self._store.get_config()
             if (
@@ -414,6 +419,7 @@ class RemoteAccessService:
             if request_id in self._decided:
                 raise PairingAlreadyDecidedError(request_id)
             pending = self._pending.pop(request_id, None)
+            self._purge_expired_locked(now)
             if pending is None:
                 raise PairingNotFoundError(request_id)
             if pending.expires_at <= now:
@@ -453,6 +459,7 @@ class RemoteAccessService:
             if request_id in self._decided:
                 raise PairingAlreadyDecidedError(request_id)
             pending = self._pending.pop(request_id, None)
+            self._purge_expired_locked(now)
             if pending is None:
                 raise PairingNotFoundError(request_id)
             self._record_decided_locked(request_id, approved=False)

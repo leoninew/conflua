@@ -138,19 +138,19 @@
     padding: 8px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom))
       max(16px, env(safe-area-inset-left));
     border-top: 1px solid hsl(var(--border));
-    border-radius: 12px 12px 0 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     background: hsl(var(--card));
     color: hsl(var(--foreground));
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
-    box-shadow: 0 -12px 36px hsl(222 30% 10% / 0.16);
+    box-shadow: var(--shadow-sheet-up);
     outline: none;
   }
   .app-sheet-handle {
     width: 36px;
     height: 4px;
     margin: 0 auto 8px;
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     background: hsl(var(--border));
     flex-shrink: 0;
   }

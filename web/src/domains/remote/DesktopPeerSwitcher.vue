@@ -59,7 +59,7 @@
           >
             <AppIcon name="monitor" />
             <span class="remote-instance-id">{{ localDisplayName }}</span>
-            <span class="peer-mode">{{ t("peers.localTag") }}</span>
+            <span class="remote-mode-badge">{{ t("peers.localTag") }}</span>
             <span class="peer-menu-check" aria-hidden="true">
               <AppIcon v-if="!activePeer" name="check" />
             </span>
@@ -74,7 +74,7 @@
           >
             <AppIcon name="monitor-cloud" />
             <span class="remote-instance-id">{{ peer.label }}</span>
-            <span class="peer-mode">{{ t(`remoteAccess.source.${peer.mode}`) }}</span>
+            <span class="remote-mode-badge">{{ t(`remoteAccess.source.${peer.mode}`) }}</span>
             <span class="peer-menu-check" aria-hidden="true">
               <AppIcon v-if="peer.targetId === activePeer?.targetId" name="check" />
             </span>
@@ -259,20 +259,6 @@
   }
   :global(.desktop-peer-menu .peer-menu-check svg) {
     color: currentColor;
-  }
-  :global(.desktop-peer-menu .peer-mode) {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    min-width: 46px;
-    border-radius: 4px;
-    padding: 1px 6px;
-    color: hsl(var(--primary));
-    background: hsl(var(--primary) / 0.1);
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    white-space: nowrap;
   }
   :global(.desktop-peer-menu .peer-menu-separator) {
     height: 1px;

@@ -147,7 +147,8 @@ export default {
     sourceColumn: "Source",
     source: { lan: "LAN", gate: "Gate" },
     copyFailed: "Could not copy the link. Select and copy it manually.",
-    pendingNotice: "Pairing request from {device} · confirmation code {code}",
+    pendingNotice: "Pairing request from {device}",
+    dismissPendingNotice: "Dismiss pairing notice",
     review: "Review request",
     clear: "Clear field",
     gateUrl: "Remote URL",
@@ -925,7 +926,7 @@ export default {
     tabGeneral: "General",
     tabSystem: "System",
     tabConnection: "Connection",
-    appearanceTitle: "Appearance & theme",
+    appearanceTitle: "Appearance",
     backToWorkspace: "Back to workspace",
     userName: "Profile",
     clearUserName: "Clear display name",
@@ -1069,7 +1070,7 @@ export default {
     selectInstance: "Select device",
     currentInstance: "Current device: {instanceId}",
     currentBadge: "Current",
-    pickerTitle: "Connect to a Conflua device",
+    pickerTitle: "Connect to a device",
     pickerSubtitle:
       "Choose a recent device, or paste a pairing link / enter a device ID to continue.",
     switcherSubtitle:

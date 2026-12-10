@@ -29,7 +29,9 @@
             <strong class="confirm-code">{{ pair.confirmCode }}</strong>
             <div class="remote-pending-meta">
               <div class="remote-pending-device">
-                <span class="source-badge">{{ t(`remoteAccess.source.${pair.accessMode}`) }}</span>
+                <span class="remote-mode-badge">{{
+                  t(`remoteAccess.source.${pair.accessMode}`)
+                }}</span>
                 <span class="remote-pending-label">{{ pair.deviceLabel }}</span>
                 <span class="remote-pending-fp">{{ pair.fingerprint }}</span>
               </div>
@@ -81,7 +83,9 @@
                 </span>
               </td>
               <td>
-                <span class="source-badge">{{ t(`remoteAccess.source.${grant.accessMode}`) }}</span>
+                <span class="remote-mode-badge">{{
+                  t(`remoteAccess.source.${grant.accessMode}`)
+                }}</span>
               </td>
               <td :data-label="t('remoteAccess.authorizedAt')">
                 {{ formatTimestamp(grant.createdAt) }}
@@ -248,19 +252,6 @@
     flex-wrap: wrap;
     gap: 8px;
     flex-shrink: 0;
-  }
-  .source-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 40px;
-    border-radius: 4px;
-    padding: 1px 6px;
-    background: hsl(var(--primary) / 0.1);
-    color: hsl(var(--primary));
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
-    font-weight: 500;
   }
   .remote-section .field-error {
     margin: 0;

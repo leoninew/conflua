@@ -78,7 +78,7 @@ describe("remoteContext", () => {
     expect(getActiveInstanceId()).toBeUndefined();
   });
 
-  it("activates remote mode from /remote or ?instance= and persists known instances", () => {
+  it("activates remote mode from /remote or ?instance= and only persists known instances after authorization", () => {
     const local = memoryStorage();
     vi.stubGlobal("window", {
       localStorage: local,
@@ -89,8 +89,16 @@ describe("remoteContext", () => {
     expect(isRemoteMode()).toBe(true);
     expect(getActiveInstanceId()).toBe("pc-home-01");
 
-    rememberInstance("pc-work-02", "Office Desktop");
     const remote = useRemoteContext();
+    expect(remote.knownInstances.value).toEqual([]);
+
+    selectInstance("pc-pending-03");
+    expect(remote.knownInstances.value).toEqual([]);
+
+    markAuthorized("pc-home-01");
+    expect(remote.knownInstances.value.map((item) => item.instanceId)).toEqual(["pc-home-01"]);
+
+    rememberInstance("pc-work-02", "Office Desktop");
     expect(remote.knownInstances.value.map((item) => item.instanceId)).toEqual([
       "pc-work-02",
       "pc-home-01",
@@ -109,6 +117,27 @@ describe("remoteContext", () => {
       "pc-home-01",
     ]);
     expect(useRemoteContext().knownInstances.value[0].label).toBe("Office Desktop");
+
+    // Refreshing /remote/pair restores current instance without recording an unauthorized ID
+    resetRemoteContextForTest();
+    vi.stubGlobal("window", {
+      localStorage: local,
+      location: { pathname: "/remote/pair", search: "" },
+    });
+    initializeRemoteContextFromLocation();
+    enableRemoteMode();
+    expect(getActiveInstanceId()).toBe("pc-home-01");
+    expect(useRemoteContext().knownInstances.value.map((item) => item.instanceId)).toEqual([
+      "pc-work-02",
+      "pc-home-01",
+    ]);
+
+    enableRemoteMode("pc-unpaired-04");
+    expect(getActiveInstanceId()).toBe("pc-unpaired-04");
+    expect(useRemoteContext().knownInstances.value.map((item) => item.instanceId)).toEqual([
+      "pc-work-02",
+      "pc-home-01",
+    ]);
 
     forgetInstance("pc-work-02");
     expect(useRemoteContext().knownInstances.value.map((item) => item.instanceId)).toEqual([

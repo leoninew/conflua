@@ -1136,7 +1136,8 @@
   .task-dag-group {
     position: absolute;
     border: 1px solid hsl(var(--border) / 0.85);
-    border-radius: 12px;
+    border-radius: var(--radius-lg);
+    overflow: hidden;
     background: color-mix(in srgb, hsl(var(--muted)) 58%, hsl(var(--card) / 0.6));
     pointer-events: none;
     transition:
@@ -1167,7 +1168,7 @@
     padding: 0 14px;
     border: 0;
     border-bottom: 1px solid hsl(var(--border) / 0.72);
-    border-radius: 11px 11px 0 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     background: hsl(var(--card) / 0.78);
     color: hsl(var(--foreground));
     text-align: start;
@@ -1411,16 +1412,16 @@
     gap: 2px;
     padding: 3px;
     border: 1px solid hsl(var(--border));
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     background: hsl(var(--card) / 0.92);
     backdrop-filter: blur(6px);
-    box-shadow: 0 2px 8px hsl(var(--foreground) / 0.08);
+    box-shadow: var(--shadow-sm);
   }
 
   .task-dag-control-button {
     width: 26px;
     height: 26px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
   }
 
   .task-dag-control-button svg {

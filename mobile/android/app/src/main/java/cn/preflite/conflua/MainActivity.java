@@ -720,7 +720,7 @@ public class MainActivity extends BridgeActivity {
         }
         boolean dark = isDarkAppearance(profiles != null ? profiles.theme() : "system");
         FrameLayout overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(dark ? Color.parseColor("#0F172A") : Color.WHITE);
+        overlay.setBackgroundColor(dark ? Color.parseColor("#0F1116") : Color.parseColor("#F5F7FA"));
         overlay.setClickable(true);
         overlay.setFocusable(true);
 
@@ -737,7 +737,7 @@ public class MainActivity extends BridgeActivity {
         title.setText(R.string.app_name);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(dark ? Color.parseColor("#F8FAFC") : Color.parseColor("#0F172A"));
+        title.setTextColor(dark ? Color.parseColor("#F1F5F9") : Color.parseColor("#0F172A"));
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT

@@ -1,89 +1,101 @@
 <template>
   <section class="remote-shell">
     <div class="remote-card">
-      <header class="remote-pair-header">
+      <header class="remote-card-header">
         <h1>{{ t("remote.pairingTitle") }}</h1>
         <p class="remote-subtitle">{{ t("remote.pairingSubtitle") }}</p>
       </header>
 
-      <div class="remote-target-row">
-        <span class="remote-target-label">{{ t("remote.targetInstance") }}</span>
-        <code class="remote-target-id">{{
-          (isLan && remote.lanLabel.value) || currentInstanceId || "-"
-        }}</code>
-      </div>
-
-      <div
-        v-if="phase === 'checking' || phase === 'claiming'"
-        class="remote-status-box"
-        role="status"
-      >
-        <AppSpinner />
-        <span>{{
-          phase === "claiming" ? t("remote.claimingAccess") : t("remote.checkingAccess")
-        }}</span>
-      </div>
-
-      <template v-else-if="phase === 'pending' && ticket">
-        <div class="remote-code-card">
-          <div class="remote-code-label">{{ t("remote.confirmCodeLabel") }}</div>
-          <div class="remote-code-value" data-testid="pairing-confirm-code">
-            {{ ticket.confirmCode }}
-          </div>
-          <p class="remote-code-hint">{{ t("remote.confirmCodeHint") }}</p>
-        </div>
-        <div class="remote-status-box" role="status">
-          <AppSpinner />
-          <span>{{ t("remote.waitingApproval") }}</span>
-        </div>
-        <div class="remote-actions">
-          <AppButton variant="secondary" @click="cancelPending">
-            {{ t("remote.cancelPairing") }}
-          </AppButton>
-        </div>
-      </template>
-
-      <template v-else>
-        <div v-if="noticeMessage" class="remote-notice" :data-tone="noticeTone" role="status">
-          {{ noticeMessage }}
-        </div>
-
-        <div v-if="phase === 'offline' || phase === 'not_found'" class="remote-actions">
-          <AppButton v-if="phase === 'offline'" @click="refreshAccess(true)">
-            {{ t("remote.retryAccess") }}
-          </AppButton>
-          <AppButton v-if="!isLan" variant="secondary" @click="goToPicker">
-            {{ t("remote.switchInstance") }}
-          </AppButton>
-        </div>
-
-        <form v-else class="remote-form" @submit.prevent="startPairing">
-          <label class="remote-field-label" for="remote-device-label">
-            {{ t("remote.deviceLabel") }}
+      <div class="remote-pair-body">
+        <div class="remote-form">
+          <label class="remote-field-label" for="remote-target-instance">
+            {{ t("remote.targetInstance") }}
           </label>
           <AppInput
-            id="remote-device-label"
-            v-model="deviceLabel"
-            :clear-label="t('remote.clearDeviceLabel')"
-            :placeholder="t('remote.deviceLabelPlaceholder')"
-            :disabled="submitting"
-            maxlength="64"
+            id="remote-target-instance"
+            :model-value="targetDeviceDisplay"
+            :clear-label="t('remote.clearInstanceId')"
+            readonly
+            aria-readonly="true"
+            autocomplete="off"
+            spellcheck="false"
+            data-testid="pairing-target-device"
           />
+        </div>
+
+        <div
+          v-if="phase === 'checking' || phase === 'claiming'"
+          class="remote-status-box"
+          role="status"
+        >
+          <AppSpinner />
+          <span>{{
+            phase === "claiming" ? t("remote.claimingAccess") : t("remote.checkingAccess")
+          }}</span>
+        </div>
+
+        <template v-else-if="phase === 'pending' && ticket">
+          <div class="remote-code-card">
+            <div class="remote-code-label">{{ t("remote.confirmCodeLabel") }}</div>
+            <div class="remote-code-value" data-testid="pairing-confirm-code">
+              {{ ticket.confirmCode }}
+            </div>
+            <p class="remote-code-hint">{{ t("remote.confirmCodeHint") }}</p>
+          </div>
+          <div class="remote-status-box" role="status">
+            <AppSpinner />
+            <span>{{ t("remote.waitingApproval") }}</span>
+          </div>
           <div class="remote-actions">
-            <AppButton
-              type="submit"
-              :loading="submitting"
-              :loading-label="t('remote.requestingPairing')"
-            >
-              {{
-                phase === "rejected" || phase === "expired"
-                  ? t("remote.requestAgain")
-                  : t("remote.requestPairing")
-              }}
+            <AppButton variant="secondary" @click="cancelPending">
+              {{ t("remote.cancelPairing") }}
             </AppButton>
           </div>
-        </form>
-      </template>
+        </template>
+
+        <template v-else>
+          <div v-if="noticeMessage" class="remote-notice" :data-tone="noticeTone" role="status">
+            {{ noticeMessage }}
+          </div>
+
+          <div v-if="phase === 'offline'" class="remote-actions">
+            <AppButton @click="refreshAccess(true)">
+              {{ t("remote.retryAccess") }}
+            </AppButton>
+          </div>
+
+          <form
+            v-else-if="phase !== 'not_found'"
+            class="remote-form"
+            @submit.prevent="startPairing"
+          >
+            <label class="remote-field-label" for="remote-device-label">
+              {{ t("remote.deviceLabel") }}
+            </label>
+            <div class="remote-input-row">
+              <AppInput
+                id="remote-device-label"
+                v-model="deviceLabel"
+                :clear-label="t('remote.clearDeviceLabel')"
+                :placeholder="t('remote.deviceLabelPlaceholder')"
+                :disabled="submitting"
+                maxlength="64"
+              />
+              <AppButton
+                type="submit"
+                :loading="submitting"
+                :loading-label="t('remote.requestingPairing')"
+              >
+                {{
+                  phase === "rejected" || phase === "expired"
+                    ? t("remote.requestAgain")
+                    : t("remote.requestPairing")
+                }}
+              </AppButton>
+            </div>
+          </form>
+        </template>
+      </div>
     </div>
   </section>
 </template>
@@ -96,11 +108,7 @@
   import AppButton from "@/components/AppButton.vue";
   import AppInput from "@/components/AppInput.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
-  import {
-    buildAuthorizedTarget,
-    sanitizeRedirectTarget,
-    verifyRemoteAccess,
-  } from "@/domains/remote/remoteNavigation";
+  import { buildAuthorizedTarget, verifyRemoteAccess } from "@/domains/remote/remoteNavigation";
   import { ApiClientError, describeApiError } from "@/services/api";
   import { translateMessage } from "@/i18n";
   import {
@@ -138,6 +146,10 @@
     const fromQuery = typeof route.query.instance === "string" ? route.query.instance : undefined;
     return isValidInstanceId(fromQuery) ? fromQuery : remote.instanceId.value;
   });
+
+  const targetDeviceDisplay = computed(
+    () => (isLan.value && remote.lanLabel.value) || currentInstanceId.value || "-",
+  );
 
   const phase = ref<PairingPhase>("checking");
   const ticket = ref<PairingTicket>();
@@ -415,15 +427,6 @@
     phase.value = "ready";
   }
 
-  function goToPicker(): void {
-    stopWork();
-    const redirect = sanitizeRedirectTarget(route.query.redirect);
-    void router.push({
-      name: "remote-picker",
-      ...(redirect ? { query: { redirect } } : {}),
-    });
-  }
-
   watch(
     currentInstanceId,
     () => {
@@ -445,14 +448,14 @@
   }
   .remote-card {
     display: grid;
-    gap: 18px;
+    gap: 20px;
     width: min(100%, 480px);
     padding: 24px;
     border: 1px solid hsl(var(--border));
     border-radius: var(--radius);
     background: hsl(var(--card));
   }
-  .remote-pair-header h1 {
+  .remote-card-header h1 {
     margin: 0;
     font-size: var(--font-size-title);
     line-height: var(--line-height-title);
@@ -462,22 +465,10 @@
     margin: 6px 0 0;
     color: hsl(var(--muted-foreground));
   }
-  .remote-target-row {
+  .remote-pair-body {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 10px 12px;
-    border: 1px solid hsl(var(--border));
-    border-radius: 6px;
-    background: hsl(var(--background));
-  }
-  .remote-target-label {
-    color: hsl(var(--muted-foreground));
-  }
-  .remote-target-id {
-    font-weight: 600;
-    overflow-wrap: anywhere;
+    flex-direction: column;
+    gap: 20px;
   }
   .remote-status-box {
     display: flex;
@@ -502,7 +493,7 @@
     color: hsl(var(--muted-foreground));
   }
   .remote-code-value {
-    font-size: 28px;
+    font-size: var(--font-size-code);
     line-height: 1.2;
     font-weight: 700;
     letter-spacing: 0.22em;
@@ -532,15 +523,33 @@
   }
   .remote-form {
     display: grid;
-    gap: 10px;
+    gap: 8px;
   }
   .remote-field-label {
     font-weight: 500;
+  }
+  .remote-input-row {
+    display: flex;
+    gap: 8px;
+    align-items: stretch;
+  }
+  .remote-input-row > :first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .remote-input-row > :last-child {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
   .remote-actions {
     display: flex;
     flex-wrap: wrap;
     gap: 10px;
+  }
+  @media (max-width: 520px) {
+    .remote-input-row {
+      flex-direction: column;
+    }
   }
   @media (max-width: 480px) {
     .remote-card {

@@ -371,11 +371,11 @@
     width: 38px;
     height: 38px;
     padding: 0;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     border: 1px solid hsl(var(--border));
     background: hsl(var(--card) / 0.94);
     color: hsl(var(--foreground));
-    box-shadow: 0 4px 12px rgb(15 23 42 / 0.1);
+    box-shadow: var(--shadow-md);
     backdrop-filter: blur(8px);
     cursor: pointer;
     transition:

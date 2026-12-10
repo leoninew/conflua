@@ -26,6 +26,7 @@ from conflua.application.errors.remote_access import (
     PairingNotFoundError,
 )
 from conflua.application.remote_access.service import (
+    MAX_PAIRING_TTL,
     RemoteAccessService,
     generate_instance_id,
     hash_token,
@@ -507,5 +508,136 @@ def test_session_revoked_grants_stay_visible_until_restart_and_clearing_host_dis
         assert [g.grant_id for g in restarted.get_snapshot().grants] == [approved_2.grant.grant_id]
         assert len(store.list_grants("pc-home-01")) == 2
         assert len(store.list_grants("pc-home-01", include_revoked=False)) == 1
+    finally:
+        store.close()
+
+
+def test_pairing_request_clamps_ttl_to_three_minutes_and_purges_expired_from_snapshot(
+    tmp_path: Path,
+) -> None:
+    assert int(MAX_PAIRING_TTL.total_seconds()) == 180
+    clock = FakeClock(datetime(2026, 12, 10, 8, 0, tzinfo=UTC))
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    tunnel = _make_tunnel_mock()
+    state_changes: list[int] = []
+    service = RemoteAccessService(
+        store,
+        tunnel=tunnel,
+        now_fn=clock,
+        on_state_changed=lambda: state_changes.append(1),
+    )
+    try:
+        service.save_config(
+            SaveRemoteConfigRequest(
+                gate_url="https://gate.example",
+                instance_id="pc-home-01",
+                instance_secret="sec_value",
+                enabled=True,
+            )
+        )
+        state_changes.clear()
+
+        # Already expired request is rejected immediately without notifying
+        already_expired = PendingPairing(
+            request_id="pair_old",
+            instance_id="pc-home-01",
+            device_label="Old Phone",
+            fingerprint="fp-old",
+            confirm_code="000000",
+            received_at=clock() - timedelta(minutes=5),
+            expires_at=clock(),
+        )
+        assert service.register_pair_request(already_expired) is False
+        assert service.get_snapshot().pending_pairings == ()
+        assert state_changes == []
+
+        # Request exceeding 3 minutes is clamped to now + 180s
+        over_ttl = PendingPairing(
+            request_id="pair_long",
+            instance_id="pc-home-01",
+            device_label="Long TTL Phone",
+            fingerprint="fp-long",
+            confirm_code="111111",
+            received_at=clock(),
+            expires_at=clock() + timedelta(minutes=10),
+        )
+        assert service.register_pair_request(over_ttl) is True
+        assert len(state_changes) == 1
+
+        snapshot = service.get_snapshot()
+        assert len(snapshot.pending_pairings) == 1
+        assert snapshot.pending_pairings[0].expires_at == clock() + timedelta(seconds=180)
+
+        # Still pending at 179s
+        clock.advance(179)
+        assert len(service.get_snapshot().pending_pairings) == 1
+
+        # At 180s it is expired, cannot be approved, and is purged from snapshot
+        clock.advance(1)
+        with pytest.raises(PairingExpiredError):
+            service.approve_pairing("pair_long")
+        assert service.get_snapshot().pending_pairings == ()
+
+        # Registering two requests and letting one expire purges it on snapshot & approve/reject
+        assert service.register_pair_request(
+            PendingPairing(
+                request_id="pair_short",
+                instance_id="pc-home-01",
+                device_label="Short",
+                fingerprint="fp-s",
+                confirm_code="222222",
+                received_at=clock(),
+                expires_at=clock() + timedelta(seconds=30),
+            )
+        )
+        assert service.register_pair_request(
+            PendingPairing(
+                request_id="pair_valid",
+                instance_id="pc-home-01",
+                device_label="Valid",
+                fingerprint="fp-v",
+                confirm_code="333333",
+                received_at=clock(),
+                expires_at=clock() + timedelta(seconds=120),
+            )
+        )
+        clock.advance(30)
+        snap_after = service.get_snapshot()
+        assert [p.request_id for p in snap_after.pending_pairings] == ["pair_valid"]
+
+        with pytest.raises(PairingNotFoundError):
+            service.approve_pairing("pair_short")
+
+        # Also test reject_pairing on expired request purges remaining expired entries
+        assert service.register_pair_request(
+            PendingPairing(
+                request_id="pair_exp_a",
+                instance_id="pc-home-01",
+                device_label="Exp A",
+                fingerprint="fp-a",
+                confirm_code="444444",
+                received_at=clock(),
+                expires_at=clock() + timedelta(seconds=10),
+            )
+        )
+        assert service.register_pair_request(
+            PendingPairing(
+                request_id="pair_exp_b",
+                instance_id="pc-home-01",
+                device_label="Exp B",
+                fingerprint="fp-b",
+                confirm_code="555555",
+                received_at=clock(),
+                expires_at=clock() + timedelta(seconds=10),
+            )
+        )
+        clock.advance(10)
+        tunnel.send_pair_decision.reset_mock()
+        rejected = service.reject_pairing("pair_exp_a")
+        assert rejected.approved is False
+        tunnel.send_pair_decision.assert_not_called()
+        assert [p.request_id for p in service.get_snapshot().pending_pairings] == ["pair_valid"]
+        with pytest.raises(PairingNotFoundError):
+            service.approve_pairing("pair_exp_b")
     finally:
         store.close()

@@ -134,10 +134,12 @@
     padding: 16px;
     margin-block: 12px;
     background: hsl(var(--muted));
-    border-radius: 8px;
+    border-radius: var(--radius-md);
   }
   code {
-    font-size: 1.75rem;
+    font-size: var(--font-size-code);
+    line-height: 1.2;
+    font-weight: 700;
     letter-spacing: 0.2em;
     font-variant-numeric: tabular-nums;
   }

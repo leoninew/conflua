@@ -15,6 +15,8 @@ import (
 	v1 "conflua/gate/protocol/v1"
 )
 
+const MaxPairingTTL = time.Duration(v1.MaxPairingTTLSeconds) * time.Second
+
 type TLSConfig struct {
 	CertFile string `json:"certFile"`
 	KeyFile  string `json:"keyFile"`
@@ -168,6 +170,9 @@ func (c *Config) ApplyEnv() error {
 
 func (c *Config) Validate() error {
 	c.applyDefaults()
+	if c.PairingTTL > MaxPairingTTL {
+		return fmt.Errorf("pairingTtl must not exceed %s", MaxPairingTTL)
+	}
 	c.PublicOrigin = strings.TrimRight(strings.TrimSpace(c.PublicOrigin), "/")
 	if c.PublicOrigin != "" {
 		parsed, err := url.Parse(c.PublicOrigin)

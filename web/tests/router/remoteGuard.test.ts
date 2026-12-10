@@ -193,10 +193,14 @@ describe("remote router guard", () => {
       instance: "pc-home-01",
       redirect: "/channel/0SD1234567890?instance=pc-home-01",
     });
+    expect(useRemoteContext().knownInstances.value).toEqual([]);
 
     await appRouter.push("/room/r1?instance=pc-home-01");
     expect(appRouter.currentRoute.value.name).toBe("room-entry");
     expect(appRouter.currentRoute.value.query.instance).toBe("pc-home-01");
+    expect(useRemoteContext().knownInstances.value.map((item) => item.instanceId)).toEqual([
+      "pc-home-01",
+    ]);
 
     // Subsequent internal navigation without explicit ?instance= keeps active instance in URL
     await appRouter.push("/preferences");

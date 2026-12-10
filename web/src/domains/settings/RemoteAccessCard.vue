@@ -6,7 +6,7 @@
       section-id="settings-remote-lan"
     >
       <template #titleSuffix>
-        <span class="access-status-badge" :data-status="lan.status">
+        <span class="status-badge" :data-tone="accessStatusTone(lan.status)">
           {{ t(`remoteAccess.status.${lan.status}`) }}
         </span>
       </template>
@@ -102,6 +102,7 @@
                   class="entity-card-select"
                   :class="{ 'is-static': isPcGatewayActive(gw) }"
                   :disabled="busy"
+                  :title="gw.url"
                   :aria-current="isPcGatewayActive(gw) ? 'true' : undefined"
                   @click="!isPcGatewayActive(gw) && selectPcGateway(gw)"
                 >
@@ -111,13 +112,12 @@
                       <span class="entity-card-name" :title="gw.label">{{ gw.label }}</span>
                       <span
                         v-if="isPcGatewayActive(gw)"
-                        class="access-status-badge"
-                        :data-status="bridge.snapshot.value.connectionStatus"
+                        class="status-badge"
+                        :data-tone="accessStatusTone(bridge.snapshot.value.connectionStatus)"
                       >
                         {{ t(`remoteAccess.status.${bridge.snapshot.value.connectionStatus}`) }}
                       </span>
                     </span>
-                    <span class="entity-card-sub" :title="gw.url">{{ gw.url }}</span>
                   </span>
                 </button>
                 <div class="entity-card-actions">
@@ -213,6 +213,7 @@
               class="entity-card-select"
               :class="{ 'is-static': isAndroidGatewayActive(gw) }"
               :disabled="busy || Boolean(pendingSwitch)"
+              :title="gw.origin"
               :aria-current="isAndroidGatewayActive(gw) ? 'true' : undefined"
               @click="handleAndroidGatewayRowClick(gw)"
             >
@@ -224,7 +225,6 @@
                 <span class="entity-card-name-row">
                   <span class="entity-card-name" :title="gw.label">{{ gw.label }}</span>
                 </span>
-                <span class="entity-card-sub" :title="gw.origin">{{ gw.origin }}</span>
               </span>
             </button>
             <div class="entity-card-actions">
@@ -304,7 +304,7 @@
       >
         <ul v-if="shellInfo?.activeGateway" class="entity-card-list">
           <li class="entity-card is-active">
-            <div class="entity-card-select is-static">
+            <div class="entity-card-select is-static" :title="shellInfo.activeGateway.origin">
               <AppIcon
                 :name="
                   shellInfo.activeGateway.origin.startsWith('http://') ? 'monitor-cloud' : 'globe'
@@ -315,7 +315,6 @@
                 <span class="entity-card-name-row">
                   <span class="entity-card-name">{{ shellInfo.activeGateway.label }}</span>
                 </span>
-                <span class="entity-card-sub">{{ shellInfo.activeGateway.origin }}</span>
               </span>
             </div>
           </li>
@@ -549,6 +548,28 @@
 
   const lan = computed(() => bridge.snapshot.value?.lan);
   const lanPort = ref("");
+
+  function accessStatusTone(
+    status:
+      | "disabled"
+      | "listening"
+      | "disconnected"
+      | "connecting"
+      | "connected"
+      | "auth_error"
+      | "error",
+  ): "neutral" | "success" | "warning" | "danger" {
+    if (status === "listening" || status === "connected") {
+      return "success";
+    }
+    if (status === "connecting") {
+      return "warning";
+    }
+    if (status === "error" || status === "auth_error") {
+      return "danger";
+    }
+    return "neutral";
+  }
 
   const pcGateways = computed<readonly RemoteGatewayItem[]>(
     () => bridge.snapshot.value?.gateways ?? [],
@@ -1142,115 +1163,6 @@
     scroll-margin-block-start: 16px;
     outline: none;
   }
-  .entity-card-list {
-    display: grid;
-    gap: 8px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .entity-card {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 8px;
-    border: 1px solid hsl(var(--border));
-    border-radius: 10px;
-    background: hsl(var(--card));
-    box-shadow: 0 1px 2px rgb(15 23 42 / 0.05);
-    transition:
-      border-color 120ms ease,
-      background-color 120ms ease;
-  }
-  .entity-card:hover {
-    border-color: hsl(var(--muted-foreground) / 0.4);
-  }
-  .entity-card.is-active {
-    border-color: hsl(var(--primary) / 0.6);
-    background: var(--selection-background);
-  }
-  .entity-card-select {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 46px;
-    padding: 4px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    text-align: left;
-    cursor: pointer;
-  }
-  .entity-card-select.is-static {
-    cursor: default;
-  }
-  .entity-card-select:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 1px;
-  }
-  .entity-card-icon {
-    flex: none;
-    width: 18px;
-    height: 18px;
-    color: hsl(var(--muted-foreground));
-  }
-  .entity-card.is-active .entity-card-icon {
-    color: hsl(var(--primary));
-  }
-  .entity-card-meta {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: grid;
-    gap: 2px;
-  }
-  .entity-card-name-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    min-width: 0;
-  }
-  .entity-card-name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    font-weight: 600;
-    color: hsl(var(--foreground));
-  }
-  .entity-card.is-active .entity-card-name {
-    color: hsl(var(--primary));
-  }
-  .entity-card-sub {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    color: hsl(var(--muted-foreground));
-  }
-  .entity-card-actions {
-    display: inline-flex;
-    align-items: center;
-    justify-content: flex-end;
-    flex-wrap: wrap;
-    gap: 8px;
-    flex: none;
-  }
-  .entity-card-more {
-    width: 34px;
-    height: 34px;
-    color: hsl(var(--muted-foreground));
-  }
-  .entity-card-more :deep(svg) {
-    width: 17px;
-    height: 17px;
-  }
   .gateway-switching-indicator {
     display: inline-flex;
     align-items: center;
@@ -1278,31 +1190,6 @@
   .gate-origin-input-row > :first-child {
     flex: 1 1 240px;
     min-width: 0;
-  }
-  .access-status-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 6px;
-    border-radius: 4px;
-    background: hsl(var(--muted));
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
-    font-weight: 500;
-  }
-  .access-status-badge[data-status="listening"],
-  .access-status-badge[data-status="connected"] {
-    background: hsl(var(--success) / 0.14);
-    color: hsl(var(--success));
-  }
-  .access-status-badge[data-status="connecting"] {
-    background: hsl(var(--warning) / 0.16);
-    color: hsl(var(--warning));
-  }
-  .access-status-badge[data-status="error"],
-  .access-status-badge[data-status="auth_error"] {
-    background: hsl(var(--destructive) / 0.12);
-    color: hsl(var(--destructive));
   }
   .lan-controls-row {
     display: grid;

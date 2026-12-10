@@ -29,7 +29,7 @@ from conflua.application.dto.remote_access import (
     PendingPairing,
     read_hostname,
 )
-from conflua.application.remote_access.service import RemoteAccessService
+from conflua.application.remote_access.service import MAX_PAIRING_TTL, RemoteAccessService
 from conflua.infrastructure.remote_access.asgi_dispatch import (
     ASGIApp,
     Message,
@@ -44,7 +44,7 @@ _GRANT_COOKIE = "conflua_lan_grant"
 _CLAIM_HEADER = "x-conflua-pairing-claim"
 _FORMAT_HEADER = "x-conflua-claim-format"
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-_TTL = timedelta(seconds=120)
+_TTL = min(timedelta(seconds=120), MAX_PAIRING_TTL)
 _CLAIM_TTL = timedelta(seconds=60)
 _WINDOW = timedelta(minutes=1)
 
@@ -221,7 +221,12 @@ class LanPairingBroker:
             return _error(503, "instance_offline")
         response = _json(payload, 201)
         response.set_cookie(
-            _CLAIM_COOKIE, secret, max_age=120, path=_PAIR_PATH, httponly=True, samesite="lax"
+            _CLAIM_COOKIE,
+            secret,
+            max_age=int(_TTL.total_seconds()),
+            path=_PAIR_PATH,
+            httponly=True,
+            samesite="lax",
         )
         return response
 

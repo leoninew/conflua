@@ -113,15 +113,18 @@
               >
             </td>
             <td role="cell">
-              <span v-if="readonly" class="task-status-badge" :data-status="task.status">{{
-                t(`tasks.states.${task.status}`)
-              }}</span>
+              <span
+                v-if="readonly"
+                class="status-badge task-status-badge"
+                :data-tone="taskStatusTone(task.status)"
+                >{{ t(`tasks.states.${task.status}`) }}</span
+              >
               <DropdownMenuRoot v-else>
                 <DropdownMenuTrigger as-child :disabled="saving">
                   <button
                     type="button"
-                    class="task-status-badge"
-                    :data-status="task.status"
+                    class="status-badge task-status-badge"
+                    :data-tone="taskStatusTone(task.status)"
                     :aria-label="`${t('tasks.changeStatus', { seq: task.seq })} · ${t(`tasks.states.${task.status}`)}`"
                     :title="t('tasks.changeStatus', { seq: task.seq })"
                     @click.stop
@@ -269,6 +272,7 @@
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import TaskDagView from "@/domains/room/TaskDagView.vue";
   import { formatTaskElapsed } from "@/domains/room/taskElapsed";
+  import { taskStatusTone } from "@/domains/room/taskStatusTone";
   import { resolveCollapsedTaskIds, taskRows } from "@/domains/room/taskTree";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import type { Member } from "@/services/roomApi";
@@ -441,7 +445,7 @@
   .task-filters button {
     flex: none;
     padding: 2px 7px;
-    border-radius: 5px;
+    border-radius: var(--radius-xs);
     color: hsl(var(--muted-foreground));
     white-space: nowrap;
   }
@@ -457,7 +461,7 @@
     gap: 2px;
     padding: 2px;
     border: 1px solid hsl(var(--border));
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: hsl(var(--muted) / 0.6);
   }
   .task-view-switch button {
@@ -482,7 +486,7 @@
   .task-view-switch button[aria-pressed="true"] {
     background: hsl(var(--card));
     color: hsl(var(--primary));
-    box-shadow: 0 1px 2px hsl(var(--foreground) / 0.08);
+    box-shadow: var(--shadow-sm);
   }
   .task-dag-container {
     display: flex;
@@ -586,17 +590,6 @@
     height: 14px;
   }
   .task-status-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 2px 4px;
-    border-radius: 4px;
-    background: transparent;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 500;
-    white-space: nowrap;
     cursor: pointer;
     transition: opacity 150ms;
   }
@@ -607,19 +600,11 @@
     opacity: 0.6;
     cursor: default;
   }
-  .task-status-badge[data-status="in_progress"] {
-    color: hsl(var(--primary));
-  }
-  .task-status-badge[data-status="blocked"],
   .task-warning {
     color: hsl(var(--warning));
   }
-  .task-status-badge[data-status="done"],
   .task-done {
     color: hsl(var(--success));
-  }
-  .task-status-badge[data-status="cancelled"] {
-    color: hsl(var(--muted-foreground) / 0.75);
   }
   .task-status-menu {
     padding: 4px;

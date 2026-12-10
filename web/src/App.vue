@@ -33,13 +33,11 @@
           :to="homeLocation"
           class="app-brand"
           :aria-label="t('settings.home')"
+          :title="t('settings.home')"
         >
           <img class="brand-mark" :src="brandIconUrl" alt="" width="32" height="32" />
-          <span>Conflua</span>
+          <span v-if="mobile">Conflua</span>
         </RouterLink>
-        <span v-if="showRoomNavigation && !mobile" class="app-header-slash" aria-hidden="true"
-          >/</span
-        >
         <nav
           v-if="showRoomNavigation"
           :aria-label="t('settings.navigation')"
@@ -59,22 +57,28 @@
         <AppMenu v-if="showAppMenu" :session-ready="canRunWorkspaceSession" :mobile="mobile" />
       </template>
     </header>
-    <div
-      v-if="remoteAccess.available.value && remoteAccess.snapshot.value?.pendingPairings.length"
-      class="pairing-alert"
-      role="status"
-    >
-      <span>{{
-        t("remoteAccess.pendingNotice", {
-          device: remoteAccess.snapshot.value.pendingPairings[0].deviceLabel,
-          code: remoteAccess.snapshot.value.pendingPairings[0].confirmCode,
-        })
-      }}</span>
-      <RouterLink
-        :to="{ name: 'preferences', hash: '#settings-remote-auth' }"
-        @click="reviewLocalAccess"
-        >{{ t("remoteAccess.review") }}</RouterLink
+    <div v-if="visiblePendingPairing" class="pairing-alert" role="status">
+      <span class="pairing-alert-content">
+        <span>{{
+          t("remoteAccess.pendingNotice", {
+            device: visiblePendingPairing.deviceLabel,
+          })
+        }}</span>
+        <RouterLink
+          :to="{ name: 'preferences', hash: '#settings-remote-auth' }"
+          @click="reviewLocalAccess"
+          >{{ t("remoteAccess.review") }}</RouterLink
+        >
+      </span>
+      <button
+        type="button"
+        class="icon-button pairing-alert-close"
+        :aria-label="t('remoteAccess.dismissPendingNotice')"
+        :title="t('remoteAccess.dismissPendingNotice')"
+        @click="dismissPendingPairing(visiblePendingPairing.requestId)"
       >
+        <AppIcon name="close" />
+      </button>
     </div>
     <div
       v-if="preferences.error && currentRoute.name === 'preferences'"
@@ -137,6 +141,7 @@
   import { provideDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import { resolveAppMenuHostSwitchAction } from "@/domains/remote/hostSwitchEntry";
   import { closeInstanceSwitcher } from "@/domains/remote/instanceSwitcher";
+  import { usePendingPairingAlert } from "@/domains/remote/pendingPairingAlert";
   import {
     resolveGateDeviceLabel,
     resolveLanDeviceLabel,
@@ -186,6 +191,11 @@
   const activity = useNavigationActivity();
   const remote = useRemoteContext();
   const remoteAccess = useRemoteAccessBridge();
+  const { visiblePairing: visiblePendingPairing, dismiss: dismissPendingPairing } =
+    usePendingPairingAlert(
+      remoteAccess.available,
+      computed(() => remoteAccess.snapshot.value?.pendingPairings),
+    );
   const mounted = ref(false);
   const desktopShell = ref(isDesktopShell());
   const mobileQuery = window.matchMedia("(max-width: 720px)");
@@ -554,17 +564,35 @@
   }
   .pairing-alert {
     display: flex;
-    flex-wrap: wrap;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: space-between;
     gap: 12px;
-    padding: 10px 16px;
+    padding: 8px 16px;
     border-bottom: 1px solid hsl(var(--warning) / 0.4);
     background: hsl(var(--warning) / 0.18);
     color: hsl(var(--foreground));
+  }
+  .pairing-alert-content {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
   }
   .pairing-alert a {
     color: hsl(var(--primary));
     font-weight: 500;
     text-decoration: none;
+  }
+  .pairing-alert-close {
+    flex: none;
+    color: hsl(var(--muted-foreground));
+  }
+  .pairing-alert-close:hover:not(:disabled) {
+    background: hsl(var(--warning) / 0.22);
+    color: hsl(var(--foreground));
   }
   .mobile-splash-overlay {
     position: fixed;

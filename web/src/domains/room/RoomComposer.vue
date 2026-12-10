@@ -975,10 +975,10 @@
     max-height: 320px;
     overflow-y: auto;
     border: 1px solid hsl(var(--border));
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: hsl(var(--popover));
     color: hsl(var(--popover-foreground));
-    box-shadow: 0 6px 20px hsl(var(--foreground) / 0.1);
+    box-shadow: var(--shadow-md);
   }
   .capability-picker.member-picker {
     width: min(100%, 240px);
