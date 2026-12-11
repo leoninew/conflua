@@ -475,7 +475,7 @@
       color: hsl(var(--warning));
       font-size: var(--font-size-micro);
       line-height: var(--line-height-micro);
-      font-weight: 600;
+      font-weight: 400;
     }
     .settings-mobile-sections {
       display: flex;
@@ -507,7 +507,6 @@
     }
     .settings-mobile-section-chip[aria-current="location"] {
       color: hsl(var(--foreground));
-      font-weight: 600;
     }
     .settings-layout {
       grid-template-columns: minmax(0, 1fr);

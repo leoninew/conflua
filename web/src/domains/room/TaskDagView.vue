@@ -1319,7 +1319,7 @@
     flex: none;
     color: hsl(var(--muted-foreground));
     font-family: ui-monospace, monospace;
-    font-weight: 600;
+    font-weight: 400;
   }
 
   .task-dag-parent {

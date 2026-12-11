@@ -617,7 +617,7 @@
   color: hsl(var(--muted-foreground));
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
-  font-weight: 600;
+  font-weight: 400;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -1812,7 +1812,7 @@
   color: hsl(var(--muted-foreground));
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
-  font-weight: 600;
+  font-weight: 400;
   white-space: nowrap;
   cursor: pointer;
 }

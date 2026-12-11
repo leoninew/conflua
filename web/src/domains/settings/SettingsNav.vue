@@ -116,7 +116,7 @@
     color: hsl(var(--warning));
     font-size: var(--font-size-micro);
     line-height: var(--line-height-micro);
-    font-weight: 600;
+    font-weight: 400;
     font-variant-numeric: tabular-nums;
   }
   .settings-index-hint {

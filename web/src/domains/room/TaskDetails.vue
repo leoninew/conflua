@@ -187,7 +187,7 @@
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
-    font-weight: 600;
+    font-weight: 400;
     white-space: nowrap;
   }
   .task-detail-title {

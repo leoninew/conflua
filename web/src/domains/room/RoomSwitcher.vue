@@ -670,12 +670,9 @@
     color: inherit;
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
-    font-weight: 500;
+    font-weight: 400;
     text-align: left;
     cursor: inherit;
-  }
-  .project-tab-item.is-current .project-tab-select {
-    font-weight: 600;
   }
   .project-tab-select:focus-visible {
     outline: 2px solid hsl(var(--primary));
