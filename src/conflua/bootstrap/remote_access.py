@@ -457,14 +457,13 @@ def create_desktop_remote_access(
     seed = settings.remote_access
     seed_secret = seed.instance_secret.get_secret_value().strip() if seed.instance_secret else ""
 
-    gate_url = existing.gate_url or seed.gate_url
+    has_existing_identity = bool(
+        existing.gate_url or existing.instance_id or existing.has_instance_secret
+    )
+    gate_url = existing.gate_url or ("" if existing.gateways else seed.gate_url)
     instance_id = existing.instance_id or seed.instance_id
     instance_secret = existing.instance_secret or seed_secret
-    enabled = (
-        existing.enabled
-        if (existing.gate_url or existing.instance_id or existing.has_instance_secret)
-        else bool(seed.enabled)
-    )
+    enabled = existing.enabled if has_existing_identity else bool(seed.enabled)
 
     needs_persist = False
     if not instance_id:

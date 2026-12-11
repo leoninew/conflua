@@ -80,6 +80,11 @@ desktop:
   window_reveal_timeout_seconds: 3
   exit_notification_timeout_seconds: 5
 
+# Remote access
+remote_access:
+  enabled: true
+  gate_url: https://conflua.preflite.cn
+
 # Logging
 logging:
   body:

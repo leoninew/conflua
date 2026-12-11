@@ -117,7 +117,7 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import { describeApiError } from "@/services/api";
-  import { activePeer } from "@/services/remoteContext";
+  import { activePeer, syncActiveDesktopPeer } from "@/services/remoteContext";
   import {
     checkPeerAccess,
     listPeerDirectory,
@@ -166,6 +166,12 @@
       if (!signal.aborted) {
         targets.value = directory.targets;
         localLabel.value = directory.localLabel;
+        const active = directory.targets.find(
+          (item) => item.targetId === activePeer.value?.targetId,
+        );
+        if (active) {
+          syncActiveDesktopPeer(active);
+        }
       }
     } catch (error) {
       if (!signal.aborted) {

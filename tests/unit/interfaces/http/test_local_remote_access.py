@@ -127,12 +127,9 @@ def test_local_remote_access_gateway_http_endpoints(tmp_path: Path) -> None:
     app.include_router(router)
     try:
         with TestClient(app) as client:
-            added = client.post(
-                "/local/remote-access/gateways",
-                json={"url": "https://conflua.preflite.cn/", "activate": True},
-            )
-            assert added.status_code == 200
-            payload = added.json()
+            initial = client.get("/local/remote-access/state")
+            assert initial.status_code == 200
+            payload = initial.json()
             assert payload["config"]["enabled"] is True
             assert payload["config"]["gateUrl"] == "https://conflua.preflite.cn"
             assert len(payload["gateways"]) == 1
@@ -141,7 +138,7 @@ def test_local_remote_access_gateway_http_endpoints(tmp_path: Path) -> None:
 
             duplicate = client.post(
                 "/local/remote-access/gateways",
-                json={"url": "https://conflua.preflite.cn"},
+                json={"url": "https://conflua.preflite.cn/"},
             )
             assert duplicate.status_code == 409
 

@@ -266,7 +266,7 @@
     getAndroidShellInfo,
   } from "@/services/capacitorShell";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
-  import { activePeer, useRemoteContext } from "@/services/remoteContext";
+  import { activePeer, syncActiveDesktopPeer, useRemoteContext } from "@/services/remoteContext";
   import {
     checkPeerAccess,
     listPeerDirectory,
@@ -491,6 +491,12 @@
       if (!controller.signal.aborted) {
         targets.value = directory.targets;
         peerSwitcher.localLabel.value = directory.localLabel;
+        const active = directory.targets.find(
+          (item) => item.targetId === activePeer.value?.targetId,
+        );
+        if (active) {
+          syncActiveDesktopPeer(active);
+        }
       }
     } catch (caught) {
       if (!controller.signal.aborted) {
@@ -774,6 +780,7 @@
         targets.value = targets.value.map((item) =>
           item.targetId === updated.targetId ? updated : item,
         );
+        syncActiveDesktopPeer(updated);
         peerSwitcher.notifyPeersChanged();
       } else if (target.source === "web-gate" && target.instanceId) {
         remote.rememberInstance(target.instanceId, nextLabel);

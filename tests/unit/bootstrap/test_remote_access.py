@@ -22,10 +22,17 @@ from conflua.infrastructure.remote_access.lan_network import LanInterface
 def test_remote_access_settings_map_to_app_config(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.delenv("CONFLUA_PROFILE", raising=False)
     monkeypatch.delenv("CONFLUA_REMOTE_ACCESS__VISIBLE", raising=False)
+    monkeypatch.delenv("CONFLUA_REMOTE_ACCESS__ENABLED", raising=False)
+    monkeypatch.delenv("CONFLUA_REMOTE_ACCESS__GATE_URL", raising=False)
     load_settings.cache_clear()
     default_settings = load_settings()
     assert default_settings.remote_access.visible is False
-    assert default_settings.to_app_config().remote_access.visible is False
+    assert default_settings.remote_access.enabled is True
+    assert default_settings.remote_access.gate_url == "https://conflua.preflite.cn"
+    default_app_config = default_settings.to_app_config()
+    assert default_app_config.remote_access.visible is False
+    assert default_app_config.remote_access.enabled is True
+    assert default_app_config.remote_access.gate_url == "https://conflua.preflite.cn"
 
     monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__VISIBLE", "true")
     monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__ENABLED", "true")
@@ -81,6 +88,10 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
         assert INSTANCE_ID_PATTERN.fullmatch(auto_instance_id) is not None
         assert "-" in auto_instance_id
         assert len(auto_instance_id.rsplit("-", 1)[1]) == 8
+        assert len(initial["gateways"]) == 1
+        default_gateway = initial["gateways"][0]
+        assert default_gateway["label"] == "conflua.preflite.cn"
+        assert default_gateway["url"] == "https://conflua.preflite.cn"
         assert initial == {
             "lan": {
                 "enabled": False,
@@ -105,13 +116,13 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
                 ],
             },
             "config": {
-                "enabled": False,
-                "gateUrl": "",
+                "enabled": True,
+                "gateUrl": "https://conflua.preflite.cn",
                 "instanceId": auto_instance_id,
                 "hasInstanceSecret": True,
-                "pairingUrl": None,
+                "pairingUrl": f"https://conflua.preflite.cn/remote/pair?instance={auto_instance_id}",
             },
-            "gateways": [],
+            "gateways": [default_gateway],
             "connectionStatus": "disabled",
             "lastError": None,
             "connectedAt": None,
@@ -163,22 +174,32 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
         assert cleared["config"]["enabled"] is False
         assert cleared["config"]["gateUrl"] == ""
         assert cleared["config"]["pairingUrl"] is None
-        assert [gw["url"] for gw in cleared["gateways"]] == ["http://192.168.1.5:8443"]
+        assert [gw["url"] for gw in cleared["gateways"]] == [
+            "https://conflua.preflite.cn",
+            "http://192.168.1.5:8443",
+        ]
 
         # PyWebView single-argument gateway methods manage saved gateways cleanly
         added_gw = bridge.remote_access_add_gateway(
-            {"url": "https://conflua.preflite.cn/", "label": "Default", "activate": False}
+            {"url": "https://gate-extra.example/", "label": "Extra", "activate": False}
         )
-        assert [gw["label"] for gw in added_gw["gateways"]] == ["192.168.1.5:8443", "Default"]
-        gw_id = added_gw["gateways"][1]["id"]
+        assert [gw["label"] for gw in added_gw["gateways"]] == [
+            "conflua.preflite.cn",
+            "192.168.1.5:8443",
+            "Extra",
+        ]
+        gw_id = added_gw["gateways"][2]["id"]
         renamed_gw = bridge.remote_access_update_gateway({"gatewayId": gw_id, "label": "Main Gate"})
-        assert renamed_gw["gateways"][1]["label"] == "Main Gate"
+        assert renamed_gw["gateways"][2]["label"] == "Main Gate"
         selected_gw = bridge.remote_access_select_gateway(gw_id)
         assert selected_gw["config"]["enabled"] is True
-        assert selected_gw["config"]["gateUrl"] == "https://conflua.preflite.cn"
+        assert selected_gw["config"]["gateUrl"] == "https://gate-extra.example"
         bridge.remote_access_set_enabled(False)
         deleted_gw = bridge.remote_access_delete_gateway(gw_id)
-        assert [gw["url"] for gw in deleted_gw["gateways"]] == ["http://192.168.1.5:8443"]
+        assert [gw["url"] for gw in deleted_gw["gateways"]] == [
+            "https://conflua.preflite.cn",
+            "http://192.168.1.5:8443",
+        ]
 
         saved = bridge.remote_access_save_config(
             {
@@ -342,3 +363,45 @@ def test_desktop_remote_access_bridge_caches_lan_interfaces_with_ttl_and_refresh
     finally:
         bridge.close()
         runtime.close()
+
+
+def test_create_desktop_remote_access_preserves_disabled_and_deleted_default_gateway(
+    tmp_path: Path,
+) -> None:
+    settings = load_settings()
+    first = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=tmp_path,
+        settings=settings,
+    )
+    try:
+        initial = first.bridge.remote_access_get_state()
+        assert initial["config"]["enabled"] is True
+        assert initial["config"]["gateUrl"] == "https://conflua.preflite.cn"
+        default_id = initial["gateways"][0]["id"]
+
+        first.bridge.remote_access_add_gateway(
+            {"url": "https://custom.gate.example", "label": "Custom", "activate": False}
+        )
+        first.bridge.remote_access_set_enabled(False)
+        after_delete = first.bridge.remote_access_delete_gateway(default_id)
+        assert after_delete["config"]["enabled"] is False
+        assert after_delete["config"]["gateUrl"] == ""
+        assert [gw["url"] for gw in after_delete["gateways"]] == ["https://custom.gate.example"]
+    finally:
+        first.close()
+
+    restarted = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=tmp_path,
+        settings=settings,
+    )
+    try:
+        state = restarted.bridge.remote_access_get_state()
+        assert state["config"]["enabled"] is False
+        assert state["config"]["gateUrl"] == ""
+        assert [gw["url"] for gw in state["gateways"]] == ["https://custom.gate.example"]
+    finally:
+        restarted.close()

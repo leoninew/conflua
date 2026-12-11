@@ -32,8 +32,12 @@ def test_desktop_starts_plugin_sync_only_when_frozen(
     frozen: bool, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     (tmp_path / "index.html").touch()
-    settings = load_settings().model_copy(
-        update={"static": load_settings().static.model_copy(update={"directory": tmp_path})}
+    base_settings = load_settings()
+    settings = base_settings.model_copy(
+        update={
+            "static": base_settings.static.model_copy(update={"directory": tmp_path}),
+            "remote_access": base_settings.remote_access.model_copy(update={"enabled": False}),
+        }
     )
     preferences = Mock()
     start_sync = Mock()
@@ -287,8 +291,12 @@ def test_desktop_creates_hidden_window_and_reveals_once_on_loaded(
     tmp_path: Path, monkeypatch: MonkeyPatch, theme: str, expected_bg: str
 ) -> None:
     (tmp_path / "index.html").touch()
-    settings = load_settings().model_copy(
-        update={"static": load_settings().static.model_copy(update={"directory": tmp_path})}
+    base_settings = load_settings()
+    settings = base_settings.model_copy(
+        update={
+            "static": base_settings.static.model_copy(update={"directory": tmp_path}),
+            "remote_access": base_settings.remote_access.model_copy(update={"enabled": False}),
+        }
     )
     preferences = Mock()
     preferences.get.return_value.theme = theme

@@ -95,6 +95,33 @@ export function selectDesktopPeer(target: RemotePeerTargetView | undefined): voi
   }
 }
 
+export function syncActiveDesktopPeer(target: RemotePeerTargetView): boolean {
+  const current = desktopPeer.value;
+  if (!current || current.targetId !== target.targetId) {
+    return false;
+  }
+  if (
+    current.label === target.label &&
+    current.mode === target.mode &&
+    current.baseUrl === target.baseUrl &&
+    current.instanceId === target.instanceId &&
+    current.grantId === target.grantId &&
+    current.hasGrant === target.hasGrant &&
+    current.status === target.status &&
+    current.createdAt === target.createdAt &&
+    current.updatedAt === target.updatedAt &&
+    current.lastUsedAt === target.lastUsedAt
+  ) {
+    return false;
+  }
+  if (current.status !== target.status) {
+    selectDesktopPeer(target);
+    return true;
+  }
+  desktopPeer.value = target;
+  return true;
+}
+
 export function captureRemoteTarget(): RemoteRevocationTarget {
   return {
     peerId: activePeerId.value,
