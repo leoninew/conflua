@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Protocol
+from typing import Literal, Protocol
 
 from conflua.application.dto.remote_peers import (
     AccessState,
@@ -12,15 +12,27 @@ from conflua.application.dto.remote_peers import (
     PeerStatus,
     RemotePeerTarget,
     RemotePeerTargetView,
+    resolve_existing_device_label,
 )
+
+LAN_CREATE_PROBE_TIMEOUT_SECONDS = 2.5
 
 
 class PeerStore(Protocol):
     def list_peers(self) -> list[RemotePeerTarget]: ...
+    def list_peers_by_instance(self, instance_id: str) -> list[RemotePeerTarget]: ...
     def get_peer(self, target_id: str) -> RemotePeerTarget: ...
-    def create_peer(self, request: CreatePeerRequest) -> RemotePeerTarget: ...
+    def upsert_peer(
+        self,
+        request: CreatePeerRequest,
+        *,
+        probed_instance_id: str = "",
+        remote_label: str | None = None,
+    ) -> RemotePeerTarget: ...
     def rename_peer(self, target_id: str, label: str) -> RemotePeerTarget: ...
-    def delete_peer(self, target_id: str) -> None: ...
+    def delete_peer_scope(
+        self, target_id: str, scope: Literal["endpoint", "device"] = "endpoint"
+    ) -> list[str]: ...
     def save_peer_access(
         self,
         previous: RemotePeerTarget,
@@ -34,7 +46,9 @@ class PeerStore(Protocol):
 
 
 class PeerClient(Protocol):
-    async def check_access(self, target: RemotePeerTarget) -> tuple[AccessState, str]: ...
+    async def probe_access(
+        self, target: RemotePeerTarget, *, timeout_seconds: float | None = None
+    ) -> tuple[AccessState, str, str | None]: ...
     async def create_pairing(
         self, target: RemotePeerTarget, device_label: str
     ) -> PeerPairingTicket: ...
@@ -56,17 +70,56 @@ class RemotePeerService:
     def get_target(self, target_id: str) -> RemotePeerTarget:
         return self._store.get_peer(target_id)
 
-    def create_target(self, request: CreatePeerRequest) -> RemotePeerTargetView:
-        return RemotePeerTargetView.from_target(self._store.create_peer(request))
+    async def _probe_lan_for_create(self, base_url: str, label: str) -> tuple[str, str | None]:
+        probe_target = RemotePeerTarget(
+            target_id="",
+            label=label,
+            mode="lan",
+            base_url=base_url,
+            instance_id="",
+            grant_id=None,
+            grant_token=None,
+            status="unpaired",
+            created_at="",
+            updated_at="",
+            last_used_at=None,
+        )
+        try:
+            state, instance, remote_label = await self._client.probe_access(
+                probe_target, timeout_seconds=LAN_CREATE_PROBE_TIMEOUT_SECONDS
+            )
+        except (PeerError, TimeoutError, OSError):
+            return "", None
+        if state == "offline" or not instance:
+            return "", None
+        return instance, remote_label
+
+    async def create_target(self, request: CreatePeerRequest) -> RemotePeerTargetView:
+        probed_instance_id = ""
+        remote_label: str | None = None
+        if request.mode == "lan" and not request.instance_id:
+            probed_instance_id, remote_label = await self._probe_lan_for_create(
+                request.base_url, request.label
+            )
+        target = await asyncio.to_thread(
+            self._store.upsert_peer,
+            request,
+            probed_instance_id=probed_instance_id,
+            remote_label=remote_label,
+        )
+        return RemotePeerTargetView.from_target(target)
 
     def rename(self, target_id: str, label: str) -> RemotePeerTargetView:
         if not label.strip():
             raise PeerError(400, "invalid_peer_label")
         return RemotePeerTargetView.from_target(self._store.rename_peer(target_id, label.strip()))
 
-    async def delete(self, target_id: str) -> None:
-        await asyncio.to_thread(self._store.delete_peer, target_id)
-        self._client.clear(target_id)
+    async def delete(
+        self, target_id: str, *, scope: Literal["endpoint", "device"] = "endpoint"
+    ) -> None:
+        cleared_ids = await asyncio.to_thread(self._store.delete_peer_scope, target_id, scope)
+        for cleared_id in cleared_ids:
+            self._client.clear(cleared_id)
 
     def mark_revoked(self, target: RemotePeerTarget) -> RemotePeerTarget:
         return self._store.save_peer_access(
@@ -75,23 +128,22 @@ class RemotePeerService:
 
     async def check_access(self, target_id: str) -> tuple[AccessState, RemotePeerTargetView]:
         target = await asyncio.to_thread(self.get_target, target_id)
-        probe = getattr(self._client, "probe_access", None)
-        if callable(probe):
-            state, instance, remote_label = await probe(target)
-        else:
-            state, instance = await self._client.check_access(target)
-            remote_label = None
+        state, instance, remote_label = await self._client.probe_access(target)
         if state == "unpaired" and (target.grant_token or target.status == "revoked"):
             state = "revoked"
-        auto_label = (
-            remote_label
-            if state != "offline"
-            and target.mode == "lan"
-            and target.label == target.base_url
-            and remote_label
-            and remote_label != target.label
-            else None
-        )
+        auto_label: str | None = None
+        if state != "offline" and target.mode == "lan" and target.label == target.base_url:
+            inherited = (
+                resolve_existing_device_label(
+                    await asyncio.to_thread(self._store.list_peers_by_instance, instance),
+                    exclude_target_id=target.target_id,
+                )
+                if instance
+                else None
+            )
+            candidate_label = inherited or remote_label
+            if candidate_label and candidate_label != target.label:
+                auto_label = candidate_label
         if state != "offline" and (
             state != target.status
             or instance != target.instance_id

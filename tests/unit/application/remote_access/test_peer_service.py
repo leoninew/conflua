@@ -1,9 +1,12 @@
+import asyncio
 from contextlib import closing
 from dataclasses import asdict
 from ipaddress import IPv6Address
 from pathlib import Path
+from unittest.mock import Mock
 from urllib.parse import urlsplit
 
+import httpx2 as httpx
 import pytest
 
 from conflua.application.dto.remote_peers import CreatePeerRequest, PeerError, RemotePeerTargetView
@@ -124,3 +127,107 @@ def test_restart_secret_boundary_and_stale_revocation(tmp_path: Path) -> None:
         with pytest.raises(PeerError, match="peer_credentials_changed"):
             service.mark_revoked(first)
         assert service.mark_revoked(saved).grant_token is None
+
+
+def test_device_aggregation_probe_dedup_rename_and_scope_delete(tmp_path: Path) -> None:
+    assert CreatePeerRequest("lan", "http://pc.local").has_explicit_label is False
+    assert CreatePeerRequest("lan", "http://pc.local", label="  My PC  ").has_explicit_label is True
+
+    upstream_online = True
+    lan_host_label = "Host-B"
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        if not upstream_online:
+            raise httpx.ConnectError("offline", request=request)
+        if request.url.path == "/lan/access":
+            return httpx.Response(
+                200,
+                json={"state": "unpaired", "instanceId": "inst-pc-1", "label": lan_host_label},
+            )
+        pytest.fail(f"Unexpected path: {request.url.path}")
+
+    async def scenario() -> None:
+        nonlocal upstream_online, lan_host_label
+        with closing(SqliteRemoteAccessStore(tmp_path / "remote_access.db")) as store:
+            client = RemotePeerClient(transport=httpx.MockTransport(transport_handler))
+            clear_spy = Mock(wraps=client.clear)
+            client.clear = clear_spy  # type: ignore[method-assign]
+            service = RemotePeerService(store, client)
+
+            # 1) Offline LAN target saves without blocking, with instanceId == ""
+            upstream_online = False
+            offline_lan = await service.create_target(
+                CreatePeerRequest("lan", "http://192.168.1.10:9080")
+            )
+            assert offline_lan.instanceId == ""
+            assert offline_lan.status == "unpaired"
+            assert offline_lan.label == "http://192.168.1.10:9080"
+
+            # 2) Gate channel added for same PC with custom name
+            gate_ep = await service.create_target(
+                CreatePeerRequest("gate", "https://gate.example", "inst-pc-1", "Studio PC")
+            )
+            assert gate_ep.label == "Studio PC"
+
+            # 3) Idempotent Gate creation reuses same targetId; explicit label updates it
+            gate_dup = await service.create_target(
+                CreatePeerRequest("gate", "https://gate.example", "inst-pc-1")
+            )
+            assert gate_dup.targetId == gate_ep.targetId
+            assert gate_dup.label == "Studio PC"
+
+            # 4) Offline LAN comes online during check_access:
+            # inherits existing device name ("Studio PC") over remote_label ("Host-B")
+            upstream_online = True
+            state, checked_lan = await service.check_access(offline_lan.targetId)
+            assert state == "unpaired"
+            assert checked_lan.instanceId == "inst-pc-1"
+            assert checked_lan.label == "Studio PC"
+
+            # 5) Second LAN URL for same PC added without label while online
+            # inherits existing "Studio PC"
+            lan_second = await service.create_target(
+                CreatePeerRequest("lan", "http://studio.local:9080")
+            )
+            assert lan_second.targetId != checked_lan.targetId
+            assert lan_second.instanceId == "inst-pc-1"
+            assert lan_second.label == "Studio PC"
+
+            # 6) Explicit label on idempotent re-add syncs all channels of same instance_id
+            lan_readd = await service.create_target(
+                CreatePeerRequest("lan", "http://studio.local:9080", label="Renamed Studio")
+            )
+            assert lan_readd.targetId == lan_second.targetId
+            assert all(t.label == "Renamed Studio" for t in service.list_targets())
+
+            # 7) PATCH rename atomically updates all channels sharing instance_id
+            renamed = service.rename(gate_ep.targetId, "Main Workstation")
+            assert renamed.label == "Main Workstation"
+            assert all(t.label == "Main Workstation" for t in service.list_targets())
+
+            # 8) scope=endpoint removes only one channel
+            await service.delete(lan_second.targetId, scope="endpoint")
+            clear_spy.assert_called_once_with(lan_second.targetId)
+            remaining = service.list_targets()
+            assert {t.targetId for t in remaining} == {offline_lan.targetId, gate_ep.targetId}
+
+            # 9) scope=device removes all remaining channels of inst-pc-1 and clears sessions
+            clear_spy.reset_mock()
+            await service.delete(gate_ep.targetId, scope="device")
+            assert service.list_targets() == []
+            assert {call.args[0] for call in clear_spy.call_args_list} == {
+                offline_lan.targetId,
+                gate_ep.targetId,
+            }
+
+            # 10) Brand new PC LAN channel with no sibling adopts probed remote_label
+            lan_host_label = "Render-Node"
+            standalone = await service.create_target(
+                CreatePeerRequest("lan", "http://10.0.0.5:9080")
+            )
+            assert standalone.instanceId == "inst-pc-1"
+            assert standalone.label == "Render-Node"
+            await service.delete(standalone.targetId, scope="device")
+            assert service.list_targets() == []
+
+    asyncio.run(scenario())

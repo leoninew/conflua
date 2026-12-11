@@ -34,11 +34,12 @@ def test_lan_approval_claim_access_and_revocation(tmp_path: Path) -> None:
             client = RemotePeerClient(transport=httpx.ASGITransport(app=gate))
             peers = RemotePeerService(local, client)
             try:
-                target = peers.create_target(CreatePeerRequest("lan", "http://pc.local"))
-                assert target.label == "http://pc.local"
-                custom = peers.create_target(
+                target = await peers.create_target(CreatePeerRequest("lan", "http://pc.local"))
+                assert target.instanceId == server.get_config().instance_id
+                custom = await peers.create_target(
                     CreatePeerRequest("lan", "http://pc.local", label="Custom PC")
                 )
+                assert custom.targetId == target.targetId
                 _, custom_view = await peers.check_access(custom.targetId)
                 assert custom_view.label == "Custom PC"
                 ticket = await peers.create_pairing(target.targetId, "PC-A")
@@ -110,8 +111,10 @@ def test_gate_cookies_isolated_by_target_and_ticket(tmp_path: Path) -> None:
             client = RemotePeerClient(transport=httpx.MockTransport(reply), max_sessions=2)
             peers = RemotePeerService(store, client)
             first, second = [
-                peers.create_target(
-                    CreatePeerRequest("gate", "https://gate.example", label)
+                (
+                    await peers.create_target(
+                        CreatePeerRequest("gate", "https://gate.example", label)
+                    )
                 ).targetId
                 for label in ("pc-01", "pc-02")
             ]
@@ -161,5 +164,37 @@ def test_redirects_and_expiry(tmp_path: Path) -> None:
                 await client.claim_pairing(target, "ticket")
             await client.create_pairing(target, "PC-A")
             client.clear()
+
+    asyncio.run(scenario())
+
+
+def test_probe_access_uses_mode_and_explicit_short_timeouts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded_timeouts: list[float] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"state": "unpaired", "instanceId": "peer-1"})
+
+    orig_timeout = asyncio.timeout
+
+    def spy_timeout(delay: float | None) -> asyncio.Timeout:
+        if delay is not None:
+            recorded_timeouts.append(delay)
+        return orig_timeout(delay)
+
+    monkeypatch.setattr(
+        "conflua.infrastructure.remote_access.peer_client.asyncio.timeout", spy_timeout
+    )
+
+    async def scenario() -> None:
+        with closing(SqliteRemoteAccessStore(tmp_path / "remote.db")) as store:
+            client = RemotePeerClient(transport=httpx.MockTransport(reply))
+            lan = store.create_peer(CreatePeerRequest("lan", "http://pc.local"))
+            gate = store.create_peer(CreatePeerRequest("gate", "https://gate.example", "peer-1"))
+            await client.probe_access(lan)
+            await client.probe_access(gate)
+            await client.probe_access(lan, timeout_seconds=2.5)
+            assert recorded_timeouts == [3.0, 8.0, 2.5]
 
     asyncio.run(scenario())

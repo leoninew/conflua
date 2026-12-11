@@ -81,6 +81,7 @@ class CreatePeerRequest:
     base_url: str
     instance_id: str = ""
     label: str = ""
+    has_explicit_label: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
         if (self.mode == "gate" or self.instance_id) and not INSTANCE_ID_PATTERN.fullmatch(
@@ -88,8 +89,10 @@ class CreatePeerRequest:
         ):
             raise PeerError(400, "invalid_peer_instance")
         object.__setattr__(self, "base_url", normalize_peer_origin(self.mode, self.base_url))
+        explicit = self.label.strip()
+        object.__setattr__(self, "has_explicit_label", bool(explicit))
         fallback_label = self.instance_id if self.mode == "gate" else self.base_url
-        object.__setattr__(self, "label", self.label.strip() or fallback_label)
+        object.__setattr__(self, "label", explicit or fallback_label)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -152,3 +155,15 @@ class PeerGrant:
     instance_id: str
     grant_id: str
     token: str = field(repr=False)
+
+
+def resolve_existing_device_label(
+    peers: list[RemotePeerTarget], *, exclude_target_id: str | None = None
+) -> str | None:
+    candidates = [peer for peer in peers if peer.target_id != exclude_target_id]
+    if not candidates:
+        return None
+    for peer in candidates:
+        if peer.label and peer.label not in {peer.base_url, peer.instance_id}:
+            return peer.label
+    return candidates[0].label or None

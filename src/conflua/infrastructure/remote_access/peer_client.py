@@ -20,6 +20,9 @@ from conflua.application.dto.remote_peers import (
 
 _SEGMENT = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 _TOKEN = re.compile(r"[a-zA-Z0-9_.~+/=-]{1,2048}")
+LAN_ACCESS_TIMEOUT_SECONDS = 3.0
+GATE_ACCESS_TIMEOUT_SECONDS = 8.0
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 15.0
 
 
 def _text(body: dict[str, object], key: str, pattern: re.Pattern[str]) -> str:
@@ -93,6 +96,7 @@ class RemotePeerClient:
         claim: bool = False,
         access: bool = False,
         payload: dict[str, str] | None = None,
+        timeout_seconds: float | None = None,
     ) -> tuple[dict[str, object], httpx.Cookies]:
         headers = {"Origin": target.base_url, "Accept-Encoding": "identity"}
         cookies = httpx.Cookies(session.cookies if session else None)
@@ -108,15 +112,18 @@ class RemotePeerClient:
             if claim:
                 headers["X-Conflua-Claim-Format"] = "token"
         url = f"{target.base_url}/{target.mode}/{path}"
+        effective_timeout = (
+            timeout_seconds if timeout_seconds is not None else DEFAULT_REQUEST_TIMEOUT_SECONDS
+        )
         try:
             async with (
-                asyncio.timeout(15),
+                asyncio.timeout(effective_timeout),
                 httpx.AsyncClient(
                     cookies=cookies,
                     transport=self._transport,
                     follow_redirects=False,
                     trust_env=False,
-                    timeout=10,
+                    timeout=min(effective_timeout, 10.0),
                 ) as client,
                 client.stream(method, url, headers=headers, json=payload) as response,
             ):
@@ -142,9 +149,20 @@ class RemotePeerClient:
         except (ValueError, RecursionError):
             raise PeerError(502, "invalid_peer_response") from None
 
-    async def probe_access(self, target: RemotePeerTarget) -> tuple[AccessState, str, str | None]:
+    async def probe_access(
+        self, target: RemotePeerTarget, *, timeout_seconds: float | None = None
+    ) -> tuple[AccessState, str, str | None]:
+        effective_timeout = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else (
+                LAN_ACCESS_TIMEOUT_SECONDS if target.mode == "lan" else GATE_ACCESS_TIMEOUT_SECONDS
+            )
+        )
         try:
-            body, _ = await self._request(target, "GET", "access", access=True)
+            body, _ = await self._request(
+                target, "GET", "access", access=True, timeout_seconds=effective_timeout
+            )
         except PeerError as error:
             if error.status in {404, 502, 503}:
                 return "offline", target.instance_id, None

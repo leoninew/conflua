@@ -216,3 +216,74 @@ def test_safe_methods_validate_present_origin(tmp_path: Path, method: str, path:
         ):
             headers = [("Origin", origin) for origin in origins]
             assert client.request(method, path, headers=headers).status_code == 403
+
+
+def test_http_create_rename_and_delete_scope_aggregation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    online = False
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        if not online:
+            raise httpx.ConnectError("offline", request=request)
+        if request.method == "GET" and request.url.path == "/lan/access":
+            return httpx.Response(
+                200,
+                json={"state": "unpaired", "instanceId": "work-pc-9", "label": "Workstation-9"},
+            )
+        pytest.fail(f"Unexpected upstream request: {request.method} {request.url.path}")
+
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.RemotePeerClient",
+        lambda: RemotePeerClient(transport=httpx.MockTransport(upstream)),
+    )
+    app = FastAPI()
+    mount_remote_peers(app, tmp_path)
+    register_exception_handlers(app)
+
+    with TestClient(app, headers={"Origin": "http://localhost:9000"}) as client:
+        # Offline LAN add succeeds immediately with 201 and empty instanceId
+        offline_resp = client.post(
+            ROOT, json={"mode": "lan", "baseUrl": "http://192.168.10.2:9080"}
+        )
+        assert offline_resp.status_code == 201
+        offline_target = offline_resp.json()
+        assert offline_target["instanceId"] == ""
+        assert offline_target["status"] == "unpaired"
+        assert offline_target["label"] == "http://192.168.10.2:9080"
+
+        # Online LAN add dedups and fills instanceId + hostname
+        online = True
+        dedup_resp = client.post(ROOT, json={"mode": "lan", "baseUrl": "http://192.168.10.2:9080"})
+        assert dedup_resp.status_code == 201
+        dedup_target = dedup_resp.json()
+        assert dedup_target["targetId"] == offline_target["targetId"]
+        assert dedup_target["instanceId"] == "work-pc-9"
+        assert dedup_target["label"] == "Workstation-9"
+
+        # Add Gate channel for same instanceId without label -> inherits "Workstation-9"
+        gate_resp = client.post(
+            ROOT,
+            json={
+                "mode": "gate",
+                "baseUrl": "https://gate.example",
+                "instanceId": "work-pc-9",
+            },
+        )
+        assert gate_resp.status_code == 201
+        gate_target = gate_resp.json()
+        assert gate_target["label"] == "Workstation-9"
+
+        # PATCH renames both endpoints in one shot
+        patch_resp = client.patch(
+            f"{ROOT}/{gate_target['targetId']}", json={"label": "Lab Desktop"}
+        )
+        assert patch_resp.status_code == 200
+        assert all(t["label"] == "Lab Desktop" for t in client.get(ROOT).json()["targets"])
+
+        # Invalid scope query fails validation cleanly
+        assert client.delete(f"{ROOT}/{gate_target['targetId']}?scope=invalid").status_code == 422
+
+        # DELETE ?scope=device removes all endpoints for work-pc-9
+        assert client.delete(f"{ROOT}/{gate_target['targetId']}?scope=device").status_code == 204
+        assert client.get(ROOT).json()["targets"] == []

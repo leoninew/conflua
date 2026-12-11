@@ -90,8 +90,8 @@ def list_targets(peers: Peers) -> PeerDirectoryResponse:
 
 
 @router.post("", status_code=201)
-def create_target(body: _Create, peers: Peers) -> RemotePeerTargetView:
-    return peers.create_target(
+async def create_target(body: _Create, peers: Peers) -> RemotePeerTargetView:
+    return await peers.create_target(
         CreatePeerRequest(body.mode, body.baseUrl, body.instanceId, body.label)
     )
 
@@ -102,8 +102,12 @@ def rename_target(target_id: str, body: _Rename, peers: Peers) -> RemotePeerTarg
 
 
 @router.delete("/{target_id}", status_code=204)
-async def delete_target(target_id: str, peers: Peers) -> Response:
-    await peers.delete(target_id)
+async def delete_target(
+    target_id: str,
+    peers: Peers,
+    scope: Literal["endpoint", "device"] = "endpoint",
+) -> Response:
+    await peers.delete(target_id, scope=scope)
     return Response(status_code=204)
 
 

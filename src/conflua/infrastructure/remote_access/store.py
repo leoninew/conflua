@@ -28,6 +28,7 @@ from conflua.application.dto.remote_peers import (
     PeerError,
     PeerStatus,
     RemotePeerTarget,
+    resolve_existing_device_label,
 )
 from conflua.application.errors.remote_access import InvalidRemoteConfigError
 from conflua.infrastructure.preferences.store import FilePreferencesStore
@@ -524,41 +525,176 @@ class SqliteRemoteAccessStore:
             raise PeerError(404, "peer_not_found")
         return RemotePeerTarget(**row)
 
+    def list_peers_by_instance(self, instance_id: str) -> list[RemotePeerTarget]:
+        if not instance_id:
+            return []
+        with self._read() as conn:
+            return [
+                RemotePeerTarget(**row)
+                for row in conn.execute(
+                    "SELECT * FROM remote_peer_targets WHERE instance_id=? "
+                    "ORDER BY created_at, target_id",
+                    (instance_id,),
+                )
+            ]
+
     def create_peer(self, request: CreatePeerRequest) -> RemotePeerTarget:
+        return self.upsert_peer(request)
+
+    def upsert_peer(
+        self,
+        request: CreatePeerRequest,
+        *,
+        probed_instance_id: str = "",
+        remote_label: str | None = None,
+    ) -> RemotePeerTarget:
+        effective_instance_id = request.instance_id or probed_instance_id
         now = datetime.now(UTC).isoformat()
         with self._write() as conn:
-            row = conn.execute(
+            if request.mode == "lan":
+                existing_row = conn.execute(
+                    "SELECT * FROM remote_peer_targets WHERE mode='lan' AND base_url=? "
+                    "ORDER BY created_at, target_id LIMIT 1",
+                    (request.base_url,),
+                ).fetchone()
+            else:
+                existing_row = conn.execute(
+                    "SELECT * FROM remote_peer_targets "
+                    "WHERE mode='gate' AND base_url=? AND instance_id=? "
+                    "ORDER BY created_at, target_id LIMIT 1",
+                    (request.base_url, effective_instance_id),
+                ).fetchone()
+
+            if existing_row is not None:
+                existing = RemotePeerTarget(**existing_row)
+                target_id = existing.target_id
+                next_instance_id = existing.instance_id or effective_instance_id
+                siblings = (
+                    [
+                        RemotePeerTarget(**row)
+                        for row in conn.execute(
+                            "SELECT * FROM remote_peer_targets WHERE instance_id=? "
+                            "ORDER BY created_at, target_id",
+                            (next_instance_id,),
+                        )
+                    ]
+                    if next_instance_id
+                    else []
+                )
+                inherited_label = resolve_existing_device_label(
+                    siblings, exclude_target_id=target_id
+                )
+                next_label: str | None = None
+                if request.has_explicit_label:
+                    next_label = request.label
+                elif existing.label == existing.base_url:
+                    candidate = inherited_label or remote_label
+                    if candidate and candidate != existing.label:
+                        next_label = candidate
+                if next_instance_id != existing.instance_id or next_label is not None:
+                    updated_row = conn.execute(
+                        "UPDATE remote_peer_targets "
+                        "SET label=COALESCE(?, label), instance_id=?, updated_at=? "
+                        "WHERE target_id=? RETURNING *",
+                        (next_label, next_instance_id, now, target_id),
+                    ).fetchone()
+                    existing = RemotePeerTarget(**updated_row)
+                if request.has_explicit_label and next_instance_id and siblings:
+                    conn.execute(
+                        "UPDATE remote_peer_targets SET label=?, updated_at=? WHERE instance_id=?",
+                        (request.label, now, next_instance_id),
+                    )
+                    refreshed = conn.execute(
+                        "SELECT * FROM remote_peer_targets WHERE target_id=?", (target_id,)
+                    ).fetchone()
+                    return RemotePeerTarget(**refreshed)
+                return existing
+
+            siblings = (
+                [
+                    RemotePeerTarget(**row)
+                    for row in conn.execute(
+                        "SELECT * FROM remote_peer_targets WHERE instance_id=? "
+                        "ORDER BY created_at, target_id",
+                        (effective_instance_id,),
+                    )
+                ]
+                if effective_instance_id
+                else []
+            )
+            inherited_label = resolve_existing_device_label(siblings)
+            if request.has_explicit_label:
+                initial_label = request.label
+            elif inherited_label:
+                initial_label = inherited_label
+            elif request.mode == "lan" and remote_label:
+                initial_label = remote_label
+            else:
+                initial_label = request.label
+            created_row = conn.execute(
                 """INSERT INTO remote_peer_targets
                    (target_id, label, mode, base_url, instance_id, created_at, updated_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *""",
                 (
                     uuid4().hex,
-                    request.label,
+                    initial_label,
                     request.mode,
                     request.base_url,
-                    request.instance_id,
+                    effective_instance_id,
                     now,
                     now,
                 ),
             ).fetchone()
-        return RemotePeerTarget(**row)
+            created = RemotePeerTarget(**created_row)
+            if request.has_explicit_label and effective_instance_id and siblings:
+                conn.execute(
+                    "UPDATE remote_peer_targets SET label=?, updated_at=? WHERE instance_id=?",
+                    (request.label, now, effective_instance_id),
+                )
+                refreshed = conn.execute(
+                    "SELECT * FROM remote_peer_targets WHERE target_id=?", (created.target_id,)
+                ).fetchone()
+                return RemotePeerTarget(**refreshed)
+            return created
 
     def rename_peer(self, target_id: str, label: str) -> RemotePeerTarget:
+        now = datetime.now(UTC).isoformat()
         with self._write() as conn:
             row = conn.execute(
                 "UPDATE remote_peer_targets SET label=?, updated_at=? "
                 "WHERE target_id=? RETURNING *",
-                (label, datetime.now(UTC).isoformat(), target_id),
+                (label, now, target_id),
             ).fetchone()
-        if row is None:
-            raise PeerError(404, "peer_not_found")
-        return RemotePeerTarget(**row)
+            if row is None:
+                raise PeerError(404, "peer_not_found")
+            target = RemotePeerTarget(**row)
+            if target.instance_id:
+                conn.execute(
+                    "UPDATE remote_peer_targets SET label=?, updated_at=? WHERE instance_id=?",
+                    (label, now, target.instance_id),
+                )
+        return target
 
-    def delete_peer(self, target_id: str) -> None:
+    def delete_peer_scope(self, target_id: str, scope: str = "endpoint") -> list[str]:
         with self._write() as conn:
+            if scope == "device":
+                target_row = conn.execute(
+                    "SELECT instance_id FROM remote_peer_targets WHERE target_id=?",
+                    (target_id,),
+                ).fetchone()
+                if target_row is None:
+                    raise PeerError(404, "peer_not_found")
+                instance_id = str(target_row["instance_id"] or "")
+                if instance_id:
+                    rows = conn.execute(
+                        "DELETE FROM remote_peer_targets WHERE instance_id=? RETURNING target_id",
+                        (instance_id,),
+                    ).fetchall()
+                    return [str(row["target_id"]) for row in rows]
             cursor = conn.execute("DELETE FROM remote_peer_targets WHERE target_id=?", (target_id,))
             if not cursor.rowcount:
                 raise PeerError(404, "peer_not_found")
+            return [target_id]
 
     def save_peer_access(
         self,
