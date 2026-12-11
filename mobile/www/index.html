@@ -144,7 +144,8 @@
         justify-content: space-between;
         gap: 12px;
         min-height: calc(52px + env(safe-area-inset-top));
-        padding: env(safe-area-inset-top) 14px 0;
+        padding: env(safe-area-inset-top) max(14px, env(safe-area-inset-right)) 0
+          max(14px, env(safe-area-inset-left));
         background: var(--bg);
         border-bottom: 1px solid var(--border);
       }
@@ -190,7 +191,8 @@
         flex: 1 1 auto;
         width: min(100%, 560px);
         margin: 0 auto;
-        padding: 16px 14px calc(24px + env(safe-area-inset-bottom));
+        padding: 16px max(14px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom))
+          max(14px, env(safe-area-inset-left));
         display: flex;
         flex-direction: column;
         gap: 14px;
@@ -256,6 +258,12 @@
         background: var(--danger-soft);
         color: var(--danger);
         font-size: 13px;
+      }
+
+      .switch-error-banner[data-tone="info"] {
+        border-color: var(--warn-border);
+        background: var(--warn-soft);
+        color: var(--fg);
       }
 
       .switch-error-body {
@@ -366,6 +374,7 @@
       .gateway-name-row {
         display: flex;
         align-items: center;
+        flex-wrap: wrap;
         gap: 6px;
         min-width: 0;
       }
@@ -401,12 +410,60 @@
         white-space: nowrap;
       }
 
-      .gateway-origin {
+      .gateway-main {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .endpoint-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 0 8px 8px 34px;
+        min-width: 0;
+      }
+
+      .endpoint-button {
+        display: inline-flex;
+        align-items: center;
+        max-width: 100%;
+        min-height: 32px;
+        padding: 4px 9px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-xs);
+        background: var(--surface);
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.3;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 12px;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      .endpoint-button.is-active {
+        border-color: var(--primary);
+        background: var(--primary-soft);
+        color: var(--primary);
+        font-weight: 500;
+      }
+
+      @media (hover: none), (pointer: coarse) {
+        .endpoint-button {
+          min-height: 36px;
+          padding: 6px 10px;
+        }
+
+        .row-more-btn {
+          width: 38px;
+          height: 38px;
+        }
+      }
+
+      .empty-state {
+        padding: 24px 12px;
+        text-align: center;
         color: var(--muted);
       }
 
@@ -568,6 +625,12 @@
         color: var(--muted);
       }
 
+      .field-error-text {
+        margin: 0;
+        font-size: 12px;
+        color: var(--danger);
+      }
+
       .preview-box {
         padding: 10px 12px;
         border-radius: var(--radius-sm);
@@ -643,7 +706,7 @@
   </head>
   <body>
     <header class="app-bar">
-      <h1 id="bar-title" class="app-bar-title">网关管理</h1>
+      <h1 id="bar-title" class="app-bar-title">连接管理</h1>
       <button id="btn-close" type="button" class="back-link hidden">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M19 12H5" />
@@ -662,14 +725,14 @@
             <line x1="12" y1="16" x2="12.01" y2="16" />
           </svg>
           <div style="min-width:0;flex:1">
-            <h2 id="offline-title" class="offline-title">当前网关暂时无法连接</h2>
+            <h2 id="offline-title" class="offline-title">当前设备暂时无法连接</h2>
             <p id="offline-target" class="offline-target"></p>
           </div>
         </div>
         <p id="offline-reason" class="offline-reason"></p>
         <div class="offline-actions">
           <button id="btn-retry" type="button" class="btn btn-primary">重试连接</button>
-          <button id="btn-offline-add" type="button" class="btn">添加网关</button>
+          <button id="btn-offline-add" type="button" class="btn">添加设备</button>
         </div>
       </section>
 
@@ -687,13 +750,13 @@
       </div>
 
       <div class="section-header">
-        <h2 id="list-heading" class="section-title">已保存网关</h2>
+        <h2 id="list-heading" class="section-title">我的设备</h2>
         <button id="btn-list-add" type="button" class="btn btn-primary btn-sm">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 5v14" />
             <path d="M5 12h14" />
           </svg>
-          <span id="btn-list-add-text">添加网关</span>
+          <span id="btn-list-add-text">添加设备</span>
         </button>
       </div>
 
@@ -702,10 +765,10 @@
 
     <div id="modal-add" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="add-title">
       <form id="add-form" class="modal-card" novalidate>
-        <h2 id="add-title" class="modal-title">添加网关</h2>
+        <h2 id="add-title" class="modal-title">添加设备</h2>
 
         <div class="field">
-          <label id="label-origin" for="input-origin">网关地址</label>
+          <label id="label-origin" for="input-origin">设备完整地址</label>
           <input
             id="input-origin"
             class="input"
@@ -714,10 +777,10 @@
             autocomplete="off"
             autocapitalize="none"
             spellcheck="false"
-            placeholder="https://conflua.preflite.cn 或 http://192.168.1.20:9082"
+            placeholder="http://192.168.1.20:9082 或 https://…?instance=…"
           />
           <p id="origin-hint" class="field-hint">
-            公网地址必须使用 https://；明文 http:// 仅支持局域网私网地址、localhost 或 .local。
+            粘贴目标电脑「设置 → 连接」中的完整地址，离线设备也会保留。
           </p>
         </div>
 
@@ -747,10 +810,11 @@
 
     <div id="modal-rename" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rename-title">
       <form id="rename-form" class="modal-card" novalidate>
-        <h2 id="rename-title" class="modal-title">重命名网关</h2>
+        <h2 id="rename-title" class="modal-title">重命名设备</h2>
         <div class="field">
           <label id="rename-field-label" for="rename-input">名称</label>
           <input id="rename-input" class="input" type="text" maxlength="80" autocomplete="off" />
+          <p id="rename-error" class="field-error-text hidden" role="alert"></p>
         </div>
         <div class="modal-actions">
           <button id="btn-rename-cancel" type="button" class="btn">取消</button>
@@ -761,7 +825,7 @@
 
     <div id="modal-delete" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="delete-title">
       <div class="modal-card">
-        <h2 id="delete-title" class="modal-title">删除网关</h2>
+        <h2 id="delete-title" class="modal-title">删除设备</h2>
         <p id="delete-body" class="modal-body"></p>
         <div class="modal-actions">
           <button id="btn-delete-cancel" type="button" class="btn">取消</button>
@@ -774,13 +838,14 @@
       (function () {
         const TEXT = {
           "zh-CN": {
-            titleManage: "网关管理",
-            titleAdd: "添加网关",
-            titleOffline: "无法连接网关",
+            titleManage: "连接管理",
+            titleAdd: "添加设备",
+            titleOffline: "无法连接设备",
             back: "返回",
-            addGateway: "添加网关",
-            listHeading: "已保存网关",
-            offlineTitle: "当前网关暂时无法连接",
+            addDevice: "添加设备",
+            listHeading: "我的设备",
+            emptyDevices: "还没有设备，粘贴完整地址添加一台电脑。",
+            offlineTitle: "当前设备暂时无法连接",
             offlineRetry: "重试连接",
             offlineRetryPerm: "授予权限并重试",
             publicTag: "公网",
@@ -790,32 +855,46 @@
             refresh: "刷新",
             rename: "重命名",
             delete: "删除",
-            activeCannotDelete: "当前正在使用的网关不可删除",
-            labelOrigin: "网关地址",
-            originPlaceholder: "https://conflua.preflite.cn 或 http://192.168.1.20:9082",
-            originHint: "公网地址必须使用 https://；明文 http:// 仅支持局域网私网地址、localhost 或 .local。",
+            activeCannotDelete: "当前正在使用的设备或通道不可删除",
+            labelOrigin: "设备完整地址",
+            originPlaceholder: "http://192.168.1.20:9082 或 https://…?instance=…",
+            originHint: "粘贴目标电脑「设置 → 连接」中的完整地址，离线设备也会保留。",
             labelName: "名称（可选）",
             namePlaceholder: "留空默认使用域名或地址",
             cancel: "取消",
             save: "保存",
-            renameTitle: "重命名网关",
-            renameField: "网关名称",
-            deleteTitle: "删除网关",
-            deleteBody: "确定要移除网关「{name}」（{origin}）吗？仅移除本机保存的地址，不影响远端服务。",
+            renameTitle: "重命名设备",
+            renameField: "设备名称",
+            deleteTitle: "删除设备",
+            deleteBody: "确定要移除「{name}」（{origin}）吗？仅移除本机保存的连接，不影响远端服务。",
+            deleteBodyNoOrigin: "确定要移除「{name}」吗？仅移除本机保存的连接，不影响远端服务。",
+            deleteEndpointTitle: "移除通道",
+            deleteEndpointBody: "确定要移除「{name}」的 {channel} 通道（{origin}）吗？其余通道仍会保留。",
+            deleteEndpoint: "移除通道",
+            connectEndpoint: "通过此通道连接",
             confirmDelete: "确认删除",
-            previewPublic: "识别为公网 HTTPS 网关",
-            previewLan: "识别为局域网直连网关",
-            errInvalid: "请输入有效的网关地址（公网 https:// 或局域网私网 http://）。",
-            errPairingLink: "这是设备地址，请仅填写网关地址；具体设备请在进入网关后的「已连接设备」中添加。",
+            previewPublic: "识别为公网设备通道",
+            previewLan: "识别为局域网设备通道",
+            errInvalid: "请输入有效的设备完整地址。",
+            errPairingLink: "缺少 instance 参数，请复制目标电脑「设置 → 连接」中的完整访问地址。",
+            errRequiredName: "请输入设备名称。",
+            errOffline: "目标设备当前离线，请确认设备在线后重试。",
+            errPermissionDenied: "缺少局域网访问权限，请在系统设置中允许访问本地网络后重试。",
+            errTimeout: "连接超时，请检查网络或地址后重试。",
+            errSsl: "HTTPS 证书校验失败，请检查目标证书配置。",
+            errUnreachable: "暂时无法连接目标设备，请检查网络后重试。",
+            addedOffline: "已添加到设备列表（当前离线），目标上线后点击即可连接。",
+            addedPermissionDenied: "已添加到设备列表，但缺少局域网访问权限，请授权后点击重试。",
           },
           en: {
-            titleManage: "Gateways",
-            titleAdd: "Add Gateway",
-            titleOffline: "Gateway Unavailable",
+            titleManage: "Connections",
+            titleAdd: "Add Device",
+            titleOffline: "Device Unavailable",
             back: "Back",
-            addGateway: "Add Gateway",
-            listHeading: "Saved Gateways",
-            offlineTitle: "Unable to connect to current gateway",
+            addDevice: "Add Device",
+            listHeading: "My Devices",
+            emptyDevices: "No devices yet. Paste a complete address to add a computer.",
+            offlineTitle: "Unable to connect to the current device",
             offlineRetry: "Retry",
             offlineRetryPerm: "Grant Permission & Retry",
             publicTag: "Public",
@@ -825,23 +904,36 @@
             refresh: "Refresh",
             rename: "Rename",
             delete: "Remove",
-            activeCannotDelete: "The active gateway cannot be removed",
-            labelOrigin: "Gateway Address",
-            originPlaceholder: "https://conflua.preflite.cn or http://192.168.1.20:9082",
-            originHint: "Public gateways require https://. Cleartext http:// is restricted to private LAN IPs, localhost, or .local.",
+            activeCannotDelete: "The active device or endpoint cannot be removed",
+            labelOrigin: "Complete Device Address",
+            originPlaceholder: "http://192.168.1.20:9082 or https://…?instance=…",
+            originHint: "Paste the complete address from the target computer's Settings → Connection. Offline devices are kept.",
             labelName: "Name (optional)",
             namePlaceholder: "Defaults to hostname or address",
             cancel: "Cancel",
             save: "Save",
-            renameTitle: "Rename Gateway",
-            renameField: "Gateway Name",
-            deleteTitle: "Remove Gateway",
-            deleteBody: "Remove gateway \"{name}\" ({origin})? This only removes the saved address on this device.",
+            renameTitle: "Rename Device",
+            renameField: "Device Name",
+            deleteTitle: "Remove Device",
+            deleteBody: "Remove \"{name}\" ({origin})? This only removes saved connections on this device.",
+            deleteBodyNoOrigin: "Remove \"{name}\"? This only removes saved connections on this device.",
+            deleteEndpointTitle: "Remove Channel",
+            deleteEndpointBody: "Remove the {channel} channel ({origin}) from \"{name}\"? Other channels will be kept.",
+            deleteEndpoint: "Remove Channel",
+            connectEndpoint: "Connect via this channel",
             confirmDelete: "Remove",
-            previewPublic: "Public HTTPS gateway",
-            previewLan: "Local LAN gateway",
-            errInvalid: "Enter a valid gateway address (public https:// or private LAN http://).",
-            errPairingLink: "This is a device address. Enter only the gateway address here; add devices under Connected Devices.",
+            previewPublic: "Public device channel",
+            previewLan: "LAN device channel",
+            errInvalid: "Enter a valid complete device address.",
+            errPairingLink: "Missing instance parameter. Copy the complete address from the target computer's Settings → Connection.",
+            errRequiredName: "Enter a device name.",
+            errOffline: "The target device is currently offline. Check that it is online and try again.",
+            errPermissionDenied: "Local network permission was denied. Allow local network access in system settings and try again.",
+            errTimeout: "Connection timed out. Check your network and try again.",
+            errSsl: "HTTPS certificate verification failed. Check the target TLS configuration.",
+            errUnreachable: "Unable to reach the target device. Check your network and try again.",
+            addedOffline: "Saved to your device list (currently offline). Tap it once it is back online.",
+            addedPermissionDenied: "Saved to your device list, but local network permission is required to connect.",
           },
         };
 
@@ -851,15 +943,19 @@
           permissionDenied: false,
           theme: "system",
           locale: "zh-CN",
-          activeGatewayId: "",
           activeOrigin: "",
           activeLabel: "",
-          gateways: [],
+          devices: [],
+          activeDeviceId: "",
+          activeEndpointId: "",
           openMenuId: null,
           switchingId: null,
           switchError: null,
           renamingId: null,
           deletingId: null,
+          deletingEndpointId: null,
+          deleteLabel: "",
+          deleteOrigin: "",
         };
 
         const $ = (id) => document.getElementById(id);
@@ -877,16 +973,28 @@
         function isPrivateLanHost(hostname) {
           if (!hostname) return false;
           const host = hostname.toLowerCase().replace(/\.$/, "");
-          if (host === "localhost" || host.endsWith(".local")) return true;
+          if (host === "localhost" || (host.length > 6 && host.endsWith(".local"))) return true;
           if (host.startsWith("[") && host.endsWith("]")) {
             const inner = host.slice(1, -1);
-            if (inner === "::1") return true;
+            if (inner === "::1" || inner === "0:0:0:0:0:0:0:1") return true;
+            if (inner.startsWith("::ffff:")) {
+              const mapped = inner.slice(7);
+              if (isPrivateLanHost(mapped)) return true;
+              const hexParts = mapped.split(":");
+              if (hexParts.length === 2 && hexParts.every((part) => /^[0-9a-f]{1,4}$/.test(part))) {
+                const high = parseInt(hexParts[0], 16);
+                const low = parseInt(hexParts[1], 16);
+                return isPrivateLanHost(
+                  (high >> 8) + "." + (high & 0xff) + "." + (low >> 8) + "." + (low & 0xff),
+                );
+              }
+            }
             const head = inner.split(":")[0];
             if (!/^[0-9a-f]{1,4}$/.test(head)) return false;
             const prefix = parseInt(head, 16);
             return (prefix & 0xfe00) === 0xfc00 || (prefix & 0xffc0) === 0xfe80;
           }
-          if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+          if (/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(host)) {
             const parts = host.split(".").map(Number);
             if (parts.some((n) => n < 0 || n > 255)) return false;
             return (
@@ -899,12 +1007,11 @@
           return false;
         }
 
-        function previewGatewayInput(raw) {
+        function previewDeviceInput(raw) {
           const trimmed = (raw || "").trim();
           if (!trimmed) return { kind: "empty" };
-          const lower = trimmed.toLowerCase();
-          if (lower.includes("instance=") || lower.includes("/remote/pair")) {
-            return { kind: "pairing_link" };
+          if (/[\s#\\]/.test(trimmed) || !trimmed.includes("://")) {
+            return { kind: "invalid" };
           }
           let parsed;
           try {
@@ -912,33 +1019,76 @@
           } catch {
             return { kind: "invalid" };
           }
-          if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+          if (
+            !parsed.hostname ||
+            parsed.origin === "null" ||
+            parsed.username ||
+            parsed.password ||
+            parsed.hash ||
+            parsed.port === "0"
+          ) {
             return { kind: "invalid" };
           }
-          const path = parsed.pathname || "/";
-          if (path !== "/" && path !== "/static" && path !== "/static/") {
-            return { kind: "invalid" };
-          }
+          const cleanPath = (parsed.pathname || "").replace(/\/+$/, "");
           const isHttps = parsed.protocol === "https:";
           const isHttp = parsed.protocol === "http:";
           if (!isHttps && !isHttp) return { kind: "invalid" };
-          if (isHttp && !isPrivateLanHost(parsed.hostname)) {
+          if (isHttp) {
+            if (
+              !isPrivateLanHost(parsed.hostname) ||
+              trimmed.includes("?") ||
+              (cleanPath !== "" && cleanPath !== "/static")
+            ) {
+              return { kind: "invalid" };
+            }
+            return { kind: "lan", origin: parsed.origin };
+          }
+          const allowedHttpsPath =
+            cleanPath === "" || cleanPath === "/static" || cleanPath === "/remote/pair";
+          if (!allowedHttpsPath) return { kind: "invalid" };
+          const keys = Array.from(parsed.searchParams.keys());
+          const instanceId = (parsed.searchParams.get("instance") || "").trim();
+          if (keys.length === 0 && !trimmed.includes("?")) {
+            if ((cleanPath === "" || cleanPath === "/static") && isPrivateLanHost(parsed.hostname)) {
+              return { kind: "lan", origin: parsed.origin };
+            }
+            return { kind: "missing_instance_id" };
+          }
+          if (keys.length !== 1 || keys[0] !== "instance" || !/^[a-zA-Z0-9_-]{4,32}$/.test(instanceId)) {
             return { kind: "invalid" };
           }
-          const origin = parsed.origin.replace(/\/$/, "");
-          return {
-            kind: isHttp ? "lan" : "public",
-            origin,
-          };
+          return { kind: "public", origin: parsed.origin, instanceId };
+        }
+
+        function mapDeviceActionErrorMessage(code, fallbackMessage) {
+          if (fallbackMessage) return fallbackMessage;
+          switch (code) {
+            case "missing_instance_id":
+              return t("errPairingLink");
+            case "invalid_device_address":
+            case "invalid_gateway_address":
+              return t("errInvalid");
+            case "local_network_permission_denied":
+              return t("errPermissionDenied");
+            case "gateway_timeout":
+            case "timeout":
+              return t("errTimeout");
+            case "gateway_ssl_error":
+              return t("errSsl");
+            case "device_offline":
+              return t("errOffline");
+            default:
+              return t("errUnreachable");
+          }
         }
 
         function applyStaticCopy() {
           document.documentElement.lang = state.locale;
           $("btn-close-text").textContent = t("back");
-          $("btn-list-add-text").textContent = t("addGateway");
+          $("btn-list-add-text").textContent = t("addDevice");
           $("offline-title").textContent = t("offlineTitle");
           $("btn-retry").textContent = state.permissionDenied ? t("offlineRetryPerm") : t("offlineRetry");
-          $("btn-offline-add").textContent = t("addGateway");
+          $("btn-offline-add").textContent = t("addDevice");
           $("list-heading").textContent = t("listHeading");
           $("add-title").textContent = t("titleAdd");
           $("label-origin").textContent = t("labelOrigin");
@@ -978,9 +1128,15 @@
           const banner = $("switch-error-banner");
           if (!state.switchError || !state.switchError.message) {
             banner.classList.add("hidden");
+            delete banner.dataset.tone;
             return;
           }
           banner.classList.remove("hidden");
+          if (state.switchError.tone === "info") {
+            banner.dataset.tone = "info";
+          } else {
+            delete banner.dataset.tone;
+          }
           $("switch-error-message").textContent = state.switchError.message;
           $("switch-error-origin").textContent = state.switchError.origin || "";
         }
@@ -1019,169 +1175,163 @@
           return svg;
         }
 
-        function renderList() {
+        function menuItem(label, action, danger = false, disabled = false) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "row-menu-item" + (danger ? " is-danger" : "");
+          button.setAttribute("role", "menuitem");
+          button.textContent = label;
+          button.disabled = disabled;
+          button.addEventListener("click", (event) => {
+            event.stopPropagation();
+            state.openMenuId = null;
+            renderDeviceList();
+            action();
+          });
+          return button;
+        }
+
+        function renderDeviceList() {
           const container = $("gateway-list");
           container.textContent = "";
-
-          for (const gw of state.gateways) {
-            const active = gw.id === state.activeGatewayId;
-            const isSwitching = state.switchingId === gw.id;
-            const isMenuOpen = state.openMenuId === gw.id;
-            const isLan = typeof gw.origin === "string" && gw.origin.startsWith("http://");
-
+          if (!state.devices.length) {
+            const empty = document.createElement("p");
+            empty.className = "empty-state";
+            empty.textContent = t("emptyDevices");
+            container.appendChild(empty);
+            return;
+          }
+          for (const device of state.devices) {
+            const active = device.id === state.activeDeviceId;
+            const switching = state.switchingId === device.id;
+            const busyAny = state.switchingId !== null;
+            const menuOpen = state.openMenuId === device.id;
+            const sortedEndpoints = [...(device.endpoints || [])].sort(
+              (a, b) => (a.mode === "lan" ? 0 : 1) - (b.mode === "lan" ? 0 : 1),
+            );
             const card = document.createElement("div");
-            card.className = "gateway-card" + (active ? " is-active" : "") + (isMenuOpen ? " is-menu-open" : "");
+            card.className = "gateway-card" + (active ? " is-active" : "") + (menuOpen ? " is-menu-open" : "");
             card.setAttribute("role", "listitem");
-
-            const selectBtn = document.createElement("button");
-            selectBtn.type = "button";
-            selectBtn.className = "gateway-select";
-            selectBtn.disabled = isSwitching;
-            if (active) {
-              selectBtn.setAttribute("aria-current", "true");
-            }
-            selectBtn.addEventListener("click", () => {
+            const main = document.createElement("div");
+            main.className = "gateway-main";
+            const select = document.createElement("button");
+            select.type = "button";
+            select.className = "gateway-select";
+            select.disabled = busyAny;
+            if (active) select.setAttribute("aria-current", "true");
+            select.addEventListener("click", () => {
+              if (state.switchingId !== null) return;
               state.openMenuId = null;
               state.switchError = null;
               renderSwitchErrorBanner();
-              sendAction("/select", { id: gw.id });
+              renderDeviceList();
+              sendAction("/connect-device", { id: device.id });
             });
-
-            const icon = isLan
-              ? createSvg(["M4 6h16v10H4z", "M8 20h8", "M12 16v4"])
-              : createSvg([
-                  "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z",
-                  "M2 12h20",
-                  "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z",
-                ]);
+            const icon = createSvg(["M4 6h16v10H4z", "M8 20h8", "M12 16v4"]);
             icon.classList.add("gateway-icon");
-
             const meta = document.createElement("div");
             meta.className = "gateway-meta";
-
             const nameRow = document.createElement("div");
             nameRow.className = "gateway-name-row";
-
-            const nameEl = document.createElement("span");
-            nameEl.className = "gateway-name";
-            nameEl.textContent = gw.label || gw.origin;
-            nameRow.appendChild(nameEl);
-
-            const typeBadge = document.createElement("span");
-            typeBadge.className = "gateway-badge";
-            typeBadge.textContent = isLan ? t("lanTag") : t("publicTag");
-            nameRow.appendChild(typeBadge);
-
-            if (isSwitching) {
-              const statusEl = document.createElement("span");
-              statusEl.className = "gateway-status";
-              statusEl.textContent = t("connecting");
-              nameRow.appendChild(statusEl);
+            const name = document.createElement("span");
+            name.className = "gateway-name";
+            name.textContent = device.label;
+            nameRow.appendChild(name);
+            for (const endpoint of sortedEndpoints) {
+              const badge = document.createElement("span");
+              badge.className = "gateway-badge";
+              badge.textContent = endpoint.mode === "lan" ? t("lanTag") : t("publicTag");
+              nameRow.appendChild(badge);
             }
-
-            const originEl = document.createElement("span");
-            originEl.className = "gateway-origin";
-            originEl.textContent = gw.origin;
-
+            if (switching) {
+              const status = document.createElement("span");
+              status.className = "gateway-status";
+              status.textContent = t("connecting");
+              nameRow.appendChild(status);
+            }
             meta.appendChild(nameRow);
-            meta.appendChild(originEl);
-            selectBtn.appendChild(icon);
-            selectBtn.appendChild(meta);
-
-            const menuWrap = document.createElement("div");
-            menuWrap.className = "row-menu-wrap";
-
-            const moreBtn = document.createElement("button");
-            moreBtn.type = "button";
-            moreBtn.className = "row-more-btn";
-            moreBtn.setAttribute("aria-label", t("moreActions") + " " + (gw.label || gw.origin));
-            moreBtn.setAttribute("aria-haspopup", "menu");
-            moreBtn.setAttribute("aria-expanded", isMenuOpen ? "true" : "false");
-            moreBtn.appendChild(createMoreIcon());
-            moreBtn.addEventListener("click", (e) => {
-              e.stopPropagation();
-              state.openMenuId = isMenuOpen ? null : gw.id;
-              renderList();
-            });
-            menuWrap.appendChild(moreBtn);
-
-            if (isMenuOpen) {
-              const menu = document.createElement("div");
-              menu.className = "row-menu";
-              menu.setAttribute("role", "menu");
-              menu.addEventListener("click", (e) => e.stopPropagation());
-
-              if (active) {
-                const refreshItem = document.createElement("button");
-                refreshItem.type = "button";
-                refreshItem.className = "row-menu-item";
-                refreshItem.setAttribute("role", "menuitem");
-                refreshItem.appendChild(
-                  createSvg([
-                    "M21 12a9 9 0 1 1-2.64-6.36",
-                    "M21 3v6h-6",
-                  ]),
-                );
-                const refreshText = document.createElement("span");
-                refreshText.textContent = t("refresh");
-                refreshItem.appendChild(refreshText);
-                refreshItem.addEventListener("click", () => {
+            select.appendChild(icon);
+            select.appendChild(meta);
+            main.appendChild(select);
+            if (sortedEndpoints.length > 0) {
+              const endpoints = document.createElement("div");
+              endpoints.className = "endpoint-list";
+              for (const endpoint of sortedEndpoints) {
+                const channel = document.createElement("button");
+                channel.type = "button";
+                channel.className = "endpoint-button" + (endpoint.id === state.activeEndpointId ? " is-active" : "");
+                const endpointDesc =
+                  endpoint.mode === "gate" && endpoint.instanceId
+                    ? endpoint.origin + " · " + endpoint.instanceId
+                    : endpoint.origin;
+                channel.textContent =
+                  (endpoint.mode === "lan" ? t("lanTag") : t("publicTag")) + " · " + endpoint.origin;
+                channel.title = t("connectEndpoint") + " (" + endpointDesc + ")";
+                channel.disabled = busyAny;
+                channel.addEventListener("click", (event) => {
+                  event.stopPropagation();
+                  if (state.switchingId !== null) return;
                   state.openMenuId = null;
                   state.switchError = null;
                   renderSwitchErrorBanner();
-                  renderList();
-                  sendAction("/refresh");
+                  renderDeviceList();
+                  sendAction("/connect-endpoint", { id: device.id, endpointId: endpoint.id });
                 });
-                menu.appendChild(refreshItem);
+                endpoints.appendChild(channel);
               }
-
-              const renameItem = document.createElement("button");
-              renameItem.type = "button";
-              renameItem.className = "row-menu-item";
-              renameItem.setAttribute("role", "menuitem");
-              renameItem.appendChild(createSvg(["M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"]));
-              const renameText = document.createElement("span");
-              renameText.textContent = t("rename");
-              renameItem.appendChild(renameText);
-              renameItem.addEventListener("click", () => {
-                state.openMenuId = null;
-                renderList();
-                openRenameModal(gw);
-              });
-
-              const deleteItem = document.createElement("button");
-              deleteItem.type = "button";
-              deleteItem.className = "row-menu-item is-danger";
-              deleteItem.setAttribute("role", "menuitem");
-              deleteItem.disabled = active;
-              deleteItem.title = active ? t("activeCannotDelete") : t("delete");
-              deleteItem.appendChild(
-                createSvg(["M3 6h18", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"]),
-              );
-              const deleteText = document.createElement("span");
-              deleteText.textContent = t("delete");
-              deleteItem.appendChild(deleteText);
-              deleteItem.addEventListener("click", () => {
-                if (active) return;
-                state.openMenuId = null;
-                renderList();
-                openDeleteModal(gw);
-              });
-
-              menu.appendChild(renameItem);
-              menu.appendChild(deleteItem);
-              menuWrap.appendChild(menu);
+              main.appendChild(endpoints);
             }
-
-            card.appendChild(selectBtn);
-            card.appendChild(menuWrap);
+            const wrap = document.createElement("div");
+            wrap.className = "row-menu-wrap";
+            const more = document.createElement("button");
+            more.type = "button";
+            more.className = "row-more-btn";
+            more.disabled = busyAny;
+            more.setAttribute("aria-label", t("moreActions") + " " + device.label);
+            more.setAttribute("aria-haspopup", "menu");
+            more.setAttribute("aria-expanded", menuOpen ? "true" : "false");
+            more.appendChild(createMoreIcon());
+            more.addEventListener("click", (event) => {
+              event.stopPropagation();
+              state.openMenuId = menuOpen ? null : device.id;
+              renderDeviceList();
+            });
+            wrap.appendChild(more);
+            if (menuOpen) {
+              const menu = document.createElement("div");
+              menu.className = "row-menu";
+              menu.setAttribute("role", "menu");
+              menu.addEventListener("click", (event) => event.stopPropagation());
+              if (active) menu.appendChild(menuItem(t("refresh"), () => sendAction("/refresh")));
+              menu.appendChild(menuItem(t("rename"), () => openRenameModal(device)));
+              if (sortedEndpoints.length > 1) {
+                for (const endpoint of sortedEndpoints) {
+                  const endpointActive = endpoint.id === state.activeEndpointId;
+                  if (endpointActive) continue;
+                  menu.appendChild(
+                    menuItem(
+                      t("deleteEndpoint") + " · " + (endpoint.mode === "lan" ? t("lanTag") : t("publicTag")),
+                      () => openDeleteModal(device, endpoint),
+                      true,
+                      false,
+                    ),
+                  );
+                }
+              }
+              const deleteDeviceItem = menuItem(t("delete"), () => openDeleteModal(device), true, active);
+              deleteDeviceItem.title = active ? t("activeCannotDelete") : t("delete");
+              menu.appendChild(deleteDeviceItem);
+              wrap.appendChild(menu);
+            }
+            card.appendChild(main);
+            card.appendChild(wrap);
             container.appendChild(card);
           }
         }
 
         function renderPreview() {
           const box = $("origin-preview");
-          const result = previewGatewayInput($("input-origin").value);
+          const result = previewDeviceInput($("input-origin").value);
           if (result.kind === "empty") {
             box.classList.add("hidden");
             return;
@@ -1190,10 +1340,13 @@
           if (result.kind === "public" || result.kind === "lan") {
             box.dataset.state = "ok";
             $("origin-preview-title").textContent = result.kind === "lan" ? t("previewLan") : t("previewPublic");
-            $("origin-preview-code").textContent = result.origin;
+            $("origin-preview-code").textContent =
+              result.kind === "public" && result.instanceId
+                ? result.origin + " · " + result.instanceId
+                : result.origin;
           } else {
             box.dataset.state = "error";
-            $("origin-preview-title").textContent = result.kind === "pairing_link" ? t("errPairingLink") : t("errInvalid");
+            $("origin-preview-title").textContent = result.kind === "missing_instance_id" ? t("errPairingLink") : t("errInvalid");
             $("origin-preview-code").textContent = "";
           }
         }
@@ -1203,7 +1356,7 @@
           renderHeader();
           renderOfflineBanner();
           renderSwitchErrorBanner();
-          renderList();
+          renderDeviceList();
           if (!$("modal-add").classList.contains("hidden")) {
             renderPreview();
           }
@@ -1211,7 +1364,7 @@
 
         function openAddModal() {
           state.openMenuId = null;
-          renderList();
+          renderDeviceList();
           $("input-origin").value = "";
           $("input-label").value = "";
           $("origin-preview").classList.add("hidden");
@@ -1225,25 +1378,27 @@
 
         function submitAdd() {
           const rawOrigin = $("input-origin").value.trim();
-          const preview = previewGatewayInput(rawOrigin);
+          const preview = previewDeviceInput(rawOrigin);
           if (preview.kind !== "public" && preview.kind !== "lan") {
-            window.showInvalidGateway(preview.kind === "pairing_link");
+            window.showInvalidDeviceAddress(preview.kind === "missing_instance_id");
             return;
           }
           const label = $("input-label").value.trim();
           closeAddModal();
           state.switchError = null;
           renderSwitchErrorBanner();
-          sendAction("/add", {
-            origin: rawOrigin,
+          sendAction("/add-device", {
+            address: rawOrigin,
             label,
-            connect: "0",
+            connect: "1",
           });
         }
 
-        function openRenameModal(gw) {
-          state.renamingId = gw.id;
-          $("rename-input").value = gw.label || "";
+        function openRenameModal(device) {
+          state.renamingId = device.id;
+          $("rename-input").value = device.label || "";
+          $("rename-error").textContent = "";
+          $("rename-error").classList.add("hidden");
           $("modal-rename").classList.remove("hidden");
           setTimeout(() => {
             $("rename-input").focus();
@@ -1253,26 +1408,44 @@
 
         function closeRenameModal() {
           state.renamingId = null;
+          $("rename-error").textContent = "";
+          $("rename-error").classList.add("hidden");
           $("modal-rename").classList.add("hidden");
         }
 
-        function openDeleteModal(gw) {
-          state.deletingId = gw.id;
-          $("delete-body").textContent = t("deleteBody")
-            .replace("{name}", gw.label || gw.origin)
-            .replace("{origin}", gw.origin);
+        function openDeleteModal(device, endpoint) {
+          state.deletingId = device.id;
+          state.deletingEndpointId = endpoint ? endpoint.id : null;
+          state.deleteLabel = device.label || "";
+          const deviceOrigins = Array.isArray(device.endpoints)
+            ? device.endpoints.map((item) => item.origin).filter(Boolean).join(" / ")
+            : "";
+          state.deleteOrigin = endpoint ? endpoint.origin : deviceOrigins;
+          if (endpoint) {
+            $("delete-title").textContent = t("deleteEndpointTitle");
+            $("delete-body").textContent = t("deleteEndpointBody")
+              .replace("{name}", state.deleteLabel || "")
+              .replace("{channel}", endpoint.mode === "lan" ? t("lanTag") : t("publicTag"))
+              .replace("{origin}", state.deleteOrigin || "");
+          } else {
+            $("delete-title").textContent = t("deleteTitle");
+            $("delete-body").textContent = (state.deleteOrigin ? t("deleteBody") : t("deleteBodyNoOrigin"))
+              .replace("{name}", state.deleteLabel || "")
+              .replace("{origin}", state.deleteOrigin || "");
+          }
           $("modal-delete").classList.remove("hidden");
         }
 
         function closeDeleteModal() {
           state.deletingId = null;
+          state.deletingEndpointId = null;
           $("modal-delete").classList.add("hidden");
         }
 
         document.addEventListener("click", () => {
           if (state.openMenuId !== null) {
             state.openMenuId = null;
-            renderList();
+            renderDeviceList();
           }
         });
 
@@ -1308,22 +1481,43 @@
           submitAdd();
         });
 
+        document.addEventListener("keydown", (event) => {
+          if (event.key === "Escape") {
+            window.__confluaPanelBack();
+          }
+        });
+
         $("btn-rename-cancel").addEventListener("click", closeRenameModal);
+        $("rename-input").addEventListener("input", () => {
+          $("rename-error").textContent = "";
+          $("rename-error").classList.add("hidden");
+        });
         $("rename-form").addEventListener("submit", (e) => {
           e.preventDefault();
           const nextLabel = $("rename-input").value.trim();
-          if (!nextLabel || !state.renamingId) return;
+          if (!state.renamingId) return;
+          if (!nextLabel) {
+            $("rename-error").textContent = t("errRequiredName");
+            $("rename-error").classList.remove("hidden");
+            $("rename-input").focus();
+            return;
+          }
           const id = state.renamingId;
           closeRenameModal();
-          sendAction("/rename", { id, label: nextLabel });
+          sendAction("/rename-device", { id, label: nextLabel });
         });
 
         $("btn-delete-cancel").addEventListener("click", closeDeleteModal);
         $("btn-delete-confirm").addEventListener("click", () => {
           if (!state.deletingId) return;
           const id = state.deletingId;
+          const endpointId = state.deletingEndpointId;
           closeDeleteModal();
-          sendAction("/delete", { id });
+          if (endpointId) {
+            sendAction("/delete-endpoint", { id, endpointId });
+          } else {
+            sendAction("/delete-device", { id });
+          }
         });
 
         window.applyAppearance = function (theme, locale) {
@@ -1333,15 +1527,16 @@
           renderAll();
         };
 
-        window.showGatewayPanel = function (payload) {
+        window.showDevicePanel = function (payload) {
           if (!payload || typeof payload !== "object") return;
           state.isOffline = payload.mode === "offline";
           state.reason = payload.reason || "";
           state.permissionDenied = Boolean(payload.permissionDenied);
-          state.activeGatewayId = payload.activeGatewayId || "";
           state.activeOrigin = payload.activeOrigin || "";
           state.activeLabel = payload.activeLabel || "";
-          state.gateways = Array.isArray(payload.gateways) ? payload.gateways : [];
+          state.devices = Array.isArray(payload.devices) ? payload.devices : [];
+          state.activeDeviceId = payload.activeDeviceId || "";
+          state.activeEndpointId = payload.activeEndpointId || "";
           state.openMenuId = null;
           state.switchingId = null;
           state.switchError = null;
@@ -1351,45 +1546,68 @@
           }
         };
 
-        window.updateGatewayState = function (gateways, activeGatewayId) {
-          state.gateways = Array.isArray(gateways) ? gateways : [];
-          state.activeGatewayId = activeGatewayId || "";
-          const active = state.gateways.find((g) => g.id === state.activeGatewayId);
+        window.updateDeviceState = function (devices, activeDeviceId, activeEndpointId) {
+          state.devices = Array.isArray(devices) ? devices : [];
+          state.activeDeviceId = activeDeviceId || "";
+          state.activeEndpointId = activeEndpointId || "";
+          const active = state.devices.find((device) => device.id === state.activeDeviceId);
           if (active) {
-            state.activeOrigin = active.origin;
-            state.activeLabel = active.label;
+            state.activeLabel = active.label || "";
+            const endpoint = Array.isArray(active.endpoints)
+              ? active.endpoints.find((item) => item.id === state.activeEndpointId)
+              : null;
+            if (endpoint) state.activeOrigin = endpoint.origin || "";
           }
           renderAll();
         };
 
-        window.setGatewaySwitching = function (gatewayId) {
-          state.switchingId = gatewayId || null;
+        window.showDeviceActionResult = function (detail) {
+          if (detail && detail.shellInfo) {
+            window.updateDeviceState(
+              detail.shellInfo.devices,
+              detail.shellInfo.activeDeviceId,
+              detail.shellInfo.activeEndpointId,
+            );
+          }
+          state.switchingId = null;
+          if (detail && !detail.ok) {
+            state.switchError = {
+              tone: "error",
+              message: mapDeviceActionErrorMessage(detail.error, detail.message),
+              origin: detail.endpoint?.origin || "",
+            };
+          } else if (detail && detail.reachable === false) {
+            state.switchError = {
+              tone: "info",
+              message:
+                detail.error === "local_network_permission_denied"
+                  ? t("addedPermissionDenied")
+                  : t("addedOffline"),
+              origin: detail.endpoint?.origin || "",
+            };
+          } else {
+            state.switchError = null;
+          }
+          renderAll();
+        };
+
+        window.setDeviceActionPending = function (deviceId) {
+          state.switchingId = deviceId || null;
           state.switchError = null;
           renderSwitchErrorBanner();
-          renderList();
+          renderDeviceList();
         };
 
-        window.showGatewaySwitchError = function (gatewayId, origin, message) {
-          if (!gatewayId || state.switchingId === gatewayId) {
-            state.switchingId = null;
-          }
-          state.switchError = {
-            gatewayId: gatewayId || "",
-            origin: origin || "",
-            message: message || t("errInvalid"),
-          };
-          renderSwitchErrorBanner();
-          renderList();
-        };
-
-        window.showInvalidGateway = function (pairingLink) {
+        window.showInvalidDeviceAddress = function (missingInstanceId) {
           if ($("modal-add").classList.contains("hidden")) {
             $("modal-add").classList.remove("hidden");
           }
           const box = $("origin-preview");
           box.classList.remove("hidden");
           box.dataset.state = "error";
-          $("origin-preview-title").textContent = pairingLink ? t("errPairingLink") : t("errInvalid");
+          $("origin-preview-title").textContent = missingInstanceId
+            ? t("errPairingLink")
+            : t("errInvalid");
           $("origin-preview-code").textContent = "";
           $("input-origin").focus();
         };
@@ -1409,7 +1627,7 @@
           }
           if (state.openMenuId !== null) {
             state.openMenuId = null;
-            renderList();
+            renderDeviceList();
             return true;
           }
           return false;

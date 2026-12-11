@@ -13,6 +13,32 @@ import org.junit.Test;
 public class GateUrlPolicyTest {
 
     @Test
+    public void parsesUnifiedDeviceAddressesWithoutWeakeningGatewayPolicy() {
+        GateUrlPolicy.ParsedDeviceAddress lan = GateUrlPolicy.parseDeviceAddress("http://192.168.1.20:9082/static/");
+        assertEquals("lan", lan.mode);
+        assertEquals("http://192.168.1.20:9082", lan.origin);
+        assertEquals("", lan.instanceId);
+        GateUrlPolicy.ParsedDeviceAddress gate = GateUrlPolicy.parseDeviceAddress(
+            "https://gate.example:8443/remote/pair/?instance=Work_01"
+        );
+        assertEquals("gate", gate.mode);
+        assertEquals("https://gate.example:8443", gate.origin);
+        assertEquals("Work_01", gate.instanceId);
+        assertTrue(GateUrlPolicy.isPureHttpsOrigin("https://gate.example/"));
+        assertTrue(GateUrlPolicy.isPureHttpsOrigin("https://gate.example/static/"));
+        assertFalse(GateUrlPolicy.isPureHttpsOrigin("https://gate.example/?other=1"));
+        for (String invalid : new String[] {
+            "http://example.com", "http://192.168.1.20/?instance=abcd",
+            "https://gate.example/?instance=abc", "https://gate.example/?instance=abcd&other=1",
+            "https://gate.example/remote?instance=abcd", "https://gate.example/?instance=abcd#fragment",
+            "https://user:pass@gate.example/?instance=abcd"
+        }) {
+            assertNull(invalid, GateUrlPolicy.parseDeviceAddress(invalid));
+        }
+        assertNull(GateUrlPolicy.normalizeGatewayInput("https://gate.example/?instance=abcd"));
+    }
+
+    @Test
     public void normalizesHttpsOrigins() {
         assertEquals("https://gate.example", GateUrlPolicy.normalize("  HTTPS://GATE.Example:443/  "));
         assertEquals("https://gate.example:8443", GateUrlPolicy.normalize("https://gate.example:8443/"));
@@ -103,7 +129,7 @@ public class GateUrlPolicyTest {
 
     @Test
     public void recognizesOnlyTheActiveGateOrigin() {
-        String gate = GateUrlPolicy.configuredOrigin("https://GATE.example:8443/");
+        String gate = GateUrlPolicy.normalize("https://GATE.example:8443/");
         assertEquals(GATE, GateUrlPolicy.classify("https://gate.example:8443/remote/pair?request=123#form", gate));
         assertEquals(EXTERNAL, GateUrlPolicy.classify("https://gate.example/", gate));
         assertEquals(BLOCKED, GateUrlPolicy.classify("http://gate.example:8443/", gate));
@@ -125,14 +151,6 @@ public class GateUrlPolicyTest {
     }
 
     @Test
-    public void fallsBackToDefaultForMissingOrInvalidStoredValues() {
-        assertEquals("https://conflua.preflite.cn", GateUrlPolicy.configuredOrigin(null));
-        assertEquals("https://conflua.preflite.cn", GateUrlPolicy.configuredOrigin("file:///settings"));
-        assertEquals("https://conflua.preflite.cn", GateUrlPolicy.configuredOrigin(" "));
-        assertEquals("https://another-gate.example", GateUrlPolicy.configuredOrigin("https://another-gate.example/"));
-    }
-
-    @Test
     public void normalizesPurePublicAndLanGatewayInputs() {
         assertEquals("http://192.168.1.20:9082", GateUrlPolicy.normalizeGatewayInput("  http://192.168.1.20:9082/static/  "));
         assertEquals("http://192.168.1.20:9082", GateUrlPolicy.normalizeGatewayInput("http://192.168.1.20:9082/static"));
@@ -142,10 +160,6 @@ public class GateUrlPolicyTest {
         assertEquals("https://gate.example:8443", GateUrlPolicy.normalizeGatewayInput("https://gate.example:8443/static/"));
         assertEquals("192.168.1.20:9082", GateUrlPolicy.defaultLabelForOrigin("http://192.168.1.20:9082"));
         assertEquals("conflua.preflite.cn", GateUrlPolicy.defaultLabelForOrigin("https://conflua.preflite.cn"));
-
-        assertTrue(GateUrlPolicy.looksLikePairingLink("https://conflua.preflite.cn/remote/pair?instance=inst_9f2a8c"));
-        assertTrue(GateUrlPolicy.looksLikePairingLink("https://conflua.preflite.cn/?instance=work01"));
-        assertFalse(GateUrlPolicy.looksLikePairingLink("https://conflua.preflite.cn"));
     }
 
     @Test

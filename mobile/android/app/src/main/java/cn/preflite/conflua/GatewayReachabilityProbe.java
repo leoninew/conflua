@@ -1,16 +1,23 @@
 package cn.preflite.conflua;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import javax.net.ssl.SSLException;
 
 final class GatewayReachabilityProbe {
 
+    private static final int MAX_ACCESS_BODY_BYTES = 16_384;
     static final int DEFAULT_CONNECT_TIMEOUT_MS = 4_500;
     static final int DEFAULT_READ_TIMEOUT_MS = 4_500;
+    static final int LAN_ACCESS_TIMEOUT_MS = 2_500;
+    static final int GATE_ACCESS_TIMEOUT_MS = 4_000;
 
     static final String ERROR_INVALID_ADDRESS = "invalid_gateway_address";
     static final String ERROR_TIMEOUT = "gateway_timeout";
@@ -28,12 +35,36 @@ final class GatewayReachabilityProbe {
         final String errorCode;
         final int statusCode;
         final String detail;
+        final String instanceId;
+        final String label;
+        final String authState;
+        final boolean gateReachable;
+        final boolean deviceOnline;
 
         private Result(boolean reachable, String errorCode, int statusCode, String detail) {
+            this(reachable, errorCode, statusCode, detail, "", "", "unknown", reachable, reachable);
+        }
+
+        Result(
+            boolean reachable,
+            String errorCode,
+            int statusCode,
+            String detail,
+            String instanceId,
+            String label,
+            String authState,
+            boolean gateReachable,
+            boolean deviceOnline
+        ) {
             this.reachable = reachable;
             this.errorCode = errorCode;
             this.statusCode = statusCode;
             this.detail = detail;
+            this.instanceId = instanceId;
+            this.label = label;
+            this.authState = authState;
+            this.gateReachable = gateReachable;
+            this.deviceOnline = deviceOnline;
         }
 
         static Result ok(int statusCode) {
@@ -42,6 +73,10 @@ final class GatewayReachabilityProbe {
 
         static Result failure(String errorCode, int statusCode, String detail) {
             return new Result(false, errorCode, statusCode, detail);
+        }
+
+        static Result accessFailure(String errorCode, int statusCode, String detail, boolean gateReachable) {
+            return new Result(false, errorCode, statusCode, detail, "", "", "unknown", gateReachable, false);
         }
     }
 
@@ -100,6 +135,112 @@ final class GatewayReachabilityProbe {
                 connection.disconnect();
             }
         }
+    }
+
+    Result probeLanAccess(String rawOrigin) {
+        String origin = GateUrlPolicy.normalizeGatewayInput(rawOrigin);
+        if (origin == null || !origin.startsWith("http://")) {
+            return Result.failure(ERROR_INVALID_ADDRESS, 0, "Invalid LAN origin");
+        }
+        return probeAccess(origin + "/lan/access", LAN_ACCESS_TIMEOUT_MS, null, true);
+    }
+
+    Result probeGateAccess(String rawOrigin, String instanceId) {
+        String origin = GateUrlPolicy.normalizeGatewayInput(rawOrigin);
+        if (origin == null || !origin.startsWith("https://") || !GateUrlPolicy.isValidInstanceId(instanceId)) {
+            return Result.failure(ERROR_INVALID_ADDRESS, 0, "Invalid gate address");
+        }
+        return probeAccess(origin + "/gate/access", GATE_ACCESS_TIMEOUT_MS, instanceId, false);
+    }
+
+    private Result probeAccess(String target, int timeoutMs, String instanceId, boolean lan) {
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(target);
+            connection = opener.open(url);
+            connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
+            connection.setConnectTimeout(timeoutMs);
+            connection.setReadTimeout(timeoutMs);
+            connection.setRequestMethod("GET");
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("Connection", "close");
+            if (instanceId != null) {
+                connection.setRequestProperty("X-Conflua-Instance", instanceId);
+            }
+            int status = connection.getResponseCode();
+            if (status != HttpURLConnection.HTTP_OK) {
+                return Result.accessFailure(ERROR_HTTP, status, "HTTP " + status, !lan);
+            }
+            Map<String, Object> payload = readAccessJsonBody(connection);
+            if (payload == null) {
+                return Result.accessFailure(ERROR_UNREACHABLE, status, "Invalid access response", !lan);
+            }
+            String state = stringValue(payload.get("state"));
+            String resolvedInstance = stringValue(payload.get("instanceId"));
+            if (!isKnownAccessState(state)) {
+                return Result.accessFailure(ERROR_UNREACHABLE, status, "Invalid access state", !lan);
+            }
+            if (lan && (!"lan".equals(payload.get("mode")) || !GateUrlPolicy.isValidInstanceId(resolvedInstance))) {
+                return Result.accessFailure(ERROR_UNREACHABLE, status, "Invalid LAN identity", false);
+            }
+            if (!lan && !instanceId.equals(resolvedInstance)) {
+                return Result.accessFailure(ERROR_UNREACHABLE, status, "Invalid gate identity", true);
+            }
+            boolean online = !"offline".equals(state);
+            return new Result(
+                online,
+                online ? null : ERROR_UNREACHABLE,
+                status,
+                online ? null : "Device offline",
+                resolvedInstance,
+                ServerProfiles.sanitizeLabel(stringValue(payload.get("label"))),
+                ServerProfiles.normalizeAuthState(state),
+                true,
+                online
+            );
+        } catch (SocketTimeoutException timeout) {
+            return Result.accessFailure(ERROR_TIMEOUT, 0, safeDetail(timeout), false);
+        } catch (SSLException sslError) {
+            return Result.accessFailure(ERROR_SSL, 0, safeDetail(sslError), false);
+        } catch (IOException | RuntimeException failure) {
+            return Result.accessFailure(ERROR_UNREACHABLE, 0, safeDetail(failure), false);
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
+    private static Map<String, Object> readAccessJsonBody(HttpURLConnection connection) throws IOException {
+        try (InputStream input = connection.getInputStream()) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[2048];
+            int total = 0;
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                total += read;
+                if (total > MAX_ACCESS_BODY_BYTES) {
+                    return null;
+                }
+                out.write(buffer, 0, read);
+            }
+            if (out.size() == 0) {
+                return null;
+            }
+            return SimpleJson.parseObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+        }
+    }
+
+    private static boolean isKnownAccessState(String state) {
+        return "authorized".equals(state)
+            || "unpaired".equals(state)
+            || "revoked".equals(state)
+            || "offline".equals(state);
+    }
+
+    private static String stringValue(Object value) {
+        return value instanceof String text ? text : "";
     }
 
     private static String safeDetail(Throwable error) {

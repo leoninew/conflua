@@ -6,7 +6,9 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -23,9 +25,13 @@ import org.junit.Test;
 
 public final class GatewayReachabilityProbeTest {
 
-    private static final class StubHttpURLConnection extends HttpURLConnection {
+    static final class StubHttpURLConnection extends HttpURLConnection {
         private final int status;
         private final IOException failure;
+        private String body;
+        private InputStream streamOverride;
+        private int connectTimeout;
+        private int readTimeout;
         boolean disconnected;
 
         StubHttpURLConnection(URL url, int status, IOException failure) {
@@ -54,6 +60,79 @@ public final class GatewayReachabilityProbeTest {
 
         @Override
         public void connect() {}
+
+        StubHttpURLConnection body(String value) {
+            body = value;
+            return this;
+        }
+
+        StubHttpURLConnection stream(InputStream stream) {
+            streamOverride = stream;
+            return this;
+        }
+
+        @Override
+        public InputStream getInputStream() {
+            if (streamOverride != null) {
+                return streamOverride;
+            }
+            return new ByteArrayInputStream((body == null ? "" : body).getBytes(StandardCharsets.UTF_8));
+        }
+
+        @Override
+        public void setConnectTimeout(int timeout) {
+            connectTimeout = timeout;
+        }
+
+        @Override
+        public void setReadTimeout(int timeout) {
+            readTimeout = timeout;
+        }
+    }
+
+    @Test
+    public void probesLanIdentityAndSeparatesGateReachabilityFromDeviceOnline() throws Exception {
+        StubHttpURLConnection[] captured = new StubHttpURLConnection[1];
+        GatewayReachabilityProbe lanProbe = new GatewayReachabilityProbe(url -> {
+            captured[0] = new StubHttpURLConnection(url, 200, null).body(
+                "{\"mode\":\"lan\",\"instanceId\":\"desk_01\",\"label\":\"Studio\",\"state\":\"authorized\"}"
+            );
+            return captured[0];
+        }, 1000, 1000);
+        GatewayReachabilityProbe.Result lan = lanProbe.probeLanAccess("http://192.168.1.20:9082");
+        assertTrue("LAN probe failed: " + lan.errorCode + " " + lan.detail, lan.reachable);
+        assertEquals("desk_01", lan.instanceId);
+        assertEquals("Studio", lan.label);
+        assertEquals("authorized", lan.authState);
+        assertEquals("http://192.168.1.20:9082/lan/access", captured[0].getURL().toString());
+        assertEquals(2500, captured[0].connectTimeout);
+        assertEquals(2500, captured[0].readTimeout);
+        assertTrue(captured[0].disconnected);
+
+        GatewayReachabilityProbe gateProbe = new GatewayReachabilityProbe(url -> {
+            captured[0] = new StubHttpURLConnection(url, 200, null).body(
+                "{\"instanceId\":\"desk_01\",\"state\":\"offline\"}"
+            );
+            return captured[0];
+        }, 1000, 1000);
+        GatewayReachabilityProbe.Result offline = gateProbe.probeGateAccess("https://gate.example", "desk_01");
+        assertFalse(offline.reachable);
+        assertTrue(offline.gateReachable);
+        assertFalse(offline.deviceOnline);
+        assertEquals("desk_01", captured[0].getRequestProperty("X-Conflua-Instance"));
+        assertEquals("https://gate.example/gate/access", captured[0].getURL().toString());
+        assertEquals(4000, captured[0].connectTimeout);
+        assertEquals(4000, captured[0].readTimeout);
+
+        GatewayReachabilityProbe onlineProbe = new GatewayReachabilityProbe(
+            url -> new StubHttpURLConnection(url, 200, null).body(
+                "{\"instanceId\":\"desk_01\",\"state\":\"unpaired\"}"
+            ), 1000, 1000
+        );
+        GatewayReachabilityProbe.Result online = onlineProbe.probeGateAccess("https://gate.example", "desk_01");
+        assertTrue(online.reachable);
+        assertTrue(online.deviceOnline);
+        assertEquals("unpaired", online.authState);
     }
 
     @Test
@@ -186,22 +265,70 @@ public final class GatewayReachabilityProbeTest {
     }
 
     @Test
-    public void formatsSafeSwitchResultEventDetailJson() {
-        String detail = MainActivity.buildSwitchResultDetailJson(
-            "gw-switch-3",
-            "id-1",
-            "http://192.168.1.20:9082",
+    public void formatsSafeDeviceResultEventDetailJson() {
+        String detail = DeviceConnectionController.buildDeviceResultDetailJson(
+            "device-3",
+            "connect",
             false,
+            false,
+            null,
             GatewayReachabilityProbe.ERROR_TIMEOUT,
             "目标网关超时 <script>",
-            "{\"apiVersion\":3}"
+            null,
+            null,
+            "{\"apiVersion\":4}"
         );
-        assertTrue(detail.contains("\"requestId\":\"gw-switch-3\""));
-        assertTrue(detail.contains("\"id\":\"id-1\""));
-        assertTrue(detail.contains("\"origin\":\"http://192.168.1.20:9082\""));
+        assertTrue(detail.contains("\"requestId\":\"device-3\""));
+        assertTrue(detail.contains("\"action\":\"connect\""));
         assertTrue(detail.contains("\"ok\":false"));
         assertTrue(detail.contains("\"error\":\"gateway_timeout\""));
         assertTrue(detail.contains("\\u003cscript\\u003e"));
-        assertTrue(detail.contains("\"shellInfo\":{\"apiVersion\":3}"));
+        assertTrue(detail.contains("\"shellInfo\":{\"apiVersion\":4}"));
+    }
+
+    @Test
+    public void readsChunkedAccessResponsesAndRejectsInvalidAccessState() {
+        byte[] chunkedPayload = (
+            "{\"mode\":\"lan\",\"instanceId\":\"desk_01\",\"label\":\"Desk\\nLab\",\"state\":\"unpaired\"}"
+        ).getBytes(StandardCharsets.UTF_8);
+        GatewayReachabilityProbe chunkedProbe = new GatewayReachabilityProbe(
+            url -> new StubHttpURLConnection(url, 200, null).stream(
+                new InputStream() {
+                    private int cursor;
+
+                    @Override
+                    public int read() {
+                        return cursor < chunkedPayload.length ? (chunkedPayload[cursor++] & 0xff) : -1;
+                    }
+
+                    @Override
+                    public int read(byte[] b, int off, int len) {
+                        if (cursor >= chunkedPayload.length) {
+                            return -1;
+                        }
+                        b[off] = chunkedPayload[cursor++];
+                        return 1;
+                    }
+                }
+            ),
+            1000,
+            1000
+        );
+        GatewayReachabilityProbe.Result chunked = chunkedProbe.probeLanAccess("http://192.168.1.20:9082");
+        assertTrue(chunked.reachable);
+        assertEquals("desk_01", chunked.instanceId);
+        assertEquals("DeskLab", chunked.label);
+        assertEquals("unpaired", chunked.authState);
+
+        GatewayReachabilityProbe invalidStateProbe = new GatewayReachabilityProbe(
+            url -> new StubHttpURLConnection(url, 200, null).body(
+                "{\"mode\":\"lan\",\"instanceId\":\"desk_01\",\"state\":\"bogus\"}"
+            ),
+            1000,
+            1000
+        );
+        GatewayReachabilityProbe.Result invalid = invalidStateProbe.probeLanAccess("http://192.168.1.20:9082");
+        assertFalse(invalid.reachable);
+        assertEquals(GatewayReachabilityProbe.ERROR_UNREACHABLE, invalid.errorCode);
     }
 }

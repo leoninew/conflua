@@ -35,7 +35,7 @@ final class GateOfflinePage extends WebView {
                 if (PAGE_URL.equals(url)) {
                     pageReady = true;
                     String payload = buildInitPayload(profiles, mode, reason, permissionDenied, appVersion);
-                    view.evaluateJavascript("window.showGatewayPanel(" + payload + ")", null);
+                    view.evaluateJavascript("window.showDevicePanel(" + payload + ")", null);
                 }
             }
 
@@ -55,42 +55,45 @@ final class GateOfflinePage extends WebView {
     }
 
     void showProfiles(ServerProfiles profiles) {
-        if (!pageReady) return;
+        if (!pageReady) {
+            return;
+        }
         evaluateJavascript(
-            "window.updateGatewayState("
-                + profiles.listJson() + ","
-                + SimpleJson.quote(profiles.activeGatewayId())
+            "window.updateDeviceState("
+                + profiles.devicesJson() + ","
+                + SimpleJson.quote(profiles.activeDeviceId()) + ","
+                + SimpleJson.quote(profiles.activeEndpointId())
                 + ")",
             null
         );
+    }
+
+    void showActionResult(String detailJson) {
+        if (pageReady) {
+            evaluateJavascript("window.showDeviceActionResult(" + detailJson + ")", null);
+        }
+    }
+
+    void showDevicePending(String deviceId) {
+        if (!pageReady) {
+            return;
+        }
+        evaluateJavascript("window.setDeviceActionPending(" + SimpleJson.quote(deviceId) + ")", null);
+    }
+
+    void showInvalidDeviceAddress(boolean missingInstanceId) {
+        if (!pageReady) {
+            return;
+        }
+        evaluateJavascript("window.showInvalidDeviceAddress(" + missingInstanceId + ")", null);
     }
 
     void applyAppearance(String theme, String locale) {
-        if (!pageReady) return;
+        if (!pageReady) {
+            return;
+        }
         evaluateJavascript(
             "window.applyAppearance(" + SimpleJson.quote(theme) + "," + SimpleJson.quote(locale) + ")",
-            null
-        );
-    }
-
-    void showInvalidGateway(boolean pairingLink) {
-        if (!pageReady) return;
-        evaluateJavascript("window.showInvalidGateway(" + pairingLink + ")", null);
-    }
-
-    void showSwitchPending(String gatewayId) {
-        if (!pageReady) return;
-        evaluateJavascript("window.setGatewaySwitching(" + SimpleJson.quote(gatewayId) + ")", null);
-    }
-
-    void showSwitchError(String gatewayId, String origin, String message) {
-        if (!pageReady) return;
-        evaluateJavascript(
-            "window.showGatewaySwitchError("
-                + SimpleJson.quote(gatewayId) + ","
-                + SimpleJson.quote(origin) + ","
-                + SimpleJson.quote(message)
-                + ")",
             null
         );
     }
@@ -106,7 +109,7 @@ final class GateOfflinePage extends WebView {
         );
     }
 
-    private static String buildInitPayload(
+    static String buildInitPayload(
         ServerProfiles profiles,
         String mode,
         String reason,
@@ -120,11 +123,11 @@ final class GateOfflinePage extends WebView {
             + "\"appVersion\":" + SimpleJson.quote(appVersion) + ","
             + "\"theme\":" + SimpleJson.quote(profiles.theme()) + ","
             + "\"locale\":" + SimpleJson.quote(profiles.locale()) + ","
-            + "\"defaultGatewayOrigin\":" + SimpleJson.quote(GateUrlPolicy.DEFAULT_ORIGIN) + ","
-            + "\"activeGatewayId\":" + SimpleJson.quote(profiles.activeGatewayId()) + ","
             + "\"activeOrigin\":" + SimpleJson.quote(profiles.activeOrigin()) + ","
             + "\"activeLabel\":" + SimpleJson.quote(profiles.activeLabel()) + ","
-            + "\"gateways\":" + profiles.listJson()
+            + "\"devices\":" + profiles.devicesJson() + ","
+            + "\"activeDeviceId\":" + SimpleJson.quote(profiles.activeDeviceId()) + ","
+            + "\"activeEndpointId\":" + SimpleJson.quote(profiles.activeEndpointId())
             + "}";
     }
 }

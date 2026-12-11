@@ -14,6 +14,7 @@ final class GateUrlPolicy {
     private static final Pattern NUMERIC_HOST_END = Pattern.compile("(?:^|\\.)(?:[0-9]+|0x[0-9a-f]*)\\.?$", Pattern.CASE_INSENSITIVE);
     private static final Pattern IPV4 = Pattern.compile("(?:0|[1-9][0-9]{0,2})(?:\\.(?:0|[1-9][0-9]{0,2})){3}");
     private static final Pattern AUTHORITY = Pattern.compile("(\\[[a-fA-F0-9:.]+\\]|[^:@%\\[\\]\\\\]+)(?::([0-9]{1,5}))?");
+    private static final Pattern INSTANCE_ID = Pattern.compile("[a-zA-Z0-9_-]{4,32}");
 
     enum Navigation {
         GATE,
@@ -21,7 +22,65 @@ final class GateUrlPolicy {
         BLOCKED
     }
 
+    static final class ParsedDeviceAddress {
+        final String mode;
+        final String origin;
+        final String instanceId;
+
+        ParsedDeviceAddress(String mode, String origin, String instanceId) {
+            this.mode = mode;
+            this.origin = origin;
+            this.instanceId = instanceId;
+        }
+    }
+
     private GateUrlPolicy() {}
+
+    static ParsedDeviceAddress parseDeviceAddress(String raw) {
+        URI url = parseWebUrl(raw == null ? null : raw.trim());
+        if (url == null || url.getRawFragment() != null) {
+            return null;
+        }
+        String origin = originOf(url);
+        if (origin == null) {
+            return null;
+        }
+        String path = url.getRawPath() == null ? "" : url.getRawPath();
+        boolean tls = origin.startsWith("https://");
+        if (!tls) {
+            if (!isAllowedGatewayPath(path) || url.getRawQuery() != null) {
+                return null;
+            }
+            return new ParsedDeviceAddress("lan", origin, "");
+        }
+        if (!isAllowedGatewayPath(path) && !"/remote/pair".equals(path) && !"/remote/pair/".equals(path)) {
+            return null;
+        }
+        String query = url.getRawQuery();
+        if (query == null || !query.startsWith("instance=")) {
+            return null;
+        }
+        String instanceId = query.substring("instance=".length());
+        if (!INSTANCE_ID.matcher(instanceId).matches()) {
+            return null;
+        }
+        return new ParsedDeviceAddress("gate", origin, instanceId);
+    }
+
+    static boolean isPureHttpsOrigin(String raw) {
+        URI url = parseWebUrl(raw == null ? null : raw.trim());
+        if (url == null || !"https".equalsIgnoreCase(url.getScheme())
+            || url.getRawQuery() != null || url.getRawFragment() != null) {
+            return false;
+        }
+        String path = url.getRawPath() == null ? "" : url.getRawPath();
+        return originOf(url) != null
+            && (isAllowedGatewayPath(path) || "/remote/pair".equals(path) || "/remote/pair/".equals(path));
+    }
+
+    static boolean isValidInstanceId(String value) {
+        return value != null && INSTANCE_ID.matcher(value).matches();
+    }
 
     static String normalize(String value) {
         URI url = parseWebUrl(value == null ? null : value.trim());
@@ -54,14 +113,6 @@ final class GateUrlPolicy {
         return originOf(url);
     }
 
-    static boolean looksLikePairingLink(String value) {
-        if (value == null) {
-            return false;
-        }
-        String lower = value.trim().toLowerCase(Locale.ROOT);
-        return lower.contains("instance=") || lower.contains("/remote/pair");
-    }
-
     static String defaultLabelForOrigin(String origin) {
         if (origin == null || origin.isEmpty()) {
             return "";
@@ -87,11 +138,6 @@ final class GateUrlPolicy {
     static boolean isLocalNetworkOrigin(String origin) {
         String normalized = normalize(origin);
         return normalized != null && isLanHost(URI.create(normalized).getHost());
-    }
-
-    static String configuredOrigin(String value) {
-        String origin = normalize(value);
-        return origin == null ? DEFAULT_ORIGIN : origin;
     }
 
     static Navigation classify(String value, String gateOrigin) {
