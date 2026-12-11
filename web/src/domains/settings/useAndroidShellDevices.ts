@@ -1,6 +1,7 @@
 import { computed, ref, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { buildUnreachableToastMessage } from "@/domains/remote/connectionsError";
 import {
   formatEndpointTitle,
   normalizeEndpointOrigin,
@@ -82,14 +83,14 @@ export function useAndroidShellDevices(options: {
 
       switchingDeviceId.value = null;
       if (!detail.ok) {
-        if (detail.error === "device_offline") {
-          const name = detail.device?.label || t("peers.hostsTitle");
-          toasts.error({ key: "remote.offlineNotice", params: { instanceId: name } });
+        if (detail.error === "local_network_permission_denied") {
+          const message = detail.message || t(errorKey ?? "peers.failed");
+          actionError.value = message;
+          toasts.error({ key: errorKey ?? "peers.failed" });
           return;
         }
-        const message = detail.message || t(errorKey ?? "peers.failed");
-        actionError.value = message;
-        toasts.error({ key: errorKey ?? "peers.failed" });
+        const unreachableToast = buildUnreachableToastMessage(detail.device?.label);
+        toasts.error(unreachableToast);
         return;
       }
       if (detail.sameOrigin && detail.endpoint) {

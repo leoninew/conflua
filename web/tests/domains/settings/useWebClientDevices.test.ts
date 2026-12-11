@@ -64,8 +64,8 @@ describe("useWebClientDevices", () => {
     expect(toasts.items).toHaveLength(1);
     expect(toasts.items[0].tone).toBe("error");
     expect(toasts.items[0].message).toEqual({
-      key: "remote.offlineNotice",
-      params: { instanceId: "Office Mac" },
+      key: "remote.unreachableToast",
+      params: { device: "Office Mac" },
     });
   });
 
@@ -89,8 +89,8 @@ describe("useWebClientDevices", () => {
     expect(remote.instanceId.value).toBe("healthy-01");
     expect(remote.authState.value).toBe("authorized");
     expect(toasts.items[0].message).toEqual({
-      key: "remote.instanceNotFoundNotice",
-      params: { instanceId: "Ghost" },
+      key: "remote.unreachableToast",
+      params: { device: "Ghost" },
     });
   });
 

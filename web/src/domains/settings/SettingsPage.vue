@@ -52,12 +52,13 @@
           <LanguageSettingsCard section-id="settings-language" />
           <AutoReadSettingsCard section-id="settings-auto-read" />
           <UserNameSettingsCard section-id="settings-user-name" />
-          <AppUpdateSettingsCard v-if="showDesktopUpdateCard" section-id="settings-app-update" />
+          <AboutSettingsCard section-id="settings-about" />
         </div>
 
         <div v-show="activeGroup === 'connection'" id="settings-connection" tabindex="-1">
           <RemoteLanAccessCard />
           <RemoteGatewaysCard section-id="settings-remote-gateways" />
+          <RemoteHostsSettingsCard v-if="showRemoteHostsCard" section-id="settings-remote-hosts" />
           <RemoteAuthSettingsCard
             v-if="remoteAccess.available.value"
             section-id="settings-remote-auth"
@@ -94,13 +95,15 @@
   import { useI18n } from "vue-i18n";
   import { useRoute } from "vue-router";
 
+  import { useOptionalDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
+  import AboutSettingsCard from "@/domains/settings/AboutSettingsCard.vue";
   import AgentSettingsCard from "@/domains/settings/AgentSettingsCard.vue";
   import AppearanceSettingsCard from "@/domains/settings/AppearanceSettingsCard.vue";
-  import AppUpdateSettingsCard from "@/domains/settings/AppUpdateSettingsCard.vue";
   import AutoReadSettingsCard from "@/domains/settings/AutoReadSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
   import RemoteAuthSettingsCard from "@/domains/settings/RemoteAuthSettingsCard.vue";
   import RemoteGatewaysCard from "@/domains/settings/RemoteGatewaysCard.vue";
+  import RemoteHostsSettingsCard from "@/domains/settings/RemoteHostsSettingsCard.vue";
   import RemoteLanAccessCard from "@/domains/settings/RemoteLanAccessCard.vue";
   import SettingsNav, { type SettingsNavGroup } from "@/domains/settings/SettingsNav.vue";
   import { resolveSettingsHash, type SettingsGroupId } from "@/domains/settings/settingsNavigation";
@@ -109,16 +112,16 @@
     resolveScrollActiveSection,
   } from "@/domains/settings/settingsScrollSpy";
   import UserNameSettingsCard from "@/domains/settings/UserNameSettingsCard.vue";
-  import { useAppUpdate } from "@/services/appUpdate";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 
   const { t } = useI18n();
   const route = useRoute();
   const remoteAccess = useRemoteAccessBridge();
-  const appUpdate = useAppUpdate();
-  const showDesktopUpdateCard = computed(
-    () => appUpdate.available.value && appUpdate.platform.value === "desktop",
+  const peerSwitcher = useOptionalDesktopPeerSwitcher();
+  const showRemoteHostsCard = computed(() => Boolean(peerSwitcher?.available.value));
+  const hasConnectionGroup = computed(
+    () => remoteAccess.available.value || showRemoteHostsCard.value,
   );
   const pageRoot = useTemplateRef<HTMLElement>("pageRoot");
 
@@ -140,22 +143,33 @@
         { id: "language", label: "settings.language" },
         { id: "auto-read", label: "settings.autoReadTitle" },
         { id: "user-name", label: "settings.userName" },
-        ...(showDesktopUpdateCard.value ? [{ id: "app-update", label: "appUpdate.title" }] : []),
+        { id: "about", label: "appMenu.about" },
       ],
     },
-    ...(remoteAccess.available.value
+    ...(hasConnectionGroup.value
       ? [
           {
             id: "connection" as const,
             label: "settings.tabConnection",
             items: [
-              { id: "remote-lan", label: "remoteAccess.lanTitle" },
-              { id: "remote-gateways", label: "gateways.relayTitle" },
-              {
-                id: "remote-auth",
-                label: "remoteAccess.authTitle",
-                badge: pendingCount.value > 0 ? pendingCount.value : undefined,
-              },
+              ...(remoteAccess.available.value
+                ? [
+                    { id: "remote-lan", label: "remoteAccess.lanTitle" },
+                    { id: "remote-gateways", label: "gateways.relayTitle" },
+                  ]
+                : []),
+              ...(showRemoteHostsCard.value
+                ? [{ id: "remote-hosts", label: "peers.connectionsTitle" }]
+                : []),
+              ...(remoteAccess.available.value
+                ? [
+                    {
+                      id: "remote-auth",
+                      label: "remoteAccess.authTitle",
+                      badge: pendingCount.value > 0 ? pendingCount.value : undefined,
+                    },
+                  ]
+                : []),
             ],
           },
         ]
@@ -183,8 +197,8 @@
   });
 
   watch(
-    () => remoteAccess.available.value,
-    (available) => {
+    [hasConnectionGroup, showRemoteHostsCard],
+    ([available]) => {
       if (!available && activeGroup.value === "connection") {
         activeGroup.value = "general";
       }
@@ -307,6 +321,9 @@
     scrollTarget = findScrollContainer(pageRoot.value) ?? window;
     scrollTarget.addEventListener("scroll", onScroll, { passive: true });
     updateBackToTopVisibility();
+    if (route.hash) {
+      void syncHash(route.hash);
+    }
   });
 
   onBeforeUnmount(() => {

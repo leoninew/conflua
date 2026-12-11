@@ -81,19 +81,6 @@
                 <AppIcon name="book-open" />{{ t("appMenu.help") }}
               </a>
             </DropdownMenuItem>
-            <DropdownMenuItem v-if="menuVisibility.showGithubItem" as-child>
-              <a
-                class="room-menu-action"
-                :href="GITHUB_REPOSITORY_URL"
-                target="_blank"
-                rel="noopener noreferrer"
-                :aria-label="t('appMenu.githubRepository')"
-                @click="closeMenu"
-              >
-                <AppIcon name="github" />
-                <span>GitHub</span>
-              </a>
-            </DropdownMenuItem>
             <DropdownMenuItem
               v-if="menuVisibility.showAboutItem"
               class="room-menu-action"
@@ -117,21 +104,11 @@
     @close="aboutOpen = false"
   >
     <div class="about-content">
-      <img :src="BRAND_ICON_URL" alt="" width="48" height="48" />
-      <div class="about-brand">Conflua</div>
-      <dl class="about-version">
-        <div class="about-meta-row">
-          <dt>{{ t("appMenu.version") }}</dt>
-          <dd class="about-version-value">
-            <span>{{ versionDisplay }}</span>
-            <AppNewVersionLink />
-          </dd>
-        </div>
-        <div v-if="buildTimeDisplay" class="about-meta-row">
-          <dt>{{ t("appMenu.buildTime") }}</dt>
-          <dd>{{ buildTimeDisplay }}</dd>
-        </div>
-      </dl>
+      <div class="about-brand-header">
+        <img :src="BRAND_ICON_URL" alt="" width="48" height="48" />
+        <div class="about-brand">Conflua</div>
+      </div>
+      <AboutInfoContent v-if="aboutOpen" ref="aboutInfoRef" />
     </div>
   </AppDialog>
 </template>
@@ -148,18 +125,11 @@
   import { useI18n } from "vue-i18n";
   import { useRoute, useRouter } from "vue-router";
 
+  import AboutInfoContent from "@/components/AboutInfoContent.vue";
   import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
-  import AppNewVersionLink from "@/components/AppNewVersionLink.vue";
   import { resolveAppMenuVisibility } from "@/components/appMenuPolicy";
-  import {
-    BRAND_ICON_URL,
-    GITHUB_REPOSITORY_URL,
-    formatAppVersion,
-    getBuildTimeIso,
-    getCachedAppVersion,
-    loadAppVersion,
-  } from "@/services/appMeta";
+  import { BRAND_ICON_URL, loadAppVersion } from "@/services/appMeta";
   import { useAppUpdate } from "@/services/appUpdate";
   import {
     canOpenAndroidLocalHub,
@@ -170,7 +140,6 @@
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
   import { nextThemePreference } from "@/theme";
-  import { formatDateTime } from "@/utils/time";
 
   const props = withDefaults(defineProps<{ sessionReady?: boolean; mobile?: boolean }>(), {
     sessionReady: true,
@@ -213,20 +182,10 @@
   );
   const menuOpen = ref(false);
   const aboutOpen = ref(false);
+  const aboutInfoRef = ref<InstanceType<typeof AboutInfoContent> | null>(null);
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
   let openedByPointer = false;
   let suppressCloseAutoFocus = false;
-  const version = ref<string | null>(getCachedAppVersion());
-  const loadingVersion = ref(false);
-  const versionDisplay = computed(() => {
-    if (loadingVersion.value) {
-      return t("common.loading");
-    }
-    const formatted = version.value ? formatAppVersion(version.value) : "";
-    return formatted || t("appMenu.versionUnavailable");
-  });
-  const buildTimeIso = getBuildTimeIso();
-  const buildTimeDisplay = computed(() => (buildTimeIso ? formatDateTime(buildTimeIso) : ""));
   const themeIcons = { system: "monitor", light: "sun", dark: "moon" } as const;
   const nextTheme = computed(() => nextThemePreference(preferences.theme));
   const themeLabel = computed(() =>
@@ -237,11 +196,7 @@
   );
 
   onMounted(() => {
-    void loadAppVersion().then((resolved) => {
-      if (resolved !== null) {
-        version.value = resolved;
-      }
-    });
+    void loadAppVersion();
   });
 
   async function cycleTheme(): Promise<void> {
@@ -331,22 +286,10 @@
     });
   }
 
-  async function openAbout(): Promise<void> {
+  function openAbout(): void {
     closeMenu();
     aboutOpen.value = true;
-    void appUpdate.refresh();
-    const cached = getCachedAppVersion();
-    if (cached !== null) {
-      version.value = cached;
-      loadingVersion.value = false;
-      return;
-    }
-    loadingVersion.value = true;
-    try {
-      version.value = await loadAppVersion();
-    } finally {
-      loadingVersion.value = false;
-    }
+    aboutInfoRef.value?.refresh();
   }
 </script>
 
@@ -395,49 +338,24 @@
     }
   }
   .about-content {
+    display: grid;
+    gap: 16px;
+    padding: 8px 4px 4px;
+  }
+  .about-brand-header {
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 12px 8px 16px;
     text-align: center;
   }
-  .about-content img {
+  .about-brand-header img {
     flex: none;
   }
   .about-brand {
-    margin-top: 12px;
+    margin-top: 10px;
     font-size: var(--font-size-title);
     line-height: var(--line-height-title);
     font-weight: 600;
-  }
-  .about-version {
-    display: grid;
-    grid-template-columns: max-content minmax(12ch, max-content);
-    column-gap: 12px;
-    row-gap: 6px;
-    align-items: baseline;
-    margin: 10px 0 0;
-  }
-  .about-meta-row {
-    display: contents;
-  }
-  .about-version dt {
-    color: hsl(var(--muted-foreground));
-    text-align: right;
-  }
-  .about-version dd {
-    min-width: 0;
-    min-height: var(--line-height-body);
-    margin: 0;
-    text-align: left;
-    font-variant-numeric: tabular-nums;
-    overflow-wrap: anywhere;
-  }
-  .about-version-value {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 8px;
   }
 </style>
 

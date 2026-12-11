@@ -1100,6 +1100,7 @@ export default {
     errorRateLimited:
       "GitHub API rate limit reached. Try again later or download directly from GitHub Releases.",
     errorTimeout: "Timed out connecting to GitHub. Check your network or proxy and try again.",
+    errorNetwork: "Unable to reach GitHub. Check your network or proxy and try again.",
     errorVerificationFailed:
       "Package integrity verification failed. Retry or download from GitHub Releases.",
     errorUnsupportedPlatform: "In-app updates are not supported on this platform.",
@@ -1156,7 +1157,11 @@ export default {
     waitingApproval: "Waiting for approval on the target device…",
     claimingAccess: "Completing authorization…",
     cancelPairing: "Cancel",
-    retryAccess: "Retry connection",
+    retryAccess: "Reconnect",
+    unreachableNotice: "Target device {device} is unreachable. Check your network or address, ",
+    unreachableNoticeGeneric: "Target device is unreachable. Check your network or address, ",
+    unreachableToast: "Target device {device} is unreachable. Check your network or address.",
+    unreachableToastGeneric: "Target device is unreachable. Check your network or address.",
     requestAgain: "Request new code",
     revokedNotice: "Authorization for this device was revoked. Pair again to reconnect.",
     unpairedNotice: "This browser is not paired with {instanceId} yet.",

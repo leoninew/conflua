@@ -19,7 +19,6 @@ describe("resolveAppMenuVisibility", () => {
       showSettingsItem: true,
       settingsTarget: "preferences",
       showHelpItem: true,
-      showGithubItem: true,
       showAboutItem: true,
     });
   });
@@ -40,7 +39,6 @@ describe("resolveAppMenuVisibility", () => {
       showSettingsItem: false,
       settingsTarget: null,
       showHelpItem: false,
-      showGithubItem: false,
       showAboutItem: true,
     });
   });
@@ -61,7 +59,6 @@ describe("resolveAppMenuVisibility", () => {
       showSettingsItem: true,
       settingsTarget: "client-settings",
       showHelpItem: false,
-      showGithubItem: false,
       showAboutItem: true,
     });
 
@@ -80,7 +77,6 @@ describe("resolveAppMenuVisibility", () => {
       showSettingsItem: true,
       settingsTarget: "client-settings",
       showHelpItem: false,
-      showGithubItem: false,
       showAboutItem: true,
     });
   });
@@ -102,7 +98,6 @@ describe("resolveAppMenuVisibility", () => {
         showSettingsItem: false,
         settingsTarget: "client-settings",
         showHelpItem: false,
-        showGithubItem: false,
         showAboutItem: false,
       });
     }

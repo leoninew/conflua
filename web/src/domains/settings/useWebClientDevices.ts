@@ -2,6 +2,7 @@ import { computed, getCurrentScope, onScopeDispose, ref, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
+import { buildUnreachableToastMessage } from "@/domains/remote/connectionsError";
 import type { ValidDeviceAddress } from "@/domains/remote/DeviceAddressDialog.vue";
 import { resolveLanDeviceLabel } from "@/domains/remote/remoteDeviceLabel";
 import {
@@ -220,16 +221,8 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
         setLiveStatus(rowId, "offline");
         if (switchOptions?.fromAdd) {
           toasts.info({ key: "peers.addedOffline" });
-        } else if (state === "not_found") {
-          toasts.error({
-            key: "remote.instanceNotFoundNotice",
-            params: { instanceId: displayName },
-          });
         } else {
-          toasts.error({
-            key: "remote.offlineNotice",
-            params: { instanceId: displayName },
-          });
+          toasts.error(buildUnreachableToastMessage(displayName));
         }
         return;
       }
@@ -279,10 +272,7 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
           hostname: typeof window !== "undefined" ? window.location.hostname : "",
           fallback: t("remoteAccess.lanTitle"),
         });
-        toasts.error({
-          key: "remote.offlineNotice",
-          params: { instanceId: lanLabel },
-        });
+        toasts.error(buildUnreachableToastMessage(lanLabel));
       } else {
         setLiveStatus(deviceId, "online");
         await router.push({ name: "remote-pair" });

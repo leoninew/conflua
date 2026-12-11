@@ -35,7 +35,7 @@
     color: hsl(var(--primary));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
-    font-weight: 500;
+    font-weight: 400;
     text-decoration: none;
     white-space: nowrap;
   }

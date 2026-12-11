@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { buildUnreachableToastMessage } from "@/domains/remote/connectionsError";
 import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
 import {
   formatEndpointTitle,
@@ -193,7 +194,7 @@ export function useLocalPeerDevices(options: {
       }
       if (state === "offline") {
         setPeerLiveStatus(peer.targetId, "offline");
-        toasts.error({ key: "remote.offlineNotice", params: { instanceId: device.label } });
+        toasts.error(buildUnreachableToastMessage(device.label));
         return;
       }
       setPeerLiveStatus(peer.targetId, "online");
@@ -202,12 +203,12 @@ export function useLocalPeerDevices(options: {
       } else {
         peerSwitcher.openPairing(target, false);
       }
-    } catch (caught) {
+    } catch {
       if (!signal.aborted) {
         setPeerLiveStatus(peer.targetId, "offline");
-        const described = describeApiError(caught, "peers.failed");
-        actionError.value = translateMessage(described);
-        toasts.error(described);
+        const message = buildUnreachableToastMessage(device.label);
+        actionError.value = translateMessage(message);
+        toasts.error(message);
       }
     } finally {
       if (switchingDeviceId.value === device.id) {

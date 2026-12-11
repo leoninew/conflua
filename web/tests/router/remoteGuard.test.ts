@@ -101,11 +101,15 @@ describe("remote router guard", () => {
     expect(appRouter.currentRoute.value.name).toBe("room");
     expect(adapterMock).not.toHaveBeenCalled();
 
-    // Local PC without activePeer can open /preferences, and /client-settings redirects to /preferences
+    // Local PC without activePeer can open /preferences, /client-settings redirects to /preferences,
+    // and /connections redirects to /preferences#settings-remote-hosts
     await appRouter.push("/preferences");
     expect(appRouter.currentRoute.value.name).toBe("preferences");
     await appRouter.push("/client-settings");
     expect(appRouter.currentRoute.value.name).toBe("preferences");
+    await appRouter.push("/connections");
+    expect(appRouter.currentRoute.value.name).toBe("preferences");
+    expect(appRouter.currentRoute.value.hash).toBe("#settings-remote-hosts");
 
     // Controlling a remote peer redirects /preferences to room and /client-settings to connections
     await appRouter.push("/");

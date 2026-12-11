@@ -29,6 +29,16 @@ describe("resolveSettingsHash", () => {
       sectionId: "user-name",
       elementId: "settings-user-name",
     });
+    expect(resolveSettingsHash("#settings-about", true)).toEqual({
+      group: "general",
+      sectionId: "about",
+      elementId: "settings-about",
+    });
+    expect(resolveSettingsHash("#settings-app-update", true)).toEqual({
+      group: "general",
+      sectionId: "about",
+      elementId: "settings-about",
+    });
   });
 
   it("maps connection hashes in local PC mode and preserves legacy pending/devices/lan/gate links", () => {
@@ -54,8 +64,8 @@ describe("resolveSettingsHash", () => {
     });
     expect(resolveSettingsHash("#settings-remote-hosts", true)).toEqual({
       group: "connection",
-      sectionId: "remote-gateways",
-      elementId: "settings-remote-gateways",
+      sectionId: "remote-hosts",
+      elementId: "settings-remote-hosts",
     });
     expect(resolveSettingsHash("#settings-remote-auth", true)).toEqual({
       group: "connection",

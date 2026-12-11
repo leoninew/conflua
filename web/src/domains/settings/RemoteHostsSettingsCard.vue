@@ -1,5 +1,45 @@
 <template>
-  <section :id="sectionId" class="remote-hosts-section">
+  <SettingsCard v-if="!standalone" :title="t('peers.connectionsTitle')" :section-id="sectionId">
+    <template #actions>
+      <button type="button" class="remote-text-link" :disabled="loading" @click="openAddDevice">
+        <AppIcon name="plus" />
+        <span>{{ t("peers.add") }}</span>
+      </button>
+    </template>
+    <div class="remote-hosts-embedded">
+      <AppLoading v-if="loading && unifiedDevices.length === 0">{{
+        t("common.loading")
+      }}</AppLoading>
+      <div v-else-if="loadError" class="remote-hosts-error" role="alert">
+        <p class="field-error">{{ translateMessage(loadError) }}</p>
+        <button type="button" class="remote-text-link" @click="localPeers.loadPeers">
+          {{ t("common.retry") }}
+        </button>
+      </div>
+      <p v-else-if="unifiedDevices.length === 0" class="remote-hosts-empty is-embedded">
+        {{ t("peers.noSavedHosts") }}
+      </p>
+      <ul v-else class="entity-card-list" :aria-label="t('peers.hostsTitle')">
+        <DeviceRowCard
+          v-for="device in unifiedDevices"
+          :key="device.id"
+          :device="device"
+          :busy="isSwitchingBusy"
+          :switching="activeSwitchingId === device.id"
+          :menu-disabled="
+            activeSwitchingId === device.id || Boolean(androidDevices.pendingAction.value)
+          "
+          @select="handleDeviceRowClick"
+          @refresh="handleRefreshDevice"
+          @rename="startRename"
+          @remove-device="startRemoveDevice"
+        />
+      </ul>
+      <p v-if="deviceActionError" class="field-error" role="alert">{{ deviceActionError }}</p>
+    </div>
+  </SettingsCard>
+
+  <section v-else :id="sectionId" class="remote-hosts-section">
     <div class="remote-hosts-body">
       <div v-if="!loading && !loadError" class="remote-hosts-search">
         <AppInput
@@ -100,6 +140,7 @@
   } from "@/domains/remote/DeviceAddressDialog.vue";
   import DeviceManageDialogs from "@/domains/settings/DeviceManageDialogs.vue";
   import DeviceRowCard from "@/domains/settings/DeviceRowCard.vue";
+  import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import type { RemovalRequest, UnifiedDeviceRow } from "@/domains/settings/unifiedDeviceTypes";
   import { useAndroidShellDevices } from "@/domains/settings/useAndroidShellDevices";
   import { useLocalPeerDevices } from "@/domains/settings/useLocalPeerDevices";
@@ -390,6 +431,10 @@
 </script>
 
 <style scoped>
+  .remote-hosts-embedded {
+    display: grid;
+    gap: 10px;
+  }
   .remote-hosts-section {
     flex: 1 1 auto;
     display: flex;
@@ -422,6 +467,10 @@
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
+  }
+  .remote-hosts-empty.is-embedded {
+    padding: 0;
+    text-align: left;
   }
   .remote-hosts-footer {
     position: sticky;

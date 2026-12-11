@@ -35,6 +35,7 @@
   import AppIcon from "@/components/AppIcon.vue";
   import {
     SUPPORTED_CONNECTION_ERRORS,
+    buildUnreachableToastMessage,
     formatConnectionErrorBannerText,
     probeGateConnectionRetry,
     resolveFailedGateDeviceLabel,
@@ -129,18 +130,13 @@
   }
 
   function showRetryFailureToast(code: string, deviceLabel?: string): void {
-    if (code === "instance_not_found" && deviceLabel) {
-      toasts.error({
-        key: "remote.instanceNotFoundNotice",
-        params: { instanceId: deviceLabel },
-      });
-      return;
-    }
-    if (code === "instance_offline" && deviceLabel) {
-      toasts.error({
-        key: "remote.offlineNotice",
-        params: { instanceId: deviceLabel },
-      });
+    if (
+      code === "instance_offline" ||
+      code === "instance_not_found" ||
+      code === "upstream_timeout" ||
+      code === "network_error"
+    ) {
+      toasts.error(buildUnreachableToastMessage(deviceLabel));
       return;
     }
     toasts.error({ key: `errors.${code}` });
@@ -270,13 +266,13 @@
   }
   .connections-alert-retry {
     display: inline;
-    margin-left: 8px;
+    margin-left: 0;
     padding: 0;
     border: 0;
     background: transparent;
     color: hsl(var(--primary));
     font: inherit;
-    font-weight: 500;
+    font-weight: 400;
     text-decoration: underline;
     text-underline-offset: 2px;
     white-space: nowrap;

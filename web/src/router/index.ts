@@ -156,6 +156,9 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
 
   appRouter.beforeEach(async (to) => {
     if (isDesktopShell()) {
+      if (to.name === "connections" && !activePeerId.value) {
+        return { name: "preferences", hash: "#settings-remote-hosts", replace: true };
+      }
       if (to.name === "client-settings") {
         return { name: activePeerId.value ? "connections" : "preferences", replace: true };
       }

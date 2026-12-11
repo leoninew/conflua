@@ -1,3 +1,4 @@
+import type { MessageDescriptor } from "@/i18n";
 import { ApiClientError } from "@/services/api";
 import { checkGateAccess } from "@/services/pairingApi";
 import type { RemoteInstanceRecord } from "@/services/remoteContext";
@@ -28,6 +29,14 @@ export function resolveFailedGateDeviceLabel(
   return knownInstances.find((item) => item.instanceId === failedInstance)?.label || failedInstance;
 }
 
+export function buildUnreachableToastMessage(deviceLabel?: string): MessageDescriptor {
+  const cleanLabel =
+    deviceLabel && !/^https?:\/\//i.test(deviceLabel.trim()) ? deviceLabel.trim() : "";
+  return cleanLabel
+    ? { key: "remote.unreachableToast", params: { device: cleanLabel } }
+    : { key: "remote.unreachableToastGeneric" };
+}
+
 export function formatConnectionErrorBannerText(
   t: (key: string, params?: Record<string, string | number>) => string,
   code: string,
@@ -36,19 +45,17 @@ export function formatConnectionErrorBannerText(
   if (code === "invalid_instance_routing") {
     return t("errors.invalid_instance_routing");
   }
-  if (deviceLabel) {
-    if (code === "instance_offline") {
-      return t("remote.offlineNotice", { instanceId: deviceLabel });
-    }
-    if (code === "instance_not_found") {
-      return t("remote.instanceNotFoundNotice", { instanceId: deviceLabel });
-    }
-    if (code === "upstream_timeout" || code === "network_error") {
-      return t("peers.connectionErrorDevice", {
-        device: deviceLabel,
-        reason: t(`errors.${code}`),
-      });
-    }
+  const cleanLabel =
+    deviceLabel && !/^https?:\/\//i.test(deviceLabel.trim()) ? deviceLabel.trim() : "";
+  if (
+    code === "instance_offline" ||
+    code === "instance_not_found" ||
+    code === "upstream_timeout" ||
+    code === "network_error"
+  ) {
+    return cleanLabel
+      ? t("remote.unreachableNotice", { device: cleanLabel })
+      : t("remote.unreachableNoticeGeneric");
   }
   return t(`errors.${code}`);
 }

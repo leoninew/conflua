@@ -120,6 +120,7 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
+  import { buildUnreachableToastMessage } from "@/domains/remote/connectionsError";
   import { formatEndpointTitle } from "@/domains/settings/unifiedDeviceTypes";
   import { describeApiError } from "@/services/api";
   import { activePeer, syncActiveDesktopPeer } from "@/services/remoteContext";
@@ -198,14 +199,20 @@
 
   function openConnectionsPage() {
     emit("select");
-    void router.push({
-      name: "connections",
-    });
+    void router.push(
+      activePeer.value
+        ? { name: "connections" }
+        : { name: "preferences", hash: "#settings-remote-hosts" },
+    );
   }
 
   function manageHosts() {
     emit("select");
-    void router.push({ name: "connections" });
+    void router.push(
+      activePeer.value
+        ? { name: "connections" }
+        : { name: "preferences", hash: "#settings-remote-hosts" },
+    );
   }
 
   function formatTargetAddress(target: RemotePeerTargetView): string {
@@ -224,7 +231,7 @@
         return;
       }
       if (state === "offline") {
-        toasts.error({ key: "remote.offlineNotice", params: { instanceId: target.label } });
+        toasts.error(buildUnreachableToastMessage(target.label));
         return;
       }
       emit("select");
@@ -233,9 +240,9 @@
       } else {
         openPairing(verified, false);
       }
-    } catch (error) {
+    } catch {
       if (!signal.aborted) {
-        toasts.error(describeApiError(error, "peers.failed"));
+        toasts.error(buildUnreachableToastMessage(target.label));
       }
     } finally {
       connecting.value = false;

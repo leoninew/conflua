@@ -8,7 +8,6 @@ export interface AppMenuVisibility {
   showSettingsItem: boolean;
   settingsTarget: AppMenuSettingsTarget;
   showHelpItem: boolean;
-  showGithubItem: boolean;
   showAboutItem: boolean;
 }
 
@@ -28,7 +27,6 @@ export function resolveAppMenuVisibility(options: {
       showSettingsItem: false,
       settingsTarget: "client-settings",
       showHelpItem: false,
-      showGithubItem: false,
       showAboutItem: false,
     };
   }
@@ -42,7 +40,6 @@ export function resolveAppMenuVisibility(options: {
       showSettingsItem: canOpenClientSettings,
       settingsTarget: canOpenClientSettings ? "client-settings" : null,
       showHelpItem: false,
-      showGithubItem: false,
       showAboutItem: true,
     };
   }
@@ -54,7 +51,6 @@ export function resolveAppMenuVisibility(options: {
     showSettingsItem: options.sessionReady,
     settingsTarget: options.sessionReady ? "preferences" : null,
     showHelpItem: true,
-    showGithubItem: true,
     showAboutItem: true,
   };
 }

@@ -3,6 +3,7 @@ import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from "ax
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  buildUnreachableToastMessage,
   formatConnectionErrorBannerText,
   probeGateConnectionRetry,
   resolveFailedGateDeviceLabel,
@@ -63,13 +64,31 @@ describe("connectionsError", () => {
     ]);
     expect(label).toBe("Studio Mac");
 
-    expect(formatConnectionErrorBannerText(t, "instance_offline", label)).toContain("Studio Mac");
-    expect(formatConnectionErrorBannerText(t, "instance_not_found", label)).toContain("Studio Mac");
-    expect(formatConnectionErrorBannerText(t, "upstream_timeout", label)).toContain("Studio Mac");
-    expect(formatConnectionErrorBannerText(t, "network_error", label)).toContain("Studio Mac");
+    expect(formatConnectionErrorBannerText(t, "instance_offline", label)).toBe(
+      "目标设备 Studio Mac 不可达，请检查网络或地址，",
+    );
+    expect(formatConnectionErrorBannerText(t, "instance_not_found", label)).toBe(
+      "目标设备 Studio Mac 不可达，请检查网络或地址，",
+    );
+    expect(formatConnectionErrorBannerText(t, "upstream_timeout", label)).toBe(
+      "目标设备 Studio Mac 不可达，请检查网络或地址，",
+    );
+    expect(formatConnectionErrorBannerText(t, "network_error", label)).toBe(
+      "目标设备 Studio Mac 不可达，请检查网络或地址，",
+    );
+    expect(
+      formatConnectionErrorBannerText(t, "instance_offline", "https://conflua.preflite.cn"),
+    ).toBe("目标设备不可达，请检查网络或地址，");
     expect(formatConnectionErrorBannerText(t, "invalid_instance_routing", label)).toBe(
       zh.global.t("errors.invalid_instance_routing"),
     );
+    expect(buildUnreachableToastMessage(label)).toEqual({
+      key: "remote.unreachableToast",
+      params: { device: "Studio Mac" },
+    });
+    expect(buildUnreachableToastMessage("https://conflua.preflite.cn")).toEqual({
+      key: "remote.unreachableToastGeneric",
+    });
   });
 
   it("probes Gate connection retry outcomes cleanly", async () => {
