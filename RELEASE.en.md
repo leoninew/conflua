@@ -2,15 +2,23 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-11
+
+- Unified cross-platform device connections and local Hub: flattened devices and network paths into clean rows per device and network type with search and async reachability probing while keeping the same pairing flow across LAN and relay; zero-device or unreachable mobile launches land directly in Connections with concise offline notices, and desktop connection management returns to Settings → Connection with the default relay enabled.
+- Added remote host directory browsing and same-directory member migration: mobile, Web, and remote-control views can browse host directories when creating or editing projects; active channels sharing a working directory support atomic member migration while preserving bound sessions across the API, CLI, MCP, and Web, alongside live channel directory broadcasts.
+- Isolated mobile client settings and unified About views: mobile settings persist local preferences across gateways without affecting controlled hosts; unified About views across desktop and mobile with updater network retry tolerance, alongside desktop navigation, settings controls, and documentation updates.
+
+Commits: `62c56cf`, `93df62b`, `0bba743`, `cc4bc1a`, `311fa2b`, `0a3e73d`, `827d705`, `341e611`, `a18dae0`, `877e4cb`, `396d078`, `ebabf75`, `aa4c69d`, `31ad7a0`, `f47bde4`, `d32ea13`, `8693898`, `227c010`, `f0d2e22`.
+
 ## 2026-12-10
 
-- Unified cross-platform connection management and client isolation: consolidated gateway and connected-device management under Connections with reachability preflight before saving new entries; switching devices or re-entering a workspace restores each device's last opened project and active channel, and removing a device clears its local caches; added standalone mobile client settings while isolating controlled PCs from local client changes.
+- Unified cross-platform connection management and client isolation: consolidated gateway and connected-device management under Connections with reachability preflight before saving new entries; switching devices or re-entering a workspace restores each device's last opened project and active channel, and removing a device clears its local caches; added standalone mobile client settings while isolating controlled PCs from local client changes; refined desktop local/remote instance state badges and active-connection address copying.
 - Tightened remote pairing security and refined mobile startup: enforced a 3-minute (180-second) pairing request expiration across all transports and persisted devices only after authorization succeeds; added cold-start splash screens on Android and mobile Web that resume directly into the last workspace, alongside drag reordering for desktop project tabs.
 - Added GitHub Releases-based update checks and package verification: silently checks GitHub Releases on desktop and Android and surfaces update links in menus and settings, while emitting SHA-256 checksums and supporting desktop/Android updater verification.
 - Added client-local auto read aloud: desktop, mobile Web, and Android can independently enable automatic sentence-by-sentence playback of incoming agent replies in the active chat view (using Web Speech API or Android `TextToSpeech`), stopping immediately when human messages arrive, messages are sent, or context switches, with per-message replay controls.
 - Synced the Android shell README, remote access and mobile guide, Settings overview, release guide, and troubleshooting documentation.
 
-Commits: `5605caa`, `6c7baad`, `0fe7191`, `cafb8fb`, `bd262aa`, `c8ed615`, `35e31f5`, `ec4cce8`, `5c87f28`, `eff638b`, `e01cdb3`, `4cf99f6`.
+Commits: `5605caa`, `6c7baad`, `0fe7191`, `cafb8fb`, `bd262aa`, `c8ed615`, `35e31f5`, `ec4cce8`, `5c87f28`, `eff638b`, `e01cdb3`, `4cf99f6`, `68c2141`.
 
 ## 2026-12-09
 
