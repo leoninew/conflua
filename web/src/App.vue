@@ -2,6 +2,14 @@
   <div class="app-shell">
     <header class="app-header" :class="{ 'is-settings-header': isSecondaryHeader }">
       <template v-if="isSecondaryHeader">
+        <img
+          v-if="isConnectionsRootHeader"
+          class="brand-mark app-settings-brand-mark"
+          :src="brandIconUrl"
+          alt=""
+          width="28"
+          height="28"
+        />
         <h1 class="app-settings-title">
           {{ isConnectionsRoute ? t("peers.connectionsTitle") : t("settings.title") }}
         </h1>
@@ -26,6 +34,7 @@
           <AppIcon name="arrow-left" />
           <span>{{ t("settings.back") }}</span>
         </button>
+        <AppMenu v-else-if="showAppMenu" :session-ready="canRunWorkspaceSession" :mobile="mobile" />
       </template>
       <template v-else>
         <RouterLink
@@ -158,6 +167,7 @@
     resolveWorkspaceScopeKey,
     snapshotWorkspaceLocation,
     type ScopedWorkspaceLocation,
+    type WorkspaceRouteSnapshot,
   } from "@/domains/remote/workspaceReturn";
   import {
     shouldShowHeaderDeviceSwitcher,
@@ -242,6 +252,9 @@
   const showSecondaryBackButton = computed(
     () => !isConnectionsRoute.value || canRunWorkspaceSession.value,
   );
+  const isConnectionsRootHeader = computed(
+    () => isConnectionsRoute.value && !canRunWorkspaceSession.value,
+  );
   const mobileClient = computed(() => !desktopShell.value && (isAndroidShell() || mobile.value));
   const mobileWebSplash = ref(claimMobileWebColdSplash());
   const mobileWebSplashFading = ref(false);
@@ -314,6 +327,7 @@
     }),
   );
   let lastWorkspaceReturn: ScopedWorkspaceLocation | null = null;
+  let lastClientSettingsReturn: WorkspaceRouteSnapshot | null = null;
 
   watch(
     [
@@ -332,6 +346,11 @@
           location: snapshotWorkspaceLocation(currentRoute),
         };
       }
+      if (routeName === "connections" || routeName === "remote-pair") {
+        lastClientSettingsReturn = snapshotWorkspaceLocation(currentRoute);
+      } else if (sessionAllowed && isWorkspaceRouteName(routeName)) {
+        lastClientSettingsReturn = null;
+      }
     },
     { immediate: true },
   );
@@ -339,6 +358,7 @@
   function leaveSecondaryPage(): void {
     const target = resolveSecondaryBackTarget({
       recorded: lastWorkspaceReturn,
+      fallbackLocation: isClientSettingsRoute.value ? lastClientSettingsReturn : null,
       currentScope: workspaceScopeKey.value,
       remoteMode: remote.remoteMode.value,
       canRunWorkspaceSession: canRunWorkspaceSession.value,
@@ -353,7 +373,11 @@
     leaveSecondaryPage,
   );
 
-  const showAppMenu = computed(() => canRunWorkspaceSession.value);
+  const showAppMenu = computed(
+    () =>
+      canRunWorkspaceSession.value ||
+      (remoteReady.value && remote.remoteMode.value && !desktopShell.value),
+  );
 
   function keepAliveKey(route: RouteLocationNormalizedLoaded): string {
     const instanceSuffix = activePeerId.value
@@ -554,6 +578,12 @@
   .app-settings-back :deep(svg) {
     width: 16px;
     height: 16px;
+  }
+  .app-settings-brand-mark {
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
   }
   .app-settings-title {
     flex: none;

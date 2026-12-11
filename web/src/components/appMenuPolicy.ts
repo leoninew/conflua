@@ -33,7 +33,7 @@ export function resolveAppMenuVisibility(options: {
     };
   }
   if (options.isRemoteControlled) {
-    const canOpenClientSettings = !isDesktop && options.sessionReady;
+    const canOpenClientSettings = !isDesktop;
     return {
       directClientSettings: false,
       showQuickThemeButton: options.sessionReady,

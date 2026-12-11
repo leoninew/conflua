@@ -4,19 +4,32 @@ import { useRouter } from "vue-router";
 
 import type { ValidDeviceAddress } from "@/domains/remote/DeviceAddressDialog.vue";
 import { resolveLanDeviceLabel } from "@/domains/remote/remoteDeviceLabel";
-import { buildAuthorizedTarget, verifyRemoteAccess } from "@/domains/remote/remoteNavigation";
+import {
+  buildAuthorizedTarget,
+  syncCurrentEndpointToAndroid,
+  verifyRemoteAccess,
+} from "@/domains/remote/remoteNavigation";
 import {
   gatewayPreflightErrorKey,
   probeGatewayReachability,
   type GatewayPreflightResult,
 } from "@/domains/settings/gatewayPreflight";
 import type { UnifiedDeviceRow } from "@/domains/settings/unifiedDeviceTypes";
-import { useRemoteContext } from "@/services/remoteContext";
+import { ApiClientError } from "@/services/api";
+import { checkGateAccess } from "@/services/pairingApi";
+import {
+  markAuthorized,
+  markUnpaired,
+  notifyRemoteRevoked,
+  useRemoteContext,
+} from "@/services/remoteContext";
+import { useToastsStore } from "@/stores/toasts";
 
 export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
   const { t } = useI18n();
   const router = useRouter();
   const remote = useRemoteContext();
+  const toasts = useToastsStore();
 
   const switchingDeviceId = ref<string | null>(null);
   const addBusy = ref(false);
@@ -92,18 +105,65 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
     instanceId: string,
     label?: string,
     rowId = instanceId,
+    switchOptions?: { fromAdd?: boolean },
   ): Promise<void> {
     switchingDeviceId.value = rowId;
+    const displayName = label?.trim() || instanceId;
     try {
+      let state: "authorized" | "unpaired" | "revoked" | "offline" | "not_found";
+      try {
+        const result = await checkGateAccess(instanceId);
+        state = result.state;
+      } catch (caught) {
+        if (caught instanceof ApiClientError && caught.kind === "http_error") {
+          if (caught.code === "grant_revoked") {
+            state = "revoked";
+          } else if (caught.code === "grant_missing") {
+            state = "unpaired";
+          } else if (caught.code === "instance_not_found") {
+            state = "not_found";
+          } else {
+            state = "offline";
+          }
+        } else {
+          state = "offline";
+        }
+      }
+
+      if (state === "offline" || state === "not_found") {
+        if (switchOptions?.fromAdd) {
+          toasts.info({ key: "peers.addedOffline" });
+        } else if (state === "not_found") {
+          toasts.error({
+            key: "remote.instanceNotFoundNotice",
+            params: { instanceId: displayName },
+          });
+        } else {
+          toasts.error({
+            key: "remote.offlineNotice",
+            params: { instanceId: displayName },
+          });
+        }
+        return;
+      }
+
       remote.enableRemoteMode(instanceId);
       remote.selectInstance(instanceId);
-      const access = await verifyRemoteAccess(instanceId);
-      if (access === "authorized") {
+      if (state === "authorized") {
+        markAuthorized(instanceId);
+        syncCurrentEndpointToAndroid("authorized", { mode: "gate", instanceId, label });
         if (label) {
           remote.rememberInstance(instanceId, label);
         }
         await router.push(buildAuthorizedTarget(instanceId));
       } else {
+        if (state === "revoked") {
+          notifyRemoteRevoked("grant_revoked", { instanceId });
+          syncCurrentEndpointToAndroid("revoked", { mode: "gate", instanceId, label });
+        } else {
+          markUnpaired();
+          syncCurrentEndpointToAndroid("unpaired", { mode: "gate", instanceId, label });
+        }
         await router.push({
           name: "remote-pair",
           query: { instance: instanceId },
@@ -123,6 +183,16 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
       const access = instanceId ? await verifyRemoteAccess(instanceId) : "unpaired";
       if (access === "authorized") {
         await router.push({ name: "room" });
+      } else if (access === "offline" || access === "error") {
+        const lanLabel = resolveLanDeviceLabel({
+          lanLabel: remote.lanLabel.value,
+          hostname: typeof window !== "undefined" ? window.location.hostname : "",
+          fallback: t("remoteAccess.lanTitle"),
+        });
+        toasts.error({
+          key: "remote.offlineNotice",
+          params: { instanceId: lanLabel },
+        });
       } else {
         await router.push({ name: "remote-pair" });
       }
@@ -156,7 +226,9 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
     if (parsed.mode === "gate") {
       if (remote.accessMode.value === "gate" && normalizedOrigin === currentOrigin) {
         remote.rememberInstance(parsed.instanceId, label || undefined);
-        await switchGateInstance(parsed.instanceId, label || undefined);
+        await switchGateInstance(parsed.instanceId, label || undefined, parsed.instanceId, {
+          fromAdd: true,
+        });
         return true;
       }
       addBusy.value = true;

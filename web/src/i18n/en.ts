@@ -28,9 +28,9 @@ export default {
     switcher: "Switch device",
     connectionsTitle: "Connections",
     manageDevice: "Manage device: {name}",
-    local: "This PC",
+    local: "This device",
     localTag: "Local",
-    backLocal: "Return to this PC",
+    backLocal: "Return to this device",
     add: "Add device",
     manageHosts: "Manage connected devices",
     manageHostsShort: "Manage",
@@ -46,7 +46,7 @@ export default {
     clientAddInvalid:
       "Enter a valid device access URL (such as http://192.168.1.10:9082 or https://conflua.preflite.cn/remote/pair?instance=...).",
     missingInstanceId:
-      "Paste the full access URL copied from Settings → Connection on the target PC (including ?instance=...).",
+      "Paste the full access URL copied from Settings → Connection on the target device (including ?instance=...).",
     addedOffline: "Device added while offline. Select it to connect once it is back online.",
     deviceOffline: "The target device is currently offline. Check that it is online and try again.",
     channel: {
@@ -73,7 +73,7 @@ export default {
     address: "Device address",
     rename: "Rename {name}",
     remove: "Remove {name}",
-    deleteConfirm: "Remove {name} and its saved authorization from this PC?",
+    deleteConfirm: "Remove {name} and its saved authorization from this device?",
     save: "Save",
     authorized: "Paired",
     unpaired: "Not paired",
@@ -86,8 +86,8 @@ export default {
   },
   remoteAccess: {
     authTitle: "Authorized devices",
-    inboundTitle: "This PC access (LAN & Gate)",
-    inboundShort: "This PC access",
+    inboundTitle: "This device access (LAN & Gate)",
+    inboundShort: "This device access",
     inboundHint: "LAN / Gate",
     inboundDescription:
       "Enable direct LAN access or a public gateway tunnel as needed; QR codes open on demand.",
@@ -807,8 +807,8 @@ export default {
     instance_not_found: "Target instance was not found.",
     pairing_expired: "This pairing request has expired. Request a new code.",
     pairing_rate_limited: "Too many pairing requests. Wait a moment and try again.",
-    instance_offline: "Target PC instance is currently offline.",
-    upstream_timeout: "Target PC instance timed out before responding.",
+    instance_offline: "Target device is currently offline.",
+    upstream_timeout: "Target device timed out before responding.",
     invalid_peer_origin:
       "Enter a private, loopback, or .local address for LAN, or an HTTPS origin for Gate. Omit paths, query parameters and credentials.",
     invalid_peer_instance:
@@ -1131,7 +1131,7 @@ export default {
     lastUsed: "Last used {time}",
     forgetInstance: "Remove {instanceId} from connected devices",
     pairingTitle: "Pair this device",
-    pairingSubtitle: "Approve this browser on the target Conflua desktop app.",
+    pairingSubtitle: "Approve this access request on the target device in Conflua.",
     targetInstance: "Device",
     checkingAccess: "Checking authorization status…",
     deviceLabel: "Device label",
@@ -1141,8 +1141,8 @@ export default {
     requestingPairing: "Requesting…",
     confirmCodeLabel: "Confirmation code",
     confirmCodeHint:
-      "Verify this 6-digit code in Settings → Connection on your Conflua desktop app and approve it.",
-    waitingApproval: "Waiting for approval on desktop…",
+      "Verify this 6-digit code in Settings → Connection on the target device and approve it.",
+    waitingApproval: "Waiting for approval on the target device…",
     claimingAccess: "Completing authorization…",
     cancelPairing: "Cancel",
     retryAccess: "Retry connection",
@@ -1150,8 +1150,8 @@ export default {
     revokedNotice: "Authorization for this device was revoked. Pair again to reconnect.",
     unpairedNotice: "This browser is not paired with {instanceId} yet.",
     offlineNotice:
-      "{instanceId} is currently offline. Confirm Conflua is running on the PC and retry.",
-    rejectedNotice: "The pairing request was declined on the desktop app.",
+      "{instanceId} is currently offline. Confirm Conflua is running on the target device and retry.",
+    rejectedNotice: "The pairing request was declined on the target device.",
     expiredNotice: "The pairing code expired before it was approved.",
     rateLimitedNotice: "Too many pairing attempts. Wait before trying again.",
     rateLimitedWithRetry: "Too many pairing attempts. Try again in {seconds}s.",

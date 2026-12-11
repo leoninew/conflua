@@ -111,5 +111,26 @@ describe("workspaceReturn", () => {
         accessMode: "gate",
       }),
     ).toEqual({ name: "connections" });
+
+    // Entering client-settings from remote-pair without an active session returns to that pairing page.
+    expect(
+      resolveSecondaryBackTarget({
+        recorded: null,
+        fallbackLocation: snapshotWorkspaceLocation({
+          path: "/remote/pair",
+          query: { instance: "pc-01" },
+          hash: "",
+        }),
+        currentScope: "remote:pc-01",
+        remoteMode: true,
+        canRunWorkspaceSession: false,
+        accessMode: "gate",
+        instanceId: "pc-01",
+      }),
+    ).toEqual({
+      path: "/remote/pair",
+      query: { instance: "pc-01" },
+      hash: "",
+    });
   });
 });

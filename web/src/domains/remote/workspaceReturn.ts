@@ -51,6 +51,7 @@ export function snapshotWorkspaceLocation(route: {
 
 export function resolveSecondaryBackTarget(options: {
   recorded: ScopedWorkspaceLocation | null;
+  fallbackLocation?: WorkspaceRouteSnapshot | null;
   currentScope: string;
   remoteMode: boolean;
   canRunWorkspaceSession: boolean;
@@ -70,6 +71,13 @@ export function resolveSecondaryBackTarget(options: {
   }
   if (options.remoteMode) {
     if (!options.canRunWorkspaceSession) {
+      if (options.fallbackLocation) {
+        return {
+          path: options.fallbackLocation.path,
+          query: { ...options.fallbackLocation.query },
+          hash: options.fallbackLocation.hash,
+        };
+      }
       return { name: options.accessMode === "lan" ? "remote-pair" : "connections" };
     }
     if (options.instanceId) {
