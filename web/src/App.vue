@@ -168,8 +168,8 @@
     getAndroidShellInfo,
     isAndroidShell,
     notifyAndroidAppReady,
-    syncAndroidAppearance,
   } from "@/services/capacitorShell";
+  import { syncCurrentClientPreferencesToAndroid } from "@/services/clientPreferences";
   import { useBackHandler } from "@/services/mobileBack";
   import { initRemoteAccessBridge, useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import {
@@ -411,7 +411,7 @@
     window.addEventListener("pywebviewready", updateDesktopShell);
     updateDesktopShell();
     initAppUpdate();
-    syncAndroidAppearance(preferences.theme, preferences.resolvedLanguage);
+    syncCurrentClientPreferencesToAndroid();
     mounted.value = true;
 
     const splashStartedAt = Date.now();

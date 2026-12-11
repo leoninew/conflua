@@ -1,13 +1,16 @@
 import { ApiClientError, apiClient } from "@/services/api";
-import { clientCacheKey } from "@/services/cacheKeys";
 import { getAndroidShellInfo } from "@/services/capacitorShell";
+import {
+  CLIENT_DEVICE_LABEL_STORAGE_KEY,
+  readClientDeviceLabelPreference,
+  writeClientDeviceLabelPreference,
+} from "@/services/clientPreferences";
 import {
   GATE_ERROR_CODES,
   INSTANCE_HEADER,
   isValidInstanceId,
   useRemoteContext,
 } from "@/services/remoteContext";
-import { browserStorage } from "@/services/storage";
 
 export type GateAccessState = "authorized" | "unpaired" | "revoked" | "offline";
 
@@ -59,8 +62,7 @@ function assertValidInstanceId(instanceId: string): void {
   }
 }
 
-export const CLIENT_DEVICE_LABEL_STORAGE_KEY = clientCacheKey("device-label");
-const CLIENT_DEVICE_LABEL_MAX_LENGTH = 64;
+export { CLIENT_DEVICE_LABEL_STORAGE_KEY };
 
 export function hasClientDeviceLabelControlCharacters(value: string): boolean {
   for (const character of value) {
@@ -70,10 +72,6 @@ export function hasClientDeviceLabelControlCharacters(value: string): boolean {
     }
   }
   return false;
-}
-
-function normalizeClientDeviceLabel(value: string): string {
-  return Array.from(value.trim()).slice(0, CLIENT_DEVICE_LABEL_MAX_LENGTH).join("");
 }
 
 export function getDefaultSystemDeviceLabel(): string {
@@ -107,38 +105,11 @@ export function getDefaultSystemDeviceLabel(): string {
 }
 
 export function readClientDeviceLabel(): string | null {
-  try {
-    const storage = browserStorage();
-    if (!storage) {
-      return null;
-    }
-    const raw = storage.getItem(CLIENT_DEVICE_LABEL_STORAGE_KEY);
-    if (!raw) {
-      return null;
-    }
-    const normalized = normalizeClientDeviceLabel(raw);
-    return normalized || null;
-  } catch {
-    return null;
-  }
+  return readClientDeviceLabelPreference();
 }
 
 export function writeClientDeviceLabel(value: string): string | null {
-  const normalized = normalizeClientDeviceLabel(value);
-  try {
-    const storage = browserStorage();
-    if (!storage) {
-      return normalized || null;
-    }
-    if (!normalized) {
-      storage.removeItem(CLIENT_DEVICE_LABEL_STORAGE_KEY);
-      return null;
-    }
-    storage.setItem(CLIENT_DEVICE_LABEL_STORAGE_KEY, normalized);
-    return normalized;
-  } catch {
-    return normalized || null;
-  }
+  return writeClientDeviceLabelPreference(value);
 }
 
 export function defaultDeviceLabel(): string {

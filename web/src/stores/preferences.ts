@@ -5,8 +5,20 @@ import { isMobileClient } from "@/domains/remote/remoteNavigation";
 import { normalizeUserName, validateUserName } from "@/domains/settings/userName";
 import type { MessageDescriptor, ResolvedLanguage } from "@/i18n";
 import { ApiClientError } from "@/services/api";
-import { appCacheKey, clientCacheKey } from "@/services/cacheKeys";
+import { appCacheKey } from "@/services/cacheKeys";
 import { syncAndroidAppearance } from "@/services/capacitorShell";
+import {
+  detectDefaultLanguage,
+  isResolvedLanguage,
+  isThemePreference,
+  readClientAppearance,
+  readClientLanguagePreference,
+  readClientThemePreference,
+  resolveLanguagePreference,
+  syncCurrentClientPreferencesToAndroid,
+  writeClientLanguagePreference,
+  writeClientThemePreference,
+} from "@/services/clientPreferences";
 import {
   DEFAULT_AGENT_PREFERENCES,
   applyCodexProxy,
@@ -21,7 +33,7 @@ import type {
   PreferencesUpdate,
   ThemePreference,
 } from "@/services/preferencesApi";
-import { isDesktopShell, isLocalTarget } from "@/services/remoteContext";
+import { isClientRoutePath, isDesktopShell, isLocalTarget } from "@/services/remoteContext";
 import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import { useSessionModelsStore } from "@/stores/sessionModels";
@@ -31,111 +43,18 @@ type CachedAppearance = {
   resolvedLanguage?: unknown;
 };
 
-function isThemePreference(value: unknown): value is ThemePreference {
-  return value === "system" || value === "light" || value === "dark";
-}
-
-function isLanguagePreference(value: unknown): value is LanguagePreference {
-  return value === "system" || value === "zh-CN" || value === "en";
-}
-
-function isResolvedLanguage(value: unknown): value is ResolvedLanguage {
-  return value === "zh-CN" || value === "en";
-}
-
-function resolveLanguagePreference(pref: LanguagePreference): ResolvedLanguage {
-  if (pref === "zh-CN" || pref === "en") {
-    return pref;
+function isClientOnlyRouteLocation(): boolean {
+  if (typeof window === "undefined") {
+    return false;
   }
-  return detectDefaultLanguage();
-}
-
-function readClientTheme(): ThemePreference | null {
-  try {
-    const storage = browserStorage();
-    if (!storage) {
-      return null;
-    }
-    const stored = readJSON<unknown>(storage, clientCacheKey("theme"), null);
-    return isThemePreference(stored) ? stored : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeClientTheme(theme: ThemePreference): void {
-  try {
-    const storage = browserStorage();
-    if (!storage) {
-      return;
-    }
-    writeJSON(storage, clientCacheKey("theme"), theme);
-  } catch {
-    // Ignore storage quota or private-mode errors.
-  }
-}
-
-function readClientLanguage(): LanguagePreference | null {
-  try {
-    const storage = browserStorage();
-    if (!storage) {
-      return null;
-    }
-    const stored = readJSON<unknown>(storage, clientCacheKey("language"), null);
-    return isLanguagePreference(stored) ? stored : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeClientLanguage(language: LanguagePreference): void {
-  try {
-    const storage = browserStorage();
-    if (!storage) {
-      return;
-    }
-    writeJSON(storage, clientCacheKey("language"), language);
-  } catch {
-    // Ignore storage quota or private-mode errors.
-  }
-}
-
-function detectDefaultLanguage(): ResolvedLanguage {
-  try {
-    const nav =
-      (typeof window !== "undefined" ? window.navigator : undefined) ??
-      (typeof navigator !== "undefined" ? navigator : undefined);
-    const primary =
-      Array.isArray(nav?.languages) && nav.languages.length > 0 ? nav.languages[0] : nav?.language;
-    if (typeof primary === "string" && /^zh\b/i.test(primary.trim())) {
-      return "zh-CN";
-    }
-  } catch {
-    // Ignore restricted navigator access.
-  }
-  return "en";
+  return isClientRoutePath(window.location?.pathname ?? "");
 }
 
 function usesClientLocalAppearance(): boolean {
   if (isDesktopShell()) {
     return false;
   }
-  return !isLocalTarget() || isMobileClient();
-}
-
-function readClientAppearance(): {
-  theme: ThemePreference;
-  language: LanguagePreference;
-  resolvedLanguage: ResolvedLanguage;
-} {
-  const clientTheme = readClientTheme();
-  const clientLanguage = readClientLanguage();
-  const effectiveLanguage: LanguagePreference = clientLanguage ?? "system";
-  return {
-    theme: clientTheme ?? "system",
-    language: effectiveLanguage,
-    resolvedLanguage: resolveLanguagePreference(effectiveLanguage),
-  };
+  return !isLocalTarget() || isMobileClient() || isClientOnlyRouteLocation();
 }
 
 function readCachedAppearance(restoreLastInstance = false): {
@@ -159,8 +78,8 @@ function readCachedAppearance(restoreLastInstance = false): {
       null,
     );
     const useClientPrefs = desktopRemotePeer || (restoreLastInstance && !isDesktopShell());
-    const clientTheme = useClientPrefs ? readClientTheme() : null;
-    const clientLanguage = useClientPrefs ? readClientLanguage() : null;
+    const clientTheme = useClientPrefs ? readClientThemePreference() : null;
+    const clientLanguage = useClientPrefs ? readClientLanguagePreference() : null;
     const resolvedLanguage = clientLanguage
       ? resolveLanguagePreference(clientLanguage)
       : isResolvedLanguage(cached?.resolvedLanguage)
@@ -253,10 +172,10 @@ export const usePreferencesStore = defineStore("preferences", () => {
       language.value = local.language;
       resolvedLanguage.value = local.resolvedLanguage;
       theme.value = local.theme;
-      syncAndroidAppearance(local.theme, local.resolvedLanguage);
+      syncCurrentClientPreferencesToAndroid();
     } else if (!isLocalTarget()) {
-      const clientLanguage = readClientLanguage();
-      const clientTheme = readClientTheme();
+      const clientLanguage = readClientLanguagePreference();
+      const clientTheme = readClientThemePreference();
       if (clientLanguage) {
         language.value = clientLanguage;
         resolvedLanguage.value = resolveLanguagePreference(clientLanguage);
@@ -376,24 +295,21 @@ export const usePreferencesStore = defineStore("preferences", () => {
   }
 
   function save(next: LanguagePreference, options?: { localOnly?: boolean }): Promise<boolean> {
-    if (options?.localOnly || !isLocalTarget() || isMobileClient()) {
-      const nextResolved = resolveLanguagePreference(next);
+    if (options?.localOnly || usesClientLocalAppearance()) {
+      const nextResolved = writeClientLanguagePreference(next);
       language.value = next;
       resolvedLanguage.value = nextResolved;
       error.value = null;
-      writeClientLanguage(next);
-      syncAndroidAppearance(theme.value, nextResolved);
       return Promise.resolve(true);
     }
     return saveUpdate({ language: next });
   }
 
   function saveTheme(next: ThemePreference, options?: { localOnly?: boolean }): Promise<boolean> {
-    if (options?.localOnly || !isLocalTarget() || isMobileClient()) {
+    if (options?.localOnly || usesClientLocalAppearance()) {
       theme.value = next;
       error.value = null;
-      writeClientTheme(next);
-      syncAndroidAppearance(next, resolvedLanguage.value);
+      writeClientThemePreference(next);
       return Promise.resolve(true);
     }
     return saveUpdate({ theme: next });
@@ -435,7 +351,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
     language.value = local.language;
     resolvedLanguage.value = local.resolvedLanguage;
     theme.value = local.theme;
-    syncAndroidAppearance(local.theme, local.resolvedLanguage);
+    syncCurrentClientPreferencesToAndroid();
   }
 
   function reset(): void {

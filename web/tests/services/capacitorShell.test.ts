@@ -5,6 +5,7 @@ import {
   addAndroidGateway,
   canManageAndroidGatewaysInline,
   consumeAndroidPendingConnectionsLanding,
+  getAndroidClientPreferences,
   getAndroidShellInfo,
   isAndroidShell,
   notifyAndroidAppReady,
@@ -16,6 +17,7 @@ import {
   selectAndroidGateway,
   subscribeAndroidGatewaySwitchResult,
   syncAndroidAppearance,
+  syncAndroidClientPreferences,
 } from "@/services/capacitorShell";
 
 describe("Android shell bridge", () => {
@@ -310,5 +312,67 @@ describe("Android shell bridge", () => {
     expect(consumeAndroidPendingConnectionsLanding()).toBe(false);
     expect(notifyAndroidAppReady()).toBe(true);
     expect(notifyAppReady).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads clientPreferences from shellInfo and syncs clientPreferences with fallback to syncAppearance", () => {
+    const syncClientPreferences = vi.fn();
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () =>
+          JSON.stringify({
+            apiVersion: 3,
+            platform: "android",
+            appVersion: "0.136.0",
+            deviceLabel: "Conflua Android",
+            activeGateway: null,
+            gatewayCount: 1,
+            canScanQr: false,
+            clientPreferences: {
+              synced: true,
+              theme: "light",
+              language: "en",
+              autoReadAloud: true,
+              deviceLabel: "Pixel 9",
+            },
+          }),
+        syncClientPreferences,
+      },
+    });
+    expect(getAndroidClientPreferences()).toEqual({
+      synced: true,
+      theme: "light",
+      language: "en",
+      autoReadAloud: true,
+      deviceLabel: "Pixel 9",
+    });
+    expect(
+      syncAndroidClientPreferences({
+        theme: "light",
+        language: "en",
+        locale: "en",
+        autoReadAloud: true,
+        deviceLabel: "Pixel 9",
+      }),
+    ).toBe(true);
+    expect(syncClientPreferences).toHaveBeenCalledWith("light", "en", "en", true, "Pixel 9");
+
+    const syncAppearance = vi.fn();
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ platform: "android" }),
+        syncAppearance,
+      },
+    });
+    expect(getAndroidClientPreferences()).toBeNull();
+    expect(
+      syncAndroidClientPreferences({
+        theme: "dark",
+        language: "zh-CN",
+        locale: "zh-CN",
+        autoReadAloud: false,
+        deviceLabel: "",
+      }),
+    ).toBe(true);
+    expect(syncAppearance).toHaveBeenCalledWith("dark", "zh-CN");
   });
 });

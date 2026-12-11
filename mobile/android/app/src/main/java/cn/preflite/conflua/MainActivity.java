@@ -489,12 +489,19 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void syncAppearance(String theme, String locale) {
             profiles.syncAppearance(theme, locale);
-            runOnUiThread(() -> {
-                applySystemBarAppearance(profiles.theme());
-                if (offlinePage != null) {
-                    offlinePage.applyAppearance(profiles.theme(), profiles.locale());
-                }
-            });
+            applyAppearanceToShellViews();
+        }
+
+        @JavascriptInterface
+        public void syncClientPreferences(
+            String theme,
+            String language,
+            String locale,
+            boolean autoReadAloud,
+            String deviceLabel
+        ) {
+            profiles.syncClientPreferences(theme, language, locale, autoReadAloud, deviceLabel);
+            applyAppearanceToShellViews();
         }
 
         @JavascriptInterface
@@ -549,6 +556,15 @@ public class MainActivity extends BridgeActivity {
             AppUpdateManager manager = ensureUpdateManager();
             return manager != null ? manager.installUpdate() : errorJson("unavailable");
         }
+    }
+
+    private void applyAppearanceToShellViews() {
+        runOnUiThread(() -> {
+            applySystemBarAppearance(profiles.theme());
+            if (offlinePage != null) {
+                offlinePage.applyAppearance(profiles.theme(), profiles.locale());
+            }
+        });
     }
 
     private synchronized AndroidSpeechBridge ensureSpeechBridge() {

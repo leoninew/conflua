@@ -262,4 +262,63 @@ describe("pairingApi", () => {
       expect(en.global.t(descriptor.key)).not.toBe(descriptor.key);
     }
   });
+
+  it("hydrates and syncs client device label via Android clientPreferences across origins", () => {
+    const entries = new Map<string, string>();
+    const nativeState = {
+      synced: true,
+      theme: "light",
+      language: "zh-CN",
+      autoReadAloud: false,
+      deviceLabel: "My Fold",
+    };
+    const syncClientPreferences = vi.fn(
+      (
+        theme: string,
+        language: string,
+        _locale: string,
+        autoReadAloud: boolean,
+        deviceLabel: string,
+      ) => {
+        nativeState.theme = theme;
+        nativeState.language = language;
+        nativeState.autoReadAloud = autoReadAloud;
+        nativeState.deviceLabel = deviceLabel;
+      },
+    );
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => entries.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          entries.set(key, value);
+        },
+        removeItem: (key: string) => {
+          entries.delete(key);
+        },
+      },
+      __confluaAndroidShell: {
+        getShellInfo: () =>
+          JSON.stringify({
+            platform: "android",
+            clientPreferences: nativeState,
+          }),
+        syncClientPreferences,
+      },
+    });
+
+    try {
+      expect(readClientDeviceLabel()).toBe("My Fold");
+      expect(entries.get(CLIENT_DEVICE_LABEL_STORAGE_KEY)).toBe("My Fold");
+      expect(writeClientDeviceLabel("Updated Phone")).toBe("Updated Phone");
+      expect(syncClientPreferences).toHaveBeenLastCalledWith(
+        "light",
+        "zh-CN",
+        "zh-CN",
+        false,
+        "Updated Phone",
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

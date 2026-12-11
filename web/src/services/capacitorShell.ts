@@ -4,8 +4,16 @@ import {
   parseAppUpdateSnapshot,
   type AppUpdateSnapshot,
 } from "@/services/appUpdateTypes";
-import type { ThemePreference } from "@/services/preferencesApi";
+import type { ThemePreference, LanguagePreference } from "@/services/preferencesApi";
 import { isDesktopShell } from "@/services/remoteContext";
+
+export interface AndroidClientPreferences {
+  synced: boolean;
+  theme: ThemePreference;
+  language: LanguagePreference;
+  autoReadAloud: boolean;
+  deviceLabel: string;
+}
 
 export interface AndroidShellGatewayItem {
   id: string;
@@ -25,6 +33,7 @@ export interface AndroidShellInfo {
   gateways?: AndroidShellGatewayItem[];
   gatewayCount: number;
   canScanQr: boolean;
+  clientPreferences?: AndroidClientPreferences;
 }
 
 export const ANDROID_GATEWAY_SWITCH_RESULT_EVENT = "conflua-gateway-switch-result";
@@ -60,6 +69,13 @@ export interface AndroidGatewaySwitchResultDetail {
 interface AndroidShellBridge {
   getShellInfo?: () => string | AndroidShellInfo | null | undefined;
   syncAppearance?: (theme: ThemePreference, locale: ResolvedLanguage) => void;
+  syncClientPreferences?: (
+    theme: ThemePreference,
+    language: LanguagePreference,
+    locale: ResolvedLanguage,
+    autoReadAloud: boolean,
+    deviceLabel: string,
+  ) => void;
   consumePendingConnectionsLanding?: () => boolean;
   notifyAppReady?: () => void;
   speakText?: (utteranceId: string, text: string, lang: string) => boolean;
@@ -126,6 +142,34 @@ function parseGatewayItem(value: unknown): AndroidShellGatewayItem | null {
   };
 }
 
+function parseClientPreferences(raw: unknown): AndroidClientPreferences | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined;
+  }
+  const body = raw as Record<string, unknown>;
+  const theme: ThemePreference =
+    body.theme === "light" || body.theme === "dark" || body.theme === "system"
+      ? body.theme
+      : "system";
+  const language: LanguagePreference =
+    body.language === "system" || body.language === "zh-CN" || body.language === "en"
+      ? body.language
+      : "system";
+  const autoReadAloud = body.autoReadAloud === true;
+  const deviceLabel =
+    typeof body.deviceLabel === "string"
+      ? Array.from(body.deviceLabel.trim()).slice(0, 64).join("")
+      : "";
+  const synced = body.synced === true;
+  return {
+    synced,
+    theme,
+    language,
+    autoReadAloud,
+    deviceLabel,
+  };
+}
+
 function parseShellInfoValue(rawResult: unknown): AndroidShellInfo | null {
   const parsed: unknown =
     typeof rawResult === "string" ? (JSON.parse(rawResult) as unknown) : rawResult;
@@ -160,6 +204,7 @@ function parseShellInfoValue(rawResult: unknown): AndroidShellInfo | null {
         : (gateways?.length ?? (activeGateway ? 1 : 0));
   const gatewayCount = Math.max(0, Math.floor(rawCount));
   const canScanQr = Boolean(body.canScanQr);
+  const clientPreferences = parseClientPreferences(body.clientPreferences);
   return {
     apiVersion,
     platform: "android",
@@ -170,6 +215,7 @@ function parseShellInfoValue(rawResult: unknown): AndroidShellInfo | null {
     ...(gateways !== undefined ? { gateways } : {}),
     gatewayCount,
     canScanQr,
+    ...(clientPreferences ? { clientPreferences } : {}),
   };
 }
 
@@ -284,6 +330,10 @@ export function canManageAndroidGatewaysInline(): boolean {
   );
 }
 
+export function getAndroidClientPreferences(): AndroidClientPreferences | null {
+  return getAndroidShellInfo()?.clientPreferences ?? null;
+}
+
 export function syncAndroidAppearance(theme: ThemePreference, locale: ResolvedLanguage): boolean {
   try {
     const shell = androidShell();
@@ -292,6 +342,31 @@ export function syncAndroidAppearance(theme: ThemePreference, locale: ResolvedLa
     }
     shell.syncAppearance(theme, locale);
     return true;
+  } catch {
+    return false;
+  }
+}
+
+export function syncAndroidClientPreferences(payload: {
+  theme: ThemePreference;
+  language: LanguagePreference;
+  locale: ResolvedLanguage;
+  autoReadAloud: boolean;
+  deviceLabel: string;
+}): boolean {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.syncClientPreferences === "function") {
+      shell.syncClientPreferences(
+        payload.theme,
+        payload.language,
+        payload.locale,
+        payload.autoReadAloud,
+        payload.deviceLabel,
+      );
+      return true;
+    }
+    return syncAndroidAppearance(payload.theme, payload.locale);
   } catch {
     return false;
   }

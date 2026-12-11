@@ -1,6 +1,5 @@
 import { readonly, ref } from "vue";
 
-import { clientCacheKey } from "@/services/cacheKeys";
 import {
   canAndroidSpeak,
   speakAndroidText,
@@ -8,9 +7,14 @@ import {
   subscribeAndroidSpeechState,
   type AndroidSpeechStateDetail,
 } from "@/services/capacitorShell";
+import {
+  CLIENT_AUTO_READ_STORAGE_KEY,
+  readClientAutoReadPreference,
+  writeClientAutoReadPreference,
+} from "@/services/clientPreferences";
 import { detectSpeechLang, prepareSpeechText, splitSpeechChunks } from "@/services/speechText";
 
-export const AUTO_READ_STORAGE_KEY = clientCacheKey("auto-read-aloud");
+export const AUTO_READ_STORAGE_KEY = CLIENT_AUTO_READ_STORAGE_KEY;
 
 interface QueuedSpeechItem {
   messageId: string;
@@ -18,29 +22,7 @@ interface QueuedSpeechItem {
   lang: string;
 }
 
-function readAutoReadPreference(): boolean {
-  if (typeof window === "undefined") {
-    return false;
-  }
-  try {
-    return window.localStorage.getItem(AUTO_READ_STORAGE_KEY) === "true";
-  } catch {
-    return false;
-  }
-}
-
-function writeAutoReadPreference(enabled: boolean): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  try {
-    window.localStorage.setItem(AUTO_READ_STORAGE_KEY, enabled ? "true" : "false");
-  } catch {
-    // Ignore storage write failures in private browsing or restricted WebViews.
-  }
-}
-
-const autoReadEnabled = ref<boolean>(readAutoReadPreference());
+const autoReadEnabled = ref<boolean>(readClientAutoReadPreference());
 const speakingMessageId = ref<string | null>(null);
 
 let queue: QueuedSpeechItem[] = [];
@@ -224,7 +206,7 @@ export function stopSpeech(): void {
 export function setAutoReadEnabled(enabled: boolean): void {
   const next = Boolean(enabled);
   autoReadEnabled.value = next;
-  writeAutoReadPreference(next);
+  writeClientAutoReadPreference(next);
   if (!next) {
     stopSpeech();
   }
@@ -316,5 +298,5 @@ export function resetSpeechPlaybackForTest(): void {
   }
   utteranceSeq = 0;
   playbackGeneration = 0;
-  autoReadEnabled.value = readAutoReadPreference();
+  autoReadEnabled.value = readClientAutoReadPreference();
 }

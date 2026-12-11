@@ -145,6 +145,16 @@ export function isRemotePath(pathname: string): boolean {
   return relative === "/remote" || relative.startsWith("/remote/");
 }
 
+export function isClientRoutePath(pathname: string): boolean {
+  const relative = stripBasePath(pathname).replace(/\/+$/, "") || "/";
+  return (
+    relative === "/remote" ||
+    relative.startsWith("/remote/") ||
+    relative === "/connections" ||
+    relative === "/client-settings"
+  );
+}
+
 export function isRemoteEntryLocation(
   location: { pathname?: string; search?: string } | undefined = typeof window !== "undefined"
     ? window.location

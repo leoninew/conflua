@@ -833,4 +833,112 @@ describe("preferences", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("hydrates synced Android clientPreferences across gateway origins when new origin localStorage is empty", async () => {
+    const entries = new Map<string, string>();
+    const nativeState = {
+      synced: true,
+      theme: "light",
+      language: "en",
+      autoReadAloud: true,
+      deviceLabel: "Pixel 9",
+    };
+    const syncClientPreferences = vi.fn(
+      (
+        theme: string,
+        language: string,
+        _locale: string,
+        autoReadAloud: boolean,
+        deviceLabel: string,
+      ) => {
+        nativeState.synced = true;
+        nativeState.theme = theme;
+        nativeState.language = language;
+        nativeState.autoReadAloud = autoReadAloud;
+        nativeState.deviceLabel = deviceLabel;
+      },
+    );
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => entries.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          entries.set(key, value);
+        },
+        removeItem: (key: string) => {
+          entries.delete(key);
+        },
+      },
+      location: { pathname: "/connections", search: "" },
+      navigator: { language: "zh-CN", languages: ["zh-CN"] },
+      __confluaAndroidShell: {
+        getShellInfo: () =>
+          JSON.stringify({
+            platform: "android",
+            clientPreferences: nativeState,
+          }),
+        syncClientPreferences,
+      },
+    });
+    try {
+      const store = usePreferencesStore();
+      expect(store.theme).toBe("light");
+      expect(store.language).toBe("en");
+      expect(store.resolvedLanguage).toBe("en");
+      expect(JSON.parse(entries.get("conflua:client:theme") ?? "null")).toBe("light");
+      expect(JSON.parse(entries.get("conflua:client:language") ?? "null")).toBe("en");
+
+      // Loading remote PC preferences (dark + zh-CN) must not overwrite synced Android mobile preferences
+      vi.mocked(fetchPreferences).mockResolvedValue({
+        language: "zh-CN",
+        resolvedLanguage: "zh-CN",
+        theme: "dark",
+        userName: "PC Host",
+      });
+      expect(await store.load()).toBe(true);
+      expect(store.theme).toBe("light");
+      expect(store.language).toBe("en");
+      expect(store.resolvedLanguage).toBe("en");
+
+      expect(await store.saveTheme("dark")).toBe(true);
+      expect(updatePreferences).not.toHaveBeenCalled();
+      expect(syncClientPreferences).toHaveBeenLastCalledWith("dark", "en", "en", true, "Pixel 9");
+    } finally {
+      resetRemoteContextForTest();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("treats client routes (/connections, /client-settings, /remote/pair) as client-local on wide viewports before remote detection", async () => {
+    const entries = new Map<string, string>([
+      ["conflua:app:appearance", JSON.stringify({ theme: "dark", resolvedLanguage: "zh-CN" })],
+      ["conflua:client:theme", JSON.stringify("light")],
+      ["conflua:client:language", JSON.stringify("en")],
+    ]);
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => entries.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          entries.set(key, value);
+        },
+        removeItem: (key: string) => {
+          entries.delete(key);
+        },
+      },
+      matchMedia: () => ({ matches: false }),
+      location: { pathname: "/connections", search: "" },
+      navigator: { language: "zh-CN", languages: ["zh-CN"] },
+    });
+    try {
+      const store = usePreferencesStore();
+      expect(store.theme).toBe("light");
+      expect(store.language).toBe("en");
+      expect(store.resolvedLanguage).toBe("en");
+      expect(await store.saveTheme("dark")).toBe(true);
+      expect(updatePreferences).not.toHaveBeenCalled();
+      expect(JSON.parse(entries.get("conflua:client:theme") ?? "null")).toBe("dark");
+    } finally {
+      resetRemoteContextForTest();
+      vi.unstubAllGlobals();
+    }
+  });
 });

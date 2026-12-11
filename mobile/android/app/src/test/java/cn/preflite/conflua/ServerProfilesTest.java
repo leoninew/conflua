@@ -206,6 +206,54 @@ public class ServerProfilesTest {
         assertEquals(expectedOrder, recordIds(reloaded));
     }
 
+    @Test
+    public void persistsAndNormalizesClientPreferencesAcrossReloads() {
+        MemoryStore store = new MemoryStore();
+        ServerProfiles profiles = new ServerProfiles(store);
+
+        assertFalse(profiles.clientPrefsSynced());
+        assertEquals("system", profiles.language());
+        assertFalse(profiles.autoReadAloud());
+        assertEquals("", profiles.clientDeviceLabel());
+
+        assertTrue(
+            profiles.syncClientPreferences(
+                "light",
+                "en-US",
+                "en-US",
+                true,
+                "  Pixel\u0007 9 Pro  "
+            )
+        );
+        assertTrue(profiles.clientPrefsSynced());
+        assertEquals("light", profiles.theme());
+        assertEquals("en", profiles.language());
+        assertEquals("en", profiles.locale());
+        assertTrue(profiles.autoReadAloud());
+        assertEquals("Pixel 9 Pro", profiles.clientDeviceLabel());
+        assertFalse(profiles.syncClientPreferences("light", "en", "en", true, "Pixel 9 Pro"));
+
+        String json = profiles.buildShellInfoJson("0.136.0", "Conflua Android");
+        assertTrue(json.contains("\"clientPreferences\":{"));
+        assertTrue(json.contains("\"synced\":true"));
+        assertTrue(json.contains("\"theme\":\"light\""));
+        assertTrue(json.contains("\"language\":\"en\""));
+        assertTrue(json.contains("\"autoReadAloud\":true"));
+        assertTrue(json.contains("\"deviceLabel\":\"Pixel 9 Pro\""));
+        assertFalse(json.contains("instanceId"));
+
+        ServerProfiles reloaded = new ServerProfiles(store);
+        assertTrue(reloaded.clientPrefsSynced());
+        assertEquals("light", reloaded.theme());
+        assertEquals("en", reloaded.language());
+        assertEquals("en", reloaded.locale());
+        assertTrue(reloaded.autoReadAloud());
+        assertEquals("Pixel 9 Pro", reloaded.clientDeviceLabel());
+
+        assertEquals(64, ServerProfiles.sanitizeClientDeviceLabel("A".repeat(80)).length());
+        assertEquals("system", ServerProfiles.normalizeLanguage("fr-FR"));
+    }
+
     private static List<String> recordIds(ServerProfiles profiles) {
         return profiles.listRecords().stream().map(record -> record.id).collect(Collectors.toList());
     }

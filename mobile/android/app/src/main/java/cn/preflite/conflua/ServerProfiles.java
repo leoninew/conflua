@@ -62,10 +62,15 @@ final class ServerProfiles {
     }
 
     private static final int MAX_LABEL_LENGTH = 80;
+    private static final int MAX_CLIENT_DEVICE_LABEL_LENGTH = 64;
     private static final String KEY_GATEWAYS = "gateways";
     private static final String KEY_ACTIVE_GATEWAY_ID = "active_gateway_id";
     private static final String KEY_UI_THEME = "ui_theme";
     private static final String KEY_UI_LOCALE = "ui_locale";
+    private static final String KEY_UI_LANGUAGE = "ui_language";
+    private static final String KEY_AUTO_READ_ALOUD = "auto_read_aloud";
+    private static final String KEY_CLIENT_DEVICE_LABEL = "client_device_label";
+    private static final String KEY_CLIENT_PREFS_SYNCED = "client_prefs_synced";
 
     // Legacy keys from previous mixed host/gateway iterations; cleared on persist.
     private static final String[] LEGACY_KEYS = { "gate_origin", "hosts", "active_host_id" };
@@ -75,6 +80,10 @@ final class ServerProfiles {
     private String activeGatewayId;
     private String theme;
     private String locale;
+    private String language;
+    private boolean autoReadAloud;
+    private String clientDeviceLabel;
+    private boolean clientPrefsSynced;
 
     ServerProfiles(SharedPreferences preferences) {
         this(new SharedPreferencesStore(preferences));
@@ -84,6 +93,10 @@ final class ServerProfiles {
         this.store = store;
         this.theme = normalizeTheme(store.getString(KEY_UI_THEME, "system"));
         this.locale = normalizeLocale(store.getString(KEY_UI_LOCALE, defaultLocale()));
+        this.language = normalizeLanguage(store.getString(KEY_UI_LANGUAGE, "system"));
+        this.autoReadAloud = "true".equalsIgnoreCase(store.getString(KEY_AUTO_READ_ALOUD, "false"));
+        this.clientDeviceLabel = sanitizeClientDeviceLabel(store.getString(KEY_CLIENT_DEVICE_LABEL, ""));
+        this.clientPrefsSynced = "true".equalsIgnoreCase(store.getString(KEY_CLIENT_PREFS_SYNCED, "false"));
 
         List<Map<String, Object>> saved = SimpleJson.parseObjectArray(store.getString(KEY_GATEWAYS, "[]"));
         for (Map<String, Object> raw : saved) {
@@ -145,6 +158,22 @@ final class ServerProfiles {
 
     synchronized String locale() {
         return locale;
+    }
+
+    synchronized String language() {
+        return language;
+    }
+
+    synchronized boolean autoReadAloud() {
+        return autoReadAloud;
+    }
+
+    synchronized String clientDeviceLabel() {
+        return clientDeviceLabel;
+    }
+
+    synchronized boolean clientPrefsSynced() {
+        return clientPrefsSynced;
     }
 
     synchronized String webViewProfile() {
@@ -299,6 +328,41 @@ final class ServerProfiles {
         return true;
     }
 
+    synchronized boolean syncClientPreferences(
+        String rawTheme,
+        String rawLanguage,
+        String rawLocale,
+        boolean nextAutoReadAloud,
+        String rawDeviceLabel
+    ) {
+        String nextTheme = rawTheme == null || rawTheme.trim().isEmpty() ? theme : normalizeTheme(rawTheme);
+        String nextLanguage = rawLanguage == null || rawLanguage.trim().isEmpty()
+            ? language
+            : normalizeLanguage(rawLanguage);
+        String nextLocale = rawLocale == null || rawLocale.trim().isEmpty() ? locale : normalizeLocale(rawLocale);
+        String nextDeviceLabel = rawDeviceLabel == null
+            ? clientDeviceLabel
+            : sanitizeClientDeviceLabel(rawDeviceLabel);
+        if (
+            clientPrefsSynced &&
+            nextTheme.equals(theme) &&
+            nextLanguage.equals(language) &&
+            nextLocale.equals(locale) &&
+            nextAutoReadAloud == autoReadAloud &&
+            nextDeviceLabel.equals(clientDeviceLabel)
+        ) {
+            return false;
+        }
+        theme = nextTheme;
+        language = nextLanguage;
+        locale = nextLocale;
+        autoReadAloud = nextAutoReadAloud;
+        clientDeviceLabel = nextDeviceLabel;
+        clientPrefsSynced = true;
+        persist();
+        return true;
+    }
+
     synchronized String buildShellInfoJson(String appVersion, String deviceLabel) {
         GatewayRecord active = activeGateway();
         return "{"
@@ -310,7 +374,18 @@ final class ServerProfiles {
             + "\"activeGateway\":" + active.toJson() + ","
             + "\"gateways\":" + listJson() + ","
             + "\"gatewayCount\":" + gateways.size() + ","
-            + "\"canScanQr\":false"
+            + "\"canScanQr\":false,"
+            + "\"clientPreferences\":" + buildClientPreferencesJson()
+            + "}";
+    }
+
+    private String buildClientPreferencesJson() {
+        return "{"
+            + "\"synced\":" + clientPrefsSynced + ","
+            + "\"theme\":" + SimpleJson.quote(theme) + ","
+            + "\"language\":" + SimpleJson.quote(language) + ","
+            + "\"autoReadAloud\":" + autoReadAloud + ","
+            + "\"deviceLabel\":" + SimpleJson.quote(clientDeviceLabel)
             + "}";
     }
 
@@ -344,6 +419,10 @@ final class ServerProfiles {
         values.put(KEY_ACTIVE_GATEWAY_ID, activeGatewayId());
         values.put(KEY_UI_THEME, theme);
         values.put(KEY_UI_LOCALE, locale);
+        values.put(KEY_UI_LANGUAGE, language);
+        values.put(KEY_AUTO_READ_ALOUD, Boolean.toString(autoReadAloud));
+        values.put(KEY_CLIENT_DEVICE_LABEL, clientDeviceLabel);
+        values.put(KEY_CLIENT_PREFS_SYNCED, Boolean.toString(clientPrefsSynced));
         store.save(values, LEGACY_KEYS);
     }
 
@@ -362,9 +441,37 @@ final class ServerProfiles {
         return trimmed;
     }
 
+    static String sanitizeClientDeviceLabel(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String cleaned = raw.replaceAll("[\\u0000-\\u001F\\u007F]", "").trim();
+        if (cleaned.length() > MAX_CLIENT_DEVICE_LABEL_LENGTH) {
+            return cleaned.substring(0, MAX_CLIENT_DEVICE_LABEL_LENGTH).trim();
+        }
+        return cleaned;
+    }
+
     static String normalizeTheme(String raw) {
         if ("light".equals(raw) || "dark".equals(raw) || "system".equals(raw)) {
             return raw;
+        }
+        return "system";
+    }
+
+    static String normalizeLanguage(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return "system";
+        }
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        if ("system".equals(lower)) {
+            return "system";
+        }
+        if (lower.startsWith("en")) {
+            return "en";
+        }
+        if (lower.startsWith("zh")) {
+            return "zh-CN";
         }
         return "system";
     }

@@ -213,4 +213,51 @@ describe("speechPlayback", () => {
     expect(mixedBatch.stopCurrent).toBe(true);
     expect(mixedBatch.enqueueMessages.map((item) => item.id)).toEqual(["m4", "m5"]);
   });
+
+  it("hydrates and syncs autoReadAloud via Android clientPreferences across origins", () => {
+    const { storage, entries } = createMemoryStorage();
+    const nativeState = {
+      synced: true,
+      theme: "light",
+      language: "en",
+      autoReadAloud: true,
+      deviceLabel: "Pixel 9",
+    };
+    const syncClientPreferences = vi.fn(
+      (
+        theme: string,
+        language: string,
+        _locale: string,
+        autoReadAloud: boolean,
+        deviceLabel: string,
+      ) => {
+        nativeState.theme = theme;
+        nativeState.language = language;
+        nativeState.autoReadAloud = autoReadAloud;
+        nativeState.deviceLabel = deviceLabel;
+      },
+    );
+    vi.stubGlobal("window", {
+      localStorage: storage,
+      __confluaAndroidShell: {
+        getShellInfo: () =>
+          JSON.stringify({
+            platform: "android",
+            clientPreferences: nativeState,
+          }),
+        syncClientPreferences,
+      },
+      dispatchEvent: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    resetSpeechPlaybackForTest();
+    const speech = useSpeechPlayback();
+    expect(speech.autoReadEnabled.value).toBe(true);
+    expect(entries.get(AUTO_READ_STORAGE_KEY)).toBe("true");
+
+    speech.setAutoReadEnabled(false);
+    expect(speech.autoReadEnabled.value).toBe(false);
+    expect(syncClientPreferences).toHaveBeenLastCalledWith("light", "en", "en", false, "Pixel 9");
+  });
 });

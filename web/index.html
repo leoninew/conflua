@@ -28,11 +28,32 @@
             !isDesktopShell &&
             (Boolean(window.__confluaAndroidShell) ||
               isMobileViewport ||
-              /\/remote\/?$/.test(window.location.pathname) ||
+              /\/(remote(\/pair)?|connections|client-settings)\/?$/.test(
+                window.location.pathname,
+              ) ||
               new URLSearchParams(window.location.search).has("instance"));
           let themePref = null;
           if (isClientAppearance) {
-            themePref = JSON.parse(storage.getItem("conflua:client:theme") || "null");
+            const androidShell = window.__confluaAndroidShell;
+            if (androidShell && typeof androidShell.getShellInfo === "function") {
+              try {
+                const rawInfo = androidShell.getShellInfo();
+                const info = typeof rawInfo === "string" ? JSON.parse(rawInfo) : rawInfo;
+                const prefs = info && typeof info === "object" ? info.clientPreferences : null;
+                if (
+                  prefs &&
+                  typeof prefs === "object" &&
+                  (prefs.synced === true || prefs.theme === "light" || prefs.theme === "dark")
+                ) {
+                  themePref = prefs.theme;
+                }
+              } catch (shellError) {
+                themePref = null;
+              }
+            }
+            if (themePref == null) {
+              themePref = JSON.parse(storage.getItem("conflua:client:theme") || "null");
+            }
           } else {
             const cached = JSON.parse(storage.getItem("conflua:app:appearance") || "null");
             themePref = cached && typeof cached.theme === "string" ? cached.theme : null;
