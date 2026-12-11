@@ -625,6 +625,7 @@
   import RoomLoadingSkeleton from "@/domains/room/RoomLoadingSkeleton.vue";
   import RoomSetupDialog from "@/domains/room/RoomSetupDialog.vue";
   import RoomWorkbench from "@/domains/room/RoomWorkbench.vue";
+  import { useComposerFocus } from "@/domains/room/useComposerFocus";
   import { useMessageQueue } from "@/domains/room/useMessageQueue";
   import { useMemberInterrupt } from "@/domains/room/useMemberInterrupt";
   import { useMemberResume } from "@/domains/room/useMemberResume";
@@ -940,6 +941,7 @@
   const loadError = ref<MessageDescriptor | null>(null);
   const replyTo = ref<RoomMessage>();
   const composer = ref<InstanceType<typeof RoomComposer>>();
+  const composerFocus = useComposerFocus({ activeMainTab, composer });
   const timeline = ref<InstanceType<typeof MessageTimeline>>();
   let pendingScrollMessageId: string | undefined;
   let savedChatPosition: ReturnType<InstanceType<typeof MessageTimeline>["capturePosition"]>;
@@ -956,6 +958,7 @@
   }
 
   watch([currentRoomId, currentChannelId], () => {
+    composerFocus.clear();
     pendingScrollMessageId = undefined;
     savedChatPosition = undefined;
     savedChatQuery = undefined;
@@ -973,6 +976,9 @@
   );
 
   watch(activeMainTab, (tab, previous) => {
+    if (tab !== "chat") {
+      composerFocus.clear();
+    }
     if (previous === "chat" && tab !== "chat") {
       if (!keyword.value) {
         searchOpen.value = false;
@@ -1815,9 +1821,7 @@
 
   async function messageMemberFromMobile(member: Member): Promise<void> {
     roomPanel.selectMember(member.id);
-    activeMainTab.value = "chat";
-    await nextTick();
-    await composer.value?.focusMember(member.id);
+    await composerFocus.focusInChat({ kind: "member", id: member.id });
   }
 
   function viewMemberDetails(member: Member): void {
@@ -1848,9 +1852,7 @@
 
   async function messageGroupFromMobile(group: MemberGroup): Promise<void> {
     roomPanel.selectGroup(group);
-    activeMainTab.value = "chat";
-    await nextTick();
-    await composer.value?.focusGroup(group.id);
+    await composerFocus.focusInChat({ kind: "group", id: group.id });
   }
 
   function selectMessage(messageId: string): void {
@@ -2196,9 +2198,7 @@
 
   async function messageTerminalMember(member: Member): Promise<void> {
     closeMemberTerminal();
-    activeMainTab.value = "chat";
-    await nextTick();
-    await composer.value?.focusMember(member.id);
+    await composerFocus.focusInChat({ kind: "member", id: member.id });
   }
 
   function openMemberGroup(group?: MemberGroup, parentGroupId: string | null = null): void {
