@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { appCacheKey, channelCacheKey } from "@/services/cacheKeys";
+import { appCacheKey, channelCacheKey, clientCacheKey } from "@/services/cacheKeys";
 import {
   enableRemoteMode,
   resetRemoteContextForTest,
@@ -76,6 +76,7 @@ describe("remote instance store isolation & reset", () => {
         appCacheKey("appearance"),
         JSON.stringify({ theme: "dark", resolvedLanguage: "zh-CN" }),
       );
+      local.setItem(clientCacheKey("theme"), JSON.stringify("light"));
       local.setItem(
         appCacheKey("panels"),
         JSON.stringify({ navigation: true, details: true, taskView: "dag" }),
@@ -96,6 +97,7 @@ describe("remote instance store isolation & reset", () => {
       activity.apply([{ roomId: snapshot.room.id, channelId: "channel-default", latestSeq: 8 }]);
       panels.reset();
       prefs.reset();
+      prefs.userName = "Remote Host User";
 
       vi.mocked(fetchMemberModels).mockResolvedValue({
         sessionId: "s1",
@@ -114,7 +116,8 @@ describe("remote instance store isolation & reset", () => {
 
       expect(activity.unread.size).toBe(1);
       expect(panels.taskView).toBe("dag");
-      expect(prefs.theme).toBe("dark");
+      expect(prefs.theme).toBe("light");
+      expect(prefs.userName).toBe("Remote Host User");
       expect(models.entries[modelKey]?.catalog?.currentModel).toBe("gpt-5.4");
 
       // Switch to pc-work-02 -> lifecycle hook must wipe all in-memory state and reload new instance cache
@@ -130,13 +133,14 @@ describe("remote instance store isolation & reset", () => {
       expect(activity.unread.size).toBe(0);
       expect(panels.collapsed).toEqual({ navigation: false, details: false });
       expect(panels.taskView).toBe("list");
-      expect(prefs.theme).toBe("system");
+      expect(prefs.userName).toBe("");
+      expect(prefs.theme).toBe(mode === "peer" ? "system" : "light");
       expect(prefs.resolvedLanguage).toBe("en");
       expect(models.entries).toEqual({});
     },
   );
 
-  it("hydrates preferences when enableRemoteMode restores a stored instance", () => {
+  it("keeps client appearance when enableRemoteMode restores a stored instance", () => {
     local.setItem("conflua:remote:current-instance", "pc-home-01");
     local.setItem(
       "conflua:i:pc-home-01:app:appearance",
@@ -146,6 +150,12 @@ describe("remote instance store isolation & reset", () => {
 
     enableRemoteMode();
 
+    expect(prefs.theme).toBe("system");
+    expect(prefs.resolvedLanguage).toBe("en");
+
+    local.setItem(clientCacheKey("theme"), JSON.stringify("dark"));
+    local.setItem(clientCacheKey("language"), JSON.stringify("zh-CN"));
+    prefs.reset();
     expect(prefs.theme).toBe("dark");
     expect(prefs.resolvedLanguage).toBe("zh-CN");
   });

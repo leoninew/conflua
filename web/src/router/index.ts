@@ -13,6 +13,7 @@ import PairingView from "@/domains/remote/PairingView.vue";
 import {
   buildAuthorizedTarget,
   ensureRemoteModeDetected,
+  isMobileClient,
   sanitizeRedirectTarget,
   shouldLandOnConnectionsAfterGatewaySwitch,
   verifyRemoteAccess,
@@ -95,7 +96,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
 
     const remoteActive = await ensureRemoteModeDetected(to);
     if (!remoteActive) {
-      if (to.name === "preferences" && Boolean(activePeerId.value)) {
+      if (to.name === "preferences" && (Boolean(activePeerId.value) || isMobileClient())) {
         return { name: "room", replace: true };
       }
       return true;

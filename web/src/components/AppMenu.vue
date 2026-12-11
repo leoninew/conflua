@@ -1,101 +1,115 @@
 <template>
   <div class="app-menu-actions">
     <button
-      v-if="menuVisibility.showQuickThemeButton"
+      v-if="menuVisibility.directClientSettings"
       type="button"
-      class="icon-button app-menu-trigger app-menu-theme-trigger"
-      :disabled="themeDisabled"
-      :aria-label="themeLabel"
-      :title="themeLabel"
-      @click="cycleTheme"
+      class="icon-button app-menu-trigger"
+      :aria-label="settingsButtonLabel"
+      :title="settingsButtonLabel"
+      @click="openSettings"
     >
-      <AppIcon :name="themeIcons[preferences.theme]" />
+      <AppIcon name="settings" />
+      <span v-if="appUpdate.hasUpdate.value" class="app-menu-update-dot" aria-hidden="true" />
     </button>
-    <DropdownMenuRoot v-model:open="menuOpen" :modal="false">
-      <DropdownMenuTrigger as-child>
-        <button
-          type="button"
-          class="icon-button app-menu-trigger"
-          :aria-label="menuTriggerLabel"
-          :title="menuTriggerLabel"
-          @keydown="handleTriggerKeydown"
-          @pointerdown="handleTriggerPointerDown"
-          @pointerenter="handleTriggerPointerEnter"
-          @pointerleave="handlePointerLeave"
-        >
-          <AppIcon name="settings" />
-          <span v-if="appUpdate.hasUpdate.value" class="app-menu-update-dot" aria-hidden="true" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuContent
-          class="room-switcher-menu app-menu-content"
-          :aria-label="t('appMenu.title')"
-          side="bottom"
-          align="end"
-          :side-offset="8"
-          :collision-padding="12"
-          @open-auto-focus="handleOpenAutoFocus"
-          @close-auto-focus="handleCloseAutoFocus"
-          @pointerenter="cancelClose"
-          @pointerleave="handlePointerLeave"
-        >
-          <DropdownMenuItem
-            v-if="menuVisibility.showAppearanceItem"
-            class="room-menu-action"
-            :class="{ 'app-menu-mobile-theme-item': menuVisibility.appearanceMobileOnly }"
-            :disabled="themeDisabled"
-            :title="themeLabel"
-            @select="cycleTheme"
+    <template v-else>
+      <button
+        v-if="menuVisibility.showQuickThemeButton"
+        type="button"
+        class="icon-button app-menu-trigger app-menu-theme-trigger"
+        :disabled="themeDisabled"
+        :aria-label="themeLabel"
+        :title="themeLabel"
+        @click="cycleTheme"
+      >
+        <AppIcon :name="themeIcons[preferences.theme]" />
+      </button>
+      <DropdownMenuRoot v-model:open="menuOpen" :modal="false">
+        <DropdownMenuTrigger as-child>
+          <button
+            type="button"
+            class="icon-button app-menu-trigger"
+            :aria-label="menuTriggerLabel"
+            :title="menuTriggerLabel"
+            @keydown="handleTriggerKeydown"
+            @pointerdown="handleTriggerPointerDown"
+            @pointerenter="handleTriggerPointerEnter"
+            @pointerleave="handlePointerLeave"
           >
-            <AppIcon :name="themeIcons[preferences.theme]" />{{ t("settings.appearance") }}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            v-if="menuVisibility.showSettingsItem"
-            class="room-menu-action"
-            :disabled="settingsDisabled"
-            @select="openSettings"
+            <AppIcon name="settings" />
+            <span v-if="appUpdate.hasUpdate.value" class="app-menu-update-dot" aria-hidden="true" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal>
+          <DropdownMenuContent
+            class="room-switcher-menu app-menu-content"
+            :aria-label="t('appMenu.title')"
+            side="bottom"
+            align="end"
+            :side-offset="8"
+            :collision-padding="12"
+            @open-auto-focus="handleOpenAutoFocus"
+            @close-auto-focus="handleCloseAutoFocus"
+            @pointerenter="cancelClose"
+            @pointerleave="handlePointerLeave"
           >
-            <AppIcon name="settings" />{{ t("settings.title") }}
-          </DropdownMenuItem>
-          <DropdownMenuItem v-if="menuVisibility.showHelpItem" as-child>
-            <a
+            <DropdownMenuItem
+              v-if="menuVisibility.showAppearanceItem"
               class="room-menu-action"
-              href="https://leoninew.github.io/conflua/"
-              target="_blank"
-              rel="noopener noreferrer"
-              @click="closeMenu"
+              :class="{ 'app-menu-mobile-theme-item': menuVisibility.appearanceMobileOnly }"
+              :disabled="themeDisabled"
+              :title="themeLabel"
+              @select="cycleTheme"
             >
-              <AppIcon name="book-open" />{{ t("appMenu.help") }}
-            </a>
-          </DropdownMenuItem>
-          <DropdownMenuItem v-if="menuVisibility.showGithubItem" as-child>
-            <a
+              <AppIcon :name="themeIcons[preferences.theme]" />{{ t("settings.appearance") }}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              v-if="menuVisibility.showSettingsItem"
               class="room-menu-action"
-              :href="GITHUB_REPOSITORY_URL"
-              target="_blank"
-              rel="noopener noreferrer"
-              :aria-label="t('appMenu.githubRepository')"
-              @click="closeMenu"
+              :disabled="settingsDisabled"
+              @select="openSettings"
             >
-              <AppIcon name="github" />
-              <span>GitHub</span>
-            </a>
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            v-if="menuVisibility.showAboutItem"
-            class="room-menu-action"
-            @select="openAbout"
-          >
-            <AppIcon name="info" />
-            <span>{{ t("appMenu.about") }}</span>
-            <span v-if="appUpdate.hasUpdate.value" class="app-menu-item-dot" aria-hidden="true" />
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenuPortal>
-    </DropdownMenuRoot>
+              <AppIcon name="settings" />{{ t("settings.title") }}
+            </DropdownMenuItem>
+            <DropdownMenuItem v-if="menuVisibility.showHelpItem" as-child>
+              <a
+                class="room-menu-action"
+                href="https://leoninew.github.io/conflua/"
+                target="_blank"
+                rel="noopener noreferrer"
+                @click="closeMenu"
+              >
+                <AppIcon name="book-open" />{{ t("appMenu.help") }}
+              </a>
+            </DropdownMenuItem>
+            <DropdownMenuItem v-if="menuVisibility.showGithubItem" as-child>
+              <a
+                class="room-menu-action"
+                :href="GITHUB_REPOSITORY_URL"
+                target="_blank"
+                rel="noopener noreferrer"
+                :aria-label="t('appMenu.githubRepository')"
+                @click="closeMenu"
+              >
+                <AppIcon name="github" />
+                <span>GitHub</span>
+              </a>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              v-if="menuVisibility.showAboutItem"
+              class="room-menu-action"
+              @select="openAbout"
+            >
+              <AppIcon name="info" />
+              <span>{{ t("appMenu.about") }}</span>
+              <span v-if="appUpdate.hasUpdate.value" class="app-menu-item-dot" aria-hidden="true" />
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenuRoot>
+    </template>
   </div>
   <AppDialog
+    v-if="!menuVisibility.directClientSettings"
     :open="aboutOpen"
     :title="t('appMenu.about')"
     :busy="false"
@@ -147,7 +161,8 @@
     loadAppVersion,
   } from "@/services/appMeta";
   import { useAppUpdate } from "@/services/appUpdate";
-  import { activePeer, useRemoteContext } from "@/services/remoteContext";
+  import { isAndroidShell } from "@/services/capacitorShell";
+  import { activePeer, isDesktopShell, useRemoteContext } from "@/services/remoteContext";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
   import { nextThemePreference } from "@/theme";
@@ -170,6 +185,13 @@
       ? `${t("appMenu.title")} (${t("appUpdate.badgeHint")})`
       : t("appMenu.title"),
   );
+  const settingsButtonLabel = computed(() =>
+    appUpdate.hasUpdate.value
+      ? `${t("settings.title")} (${t("appUpdate.badgeHint")})`
+      : t("settings.title"),
+  );
+  const desktopShell = computed(() => isDesktopShell());
+  const mobileClient = computed(() => !desktopShell.value && (isAndroidShell() || props.mobile));
   const isRemoteControlled = computed(
     () => Boolean(activePeer.value) || remote.accessMode.value !== "local",
   );
@@ -177,9 +199,11 @@
     resolveAppMenuVisibility({
       isRemoteControlled: isRemoteControlled.value,
       sessionReady: props.sessionReady,
+      isMobileClient: mobileClient.value,
+      isDesktopShell: desktopShell.value,
     }),
   );
-  const settingsDisabled = computed(() => isRemoteControlled.value);
+  const settingsDisabled = computed(() => !menuVisibility.value.settingsTarget);
   const themeDisabled = computed(() =>
     isRemoteControlled.value ? preferences.saving : preferences.loading || preferences.saving,
   );
@@ -288,11 +312,12 @@
 
   function openSettings(): void {
     closeMenu();
-    if (settingsDisabled.value || route.name === "preferences") {
+    const target = menuVisibility.value.settingsTarget;
+    if (!target || route.name === target) {
       return;
     }
     void router.push({
-      name: "preferences",
+      name: target,
     });
   }
 

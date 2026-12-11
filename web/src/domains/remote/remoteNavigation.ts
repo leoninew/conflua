@@ -149,7 +149,7 @@ export async function ensureRemoteModeDetected(to: {
   return isRemoteMode();
 }
 
-const MOBILE_VIEWPORT_MEDIA_QUERY = "(max-width: 720px)";
+export const MOBILE_VIEWPORT_MEDIA_QUERY = "(max-width: 720px)";
 
 export function isMobileViewport(): boolean {
   return (
@@ -157,6 +157,10 @@ export function isMobileViewport(): boolean {
     typeof window.matchMedia === "function" &&
     window.matchMedia(MOBILE_VIEWPORT_MEDIA_QUERY).matches === true
   );
+}
+
+export function isMobileClient(mobileViewport = isMobileViewport()): boolean {
+  return !isDesktopShell() && (isAndroidShell() || mobileViewport);
 }
 
 export function shouldLandOnConnectionsAfterGatewaySwitch(to: { name?: unknown }): boolean {

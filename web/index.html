@@ -20,23 +20,26 @@
         let dark = false;
         try {
           const storage = window.localStorage;
-          let raw = storage.getItem("conflua:app:appearance");
-          if (!raw) {
-            const instanceParam = new URLSearchParams(window.location.search).get("instance");
-            const currentInstance =
-              (instanceParam && /^[a-zA-Z0-9_-]{4,32}$/.test(instanceParam.trim())
-                ? instanceParam.trim()
-                : null) || storage.getItem("conflua:remote:current-instance");
-            if (currentInstance && /^[a-zA-Z0-9_-]{4,32}$/.test(currentInstance.trim())) {
-              raw = storage.getItem(
-                `conflua:i:${encodeURIComponent(currentInstance.trim())}:app:appearance`,
-              );
-            }
+          const isDesktopShell = Boolean(window.pywebview);
+          const isMobileViewport =
+            typeof window.matchMedia === "function" &&
+            window.matchMedia("(max-width: 720px)").matches === true;
+          const isClientAppearance =
+            !isDesktopShell &&
+            (Boolean(window.__confluaAndroidShell) ||
+              isMobileViewport ||
+              /\/remote\/?$/.test(window.location.pathname) ||
+              new URLSearchParams(window.location.search).has("instance"));
+          let themePref = null;
+          if (isClientAppearance) {
+            themePref = JSON.parse(storage.getItem("conflua:client:theme") || "null");
+          } else {
+            const cached = JSON.parse(storage.getItem("conflua:app:appearance") || "null");
+            themePref = cached && typeof cached.theme === "string" ? cached.theme : null;
           }
-          const cached = JSON.parse(raw || "null");
-          if (cached && cached.theme === "dark") {
+          if (themePref === "dark") {
             dark = true;
-          } else if (cached && cached.theme === "light") {
+          } else if (themePref === "light") {
             dark = false;
           } else {
             dark =

@@ -20,38 +20,11 @@
           v-if="showSecondaryBackButton"
           type="button"
           class="app-settings-back"
-          :aria-label="
-            isClientSettingsRoute
-              ? t('clientSettings.backToConnections')
-              : t('settings.backToWorkspace')
-          "
+          :aria-label="t('settings.backToWorkspace')"
           @click="leaveSecondaryPage"
         >
           <AppIcon name="arrow-left" />
           <span>{{ t("settings.back") }}</span>
-        </button>
-        <button
-          v-if="showConnectionsClientSettingsButton"
-          type="button"
-          class="icon-button app-secondary-settings-trigger"
-          :aria-label="
-            appUpdate.hasUpdate.value
-              ? `${t('settings.title')} (${t('appUpdate.badgeHint')})`
-              : t('settings.title')
-          "
-          :title="
-            appUpdate.hasUpdate.value
-              ? `${t('settings.title')} (${t('appUpdate.badgeHint')})`
-              : t('settings.title')
-          "
-          @click="openClientSettings"
-        >
-          <AppIcon name="settings" />
-          <span
-            v-if="appUpdate.hasUpdate.value"
-            class="app-secondary-update-dot"
-            aria-hidden="true"
-          />
         </button>
       </template>
       <template v-else>
@@ -84,7 +57,7 @@
         <AppMenu v-if="showAppMenu" :session-ready="canRunWorkspaceSession" :mobile="mobile" />
       </template>
     </header>
-    <div v-if="visiblePendingPairing" class="pairing-alert" role="status">
+    <div v-if="visiblePendingPairing && !mobileClient" class="pairing-alert" role="status">
       <span class="pairing-alert-content">
         <span>{{
           t("remoteAccess.pendingNotice", {
@@ -189,7 +162,7 @@
   } from "@/domains/room/desktopSidebarState";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
   import { translateMessage } from "@/i18n";
-  import { initAppUpdate, useAppUpdate } from "@/services/appUpdate";
+  import { initAppUpdate } from "@/services/appUpdate";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
   import {
     getAndroidShellInfo,
@@ -220,7 +193,6 @@
     () => !!activePeer.value && activePeer.value.status !== "authorized",
   );
   const preferences = usePreferencesStore();
-  const appUpdate = useAppUpdate();
   const activity = useNavigationActivity();
   const remote = useRemoteContext();
   const remoteAccess = useRemoteAccessBridge();
@@ -267,12 +239,7 @@
   const showSecondaryBackButton = computed(
     () => !isConnectionsRoute.value || canRunWorkspaceSession.value,
   );
-  const showConnectionsClientSettingsButton = computed(
-    () =>
-      isConnectionsRoute.value &&
-      !desktopShell.value &&
-      (mobile.value || isAndroidShell() || remote.accessMode.value !== "local"),
-  );
+  const mobileClient = computed(() => !desktopShell.value && (isAndroidShell() || mobile.value));
   const mobileWebSplash = ref(claimMobileWebColdSplash());
   const mobileWebSplashFading = ref(false);
   let mobileWebSplashTimer: ReturnType<typeof setTimeout> | undefined;
@@ -358,15 +325,7 @@
     { immediate: true },
   );
 
-  function openClientSettings(): void {
-    void router.push({ name: "client-settings" });
-  }
-
   function leaveSecondaryPage(): void {
-    if (isClientSettingsRoute.value) {
-      void router.push({ name: "connections" });
-      return;
-    }
     const target = resolveSecondaryBackTarget({
       recorded: lastWorkspaceReturn,
       currentScope: workspaceScopeKey.value,
@@ -483,9 +442,16 @@
   });
 
   watch(
-    () => currentRoute.name,
-    (name) => {
-      if (isDesktopShell() || (name && remote.accessMode.value === "local")) {
+    [() => currentRoute.name, mobileClient],
+    ([name, isMobile]) => {
+      if (isMobile) {
+        preferences.syncClientAppearance();
+      }
+      if (isMobile && name === "preferences") {
+        void router.replace({ name: "room" });
+        return;
+      }
+      if (isDesktopShell() || (!isMobile && name && remote.accessMode.value === "local")) {
         initRemoteAccessBridge();
       }
     },
@@ -577,15 +543,6 @@
     width: 16px;
     height: 16px;
   }
-  .app-secondary-settings-trigger {
-    flex: none;
-    width: 32px;
-    height: 32px;
-  }
-  .app-secondary-settings-trigger :deep(svg) {
-    width: 20px;
-    height: 20px;
-  }
   .app-settings-title {
     flex: none;
     margin: 0;
@@ -621,20 +578,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .app-secondary-settings-trigger {
-    position: relative;
-  }
-  .app-secondary-update-dot {
-    position: absolute;
-    top: 5px;
-    right: 5px;
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    background: hsl(var(--primary));
-    box-shadow: 0 0 0 1.5px hsl(var(--background));
-    pointer-events: none;
   }
   .app-navigation-spacer {
     flex: 1 1 auto;

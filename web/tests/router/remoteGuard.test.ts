@@ -221,6 +221,43 @@ describe("remote router guard", () => {
     expect(lanRouter.currentRoute.value.query.instance).toBeUndefined();
   });
 
+  it("blocks /preferences on mobile clients even in local web mode while allowing /client-settings", async () => {
+    adapterMock.mockResolvedValue(
+      mockResponse("<!doctype html><html></html>", 200, { "content-type": "text/html" }),
+    );
+
+    // 1) Mobile viewport browser
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: memoryStorage(),
+      location: { pathname: "/", search: "" },
+      matchMedia: (query: string) => ({ matches: query.includes("720px") }),
+    });
+    const mobileRouter = createAppRouter(createMemoryHistory());
+    await mobileRouter.push("/preferences");
+    expect(mobileRouter.currentRoute.value.name).toBe("room");
+    await mobileRouter.push("/client-settings");
+    expect(mobileRouter.currentRoute.value.name).toBe("client-settings");
+
+    // 2) Android shell (even on tablet/wide viewport)
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: memoryStorage(),
+      location: { pathname: "/", search: "" },
+      matchMedia: () => ({ matches: false }),
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ platform: "android", gatewayCount: 1 }),
+      },
+    });
+    const androidRouter = createAppRouter(createMemoryHistory());
+    await androidRouter.push("/preferences");
+    expect(androidRouter.currentRoute.value.name).toBe("room");
+    await androidRouter.push("/client-settings");
+    expect(androidRouter.currentRoute.value.name).toBe("client-settings");
+  });
+
   it("checks /gate/access on deep links, routes unpaired to /remote/pair, and preserves ?instance=", async () => {
     adapterMock
       .mockResolvedValueOnce(mockResponse({ state: "unpaired", instanceId: "pc-home-01" }))

@@ -600,14 +600,16 @@ describe("preferences", () => {
     }
   });
 
-  it("hydrates remote instance appearance cache on cold start before remote mode activates", () => {
+  it("keeps mobile appearance and language independent of PC appearance caches and remote loads", async () => {
     const entries = new Map<string, string>([
       ["conflua:remote:current-instance", "pc-home-01"],
+      ["conflua:app:appearance", JSON.stringify({ theme: "dark", resolvedLanguage: "en" })],
       [
         "conflua:i:pc-home-01:app:appearance",
-        JSON.stringify({ theme: "dark", resolvedLanguage: "zh-CN" }),
+        JSON.stringify({ theme: "dark", resolvedLanguage: "en" }),
       ],
     ]);
+    const syncAppearance = vi.fn();
     vi.stubGlobal("window", {
       localStorage: {
         getItem: (key: string) => entries.get(key) ?? null,
@@ -618,13 +620,44 @@ describe("preferences", () => {
           entries.delete(key);
         },
       },
-      navigator: { language: "en-US", languages: ["en-US"] },
+      navigator: { language: "zh-CN", languages: ["zh-CN"] },
+      matchMedia: (query: string) => ({ matches: query.includes("720px") }),
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ platform: "android" }),
+        syncAppearance,
+      },
     });
     try {
+      // Cold start on mobile ignores stale PC caches and follows device theme ("system") and locale ("zh-CN")
       const store = usePreferencesStore();
-      expect(store.theme).toBe("dark");
+      expect(store.theme).toBe("system");
+      expect(store.language).toBe("system");
       expect(store.resolvedLanguage).toBe("zh-CN");
+
+      // Loading preferences from PC (even in local mode on mobile) must not override mobile theme or language
+      vi.mocked(fetchPreferences).mockResolvedValue({
+        language: "en",
+        resolvedLanguage: "en",
+        theme: "dark",
+        userName: "PC Host",
+      });
+      expect(await store.load()).toBe(true);
+      expect(store.theme).toBe("system");
+      expect(store.language).toBe("system");
+      expect(store.resolvedLanguage).toBe("zh-CN");
+      expect(store.userName).toBe("PC Host");
+      expect(syncAppearance).toHaveBeenLastCalledWith("system", "zh-CN");
+
+      // Saving on mobile never sends PATCH to PC even when accessMode is local
+      expect(await store.saveTheme("light")).toBe(true);
+      expect(await store.save("en")).toBe(true);
+      expect(updatePreferences).not.toHaveBeenCalled();
+      expect(store.theme).toBe("light");
+      expect(store.language).toBe("en");
+      expect(store.resolvedLanguage).toBe("en");
+      expect(syncAppearance).toHaveBeenLastCalledWith("light", "en");
     } finally {
+      resetRemoteContextForTest();
       vi.unstubAllGlobals();
     }
   });
@@ -651,7 +684,7 @@ describe("preferences", () => {
     }
   });
 
-  it("saves theme locally without calling remote PATCH in remote mode and preserves it across remote loads", async () => {
+  it("saves theme locally without calling remote PATCH in remote mode and preserves client theme and language across remote loads", async () => {
     const entries = new Map<string, string>();
     const syncAppearance = vi.fn();
     vi.stubGlobal("window", {
@@ -679,7 +712,7 @@ describe("preferences", () => {
       expect(JSON.parse(entries.get("conflua:client:theme") ?? "null")).toBe("dark");
       expect(syncAppearance).toHaveBeenCalledWith("dark", "zh-CN");
 
-      // Subsequent remote load must not overwrite the client's locally chosen theme
+      // Subsequent remote load must not overwrite either the client's theme or the client's system language
       vi.mocked(fetchPreferences).mockResolvedValue({
         language: "en",
         resolvedLanguage: "en",
@@ -688,9 +721,10 @@ describe("preferences", () => {
       });
       expect(await store.load()).toBe(true);
       expect(store.theme).toBe("dark");
-      expect(store.resolvedLanguage).toBe("en");
+      expect(store.language).toBe("system");
+      expect(store.resolvedLanguage).toBe("zh-CN");
       expect(store.userName).toBe("Remote PC");
-      expect(syncAppearance).toHaveBeenLastCalledWith("dark", "en");
+      expect(syncAppearance).toHaveBeenLastCalledWith("dark", "zh-CN");
 
       // Controlling a desktop peer also keeps theme changes local without PATCH
       resetRemoteContextForTest();
@@ -701,7 +735,19 @@ describe("preferences", () => {
       expect(updatePreferences).not.toHaveBeenCalled();
       expect(store.theme).toBe("light");
 
-      // Returning to local PC resumes normal server-backed theme saving
+      // Returning to local PC (non-mobile) resumes normal server-backed theme saving
+      vi.stubGlobal("window", {
+        localStorage: {
+          getItem: (key: string) => entries.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            entries.set(key, value);
+          },
+          removeItem: (key: string) => {
+            entries.delete(key);
+          },
+        },
+        navigator: { language: "zh-CN", languages: ["zh-CN"] },
+      });
       selectDesktopPeer(undefined);
       store.reset();
       vi.mocked(updatePreferences).mockResolvedValue({
