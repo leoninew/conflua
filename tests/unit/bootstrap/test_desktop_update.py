@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import ssl
 import threading
 import time
 import urllib.error
@@ -360,6 +361,58 @@ def test_desktop_update_manager_handles_rate_limit_and_cleanup(tmp_path: Path) -
     manager.check_for_update(manual=True)
     _wait_until(lambda: manager.get_state()["status"] == "error")
     assert manager.get_state()["errorCode"] == "rate_limited"
+
+
+def test_desktop_update_retries_transient_ssl_eof_and_classifies_url_timeout(
+    tmp_path: Path,
+) -> None:
+    attempts = 0
+    release_payload = {
+        "tag_name": "v0.139.0",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": "conflua-0.139.0-windows-x64.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.139.0/conflua-0.139.0-windows-x64.zip",
+                "size": 100,
+            }
+        ],
+    }
+
+    def flaky_eof_opener(request: urllib.request.Request, timeout: float) -> _FakeHttpResponse:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise urllib.error.URLError(
+                ssl.SSLEOFError(8, "EOF occurred in violation of protocol (_ssl.c:1010)")
+            )
+        return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+
+    manager = DesktopUpdateManager(
+        user_root=tmp_path / "user-retry",
+        current_version="0.139.0",
+        target=DesktopPlatformTarget(system="windows", architecture="x64"),
+        install_capability=InstallCapability(False, None, "not_frozen"),
+        url_opener=flaky_eof_opener,
+    )
+    manager.check_for_update(manual=True)
+    _wait_until(lambda: manager.get_state()["status"] == "up_to_date")
+    assert attempts == 2
+
+    def timeout_opener(request: urllib.request.Request, timeout: float) -> Any:
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    timeout_manager = DesktopUpdateManager(
+        user_root=tmp_path / "user-timeout",
+        current_version="0.139.0",
+        target=DesktopPlatformTarget(system="windows", architecture="x64"),
+        install_capability=InstallCapability(False, None, "not_frozen"),
+        url_opener=timeout_opener,
+    )
+    timeout_manager.check_for_update(manual=True)
+    _wait_until(lambda: timeout_manager.get_state()["status"] == "error")
+    assert timeout_manager.get_state()["errorCode"] == "timeout"
 
 
 def test_updater_scripts_include_rollback_and_relaunch(tmp_path: Path) -> None:

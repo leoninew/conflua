@@ -7,6 +7,7 @@ import os
 import platform
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
@@ -539,8 +540,37 @@ class _TrustedGitHubRedirectHandler(urllib.request.HTTPRedirectHandler):
 UrlOpener = Callable[[urllib.request.Request, float], Any]
 
 
+def _build_ssl_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    ignore_eof = getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0)
+    if ignore_eof:
+        context.options |= ignore_eof
+    return context
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    return isinstance(exc, TimeoutError) or (
+        isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError)
+    )
+
+
+def _is_transient_network_error(exc: BaseException) -> bool:
+    reason: BaseException = (
+        exc.reason
+        if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, BaseException)
+        else exc
+    )
+    if isinstance(reason, (ssl.SSLEOFError, ConnectionResetError, BrokenPipeError)):
+        return True
+    text = str(reason)
+    return "UNEXPECTED_EOF_WHILE_READING" in text or "EOF occurred in violation of protocol" in text
+
+
 def _default_url_opener(request: urllib.request.Request, timeout: float) -> Any:
-    opener = urllib.request.build_opener(_TrustedGitHubRedirectHandler())
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=_build_ssl_context()),
+        _TrustedGitHubRedirectHandler(),
+    )
     return opener.open(request, timeout=timeout)
 
 
@@ -900,12 +930,17 @@ class DesktopUpdateManager:
             candidate = self._fetch_latest_candidate(target)
         except urllib.error.HTTPError as exc:
             error_code = "rate_limited" if exc.code in {403, 429} else "http_error"
+            logger.warning("GitHub Releases check returned HTTP %s", exc.code)
             self._finish_check_error(generation, error_code, f"GitHub API returned HTTP {exc.code}")
             return
-        except TimeoutError:
-            self._finish_check_error(generation, "timeout", "Timed out checking GitHub Releases.")
-            return
         except Exception as exc:
+            if _is_timeout_error(exc):
+                logger.warning("Timed out checking GitHub Releases: %s", exc)
+                self._finish_check_error(
+                    generation, "timeout", "Timed out checking GitHub Releases."
+                )
+                return
+            logger.warning("Failed to check GitHub Releases: %s", exc)
             self._finish_check_error(
                 generation, "network_error", str(exc) or "Failed to check for updates."
             )
@@ -1001,11 +1036,21 @@ class DesktopUpdateManager:
             headers={
                 "Accept": "application/vnd.github+json",
                 "User-Agent": f"Conflua-Desktop/{self._current_version}",
+                "Connection": "close",
             },
             method="GET",
         )
-        with self._url_opener(request, REQUEST_TIMEOUT_SECONDS) as response:
-            raw = response.read(MAX_JSON_RESPONSE_BYTES + 1)
+        for attempt in range(2):
+            try:
+                with self._url_opener(request, REQUEST_TIMEOUT_SECONDS) as response:
+                    raw = response.read(MAX_JSON_RESPONSE_BYTES + 1)
+                break
+            except Exception as exc:
+                if attempt == 0 and _is_transient_network_error(exc):
+                    logger.debug("Retrying GitHub API request after transient EOF/reset: %s", exc)
+                    time.sleep(0.25)
+                    continue
+                raise
         if len(raw) > MAX_JSON_RESPONSE_BYTES:
             raise ValueError("GitHub API response exceeded size limit")
         return json.loads(raw.decode("utf-8"))
@@ -1118,7 +1163,7 @@ class DesktopUpdateManager:
                 if isinstance(exc, urllib.error.HTTPError):
                     self._error_code = "rate_limited" if exc.code in {403, 429} else "http_error"
                     self._error_message = f"Download failed with HTTP {exc.code}"
-                elif isinstance(exc, TimeoutError):
+                elif _is_timeout_error(exc):
                     self._error_code = "timeout"
                     self._error_message = "Timed out downloading update package."
                 elif "SHA-256" in str(exc) or "ZIP" in str(exc) or "size" in str(exc):
