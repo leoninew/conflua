@@ -525,6 +525,9 @@
     :linked-session="editingLinkedSession"
     :session-name-max-length="sessionNameMaxLength"
     :groups="orderedGroups"
+    :current-channel-id="currentChannelId"
+    :working-path="currentChannel?.workingPath ?? snapshot?.workingPath"
+    :channels="orderedActiveChannels"
     :saving="saving"
     :error="setupError"
     @close="editingMember = undefined"
@@ -734,6 +737,10 @@
     () => currentRoomId.value,
     () => (currentRoomId.value ? channelsStore.activeChannels(currentRoomId.value) : []),
   );
+  const orderedActiveChannels = computed(() => [
+    ...(defaultChannel.value ? [defaultChannel.value] : []),
+    ...sortableChannels.value,
+  ]);
   const currentChannel = computed(() =>
     currentRoomId.value && currentChannelId.value
       ? channelsStore.channel(currentRoomId.value, currentChannelId.value)
@@ -2520,21 +2527,97 @@
     }
     const roomId = currentRoomId.value;
     const channelId = currentChannelId.value;
-    await saveSetup(async () => {
-      try {
-        const result = await updateRoomMember(roomId, memberId, request, channelId);
-        applyResourceChange(result.metadata, channelId);
-      } catch (caught) {
-        if (caught instanceof ApiClientError && caught.code === "member_update_partial") {
-          await refreshMemberTreeMetadata(roomId, channelId);
-          const updated = snapshot.value?.members.find((candidate) => candidate.id === memberId);
-          if (updated && editingMember.value?.id === memberId) {
-            editingMember.value = updated;
+    const targetChannelId = request.targetChannelId?.trim() || undefined;
+    const isMigrating = Boolean(targetChannelId && targetChannelId !== channelId);
+
+    if (!isMigrating) {
+      await saveSetup(async () => {
+        try {
+          const result = await updateRoomMember(roomId, memberId, request, channelId);
+          applyResourceChange(result.metadata, channelId);
+        } catch (caught) {
+          if (caught instanceof ApiClientError && caught.code === "member_update_partial") {
+            await refreshMemberTreeMetadata(roomId, channelId);
+            const updated = snapshot.value?.members.find((candidate) => candidate.id === memberId);
+            if (updated && editingMember.value?.id === memberId) {
+              editingMember.value = updated;
+            }
           }
+          throw caught;
         }
-        throw caught;
+      }, "notice.memberSaved");
+      return;
+    }
+
+    if (saving.value || !targetChannelId) {
+      return;
+    }
+    saving.value = true;
+    setupError.value = null;
+    const targetChannel = orderedActiveChannels.value.find(
+      (channel) => channel.id === targetChannelId,
+    );
+    const targetChannelName = targetChannel
+      ? targetChannel.isDefault
+        ? t("channel.default")
+        : targetChannel.name
+      : targetChannelId;
+    const goToTargetChannel = {
+      label: { key: "notice.goToChannel" },
+      onClick: () => {
+        if (currentRoomId.value === roomId) {
+          void selectChannel(targetChannelId);
+        } else {
+          void router.push(channelRoute(roomId, targetChannelId));
+        }
+      },
+    };
+    const closeMigratedMemberUi = () => {
+      if (roomId === currentRoomId.value && channelId === currentChannelId.value) {
+        if (editingMember.value?.id === memberId) {
+          editingMember.value = undefined;
+        }
+        if (terminalMemberId.value === memberId) {
+          closeMemberTerminal();
+        }
       }
-    }, "notice.memberSaved");
+    };
+
+    try {
+      const result = await updateRoomMember(roomId, memberId, request, channelId);
+      applyResourceChange(result.metadata, channelId);
+      closeMigratedMemberUi();
+      toasts.success(
+        { key: "notice.memberMigrated", params: { channel: targetChannelName } },
+        { action: goToTargetChannel },
+      );
+    } catch (caught) {
+      if (caught instanceof ApiClientError && caught.code === "member_update_partial") {
+        await refreshMemberTreeMetadata(roomId, channelId);
+        closeMigratedMemberUi();
+        toasts.error(
+          {
+            key: "notice.memberMigratedSessionRenameFailed",
+            params: { channel: targetChannelName },
+            requestId: caught.requestId,
+          },
+          { action: goToTargetChannel },
+        );
+        return;
+      }
+      const message =
+        caught instanceof ApiClientError && caught.code === "member_name_conflict"
+          ? { key: "errors.memberMigrateNameConflict", requestId: caught.requestId }
+          : caught instanceof ApiClientError && caught.code === "member_session_conflict"
+            ? { key: "errors.memberMigrateSessionConflict", requestId: caught.requestId }
+            : describeApiError(caught, "errors.save");
+      if (roomId === currentRoomId.value && channelId === currentChannelId.value) {
+        setupError.value = message;
+      }
+      toasts.error(message);
+    } finally {
+      saving.value = false;
+    }
   }
 
   async function deleteNode({ closeSession }: DeleteOptions): Promise<void> {

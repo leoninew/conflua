@@ -133,12 +133,16 @@ def member_unbind(client: ConfluaClient, member_id: str) -> ApiResult:
     return client.member_unbind(member_id)
 
 
-@member_commands.command("update", help="修改成员名称或分组，不改变会话绑定")
+@member_commands.command("update", help="修改成员名称、分组或迁移到同目录活跃频道，不改变会话绑定")
 @click.argument("member_id")
 @channel_id_option
 @click.option("--name")
 @click.option("--group-id")
 @click.option("--ungroup", is_flag=True, help="取消成员分组")
+@click.option(
+    "--target-channel-id",
+    help="迁移成员到同项目同目录的另一活跃频道（迁出后自动移出原分组）",
+)
 @click.pass_obj
 def member_update(
     client: ConfluaClient,
@@ -146,8 +150,13 @@ def member_update(
     name: str | None,
     group_id: str | None,
     ungroup: bool,
+    target_channel_id: str | None,
 ) -> ApiResult:
-    return client.member_update(member_id, name, group_id, ungroup)
+    if target_channel_id is None:
+        return client.member_update(member_id, name, group_id, ungroup)
+    return client.member_update(
+        member_id, name, group_id, ungroup, target_channel_id=target_channel_id
+    )
 
 
 @member_commands.command("delete", help="删除成员，保留历史且不关闭会话")

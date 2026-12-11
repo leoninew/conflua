@@ -62,7 +62,7 @@ from conflua.application.persistence import (
 )
 from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.identifiers import new_tsid
-from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
+from conflua.domain.rooms.errors import RoomConflictError, RoomInputError, RoomNotFoundError
 from conflua.domain.rooms.members import (
     OBSERVATION_CHECKPOINT,
     active_member,
@@ -76,7 +76,7 @@ from conflua.domain.rooms.members import (
     unbind_member_session,
     validate_member_bindable,
 )
-from conflua.domain.rooms.models import AgentRuntime, Member, Session
+from conflua.domain.rooms.models import AgentRuntime, Member, RoomState, Session
 from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
 from conflua.domain.rooms.rules import (
     canonical_session_id,
@@ -297,37 +297,147 @@ class MemberService:
             else None
         )
         update_group = "group_id" in request.model_fields_set
-        scope = self.scope.write if request.name is not None or update_group else self.scope.read
+        may_migrate = request.target_channel_id is not None and (
+            self.channel_id is None or request.target_channel_id != self.channel_id
+        )
+        if (
+            request.target_channel_id is not None
+            and self.channel_id is not None
+            and request.target_channel_id != self.channel_id
+            and update_group
+            and request.group_id is not None
+        ):
+            raise RoomInputError(
+                "迁移成员时不能指定分组，迁移后将自动移出原分组",
+                code="member_migrate_group_forbidden",
+            )
+        scope = (
+            self.scope.write
+            if request.name is not None or update_group or may_migrate
+            else self.scope.read
+        )
         with scope() as repos:
             state = load_room_state(repos, room_id, self.channel_id, active_only=True)
-            original = deepcopy(state)
-            member = (
-                editable_member(state, member_id)
-                if request.name is None
-                else rename_member(state, member_id, request.name)
+            source_channel_id = state.channel_id
+            migrating = (
+                request.target_channel_id is not None
+                and request.target_channel_id != source_channel_id
             )
-            if update_group:
-                validate_member_group(repos, state.room.id, state.channel_id, request.group_id)
-                member.group_id = request.group_id
-            member_updated = state.members != original.members
-            if member_updated:
-                save_room_state(repos, state, original)
-            changed = ChangedMember(
-                **member.model_dump(), metadata=build_metadata(repos, room_id, state.channel_id)
-            )
+            if migrating:
+                assert request.target_channel_id is not None
+                if update_group and request.group_id is not None:
+                    raise RoomInputError(
+                        "迁移成员时不能指定分组，迁移后将自动移出原分组",
+                        code="member_migrate_group_forbidden",
+                    )
+                changed, session_id = self._migrate_member(
+                    repos,
+                    room_id,
+                    state,
+                    member_id,
+                    request.target_channel_id,
+                    request.name,
+                )
+                member_updated = True
+            else:
+                original = deepcopy(state)
+                member = (
+                    editable_member(state, member_id)
+                    if request.name is None
+                    else rename_member(state, member_id, request.name)
+                )
+                if update_group:
+                    validate_member_group(repos, state.room.id, state.channel_id, request.group_id)
+                    member.group_id = request.group_id
+                member_updated = state.members != original.members
+                if member_updated:
+                    save_room_state(repos, state, original)
+                changed = ChangedMember(
+                    **member.model_dump(),
+                    channel_id=source_channel_id,
+                    metadata=build_metadata(repos, room_id, source_channel_id),
+                )
+                session_id = member.session_id
         if session_name is None:
             return changed
         try:
-            if member.session_id is None:
+            if session_id is None:
                 raise SessionRenameUnsupportedError("该成员未绑定可修改名称的会话")
-            self.rename_session(member.session_id, session_name)
+            self.rename_session(session_id, session_name)
         except Exception as exc:
             if member_updated:
                 raise MemberUpdatePartialError(changed, exc) from exc
             raise
         with self.scope.read() as repos:
-            changed.metadata = build_metadata(repos, room_id, state.channel_id)
+            changed.metadata = build_metadata(repos, room_id, source_channel_id)
         return changed
+
+    def _migrate_member(
+        self,
+        repos: Repositories,
+        room_id: str,
+        source_state: RoomState,
+        member_id: str,
+        target_channel_id: str,
+        requested_name: str | None,
+    ) -> tuple[ChangedMember, str | None]:
+        source_original = deepcopy(source_state)
+        target_state = load_room_state(repos, room_id, target_channel_id, active_only=True)
+        target_original = deepcopy(target_state)
+        source_working_path = repos.channels.working_path(
+            source_state.room.id,
+            source_state.channel_id,
+            workspace_path=source_state.room.workspace_path,
+        )
+        target_working_path = repos.channels.working_path(
+            target_state.room.id,
+            target_state.channel_id,
+            workspace_path=target_state.room.workspace_path,
+        )
+        if normalize_workspace_identity(source_working_path) != normalize_workspace_identity(
+            target_working_path
+        ):
+            raise RoomConflictError(
+                "目标频道工作目录与当前频道不一致，无法迁移",
+                code="channel_directory_mismatch",
+            )
+        source_member = editable_member(source_state, member_id)
+        next_name = requested_name if requested_name is not None else source_member.name
+        try:
+            validate_member(target_state, next_name)
+        except RoomConflictError as exc:
+            raise RoomConflictError("目标频道中已有同名成员", code="member_name_conflict") from exc
+        if source_member.session_id is not None and any(
+            item.deleted_at is None and same_session_id(item.session_id, source_member.session_id)
+            for item in target_state.members
+        ):
+            raise RoomConflictError(
+                "目标频道中已有绑定同一会话的成员",
+                code="member_session_conflict",
+            )
+        now = datetime.now(UTC)
+        retire_member(source_state, member_id, now)
+        migrated = Member(
+            id=new_tsid(),
+            session_id=source_member.session_id,
+            group_id=None,
+            name=next_name,
+            initials=next_name[:2].upper(),
+            kind="agent",
+            presence=source_member.presence,
+            activity=source_member.activity,
+            activity_source=source_member.activity_source,
+            observed_at=source_member.observed_at or now,
+        )
+        target_state.members.append(migrated)
+        save_room_state(repos, source_state, source_original)
+        save_room_state(repos, target_state, target_original)
+        changed = ChangedMember(
+            **migrated.model_dump(),
+            channel_id=target_state.channel_id,
+            metadata=build_metadata(repos, room_id, source_state.channel_id),
+        )
+        return changed, migrated.session_id
 
     def delete_member(
         self, room_id: str, member_id: str, *, expected_session_id: str | None = None

@@ -499,6 +499,11 @@ export default {
     sessionBindings: "Cannot close: the session is still bound to other members.",
     sessionBinding: "{memberName} ({roomId}/{channelId})",
     memberName: "Member name",
+    currentDirectory: "Current directory",
+    targetChannel: "Channel",
+    noOtherMigratableChannels: "No other active channels in this directory",
+    migrateGroupHint:
+      "Group assignment is cleared after migration and can be set again in the target channel",
     clearName: "Clear name",
     saveMember: "Save member",
     adding: "Adding...",
@@ -573,6 +578,8 @@ export default {
     userNameTooLong: "Display name must be {max} characters or fewer.",
     sessionName: "Enter a session name",
     sessionNameTooLong: "Session name cannot exceed {max} characters",
+    targetChannelUnavailable:
+      "The selected channel is unavailable for migration. Choose another channel.",
     path: "Enter a workspace path.",
     absolutePath: "Enter an absolute workspace path.",
     session: "Choose a session to bind.",
@@ -598,6 +605,10 @@ export default {
     channelDeleted: "Channel deleted.",
     memberAdded: "Member added.",
     memberSaved: "Member saved.",
+    memberMigrated: "Migrated to {channel}.",
+    memberMigratedSessionRenameFailed:
+      "Migrated to {channel}, but the session name could not be updated.",
+    goToChannel: "Go to channel",
     memberDeleted: "Member removed.",
     memberDeletedAndClosed: "Member removed and linked session closed.",
     memberDeletedSessionNotFound:
@@ -723,6 +734,8 @@ export default {
     channel_archived: "This channel is archived and read only.",
     channelUnarchive: "Could not restore the channel. Try again.",
     channel_directory_missing: "The channel working directory is missing.",
+    channel_directory_mismatch:
+      "Target channel working directory does not match the current channel.",
     channel_required: "Specify the channel this session belongs to.",
     channel_operation_busy: "A channel operation is in progress. Try again later.",
     default_channel_required: "The default channel cannot be deleted separately.",
@@ -750,6 +763,10 @@ export default {
       "Worktree verification did not match. Check Git and the channel before retrying.",
     member_not_found: "Member not found.",
     member_group_not_found: "The group is unavailable in this channel. Choose another group.",
+    member_migrate_group_forbidden: "Cannot assign a group while migrating a member.",
+    memberMigrateNameConflict:
+      "The target channel already has a member with this name. Rename the member and try again.",
+    memberMigrateSessionConflict: "The target channel already has a member bound to this session.",
     member_group_name_conflict: "A sibling group already has this name. Choose a different name.",
     member_group_not_empty:
       "This group contains members or subgroups. Check the box to confirm deletion.",

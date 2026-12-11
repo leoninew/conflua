@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   canEditMemberSessionName,
+  filterMigratableChannels,
+  isSameWorkingDirectory,
+  normalizeWorkingDirectory,
   validateMemberEditSubmission,
   validateMemberName,
   validateMemberSessionName,
+  type MigratableChannel,
 } from "@/domains/room/memberDisplayName";
 
 describe("member validation and session rename rules", () => {
@@ -146,6 +150,168 @@ describe("member validation and session rename rules", () => {
     expect(invalid.errors).toEqual({
       name: { key: "validation.memberNameNoWhitespace" },
       sessionName: { key: "validation.sessionNameTooLong", params: { max: 40 } },
+    });
+  });
+
+  it("normalizes Windows, UNC, and POSIX working directories consistently", () => {
+    expect(normalizeWorkingDirectory("D:\\SourceCodes\\mywork\\conflua\\")).toBe(
+      "d:/sourcecodes/mywork/conflua",
+    );
+    expect(normalizeWorkingDirectory("d:/SourceCodes/tmp/../mywork/conflua/")).toBe(
+      "d:/sourcecodes/mywork/conflua",
+    );
+    expect(normalizeWorkingDirectory("C:\\")).toBe("c:/");
+    expect(normalizeWorkingDirectory("\\\\Server\\Share\\Repo\\")).toBe("//server/share/repo");
+    expect(normalizeWorkingDirectory("/workspace/App/")).toBe("/workspace/App");
+    expect(normalizeWorkingDirectory("/workspace/sub/../App")).toBe("/workspace/App");
+    expect(normalizeWorkingDirectory("   ")).toBe("");
+
+    expect(isSameWorkingDirectory("D:\\Repo\\Conflua\\", "d:/repo/conflua")).toBe(true);
+    expect(isSameWorkingDirectory("/workspace/App", "/workspace/app")).toBe(false);
+    expect(isSameWorkingDirectory("", "")).toBe(false);
+  });
+
+  it("filters migratable channels to active non-archived same-room same-directory channels", () => {
+    const channels: MigratableChannel[] = [
+      {
+        id: "ch-default",
+        roomId: "room-1",
+        name: "默认",
+        workingPath: "D:\\SourceCodes\\conflua",
+        isDefault: true,
+        status: "active",
+        archivedAt: null,
+      },
+      {
+        id: "ch-same-dir",
+        roomId: "room-1",
+        name: "前端",
+        workingPath: "d:/sourcecodes/conflua/",
+        isDefault: false,
+        status: "active",
+        archivedAt: null,
+      },
+      {
+        id: "ch-worktree",
+        roomId: "room-1",
+        name: "实验分支",
+        workingPath: "D:\\SourceCodes\\conflua-wt",
+        isDefault: false,
+        status: "active",
+        archivedAt: null,
+      },
+      {
+        id: "ch-archived-status",
+        roomId: "room-1",
+        name: "已归档",
+        workingPath: "D:\\SourceCodes\\conflua",
+        isDefault: false,
+        status: "archived",
+        archivedAt: "2026-12-01T00:00:00Z",
+      },
+      {
+        id: "ch-archived-timestamp",
+        roomId: "room-1",
+        name: "带归档时间",
+        workingPath: "D:\\SourceCodes\\conflua",
+        isDefault: false,
+        status: "active",
+        archivedAt: "2026-12-01T00:00:00Z",
+      },
+      {
+        id: "ch-other-room",
+        roomId: "room-2",
+        name: "别的项目",
+        workingPath: "D:\\SourceCodes\\conflua",
+        isDefault: false,
+        status: "active",
+        archivedAt: null,
+      },
+    ];
+
+    const filtered = filterMigratableChannels({
+      channels,
+      currentChannelId: "ch-default",
+      currentWorkingPath: "D:/SourceCodes/conflua/",
+    });
+
+    expect(filtered.map((channel) => channel.id)).toEqual(["ch-default", "ch-same-dir"]);
+  });
+
+  it("supports cross-channel migration without sending groupId and validates targetChannelId", () => {
+    const migrateOnly = validateMemberEditSubmission({
+      name: "前端开发",
+      groupId: null,
+      originalGroupId: "g-1",
+      groups: [{ id: "g-1" }],
+      sessionName: "原始标题",
+      originalSessionName: "原始标题",
+      canEditSessionName: true,
+      currentChannelId: "ch-1",
+      targetChannelId: "ch-2",
+      migratableChannelIds: ["ch-1", "ch-2"],
+    });
+    expect(migrateOnly.errors).toEqual({});
+    expect(migrateOnly.invalidGroup).toBe(false);
+    expect(migrateOnly.request).toEqual({
+      name: "前端开发",
+      targetChannelId: "ch-2",
+    });
+    expect("groupId" in (migrateOnly.request ?? {})).toBe(false);
+
+    const migrateWithRenames = validateMemberEditSubmission({
+      name: "前端专家",
+      groupId: "stale-group",
+      originalGroupId: "g-1",
+      groups: [{ id: "g-1" }],
+      sessionName: "迁移后的会话",
+      originalSessionName: "原始标题",
+      canEditSessionName: true,
+      currentChannelId: "ch-1",
+      targetChannelId: "ch-2",
+      migratableChannelIds: ["ch-1", "ch-2"],
+    });
+    expect(migrateWithRenames.errors).toEqual({});
+    expect(migrateWithRenames.invalidGroup).toBe(false);
+    expect(migrateWithRenames.request).toEqual({
+      name: "前端专家",
+      sessionName: "迁移后的会话",
+      targetChannelId: "ch-2",
+    });
+
+    const stayInCurrentChannel = validateMemberEditSubmission({
+      name: "前端开发",
+      groupId: "g-2",
+      originalGroupId: "g-1",
+      groups: [{ id: "g-1" }, { id: "g-2" }],
+      sessionName: "原始标题",
+      originalSessionName: "原始标题",
+      canEditSessionName: true,
+      currentChannelId: "ch-1",
+      targetChannelId: "ch-1",
+      migratableChannelIds: ["ch-1", "ch-2"],
+    });
+    expect(stayInCurrentChannel.errors).toEqual({});
+    expect(stayInCurrentChannel.request).toEqual({
+      name: "前端开发",
+      groupId: "g-2",
+    });
+
+    const unavailableTarget = validateMemberEditSubmission({
+      name: "前端开发",
+      groupId: null,
+      originalGroupId: "g-1",
+      groups: [{ id: "g-1" }],
+      sessionName: "原始标题",
+      originalSessionName: "原始标题",
+      canEditSessionName: true,
+      currentChannelId: "ch-1",
+      targetChannelId: "ch-archived",
+      migratableChannelIds: ["ch-1", "ch-2"],
+    });
+    expect(unavailableTarget.request).toBeNull();
+    expect(unavailableTarget.errors).toEqual({
+      targetChannelId: { key: "validation.targetChannelUnavailable" },
     });
   });
 });

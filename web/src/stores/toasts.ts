@@ -3,15 +3,37 @@ import { ref } from "vue";
 import type { MessageDescriptor } from "@/i18n";
 
 export type ToastTone = "success" | "error" | "info";
-export type ToastMessage = { id: number; message: MessageDescriptor; tone: ToastTone };
+export type ToastAction = {
+  label: MessageDescriptor;
+  onClick: () => void;
+};
+export type ToastOptions = {
+  action?: ToastAction;
+};
+export type ToastMessage = {
+  id: number;
+  message: MessageDescriptor;
+  tone: ToastTone;
+  action?: ToastAction;
+};
 
 export const useToastsStore = defineStore("toasts", () => {
   const items = ref<ToastMessage[]>([]);
   let nextId = 0;
 
-  function show(message: MessageDescriptor, tone: ToastTone = "info"): number {
+  function show(
+    message: MessageDescriptor,
+    tone: ToastTone = "info",
+    options?: ToastOptions,
+  ): number {
     const id = ++nextId;
-    items.value = [...items.value, { id, message, tone }].slice(-3);
+    const toast: ToastMessage = {
+      id,
+      message,
+      tone,
+      ...(options?.action ? { action: options.action } : {}),
+    };
+    items.value = [...items.value, toast].slice(-3);
     return id;
   }
 
@@ -23,8 +45,9 @@ export const useToastsStore = defineStore("toasts", () => {
     items,
     show,
     dismiss,
-    success: (message: MessageDescriptor) => show(message, "success"),
-    error: (message: MessageDescriptor) => show(message, "error"),
-    info: (message: MessageDescriptor) => show(message, "info"),
+    success: (message: MessageDescriptor, options?: ToastOptions) =>
+      show(message, "success", options),
+    error: (message: MessageDescriptor, options?: ToastOptions) => show(message, "error", options),
+    info: (message: MessageDescriptor, options?: ToastOptions) => show(message, "info", options),
   };
 });

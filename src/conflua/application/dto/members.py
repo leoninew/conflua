@@ -126,6 +126,7 @@ class MemberInterruptResult(RoomModel):
 
 
 class ChangedMember(Member):
+    channel_id: str | None = None
     metadata: RoomMetadata
 
 
@@ -168,6 +169,7 @@ class CreateMember(MemberGroupInput):
 class UpdateMember(MemberGroupInput):
     name: str | None = Field(default=None, min_length=1, max_length=80)
     session_name: NulFreeText | None = None
+    target_channel_id: NulFreeText | None = Field(default=None, min_length=1, max_length=128)
 
     @field_validator("name", mode="before")
     @classmethod
@@ -175,6 +177,16 @@ class UpdateMember(MemberGroupInput):
         if value is None:
             raise ValueError("Member name cannot be null")
         return CreateMember.validate_name(value)
+
+    @field_validator("target_channel_id")
+    @classmethod
+    def strip_target_channel_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Target channel ID cannot be blank")
+        return value
 
 
 class RenameSessionRequest(RoomModel):

@@ -6,15 +6,25 @@
         :key="toast.id"
         class="app-toast"
         :data-tone="toast.tone"
-        :duration="toast.tone === 'error' ? 8000 : 4000"
+        :duration="toast.tone === 'error' ? 8000 : toast.action ? 6000 : 4000"
         :open="true"
         @update:open="!$event && toasts.dismiss(toast.id)"
       >
         <AppIcon :name="toast.tone === 'success' ? 'check' : 'info'" class="app-toast-icon" />
-        <ToastTitle class="app-toast-message">
-          <span class="sr-only">{{ t(`common.${toast.tone}`) }}：</span
-          >{{ translateMessage(toast.message) }}
-        </ToastTitle>
+        <div class="app-toast-body">
+          <ToastTitle class="app-toast-message">
+            <span class="sr-only">{{ t(`common.${toast.tone}`) }}：</span
+            >{{ translateMessage(toast.message) }}
+          </ToastTitle>
+          <ToastAction
+            v-if="toast.action"
+            class="app-toast-action"
+            :alt-text="translateMessage(toast.action.label)"
+            @click="toast.action.onClick()"
+          >
+            {{ translateMessage(toast.action.label) }}
+          </ToastAction>
+        </div>
         <ToastClose class="app-toast-close" :aria-label="t('common.closeNotification')">
           <AppIcon name="close" />
         </ToastClose>
@@ -25,7 +35,14 @@
 </template>
 
 <script setup lang="ts">
-  import { ToastClose, ToastProvider, ToastRoot, ToastTitle, ToastViewport } from "reka-ui";
+  import {
+    ToastAction,
+    ToastClose,
+    ToastProvider,
+    ToastRoot,
+    ToastTitle,
+    ToastViewport,
+  } from "reka-ui";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";

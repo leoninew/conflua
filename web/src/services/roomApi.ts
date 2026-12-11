@@ -221,6 +221,7 @@ export type MessagePage = {
 
 export type RoomSnapshot = RoomMetadata &
   MessagePage & {
+    workingPath?: string;
     status?: ChannelStatus;
     archivedAt?: string | null;
   };
@@ -292,7 +293,12 @@ export type CreateRoom = { name: string; workspacePath: string };
 export type UpdateRoom = { name: string; workspacePath?: string };
 export type MemberGroup = { id: string; name: string; parentGroupId: string | null };
 export type SaveMemberGroup = { name: string; parentGroupId?: string | null };
-export type UpdateMember = { name?: string; groupId?: string | null; sessionName?: string };
+export type UpdateMember = {
+  name?: string;
+  groupId?: string | null;
+  sessionName?: string;
+  targetChannelId?: string;
+};
 export type NewMember = {
   name: string;
   groupId?: string | null;
@@ -318,7 +324,10 @@ export type SessionCandidate = Session & {
   unavailableReason: string | null;
   unavailableReasonCode?: string | null;
 };
-export type ChangedMember = Member & { metadata: RoomMetadata };
+export type ChangedMember = Member & {
+  channelId?: string | null;
+  metadata: RoomMetadata;
+};
 export type MemberRemovalResult = ChangedMember & {
   sessionClose: { sessionId: string; status: "closed" | "not_found" } | null;
 };

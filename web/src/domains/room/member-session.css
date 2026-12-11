@@ -34,8 +34,41 @@
 }
 
 .member-session-dialog .setup-field > label,
-.member-session-dialog .setup-field-heading > label {
+.member-session-dialog .setup-field-heading > label,
+.member-session-dialog .member-field-label {
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
   font-weight: 400;
+}
+
+.member-working-path {
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 10px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--muted) / 0.5);
+  color: hsl(var(--muted-foreground));
+  font-family: ui-monospace, monospace;
+  font-size: var(--font-size-caption);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+}
+
+.member-group-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.member-session-dialog .field-hint {
+  margin: 0;
+  color: hsl(var(--muted-foreground));
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+  overflow-wrap: anywhere;
 }
 
 .member-session-tabs-bar {
@@ -223,4 +256,21 @@
 
 .session-candidate-toggle[data-state="open"] svg {
   transform: rotate(90deg);
+}
+
+@media (max-width: 480px) {
+  .app-dialog.member-session-dialog {
+    width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+    padding: 16px;
+  }
+
+  .member-session-dialog .dialog-heading {
+    margin-bottom: 14px;
+  }
+
+  .member-session-dialog > .setup-form,
+  .member-session-dialog .setup-form-content {
+    gap: 14px;
+  }
 }

@@ -930,20 +930,38 @@ class ConfluaClient:
         group_id: str | None = None,
         clear_group: bool = False,
         session_name: str | None = None,
+        target_channel_id: str | None = None,
     ) -> ApiResult:
-        """Update a member's name or group, and optionally rename its bound Codex session.
+        """Update a member's name or group, migrate it to another active same-directory channel,
+        and optionally rename its bound Codex session.
 
-        Member names cannot contain whitespace. clear_group removes the group. Omit
-        session_name to keep the current session name. Antigravity session names are read-only.
-        On member_update_partial, member changes were saved. Check details.sessionRenameError
-        to handle the session rename separately.
+        Member names cannot contain whitespace. clear_group removes the group. target_channel_id
+        migrates the member to another active channel in the same room and working directory
+        (clearing its group; cannot be combined with a non-empty group_id). Omit session_name to
+        keep the current session name. Antigravity session names are read-only. On
+        member_update_partial, member changes were saved. Check details.sessionRenameError to
+        handle the session rename separately.
         """
+        extra: dict[str, object] = {}
+        if target_channel_id is not None:
+            normalized_target = target_channel_id.strip()
+            if not normalized_target:
+                raise ConfluaClientError(2, "target_channel_invalid", "目标频道 ID 不能为空")
+            if group_id is not None:
+                raise ConfluaClientError(
+                    2,
+                    "member_migrate_group_forbidden",
+                    "迁移成员时不能指定分组，迁移后将自动移出原分组",
+                )
+            extra["targetChannelId"] = normalized_target
+        if session_name is not None:
+            extra["sessionName"] = session_name
         body = _group_patch(
             name,
             "groupId",
             group_id,
             clear_group,
-            extra={"sessionName": session_name} if session_name is not None else None,
+            extra=extra or None,
         )
         return self.request(
             "PATCH",
