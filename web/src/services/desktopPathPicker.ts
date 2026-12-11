@@ -4,6 +4,7 @@ import {
   getRemoteSessionGeneration,
   isDesktopShell,
   isLocalTarget,
+  isRemoteMode,
   onRemoteInstanceChange,
 } from "@/services/remoteContext";
 
@@ -50,8 +51,14 @@ export type DesktopPathPickerFieldOptions = {
   onError: (error: unknown) => void;
 };
 
-function getPyWebViewPathApi(): PyWebViewPathApi | undefined {
-  return isDesktopShell() && isLocalTarget() ? window.pywebview?.api : undefined;
+function getPyWebViewPathApi(scope: "target" | "local" = "target"): PyWebViewPathApi | undefined {
+  if (!isDesktopShell()) {
+    return undefined;
+  }
+  if (scope === "local") {
+    return !isRemoteMode() ? window.pywebview?.api : undefined;
+  }
+  return isLocalTarget() ? window.pywebview?.api : undefined;
 }
 
 function parseDesktopPathPickResult(value: unknown): DesktopPathPickResult {
@@ -78,18 +85,19 @@ async function pickDesktopPath(
   method: "pick_directory" | "pick_file",
   unavailableMessage: string,
   initialPath?: string,
+  scope: "target" | "local" = "target",
 ): Promise<string | null> {
-  const api = getPyWebViewPathApi();
+  const api = getPyWebViewPathApi(scope);
   const bridgeMethod = api?.[method];
   if (typeof bridgeMethod !== "function") {
     throw new Error(unavailableMessage);
   }
-  const generation = getRemoteSessionGeneration();
+  const generation = scope === "target" ? getRemoteSessionGeneration() : null;
   const rawResult = await bridgeMethod.call(
     api,
     typeof initialPath === "string" ? initialPath : "",
   );
-  if (generation !== getRemoteSessionGeneration()) {
+  if (generation !== null && generation !== getRemoteSessionGeneration()) {
     return null;
   }
   const parsed = parseDesktopPathPickResult(rawResult);
@@ -97,11 +105,11 @@ async function pickDesktopPath(
 }
 
 export function isDesktopDirectoryPickerAvailable(): boolean {
-  return typeof getPyWebViewPathApi()?.pick_directory === "function";
+  return typeof getPyWebViewPathApi("target")?.pick_directory === "function";
 }
 
-export function isDesktopFilePickerAvailable(): boolean {
-  return typeof getPyWebViewPathApi()?.pick_file === "function";
+export function isDesktopFilePickerAvailable(options?: { local?: boolean }): boolean {
+  return typeof getPyWebViewPathApi(options?.local ? "local" : "target")?.pick_file === "function";
 }
 
 export function pickDesktopDirectory(initialPath?: string): Promise<string | null> {
@@ -109,16 +117,27 @@ export function pickDesktopDirectory(initialPath?: string): Promise<string | nul
     "pick_directory",
     "Desktop directory picker bridge is unavailable.",
     initialPath,
+    "target",
   );
 }
 
-export function pickDesktopFile(initialPath?: string): Promise<string | null> {
-  return pickDesktopPath("pick_file", "Desktop file picker bridge is unavailable.", initialPath);
+export function pickDesktopFile(
+  initialPath?: string,
+  options?: { local?: boolean },
+): Promise<string | null> {
+  return pickDesktopPath(
+    "pick_file",
+    "Desktop file picker bridge is unavailable.",
+    initialPath,
+    options?.local ? "local" : "target",
+  );
 }
 
-export function useDesktopPathPickerCapabilities(): DesktopPathPickerCapabilities {
+export function useDesktopPathPickerCapabilities(options?: {
+  local?: boolean;
+}): DesktopPathPickerCapabilities {
   const canPickDirectory = ref(isDesktopDirectoryPickerAvailable());
-  const canPickFile = ref(isDesktopFilePickerAvailable());
+  const canPickFile = ref(isDesktopFilePickerAvailable(options));
   let stopped = false;
 
   function refresh(): void {
@@ -126,7 +145,7 @@ export function useDesktopPathPickerCapabilities(): DesktopPathPickerCapabilitie
       return;
     }
     canPickDirectory.value = isDesktopDirectoryPickerAvailable();
-    canPickFile.value = isDesktopFilePickerAvailable();
+    canPickFile.value = isDesktopFilePickerAvailable(options);
   }
 
   const target =

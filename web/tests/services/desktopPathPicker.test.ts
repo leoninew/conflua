@@ -9,9 +9,12 @@ import {
   useDesktopPathPickerCapabilities,
   useDesktopPathPickerField,
 } from "@/services/desktopPathPicker";
+import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
+import { desktopPeer } from "../fixtures/desktopPeer";
 
 describe("desktopPathPicker bridge and composables", () => {
   afterEach(() => {
+    resetRemoteContextForTest();
     vi.unstubAllGlobals();
   });
 
@@ -94,6 +97,15 @@ describe("desktopPathPicker bridge and composables", () => {
 
     api.pick_file.mockRejectedValueOnce(new Error("native dialog failure"));
     await expect(pickDesktopFile("codex")).rejects.toThrow("native dialog failure");
+
+    // Controlling a remote peer disables target-scoped native pickers for remote rooms,
+    // while keeping local-scoped file picking available inside local Settings
+    selectDesktopPeer(desktopPeer({ targetId: "peer-1", status: "authorized" }));
+    expect(isDesktopDirectoryPickerAvailable()).toBe(false);
+    expect(isDesktopFilePickerAvailable()).toBe(false);
+    expect(isDesktopFilePickerAvailable({ local: true })).toBe(true);
+    api.pick_file.mockResolvedValueOnce({ status: "selected", path: "C:/Tools/codex.exe" });
+    await expect(pickDesktopFile("codex", { local: true })).resolves.toBe("C:/Tools/codex.exe");
   });
 
   it("tracks partial bridge availability and updates on pywebviewready with cleanup on dispose", () => {

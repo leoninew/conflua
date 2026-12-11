@@ -1,5 +1,6 @@
 import { fetchAppInfo } from "@/services/appInfoApi";
 import { getAndroidShellInfo } from "@/services/capacitorShell";
+import { isDesktopShell } from "@/services/remoteContext";
 
 export const GITHUB_REPOSITORY_URL = "https://github.com/leoninew/conflua";
 export const BRAND_ICON_URL = `${import.meta.env.BASE_URL}conflua.png`;
@@ -32,7 +33,7 @@ export function loadAppVersion(): Promise<string | null> {
     return Promise.resolve(cachedVersion);
   }
   if (!versionRequest) {
-    versionRequest = fetchAppInfo()
+    versionRequest = fetchAppInfo(isDesktopShell() ? { local: true } : undefined)
       .then((info) => {
         cachedVersion = info.version;
         return info.version;

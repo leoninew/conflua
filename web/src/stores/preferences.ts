@@ -100,13 +100,20 @@ function readCachedAppearance(restoreLastInstance = false): {
   }
 }
 
-function writeCachedAppearance(theme: ThemePreference, resolvedLanguage: ResolvedLanguage): void {
+function writeCachedAppearance(
+  theme: ThemePreference,
+  resolvedLanguage: ResolvedLanguage,
+  local = false,
+): void {
   try {
     const storage = browserStorage();
     if (!storage) {
       return;
     }
-    writeJSON(storage, appCacheKey("appearance"), { theme, resolvedLanguage });
+    writeJSON(storage, appCacheKey("appearance", local ? { kind: "local" } : undefined), {
+      theme,
+      resolvedLanguage,
+    });
   } catch {
     // Ignore storage quota or private-mode errors.
   }
@@ -172,8 +179,22 @@ export const usePreferencesStore = defineStore("preferences", () => {
   );
   let generation = 0;
 
-  function apply(preferences: Preferences): void {
-    if (usesClientLocalAppearance()) {
+  function apply(preferences: Preferences, localBackend = false): void {
+    if (localBackend) {
+      language.value = preferences.language;
+      resolvedLanguage.value = preferences.resolvedLanguage;
+      theme.value = preferences.theme;
+      writeCachedAppearance(preferences.theme, preferences.resolvedLanguage, true);
+      if (!isLocalTarget()) {
+        if (readClientLanguagePreference()) {
+          writeClientLanguagePreference(preferences.language);
+        }
+        if (readClientThemePreference()) {
+          writeClientThemePreference(preferences.theme);
+        }
+      }
+      syncAndroidAppearance(preferences.theme, preferences.resolvedLanguage);
+    } else if (usesClientLocalAppearance()) {
       const local = readClientAppearance();
       language.value = local.language;
       resolvedLanguage.value = local.resolvedLanguage;
@@ -222,15 +243,18 @@ export const usePreferencesStore = defineStore("preferences", () => {
     }
   }
 
-  async function load(): Promise<boolean> {
+  async function load(options?: { local?: boolean }): Promise<boolean> {
+    const local = Boolean(options?.local);
     const version = ++generation;
     loading.value = true;
     try {
-      const preferences = await fetchPreferences();
+      const preferences = local
+        ? await fetchPreferences({ local: true })
+        : await fetchPreferences();
       if (version !== generation) {
         return false;
       }
-      apply(preferences);
+      apply(preferences, local);
       error.value = null;
       return true;
     } catch (caught) {
@@ -248,20 +272,26 @@ export const usePreferencesStore = defineStore("preferences", () => {
     }
   }
 
-  async function saveUpdate(update: PreferencesUpdate): Promise<boolean> {
+  async function saveUpdate(
+    update: PreferencesUpdate,
+    options?: { local?: boolean },
+  ): Promise<boolean> {
     if (saving.value) {
       return false;
     }
+    const local = Boolean(options?.local);
     const version = ++generation;
     loading.value = false;
     saving.value = true;
     error.value = null;
     try {
-      const preferences = await updatePreferences(update);
+      const preferences = local
+        ? await updatePreferences(update, { local: true })
+        : await updatePreferences(update);
       if (version !== generation) {
         return false;
       }
-      apply(preferences);
+      apply(preferences, local);
       return true;
     } catch (caught) {
       if (version !== generation) {
@@ -269,11 +299,13 @@ export const usePreferencesStore = defineStore("preferences", () => {
       }
       if (caught instanceof ApiClientError && ["timeout", "network_error"].includes(caught.kind)) {
         try {
-          const confirmed = await fetchPreferences();
+          const confirmed = local
+            ? await fetchPreferences({ local: true })
+            : await fetchPreferences();
           if (version !== generation) {
             return false;
           }
-          apply(confirmed);
+          apply(confirmed, local);
           if (
             (update.language === undefined || confirmed.language === update.language) &&
             (update.theme === undefined || confirmed.theme === update.theme) &&
@@ -300,7 +332,13 @@ export const usePreferencesStore = defineStore("preferences", () => {
     }
   }
 
-  function save(next: LanguagePreference, options?: { localOnly?: boolean }): Promise<boolean> {
+  function save(
+    next: LanguagePreference,
+    options?: { localOnly?: boolean; local?: boolean },
+  ): Promise<boolean> {
+    if (options?.local) {
+      return saveUpdate({ language: next }, { local: true });
+    }
     if (options?.localOnly || usesClientLocalAppearance()) {
       const nextResolved = writeClientLanguagePreference(next);
       language.value = next;
@@ -311,7 +349,13 @@ export const usePreferencesStore = defineStore("preferences", () => {
     return saveUpdate({ language: next });
   }
 
-  function saveTheme(next: ThemePreference, options?: { localOnly?: boolean }): Promise<boolean> {
+  function saveTheme(
+    next: ThemePreference,
+    options?: { localOnly?: boolean; local?: boolean },
+  ): Promise<boolean> {
+    if (options?.local) {
+      return saveUpdate({ theme: next }, { local: true });
+    }
     if (options?.localOnly || usesClientLocalAppearance()) {
       theme.value = next;
       error.value = null;
@@ -321,16 +365,22 @@ export const usePreferencesStore = defineStore("preferences", () => {
     return saveUpdate({ theme: next });
   }
 
-  function saveUserName(value: string): Promise<boolean> {
+  function saveUserName(value: string, options?: { local?: boolean }): Promise<boolean> {
     if (validateUserName(value)) {
       return Promise.resolve(false);
     }
-    return saveUpdate({ userName: normalizeUserName(value) });
+    return saveUpdate(
+      { userName: normalizeUserName(value) },
+      options?.local ? { local: true } : undefined,
+    );
   }
 
-  async function saveAgents(next: AgentPreferencesUpdate): Promise<boolean> {
+  async function saveAgents(
+    next: AgentPreferencesUpdate,
+    options?: { local?: boolean },
+  ): Promise<boolean> {
     const previousProxy = savedCodexProxy.value;
-    const saved = await saveUpdate({ agents: next });
+    const saved = await saveUpdate({ agents: next }, options?.local ? { local: true } : undefined);
     if (saved && next.codex?.HTTPS_PROXY !== undefined && previousProxy !== savedCodexProxy.value) {
       codexProxyBeforeChange.value ??= previousProxy;
       if (!codexProxyNeedsRestart.value) {
@@ -343,9 +393,9 @@ export const usePreferencesStore = defineStore("preferences", () => {
     return saved;
   }
 
-  async function restartCodexForProxy(): Promise<void> {
+  async function restartCodexForProxy(options?: { local?: boolean }): Promise<void> {
     const proxy = savedCodexProxy.value;
-    await applyCodexProxy();
+    await (options?.local ? applyCodexProxy({ local: true }) : applyCodexProxy());
     codexProxyBeforeChange.value = savedCodexProxy.value === proxy ? null : proxy;
   }
 

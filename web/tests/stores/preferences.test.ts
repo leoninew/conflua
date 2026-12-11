@@ -1009,4 +1009,49 @@ describe("preferences", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("reads and writes local PC preferences with { local: true } while controlling a desktop peer", async () => {
+    const entries = new Map<string, string>();
+    vi.stubGlobal("window", {
+      pywebview: { api: {} },
+      localStorage: {
+        getItem: (key: string) => entries.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          entries.set(key, value);
+        },
+        removeItem: (key: string) => {
+          entries.delete(key);
+        },
+      },
+      navigator: { language: "zh-CN", languages: ["zh-CN"] },
+    });
+    try {
+      selectDesktopPeer(desktopPeer({ targetId: "peer-1", status: "authorized" }));
+      const store = usePreferencesStore();
+      vi.mocked(fetchPreferences).mockResolvedValue({
+        language: "en",
+        resolvedLanguage: "en",
+        theme: "light",
+        userName: "Local Host",
+      });
+      expect(await store.load({ local: true })).toBe(true);
+      expect(fetchPreferences).toHaveBeenCalledWith({ local: true });
+      expect(store.theme).toBe("light");
+      expect(store.language).toBe("en");
+      expect(store.userName).toBe("Local Host");
+
+      vi.mocked(updatePreferences).mockResolvedValue({
+        language: "en",
+        resolvedLanguage: "en",
+        theme: "dark",
+        userName: "Local Host",
+      });
+      expect(await store.saveTheme("dark", { local: true })).toBe(true);
+      expect(updatePreferences).toHaveBeenCalledWith({ theme: "dark" }, { local: true });
+      expect(store.theme).toBe("dark");
+    } finally {
+      resetRemoteContextForTest();
+      vi.unstubAllGlobals();
+    }
+  });
 });

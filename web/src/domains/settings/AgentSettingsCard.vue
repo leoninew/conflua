@@ -241,7 +241,12 @@
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
 
-  const props = defineProps<{ runtime: AgentRuntime; sectionId: string }>();
+  const props = withDefaults(
+    defineProps<{ runtime: AgentRuntime; sectionId: string; local?: boolean }>(),
+    {
+      local: false,
+    },
+  );
 
   const { t } = useI18n();
   const preferences = usePreferencesStore();
@@ -261,11 +266,11 @@
 
   const agentPath = ref(currentConfig.value.path);
   const pathError = ref<MessageDescriptor | null>(null);
-  const { canPickFile } = useDesktopPathPickerCapabilities();
+  const { canPickFile } = useDesktopPathPickerCapabilities({ local: props.local });
   const filePicker = useDesktopPathPickerField({
     available: canPickFile,
     disabled: () => controlsDisabled.value,
-    pick: pickDesktopFile,
+    pick: (initialPath) => pickDesktopFile(initialPath, { local: props.local }),
     getInitialPath: () => agentPath.value,
     getContext: () => props.runtime,
     onSelected: async (selected) => {
@@ -368,7 +373,10 @@
     modelsLoading.value = true;
     modelsError.value = null;
     try {
-      const result = await fetchSessionModels(controller.signal, props.runtime, { all: true });
+      const result = await fetchSessionModels(controller.signal, props.runtime, {
+        all: true,
+        ...(props.local ? { local: true } : {}),
+      });
       if (controller.signal.aborted || requestId !== modelsRequestId) {
         return;
       }
@@ -426,7 +434,10 @@
 
   async function savePatch(patch: Partial<AgentPreferences[AgentRuntime]>): Promise<void> {
     failedHere.value = false;
-    const saved = await preferences.saveAgents({ [props.runtime]: patch });
+    const saved = await preferences.saveAgents(
+      { [props.runtime]: patch },
+      props.local ? { local: true } : undefined,
+    );
     if (saved) {
       toasts.success({ key: "settings.agentsSaved" });
     } else {
@@ -494,7 +505,7 @@
     applyingProxy.value = true;
     applyProxyError.value = null;
     try {
-      await preferences.restartCodexForProxy();
+      await preferences.restartCodexForProxy(props.local ? { local: true } : undefined);
       proxyDialogOpen.value = false;
       toasts.success({ key: "settings.codexProxyApplied" });
       void loadAllModels();

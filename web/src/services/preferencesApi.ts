@@ -66,20 +66,30 @@ export const DEFAULT_AGENT_PREFERENCES: AgentPreferences = {
   claude: { path: "claude", permission: "full-access", models: [] },
 };
 
-export async function fetchPreferences(): Promise<Preferences> {
-  const { data } = await apiClient.get<Preferences>("/api/preferences");
+export async function fetchPreferences(options?: { local?: boolean }): Promise<Preferences> {
+  const { data } = await apiClient.get<Preferences>(
+    "/api/preferences",
+    options?.local ? { local: true } : undefined,
+  );
   return data;
 }
 
-export async function updatePreferences(update: PreferencesUpdate): Promise<Preferences> {
-  const { data } = await apiClient.patch<Preferences>("/api/preferences", update);
+export async function updatePreferences(
+  update: PreferencesUpdate,
+  options?: { local?: boolean },
+): Promise<Preferences> {
+  const { data } = await apiClient.patch<Preferences>(
+    "/api/preferences",
+    update,
+    options?.local ? { local: true } : undefined,
+  );
   return data;
 }
 
-export async function applyCodexProxy(): Promise<void> {
+export async function applyCodexProxy(options?: { local?: boolean }): Promise<void> {
   await apiClient.post(
     "/api/preferences/codex-proxy/apply",
     { confirmed: true },
-    { timeout: HTTP_TIMEOUT_MS.runtime },
+    { timeout: HTTP_TIMEOUT_MS.runtime, ...(options?.local ? { local: true } : {}) },
   );
 }

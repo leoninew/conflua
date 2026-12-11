@@ -30,9 +30,13 @@
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
 
-  const props = withDefaults(defineProps<{ sectionId: string; localOnly?: boolean }>(), {
-    localOnly: false,
-  });
+  const props = withDefaults(
+    defineProps<{ sectionId: string; localOnly?: boolean; local?: boolean }>(),
+    {
+      localOnly: false,
+      local: false,
+    },
+  );
   const { t } = useI18n();
   const preferences = usePreferencesStore();
   const toasts = useToastsStore();
@@ -52,7 +56,10 @@
     if (
       option &&
       option.value !== preferences.language &&
-      (await preferences.save(option.value, props.localOnly ? { localOnly: true } : undefined))
+      (await preferences.save(
+        option.value,
+        props.localOnly ? { localOnly: true } : props.local ? { local: true } : undefined,
+      ))
     ) {
       toasts.success({ key: "settings.languageSaved" });
     }

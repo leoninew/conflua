@@ -89,7 +89,7 @@ describe("remote router guard", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps desktop pywebview on business routes, blocks /remote, and blocks /preferences only when controlling a remote peer", async () => {
+  it("keeps desktop pywebview on business routes, blocks /remote, and always routes settings and connections to /preferences", async () => {
     vi.stubGlobal("window", {
       pywebview: { api: {} },
       localStorage: memoryStorage(),
@@ -111,13 +111,17 @@ describe("remote router guard", () => {
     expect(appRouter.currentRoute.value.name).toBe("preferences");
     expect(appRouter.currentRoute.value.hash).toBe("#settings-remote-hosts");
 
-    // Controlling a remote peer redirects /preferences to room and /client-settings to connections
+    // Controlling a remote peer still opens local /preferences and redirects /connections & /client-settings to /preferences
     await appRouter.push("/");
     selectDesktopPeer(desktopPeer({ targetId: "peer-1", status: "authorized" }));
-    await appRouter.push("/preferences");
-    expect(appRouter.currentRoute.value.name).toBe("room");
+    await appRouter.push("/preferences#settings-remote-hosts");
+    expect(appRouter.currentRoute.value.name).toBe("preferences");
+    expect(appRouter.currentRoute.value.hash).toBe("#settings-remote-hosts");
+    await appRouter.push("/connections");
+    expect(appRouter.currentRoute.value.name).toBe("preferences");
+    expect(appRouter.currentRoute.value.hash).toBe("#settings-remote-hosts");
     await appRouter.push("/client-settings");
-    expect(appRouter.currentRoute.value.name).toBe("connections");
+    expect(appRouter.currentRoute.value.name).toBe("preferences");
   });
 
   it("leaves local web untouched when /gate/access returns HTML fallback", async () => {

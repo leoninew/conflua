@@ -158,6 +158,12 @@ export function describeApiError(caught: unknown, fallback: string): MessageDesc
   return { key: fallback };
 }
 
+declare module "axios" {
+  export interface AxiosRequestConfig {
+    local?: boolean;
+  }
+}
+
 export const HTTP_TIMEOUT_MS = {
   fast: 15_000,
   runtime: 60_000,
@@ -177,7 +183,7 @@ apiClient.interceptors.request.use(
   (config) => {
     if (config.url?.startsWith("/api/")) {
       businessGenerations.set(config, getRemoteSessionGeneration());
-      if (activePeerId.value) {
+      if (activePeerId.value && !config.local) {
         config.url = resolveTargetApiUrl(config.url);
         config.headers.delete(INSTANCE_HEADER);
         requestRemoteTargets.set(config, captureRemoteTarget());

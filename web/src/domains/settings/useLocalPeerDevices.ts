@@ -75,7 +75,7 @@ export function useLocalPeerDevices(options: {
         instanceId: endpoint.instanceId || undefined,
       };
     });
-    if (!options.standalone.value) {
+    if (!options.standalone.value && !activePeer.value) {
       return peerRows;
     }
     const localSelf: UnifiedDeviceRow = {

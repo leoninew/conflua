@@ -14,7 +14,10 @@ export function normalizeSessionNameMaxLength(value: unknown): number {
     : DEFAULT_SESSION_NAME_MAX_LENGTH;
 }
 
-export async function fetchAppInfo(): Promise<AppInfo> {
-  const { data } = await apiClient.get<AppInfo>("/api/app");
+export async function fetchAppInfo(options?: { local?: boolean }): Promise<AppInfo> {
+  const { data } = await apiClient.get<AppInfo>(
+    "/api/app",
+    options?.local ? { local: true } : undefined,
+  );
   return data;
 }

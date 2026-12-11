@@ -199,20 +199,12 @@
 
   function openConnectionsPage() {
     emit("select");
-    void router.push(
-      activePeer.value
-        ? { name: "connections" }
-        : { name: "preferences", hash: "#settings-remote-hosts" },
-    );
+    void router.push({ name: "preferences", hash: "#settings-remote-hosts" });
   }
 
   function manageHosts() {
     emit("select");
-    void router.push(
-      activePeer.value
-        ? { name: "connections" }
-        : { name: "preferences", hash: "#settings-remote-hosts" },
-    );
+    void router.push({ name: "preferences", hash: "#settings-remote-hosts" });
   }
 
   function formatTargetAddress(target: RemotePeerTargetView): string {

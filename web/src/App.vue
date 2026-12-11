@@ -5,14 +5,11 @@
         <h1 class="app-settings-title">
           {{ secondaryHeaderTitle }}
         </h1>
-        <template v-if="isSettingsRoute && activeDeviceName">
+        <template v-if="isSettingsRoute && settingsDeviceName">
           <span class="app-header-slash" aria-hidden="true">/</span>
-          <span class="app-settings-device" :title="activeDeviceName">
-            <AppIcon
-              :name="isRemoteControlled ? 'monitor-cloud' : 'monitor'"
-              class="app-settings-device-icon"
-            />
-            <span class="app-settings-device-name">{{ activeDeviceName }}</span>
+          <span class="app-settings-device" :title="settingsDeviceName">
+            <AppIcon name="monitor" class="app-settings-device-icon" />
+            <span class="app-settings-device-name">{{ settingsDeviceName }}</span>
           </span>
         </template>
         <div class="app-navigation-spacer" />
@@ -94,11 +91,16 @@
       role="status"
     >
       <span>{{ translateMessage(preferences.error) }}</span>
-      <button type="button" @click="preferences.load">{{ t("common.retry") }}</button>
+      <button type="button" @click="preferences.load({ local: true })">
+        {{ t("common.retry") }}
+      </button>
     </div>
     <main>
       <RouterView
-        v-if="!switching && (!peerBlocked || isConnectionsRoute || isClientSettingsRoute)"
+        v-if="
+          !switching &&
+          (!peerBlocked || isSettingsRoute || isConnectionsRoute || isClientSettingsRoute)
+        "
         v-slot="{ Component, route }"
       >
         <KeepAlive :max="1">
@@ -106,7 +108,7 @@
         </KeepAlive>
       </RouterView>
       <div
-        v-else-if="peerBlocked && !isConnectionsRoute && !isClientSettingsRoute"
+        v-else-if="peerBlocked && !isSettingsRoute && !isConnectionsRoute && !isClientSettingsRoute"
         class="preferences-alert"
         role="status"
       >
@@ -152,10 +154,6 @@
   import { provideDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import { usePendingPairingAlert } from "@/domains/remote/pendingPairingAlert";
   import {
-    resolveGateDeviceLabel,
-    resolveLanDeviceLabel,
-  } from "@/domains/remote/remoteDeviceLabel";
-  import {
     claimMobileWebColdSplash,
     migrateLegacyKnownInstancesToAndroid,
   } from "@/domains/remote/remoteNavigation";
@@ -177,7 +175,6 @@
   import { initAppUpdate } from "@/services/appUpdate";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
   import {
-    getAndroidShellInfo,
     isAndroidShell,
     notifyAndroidAppReady,
     onAndroidClientPreferencesChanged,
@@ -301,38 +298,7 @@
       ? { name: remote.accessMode.value === "lan" ? "remote-pair" : "connections" }
       : { name: "room" },
   );
-  const isRemoteControlled = computed(
-    () => Boolean(activePeer.value) || remote.accessMode.value !== "local",
-  );
-  const activeDeviceName = computed(() => {
-    if (activePeer.value) {
-      return activePeer.value.label;
-    }
-    const androidInfo = getAndroidShellInfo();
-    const androidDevice = androidInfo?.devices?.find(
-      (device) =>
-        (androidInfo.activeDeviceId && device.id === androidInfo.activeDeviceId) ||
-        (remote.instanceId.value && device.instanceId === remote.instanceId.value),
-    );
-    if (androidDevice?.label) {
-      return androidDevice.label;
-    }
-    if (remote.accessMode.value === "lan") {
-      return resolveLanDeviceLabel({
-        lanLabel: remote.lanLabel.value,
-        hostname: typeof window !== "undefined" ? window.location.hostname : "",
-        instanceId: remote.instanceId.value,
-        fallback: t("remoteAccess.lanTitle"),
-      });
-    }
-    if (remote.accessMode.value === "gate") {
-      return resolveGateDeviceLabel({
-        knownInstances: remote.knownInstances.value,
-        instanceId: remote.instanceId.value,
-      });
-    }
-    return peerSwitcher.localLabel.value || t("peers.local");
-  });
+  const settingsDeviceName = computed(() => peerSwitcher.localLabel.value || t("peers.local"));
 
   const workspaceScopeKey = computed(() =>
     resolveWorkspaceScopeKey({
@@ -413,7 +379,7 @@
       return `remote-pair${instanceSuffix}`;
     }
     if (route.name === "preferences") {
-      return `preferences${instanceSuffix}`;
+      return "preferences";
     }
     return `room-workbench${instanceSuffix}`;
   }
@@ -524,10 +490,26 @@
         upgradeCacheStorage();
       }
       const unsubscribe = activity.subscribe();
-      void preferences.load();
       onCleanup(() => {
         unsubscribe();
       });
+    },
+    { immediate: true },
+  );
+
+  watch(
+    [mounted, canRunWorkspaceSession, activePeerId, isSettingsRoute],
+    ([isMounted, allowed, , onSettings]) => {
+      if (!isMounted) {
+        return;
+      }
+      if (onSettings) {
+        void preferences.load({ local: true });
+        return;
+      }
+      if (allowed) {
+        void preferences.load();
+      }
     },
     { immediate: true },
   );

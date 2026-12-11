@@ -48,10 +48,10 @@
       />
       <div class="settings-content">
         <div v-show="activeGroup === 'general'" id="settings-general" tabindex="-1">
-          <AppearanceSettingsCard section-id="settings-appearance" />
-          <LanguageSettingsCard section-id="settings-language" />
+          <AppearanceSettingsCard section-id="settings-appearance" local />
+          <LanguageSettingsCard section-id="settings-language" local />
           <AutoReadSettingsCard section-id="settings-auto-read" />
-          <UserNameSettingsCard section-id="settings-user-name" />
+          <UserNameSettingsCard section-id="settings-user-name" local />
           <AboutSettingsCard section-id="settings-about" />
         </div>
 
@@ -71,6 +71,7 @@
             :key="runtime.id"
             :runtime="runtime.id"
             :section-id="`settings-${runtime.id}`"
+            local
           />
         </div>
       </div>

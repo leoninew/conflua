@@ -156,17 +156,13 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
 
   appRouter.beforeEach(async (to) => {
     if (isDesktopShell()) {
-      if (to.name === "connections" && !activePeerId.value) {
+      if (to.name === "connections") {
         return { name: "preferences", hash: "#settings-remote-hosts", replace: true };
       }
       if (to.name === "client-settings") {
-        return { name: activePeerId.value ? "connections" : "preferences", replace: true };
+        return { name: "preferences", replace: true };
       }
-      if (
-        to.name === "remote-picker" ||
-        to.name === "remote-pair" ||
-        (to.name === "preferences" && Boolean(activePeerId.value))
-      ) {
+      if (to.name === "remote-picker" || to.name === "remote-pair") {
         return { name: "room", replace: true };
       }
       return true;
@@ -190,7 +186,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
 
     const remoteActive = await ensureRemoteModeDetected(to);
     if (!remoteActive) {
-      if (to.name === "preferences" && (Boolean(activePeerId.value) || isMobileClient())) {
+      if (to.name === "preferences" && isMobileClient()) {
         return { name: "room", replace: true };
       }
       return true;

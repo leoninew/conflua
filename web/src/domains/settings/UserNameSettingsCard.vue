@@ -36,7 +36,9 @@
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import { usePreferencesStore } from "@/stores/preferences";
 
-  defineProps<{ sectionId: string }>();
+  const props = withDefaults(defineProps<{ sectionId: string; local?: boolean }>(), {
+    local: false,
+  });
   const { t } = useI18n();
   const preferences = usePreferencesStore();
   const draft = ref(preferences.userName);
@@ -111,7 +113,7 @@
     saving.value = true;
     const requested = draft.value;
     try {
-      if (await preferences.saveUserName(requested)) {
+      if (await preferences.saveUserName(requested, props.local ? { local: true } : undefined)) {
         if (draft.value === requested) {
           draft.value = preferences.userName;
         }

@@ -46,7 +46,7 @@ export type SessionModelCatalog = {
 export async function fetchSessionModels(
   signal: AbortSignal,
   runtime: AgentRuntime = "codex",
-  options?: { all?: boolean },
+  options?: { all?: boolean; local?: boolean },
 ): Promise<SessionModelOption[]> {
   const params: { runtime?: AgentRuntime; all?: boolean } = {};
   if (runtime !== "codex") {
@@ -59,6 +59,7 @@ export async function fetchSessionModels(
     params: Object.keys(params).length > 0 ? params : undefined,
     signal,
     timeout: HTTP_TIMEOUT_MS.runtime,
+    ...(options?.local ? { local: true } : {}),
   });
   return data;
 }
