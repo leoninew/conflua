@@ -9,6 +9,7 @@ import {
   selectDesktopPeer,
 } from "@/services/remoteContext";
 import { fetchMemberModels, updateMemberModel } from "@/services/roomApi";
+import { resetSpeechPlaybackForTest, useSpeechPlayback } from "@/services/speechPlayback";
 import { usePreferencesStore } from "@/stores/preferences";
 import { useSessionModelsStore } from "@/stores/sessionModels";
 import { desktopPeer } from "../fixtures/desktopPeer";
@@ -937,6 +938,73 @@ describe("preferences", () => {
       expect(updatePreferences).not.toHaveBeenCalled();
       expect(JSON.parse(entries.get("conflua:client:theme") ?? "null")).toBe("dark");
     } finally {
+      resetRemoteContextForTest();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("applies external Android preference change events to local storage, appearance, speech, and device label without writing to PC", () => {
+    const entries = new Map<string, string>();
+    const syncClientPreferences = vi.fn();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => entries.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          entries.set(key, value);
+        },
+        removeItem: (key: string) => {
+          entries.delete(key);
+        },
+      },
+      navigator: { language: "zh-CN", languages: ["zh-CN"] },
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ apiVersion: 5, platform: "android", devices: [] }),
+        syncClientPreferences,
+      },
+    });
+    try {
+      enableRemoteMode("pc-home-01");
+      resetSpeechPlaybackForTest();
+      const store = usePreferencesStore();
+      const speech = useSpeechPlayback();
+
+      store.applyAndroidClientPreferences({
+        theme: "dark",
+        language: "en",
+        locale: "en",
+        autoReadAloud: true,
+        deviceLabel: "Pixel 9 Pro",
+      });
+
+      expect(store.theme).toBe("dark");
+      expect(store.language).toBe("en");
+      expect(store.resolvedLanguage).toBe("en");
+      expect(store.clientPreferencesRevision).toBe(1);
+      expect(speech.autoReadEnabled.value).toBe(true);
+      expect(JSON.parse(entries.get("conflua:client:theme") ?? "null")).toBe("dark");
+      expect(JSON.parse(entries.get("conflua:client:language") ?? "null")).toBe("en");
+      expect(entries.get("conflua:client:auto-read-aloud")).toBe("true");
+      expect(entries.get("conflua:client:device-label")).toBe("Pixel 9 Pro");
+      expect(updatePreferences).not.toHaveBeenCalled();
+      expect(syncClientPreferences).not.toHaveBeenCalled();
+
+      // Turning off autoReadAloud and clearing deviceLabel syncs immediately
+      store.applyAndroidClientPreferences({
+        theme: "system",
+        language: "system",
+        locale: "zh-CN",
+        autoReadAloud: false,
+        deviceLabel: "",
+      });
+      expect(store.theme).toBe("system");
+      expect(store.language).toBe("system");
+      expect(store.resolvedLanguage).toBe("zh-CN");
+      expect(store.clientPreferencesRevision).toBe(2);
+      expect(speech.autoReadEnabled.value).toBe(false);
+      expect(entries.get("conflua:client:auto-read-aloud")).toBe("false");
+      expect(entries.has("conflua:client:device-label")).toBe(false);
+    } finally {
+      resetSpeechPlaybackForTest();
       resetRemoteContextForTest();
       vi.unstubAllGlobals();
     }

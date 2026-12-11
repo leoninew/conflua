@@ -36,6 +36,31 @@ public final class DeviceConnectionControllerTest {
         }
     }
 
+    private static final class StartupFailure {
+        final String deviceId;
+        final String deviceLabel;
+        final String origin;
+        final String errorCode;
+        final String message;
+        final boolean permissionDenied;
+
+        StartupFailure(
+            String deviceId,
+            String deviceLabel,
+            String origin,
+            String errorCode,
+            String message,
+            boolean permissionDenied
+        ) {
+            this.deviceId = deviceId;
+            this.deviceLabel = deviceLabel;
+            this.origin = origin;
+            this.errorCode = errorCode;
+            this.message = message;
+            this.permissionDenied = permissionDenied;
+        }
+    }
+
     private static final class FakeHost implements DeviceConnectionController.Host {
         final ServerProfiles profiles;
         boolean alive = true;
@@ -45,6 +70,7 @@ public final class DeviceConnectionControllerTest {
         int permissionRequests = 0;
         final List<ServerProfiles.DeviceSelection> activations = new CopyOnWriteArrayList<>();
         final List<String> dispatchedDetails = new CopyOnWriteArrayList<>();
+        final List<StartupFailure> startupFailures = new CopyOnWriteArrayList<>();
         final CountDownLatch resultLatch;
 
         FakeHost(ServerProfiles profiles, int expectedEvents) {
@@ -97,6 +123,21 @@ public final class DeviceConnectionControllerTest {
         @Override
         public void dispatchActionResult(String detailJson) {
             dispatchedDetails.add(detailJson);
+            resultLatch.countDown();
+        }
+
+        @Override
+        public void onStartupProbeFailed(
+            String deviceId,
+            String deviceLabel,
+            String origin,
+            String errorCode,
+            String message,
+            boolean permissionDenied
+        ) {
+            startupFailures.add(new StartupFailure(
+                deviceId, deviceLabel, origin, errorCode, message, permissionDenied
+            ));
             resultLatch.countDown();
         }
 
@@ -281,15 +322,143 @@ public final class DeviceConnectionControllerTest {
             assertTrue(detail.contains("\"reachable\":false"));
             assertTrue(detail.contains("\"error\":\"device_offline\""));
 
-            String payload = GateOfflinePage.buildInitPayload(profiles, "offline", "Offline", false, "0.136.0");
+            String payload = LocalHubPage.buildShowHubPayload(
+                profiles,
+                "connections",
+                false,
+                new LocalHubPage.Notice(
+                    profiles.activeDeviceId(),
+                    profiles.activeLabel(),
+                    profiles.activeOrigin(),
+                    "device_offline",
+                    "Offline",
+                    false,
+                    true
+                ),
+                "0.136.0",
+                "Conflua Android from Pixel",
+                null
+            );
+            assertTrue(payload.contains("\"view\":\"connections\""));
+            assertTrue(payload.contains("\"canReturn\":false"));
+            assertTrue(payload.contains("\"notice\":{"));
             assertTrue(payload.contains("\"devices\":["));
-            assertTrue(payload.contains("\"activeOrigin\":"));
-            assertTrue(payload.contains("\"activeLabel\":"));
             assertTrue(payload.contains("\"activeDeviceId\":"));
             assertTrue(payload.contains("\"activeEndpointId\":"));
+            assertTrue(payload.contains("\"defaultDeviceLabel\":\"Conflua Android from Pixel\""));
             assertFalse(payload.contains("\"gateways\""));
             assertFalse(payload.contains("\"activeGatewayId\""));
             assertFalse(payload.contains("\"defaultGatewayOrigin\""));
+        } finally {
+            controller.shutdown();
+        }
+    }
+
+    @Test
+    public void startupProbeFallsBackFromUnreachableLanToReachableGate() throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        ServerProfiles.DeviceSelection lan = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.20:9082", "desk_01", "Desk", true, true
+        );
+        profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://gate.example", "desk_01", "", false, false
+        );
+        assertEquals("lan", profiles.activeEndpoint().mode);
+
+        FakeHost host = new FakeHost(profiles, 1);
+        host.networkReady = false;
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> "lan".equals(endpoint.mode)
+                ? GatewayReachabilityProbe.Result.accessFailure(
+                    GatewayReachabilityProbe.ERROR_TIMEOUT, 0, "LAN timeout", false
+                )
+                : new GatewayReachabilityProbe.Result(
+                    true, null, 200, null, "desk_01", "Desk", "authorized", true, true
+                ),
+            Executors.newCachedThreadPool()
+        );
+        try {
+            String reply = controller.connectDeviceForStartup(lan.device.id);
+            assertTrue(reply.contains("\"pending\":true"));
+            assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));
+
+            assertEquals(0, host.startupFailures.size());
+            assertEquals(1, host.activations.size());
+            assertEquals("gate", host.activations.get(0).endpoint.mode);
+            assertTrue(host.activations.get(0).originChanged);
+            assertEquals("https://gate.example", profiles.activeOrigin());
+        } finally {
+            controller.shutdown();
+        }
+    }
+
+    @Test
+    public void startupProbeNotifiesFailureNoticeWhenAllChannelsOfflineOrTimeout() throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        ServerProfiles.DeviceSelection lan = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.20:9082", "desk_01", "Desk PC", true, true
+        );
+        FakeHost host = new FakeHost(profiles, 1);
+        host.networkReady = false;
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> GatewayReachabilityProbe.Result.accessFailure(
+                GatewayReachabilityProbe.ERROR_TIMEOUT, 0, "Timed out", false
+            ),
+            Executors.newCachedThreadPool()
+        );
+        try {
+            controller.connectDeviceForStartup(lan.device.id);
+            assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));
+
+            assertEquals(0, host.activations.size());
+            assertEquals(1, host.startupFailures.size());
+            StartupFailure failure = host.startupFailures.get(0);
+            assertEquals(lan.device.id, failure.deviceId);
+            assertEquals("Desk PC", failure.deviceLabel);
+            assertEquals("http://192.168.1.20:9082", failure.origin);
+            assertEquals(GatewayReachabilityProbe.ERROR_TIMEOUT, failure.errorCode);
+            assertEquals("Timeout", failure.message);
+            assertFalse(failure.permissionDenied);
+        } finally {
+            controller.shutdown();
+        }
+    }
+
+    @Test
+    public void startupProbeReportsPermissionDeniedWhenLanOnlyAndDenied() throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        ServerProfiles.DeviceSelection lan = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.20:9082", "", "Lan Desk", true, true
+        );
+        FakeHost host = new FakeHost(profiles, 1);
+        host.permissionNeeded = true;
+        host.networkReady = false;
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> {
+                throw new AssertionError("Should not probe when permission denied");
+            },
+            Executors.newCachedThreadPool()
+        );
+        try {
+            controller.connectDeviceForStartup(lan.device.id);
+            assertEquals(1, host.permissionRequests);
+            assertTrue(controller.onLocalNetworkPermissionResult(false));
+            assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));
+
+            assertEquals(1, host.startupFailures.size());
+            StartupFailure failure = host.startupFailures.get(0);
+            assertEquals(lan.device.id, failure.deviceId);
+            assertEquals("Lan Desk", failure.deviceLabel);
+            assertEquals("http://192.168.1.20:9082", failure.origin);
+            assertEquals(GatewayReachabilityProbe.ERROR_PERMISSION_DENIED, failure.errorCode);
+            assertEquals("Local network permission required", failure.message);
+            assertTrue(failure.permissionDenied);
         } finally {
             controller.shutdown();
         }

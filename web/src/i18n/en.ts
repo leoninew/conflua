@@ -49,6 +49,7 @@ export default {
       "Paste the full access URL copied from Settings → Connection on the target device (including ?instance=...).",
     addedOffline: "Device added while offline. Select it to connect once it is back online.",
     deviceOffline: "The target device is currently offline. Check that it is online and try again.",
+    connectionErrorDevice: "{device}: {reason}",
     channel: {
       lan: "LAN",
       gate: "Public",
@@ -809,6 +810,7 @@ export default {
     pairing_rate_limited: "Too many pairing requests. Wait a moment and try again.",
     instance_offline: "Target device is currently offline.",
     upstream_timeout: "Target device timed out before responding.",
+    network_error: "Network connection failed. Check your connection and try again.",
     invalid_peer_origin:
       "Enter a private, loopback, or .local address for LAN, or an HTTPS origin for Gate. Omit paths, query parameters and credentials.",
     invalid_peer_instance:

@@ -4,7 +4,6 @@ import { useI18n } from "vue-i18n";
 import {
   formatEndpointTitle,
   summarizeAndroidAuthState,
-  type DeviceChannelBadge,
   type UnifiedDeviceRow,
 } from "@/domains/settings/unifiedDeviceTypes";
 import {
@@ -114,41 +113,49 @@ export function useAndroidShellDevices(options: {
   const rows = computed<UnifiedDeviceRow[]>(() => {
     const info = shellInfo.value;
     const devices = info?.devices ?? [];
-    return devices.map((device) => {
-      const isCurrent = Boolean(info?.activeDeviceId && info.activeDeviceId === device.id);
+    const flatRows: UnifiedDeviceRow[] = [];
+    for (const device of devices) {
       const sortedEndpoints = [...device.endpoints].sort(
         (left, right) => (left.mode === "lan" ? 0 : 1) - (right.mode === "lan" ? 0 : 1),
       );
-      return {
-        id: device.id,
-        label: device.label,
-        icon: "monitor-cloud",
-        isLocalSelf: false,
-        channels: sortedEndpoints.map((endpoint) => ({
-          id: endpoint.id,
-          mode: endpoint.mode,
-          title: formatEndpointTitle(endpoint.origin, endpoint.mode, endpoint.instanceId),
-          active: isCurrent && info?.activeEndpointId === endpoint.id,
-          authorized: endpoint.authState === "authorized",
+      for (const endpoint of sortedEndpoints) {
+        const isCurrent = Boolean(
+          info?.activeDeviceId &&
+          info.activeDeviceId === device.id &&
+          info.activeEndpointId === endpoint.id,
+        );
+        const title = formatEndpointTitle(endpoint.origin, endpoint.mode, endpoint.instanceId);
+        flatRows.push({
+          id: `${device.id}:${endpoint.id}`,
+          label: device.label,
+          icon: "monitor-cloud",
+          isLocalSelf: false,
+          channels: [
+            {
+              id: endpoint.id,
+              mode: endpoint.mode,
+              title,
+              active: isCurrent,
+              authorized: endpoint.authState === "authorized",
+              androidEndpoint: endpoint,
+            },
+          ],
+          address: title,
+          isCurrent,
+          canSwitch: options.standalone.value ? true : !isCurrent,
+          canRefresh: isCurrent,
+          canRename: true,
+          canRemove: true,
+          removeDisabled: isCurrent,
+          statusBadge: summarizeAndroidAuthState([endpoint], isCurrent ? endpoint.id : null),
+          source: "android-device",
+          androidDevice: device,
           androidEndpoint: endpoint,
-        })),
-        address: sortedEndpoints
-          .map((endpoint) =>
-            formatEndpointTitle(endpoint.origin, endpoint.mode, endpoint.instanceId),
-          )
-          .join(" / "),
-        isCurrent,
-        canSwitch: options.standalone.value ? true : !isCurrent,
-        canRefresh: isCurrent,
-        canRename: true,
-        canRemove: true,
-        removeDisabled: isCurrent,
-        statusBadge: summarizeAndroidAuthState(sortedEndpoints, info?.activeEndpointId),
-        source: "android-device",
-        androidDevice: device,
-        instanceId: device.instanceId || undefined,
-      };
-    });
+          instanceId: endpoint.instanceId || device.instanceId || undefined,
+        });
+      }
+    }
+    return flatRows;
   });
 
   function handleConnectResult(
@@ -182,27 +189,21 @@ export function useAndroidShellDevices(options: {
 
   function connectDevice(device: UnifiedDeviceRow): void {
     const target = device.androidDevice;
+    const endpoint = device.androidEndpoint;
     if (!target || switchingDeviceId.value || pendingAction.value) {
       return;
     }
     switchingDeviceId.value = device.id;
     actionError.value = null;
-    handleConnectResult(target.id, undefined, connectAndroidDevice(target.id));
-  }
-
-  function connectChannel(device: UnifiedDeviceRow, channel: DeviceChannelBadge): void {
-    const target = device.androidDevice;
-    const endpoint = channel.androidEndpoint;
-    if (!target || !endpoint || switchingDeviceId.value || pendingAction.value) {
+    if (endpoint) {
+      handleConnectResult(
+        target.id,
+        endpoint.id,
+        connectAndroidDeviceEndpoint(target.id, endpoint.id),
+      );
       return;
     }
-    switchingDeviceId.value = device.id;
-    actionError.value = null;
-    handleConnectResult(
-      target.id,
-      endpoint.id,
-      connectAndroidDeviceEndpoint(target.id, endpoint.id),
-    );
+    handleConnectResult(target.id, undefined, connectAndroidDevice(target.id));
   }
 
   function refreshActiveDevice(): void {
@@ -260,28 +261,20 @@ export function useAndroidShellDevices(options: {
     return null;
   }
 
-  function removeChannel(device: UnifiedDeviceRow, channel: DeviceChannelBadge): string | null {
-    if (!device.androidDevice || !channel.androidEndpoint) {
-      return null;
-    }
-    const result = removeAndroidDeviceEndpoint(device.androidDevice.id, channel.androidEndpoint.id);
-    if (!result.ok) {
-      return result.message || t(mapAndroidDeviceErrorKey(result.error));
-    }
-    refreshShellInfo(result.shellInfo);
-    return null;
-  }
-
   function removeDevice(device: UnifiedDeviceRow): string | null {
     if (!device.androidDevice) {
       return null;
     }
-    const result = removeAndroidDevice(device.androidDevice.id);
+    const useEndpointRemoval =
+      Boolean(device.androidEndpoint) && device.androidDevice.endpoints.length > 1;
+    const result = useEndpointRemoval
+      ? removeAndroidDeviceEndpoint(device.androidDevice.id, device.androidEndpoint!.id)
+      : removeAndroidDevice(device.androidDevice.id);
     if (!result.ok) {
       return result.message || t(mapAndroidDeviceErrorKey(result.error));
     }
     refreshShellInfo(result.shellInfo);
-    if (device.instanceId) {
+    if (!useEndpointRemoval && device.instanceId) {
       remote.forgetInstance(device.instanceId);
     }
     return null;
@@ -296,11 +289,9 @@ export function useAndroidShellDevices(options: {
     addError,
     refreshShellInfo,
     connectDevice,
-    connectChannel,
     refreshActiveDevice,
     submitAdd,
     renameDevice,
-    removeChannel,
     removeDevice,
   };
 }

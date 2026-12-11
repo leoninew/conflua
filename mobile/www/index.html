@@ -24,14 +24,16 @@
         --primary-hover: hsl(221.2 83.2% 48%);
         --primary-fg: hsl(210 40% 98%);
         --primary-soft: hsl(221.2 83.2% 53.3% / 0.1);
+        --selection-bg: hsl(221.2 83.2% 53.3% / 0.09);
         --danger: hsl(0 72.2% 50.6%);
         --danger-soft: hsl(0 72.2% 50.6% / 0.1);
-        --danger-border: hsl(0 72.2% 50.6% / 0.32);
+        --danger-border: hsl(0 72.2% 50.6% / 0.34);
         --warn: hsl(32 90% 36%);
         --warn-soft: hsl(32 90% 36% / 0.12);
         --warn-border: hsl(32 90% 36% / 0.34);
         --ok: hsl(158 35% 30%);
         --ok-soft: hsl(158 35% 30% / 0.1);
+        --dot-red: hsl(0 84% 58%);
         --radius: 8px;
         --radius-sm: 6px;
         --radius-xs: 4px;
@@ -53,7 +55,8 @@
         --primary-hover: hsl(217.2 91.2% 54%);
         --primary-fg: hsl(222.2 47.4% 11.2%);
         --primary-soft: hsl(217.2 91.2% 59.8% / 0.16);
-        --danger: hsl(0 62.8% 50%);
+        --selection-bg: hsl(217.2 91.2% 59.8% / 0.16);
+        --danger: hsl(0 62.8% 54%);
         --danger-soft: hsl(0 62.8% 50% / 0.16);
         --danger-border: hsl(0 62.8% 50% / 0.38);
         --warn: hsl(43 96% 56%);
@@ -61,6 +64,7 @@
         --warn-border: hsl(43 96% 56% / 0.38);
         --ok: hsl(158 45% 62%);
         --ok-soft: hsl(158 45% 62% / 0.14);
+        --dot-red: hsl(0 84% 62%);
         --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
         --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.42);
         --shadow-lg: 0 16px 36px rgba(0, 0, 0, 0.45);
@@ -80,7 +84,8 @@
           --primary-hover: hsl(217.2 91.2% 54%);
           --primary-fg: hsl(222.2 47.4% 11.2%);
           --primary-soft: hsl(217.2 91.2% 59.8% / 0.16);
-          --danger: hsl(0 62.8% 50%);
+          --selection-bg: hsl(217.2 91.2% 59.8% / 0.16);
+          --danger: hsl(0 62.8% 54%);
           --danger-soft: hsl(0 62.8% 50% / 0.16);
           --danger-border: hsl(0 62.8% 50% / 0.38);
           --warn: hsl(43 96% 56%);
@@ -88,6 +93,7 @@
           --warn-border: hsl(43 96% 56% / 0.38);
           --ok: hsl(158 45% 62%);
           --ok-soft: hsl(158 45% 62% / 0.14);
+          --dot-red: hsl(0 84% 62%);
           --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
           --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.42);
           --shadow-lg: 0 16px 36px rgba(0, 0, 0, 0.45);
@@ -107,7 +113,7 @@
         min-height: 100%;
         background: var(--bg);
         color: var(--fg);
-        font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+        font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
       }
 
       body {
@@ -146,7 +152,7 @@
         min-height: calc(52px + env(safe-area-inset-top));
         padding: env(safe-area-inset-top) max(14px, env(safe-area-inset-right)) 0
           max(14px, env(safe-area-inset-left));
-        background: var(--bg);
+        background: var(--card);
         border-bottom: 1px solid var(--border);
       }
 
@@ -160,6 +166,12 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+
+      .app-bar-actions {
+        display: inline-flex;
+        align-items: center;
+        flex: none;
       }
 
       .back-link {
@@ -187,65 +199,125 @@
         height: 16px;
       }
 
+      .icon-btn {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        padding: 0;
+        border: 0;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--muted);
+      }
+
+      .icon-btn:hover,
+      .icon-btn:active {
+        background: var(--surface);
+        color: var(--fg);
+      }
+
+      .icon-btn svg {
+        width: 20px;
+        height: 20px;
+      }
+
+      .update-dot {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        background: var(--dot-red);
+        box-shadow: 0 0 0 1.5px var(--card);
+        pointer-events: none;
+      }
+
       .content {
         flex: 1 1 auto;
-        width: min(100%, 560px);
+        width: min(100%, 600px);
         margin: 0 auto;
-        padding: 16px max(14px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom))
+        padding: 16px max(14px, env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom))
           max(14px, env(safe-area-inset-left));
         display: flex;
         flex-direction: column;
         gap: 14px;
       }
 
-      .offline-banner {
-        display: grid;
-        gap: 12px;
-        padding: 14px;
-        border: 1px solid var(--warn-border);
-        border-radius: var(--radius);
-        background: var(--warn-soft);
-      }
-
-      .offline-head {
+      .notice-banner {
         display: flex;
         align-items: flex-start;
         gap: 10px;
+        padding: 12px;
+        border: 1px solid var(--warn-border);
+        border-radius: var(--radius);
+        background: var(--warn-soft);
+        color: var(--fg);
       }
 
-      .offline-icon {
+      .notice-icon {
         flex: none;
-        width: 20px;
-        height: 20px;
+        width: 18px;
+        height: 18px;
         margin-top: 2px;
         color: var(--warn);
       }
 
-      .offline-title {
-        margin: 0;
-        font-size: 15px;
-        font-weight: 600;
-        color: var(--fg);
+      .notice-main {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: grid;
+        gap: 6px;
       }
 
-      .offline-target {
-        margin: 2px 0 0;
+      .notice-target {
+        margin: 0;
         font-size: 12px;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        color: var(--muted);
+        font-weight: 600;
+        color: var(--fg);
         word-break: break-all;
       }
 
-      .offline-reason {
+      .notice-message {
         margin: 0;
         font-size: 13px;
         color: var(--fg);
+        word-break: break-word;
       }
 
-      .offline-actions {
+      .notice-actions {
         display: flex;
+        align-items: center;
         flex-wrap: wrap;
         gap: 8px;
+        margin-top: 2px;
+      }
+
+      .banner-dismiss {
+        flex: none;
+        width: 28px;
+        height: 28px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        border: 0;
+        border-radius: var(--radius-xs);
+        background: transparent;
+        color: var(--muted);
+      }
+
+      .banner-dismiss:hover {
+        background: var(--surface);
+        color: var(--fg);
+      }
+
+      .banner-dismiss svg {
+        width: 15px;
+        height: 15px;
       }
 
       .switch-error-banner {
@@ -280,25 +352,6 @@
         word-break: break-all;
       }
 
-      .switch-error-dismiss {
-        flex: none;
-        width: 28px;
-        height: 28px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        padding: 0;
-        border: 0;
-        border-radius: var(--radius-xs);
-        background: transparent;
-        color: inherit;
-      }
-
-      .switch-error-dismiss svg {
-        width: 15px;
-        height: 15px;
-      }
-
       .section-header {
         display: flex;
         align-items: center;
@@ -308,17 +361,43 @@
 
       .section-title {
         margin: 0;
-        font-size: 13px;
+        font-size: 14px;
         font-weight: 600;
-        color: var(--muted);
+        color: var(--fg);
       }
 
-      .gateway-list {
+      .text-link-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        min-height: 36px;
+        padding: 4px 8px;
+        margin-inline-end: -8px;
+        border: 0;
+        border-radius: var(--radius-xs);
+        background: transparent;
+        color: var(--primary);
+        font-size: 13px;
+        font-weight: 500;
+        white-space: nowrap;
+      }
+
+      .text-link-btn:hover:not(:disabled) {
+        background: var(--primary-soft);
+      }
+
+      .text-link-btn svg {
+        width: 14px;
+        height: 14px;
+        flex: none;
+      }
+
+      .device-list {
         display: grid;
         gap: 8px;
       }
 
-      .gateway-card {
+      .device-card {
         position: relative;
         display: flex;
         align-items: center;
@@ -330,22 +409,22 @@
         box-shadow: var(--shadow-sm);
       }
 
-      .gateway-card.is-active {
+      .device-card.is-active {
         border-color: var(--primary);
-        background: var(--primary-soft);
+        background: var(--selection-bg);
       }
 
-      .gateway-card.is-menu-open {
+      .device-card.is-menu-open {
         z-index: 15;
       }
 
-      .gateway-select {
+      .device-select {
         flex: 1 1 auto;
         min-width: 0;
         display: flex;
         align-items: center;
         gap: 10px;
-        min-height: 46px;
+        min-height: 44px;
         padding: 4px;
         border: 0;
         border-radius: var(--radius-sm);
@@ -353,25 +432,25 @@
         text-align: left;
       }
 
-      .gateway-icon {
+      .device-icon {
         flex: none;
         width: 18px;
         height: 18px;
         color: var(--muted);
       }
 
-      .gateway-card.is-active .gateway-icon {
+      .device-card.is-active .device-icon {
         color: var(--primary);
       }
 
-      .gateway-meta {
+      .device-meta {
         flex: 1 1 auto;
         min-width: 0;
         display: grid;
         gap: 2px;
       }
 
-      .gateway-name-row {
+      .device-name-row {
         display: flex;
         align-items: center;
         flex-wrap: wrap;
@@ -379,7 +458,7 @@
         min-width: 0;
       }
 
-      .gateway-name {
+      .device-name {
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -388,7 +467,11 @@
         font-weight: 600;
       }
 
-      .gateway-badge {
+      .device-card.is-active .device-name {
+        color: var(--primary);
+      }
+
+      .channel-badge {
         flex: none;
         display: inline-flex;
         align-items: center;
@@ -397,12 +480,16 @@
         font-size: 11px;
         font-weight: 500;
         line-height: 1.4;
-        background: var(--surface);
-        color: var(--muted);
-        border: 1px solid var(--border);
+        background: var(--primary-soft);
+        color: var(--primary);
       }
 
-      .gateway-status {
+      .channel-badge.is-active-channel {
+        font-weight: 600;
+        box-shadow: inset 0 0 0 1px var(--primary);
+      }
+
+      .device-status {
         flex: none;
         font-size: 12px;
         color: var(--primary);
@@ -410,51 +497,14 @@
         white-space: nowrap;
       }
 
-      .gateway-main {
+      .device-main {
         flex: 1 1 auto;
         min-width: 0;
         display: flex;
-        flex-direction: column;
-      }
-
-      .endpoint-list {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        padding: 0 8px 8px 34px;
-        min-width: 0;
-      }
-
-      .endpoint-button {
-        display: inline-flex;
         align-items: center;
-        max-width: 100%;
-        min-height: 32px;
-        padding: 4px 9px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius-xs);
-        background: var(--surface);
-        color: var(--muted);
-        font-size: 12px;
-        line-height: 1.3;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .endpoint-button.is-active {
-        border-color: var(--primary);
-        background: var(--primary-soft);
-        color: var(--primary);
-        font-weight: 500;
       }
 
       @media (hover: none), (pointer: coarse) {
-        .endpoint-button {
-          min-height: 36px;
-          padding: 6px 10px;
-        }
-
         .row-more-btn {
           width: 38px;
           height: 38px;
@@ -462,9 +512,11 @@
       }
 
       .empty-state {
-        padding: 24px 12px;
+        margin: 0;
+        padding: 20px 8px;
         text-align: center;
         color: var(--muted);
+        font-size: 13px;
       }
 
       .row-menu-wrap {
@@ -501,7 +553,7 @@
         top: calc(100% + 4px);
         right: 0;
         z-index: 30;
-        min-width: 132px;
+        min-width: 156px;
         padding: 4px;
         border: 1px solid var(--border);
         border-radius: var(--radius-sm);
@@ -537,12 +589,6 @@
 
       .row-menu-item.is-danger:hover:not(:disabled) {
         background: var(--danger-soft);
-      }
-
-      .row-menu-item svg {
-        width: 15px;
-        height: 15px;
-        flex: none;
       }
 
       .btn {
@@ -584,7 +630,7 @@
 
       .btn-sm {
         min-height: 32px;
-        padding: 0 10px;
+        padding: 0 11px;
         font-size: 12px;
       }
 
@@ -593,6 +639,298 @@
         height: 15px;
       }
 
+      /* Settings view */
+      .settings-stack {
+        gap: 0;
+      }
+
+      .settings-section {
+        min-width: 0;
+        border-top: 1px solid var(--border);
+      }
+
+      .settings-section:first-of-type {
+        border-top: 0;
+      }
+
+      .settings-section-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 14px 0 10px;
+      }
+
+      .settings-section:first-of-type .settings-section-header {
+        padding-top: 2px;
+      }
+
+      .settings-section-title {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--fg);
+      }
+
+      .settings-section-body {
+        padding: 0 0 20px;
+        display: grid;
+        gap: 10px;
+      }
+
+      .segmented-options {
+        display: flex;
+        width: 100%;
+        gap: 3px;
+        padding: 3px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+      }
+
+      .segmented-option {
+        flex: 1 1 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-height: 36px;
+        padding: 5px 8px;
+        border: 0;
+        border-radius: var(--radius-xs);
+        background: transparent;
+        color: var(--muted);
+        font-size: 13px;
+        font-weight: 400;
+        white-space: nowrap;
+      }
+
+      .segmented-option svg {
+        width: 14px;
+        height: 14px;
+        flex: none;
+      }
+
+      .segmented-option[aria-checked="true"] {
+        background: var(--primary-soft);
+        color: var(--primary);
+        font-weight: 600;
+      }
+
+      .toggle-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        width: fit-content;
+        max-width: 100%;
+        min-height: 36px;
+        padding: 4px 8px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--card);
+        color: var(--fg);
+        font-size: 13px;
+        text-align: left;
+      }
+
+      .toggle-row[aria-checked="true"] {
+        border-color: var(--primary);
+        background: var(--primary-soft);
+        color: var(--primary);
+      }
+
+      .toggle-box {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 16px;
+        height: 16px;
+        flex: none;
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-xs);
+        background: var(--bg);
+      }
+
+      .toggle-row[aria-checked="true"] .toggle-box {
+        border-color: var(--primary);
+        background: var(--primary);
+        color: var(--primary-fg);
+      }
+
+      .toggle-box svg {
+        width: 12px;
+        height: 12px;
+      }
+
+      .device-label-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .input-wrap {
+        position: relative;
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .input-wrap .input {
+        padding-right: 34px;
+      }
+
+      .input-clear-btn {
+        position: absolute;
+        top: 50%;
+        right: 6px;
+        transform: translateY(-50%);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border: 0;
+        border-radius: var(--radius-xs);
+        background: transparent;
+        color: var(--muted);
+      }
+
+      .input-clear-btn:hover {
+        background: var(--surface);
+        color: var(--fg);
+      }
+
+      .input-clear-btn svg {
+        width: 14px;
+        height: 14px;
+      }
+
+      .about-meta {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        column-gap: 16px;
+        row-gap: 8px;
+        margin: 0;
+        align-items: center;
+      }
+
+      .about-row {
+        display: contents;
+      }
+
+      .about-meta dt {
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      .about-meta dd {
+        min-width: 0;
+        margin: 0;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
+      }
+
+      .about-version-val {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 8px;
+      }
+
+      .update-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 7px;
+        border-radius: 999px;
+        background: var(--primary-soft);
+        color: var(--primary);
+        font-size: 11px;
+        font-weight: 600;
+      }
+
+      .about-link-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 2px 0;
+        border: 0;
+        background: transparent;
+        color: var(--primary);
+        font-size: 13px;
+        text-align: left;
+      }
+
+      .about-link-btn:hover {
+        text-decoration: underline;
+      }
+
+      .about-link-btn svg {
+        width: 14px;
+        height: 14px;
+        color: var(--muted);
+        flex: none;
+      }
+
+      .update-card {
+        display: grid;
+        gap: 10px;
+        padding: 12px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--card);
+        box-shadow: var(--shadow-sm);
+      }
+
+      .update-card[data-tone="error"] {
+        border-color: var(--danger-border);
+        background: var(--danger-soft);
+      }
+
+      .update-status-text {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--fg);
+      }
+
+      .update-sub-text {
+        margin: 0;
+        font-size: 12px;
+        color: var(--muted);
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 140px;
+        overflow-y: auto;
+      }
+
+      .update-card[data-tone="error"] .update-status-text {
+        color: var(--danger);
+      }
+
+      .progress-track {
+        width: 100%;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--surface);
+        overflow: hidden;
+      }
+
+      .progress-fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+        background: var(--primary);
+        transition: width 150ms ease;
+      }
+
+      .update-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      /* Form fields & modals */
       .field {
         display: grid;
         gap: 6px;
@@ -619,6 +957,10 @@
         box-shadow: 0 0 0 2px var(--primary-soft);
       }
 
+      .input.is-invalid {
+        border-color: var(--danger);
+      }
+
       .field-hint {
         margin: 0;
         font-size: 12px;
@@ -629,6 +971,12 @@
         margin: 0;
         font-size: 12px;
         color: var(--danger);
+      }
+
+      .field-ok-text {
+        margin: 0;
+        font-size: 12px;
+        color: var(--ok);
       }
 
       .preview-box {
@@ -707,33 +1055,44 @@
   <body>
     <header class="app-bar">
       <h1 id="bar-title" class="app-bar-title">连接管理</h1>
-      <button id="btn-close" type="button" class="back-link hidden">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M19 12H5" />
-          <path d="m12 19-7-7 7-7" />
-        </svg>
-        <span id="btn-close-text">返回</span>
-      </button>
+      <div class="app-bar-actions">
+        <button id="btn-back" type="button" class="back-link hidden">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M19 12H5" />
+            <path d="m12 19-7-7 7-7" />
+          </svg>
+          <span id="btn-back-text">返回</span>
+        </button>
+        <button id="btn-open-settings" type="button" class="icon-btn hidden" aria-label="设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+          <span id="settings-update-dot" class="update-dot hidden" aria-hidden="true"></span>
+        </button>
+      </div>
     </header>
 
-    <main id="view-list" class="content">
-      <section id="offline-banner" class="offline-banner hidden" role="alert">
-        <div class="offline-head">
-          <svg class="offline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="10" />
-            <line x1="12" y1="8" x2="12" y2="12" />
-            <line x1="12" y1="16" x2="12.01" y2="16" />
-          </svg>
-          <div style="min-width:0;flex:1">
-            <h2 id="offline-title" class="offline-title">当前设备暂时无法连接</h2>
-            <p id="offline-target" class="offline-target"></p>
+    <main id="view-connections" class="content">
+      <section id="notice-banner" class="notice-banner hidden" role="alert">
+        <svg class="notice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" y1="8" x2="12" y2="12" />
+          <line x1="12" y1="16" x2="12.01" y2="16" />
+        </svg>
+        <div class="notice-main">
+          <p id="notice-target" class="notice-target hidden"></p>
+          <p id="notice-message" class="notice-message"></p>
+          <div class="notice-actions">
+            <button id="btn-notice-retry" type="button" class="btn btn-primary btn-sm">重试连接</button>
           </div>
         </div>
-        <p id="offline-reason" class="offline-reason"></p>
-        <div class="offline-actions">
-          <button id="btn-retry" type="button" class="btn btn-primary">重试连接</button>
-          <button id="btn-offline-add" type="button" class="btn">添加设备</button>
-        </div>
+        <button id="btn-notice-dismiss" type="button" class="banner-dismiss" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
       </section>
 
       <div id="switch-error-banner" class="switch-error-banner hidden" role="alert">
@@ -741,7 +1100,7 @@
           <span id="switch-error-message"></span>
           <span id="switch-error-origin" class="switch-error-origin"></span>
         </div>
-        <button id="btn-switch-error-close" type="button" class="switch-error-dismiss" aria-label="Dismiss">
+        <button id="btn-switch-error-close" type="button" class="banner-dismiss" aria-label="关闭">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 6 6 18" />
             <path d="m6 6 12 12" />
@@ -750,8 +1109,8 @@
       </div>
 
       <div class="section-header">
-        <h2 id="list-heading" class="section-title">我的设备</h2>
-        <button id="btn-list-add" type="button" class="btn btn-primary btn-sm">
+        <h2 id="list-heading" class="section-title">已连接设备</h2>
+        <button id="btn-list-add" type="button" class="text-link-btn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 5v14" />
             <path d="M5 12h14" />
@@ -760,7 +1119,158 @@
         </button>
       </div>
 
-      <div id="gateway-list" class="gateway-list" role="list"></div>
+      <div id="device-list" class="device-list" role="list"></div>
+    </main>
+
+    <main id="view-settings" class="content settings-stack hidden">
+      <section class="settings-section" aria-labelledby="settings-appearance-title">
+        <header class="settings-section-header">
+          <h2 id="settings-appearance-title" class="settings-section-title">外观</h2>
+        </header>
+        <div class="settings-section-body">
+          <div id="theme-group" class="segmented-options" role="radiogroup" aria-label="外观">
+            <button type="button" class="segmented-option" data-theme-value="system" role="radio" aria-checked="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="3" width="20" height="14" rx="2" />
+                <path d="M8 21h8" />
+                <path d="M12 17v4" />
+              </svg>
+              <span id="theme-opt-system">跟随系统</span>
+            </button>
+            <button type="button" class="segmented-option" data-theme-value="light" role="radio" aria-checked="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2" />
+                <path d="M12 20v2" />
+                <path d="m4.93 4.93 1.41 1.41" />
+                <path d="m17.66 17.66 1.41 1.41" />
+                <path d="M2 12h2" />
+                <path d="M20 12h2" />
+                <path d="m6.34 17.66-1.41 1.41" />
+                <path d="m19.07 4.93-1.41 1.41" />
+              </svg>
+              <span id="theme-opt-light">明亮</span>
+            </button>
+            <button type="button" class="segmented-option" data-theme-value="dark" role="radio" aria-checked="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+              </svg>
+              <span id="theme-opt-dark">暗色</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="settings-language-title">
+        <header class="settings-section-header">
+          <h2 id="settings-language-title" class="settings-section-title">语言</h2>
+        </header>
+        <div class="settings-section-body">
+          <div id="language-group" class="segmented-options" role="radiogroup" aria-label="语言">
+            <button type="button" class="segmented-option" data-lang-value="system" role="radio" aria-checked="true">
+              <span id="lang-opt-system">跟随系统</span>
+            </button>
+            <button type="button" class="segmented-option" data-lang-value="zh-CN" role="radio" aria-checked="false">
+              <span>简体中文</span>
+            </button>
+            <button type="button" class="segmented-option" data-lang-value="en" role="radio" aria-checked="false">
+              <span>English</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="settings-autoread-title">
+        <header class="settings-section-header">
+          <h2 id="settings-autoread-title" class="settings-section-title">自动朗读</h2>
+        </header>
+        <div class="settings-section-body">
+          <button id="btn-auto-read" type="button" class="toggle-row" role="checkbox" aria-checked="false">
+            <span class="toggle-box" aria-hidden="true">
+              <svg id="auto-read-check" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            </span>
+            <span id="auto-read-label">启用自动朗读</span>
+          </button>
+          <p id="auto-read-hint" class="field-hint">
+            在当前聊天室收到智能体新消息时自动朗读内容，并在消息气泡右上角显示朗读按钮。
+          </p>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="settings-devicelabel-title">
+        <header class="settings-section-header">
+          <h2 id="settings-devicelabel-title" class="settings-section-title">设备名称</h2>
+        </header>
+        <div class="settings-section-body">
+          <form id="device-label-form" class="field" novalidate>
+            <div class="device-label-row">
+              <div class="input-wrap">
+                <input
+                  id="input-device-label"
+                  class="input"
+                  type="text"
+                  maxlength="64"
+                  autocomplete="off"
+                  aria-labelledby="settings-devicelabel-title"
+                />
+                <button id="btn-clear-device-label" type="button" class="input-clear-btn hidden" aria-label="清空设备名称">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M18 6 6 18" />
+                    <path d="m6 6 12 12" />
+                  </svg>
+                </button>
+              </div>
+              <button id="btn-save-device-label" type="submit" class="btn btn-primary" disabled>保存</button>
+            </div>
+            <p id="device-label-error" class="field-error-text hidden" role="alert"></p>
+            <p id="device-label-status" class="field-ok-text hidden" role="status"></p>
+            <p id="device-label-hint" class="field-hint">
+              用于发起配对时的默认设备名称，留空使用系统默认名称。
+            </p>
+          </form>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="settings-about-title">
+        <header class="settings-section-header">
+          <h2 id="settings-about-title" class="settings-section-title">关于</h2>
+        </header>
+        <div class="settings-section-body">
+          <dl class="about-meta">
+            <div class="about-row">
+              <dt id="about-version-label">版本</dt>
+              <dd class="about-version-val">
+                <span id="about-version-value">-</span>
+                <span id="about-update-pill" class="update-pill hidden">发现新版本</span>
+              </dd>
+            </div>
+            <div class="about-row">
+              <dt>GitHub</dt>
+              <dd>
+                <button id="btn-open-github" type="button" class="about-link-btn">
+                  <span>github.com/leoninew/conflua</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M15 3h6v6" />
+                    <path d="M10 14 21 3" />
+                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                  </svg>
+                </button>
+              </dd>
+            </div>
+          </dl>
+
+          <div id="update-card" class="update-card">
+            <p id="update-status-text" class="update-status-text">可从 GitHub Releases 检查更新</p>
+            <div id="update-progress-track" class="progress-track hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="update-progress-fill" class="progress-fill"></div>
+            </div>
+            <p id="update-sub-text" class="update-sub-text hidden"></p>
+            <div id="update-actions" class="update-actions"></div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <div id="modal-add" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="add-title">
@@ -768,7 +1278,7 @@
         <h2 id="add-title" class="modal-title">添加设备</h2>
 
         <div class="field">
-          <label id="label-origin" for="input-origin">设备完整地址</label>
+          <label id="label-origin" for="input-origin">设备地址</label>
           <input
             id="input-origin"
             class="input"
@@ -777,7 +1287,7 @@
             autocomplete="off"
             autocapitalize="none"
             spellcheck="false"
-            placeholder="http://192.168.1.20:9082 或 https://…?instance=…"
+            placeholder="http://192.168.1.10:9082 或 https://…?instance=…"
           />
           <p id="origin-hint" class="field-hint">
             粘贴目标设备「设置 → 连接」中的完整地址，离线设备也会保留。
@@ -790,7 +1300,7 @@
         </div>
 
         <div class="field">
-          <label id="label-name" for="input-label">名称（可选）</label>
+          <label id="label-name" for="input-label">设备名称（选填）</label>
           <input
             id="input-label"
             class="input"
@@ -812,7 +1322,7 @@
       <form id="rename-form" class="modal-card" novalidate>
         <h2 id="rename-title" class="modal-title">重命名设备</h2>
         <div class="field">
-          <label id="rename-field-label" for="rename-input">名称</label>
+          <label id="rename-field-label" for="rename-input">设备名称</label>
           <input id="rename-input" class="input" type="text" maxlength="80" autocomplete="off" />
           <p id="rename-error" class="field-error-text hidden" role="alert"></p>
         </div>
@@ -825,11 +1335,11 @@
 
     <div id="modal-delete" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="delete-title">
       <div class="modal-card">
-        <h2 id="delete-title" class="modal-title">删除设备</h2>
+        <h2 id="delete-title" class="modal-title">移除设备</h2>
         <p id="delete-body" class="modal-body"></p>
         <div class="modal-actions">
           <button id="btn-delete-cancel" type="button" class="btn">取消</button>
-          <button id="btn-delete-confirm" type="button" class="btn btn-danger">确认删除</button>
+          <button id="btn-delete-confirm" type="button" class="btn btn-danger">确认移除</button>
         </div>
       </div>
     </div>
@@ -838,124 +1348,247 @@
       (function () {
         const TEXT = {
           "zh-CN": {
-            titleManage: "连接管理",
+            titleConnections: "连接管理",
+            titleSettings: "设置",
             titleAdd: "添加设备",
-            titleOffline: "无法连接设备",
             back: "返回",
+            closeLabel: "关闭",
+            settingsLabel: "设置",
             addDevice: "添加设备",
-            listHeading: "我的设备",
-            emptyDevices: "还没有设备，粘贴完整地址添加一台设备。",
-            offlineTitle: "当前设备暂时无法连接",
+            listHeading: "已连接设备",
+            emptyDevices: "暂无已连接的设备。",
             offlineRetry: "重试连接",
             offlineRetryPerm: "授予权限并重试",
             publicTag: "公网",
             lanTag: "局域网",
             connecting: "连接中…",
-            moreActions: "更多操作",
+            moreActions: "管理设备：",
             refresh: "刷新",
+            connectLan: "通过局域网连接",
+            connectPublic: "通过公网连接",
             rename: "重命名",
-            delete: "删除",
-            activeCannotDelete: "当前正在使用的设备或通道不可删除",
-            labelOrigin: "设备完整地址",
-            originPlaceholder: "http://192.168.1.20:9082 或 https://…?instance=…",
+            delete: "移除设备",
+            activeCannotDelete: "当前正在连接的设备不能移除，请先切换到其他设备。",
+            labelOrigin: "设备地址",
+            originPlaceholder: "http://192.168.1.10:9082 或 https://…?instance=…",
             originHint: "粘贴目标设备「设置 → 连接」中的完整地址，离线设备也会保留。",
-            labelName: "名称（可选）",
+            labelName: "设备名称（选填）",
             namePlaceholder: "留空默认使用域名或地址",
             cancel: "取消",
             save: "保存",
             renameTitle: "重命名设备",
             renameField: "设备名称",
-            deleteTitle: "删除设备",
+            deleteTitle: "移除设备",
             deleteBody: "确定要移除「{name}」（{origin}）吗？仅移除本机保存的连接，不影响远端服务。",
             deleteBodyNoOrigin: "确定要移除「{name}」吗？仅移除本机保存的连接，不影响远端服务。",
             deleteEndpointTitle: "移除通道",
-            deleteEndpointBody: "确定要移除「{name}」的 {channel} 通道（{origin}）吗？其余通道仍会保留。",
-            deleteEndpoint: "移除通道",
+            deleteEndpointBody: "要移除「{name}」的{channel}通道（{origin}）吗？其余通道仍会保留。",
+            deleteLanChannel: "移除局域网通道",
+            deletePublicChannel: "移除公网通道",
             connectEndpoint: "通过此通道连接",
-            confirmDelete: "确认删除",
+            confirmDelete: "确认移除",
             previewPublic: "识别为公网设备通道",
             previewLan: "识别为局域网设备通道",
             errInvalid: "请输入有效的设备完整地址。",
-            errPairingLink: "缺少 instance 参数，请复制目标设备「设置 → 连接」中的完整访问地址。",
+            errPairingLink: "请粘贴目标设备「设置 → 连接」复制的完整访问地址（需包含 ?instance=…）。",
             errRequiredName: "请输入设备名称。",
             errOffline: "目标设备当前离线，请确认设备在线后重试。",
             errPermissionDenied: "缺少局域网访问权限，请在系统设置中允许访问本地网络后重试。",
             errTimeout: "连接超时，请检查网络或地址后重试。",
             errSsl: "HTTPS 证书校验失败，请检查目标证书配置。",
+            errNotFound: "未找到目标实例，请核对设备地址。",
             errUnreachable: "暂时无法连接目标设备，请检查网络后重试。",
-            addedOffline: "已添加到设备列表（当前离线），目标上线后点击即可连接。",
+            addedOffline: "已添加设备，当前离线。目标上线后点击即可连接。",
             addedPermissionDenied: "已添加到设备列表，但缺少局域网访问权限，请授权后点击重试。",
+            appearanceTitle: "外观",
+            themeSystem: "跟随系统",
+            themeLight: "明亮",
+            themeDark: "暗色",
+            languageTitle: "语言",
+            languageSystem: "跟随系统",
+            autoReadTitle: "自动朗读",
+            autoReadEnable: "启用自动朗读",
+            autoReadHint: "在当前聊天室收到智能体新消息时自动朗读内容，并在消息气泡右上角显示朗读按钮。",
+            deviceLabelTitle: "设备名称",
+            clearDeviceLabel: "清空设备名称",
+            deviceLabelHint: "用于发起配对时的默认设备名称，留空使用系统默认名称。",
+            deviceLabelSaved: "设备名称已保存",
+            deviceLabelReset: "已恢复默认设备名称",
+            deviceLabelControlChars: "设备名称不能包含控制字符或换行符。",
+            aboutTitle: "关于",
+            versionLabel: "版本",
+            versionUnavailable: "版本不可用",
+            githubRepoLabel: "Conflua 的 GitHub 仓库",
+            updateBadgeHint: "发现新版本",
+            updateIdle: "可从 GitHub Releases 检查更新",
+            updateChecking: "正在检查更新…",
+            updateUpToDate: "当前已是最新版本",
+            updateAvailable: "发现新版本 {version}",
+            updateDownloading: "正在下载更新…",
+            updateDownloadingVersion: "正在下载 {version}…",
+            updateDownloadingPercent: "下载中 {percent}%",
+            updateVerifying: "正在校验安装包…",
+            updatePermissionRequired: "{version} 已下载，需要授予安装权限",
+            updateReadyToInstall: "{version} 已下载并校验完成",
+            updateInstalling: "正在拉起系统安装…",
+            updateCheckBtn: "检查更新",
+            updateCheckingBtn: "检查中…",
+            updateDownloadBtn: "下载更新",
+            updateInstallBtn: "立即安装",
+            updateAuthorizeInstallBtn: "授权并安装",
+            updateRetryBtn: "重试",
+            updatePermissionHint: "请先在系统设置中允许 Conflua 安装应用，返回后将继续安装。",
+            updateErrRateLimited: "GitHub API 访问受限，请稍后重试或前往 GitHub Releases 手动下载。",
+            updateErrTimeout: "连接 GitHub 超时，请检查网络或代理后重试。",
+            updateErrVerification: "安装包完整性校验失败，请重试或前往 GitHub Releases 下载。",
+            updateErrUnsupported: "当前平台暂不支持应用内更新。",
+            updateErrGeneric: "更新检查或下载失败，请稍后重试。",
           },
           en: {
-            titleManage: "Connections",
-            titleAdd: "Add Device",
-            titleOffline: "Device Unavailable",
+            titleConnections: "Connections",
+            titleSettings: "Settings",
+            titleAdd: "Add device",
             back: "Back",
-            addDevice: "Add Device",
-            listHeading: "My Devices",
-            emptyDevices: "No devices yet. Paste a complete address to add a device.",
-            offlineTitle: "Unable to connect to the current device",
+            closeLabel: "Close",
+            settingsLabel: "Settings",
+            addDevice: "Add device",
+            listHeading: "Connected devices",
+            emptyDevices: "No connected devices yet.",
             offlineRetry: "Retry",
             offlineRetryPerm: "Grant Permission & Retry",
             publicTag: "Public",
             lanTag: "LAN",
             connecting: "Connecting…",
-            moreActions: "More actions",
+            moreActions: "Manage device: ",
             refresh: "Refresh",
+            connectLan: "Connect via LAN",
+            connectPublic: "Connect via public relay",
             rename: "Rename",
-            delete: "Remove",
-            activeCannotDelete: "The active device or endpoint cannot be removed",
-            labelOrigin: "Complete Device Address",
-            originPlaceholder: "http://192.168.1.20:9082 or https://…?instance=…",
+            delete: "Remove device",
+            activeCannotDelete: "The active device cannot be removed. Switch to another device first.",
+            labelOrigin: "Device address",
+            originPlaceholder: "http://192.168.1.10:9082 or https://…?instance=…",
             originHint: "Paste the complete address from the target device's Settings → Connection. Offline devices are kept.",
-            labelName: "Name (optional)",
+            labelName: "Device name (optional)",
             namePlaceholder: "Defaults to hostname or address",
             cancel: "Cancel",
             save: "Save",
-            renameTitle: "Rename Device",
-            renameField: "Device Name",
-            deleteTitle: "Remove Device",
+            renameTitle: "Rename device",
+            renameField: "Device name",
+            deleteTitle: "Remove device",
             deleteBody: "Remove \"{name}\" ({origin})? This only removes saved connections on this device.",
             deleteBodyNoOrigin: "Remove \"{name}\"? This only removes saved connections on this device.",
-            deleteEndpointTitle: "Remove Channel",
+            deleteEndpointTitle: "Remove channel",
             deleteEndpointBody: "Remove the {channel} channel ({origin}) from \"{name}\"? Other channels will be kept.",
-            deleteEndpoint: "Remove Channel",
+            deleteLanChannel: "Remove LAN channel",
+            deletePublicChannel: "Remove public channel",
             connectEndpoint: "Connect via this channel",
             confirmDelete: "Remove",
             previewPublic: "Public device channel",
             previewLan: "LAN device channel",
             errInvalid: "Enter a valid complete device address.",
-            errPairingLink: "Missing instance parameter. Copy the complete address from the target device's Settings → Connection.",
+            errPairingLink: "Paste the full access URL copied from Settings → Connection on the target device (including ?instance=…).",
             errRequiredName: "Enter a device name.",
             errOffline: "The target device is currently offline. Check that it is online and try again.",
             errPermissionDenied: "Local network permission was denied. Allow local network access in system settings and try again.",
             errTimeout: "Connection timed out. Check your network and try again.",
             errSsl: "HTTPS certificate verification failed. Check the target TLS configuration.",
+            errNotFound: "Target instance was not found. Check the saved device address.",
             errUnreachable: "Unable to reach the target device. Check your network and try again.",
-            addedOffline: "Saved to your device list (currently offline). Tap it once it is back online.",
+            addedOffline: "Device added while offline. Select it to connect once it is back online.",
             addedPermissionDenied: "Saved to your device list, but local network permission is required to connect.",
+            appearanceTitle: "Appearance",
+            themeSystem: "System",
+            themeLight: "Light",
+            themeDark: "Dark",
+            languageTitle: "Language",
+            languageSystem: "System",
+            autoReadTitle: "Auto read aloud",
+            autoReadEnable: "Enable auto read aloud",
+            autoReadHint: "Automatically read new agent messages aloud in the active chat room and show a speaker action on message bubbles.",
+            deviceLabelTitle: "Device label",
+            clearDeviceLabel: "Clear device label",
+            deviceLabelHint: "Default device name used when requesting pairing. Leave blank to use the system default.",
+            deviceLabelSaved: "Device name saved",
+            deviceLabelReset: "Restored default device name",
+            deviceLabelControlChars: "Device name cannot contain control characters or line breaks.",
+            aboutTitle: "About",
+            versionLabel: "Version",
+            versionUnavailable: "Version unavailable",
+            githubRepoLabel: "Conflua on GitHub",
+            updateBadgeHint: "Update available",
+            updateIdle: "Check GitHub Releases for updates",
+            updateChecking: "Checking for updates…",
+            updateUpToDate: "You are up to date",
+            updateAvailable: "New version {version} available",
+            updateDownloading: "Downloading update…",
+            updateDownloadingVersion: "Downloading {version}…",
+            updateDownloadingPercent: "Downloading {percent}%",
+            updateVerifying: "Verifying package…",
+            updatePermissionRequired: "{version} downloaded; install permission required",
+            updateReadyToInstall: "{version} downloaded and verified",
+            updateInstalling: "Opening system installer…",
+            updateCheckBtn: "Check for updates",
+            updateCheckingBtn: "Checking…",
+            updateDownloadBtn: "Download update",
+            updateInstallBtn: "Install now",
+            updateAuthorizeInstallBtn: "Allow and install",
+            updateRetryBtn: "Retry",
+            updatePermissionHint: "Allow Conflua to install apps in system settings, then return to continue installation.",
+            updateErrRateLimited: "GitHub API rate limit reached. Try again later or download directly from GitHub Releases.",
+            updateErrTimeout: "Timed out connecting to GitHub. Check your network or proxy and try again.",
+            updateErrVerification: "Package integrity verification failed. Retry or download from GitHub Releases.",
+            updateErrUnsupported: "In-app updates are not supported on this platform.",
+            updateErrGeneric: "Failed to check or download the update. Please try again later.",
           },
         };
 
+        const VALID_UPDATE_STATUSES = new Set([
+          "idle",
+          "checking",
+          "up_to_date",
+          "available",
+          "downloading",
+          "verifying",
+          "permission_required",
+          "ready_to_install",
+          "installing",
+          "error",
+        ]);
+
+        function detectSystemLocale() {
+          const lang = (navigator.language || "").toLowerCase();
+          return lang.startsWith("en") ? "en" : "zh-CN";
+        }
+
         const state = {
-          isOffline: false,
-          reason: "",
-          permissionDenied: false,
+          view: "connections",
+          enteredSettingsFromConnections: false,
+          canReturn: false,
+          notice: null,
+          appVersion: "",
+          defaultDeviceLabel: "",
           theme: "system",
-          locale: "zh-CN",
-          activeOrigin: "",
-          activeLabel: "",
+          language: "system",
+          locale: detectSystemLocale(),
+          systemLocale: detectSystemLocale(),
+          autoReadAloud: false,
+          deviceLabel: "",
+          deviceLabelFeedback: null,
+          deviceLabelFeedbackTimer: null,
           devices: [],
           activeDeviceId: "",
           activeEndpointId: "",
           openMenuId: null,
           switchingId: null,
+          switchingEndpointId: null,
           switchError: null,
           renamingId: null,
           deletingId: null,
           deletingEndpointId: null,
           deleteLabel: "",
           deleteOrigin: "",
+          appUpdate: null,
         };
 
         const $ = (id) => document.getElementById(id);
@@ -968,6 +1601,120 @@
         function sendAction(path, params) {
           const query = params ? "?" + new URLSearchParams(params).toString() : "";
           window.location.href = "https://conflua-settings.invalid" + path + query;
+        }
+
+        function normalizeTheme(raw) {
+          return raw === "light" || raw === "dark" ? raw : "system";
+        }
+
+        function normalizeLanguage(raw) {
+          if (raw === "zh-CN" || raw === "en") return raw;
+          if (typeof raw === "string") {
+            const lower = raw.trim().toLowerCase();
+            if (lower.startsWith("en")) return "en";
+            if (lower.startsWith("zh")) return "zh-CN";
+          }
+          return "system";
+        }
+
+        function normalizeLocale(raw) {
+          if (raw === "en") return "en";
+          if (raw === "zh-CN") return "zh-CN";
+          if (typeof raw === "string") {
+            const lower = raw.trim().toLowerCase();
+            if (lower.startsWith("en")) return "en";
+            if (lower.startsWith("zh")) return "zh-CN";
+          }
+          return state.systemLocale || detectSystemLocale();
+        }
+
+        function formatAppVersion(version) {
+          const trimmed = (version || "").trim();
+          if (!trimmed) return "";
+          return /^v/i.test(trimmed) ? "v" + trimmed.slice(1) : "v" + trimmed;
+        }
+
+        function formatBytes(bytes) {
+          if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "";
+          if (bytes < 1024) return bytes + " B";
+          if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+          return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+        }
+
+        function parseAppUpdateSnapshot(raw) {
+          if (!raw) return null;
+          let parsed = raw;
+          if (typeof raw === "string") {
+            try {
+              parsed = JSON.parse(raw);
+            } catch {
+              return null;
+            }
+          }
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+          const status = typeof parsed.status === "string" && VALID_UPDATE_STATUSES.has(parsed.status)
+            ? parsed.status
+            : "idle";
+          const rawProgress = typeof parsed.progress === "number" && Number.isFinite(parsed.progress) && parsed.progress >= 0
+            ? Math.min(100, Math.round(parsed.progress))
+            : null;
+          return {
+            platform: typeof parsed.platform === "string" ? parsed.platform : "android",
+            status,
+            currentVersion: typeof parsed.currentVersion === "string" ? parsed.currentVersion.trim() : "",
+            latestVersion: typeof parsed.latestVersion === "string" ? parsed.latestVersion.trim() : "",
+            releaseTag: typeof parsed.releaseTag === "string" ? parsed.releaseTag.trim() : "",
+            releaseName: typeof parsed.releaseName === "string" ? parsed.releaseName.trim() : "",
+            releaseUrl: typeof parsed.releaseUrl === "string" ? parsed.releaseUrl.trim() : "",
+            releaseNotes: typeof parsed.releaseNotes === "string" ? parsed.releaseNotes.trim() : "",
+            assetName: typeof parsed.assetName === "string" ? parsed.assetName.trim() : "",
+            assetSize: typeof parsed.assetSize === "number" && Number.isFinite(parsed.assetSize) ? parsed.assetSize : null,
+            downloadedBytes: typeof parsed.downloadedBytes === "number" && Number.isFinite(parsed.downloadedBytes) ? parsed.downloadedBytes : 0,
+            totalBytes: typeof parsed.totalBytes === "number" && Number.isFinite(parsed.totalBytes) ? parsed.totalBytes : null,
+            progress: rawProgress,
+            downloadedPath: typeof parsed.downloadedPath === "string" ? parsed.downloadedPath.trim() : "",
+            errorCode: typeof parsed.errorCode === "string" ? parsed.errorCode.trim() : "",
+            errorMessage: typeof parsed.errorMessage === "string" ? parsed.errorMessage.trim() : "",
+          };
+        }
+
+        function hasActionableUpdate(snapshot) {
+          if (!snapshot) return false;
+          return (
+            snapshot.status === "available" ||
+            snapshot.status === "downloading" ||
+            snapshot.status === "verifying" ||
+            snapshot.status === "permission_required" ||
+            snapshot.status === "ready_to_install" ||
+            snapshot.status === "installing"
+          );
+        }
+
+        function findDeviceLabel(deviceId) {
+          if (!deviceId || !Array.isArray(state.devices)) return "";
+          const found = state.devices.find((d) => d && d.id === deviceId);
+          return found && typeof found.label === "string" ? found.label : "";
+        }
+
+        function normalizeNotice(raw) {
+          if (!raw || typeof raw !== "object") return null;
+          const deviceId = typeof raw.deviceId === "string" ? raw.deviceId : "";
+          const deviceLabel = typeof raw.deviceLabel === "string" && raw.deviceLabel.trim()
+            ? raw.deviceLabel.trim()
+            : findDeviceLabel(deviceId);
+          const origin = typeof raw.origin === "string" ? raw.origin : "";
+          const errorCode = typeof raw.errorCode === "string" ? raw.errorCode : "";
+          const rawMsg = typeof raw.message === "string" ? raw.message.trim() : "";
+          const message = rawMsg || mapDeviceActionErrorMessage(errorCode, "");
+          return {
+            deviceId,
+            deviceLabel,
+            origin,
+            errorCode,
+            message,
+            permissionDenied: Boolean(raw.permissionDenied),
+            retryable: raw.retryable !== false,
+          };
         }
 
         function isPrivateLanHost(hostname) {
@@ -1062,33 +1809,114 @@
 
         function mapDeviceActionErrorMessage(code, fallbackMessage) {
           if (fallbackMessage) return fallbackMessage;
-          switch (code) {
-            case "missing_instance_id":
-              return t("errPairingLink");
-            case "invalid_device_address":
-            case "invalid_gateway_address":
-              return t("errInvalid");
-            case "local_network_permission_denied":
-              return t("errPermissionDenied");
-            case "gateway_timeout":
-            case "timeout":
-              return t("errTimeout");
-            case "gateway_ssl_error":
-              return t("errSsl");
-            case "device_offline":
-              return t("errOffline");
-            default:
-              return t("errUnreachable");
+          const normalized = typeof code === "string" ? code : "";
+          if (normalized === "missing_instance_id") return t("errPairingLink");
+          if (
+            normalized === "invalid_device_address" ||
+            (normalized.startsWith("invalid_") && normalized.endsWith("_address"))
+          ) {
+            return t("errInvalid");
           }
+          if (normalized === "local_network_permission_denied") return t("errPermissionDenied");
+          if (normalized === "timeout" || normalized.endsWith("_timeout")) return t("errTimeout");
+          if (normalized === "ssl_error" || normalized.endsWith("_ssl_error")) return t("errSsl");
+          if (normalized === "instance_not_found" || normalized === "not_found") return t("errNotFound");
+          if (
+            normalized === "device_offline" ||
+            normalized === "instance_offline" ||
+            normalized === "offline"
+          ) {
+            return t("errOffline");
+          }
+          return t("errUnreachable");
+        }
+
+        function mapUpdateErrorMessage(snapshot) {
+          if (!snapshot) return t("updateErrGeneric");
+          switch (snapshot.errorCode) {
+            case "rate_limited":
+              return t("updateErrRateLimited");
+            case "timeout":
+              return t("updateErrTimeout");
+            case "verification_failed":
+              return t("updateErrVerification");
+            case "unsupported_platform":
+              return t("updateErrUnsupported");
+            default:
+              return snapshot.errorMessage || t("updateErrGeneric");
+          }
+        }
+
+        function isDeviceLabelDirty() {
+          return $("input-device-label").value.trim() !== (state.deviceLabel || "");
+        }
+
+        function syncDeviceLabelInputFromState() {
+          $("input-device-label").value = state.deviceLabel || "";
+          updateDeviceLabelControls();
+        }
+
+        function updateDeviceLabelControls() {
+          const input = $("input-device-label");
+          const hasText = input.value.length > 0;
+          $("btn-clear-device-label").classList.toggle("hidden", !hasText);
+          $("btn-save-device-label").disabled = !isDeviceLabelDirty();
+        }
+
+        function setDeviceLabelFeedback(kind, key) {
+          if (state.deviceLabelFeedbackTimer) {
+            clearTimeout(state.deviceLabelFeedbackTimer);
+            state.deviceLabelFeedbackTimer = null;
+          }
+          state.deviceLabelFeedback = kind && key ? { kind, key } : null;
+          renderDeviceLabelFeedback();
+          if (kind === "ok") {
+            state.deviceLabelFeedbackTimer = setTimeout(() => {
+              state.deviceLabelFeedback = null;
+              renderDeviceLabelFeedback();
+            }, 3000);
+          }
+        }
+
+        function renderDeviceLabelFeedback() {
+          const errEl = $("device-label-error");
+          const okEl = $("device-label-status");
+          const input = $("input-device-label");
+          if (state.deviceLabelFeedback && state.deviceLabelFeedback.kind === "error") {
+            errEl.textContent = t(state.deviceLabelFeedback.key);
+            errEl.classList.remove("hidden");
+            okEl.classList.add("hidden");
+            input.classList.add("is-invalid");
+          } else if (state.deviceLabelFeedback && state.deviceLabelFeedback.kind === "ok") {
+            okEl.textContent = t(state.deviceLabelFeedback.key);
+            okEl.classList.remove("hidden");
+            errEl.classList.add("hidden");
+            input.classList.remove("is-invalid");
+          } else {
+            errEl.textContent = "";
+            errEl.classList.add("hidden");
+            okEl.textContent = "";
+            okEl.classList.add("hidden");
+            input.classList.remove("is-invalid");
+          }
+        }
+
+        function savePreferences() {
+          sendAction("/save-preferences", {
+            theme: state.theme,
+            language: state.language,
+            locale: state.locale,
+            autoReadAloud: state.autoReadAloud ? "1" : "0",
+            deviceLabel: state.deviceLabel || "",
+          });
         }
 
         function applyStaticCopy() {
           document.documentElement.lang = state.locale;
-          $("btn-close-text").textContent = t("back");
+          $("btn-back-text").textContent = t("back");
+          $("btn-notice-dismiss").setAttribute("aria-label", t("closeLabel"));
+          $("btn-switch-error-close").setAttribute("aria-label", t("closeLabel"));
           $("btn-list-add-text").textContent = t("addDevice");
-          $("offline-title").textContent = t("offlineTitle");
-          $("btn-retry").textContent = state.permissionDenied ? t("offlineRetryPerm") : t("offlineRetry");
-          $("btn-offline-add").textContent = t("addDevice");
           $("list-heading").textContent = t("listHeading");
           $("add-title").textContent = t("titleAdd");
           $("label-origin").textContent = t("labelOrigin");
@@ -1102,26 +1930,84 @@
           $("rename-field-label").textContent = t("renameField");
           $("btn-rename-cancel").textContent = t("cancel");
           $("btn-rename-save").textContent = t("save");
-          $("delete-title").textContent = t("deleteTitle");
           $("btn-delete-cancel").textContent = t("cancel");
           $("btn-delete-confirm").textContent = t("confirmDelete");
+
+          $("settings-appearance-title").textContent = t("appearanceTitle");
+          $("theme-group").setAttribute("aria-label", t("appearanceTitle"));
+          $("theme-opt-system").textContent = t("themeSystem");
+          $("theme-opt-light").textContent = t("themeLight");
+          $("theme-opt-dark").textContent = t("themeDark");
+
+          $("settings-language-title").textContent = t("languageTitle");
+          $("language-group").setAttribute("aria-label", t("languageTitle"));
+          $("lang-opt-system").textContent = t("languageSystem");
+
+          $("settings-autoread-title").textContent = t("autoReadTitle");
+          $("auto-read-label").textContent = t("autoReadEnable");
+          $("auto-read-hint").textContent = t("autoReadHint");
+
+          $("settings-devicelabel-title").textContent = t("deviceLabelTitle");
+          $("input-device-label").placeholder = state.defaultDeviceLabel || "Conflua Android";
+          $("btn-clear-device-label").setAttribute("aria-label", t("clearDeviceLabel"));
+          $("btn-save-device-label").textContent = t("save");
+          $("device-label-hint").textContent = t("deviceLabelHint");
+
+          $("settings-about-title").textContent = t("aboutTitle");
+          $("about-version-label").textContent = t("versionLabel");
+          $("about-update-pill").textContent = t("updateBadgeHint");
+          $("btn-open-github").setAttribute("aria-label", t("githubRepoLabel"));
         }
 
         function renderHeader() {
-          $("btn-close").classList.toggle("hidden", state.isOffline);
-          $("bar-title").textContent = state.isOffline ? t("titleOffline") : t("titleManage");
+          const inSettings = state.view === "settings";
+          $("bar-title").textContent = inSettings ? t("titleSettings") : t("titleConnections");
+
+          const showBack = inSettings || state.canReturn;
+          const showSettingsGear = !inSettings && !state.canReturn;
+
+          $("btn-back").classList.toggle("hidden", !showBack);
+          $("btn-open-settings").classList.toggle("hidden", !showSettingsGear);
+
+          const hasUpdate = hasActionableUpdate(state.appUpdate);
+          $("settings-update-dot").classList.toggle("hidden", !hasUpdate);
+          const gearLabel = hasUpdate
+            ? t("settingsLabel") + " (" + t("updateBadgeHint") + ")"
+            : t("settingsLabel");
+          $("btn-open-settings").setAttribute("aria-label", gearLabel);
+          $("btn-open-settings").title = gearLabel;
         }
 
-        function renderOfflineBanner() {
-          const show = state.isOffline;
-          $("offline-banner").classList.toggle("hidden", !show);
-          if (!show) return;
-          $("offline-target").textContent =
-            state.activeLabel && state.activeLabel !== state.activeOrigin
-              ? state.activeLabel + " · " + state.activeOrigin
-              : state.activeOrigin;
-          $("offline-reason").textContent = state.reason || "";
-          $("btn-retry").textContent = state.permissionDenied ? t("offlineRetryPerm") : t("offlineRetry");
+        function renderViewsVisibility() {
+          const inSettings = state.view === "settings";
+          $("view-connections").classList.toggle("hidden", inSettings);
+          $("view-settings").classList.toggle("hidden", !inSettings);
+        }
+
+        function renderNoticeBanner() {
+          const banner = $("notice-banner");
+          const notice = state.notice;
+          if (!notice) {
+            banner.classList.add("hidden");
+            return;
+          }
+          banner.classList.remove("hidden");
+          const targetEl = $("notice-target");
+          const targetText =
+            notice.deviceLabel && notice.origin && notice.deviceLabel !== notice.origin
+              ? notice.deviceLabel + " · " + notice.origin
+              : notice.deviceLabel || notice.origin || "";
+          if (targetText) {
+            targetEl.textContent = targetText;
+            targetEl.classList.remove("hidden");
+          } else {
+            targetEl.textContent = "";
+            targetEl.classList.add("hidden");
+          }
+          $("notice-message").textContent = notice.message || t("errUnreachable");
+          const retryBtn = $("btn-notice-retry");
+          retryBtn.classList.toggle("hidden", notice.retryable === false);
+          retryBtn.textContent = notice.permissionDenied ? t("offlineRetryPerm") : t("offlineRetry");
         }
 
         function renderSwitchErrorBanner() {
@@ -1191,142 +2077,280 @@
           return button;
         }
 
+        function connectEndpointAction(device, endpoint) {
+          if (state.switchingId !== null) return;
+          state.openMenuId = null;
+          state.switchingId = device.id;
+          state.switchingEndpointId = endpoint.id;
+          state.notice = null;
+          state.switchError = null;
+          renderNoticeBanner();
+          renderSwitchErrorBanner();
+          renderDeviceList();
+          sendAction("/connect-endpoint", { id: device.id, endpointId: endpoint.id });
+        }
+
         function renderDeviceList() {
-          const container = $("gateway-list");
+          const container = $("device-list");
           container.textContent = "";
-          if (!state.devices.length) {
+          const rows = [];
+          for (const device of state.devices) {
+            const sortedEndpoints = [...(device.endpoints || [])].sort(
+              (a, b) => (a.mode === "lan" ? 0 : 1) - (b.mode === "lan" ? 0 : 1),
+            );
+            for (const endpoint of sortedEndpoints) {
+              rows.push({ device, endpoint, endpointCount: sortedEndpoints.length });
+            }
+          }
+          if (!rows.length) {
             const empty = document.createElement("p");
             empty.className = "empty-state";
             empty.textContent = t("emptyDevices");
             container.appendChild(empty);
             return;
           }
-          for (const device of state.devices) {
-            const active = device.id === state.activeDeviceId;
-            const switching = state.switchingId === device.id;
+          for (const row of rows) {
+            const { device, endpoint, endpointCount } = row;
+            const rowKey = device.id + ":" + endpoint.id;
+            const active =
+              device.id === state.activeDeviceId && endpoint.id === state.activeEndpointId;
+            const switching = state.switchingEndpointId
+              ? state.switchingEndpointId === endpoint.id
+              : state.switchingId === device.id && active;
             const busyAny = state.switchingId !== null;
-            const menuOpen = state.openMenuId === device.id;
-            const sortedEndpoints = [...(device.endpoints || [])].sort(
-              (a, b) => (a.mode === "lan" ? 0 : 1) - (b.mode === "lan" ? 0 : 1),
-            );
+            const menuOpen = state.openMenuId === rowKey;
             const card = document.createElement("div");
-            card.className = "gateway-card" + (active ? " is-active" : "") + (menuOpen ? " is-menu-open" : "");
+            card.className = "device-card" + (active ? " is-active" : "") + (menuOpen ? " is-menu-open" : "");
             card.setAttribute("role", "listitem");
+
             const main = document.createElement("div");
-            main.className = "gateway-main";
+            main.className = "device-main";
+
             const select = document.createElement("button");
             select.type = "button";
-            select.className = "gateway-select";
+            select.className = "device-select";
             select.disabled = busyAny;
+            select.title =
+              endpoint.mode === "gate" && endpoint.instanceId
+                ? endpoint.origin + " · " + endpoint.instanceId
+                : endpoint.origin;
             if (active) select.setAttribute("aria-current", "true");
             select.addEventListener("click", () => {
-              if (state.switchingId !== null) return;
-              state.openMenuId = null;
-              state.switchError = null;
-              renderSwitchErrorBanner();
-              renderDeviceList();
-              sendAction("/connect-device", { id: device.id });
+              connectEndpointAction(device, endpoint);
             });
+
             const icon = createSvg(["M4 6h16v10H4z", "M8 20h8", "M12 16v4"]);
-            icon.classList.add("gateway-icon");
+            icon.classList.add("device-icon");
+
             const meta = document.createElement("div");
-            meta.className = "gateway-meta";
+            meta.className = "device-meta";
             const nameRow = document.createElement("div");
-            nameRow.className = "gateway-name-row";
+            nameRow.className = "device-name-row";
+
             const name = document.createElement("span");
-            name.className = "gateway-name";
+            name.className = "device-name";
             name.textContent = device.label;
             nameRow.appendChild(name);
-            for (const endpoint of sortedEndpoints) {
-              const badge = document.createElement("span");
-              badge.className = "gateway-badge";
-              badge.textContent = endpoint.mode === "lan" ? t("lanTag") : t("publicTag");
-              nameRow.appendChild(badge);
-            }
+
+            const badge = document.createElement("span");
+            badge.className = "channel-badge" + (active ? " is-active-channel" : "");
+            badge.textContent = endpoint.mode === "lan" ? t("lanTag") : t("publicTag");
+            nameRow.appendChild(badge);
+
             if (switching) {
               const status = document.createElement("span");
-              status.className = "gateway-status";
+              status.className = "device-status";
               status.textContent = t("connecting");
               nameRow.appendChild(status);
             }
+
             meta.appendChild(nameRow);
             select.appendChild(icon);
             select.appendChild(meta);
             main.appendChild(select);
-            if (sortedEndpoints.length > 0) {
-              const endpoints = document.createElement("div");
-              endpoints.className = "endpoint-list";
-              for (const endpoint of sortedEndpoints) {
-                const channel = document.createElement("button");
-                channel.type = "button";
-                channel.className = "endpoint-button" + (endpoint.id === state.activeEndpointId ? " is-active" : "");
-                const endpointDesc =
-                  endpoint.mode === "gate" && endpoint.instanceId
-                    ? endpoint.origin + " · " + endpoint.instanceId
-                    : endpoint.origin;
-                channel.textContent =
-                  (endpoint.mode === "lan" ? t("lanTag") : t("publicTag")) + " · " + endpoint.origin;
-                channel.title = t("connectEndpoint") + " (" + endpointDesc + ")";
-                channel.disabled = busyAny;
-                channel.addEventListener("click", (event) => {
-                  event.stopPropagation();
-                  if (state.switchingId !== null) return;
-                  state.openMenuId = null;
-                  state.switchError = null;
-                  renderSwitchErrorBanner();
-                  renderDeviceList();
-                  sendAction("/connect-endpoint", { id: device.id, endpointId: endpoint.id });
-                });
-                endpoints.appendChild(channel);
-              }
-              main.appendChild(endpoints);
-            }
+
             const wrap = document.createElement("div");
             wrap.className = "row-menu-wrap";
             const more = document.createElement("button");
             more.type = "button";
             more.className = "row-more-btn";
             more.disabled = busyAny;
-            more.setAttribute("aria-label", t("moreActions") + " " + device.label);
+            more.setAttribute("aria-label", t("moreActions") + device.label);
             more.setAttribute("aria-haspopup", "menu");
             more.setAttribute("aria-expanded", menuOpen ? "true" : "false");
             more.appendChild(createMoreIcon());
             more.addEventListener("click", (event) => {
               event.stopPropagation();
-              state.openMenuId = menuOpen ? null : device.id;
+              state.openMenuId = menuOpen ? null : rowKey;
               renderDeviceList();
             });
             wrap.appendChild(more);
+
             if (menuOpen) {
               const menu = document.createElement("div");
               menu.className = "row-menu";
               menu.setAttribute("role", "menu");
               menu.addEventListener("click", (event) => event.stopPropagation());
-              if (active) menu.appendChild(menuItem(t("refresh"), () => sendAction("/refresh")));
-              menu.appendChild(menuItem(t("rename"), () => openRenameModal(device)));
-              if (sortedEndpoints.length > 1) {
-                for (const endpoint of sortedEndpoints) {
-                  const endpointActive = endpoint.id === state.activeEndpointId;
-                  if (endpointActive) continue;
-                  menu.appendChild(
-                    menuItem(
-                      t("deleteEndpoint") + " · " + (endpoint.mode === "lan" ? t("lanTag") : t("publicTag")),
-                      () => openDeleteModal(device, endpoint),
-                      true,
-                      false,
-                    ),
-                  );
-                }
+              if (active) {
+                menu.appendChild(menuItem(t("refresh"), () => sendAction("/refresh")));
               }
-              const deleteDeviceItem = menuItem(t("delete"), () => openDeleteModal(device), true, active);
-              deleteDeviceItem.title = active ? t("activeCannotDelete") : t("delete");
-              menu.appendChild(deleteDeviceItem);
+              menu.appendChild(menuItem(t("rename"), () => openRenameModal(device)));
+              const removeTargetEndpoint = endpointCount > 1 ? endpoint : null;
+              const deleteItem = menuItem(
+                t("delete"),
+                () => openDeleteModal(device, removeTargetEndpoint, endpoint.origin),
+                true,
+                active,
+              );
+              deleteItem.title = active ? t("activeCannotDelete") : t("delete");
+              menu.appendChild(deleteItem);
               wrap.appendChild(menu);
             }
+
             card.appendChild(main);
             card.appendChild(wrap);
             container.appendChild(card);
           }
+        }
+
+        function makeActionBtn(label, variant, onClick, disabled = false) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn btn-sm" + (variant === "primary" ? " btn-primary" : "");
+          btn.textContent = label;
+          btn.disabled = disabled;
+          btn.addEventListener("click", onClick);
+          return btn;
+        }
+
+        function renderUpdateSection() {
+          const snap = state.appUpdate;
+          const card = $("update-card");
+          const statusEl = $("update-status-text");
+          const trackEl = $("update-progress-track");
+          const fillEl = $("update-progress-fill");
+          const subEl = $("update-sub-text");
+          const actionsEl = $("update-actions");
+
+          const ver = formatAppVersion(state.appVersion || (snap && snap.currentVersion) || "");
+          $("about-version-value").textContent = ver || t("versionUnavailable");
+          $("about-update-pill").classList.toggle("hidden", !hasActionableUpdate(snap));
+
+          delete card.dataset.tone;
+          trackEl.classList.add("hidden");
+          subEl.classList.add("hidden");
+          subEl.textContent = "";
+          actionsEl.textContent = "";
+
+          const status = snap ? snap.status : "idle";
+          const latestVer = formatAppVersion((snap && (snap.latestVersion || snap.releaseTag)) || "");
+
+          if (status === "checking") {
+            statusEl.textContent = t("updateChecking");
+            actionsEl.appendChild(makeActionBtn(t("updateCheckingBtn"), "secondary", () => {}, true));
+            return;
+          }
+          if (status === "up_to_date") {
+            statusEl.textContent = t("updateUpToDate");
+            actionsEl.appendChild(makeActionBtn(t("updateCheckBtn"), "secondary", () => sendAction("/update-check")));
+            return;
+          }
+          if (status === "available") {
+            statusEl.textContent = t("updateAvailable").replace("{version}", latestVer || "");
+            if (snap && snap.releaseNotes) {
+              subEl.textContent = snap.releaseNotes;
+              subEl.classList.remove("hidden");
+            }
+            actionsEl.appendChild(makeActionBtn(t("updateDownloadBtn"), "primary", () => sendAction("/update-download")));
+            actionsEl.appendChild(makeActionBtn(t("updateCheckBtn"), "secondary", () => sendAction("/update-check")));
+            return;
+          }
+          if (status === "downloading") {
+            const pct = snap && typeof snap.progress === "number" ? snap.progress : null;
+            if (pct !== null) {
+              statusEl.textContent = t("updateDownloadingPercent").replace("{percent}", String(pct));
+              trackEl.classList.remove("hidden");
+              trackEl.setAttribute("aria-valuenow", String(pct));
+              fillEl.style.width = pct + "%";
+            } else {
+              statusEl.textContent = latestVer
+                ? t("updateDownloadingVersion").replace("{version}", latestVer)
+                : t("updateDownloading");
+              trackEl.classList.remove("hidden");
+              trackEl.setAttribute("aria-valuenow", "0");
+              fillEl.style.width = "15%";
+            }
+            if (snap && snap.downloadedBytes > 0) {
+              const dlText = formatBytes(snap.downloadedBytes);
+              const totalText = snap.totalBytes ? " / " + formatBytes(snap.totalBytes) : "";
+              subEl.textContent = dlText + totalText;
+              subEl.classList.remove("hidden");
+            }
+            actionsEl.appendChild(makeActionBtn(t("cancel"), "secondary", () => sendAction("/update-cancel")));
+            return;
+          }
+          if (status === "verifying") {
+            statusEl.textContent = t("updateVerifying");
+            trackEl.classList.remove("hidden");
+            trackEl.setAttribute("aria-valuenow", "100");
+            fillEl.style.width = "100%";
+            return;
+          }
+          if (status === "permission_required") {
+            statusEl.textContent = t("updatePermissionRequired").replace("{version}", latestVer || "");
+            subEl.textContent = t("updatePermissionHint");
+            subEl.classList.remove("hidden");
+            actionsEl.appendChild(makeActionBtn(t("updateAuthorizeInstallBtn"), "primary", () => sendAction("/update-install")));
+            return;
+          }
+          if (status === "ready_to_install") {
+            statusEl.textContent = t("updateReadyToInstall").replace("{version}", latestVer || "");
+            actionsEl.appendChild(makeActionBtn(t("updateInstallBtn"), "primary", () => sendAction("/update-install")));
+            return;
+          }
+          if (status === "installing") {
+            statusEl.textContent = t("updateInstalling");
+            actionsEl.appendChild(makeActionBtn(t("updateInstallBtn"), "primary", () => sendAction("/update-install")));
+            return;
+          }
+          if (status === "error") {
+            card.dataset.tone = "error";
+            statusEl.textContent = mapUpdateErrorMessage(snap);
+            const canRetryDownload =
+              snap &&
+              snap.latestVersion &&
+              (snap.errorCode === "download_failed" ||
+                snap.errorCode === "verification_failed" ||
+                snap.errorCode === "download_missing" ||
+                snap.errorCode === "storage_error");
+            if (canRetryDownload) {
+              actionsEl.appendChild(makeActionBtn(t("updateRetryBtn"), "primary", () => sendAction("/update-download")));
+              actionsEl.appendChild(makeActionBtn(t("updateCheckBtn"), "secondary", () => sendAction("/update-check")));
+            } else {
+              actionsEl.appendChild(makeActionBtn(t("updateCheckBtn"), "primary", () => sendAction("/update-check")));
+            }
+            return;
+          }
+
+          statusEl.textContent = t("updateIdle");
+          actionsEl.appendChild(makeActionBtn(t("updateCheckBtn"), "secondary", () => sendAction("/update-check")));
+        }
+
+        function renderSettingsView() {
+          for (const btn of document.querySelectorAll("[data-theme-value]")) {
+            const checked = btn.dataset.themeValue === state.theme;
+            btn.setAttribute("aria-checked", checked ? "true" : "false");
+          }
+          for (const btn of document.querySelectorAll("[data-lang-value]")) {
+            const checked = btn.dataset.langValue === state.language;
+            btn.setAttribute("aria-checked", checked ? "true" : "false");
+          }
+          const autoBtn = $("btn-auto-read");
+          autoBtn.setAttribute("aria-checked", state.autoReadAloud ? "true" : "false");
+          $("auto-read-check").classList.toggle("hidden", !state.autoReadAloud);
+          updateDeviceLabelControls();
+          renderDeviceLabelFeedback();
+          renderUpdateSection();
         }
 
         function renderPreview() {
@@ -1354,11 +2378,16 @@
         function renderAll() {
           applyStaticCopy();
           renderHeader();
-          renderOfflineBanner();
+          renderViewsVisibility();
+          renderNoticeBanner();
           renderSwitchErrorBanner();
           renderDeviceList();
+          renderSettingsView();
           if (!$("modal-add").classList.contains("hidden")) {
             renderPreview();
+          }
+          if (!$("modal-delete").classList.contains("hidden") && state.deletingId) {
+            refreshDeleteModalCopy();
           }
         }
 
@@ -1413,35 +2442,34 @@
           $("modal-rename").classList.add("hidden");
         }
 
-        function openDeleteModal(device, endpoint) {
+        function refreshDeleteModalCopy() {
+          $("delete-title").textContent = t("deleteTitle");
+          $("delete-body").textContent = (state.deleteOrigin ? t("deleteBody") : t("deleteBodyNoOrigin"))
+            .replace("{name}", state.deleteLabel || "")
+            .replace("{origin}", state.deleteOrigin || "");
+        }
+
+        function openDeleteModal(device, endpoint, displayOrigin) {
           state.deletingId = device.id;
           state.deletingEndpointId = endpoint ? endpoint.id : null;
+          state.deleteEndpointMode = endpoint ? endpoint.mode : "";
           state.deleteLabel = device.label || "";
           const deviceOrigins = Array.isArray(device.endpoints)
             ? device.endpoints.map((item) => item.origin).filter(Boolean).join(" / ")
             : "";
-          state.deleteOrigin = endpoint ? endpoint.origin : deviceOrigins;
-          if (endpoint) {
-            $("delete-title").textContent = t("deleteEndpointTitle");
-            $("delete-body").textContent = t("deleteEndpointBody")
-              .replace("{name}", state.deleteLabel || "")
-              .replace("{channel}", endpoint.mode === "lan" ? t("lanTag") : t("publicTag"))
-              .replace("{origin}", state.deleteOrigin || "");
-          } else {
-            $("delete-title").textContent = t("deleteTitle");
-            $("delete-body").textContent = (state.deleteOrigin ? t("deleteBody") : t("deleteBodyNoOrigin"))
-              .replace("{name}", state.deleteLabel || "")
-              .replace("{origin}", state.deleteOrigin || "");
-          }
+          state.deleteOrigin = displayOrigin || (endpoint ? endpoint.origin : deviceOrigins);
+          refreshDeleteModalCopy();
           $("modal-delete").classList.remove("hidden");
         }
 
         function closeDeleteModal() {
           state.deletingId = null;
           state.deletingEndpointId = null;
+          state.deleteEndpointMode = "";
           $("modal-delete").classList.add("hidden");
         }
 
+        // Global event listeners
         document.addEventListener("click", () => {
           if (state.openMenuId !== null) {
             state.openMenuId = null;
@@ -1449,14 +2477,55 @@
           }
         });
 
+        document.addEventListener("keydown", (event) => {
+          if (event.key === "Escape") {
+            window.__confluaPanelBack();
+          }
+        });
+
+        $("btn-back").addEventListener("click", () => {
+          if (state.view === "settings") {
+            if (state.enteredSettingsFromConnections || !state.canReturn) {
+              state.view = "connections";
+              state.enteredSettingsFromConnections = false;
+              renderAll();
+            } else {
+              sendAction("/close");
+            }
+            return;
+          }
+          if (state.canReturn) {
+            sendAction("/close");
+          }
+        });
+
+        $("btn-open-settings").addEventListener("click", () => {
+          state.openMenuId = null;
+          state.view = "settings";
+          state.enteredSettingsFromConnections = true;
+          renderAll();
+        });
+
+        $("btn-notice-retry").addEventListener("click", () => {
+          const deviceId = state.notice && state.notice.deviceId ? state.notice.deviceId : "";
+          sendAction("/retry", deviceId ? { id: deviceId } : undefined);
+        });
+
+        $("btn-notice-dismiss").addEventListener("click", () => {
+          state.notice = null;
+          renderNoticeBanner();
+        });
+
+        $("btn-switch-error-close").addEventListener("click", () => {
+          state.switchError = null;
+          renderSwitchErrorBanner();
+        });
+
         $("btn-list-add").addEventListener("click", (e) => {
           e.stopPropagation();
           openAddModal();
         });
-        $("btn-offline-add").addEventListener("click", (e) => {
-          e.stopPropagation();
-          openAddModal();
-        });
+
         $("btn-add-cancel").addEventListener("click", closeAddModal);
         $("modal-add").addEventListener("click", (e) => {
           if (e.target === $("modal-add")) closeAddModal();
@@ -1468,23 +2537,10 @@
           if (e.target === $("modal-delete")) closeDeleteModal();
         });
 
-        $("btn-close").addEventListener("click", () => sendAction("/cancel"));
-        $("btn-retry").addEventListener("click", () => sendAction("/retry"));
-        $("btn-switch-error-close").addEventListener("click", () => {
-          state.switchError = null;
-          renderSwitchErrorBanner();
-        });
         $("input-origin").addEventListener("input", renderPreview);
-
         $("add-form").addEventListener("submit", (e) => {
           e.preventDefault();
           submitAdd();
-        });
-
-        document.addEventListener("keydown", (event) => {
-          if (event.key === "Escape") {
-            window.__confluaPanelBack();
-          }
         });
 
         $("btn-rename-cancel").addEventListener("click", closeRenameModal);
@@ -1520,62 +2576,180 @@
           }
         });
 
+        // Settings view interactions
+        for (const btn of document.querySelectorAll("[data-theme-value]")) {
+          btn.addEventListener("click", () => {
+            const nextTheme = normalizeTheme(btn.dataset.themeValue);
+            if (nextTheme === state.theme) return;
+            state.theme = nextTheme;
+            document.documentElement.dataset.theme = state.theme;
+            renderSettingsView();
+            savePreferences();
+          });
+        }
+
+        for (const btn of document.querySelectorAll("[data-lang-value]")) {
+          btn.addEventListener("click", () => {
+            const nextLang = normalizeLanguage(btn.dataset.langValue);
+            if (nextLang === state.language) return;
+            state.language = nextLang;
+            state.locale =
+              nextLang === "system" ? (state.systemLocale || detectSystemLocale()) : nextLang;
+            renderAll();
+            savePreferences();
+          });
+        }
+
+        $("btn-auto-read").addEventListener("click", () => {
+          state.autoReadAloud = !state.autoReadAloud;
+          renderSettingsView();
+          savePreferences();
+        });
+
+        $("input-device-label").addEventListener("input", () => {
+          setDeviceLabelFeedback(null, null);
+          updateDeviceLabelControls();
+        });
+
+        $("btn-clear-device-label").addEventListener("click", () => {
+          $("input-device-label").value = "";
+          setDeviceLabelFeedback(null, null);
+          updateDeviceLabelControls();
+          $("input-device-label").focus();
+        });
+
+        $("device-label-form").addEventListener("submit", (e) => {
+          e.preventDefault();
+          const raw = $("input-device-label").value;
+          if (/[\u0000-\u001f\u007f]/.test(raw)) {
+            setDeviceLabelFeedback("error", "deviceLabelControlChars");
+            $("input-device-label").focus();
+            return;
+          }
+          const next = raw.trim().slice(0, 64);
+          if (next === (state.deviceLabel || "")) {
+            updateDeviceLabelControls();
+            return;
+          }
+          state.deviceLabel = next;
+          $("input-device-label").value = next;
+          updateDeviceLabelControls();
+          setDeviceLabelFeedback("ok", next ? "deviceLabelSaved" : "deviceLabelReset");
+          savePreferences();
+        });
+
+        $("btn-open-github").addEventListener("click", () => {
+          sendAction("/open-github");
+        });
+
+        // Contract 2.2 public window.* entrypoints
         window.applyAppearance = function (theme, locale) {
-          state.theme = theme === "light" || theme === "dark" ? theme : "system";
-          state.locale = locale === "en" ? "en" : "zh-CN";
+          state.theme = normalizeTheme(theme);
+          state.locale = normalizeLocale(locale);
           document.documentElement.dataset.theme = state.theme;
           renderAll();
         };
 
-        window.showDevicePanel = function (payload) {
+        window.applyClientPreferences = function (prefs) {
+          if (!prefs || typeof prefs !== "object") return;
+          const wasDirty = isDeviceLabelDirty();
+          if (typeof prefs.theme === "string") {
+            state.theme = normalizeTheme(prefs.theme);
+            document.documentElement.dataset.theme = state.theme;
+          }
+          if (typeof prefs.language === "string") {
+            state.language = normalizeLanguage(prefs.language);
+          }
+          if (state.language === "zh-CN" || state.language === "en") {
+            state.locale = state.language;
+          } else if (typeof prefs.locale === "string") {
+            state.locale = normalizeLocale(prefs.locale);
+            state.systemLocale = state.locale;
+          }
+          if (typeof prefs.autoReadAloud === "boolean") {
+            state.autoReadAloud = prefs.autoReadAloud;
+          }
+          if (typeof prefs.deviceLabel === "string") {
+            state.deviceLabel = prefs.deviceLabel.trim().slice(0, 64);
+            if (!wasDirty) {
+              syncDeviceLabelInputFromState();
+            }
+          }
+          renderAll();
+        };
+
+        window.showHub = function (payload) {
           if (!payload || typeof payload !== "object") return;
-          state.isOffline = payload.mode === "offline";
-          state.reason = payload.reason || "";
-          state.permissionDenied = Boolean(payload.permissionDenied);
-          state.activeOrigin = payload.activeOrigin || "";
-          state.activeLabel = payload.activeLabel || "";
+          state.view = payload.view === "settings" ? "settings" : "connections";
+          state.enteredSettingsFromConnections = false;
+          state.canReturn = Boolean(payload.canReturn);
+          state.appVersion = typeof payload.appVersion === "string" ? payload.appVersion.trim() : "";
+          state.defaultDeviceLabel = typeof payload.defaultDeviceLabel === "string" ? payload.defaultDeviceLabel.trim() : "";
           state.devices = Array.isArray(payload.devices) ? payload.devices : [];
           state.activeDeviceId = payload.activeDeviceId || "";
           state.activeEndpointId = payload.activeEndpointId || "";
+          state.notice = normalizeNotice(payload.notice);
           state.openMenuId = null;
           state.switchingId = null;
+          state.switchingEndpointId = null;
           state.switchError = null;
-          window.applyAppearance(payload.theme, payload.locale);
-          if (payload.mode === "add") {
-            openAddModal();
+          state.deviceLabelFeedback = null;
+          closeAddModal();
+          closeRenameModal();
+          closeDeleteModal();
+
+          state.theme = normalizeTheme(payload.theme);
+          state.language = normalizeLanguage(payload.language);
+          if (state.language === "zh-CN" || state.language === "en") {
+            state.locale = state.language;
+          } else {
+            state.locale = normalizeLocale(payload.locale);
+            state.systemLocale = state.locale;
           }
+          state.autoReadAloud = Boolean(payload.autoReadAloud);
+          state.deviceLabel = typeof payload.deviceLabel === "string" ? payload.deviceLabel.trim().slice(0, 64) : "";
+          state.appUpdate = parseAppUpdateSnapshot(payload.appUpdate);
+
+          document.documentElement.dataset.theme = state.theme;
+          syncDeviceLabelInputFromState();
+          renderAll();
         };
 
         window.updateDeviceState = function (devices, activeDeviceId, activeEndpointId) {
           state.devices = Array.isArray(devices) ? devices : [];
           state.activeDeviceId = activeDeviceId || "";
           state.activeEndpointId = activeEndpointId || "";
-          const active = state.devices.find((device) => device.id === state.activeDeviceId);
-          if (active) {
-            state.activeLabel = active.label || "";
-            const endpoint = Array.isArray(active.endpoints)
-              ? active.endpoints.find((item) => item.id === state.activeEndpointId)
-              : null;
-            if (endpoint) state.activeOrigin = endpoint.origin || "";
-          }
           renderAll();
         };
 
         window.showDeviceActionResult = function (detail) {
           if (detail && detail.shellInfo) {
-            window.updateDeviceState(
-              detail.shellInfo.devices,
-              detail.shellInfo.activeDeviceId,
-              detail.shellInfo.activeEndpointId,
-            );
+            state.devices = Array.isArray(detail.shellInfo.devices) ? detail.shellInfo.devices : [];
+            state.activeDeviceId = detail.shellInfo.activeDeviceId || "";
+            state.activeEndpointId = detail.shellInfo.activeEndpointId || "";
           }
           state.switchingId = null;
+          state.switchingEndpointId = null;
           if (detail && !detail.ok) {
-            state.switchError = {
-              tone: "error",
-              message: mapDeviceActionErrorMessage(detail.error, detail.message),
-              origin: detail.endpoint?.origin || "",
-            };
+            const nextMessage = mapDeviceActionErrorMessage(detail.error, detail.message);
+            const detailDeviceId = detail.device && typeof detail.device.id === "string" ? detail.device.id : "";
+            if (state.notice && (!detailDeviceId || detailDeviceId === state.notice.deviceId)) {
+              state.notice = {
+                ...state.notice,
+                errorCode: typeof detail.error === "string" ? detail.error : state.notice.errorCode,
+                message: nextMessage,
+                permissionDenied: detail.error === "local_network_permission_denied",
+                retryable: true,
+              };
+              state.switchError = null;
+            } else {
+              state.notice = null;
+              state.switchError = {
+                tone: "error",
+                message: nextMessage,
+                origin: detail.endpoint?.origin || "",
+              };
+            }
           } else if (detail && detail.reachable === false) {
             state.switchError = {
               tone: "info",
@@ -1587,18 +2761,27 @@
             };
           } else {
             state.switchError = null;
+            state.notice = null;
           }
           renderAll();
         };
 
         window.setDeviceActionPending = function (deviceId) {
           state.switchingId = deviceId || null;
+          if (!deviceId) {
+            state.switchingEndpointId = null;
+          }
           state.switchError = null;
           renderSwitchErrorBanner();
           renderDeviceList();
         };
 
         window.showInvalidDeviceAddress = function (missingInstanceId) {
+          if (state.view !== "connections") {
+            state.view = "connections";
+            state.enteredSettingsFromConnections = false;
+            renderAll();
+          }
           if ($("modal-add").classList.contains("hidden")) {
             $("modal-add").classList.remove("hidden");
           }
@@ -1610,6 +2793,12 @@
             : t("errInvalid");
           $("origin-preview-code").textContent = "";
           $("input-origin").focus();
+        };
+
+        window.updateAppUpdateState = function (snapshot) {
+          state.appUpdate = parseAppUpdateSnapshot(snapshot);
+          renderHeader();
+          renderUpdateSection();
         };
 
         window.__confluaPanelBack = function () {
@@ -1628,6 +2817,12 @@
           if (state.openMenuId !== null) {
             state.openMenuId = null;
             renderDeviceList();
+            return true;
+          }
+          if (state.view === "settings" && (state.enteredSettingsFromConnections || !state.canReturn)) {
+            state.view = "connections";
+            state.enteredSettingsFromConnections = false;
+            renderAll();
             return true;
           }
           return false;

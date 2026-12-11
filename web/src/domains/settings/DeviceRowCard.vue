@@ -71,32 +71,6 @@
             >
               <AppIcon name="refresh" />{{ t("gateways.refresh") }}
             </DropdownMenuItem>
-            <template v-if="device.source === 'local-peer'">
-              <DropdownMenuItem
-                v-for="channel in localChannelMenuItems(device)"
-                :key="`connect-${channel.id}`"
-                class="room-menu-action"
-                :disabled="channel.active && channel.authorized"
-                @select="emit('connectChannel', device, channel)"
-              >
-                <AppIcon :name="channel.authorized ? 'arrow' : 'refresh'" />{{
-                  channelActionLabel(channel)
-                }}
-              </DropdownMenuItem>
-            </template>
-            <template v-else-if="device.source === 'android-device'">
-              <DropdownMenuItem
-                v-for="channel in device.channels"
-                :key="`android-connect-${channel.id}`"
-                class="room-menu-action"
-                :disabled="channel.active && device.isCurrent"
-                @select="emit('connectChannel', device, channel)"
-              >
-                <AppIcon name="arrow" />{{
-                  t(channel.mode === "lan" ? "peers.connectViaLan" : "peers.connectViaGate")
-                }}
-              </DropdownMenuItem>
-            </template>
             <DropdownMenuItem
               v-if="device.canRename"
               class="room-menu-action"
@@ -104,18 +78,6 @@
             >
               <AppIcon name="edit" />{{ t("peers.renameShort") }}
             </DropdownMenuItem>
-            <template v-if="removableChannels(device).length > 0">
-              <DropdownMenuItem
-                v-for="channel in removableChannels(device)"
-                :key="`remove-channel-${channel.id}`"
-                class="room-menu-action room-menu-danger"
-                @select="emit('removeChannel', device, channel)"
-              >
-                <AppIcon name="trash" />{{
-                  t(channel.mode === "lan" ? "peers.removeLanChannel" : "peers.removeGateChannel")
-                }}
-              </DropdownMenuItem>
-            </template>
             <DropdownMenuItem
               v-if="device.canRemove"
               class="room-menu-action room-menu-danger"
@@ -145,10 +107,7 @@
   import AppSpinner from "@/components/AppSpinner.vue";
   import {
     hasDeviceRowMenu,
-    localChannelMenuItems,
     peerStatusTone,
-    removableChannels,
-    type DeviceChannelBadge,
     type UnifiedDeviceRow,
   } from "@/domains/settings/unifiedDeviceTypes";
 
@@ -162,20 +121,11 @@
   const emit = defineEmits<{
     select: [device: UnifiedDeviceRow];
     refresh: [];
-    connectChannel: [device: UnifiedDeviceRow, channel: DeviceChannelBadge];
     rename: [device: UnifiedDeviceRow];
-    removeChannel: [device: UnifiedDeviceRow, channel: DeviceChannelBadge];
     removeDevice: [device: UnifiedDeviceRow];
   }>();
 
   const { t } = useI18n();
-
-  function channelActionLabel(channel: DeviceChannelBadge): string {
-    if (channel.authorized) {
-      return t(channel.mode === "lan" ? "peers.connectViaLan" : "peers.connectViaGate");
-    }
-    return t(channel.mode === "lan" ? "peers.pairViaLan" : "peers.pairViaGate");
-  }
 </script>
 
 <style scoped>

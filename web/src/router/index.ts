@@ -2,6 +2,7 @@ import {
   createMemoryHistory,
   createRouter,
   createWebHistory,
+  type RouteLocationRaw,
   type Router,
   type RouteRecordRaw,
   type RouterHistory,
@@ -21,6 +22,13 @@ import {
 } from "@/domains/remote/remoteNavigation";
 import RoomPage from "@/domains/room/RoomPage.vue";
 import SettingsPage from "@/domains/settings/SettingsPage.vue";
+import { i18n } from "@/i18n";
+import {
+  canOpenAndroidLocalHub,
+  openAndroidClientSettings,
+  openAndroidConnections,
+  openAndroidConnectionsWithNotice,
+} from "@/services/capacitorShell";
 import {
   INSTANCE_QUERY_PARAM,
   activePeerId,
@@ -77,6 +85,72 @@ export const routes: RouteRecordRaw[] = [
   },
 ];
 
+function resolveAccessFailureErrorCode(
+  access: "offline" | "not_found" | "error",
+  lastErrorCode: string | undefined,
+): string {
+  if (access === "not_found") {
+    return "instance_not_found";
+  }
+  if (access === "offline") {
+    if (
+      lastErrorCode === "instance_offline" ||
+      lastErrorCode === "upstream_timeout" ||
+      lastErrorCode === "network_error"
+    ) {
+      return lastErrorCode;
+    }
+    return "instance_offline";
+  }
+  if (
+    lastErrorCode === "invalid_instance_routing" ||
+    lastErrorCode === "instance_offline" ||
+    lastErrorCode === "instance_not_found" ||
+    lastErrorCode === "upstream_timeout" ||
+    lastErrorCode === "network_error"
+  ) {
+    return lastErrorCode;
+  }
+  return lastErrorCode || "network_error";
+}
+
+function resolveConnectionErrorMessage(errorCode: string): string {
+  const key = `errors.${errorCode}`;
+  return i18n.global.te(key) ? i18n.global.t(key) : i18n.global.t("errors.instance_offline");
+}
+
+function fallbackToConnectionsOrAndroidHub(options: {
+  errorCode?: string;
+  failedInstance?: string;
+}): false | RouteLocationRaw {
+  const errorCode = options.errorCode?.trim() || undefined;
+  const failedInstance = options.failedInstance?.trim() || undefined;
+  if (canOpenAndroidLocalHub()) {
+    if (errorCode) {
+      openAndroidConnectionsWithNotice(
+        failedInstance ?? "",
+        errorCode,
+        resolveConnectionErrorMessage(errorCode),
+      );
+    } else {
+      openAndroidConnections();
+    }
+    return false;
+  }
+  const query: Record<string, string> = {};
+  if (errorCode) {
+    query.error = errorCode;
+  }
+  if (failedInstance) {
+    query.failedInstance = failedInstance;
+  }
+  return {
+    name: "connections",
+    ...(Object.keys(query).length > 0 ? { query } : {}),
+    replace: true,
+  };
+}
+
 export function attachRemoteRouterGuard(appRouter: Router): () => void {
   const remote = useRemoteContext();
 
@@ -95,6 +169,22 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
       return true;
     }
 
+    if (canOpenAndroidLocalHub()) {
+      if (to.name === "client-settings") {
+        openAndroidClientSettings();
+        return false;
+      }
+      if (to.name === "connections") {
+        const errorCode = typeof to.query.error === "string" ? to.query.error.trim() : "";
+        const failedInstance =
+          typeof to.query.failedInstance === "string" ? to.query.failedInstance.trim() : "";
+        return fallbackToConnectionsOrAndroidHub({
+          ...(errorCode ? { errorCode } : {}),
+          ...(failedInstance ? { failedInstance } : {}),
+        });
+      }
+    }
+
     const remoteActive = await ensureRemoteModeDetected(to);
     if (!remoteActive) {
       if (to.name === "preferences" && (Boolean(activePeerId.value) || isMobileClient())) {
@@ -104,10 +194,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     }
 
     if (shouldLandOnEmptyConnectionsForAndroid(to)) {
-      return {
-        name: "connections",
-        replace: true,
-      };
+      return fallbackToConnectionsOrAndroidHub({});
     }
 
     const hasInstanceParam = INSTANCE_QUERY_PARAM in to.query;
@@ -130,11 +217,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     } else if (hasInstanceParam) {
       if (!isValidInstanceId(rawInstance)) {
         remote.setErrorCode("invalid_instance_routing");
-        return {
-          name: "connections",
-          query: { error: "invalid_instance_routing" },
-          replace: true,
-        };
+        return fallbackToConnectionsOrAndroidHub({ errorCode: "invalid_instance_routing" });
       }
       if (remote.instanceId.value !== rawInstance) {
         remote.selectInstance(rawInstance);
@@ -142,21 +225,16 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     } else {
       if (to.name === "remote-picker") {
         const error = typeof to.query.error === "string" ? to.query.error : undefined;
-        return {
-          name: "connections",
-          ...(error ? { query: { error } } : {}),
-          replace: true,
-        };
+        const failedInstance =
+          typeof to.query.failedInstance === "string" ? to.query.failedInstance : undefined;
+        return fallbackToConnectionsOrAndroidHub({ errorCode: error, failedInstance });
       }
       if (to.name === "connections" || to.name === "client-settings") {
         return true;
       }
       const activeId = remote.instanceId.value;
       if (!activeId) {
-        return {
-          name: "connections",
-          replace: true,
-        };
+        return fallbackToConnectionsOrAndroidHub({});
       }
       if (to.name === "preferences") {
         return {
@@ -175,10 +253,10 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     const targetInstanceId = remote.instanceId.value!;
 
     if (to.name === "remote-picker") {
-      return {
-        name: "connections",
-        replace: true,
-      };
+      const error = typeof to.query.error === "string" ? to.query.error : undefined;
+      const failedInstance =
+        typeof to.query.failedInstance === "string" ? to.query.failedInstance : undefined;
+      return fallbackToConnectionsOrAndroidHub({ errorCode: error, failedInstance });
     }
 
     if (to.name === "connections" || to.name === "client-settings") {
@@ -193,29 +271,37 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     }
 
     if (to.name === "remote-pair") {
-      if (remote.authState.value === "unknown") {
-        const access = await verifyRemoteAccess(targetInstanceId);
-        if (access === "authorized") {
-          return {
-            ...buildAuthorizedTarget(targetInstanceId, to.query.redirect),
-            replace: true,
-          };
-        }
-      } else if (remote.authState.value === "authorized") {
+      if (remote.authState.value === "authorized") {
         return {
           ...buildAuthorizedTarget(targetInstanceId, to.query.redirect),
           replace: true,
         };
       }
-      return true;
+      if (remote.authState.value === "unpaired" || remote.authState.value === "revoked") {
+        return true;
+      }
+      const access = await verifyRemoteAccess(targetInstanceId);
+      if (access === "authorized") {
+        return {
+          ...buildAuthorizedTarget(targetInstanceId, to.query.redirect),
+          replace: true,
+        };
+      }
+      if (access === "unpaired" || access === "revoked") {
+        return true;
+      }
+      return fallbackToConnectionsOrAndroidHub({
+        errorCode: resolveAccessFailureErrorCode(access, remote.lastErrorCode.value),
+        failedInstance: targetInstanceId,
+      });
     }
 
     if (remote.authState.value !== "authorized") {
       const access =
-        isLan && remote.authState.value !== "unknown"
+        isLan && (remote.authState.value === "unpaired" || remote.authState.value === "revoked")
           ? remote.authState.value
           : await verifyRemoteAccess(targetInstanceId);
-      if (access !== "authorized") {
+      if (access === "unpaired" || access === "revoked") {
         const redirect = sanitizeRedirectTarget(to.fullPath);
         return {
           name: "remote-pair",
@@ -225,6 +311,12 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
           },
           replace: true,
         };
+      }
+      if (access !== "authorized") {
+        return fallbackToConnectionsOrAndroidHub({
+          errorCode: resolveAccessFailureErrorCode(access, remote.lastErrorCode.value),
+          failedInstance: targetInstanceId,
+        });
       }
     }
 

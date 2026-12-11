@@ -105,12 +105,6 @@
     if (!req) {
       return "";
     }
-    if (req.kind === "channel") {
-      return t(
-        req.channel.mode === "lan" ? "peers.removeLanChannelTitle" : "peers.removeGateChannelTitle",
-        { name: req.device.label },
-      );
-    }
     return t("peers.remove", { name: req.device.label });
   });
 
@@ -118,12 +112,6 @@
     const req = props.removalRequest;
     if (!req) {
       return "";
-    }
-    if (req.kind === "channel") {
-      return t("peers.removeChannelConfirm", {
-        name: req.device.label,
-        channel: t(`peers.channel.${req.channel.mode}`),
-      });
     }
     return t("peers.deleteConfirm", { name: req.device.label });
   });

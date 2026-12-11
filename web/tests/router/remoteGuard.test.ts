@@ -14,6 +14,7 @@ import {
   buildAuthorizedTarget,
   migrateLegacyKnownInstancesToAndroid,
   resetRemoteProbeForTest,
+  verifyRemoteAccess,
 } from "@/domains/remote/remoteNavigation";
 import { createAppRouter } from "@/router";
 import { apiClient } from "@/services/api";
@@ -737,5 +738,135 @@ describe("remote router guard", () => {
       "",
       "revoked",
     );
+  });
+
+  it("keeps offline, instance_not_found, and error out of /remote/pair on H5 and maps verifyRemoteAccess accurately", async () => {
+    // 1) verifyRemoteAccess maps instance_not_found -> not_found and instance_offline -> offline
+    enableRemoteMode("pc-missing-01");
+    const notFoundResp = mockResponse(
+      { code: "instance_not_found", error: "Missing", requestId: "req-404" },
+      404,
+    );
+    adapterMock.mockRejectedValueOnce(
+      new axios.AxiosError("Not Found", undefined, notFoundResp.config, undefined, notFoundResp),
+    );
+    await expect(verifyRemoteAccess("pc-missing-01")).resolves.toBe("not_found");
+    expect(useRemoteContext().lastErrorCode.value).toBe("instance_not_found");
+
+    // 2) H5 workspace entry with offline instance redirects to /connections with error + failedInstance
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    adapterMock.mockResolvedValueOnce(
+      mockResponse({ state: "offline", instanceId: "pc-offline-01" }),
+    );
+    const h5Router = createAppRouter(createMemoryHistory());
+    await h5Router.push("/channel/c1?instance=pc-offline-01");
+    expect(h5Router.currentRoute.value.name).toBe("connections");
+    expect(h5Router.currentRoute.value.query).toEqual({
+      error: "instance_offline",
+      failedInstance: "pc-offline-01",
+    });
+
+    // 3) Direct /remote/pair with instance_not_found also falls back to /connections, never stays on pairing
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    adapterMock.mockRejectedValueOnce(
+      new axios.AxiosError("Not Found", undefined, notFoundResp.config, undefined, notFoundResp),
+    );
+    const directPairRouter = createAppRouter(createMemoryHistory());
+    await directPairRouter.push("/remote/pair?instance=pc-missing-01");
+    expect(directPairRouter.currentRoute.value.name).toBe("connections");
+    expect(directPairRouter.currentRoute.value.query).toEqual({
+      error: "instance_not_found",
+      failedInstance: "pc-missing-01",
+    });
+
+    // 4) Direct /remote/pair with upstream_timeout falls back to /connections
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    const timeoutResp = mockResponse(
+      { code: "upstream_timeout", error: "Timeout", requestId: "req-504" },
+      504,
+    );
+    adapterMock.mockRejectedValueOnce(
+      new axios.AxiosError("Timeout", undefined, timeoutResp.config, undefined, timeoutResp),
+    );
+    const timeoutPairRouter = createAppRouter(createMemoryHistory());
+    await timeoutPairRouter.push("/remote/pair?instance=pc-timeout-01");
+    expect(timeoutPairRouter.currentRoute.value.name).toBe("connections");
+    expect(timeoutPairRouter.currentRoute.value.query).toEqual({
+      error: "upstream_timeout",
+      failedInstance: "pc-timeout-01",
+    });
+
+    // 5) Only unpaired or revoked enter /remote/pair
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    adapterMock.mockResolvedValueOnce(
+      mockResponse({ state: "unpaired", instanceId: "pc-unpaired-01" }),
+    );
+    const unpairedRouter = createAppRouter(createMemoryHistory());
+    await unpairedRouter.push("/remote/pair?instance=pc-unpaired-01");
+    expect(unpairedRouter.currentRoute.value.name).toBe("remote-pair");
+  });
+
+  it("bridges /connections, /client-settings, and unreachable /remote/pair fallback to Android V5 local hub", async () => {
+    const openConnections = vi.fn();
+    const openConnectionsWithNotice = vi.fn();
+    const openClientSettings = vi.fn();
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: memoryStorage(),
+      location: { origin: "https://conflua.preflite.cn", pathname: "/", search: "" },
+      __confluaAndroidShell: {
+        getShellInfo: () =>
+          JSON.stringify({
+            apiVersion: 5,
+            platform: "android",
+            devices: [
+              {
+                id: "dev-1",
+                instanceId: "pc-home-01",
+                label: "Home PC",
+                labelCustomized: true,
+                lastUsedAt: 1,
+                endpoints: [],
+              },
+            ],
+            deviceCount: 1,
+          }),
+        openConnections,
+        openConnectionsWithNotice,
+        openClientSettings,
+      },
+    });
+
+    adapterMock.mockResolvedValueOnce(
+      mockResponse({ state: "authorized", instanceId: "pc-home-01" }),
+    );
+    const v5Router = createAppRouter(createMemoryHistory());
+    await v5Router.push("/?instance=pc-home-01");
+    expect(v5Router.currentRoute.value.name).toBe("room");
+
+    // Navigating to /connections or /client-settings on V5 opens local hub and keeps room route
+    await v5Router.push("/connections");
+    expect(openConnections).toHaveBeenCalledTimes(1);
+    expect(v5Router.currentRoute.value.name).toBe("room");
+
+    await v5Router.push("/client-settings");
+    expect(openClientSettings).toHaveBeenCalledTimes(1);
+    expect(v5Router.currentRoute.value.name).toBe("room");
+
+    // Unreachable target on V5 calls openConnectionsWithNotice and never enters /remote/pair
+    adapterMock.mockResolvedValueOnce(
+      mockResponse({ state: "offline", instanceId: "pc-offline-02" }),
+    );
+    await v5Router.push("/remote/pair?instance=pc-offline-02");
+    expect(openConnectionsWithNotice).toHaveBeenCalledWith(
+      "pc-offline-02",
+      "instance_offline",
+      expect.any(String),
+    );
+    expect(v5Router.currentRoute.value.name).toBe("room");
   });
 });

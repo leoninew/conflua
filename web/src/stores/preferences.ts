@@ -6,8 +6,12 @@ import { normalizeUserName, validateUserName } from "@/domains/settings/userName
 import type { MessageDescriptor, ResolvedLanguage } from "@/i18n";
 import { ApiClientError } from "@/services/api";
 import { appCacheKey } from "@/services/cacheKeys";
-import { syncAndroidAppearance } from "@/services/capacitorShell";
 import {
+  syncAndroidAppearance,
+  type AndroidClientPreferencesChangedDetail,
+} from "@/services/capacitorShell";
+import {
+  applyAndroidClientPreferencesSnapshot,
   detectDefaultLanguage,
   isResolvedLanguage,
   isThemePreference,
@@ -19,6 +23,7 @@ import {
   writeClientLanguagePreference,
   writeClientThemePreference,
 } from "@/services/clientPreferences";
+import { syncAutoReadPreference } from "@/services/speechPlayback";
 import {
   DEFAULT_AGENT_PREFERENCES,
   applyCodexProxy,
@@ -157,6 +162,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
   const loading = ref(false);
   const saving = ref(false);
   const error = ref<MessageDescriptor | null>(null);
+  const clientPreferencesRevision = ref(0);
   const codexProxyBeforeChange = ref<string | null>(null);
   const savedCodexProxy = computed(() => agents.value.codex.HTTPS_PROXY ?? "");
   const codexProxyNeedsRestart = computed(
@@ -354,6 +360,16 @@ export const usePreferencesStore = defineStore("preferences", () => {
     syncCurrentClientPreferencesToAndroid();
   }
 
+  function applyAndroidClientPreferences(detail: AndroidClientPreferencesChangedDetail): void {
+    const applied = applyAndroidClientPreferencesSnapshot(detail);
+    language.value = applied.language;
+    resolvedLanguage.value = applied.resolvedLanguage;
+    theme.value = applied.theme;
+    error.value = null;
+    syncAutoReadPreference(applied.autoReadAloud);
+    clientPreferencesRevision.value += 1;
+  }
+
   function reset(): void {
     generation++;
     const cached = readCachedAppearance();
@@ -377,6 +393,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
     loading,
     saving,
     error,
+    clientPreferencesRevision,
     codexProxyNeedsRestart,
     load,
     save,
@@ -385,6 +402,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
     saveAgents,
     restartCodexForProxy,
     syncClientAppearance,
+    applyAndroidClientPreferences,
     reset,
   };
 });

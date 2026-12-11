@@ -32,9 +32,7 @@
           "
           @select="handleDeviceRowClick"
           @refresh="androidDevices.refreshActiveDevice"
-          @connect-channel="handleConnectChannel"
           @rename="startRename"
-          @remove-channel="startRemoveChannel"
           @remove-device="startRemoveDevice"
         />
       </ul>
@@ -82,11 +80,7 @@
   import DeviceManageDialogs from "@/domains/settings/DeviceManageDialogs.vue";
   import DeviceRowCard from "@/domains/settings/DeviceRowCard.vue";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
-  import type {
-    DeviceChannelBadge,
-    RemovalRequest,
-    UnifiedDeviceRow,
-  } from "@/domains/settings/unifiedDeviceTypes";
+  import type { RemovalRequest, UnifiedDeviceRow } from "@/domains/settings/unifiedDeviceTypes";
   import { useAndroidShellDevices } from "@/domains/settings/useAndroidShellDevices";
   import { useLocalPeerDevices } from "@/domains/settings/useLocalPeerDevices";
   import { useWebClientDevices } from "@/domains/settings/useWebClientDevices";
@@ -222,14 +216,6 @@
     }
   }
 
-  function handleConnectChannel(device: UnifiedDeviceRow, channel: DeviceChannelBadge): void {
-    if (device.source === "local-peer") {
-      void localPeers.connectChannel(device, channel);
-    } else if (device.source === "android-device") {
-      androidDevices.connectChannel(device, channel);
-    }
-  }
-
   function startRename(device: UnifiedDeviceRow): void {
     renamingDevice.value = device;
     renameError.value = null;
@@ -285,13 +271,6 @@
     }
   }
 
-  function startRemoveChannel(device: UnifiedDeviceRow, channel: DeviceChannelBadge): void {
-    if (!channel.active) {
-      removalRequest.value = { kind: "channel", device, channel };
-      removeError.value = null;
-    }
-  }
-
   function closeRemove(): void {
     if (!removingBusy.value) {
       removalRequest.value = null;
@@ -307,17 +286,7 @@
     removingBusy.value = true;
     removeError.value = null;
     try {
-      if (req.kind === "channel") {
-        if (req.device.source === "local-peer") {
-          await localPeers.removeChannel(req.channel);
-        } else if (req.device.source === "android-device") {
-          const err = androidDevices.removeChannel(req.device, req.channel);
-          if (err) {
-            removeError.value = err;
-            return;
-          }
-        }
-      } else if (req.device.source === "local-peer") {
+      if (req.device.source === "local-peer") {
         await localPeers.removeDevice(req.device);
       } else if (req.device.source === "android-device") {
         const err = androidDevices.removeDevice(req.device);

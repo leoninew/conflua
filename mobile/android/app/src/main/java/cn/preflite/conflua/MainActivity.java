@@ -16,7 +16,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
-import android.webkit.WebHistoryItem;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.Toast;
@@ -40,6 +39,7 @@ import org.json.JSONObject;
 public class MainActivity extends BridgeActivity {
 
     private static final String PREFERENCES = "conflua_android";
+    private static final String EXTRA_SKIP_STARTUP_PROBE = "cn.preflite.conflua.EXTRA_SKIP_STARTUP_PROBE";
     private static final long EXIT_WINDOW_MS = 2000;
     private static final String HANDLE_BACK =
         "typeof window.__confluaHandleBack === 'function' ? window.__confluaHandleBack() : false";
@@ -66,8 +66,10 @@ public class MainActivity extends BridgeActivity {
     private DeviceConnectionController connectionController;
     private CookieManager profileCookies;
     private boolean networkReady;
+    private boolean sessionLoaded;
+    private boolean pageLoadFailed;
     private String gateOrigin;
-    private GateOfflinePage offlinePage;
+    private LocalHubPage localHub;
     private volatile String failedUrl;
     private boolean localNetworkPermissionDenied;
     private long lastRootBackAt = -1;
@@ -96,12 +98,13 @@ public class MainActivity extends BridgeActivity {
             }
             if (granted) {
                 localNetworkPermissionDenied = false;
-                dismissOfflinePage();
+                dismissLocalHub();
                 startServer();
             } else {
                 localNetworkPermissionDenied = true;
-                showOfflinePage(
+                showLocalHubWithError(
                     profiles.activeOrigin(),
+                    GatewayReachabilityProbe.ERROR_PERMISSION_DENIED,
                     getString(R.string.local_network_permission_required),
                     true
                 );
@@ -186,22 +189,52 @@ public class MainActivity extends BridgeActivity {
                 bridge,
                 gateOrigin,
                 this::openExternal,
-                (url, reason) -> showOfflinePage(url, reason, false),
+                (url, errorCode, reason) -> showLocalHubWithError(url, errorCode, reason, false),
                 this::onMainPageStarted,
                 this::onMainPageFinished
             )
         );
 
+        boolean skipStartupProbe = consumeSkipStartupProbe();
+        if (!profiles.hasDevices() || profiles.activeDevice() == null) {
+            showLocalHub("connections", false, null);
+            return;
+        }
         if ((profile != null && !multiProfile)
             || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
             || !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            showOfflinePage(profiles.activeOrigin(), getString(R.string.webview_update_required), false);
+            showLocalHubWithError(
+                profiles.activeOrigin(),
+                "webview_update_required",
+                getString(R.string.webview_update_required),
+                false
+            );
             return;
         }
-        if (needsLocalNetworkPermission(gateOrigin)) {
-            localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK);
-        } else {
-            startServer();
+        if (skipStartupProbe) {
+            if (needsLocalNetworkPermission(gateOrigin)) {
+                localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK);
+            } else {
+                startServer();
+            }
+            return;
+        }
+        connectionController.connectDeviceForStartup(profiles.activeDeviceId());
+    }
+
+    private boolean consumeSkipStartupProbe() {
+        Intent intent = getIntent();
+        if (intent == null || !intent.getBooleanExtra(EXTRA_SKIP_STARTUP_PROBE, false)) {
+            return false;
+        }
+        intent.removeExtra(EXTRA_SKIP_STARTUP_PROBE);
+        return true;
+    }
+
+    private void markSkipStartupProbe() {
+        Intent intent = getIntent();
+        if (intent != null) {
+            intent.putExtra(EXTRA_SKIP_STARTUP_PROBE, true);
         }
     }
 
@@ -214,37 +247,53 @@ public class MainActivity extends BridgeActivity {
     private void startServer() {
         ServerWebView webView = (ServerWebView) bridge.getWebView();
         String origin = profiles.activeOrigin();
+        pageLoadFailed = false;
+        failedUrl = null;
         try {
             WebViewEgress.configure(gateOrigin, this::runOnUiThread, () -> {
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
                 networkReady = true;
-                loadTimeout.start(origin);
-                webView.start(gateOrigin, profiles.activeEntryUrl());
+                String entryUrl = profiles.activeEntryUrl();
+                loadTimeout.start(entryUrl);
+                webView.start(gateOrigin, entryUrl);
             });
         } catch (IOException | IllegalArgumentException failure) {
-            showOfflinePage(origin, getString(R.string.webview_policy_failed), false);
+            showLocalHubWithError(
+                origin,
+                "webview_policy_failed",
+                getString(R.string.webview_policy_failed),
+                false
+            );
         }
     }
 
     private void onMainPageStarted(String url) {
-        if (offlinePage == null && !isFinishing() && !isDestroyed()) {
+        if (localHub == null && !isFinishing() && !isDestroyed()) {
+            pageLoadFailed = false;
             loadTimeout.onPageStarted(url);
         }
     }
 
     private void onMainPageFinished(String url) {
         loadTimeout.onPageFinished(url);
+        if (!pageLoadFailed
+            && failedUrl == null
+            && localHub == null
+            && url != null
+            && GateUrlPolicy.classify(url, gateOrigin) == GateUrlPolicy.Navigation.GATE) {
+            sessionLoaded = true;
+        }
         coldSplash.scheduleFallbackReady();
     }
 
     private void handleLoadTimeout(String url) {
-        if (isFinishing() || isDestroyed() || offlinePage != null) {
+        if (isFinishing() || isDestroyed() || localHub != null) {
             return;
         }
         String target = (url != null && !url.isEmpty()) ? url : profiles.activeOrigin();
-        showOfflinePage(target, getString(R.string.gate_timeout_error), false);
+        showLocalHubWithError(target, "timeout", getString(R.string.gate_timeout_error), false);
     }
 
     private final class ControllerHost implements DeviceConnectionController.Host {
@@ -285,8 +334,8 @@ public class MainActivity extends BridgeActivity {
 
         @Override
         public void setOfflinePanelPending(String deviceId) {
-            if (offlinePage != null) {
-                offlinePage.showDevicePending(deviceId);
+            if (localHub != null) {
+                localHub.showDevicePending(deviceId);
             }
         }
 
@@ -297,10 +346,10 @@ public class MainActivity extends BridgeActivity {
 
         @Override
         public void dispatchActionResult(String detailJson) {
-            if (offlinePage != null) {
-                offlinePage.showDevicePending(null);
-                offlinePage.showProfiles(profiles);
-                offlinePage.showActionResult(detailJson);
+            if (localHub != null) {
+                localHub.showDevicePending(null);
+                localHub.showProfiles(profiles);
+                localHub.showActionResult(detailJson);
             }
             if (bridge != null && bridge.getWebView() != null) {
                 bridge.getWebView().evaluateJavascript(
@@ -309,6 +358,38 @@ public class MainActivity extends BridgeActivity {
                     null
                 );
             }
+        }
+
+        @Override
+        public void onStartupProbeFailed(
+            String deviceId,
+            String deviceLabel,
+            String origin,
+            String errorCode,
+            String message,
+            boolean permissionDenied
+        ) {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                sessionLoaded = false;
+                localNetworkPermissionDenied = permissionDenied;
+                String targetOrigin = (origin != null && !origin.isEmpty())
+                    ? origin
+                    : profiles.activeOrigin();
+                failedUrl = targetOrigin;
+                LocalHubPage.Notice notice = new LocalHubPage.Notice(
+                    deviceId,
+                    deviceLabel,
+                    targetOrigin,
+                    errorCode,
+                    message,
+                    permissionDenied,
+                    true
+                );
+                showLocalHub("connections", false, notice);
+            });
         }
 
         @Override
@@ -493,13 +574,73 @@ public class MainActivity extends BridgeActivity {
                 ? manager.installUpdate()
                 : DeviceConnectionController.errorJson("unavailable");
         }
+
+        @JavascriptInterface
+        public void openConnections() {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                boolean canReturn = sessionLoaded && failedUrl == null;
+                showLocalHub("connections", canReturn, null);
+            });
+        }
+
+        @JavascriptInterface
+        public void openConnectionsWithNotice(String deviceId, String errorCode, String message) {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                sessionLoaded = false;
+                ServerProfiles.DeviceRecord matched = profiles.findDeviceByIdOrInstance(deviceId);
+                String resolvedDeviceId = matched != null ? matched.id : (deviceId != null ? deviceId : "");
+                String resolvedLabel = matched != null ? matched.label : "";
+                String resolvedOrigin = "";
+                if (matched != null) {
+                    if (matched.id.equals(profiles.activeDeviceId()) && profiles.activeEndpoint() != null) {
+                        resolvedOrigin = profiles.activeEndpoint().origin;
+                    } else if (!matched.endpoints.isEmpty()) {
+                        resolvedOrigin = matched.endpoints.get(0).origin;
+                    }
+                }
+                String resolvedCode = (errorCode != null && !errorCode.trim().isEmpty())
+                    ? errorCode.trim()
+                    : "device_offline";
+                String resolvedMessage = (message != null && !message.trim().isEmpty())
+                    ? message.trim()
+                    : getString(R.string.gateway_probe_unreachable);
+                failedUrl = !resolvedOrigin.isEmpty() ? resolvedOrigin : profiles.activeOrigin();
+                LocalHubPage.Notice notice = new LocalHubPage.Notice(
+                    resolvedDeviceId,
+                    resolvedLabel,
+                    resolvedOrigin,
+                    resolvedCode,
+                    resolvedMessage,
+                    false,
+                    true
+                );
+                showLocalHub("connections", false, notice);
+            });
+        }
+
+        @JavascriptInterface
+        public void openClientSettings() {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                boolean canReturn = sessionLoaded && failedUrl == null;
+                showLocalHub("settings", canReturn, null);
+            });
+        }
     }
 
     private void applyAppearanceToShellViews() {
         runOnUiThread(() -> {
             applySystemBarAppearance(profiles.theme());
-            if (offlinePage != null) {
-                offlinePage.applyAppearance(profiles.theme(), profiles.locale());
+            if (localHub != null) {
+                localHub.applyClientPreferences(profiles);
             }
         });
     }
@@ -585,14 +726,29 @@ public class MainActivity extends BridgeActivity {
 
     private void deliverAppUpdateState(String snapshotJson) {
         runOnUiThread(() -> {
-            if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
+            if (isFinishing() || isDestroyed()) {
                 return;
             }
-            String script =
-                "window.dispatchEvent(new CustomEvent(\"conflua-app-update-state\",{detail:"
-                    + snapshotJson + "}))";
-            bridge.getWebView().evaluateJavascript(script, null);
+            if (localHub != null) {
+                localHub.updateAppUpdateState(snapshotJson);
+            }
+            if (bridge != null && bridge.getWebView() != null) {
+                String script =
+                    "window.dispatchEvent(new CustomEvent(\"conflua-app-update-state\",{detail:"
+                        + snapshotJson + "}))";
+                bridge.getWebView().evaluateJavascript(script, null);
+            }
         });
+    }
+
+    private void dispatchClientPreferencesChangedToWebView() {
+        if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
+            return;
+        }
+        String script =
+            "window.dispatchEvent(new CustomEvent(\"conflua-client-preferences-changed\",{detail:"
+                + profiles.buildClientPreferencesEventJson() + "}))";
+        bridge.getWebView().evaluateJavascript(script, null);
     }
 
     private void applyDeviceActivation(ServerProfiles.DeviceSelection selection) {
@@ -604,36 +760,54 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         loadTimeout.cancel();
-        if (selection.originChanged || !networkReady) {
+        boolean sameOrigin = selection.endpoint.origin.equals(gateOrigin);
+        if (!sameOrigin) {
             flushCookies();
-            dismissOfflinePage();
+            dismissLocalHub();
+            markSkipStartupProbe();
             recreate();
             return;
         }
-        dismissOfflinePage();
+        dismissLocalHub();
         lastRootBackAt = -1;
+        pageLoadFailed = false;
+        sessionLoaded = false;
+        if (!networkReady) {
+            startServer();
+            return;
+        }
         String entryUrl = profiles.activeEntryUrl();
         loadTimeout.start(entryUrl);
-        bridge.getWebView().loadUrl(entryUrl);
+        WebView webView = bridge.getWebView();
+        if (entryUrl.equals(webView.getUrl())) {
+            webView.reload();
+        } else {
+            webView.loadUrl(entryUrl);
+        }
+    }
+
+    private static boolean parseBoolParam(String param) {
+        return "1".equals(param) || "true".equalsIgnoreCase(param);
     }
 
     private static boolean parseConnectParam(String connectParam) {
-        return connectParam == null || "1".equals(connectParam) || "true".equals(connectParam);
+        return connectParam == null || "1".equals(connectParam) || "true".equalsIgnoreCase(connectParam);
     }
 
     private void refreshOfflineProfilesOnUiThread() {
         runOnUiThread(() -> {
-            if (offlinePage != null) {
-                offlinePage.showProfiles(profiles);
+            if (localHub != null) {
+                localHub.showProfiles(profiles);
             }
         });
     }
 
+    private String defaultDeviceLabel() {
+        return DeviceLabelResolver.resolveDefaultDeviceLabel(getContentResolver());
+    }
+
     private String shellInfoJson() {
-        return profiles.buildShellInfoJson(
-            appVersionName(),
-            DeviceLabelResolver.resolveDefaultDeviceLabel(getContentResolver())
-        );
+        return profiles.buildShellInfoJson(appVersionName(), defaultDeviceLabel());
     }
 
     private String appVersionName() {
@@ -726,7 +900,7 @@ public class MainActivity extends BridgeActivity {
             updateManager = null;
         }
         coldSplash.dismiss(false);
-        dismissOfflinePage();
+        dismissLocalHub();
         super.onDestroy();
     }
 
@@ -738,92 +912,121 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void showOfflinePage(String url, String reason, boolean permissionDenied) {
+    private void showLocalHubWithError(
+        String url,
+        String errorCode,
+        String reason,
+        boolean permissionDenied
+    ) {
         loadTimeout.cancel();
         if (isFinishing() || isDestroyed()) {
             return;
         }
-        if (offlinePage != null && failedUrl != null) {
+        pageLoadFailed = true;
+        sessionLoaded = false;
+        if (localHub != null && failedUrl != null) {
             return;
         }
-        dismissOfflinePage();
-        failedUrl = url;
+        String targetOrigin = (url != null && !url.isEmpty()) ? url : profiles.activeOrigin();
+        failedUrl = targetOrigin;
         localNetworkPermissionDenied = permissionDenied;
-        bridge.getWebView().stopLoading();
-        showPanel(reason, "offline", permissionDenied);
-    }
-
-    private void showPanel(String reason, String mode, boolean permissionDenied) {
-        loadTimeout.cancel();
-        coldSplash.dismiss(false);
-        if (offlinePage != null || isFinishing() || isDestroyed()) {
-            return;
+        if (bridge != null && bridge.getWebView() != null) {
+            bridge.getWebView().stopLoading();
         }
-        bridge.getWebView().setVisibility(View.INVISIBLE);
-        offlinePage = new GateOfflinePage(
-            this,
-            profiles,
-            mode,
+        ServerProfiles.DeviceRecord active = profiles.activeDevice();
+        LocalHubPage.Notice notice = new LocalHubPage.Notice(
+            active != null ? active.id : "",
+            active != null ? active.label : profiles.activeLabel(),
+            targetOrigin,
+            errorCode != null ? errorCode : "device_offline",
             reason,
             permissionDenied,
+            !"webview_update_required".equals(errorCode)
+        );
+        showLocalHub("connections", false, notice);
+    }
+
+    private void showLocalHub(String view, boolean canReturn, LocalHubPage.Notice notice) {
+        loadTimeout.cancel();
+        coldSplash.dismiss(false);
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (bridge != null && bridge.getWebView() != null) {
+            bridge.getWebView().setVisibility(View.INVISIBLE);
+        }
+        if (localHub != null) {
+            localHub.showHub(view, canReturn, notice);
+            return;
+        }
+        localHub = new LocalHubPage(
+            this,
+            profiles,
+            view,
+            canReturn,
+            notice,
             appVersionName(),
-            this::panelAction
+            defaultDeviceLabel(),
+            () -> {
+                AppUpdateManager manager = ensureUpdateManager();
+                return manager != null ? manager.getStateJson() : null;
+            },
+            this::hubAction
         );
         ViewGroup content = findViewById(android.R.id.content);
         content.addView(
-            offlinePage,
+            localHub,
             new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         );
     }
 
-    private void dismissOfflinePage() {
-        if (offlinePage == null) {
+    private void dismissLocalHub() {
+        if (localHub == null) {
             return;
         }
         if (connectionController != null) {
             connectionController.cancelPendingPanelRequests();
         }
-        ((ViewGroup) offlinePage.getParent()).removeView(offlinePage);
-        offlinePage.destroy();
-        offlinePage = null;
+        if (localHub.getParent() instanceof ViewGroup parent) {
+            parent.removeView(localHub);
+        }
+        localHub.destroy();
+        localHub = null;
         failedUrl = null;
-        bridge.getWebView().setVisibility(View.VISIBLE);
+        if (bridge != null && bridge.getWebView() != null) {
+            bridge.getWebView().setVisibility(View.VISIBLE);
+        }
     }
 
-    private void retryActiveDevice() {
-        if (offlinePage == null || isFinishing() || isDestroyed()) {
+    private void retryHubDevice(String requestedDeviceId) {
+        if (localHub == null || isFinishing() || isDestroyed()) {
             return;
         }
-        if (localNetworkPermissionDenied && needsLocalNetworkPermission(gateOrigin)) {
-            localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK);
+        LocalHubPage.Notice notice = localHub.currentNotice();
+        String candidateId = (requestedDeviceId != null && !requestedDeviceId.trim().isEmpty())
+            ? requestedDeviceId.trim()
+            : (notice != null && notice.deviceId != null && !notice.deviceId.isEmpty()
+                ? notice.deviceId
+                : profiles.activeDeviceId());
+        ServerProfiles.DeviceRecord target = profiles.findDeviceByIdOrInstance(candidateId);
+        if (target == null) {
             return;
         }
-        String retryUrl = failedUrl != null ? failedUrl : profiles.activeEntryUrl();
-        dismissOfflinePage();
-        if (!networkReady) {
-            recreate();
-            return;
-        }
-        lastRootBackAt = -1;
-        WebView webView = bridge.getWebView();
-        loadTimeout.start(retryUrl);
-        if (retryUrl.equals(webView.getUrl())) {
-            webView.reload();
-        } else {
-            webView.loadUrl(retryUrl);
-        }
+        connectionController.connectDevice(target.id, null, true);
     }
 
     private void reloadActiveDevicePage() {
         if (isFinishing() || isDestroyed()) {
             return;
         }
-        dismissOfflinePage();
+        dismissLocalHub();
         if (!networkReady) {
-            recreate();
+            startServer();
             return;
         }
         lastRootBackAt = -1;
+        pageLoadFailed = false;
+        sessionLoaded = false;
         WebView webView = bridge.getWebView();
         webView.clearCache(true);
         String target = webView.getUrl();
@@ -837,26 +1040,23 @@ public class MainActivity extends BridgeActivity {
         webView.reload();
     }
 
-    private void panelAction(String action, Uri url) {
-        if (offlinePage == null || isFinishing() || isDestroyed() || action == null) {
+    private void hubAction(String action, Uri url) {
+        if (localHub == null || isFinishing() || isDestroyed() || action == null) {
             return;
         }
         switch (action) {
-            case "/retry" -> {
-                if (failedUrl != null) {
-                    retryActiveDevice();
+            case "/close" -> {
+                if (localHub.canReturn()) {
+                    lastRootBackAt = -1;
+                    dismissLocalHub();
                 }
             }
+            case "/retry" -> retryHubDevice(url.getQueryParameter("id"));
             case "/refresh" -> {
-                if (failedUrl != null) {
-                    retryActiveDevice();
+                if (failedUrl != null || !sessionLoaded || !networkReady || localHub.currentNotice() != null) {
+                    retryHubDevice(null);
                 } else {
                     reloadActiveDevicePage();
-                }
-            }
-            case "/cancel" -> {
-                if (failedUrl == null) {
-                    dismissOfflinePage();
                 }
             }
             case "/add-device" -> {
@@ -868,7 +1068,7 @@ public class MainActivity extends BridgeActivity {
                 );
                 Map<String, Object> result = SimpleJson.parseObject(response);
                 if (result != null && Boolean.FALSE.equals(result.get("ok"))) {
-                    offlinePage.showInvalidDeviceAddress("missing_instance_id".equals(result.get("error")));
+                    localHub.showInvalidDeviceAddress("missing_instance_id".equals(result.get("error")));
                 }
             }
             case "/connect-device" -> connectionController.connectDevice(
@@ -879,21 +1079,63 @@ public class MainActivity extends BridgeActivity {
             );
             case "/rename-device" -> {
                 if (profiles.renameDevice(url.getQueryParameter("id"), url.getQueryParameter("label"))) {
-                    offlinePage.showProfiles(profiles);
+                    localHub.showProfiles(profiles);
                 }
             }
             case "/delete-device" -> {
                 if (profiles.removeDevice(url.getQueryParameter("id")) == null) {
-                    offlinePage.showProfiles(profiles);
+                    localHub.showProfiles(profiles);
                 }
             }
             case "/delete-endpoint" -> {
                 if (profiles.removeDeviceEndpoint(
                     url.getQueryParameter("id"), url.getQueryParameter("endpointId")
                 ) == null) {
-                    offlinePage.showProfiles(profiles);
+                    localHub.showProfiles(profiles);
                 }
             }
+            case "/save-preferences" -> {
+                String theme = url.getQueryParameter("theme");
+                String language = url.getQueryParameter("language");
+                String locale = ServerProfiles.resolveLocaleForLanguage(
+                    language, url.getQueryParameter("locale")
+                );
+                boolean autoReadAloud = parseBoolParam(url.getQueryParameter("autoReadAloud"));
+                String deviceLabel = url.getQueryParameter("deviceLabel");
+                profiles.syncClientPreferences(theme, language, locale, autoReadAloud, deviceLabel);
+                applySystemBarAppearance(profiles.theme());
+                if (localHub != null) {
+                    localHub.applyClientPreferences(profiles);
+                }
+                dispatchClientPreferencesChangedToWebView();
+            }
+            case "/update-check" -> {
+                AppUpdateManager manager = ensureUpdateManager();
+                if (manager != null) {
+                    localHub.updateAppUpdateState(manager.checkForUpdate(true));
+                }
+            }
+            case "/update-download" -> {
+                AppUpdateManager manager = ensureUpdateManager();
+                if (manager != null) {
+                    localHub.updateAppUpdateState(manager.downloadUpdate());
+                }
+            }
+            case "/update-cancel" -> {
+                AppUpdateManager manager = ensureUpdateManager();
+                if (manager != null) {
+                    localHub.updateAppUpdateState(manager.cancelDownload());
+                }
+            }
+            case "/update-install" -> {
+                AppUpdateManager manager = ensureUpdateManager();
+                if (manager != null) {
+                    localHub.updateAppUpdateState(manager.installUpdate());
+                }
+            }
+            case "/open-github" -> openExternal(
+                Uri.parse("https://github.com/" + GitHubReleaseUpdateChecker.GITHUB_REPO)
+            );
             default -> {}
         }
     }
@@ -904,22 +1146,24 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         WebView webView = bridge.getWebView();
-        if (offlinePage != null) {
+        if (localHub != null) {
             if (backInProgress) {
                 return;
             }
             backInProgress = true;
-            offlinePage.handleBack(consumed -> {
+            boolean canReturn = localHub.canReturn();
+            localHub.handleBack(consumed -> {
                 backInProgress = false;
-                if (isFinishing() || isDestroyed() || offlinePage == null) {
+                if (isFinishing() || isDestroyed() || localHub == null) {
                     return;
                 }
                 if (consumed) {
                     lastRootBackAt = -1;
-                } else if (failedUrl == null) {
-                    dismissOfflinePage();
+                } else if (canReturn) {
+                    lastRootBackAt = -1;
+                    dismissLocalHub();
                 } else {
-                    backFromOfflinePage(webView);
+                    handleRootBack();
                 }
             });
             return;
@@ -930,7 +1174,7 @@ public class MainActivity extends BridgeActivity {
         backInProgress = true;
         webView.evaluateJavascript(HANDLE_BACK, result -> {
             backInProgress = false;
-            if (isFinishing() || isDestroyed() || offlinePage != null) {
+            if (isFinishing() || isDestroyed() || localHub != null) {
                 return;
             }
             if ("true".equals(result)) {
@@ -942,24 +1186,6 @@ public class MainActivity extends BridgeActivity {
                 handleRootBack();
             }
         });
-    }
-
-    private void backFromOfflinePage(WebView webView) {
-        WebHistoryItem current = webView.copyBackForwardList().getCurrentItem();
-        if (current != null
-            && !failedUrl.equals(current.getUrl())
-            && !failedUrl.equals(current.getOriginalUrl())) {
-            dismissOfflinePage();
-            lastRootBackAt = -1;
-            loadTimeout.start(current.getUrl());
-            webView.loadUrl(current.getUrl());
-        } else if (webView.canGoBack()) {
-            dismissOfflinePage();
-            lastRootBackAt = -1;
-            webView.goBack();
-        } else {
-            handleRootBack();
-        }
     }
 
     private void handleRootBack() {

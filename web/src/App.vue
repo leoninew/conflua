@@ -2,16 +2,8 @@
   <div class="app-shell">
     <header class="app-header" :class="{ 'is-settings-header': isSecondaryHeader }">
       <template v-if="isSecondaryHeader">
-        <img
-          v-if="isConnectionsRootHeader"
-          class="brand-mark app-settings-brand-mark"
-          :src="brandIconUrl"
-          alt=""
-          width="28"
-          height="28"
-        />
         <h1 class="app-settings-title">
-          {{ isConnectionsRoute ? t("peers.connectionsTitle") : t("settings.title") }}
+          {{ secondaryHeaderTitle }}
         </h1>
         <template v-if="isSettingsRoute && activeDeviceName">
           <span class="app-header-slash" aria-hidden="true">/</span>
@@ -34,7 +26,14 @@
           <AppIcon name="arrow-left" />
           <span>{{ t("settings.back") }}</span>
         </button>
-        <AppMenu v-else-if="showAppMenu" :session-ready="canRunWorkspaceSession" :mobile="mobile" />
+        <template v-else>
+          <RemoteInstanceButton
+            v-if="isPairingRoute && showRemoteHostButton"
+            header-icon
+            :session-ready="canRunWorkspaceSession"
+          />
+          <AppMenu v-if="showAppMenu" :session-ready="canRunWorkspaceSession" :mobile="mobile" />
+        </template>
       </template>
       <template v-else>
         <RouterLink
@@ -181,6 +180,7 @@
     getAndroidShellInfo,
     isAndroidShell,
     notifyAndroidAppReady,
+    onAndroidClientPreferencesChanged,
   } from "@/services/capacitorShell";
   import { syncCurrentClientPreferencesToAndroid } from "@/services/clientPreferences";
   import { useBackHandler } from "@/services/mobileBack";
@@ -243,17 +243,31 @@
   const isRemoteRoute = computed(
     () => currentRoute.name === "remote-picker" || currentRoute.name === "remote-pair",
   );
+  const isPairingRoute = computed(() => currentRoute.name === "remote-pair");
   const isSettingsRoute = computed(() => currentRoute.name === "preferences");
   const isConnectionsRoute = computed(() => currentRoute.name === "connections");
   const isClientSettingsRoute = computed(() => currentRoute.name === "client-settings");
   const isSecondaryHeader = computed(
-    () => isSettingsRoute.value || isConnectionsRoute.value || isClientSettingsRoute.value,
+    () =>
+      isSettingsRoute.value ||
+      isConnectionsRoute.value ||
+      isClientSettingsRoute.value ||
+      isPairingRoute.value,
   );
+  const secondaryHeaderTitle = computed(() => {
+    if (isConnectionsRoute.value) {
+      return t("peers.connectionsTitle");
+    }
+    if (isPairingRoute.value) {
+      return t("remote.pairingTitle");
+    }
+    return t("settings.title");
+  });
   const showSecondaryBackButton = computed(
-    () => !isConnectionsRoute.value || canRunWorkspaceSession.value,
-  );
-  const isConnectionsRootHeader = computed(
-    () => isConnectionsRoute.value && !canRunWorkspaceSession.value,
+    () =>
+      isSettingsRoute.value ||
+      isClientSettingsRoute.value ||
+      (isConnectionsRoute.value && canRunWorkspaceSession.value),
   );
   const mobileClient = computed(() => !desktopShell.value && (isAndroidShell() || mobile.value));
   const mobileWebSplash = ref(claimMobileWebColdSplash());
@@ -261,6 +275,7 @@
   let mobileWebSplashTimer: ReturnType<typeof setTimeout> | undefined;
   let mobileWebSplashFadeTimer: ReturnType<typeof setTimeout> | undefined;
   let mobileWebSplashSafetyTimer: ReturnType<typeof setTimeout> | undefined;
+  let stopAndroidPreferencesListener: (() => void) | undefined;
   const showRoomNavigation = computed(
     () =>
       canRunWorkspaceSession.value &&
@@ -448,6 +463,9 @@
     initAppUpdate();
     syncCurrentClientPreferencesToAndroid();
     migrateLegacyKnownInstancesToAndroid();
+    stopAndroidPreferencesListener = onAndroidClientPreferencesChanged((detail) => {
+      preferences.applyAndroidClientPreferences(detail);
+    });
     mounted.value = true;
 
     const splashStartedAt = Date.now();
@@ -466,6 +484,8 @@
   onScopeDispose(() => {
     mobileQuery.removeEventListener("change", syncMobileViewport);
     window.removeEventListener("pywebviewready", updateDesktopShell);
+    stopAndroidPreferencesListener?.();
+    stopAndroidPreferencesListener = undefined;
     if (mobileWebSplashTimer !== undefined) {
       clearTimeout(mobileWebSplashTimer);
     }
@@ -578,12 +598,6 @@
   .app-settings-back :deep(svg) {
     width: 16px;
     height: 16px;
-  }
-  .app-settings-brand-mark {
-    flex: none;
-    width: 28px;
-    height: 28px;
-    border-radius: 6px;
   }
   .app-settings-title {
     flex: none;

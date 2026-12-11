@@ -281,3 +281,33 @@ export function writeClientDeviceLabelPreference(value: string): string | null {
   });
   return normalized;
 }
+
+export function applyAndroidClientPreferencesSnapshot(prefs: {
+  theme: ThemePreference;
+  language: LanguagePreference;
+  locale?: ResolvedLanguage;
+  autoReadAloud: boolean;
+  deviceLabel: string;
+}): {
+  theme: ThemePreference;
+  language: LanguagePreference;
+  resolvedLanguage: ResolvedLanguage;
+  autoReadAloud: boolean;
+  deviceLabel: string | null;
+} {
+  writeStoredClientTheme(prefs.theme);
+  writeStoredClientLanguage(prefs.language);
+  writeStoredAutoRead(Boolean(prefs.autoReadAloud));
+  const deviceLabel = writeStoredDeviceLabel(prefs.deviceLabel);
+  const resolvedLanguage =
+    prefs.language === "system" && isResolvedLanguage(prefs.locale)
+      ? prefs.locale
+      : resolveLanguagePreference(prefs.language);
+  return {
+    theme: prefs.theme,
+    language: prefs.language,
+    resolvedLanguage,
+    autoReadAloud: Boolean(prefs.autoReadAloud),
+    deviceLabel,
+  };
+}

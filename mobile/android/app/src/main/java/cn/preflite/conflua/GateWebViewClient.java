@@ -12,14 +12,17 @@ import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeWebViewClient;
 import java.io.ByteArrayInputStream;
 import java.util.Collections;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 final class GateWebViewClient extends BridgeWebViewClient {
 
+    interface ErrorListener {
+        void onError(String url, String errorCode, String reason);
+    }
+
     private final String gateOrigin;
     private final Consumer<Uri> openExternal;
-    private final BiConsumer<String, String> showOffline;
+    private final ErrorListener errorListener;
     private final Consumer<String> onPageStartedCallback;
     private final Consumer<String> onPageFinishedCallback;
     private String pendingPageUrl;
@@ -28,14 +31,14 @@ final class GateWebViewClient extends BridgeWebViewClient {
         Bridge bridge,
         String gateOrigin,
         Consumer<Uri> openExternal,
-        BiConsumer<String, String> showOffline,
+        ErrorListener errorListener,
         Consumer<String> onPageStartedCallback,
         Consumer<String> onPageFinishedCallback
     ) {
         super(bridge);
         this.gateOrigin = gateOrigin;
         this.openExternal = openExternal;
-        this.showOffline = showOffline;
+        this.errorListener = errorListener;
         this.onPageStartedCallback = onPageStartedCallback;
         this.onPageFinishedCallback = onPageFinishedCallback;
     }
@@ -89,7 +92,7 @@ final class GateWebViewClient extends BridgeWebViewClient {
         super.onReceivedError(view, request, error);
         if (request.isForMainFrame()) {
             String reason = view.getContext().getString(R.string.gate_network_error, error.getDescription());
-            showGateError(request.getUrl().toString(), reason);
+            showGateError(request.getUrl().toString(), "network_error", reason);
         }
     }
 
@@ -98,7 +101,7 @@ final class GateWebViewClient extends BridgeWebViewClient {
         super.onReceivedHttpError(view, request, response);
         if (request.isForMainFrame()) {
             String reason = view.getContext().getString(R.string.gate_http_error, response.getStatusCode());
-            showGateError(request.getUrl().toString(), reason);
+            showGateError(request.getUrl().toString(), "http_error", reason);
         }
     }
 
@@ -107,13 +110,13 @@ final class GateWebViewClient extends BridgeWebViewClient {
         handler.cancel();
         String url = error.getUrl();
         if (url != null && url.equals(pendingPageUrl)) {
-            showGateError(url, view.getContext().getString(R.string.gate_certificate_error));
+            showGateError(url, "ssl_error", view.getContext().getString(R.string.gate_certificate_error));
         }
     }
 
-    private void showGateError(String url, String reason) {
+    private void showGateError(String url, String errorCode, String reason) {
         if (GateUrlPolicy.classify(url, gateOrigin) == GateUrlPolicy.Navigation.GATE) {
-            showOffline.accept(url, reason);
+            errorListener.onError(url, errorCode, reason);
         }
     }
 }

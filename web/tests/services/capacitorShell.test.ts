@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { computed } from "vue";
 
 import {
+  ANDROID_CLIENT_PREFERENCES_CHANGED_EVENT,
   ANDROID_DEVICE_ACTION_RESULT_EVENT,
   addAndroidDeviceAddress,
   canManageAndroidDevices,
+  canOpenAndroidLocalHub,
   canSyncAndroidDeviceEndpointState,
   connectAndroidDevice,
   connectAndroidDeviceEndpoint,
@@ -12,7 +14,12 @@ import {
   getAndroidShellInfo,
   isAndroidShell,
   notifyAndroidAppReady,
+  onAndroidClientPreferencesChanged,
   onAndroidDeviceActionResult,
+  openAndroidClientSettings,
+  openAndroidConnections,
+  openAndroidConnectionsWithNotice,
+  parseAndroidClientPreferencesChanged,
   parseAndroidDeviceActionResult,
   reloadAndroidActiveDevice,
   removeAndroidDevice,
@@ -347,5 +354,87 @@ describe("Android shell bridge", () => {
     }
     expect(activeLabel.value).toBe("Updated By Native");
     off();
+  });
+
+  it("exposes V5 local hub bridge methods, falls back safely on V4, and handles preference change events", () => {
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ apiVersion: 4, platform: "android", devices: [] }),
+      },
+    });
+    expect(canOpenAndroidLocalHub()).toBe(false);
+    expect(openAndroidConnections()).toBe(false);
+    expect(openAndroidConnectionsWithNotice("pc-1", "instance_offline", "Offline")).toBe(false);
+    expect(openAndroidClientSettings()).toBe(false);
+
+    const openConnections = vi.fn();
+    const openConnectionsWithNotice = vi.fn();
+    const openClientSettings = vi.fn();
+    const listeners = new Map<string, Set<(event: Event) => void>>();
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ apiVersion: 5, platform: "android", devices: [] }),
+        openConnections,
+        openConnectionsWithNotice,
+        openClientSettings,
+      },
+      addEventListener: (type: string, fn: (event: Event) => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: (event: Event) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    });
+
+    expect(canOpenAndroidLocalHub()).toBe(true);
+    expect(openAndroidConnections()).toBe(true);
+    expect(openConnections).toHaveBeenCalledTimes(1);
+    expect(openAndroidConnectionsWithNotice("pc-1", "instance_offline", "PC offline")).toBe(true);
+    expect(openConnectionsWithNotice).toHaveBeenCalledWith(
+      "pc-1",
+      "instance_offline",
+      "PC offline",
+    );
+    expect(openAndroidClientSettings()).toBe(true);
+    expect(openClientSettings).toHaveBeenCalledTimes(1);
+
+    const received: unknown[] = [];
+    const off = onAndroidClientPreferencesChanged((detail) => received.push(detail));
+    const payload = {
+      theme: "dark" as const,
+      language: "en" as const,
+      locale: "en" as const,
+      autoReadAloud: true,
+      deviceLabel: "  Pixel Fold  ",
+    };
+    for (const fn of listeners.get(ANDROID_CLIENT_PREFERENCES_CHANGED_EVENT) ?? []) {
+      fn({ detail: JSON.stringify(payload) } as CustomEvent);
+    }
+    expect(received).toEqual([
+      {
+        theme: "dark",
+        language: "en",
+        locale: "en",
+        autoReadAloud: true,
+        deviceLabel: "Pixel Fold",
+      },
+    ]);
+    expect(parseAndroidClientPreferencesChanged(null)).toBeNull();
+    off();
+    expect(listeners.get(ANDROID_CLIENT_PREFERENCES_CHANGED_EVENT)?.size).toBe(0);
+
+    // Desktop pywebview ignores V5 Android local hub hooks
+    vi.stubGlobal("window", {
+      pywebview: {},
+      __confluaAndroidShell: {
+        openConnections,
+        openConnectionsWithNotice,
+        openClientSettings,
+      },
+    });
+    expect(canOpenAndroidLocalHub()).toBe(false);
+    expect(openAndroidConnections()).toBe(false);
   });
 });

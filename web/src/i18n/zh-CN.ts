@@ -46,6 +46,7 @@ export default {
     missingInstanceId: "请粘贴目标设备「设置 → 连接」复制的完整访问地址（需包含 ?instance=...）。",
     addedOffline: "已添加设备，当前离线。目标上线后点击即可连接。",
     deviceOffline: "目标设备当前离线，请确认设备在线后重试。",
+    connectionErrorDevice: "{device}：{reason}",
     channel: {
       lan: "局域网",
       gate: "公网",
@@ -756,6 +757,7 @@ export default {
     pairing_rate_limited: "配对请求过于频繁，请稍后再试。",
     instance_offline: "目标设备当前离线。",
     upstream_timeout: "目标设备响应超时。",
+    network_error: "网络连接失败，请检查网络后重试。",
     invalid_peer_origin:
       "LAN 请填写私网、回环或 .local 地址，Gate 请填写 HTTPS 地址。地址不能包含路径、查询参数或凭据。",
     invalid_peer_instance: "实例 ID 须为 4 至 32 位，由英文字母、数字、短横线或下划线组成。",

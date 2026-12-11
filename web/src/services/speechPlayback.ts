@@ -212,6 +212,14 @@ export function setAutoReadEnabled(enabled: boolean): void {
   }
 }
 
+export function syncAutoReadPreference(enabled: boolean): void {
+  const next = Boolean(enabled);
+  autoReadEnabled.value = next;
+  if (!next) {
+    stopSpeech();
+  }
+}
+
 export function enqueueMessageSpeech(
   messageId: string,
   content: string,

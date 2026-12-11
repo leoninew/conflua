@@ -1,0 +1,107 @@
+import axios from "axios";
+import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from "axios";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  formatConnectionErrorBannerText,
+  probeGateConnectionRetry,
+  resolveFailedGateDeviceLabel,
+  resolveSupportedConnectionErrorCode,
+} from "@/domains/remote/connectionsError";
+import { createAppI18n } from "@/i18n";
+import { apiClient } from "@/services/api";
+
+const adapterMock = vi.fn();
+let originalAdapter: typeof apiClient.defaults.adapter;
+
+function mockResponse<T>(
+  data: T,
+  status = 200,
+  headers: Record<string, string> = { "content-type": "application/json" },
+): AxiosResponse<T> {
+  return {
+    config: {} as InternalAxiosRequestConfig,
+    data,
+    headers,
+    status,
+    statusText: "",
+  };
+}
+
+describe("connectionsError", () => {
+  beforeEach(() => {
+    adapterMock.mockReset();
+    originalAdapter = apiClient.defaults.adapter;
+    apiClient.defaults.adapter = adapterMock as AxiosAdapter;
+  });
+
+  afterEach(() => {
+    apiClient.defaults.adapter = originalAdapter;
+  });
+
+  it("recognizes supported error codes and formats device-aware messages", () => {
+    const zh = createAppI18n("zh-CN");
+    const t = (key: string, params?: Record<string, string | number>) =>
+      zh.global.t(key, params ?? {});
+
+    for (const code of [
+      "invalid_instance_routing",
+      "instance_offline",
+      "instance_not_found",
+      "upstream_timeout",
+      "network_error",
+    ]) {
+      expect(resolveSupportedConnectionErrorCode(code, undefined)).toBe(code);
+    }
+    expect(resolveSupportedConnectionErrorCode("unknown_code", undefined)).toBeUndefined();
+    expect(resolveSupportedConnectionErrorCode(undefined, "upstream_timeout")).toBe(
+      "upstream_timeout",
+    );
+
+    const label = resolveFailedGateDeviceLabel("pc-home-01", [
+      { instanceId: "pc-home-01", label: "Studio Mac", lastUsedAt: "2026-12-11T00:00:00Z" },
+    ]);
+    expect(label).toBe("Studio Mac");
+
+    expect(formatConnectionErrorBannerText(t, "instance_offline", label)).toContain("Studio Mac");
+    expect(formatConnectionErrorBannerText(t, "instance_not_found", label)).toContain("Studio Mac");
+    expect(formatConnectionErrorBannerText(t, "upstream_timeout", label)).toContain("Studio Mac");
+    expect(formatConnectionErrorBannerText(t, "network_error", label)).toContain("Studio Mac");
+    expect(formatConnectionErrorBannerText(t, "invalid_instance_routing", label)).toBe(
+      zh.global.t("errors.invalid_instance_routing"),
+    );
+  });
+
+  it("probes Gate connection retry outcomes cleanly", async () => {
+    adapterMock.mockResolvedValueOnce(
+      mockResponse({ state: "authorized", instanceId: "pc-home-01" }),
+    );
+    await expect(probeGateConnectionRetry("pc-home-01")).resolves.toEqual({
+      outcome: "authorized",
+    });
+
+    adapterMock.mockResolvedValueOnce(mockResponse({ state: "offline", instanceId: "pc-home-01" }));
+    await expect(probeGateConnectionRetry("pc-home-01")).resolves.toEqual({
+      outcome: "failed",
+      errorCode: "instance_offline",
+    });
+
+    const notFoundResp = mockResponse(
+      { code: "instance_not_found", error: "Missing", requestId: "req-404" },
+      404,
+    );
+    adapterMock.mockRejectedValueOnce(
+      new axios.AxiosError("Not Found", undefined, notFoundResp.config, undefined, notFoundResp),
+    );
+    await expect(probeGateConnectionRetry("pc-home-01")).resolves.toEqual({
+      outcome: "failed",
+      errorCode: "instance_not_found",
+    });
+
+    adapterMock.mockRejectedValueOnce(new axios.AxiosError("Network Error", "ERR_NETWORK"));
+    await expect(probeGateConnectionRetry("pc-home-01")).resolves.toEqual({
+      outcome: "failed",
+      errorCode: "network_error",
+    });
+  });
+});

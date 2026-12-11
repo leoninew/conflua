@@ -72,26 +72,22 @@
             </span>
           </MenubarItem>
           <MenubarItem
-            v-for="device in aggregatedDevices"
-            :key="device.id"
+            v-for="target in targets"
+            :key="target.targetId"
             class="room-menu-action peer-menu-choice"
-            :aria-current="device.isCurrent || undefined"
-            :title="device.addressSummary"
-            @select="connect(device)"
+            :aria-current="activePeer?.targetId === target.targetId || undefined"
+            :title="formatTargetAddress(target)"
+            @select="connect(target)"
           >
             <AppIcon name="monitor-cloud" />
-            <span class="remote-instance-id">{{ device.label }}</span>
-            <span class="peer-menu-badges">
-              <span
-                v-for="mode in device.modes"
-                :key="mode"
-                class="remote-mode-badge"
-                :class="{ 'is-active-channel': device.activeEndpoint?.mode === mode }"
-                >{{ t(`peers.channel.${mode}`) }}</span
-              >
-            </span>
+            <span class="remote-instance-id">{{ target.label }}</span>
+            <span
+              class="remote-mode-badge"
+              :class="{ 'is-active-channel': activePeer?.targetId === target.targetId }"
+              >{{ t(`peers.channel.${target.mode}`) }}</span
+            >
             <span class="peer-menu-check" aria-hidden="true">
-              <AppIcon v-if="device.isCurrent" name="check" />
+              <AppIcon v-if="activePeer?.targetId === target.targetId" name="check" />
             </span>
           </MenubarItem>
           <MenubarSeparator class="peer-menu-separator" />
@@ -124,11 +120,7 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
-  import {
-    aggregatePeerDevices,
-    probePreferredPeerTarget,
-    type AggregatedPeerDevice,
-  } from "@/domains/remote/deviceDirectory";
+  import { formatEndpointTitle } from "@/domains/settings/unifiedDeviceTypes";
   import { describeApiError } from "@/services/api";
   import { activePeer, syncActiveDesktopPeer } from "@/services/remoteContext";
   import {
@@ -146,9 +138,6 @@
   const { localLabel, managing, openPairing, select } = useDesktopPeerSwitcher();
   const toasts = useToastsStore();
   const targets = ref<RemotePeerTargetView[]>([]);
-  const aggregatedDevices = computed(() =>
-    aggregatePeerDevices(targets.value, activePeer.value?.targetId),
-  );
   const connecting = ref(false);
   const localDisplayName = computed(() => localLabel.value || t("peers.local"));
   const activeDisplayName = computed(() => activePeer.value?.label ?? localDisplayName.value);
@@ -219,32 +208,34 @@
     void router.push({ name: "connections" });
   }
 
-  async function connect(device: AggregatedPeerDevice) {
+  function formatTargetAddress(target: RemotePeerTargetView): string {
+    return formatEndpointTitle(target.baseUrl, target.mode, target.instanceId);
+  }
+
+  async function connect(target: RemotePeerTargetView) {
     if (connecting.value) {
       return;
     }
     connecting.value = true;
     const { signal } = controller;
     try {
-      const outcome = await probePreferredPeerTarget(device.endpoints, checkPeerAccess, signal);
+      const { state, target: verified } = await checkPeerAccess(target.targetId, signal);
       if (signal.aborted) {
         return;
       }
-      if (!outcome.preferred) {
-        const allErrored =
-          outcome.results.length > 0 && outcome.results.every((item) => item.state === "error");
-        if (allErrored && outcome.firstError) {
-          toasts.error(describeApiError(outcome.firstError, "peers.failed"));
-        } else {
-          toasts.error({ key: "remote.offlineNotice", params: { instanceId: device.label } });
-        }
+      if (state === "offline") {
+        toasts.error({ key: "remote.offlineNotice", params: { instanceId: target.label } });
         return;
       }
       emit("select");
-      if (outcome.preferred.state === "authorized") {
-        select(outcome.preferred.endpoint);
+      if (state === "authorized") {
+        select(verified);
       } else {
-        openPairing(outcome.preferred.endpoint, false);
+        openPairing(verified, false);
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        toasts.error(describeApiError(error, "peers.failed"));
       }
     } finally {
       connecting.value = false;

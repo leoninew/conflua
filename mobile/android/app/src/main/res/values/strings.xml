@@ -7,14 +7,14 @@
     <string name="press_back_to_exit">再按一次退出 Conflua</string>
     <string name="no_external_browser">找不到可以打开此链接的浏览器</string>
     <string name="gate_network_error">网络连接失败（%1$s）</string>
-    <string name="gate_http_error">网关返回 HTTP %1$d，暂时无法加载页面。</string>
-    <string name="webview_update_required">请更新 Android System WebView 后重试，以便安全连接此网关。</string>
-    <string name="webview_policy_failed">无法启用此网关的网络访问策略，请重试。</string>
-    <string name="local_network_permission_required">连接局域网网关需要本地网络权限。请授权后重试。</string>
-    <string name="gate_certificate_error">公网网关的 HTTPS 证书无法验证。</string>
-    <string name="gate_timeout_error">连接网关超时，请检查网络或切换其他网关。</string>
-    <string name="gateway_probe_timeout">目标网关连接超时，已停留在当前网关。</string>
-    <string name="gateway_probe_http_error">目标网关返回 HTTP %1$d，无法切换。</string>
-    <string name="gateway_probe_ssl_error">目标网关的 HTTPS 证书无法验证，无法切换。</string>
-    <string name="gateway_probe_unreachable">目标网关不可达，请检查网络或地址后重试。</string>
+    <string name="gate_http_error">设备返回 HTTP %1$d，暂时无法加载页面。</string>
+    <string name="webview_update_required">请更新 Android System WebView 后重试，以便安全连接此设备。</string>
+    <string name="webview_policy_failed">无法启用此设备的网络访问策略，请重试。</string>
+    <string name="local_network_permission_required">连接局域网设备需要本地网络权限。请授权后重试。</string>
+    <string name="gate_certificate_error">设备的 HTTPS 证书无法验证。</string>
+    <string name="gate_timeout_error">连接设备超时，请检查网络或切换其他设备。</string>
+    <string name="gateway_probe_timeout">目标设备连接超时，请检查网络后重试。</string>
+    <string name="gateway_probe_http_error">目标设备返回 HTTP %1$d，无法连接。</string>
+    <string name="gateway_probe_ssl_error">目标设备的 HTTPS 证书无法验证，无法连接。</string>
+    <string name="gateway_probe_unreachable">目标设备不可达，请检查网络或地址后重试。</string>
 </resources>

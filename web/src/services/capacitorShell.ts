@@ -52,7 +52,16 @@ export interface AndroidShellInfo {
 }
 
 export const ANDROID_DEVICE_ACTION_RESULT_EVENT = "conflua-device-action-result";
+export const ANDROID_CLIENT_PREFERENCES_CHANGED_EVENT = "conflua-client-preferences-changed";
 export const ANDROID_SPEECH_STATE_EVENT = "conflua-tts-state";
+
+export interface AndroidClientPreferencesChangedDetail {
+  theme: ThemePreference;
+  language: LanguagePreference;
+  locale: ResolvedLanguage;
+  autoReadAloud: boolean;
+  deviceLabel: string;
+}
 
 export type AndroidSpeechState = "start" | "done" | "error" | "stopped";
 
@@ -113,6 +122,9 @@ interface AndroidShellBridge {
     authState: string,
   ) => string | AndroidDeviceActionResult;
   reloadActiveDevice?: () => void;
+  openConnections?: () => void;
+  openConnectionsWithNotice?: (deviceId: string, errorCode: string, message: string) => void;
+  openClientSettings?: () => void;
   syncAppearance?: (theme: ThemePreference, locale: ResolvedLanguage) => void;
   syncClientPreferences?: (
     theme: ThemePreference,
@@ -380,6 +392,134 @@ export function onAndroidDeviceActionResult(
   return () => {
     window.removeEventListener(ANDROID_DEVICE_ACTION_RESULT_EVENT, handler);
   };
+}
+
+function detectDefaultLocaleFallback(): ResolvedLanguage {
+  try {
+    const primary =
+      Array.isArray(window?.navigator?.languages) && window.navigator.languages.length > 0
+        ? window.navigator.languages[0]
+        : window?.navigator?.language;
+    if (typeof primary === "string" && /^zh\b/i.test(primary.trim())) {
+      return "zh-CN";
+    }
+  } catch {
+    // Ignore restricted navigator access.
+  }
+  return "en";
+}
+
+export function parseAndroidClientPreferencesChanged(
+  rawDetail: unknown,
+): AndroidClientPreferencesChangedDetail | null {
+  let parsed: unknown = rawDetail;
+  if (typeof rawDetail === "string") {
+    try {
+      parsed = JSON.parse(rawDetail) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const body = parsed as Record<string, unknown>;
+  const theme: ThemePreference =
+    body.theme === "light" || body.theme === "dark" || body.theme === "system"
+      ? body.theme
+      : "system";
+  const language: LanguagePreference =
+    body.language === "system" || body.language === "zh-CN" || body.language === "en"
+      ? body.language
+      : "system";
+  const locale: ResolvedLanguage =
+    body.locale === "zh-CN" || body.locale === "en"
+      ? body.locale
+      : language === "zh-CN" || language === "en"
+        ? language
+        : detectDefaultLocaleFallback();
+  const autoReadAloud = body.autoReadAloud === true;
+  const deviceLabel =
+    typeof body.deviceLabel === "string"
+      ? Array.from(body.deviceLabel.trim()).slice(0, 64).join("")
+      : "";
+  return {
+    theme,
+    language,
+    locale,
+    autoReadAloud,
+    deviceLabel,
+  };
+}
+
+export function onAndroidClientPreferencesChanged(
+  listener: (detail: AndroidClientPreferencesChangedDetail) => void,
+): () => void {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+    return () => {};
+  }
+  const handler = (event: Event) => {
+    const customEvent = event as CustomEvent<unknown>;
+    const detail = parseAndroidClientPreferencesChanged(customEvent.detail);
+    if (detail) {
+      bumpAndroidShellRevision();
+      listener(detail);
+    }
+  };
+  window.addEventListener(ANDROID_CLIENT_PREFERENCES_CHANGED_EVENT, handler);
+  return () => {
+    window.removeEventListener(ANDROID_CLIENT_PREFERENCES_CHANGED_EVENT, handler);
+  };
+}
+
+export function canOpenAndroidLocalHub(): boolean {
+  const shell = androidShell();
+  return (
+    typeof shell?.openConnections === "function" && typeof shell?.openClientSettings === "function"
+  );
+}
+
+export function openAndroidConnections(): boolean {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.openConnections !== "function") {
+      return false;
+    }
+    shell.openConnections();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function openAndroidConnectionsWithNotice(
+  deviceId: string,
+  errorCode: string,
+  message: string,
+): boolean {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.openConnectionsWithNotice === "function") {
+      shell.openConnectionsWithNotice(deviceId, errorCode, message);
+      return true;
+    }
+    return openAndroidConnections();
+  } catch {
+    return false;
+  }
+}
+
+export function openAndroidClientSettings(): boolean {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.openClientSettings !== "function") {
+      return false;
+    }
+    shell.openClientSettings();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function getAndroidShellInfo(): AndroidShellInfo | null {

@@ -3,11 +3,12 @@
 `mobile/` 是独立的 Capacitor 9 Android 外壳工程，与 `web/` 依赖解耦：
 
 - 应用标识：`cn.preflite.conflua`（显示名称 `Conflua`）
-- 双模接入支持公网 HTTPS Gate 和局域网 HTTP 直连，面向用户统一抽象为**设备 + 多通道**模型；默认静态资源引导地址（Bootstrap Origin）为 `https://conflua.preflite.cn`。
+- 双模接入支持公网 HTTPS Gate 和局域网 HTTP 直连，面向用户统一抽象为**设备 + 多通道**模型；Android 本地壳内置**唯一「连接管理 + 客户端设置」本地 Hub**（`mobile/www/index.html` / `LocalHubPage`），零设备与离线场景零网络依赖 0ms 打开，远端 WebView 仅加载已确认在线目标设备的聊天室与在线配对页。
 - 前端适配钩子：
   - `web/src/services/pwa.ts` 通过 `isCapacitorNative()` 识别原生壳并跳过浏览器 `/sw.js` 注册；
-  - `window.__confluaAndroidShell`（纯 V4 统一设备与多通道契约，零历史 V3 网关兼容字段，启动时保留一次性旧 SharedPreferences 迁移）提供以下桥接能力：
-    - `getShellInfo()`：返回 JSON 字符串，包含 `apiVersion: 4`、`platform: "android"`、`appVersion`、`deviceLabel`（默认 `Conflua Android from <设备名>`）、`defaultBootstrapOrigin`（默认 `https://conflua.preflite.cn`）、`activeDeviceId`、`activeEndpointId`、`devices`（按 `instanceId` 聚合的多通道设备列表，每台设备含 `endpoints[]` 与持久化 `authState`）、`deviceCount`、`clientPreferences`（跨源本地偏好同步快照）与 `canScanQr: false`；
+  - `window.__confluaAndroidShell`（V5 统一设备、本地 Hub 与多通道契约，向后兼容 V4 方法，启动时保留一次性旧 SharedPreferences 迁移）提供以下桥接能力：
+    - `getShellInfo()`：返回 JSON 字符串，包含 `apiVersion: 5`、`platform: "android"`、`appVersion`、`deviceLabel`（默认 `Conflua Android from <设备名>`）、`defaultBootstrapOrigin`（默认 `https://conflua.preflite.cn`）、`activeDeviceId`、`activeEndpointId`、`devices`（按 `instanceId` 聚合的多通道设备列表，每台设备含 `endpoints[]` 与持久化 `authState`）、`deviceCount`、`clientPreferences`（跨源本地偏好同步快照）与 `canScanQr: false`；
+    - 本地 Hub 唤起与偏好回推：`openConnections()`（在聊天室之上叠起唯一本地「连接管理」，返回秒回不重载）、`openConnectionsWithNotice(deviceId, errorCode, message)`（将离线/不存在/超时等无法配对状态统一落回本地「连接管理」并展示顶部错误条与重试）、`openClientSettings()`（叠起本地「客户端设置」）；用户在本地 Hub 修改主题、语言、自动朗读或默认设备名后，原生立即刷新系统栏并通过 `conflua-client-preferences-changed` 事件实时同步底层 WebView；
     - 统一设备管理与智能选路（由独立 `DeviceConnectionController` 承载）：`addDeviceAddress(rawAddress, label, connectNow)`、`connectDevice(deviceId)`、`connectDeviceEndpoint(deviceId, endpointId)`、`renameDevice(deviceId, label)`、`removeDevice(deviceId)`、`removeDeviceEndpoint(deviceId, endpointId)`、`syncDeviceEndpointState(mode, origin, instanceId, remoteLabel, authState)`、`reloadActiveDevice()`。输入地址自动识别 LAN（`http://<私网 IP/主机>[:端口][/static]`）或 Gate（`https://<域名>[:端口][/(remote/pair|static)]?instance=<id>`，纯 HTTPS 无 `instance` 返回 `missing_instance_id`）；添加后立即持久化设备（即使当前离线或未配对也不丢失），并行探测各通道后按 `LAN(已授权) > Gate(已授权) > LAN(在线) > Gate(在线)` 选路，并通过 `conflua-device-action-result` 事件异步回传结果（含 `requestId`、`action`、`ok`、`reachable`、`sameOrigin`、`error`、`message`、`device`、`endpoint` 与最新 `shellInfo`）；
     - 客户端偏好与生命周期同步：`syncAppearance(theme, locale)`、`syncClientPreferences(theme, language, locale, autoReadAloud, deviceLabel)`（跨源持久化客户端主题、语言、自动朗读与默认设备名，同步到原生离线页及系统状态栏/导航栏）与 `notifyAppReady()`（通知原生壳首屏就绪并收起冷启动开屏页）；
     - 本地语音朗读：`speakText(utteranceId, text, lang)` / `stopSpeaking()`（按需懒初始化系统 `android.speech.tts.TextToSpeech` 朗读文本并停止播报，状态通过 `conflua-tts-state` 事件异步回传前端）；
@@ -25,12 +26,15 @@
 
 ## 启动流程、连接管理与客户端设置
 
-1. **冷启动直达上次设备（零设备落连接管理）**：升级后原生壳自动迁移旧版 LAN 网关记录，Web 首屏也会一次性迁入旧版 `knownInstances`。存在已保存设备时，冷启动经原生开屏页直接加载 `activeEntryUrl()`（活跃 LAN Origin 或公网 `/?instance=<id>`）并直达聊天室或配对页；尚未保存任何设备时，冷启动通过默认引导地址进入 `/connections` 引导添加设备。
-2. **统一连接管理（`/connections`）**：聊天室顶栏右上角常驻「连接管理」图标。页面移除顶层「网关」卡片，仅展示扁平的「设备列表」与统一「添加设备」输入框：
-   - **点击设备**：自动按最优通道直达目标设备聊天室（未配对时进入配对页，跨 Origin 切换直接打开目标 `entryUrl`，不再停留在 `/connections`）；
-   - **设备操作菜单**：支持按具体通道（局域网 / 公网）连接或配对、整设备重命名、删除单条非活跃通道或删除整台设备。
-3. **客户端设置（`/client-settings`）与聊天室齿轮边界**：移动端移除 PC 端系统设置（`/preferences`）展示与「连接管理」页顶栏设置按钮；在聊天室顶栏右上角点击齿轮直接进入移动端独立客户端设置页，仅管理客户端本地的外观、语言、自动朗读、默认设备名称、GitHub 与关于（持久化于原生 `clientPreferences`，跨 LAN / 公网切换不重置，不被被控 PC 覆盖，**绝不写回被控 PC**）。
-4. **跨源隔离与离线兜底**：应用按 Origin 隔离 `WebViewProfile` 与 Cookie，同时保持远端静态前端随目标通道动态加载的瘦壳形态。主文档加载超过 10 秒超时或断网失败时自动拉起原生离线兜底页，直接展示统一设备列表、各通道切换按钮、添加设备表单与重试入口。首次配对时，目标 PC 审批列表以 `Conflua Android from <设备名>`（或客户端设置中自定义的设备名称）标识。
+1. **零设备 0ms 本地直开，有设备冷启动并行探活**：
+   - 尚未保存任何设备时，冷启动不发起任何网络请求，0ms 直接打开本地「连接管理」引导添加局域网或公网设备（右上角可直接进入本地「客户端设置」）。
+   - 存在已保存设备时，冷启动在原生开屏页期间并行探测活跃设备的全部通道（LAN 2.5s / Gate 4.0s），按 `LAN(已授权) > Gate(已授权) > LAN(在线) > Gate(在线)` 自动选路直达聊天室或在线配对页（`/remote/pair`）；若全部通道离线/超时/不可达/缺权限，则直接落回同一个本地「连接管理」并在顶部展示紧凑错误条与「重试连接」入口。
+2. **唯一本地连接管理与配对边界**：
+   - 聊天室顶栏右上角常驻「连接管理」图标，点击后在聊天室之上叠起本地「连接管理」浮层（无 Logo 纯标题顶栏，右上角显示「← 返回」，按返回秒回聊天室不重载）；
+   - **点击设备**：自动按最优通道直达目标设备聊天室（仅在线且未配对/被撤销时进入 `/remote/pair`；离线、不存在或超时留在连接管理并给出提示，不破坏当前聊天室，也不误入配对页）；
+   - **设备操作菜单**：支持按具体通道（局域网 / 公网）连接或配对、刷新当前设备、整设备重命名、删除单条非活跃通道或删除整台设备。
+3. **本地客户端设置与权限边界**：移动端移除 PC 端系统设置（`/preferences`）展示；Android 端在聊天室或无会话连接管理顶栏点击设置齿轮均直接进入本地「客户端设置」视图，统一管理外观、语言、自动朗读、默认设备名称、应用更新检查/下载/安装、GitHub 与关于信息（持久化于原生 `clientPreferences`，实时回推底层 WebView，跨 LAN / 公网切换不重置，不被目标设备覆盖，**绝不写回目标设备**）。
+4. **跨源隔离与断网容错**：远端会话仍按 Origin 隔离 `WebViewProfile` 与 Cookie，保持远端静态前端随目标通道动态加载的安全模型；无论断网、超时还是目标离线，均统一收敛到本地「连接管理」顶部错误条与设备列表，不再存在独立异形离线页。首次配对时，目标设备审批列表以 `Conflua Android from <设备名>`（或客户端设置中自定义的设备名称）标识。
 
 ## 1. 本机工具链准备（Windows）
 

@@ -269,12 +269,33 @@ final class ServerProfiles {
         return bootstrapOrigin;
     }
 
+    synchronized boolean hasDevices() {
+        return !devices.isEmpty();
+    }
+
+    synchronized boolean hasActiveEndpoint() {
+        return activeEndpoint() != null;
+    }
+
     synchronized int deviceCount() {
         return devices.size();
     }
 
     synchronized DeviceRecord getDevice(String deviceId) {
         return deviceId == null ? null : devices.get(deviceId);
+    }
+
+    synchronized DeviceRecord findDeviceByIdOrInstance(String idOrInstance) {
+        if (idOrInstance == null || idOrInstance.trim().isEmpty()) {
+            return activeDevice();
+        }
+        String trimmed = idOrInstance.trim();
+        DeviceRecord byId = getDevice(trimmed);
+        if (byId != null) {
+            return byId;
+        }
+        DeviceRecord byInstance = findDeviceByInstance(trimmed);
+        return byInstance != null ? byInstance : activeDevice();
     }
 
     synchronized List<DeviceRecord> listDevices() {
@@ -790,7 +811,7 @@ final class ServerProfiles {
         DeviceRecord device = activeDevice();
         EndpointRecord endpoint = activeEndpoint();
         return "{"
-            + "\"apiVersion\":4,"
+            + "\"apiVersion\":5,"
             + "\"platform\":\"android\","
             + "\"appVersion\":" + SimpleJson.quote(appVersion) + ","
             + "\"deviceLabel\":" + SimpleJson.quote(deviceLabel) + ","
@@ -802,6 +823,30 @@ final class ServerProfiles {
             + "\"canScanQr\":false,"
             + "\"clientPreferences\":" + buildClientPreferencesJson()
             + "}";
+    }
+
+    synchronized String buildClientPreferencesEventJson() {
+        return "{"
+            + "\"theme\":" + SimpleJson.quote(theme) + ","
+            + "\"language\":" + SimpleJson.quote(language) + ","
+            + "\"locale\":" + SimpleJson.quote(locale) + ","
+            + "\"autoReadAloud\":" + autoReadAloud + ","
+            + "\"deviceLabel\":" + SimpleJson.quote(clientDeviceLabel)
+            + "}";
+    }
+
+    static String resolveLocaleForLanguage(String rawLanguage, String rawLocale) {
+        if (rawLocale != null && !rawLocale.trim().isEmpty()) {
+            return normalizeLocale(rawLocale);
+        }
+        String normalizedLanguage = normalizeLanguage(rawLanguage);
+        if ("en".equals(normalizedLanguage)) {
+            return "en";
+        }
+        if ("zh-CN".equals(normalizedLanguage)) {
+            return "zh-CN";
+        }
+        return defaultLocale();
     }
 
     private String buildClientPreferencesJson() {

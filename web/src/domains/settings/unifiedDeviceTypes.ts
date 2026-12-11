@@ -1,4 +1,4 @@
-import type { AggregatedPeerDevice, DeviceChannelMode } from "@/domains/remote/deviceDirectory";
+import type { DeviceChannelMode } from "@/domains/remote/deviceDirectory";
 import type {
   AndroidEndpointAuthState,
   AndroidShellDeviceItem,
@@ -31,14 +31,13 @@ export interface UnifiedDeviceRow {
   removeDisabled: boolean;
   statusBadge?: RemotePeerTargetView["status"];
   source: "local-self" | "local-peer" | "android-device" | "web-gate" | "web-lan";
-  aggregatedPeer?: AggregatedPeerDevice;
+  peer?: RemotePeerTargetView;
   androidDevice?: AndroidShellDeviceItem;
+  androidEndpoint?: AndroidShellEndpointItem;
   instanceId?: string;
 }
 
-export type RemovalRequest =
-  | { kind: "device"; device: UnifiedDeviceRow }
-  | { kind: "channel"; device: UnifiedDeviceRow; channel: DeviceChannelBadge };
+export type RemovalRequest = { kind: "device"; device: UnifiedDeviceRow };
 
 export function formatEndpointTitle(
   origin: string,
@@ -82,28 +81,6 @@ export function summarizeAndroidAuthState(
   return undefined;
 }
 
-export function localChannelMenuItems(device: UnifiedDeviceRow): DeviceChannelBadge[] {
-  if (device.source !== "local-peer") {
-    return [];
-  }
-  if (device.channels.length > 1) {
-    return device.channels;
-  }
-  const single = device.channels[0];
-  return single && !single.authorized ? [single] : [];
-}
-
-export function removableChannels(device: UnifiedDeviceRow): DeviceChannelBadge[] {
-  return device.channels.length > 1 ? device.channels.filter((channel) => !channel.active) : [];
-}
-
 export function hasDeviceRowMenu(device: UnifiedDeviceRow): boolean {
-  return (
-    device.canRefresh ||
-    device.canRename ||
-    device.canRemove ||
-    localChannelMenuItems(device).length > 0 ||
-    (device.source === "android-device" && device.channels.length > 0) ||
-    removableChannels(device).length > 0
-  );
+  return device.canRefresh || device.canRename || device.canRemove;
 }

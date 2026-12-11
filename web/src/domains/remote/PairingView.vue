@@ -42,12 +42,12 @@
             </div>
             <p class="remote-code-hint">{{ t("remote.confirmCodeHint") }}</p>
           </div>
-          <div class="remote-status-box" role="status">
-            <AppSpinner />
-            <span>{{ t("remote.waitingApproval") }}</span>
-          </div>
-          <div class="remote-actions">
-            <AppButton variant="secondary" @click="cancelPending">
+          <div class="remote-status-box is-pending-row">
+            <div class="remote-status-main" role="status">
+              <AppSpinner />
+              <span>{{ t("remote.waitingApproval") }}</span>
+            </div>
+            <AppButton variant="secondary" class="remote-cancel-button" @click="cancelPending">
               {{ t("remote.cancelPairing") }}
             </AppButton>
           </div>
@@ -58,17 +58,16 @@
             {{ noticeMessage }}
           </div>
 
-          <div v-if="phase === 'offline'" class="remote-actions">
+          <div v-if="phase === 'offline' || phase === 'not_found'" class="remote-actions">
             <AppButton @click="refreshAccess(true)">
               {{ t("remote.retryAccess") }}
             </AppButton>
+            <AppButton variant="secondary" @click="backToConnections">
+              {{ t("clientSettings.backToConnections") }}
+            </AppButton>
           </div>
 
-          <form
-            v-else-if="phase !== 'not_found'"
-            class="remote-form"
-            @submit.prevent="startPairing"
-          >
+          <form v-else class="remote-form" @submit.prevent="startPairing">
             <label class="remote-field-label" for="remote-device-label">
               {{ t("remote.deviceLabel") }}
             </label>
@@ -116,6 +115,7 @@
   } from "@/domains/remote/remoteNavigation";
   import { ApiClientError, describeApiError } from "@/services/api";
   import { translateMessage } from "@/i18n";
+  import { canOpenAndroidLocalHub, openAndroidConnections } from "@/services/capacitorShell";
   import {
     claimPairing,
     createPairing,
@@ -124,6 +124,7 @@
     type PairingTicket,
   } from "@/services/pairingApi";
   import { isValidInstanceId, markAuthorized, useRemoteContext } from "@/services/remoteContext";
+  import { usePreferencesStore } from "@/stores/preferences";
 
   type PairingPhase =
     | "checking"
@@ -142,6 +143,7 @@
   const route = useRoute();
   const router = useRouter();
   const remote = useRemoteContext();
+  const preferences = usePreferencesStore();
   const isLan = computed(() => remote.accessMode.value === "lan");
 
   const currentInstanceId = computed(() => {
@@ -346,12 +348,12 @@
         phase.value = "revoked";
         return;
       }
-      if (remote.authState.value === "offline") {
-        phase.value = "offline";
-        return;
-      }
       if (remote.lastErrorCode.value === "instance_not_found") {
         phase.value = "not_found";
+        return;
+      }
+      if (remote.authState.value === "offline") {
+        phase.value = "offline";
         return;
       }
     }
@@ -373,12 +375,23 @@
       phase.value = "revoked";
       return;
     }
-    if (access === "offline") {
-      phase.value = "offline";
+    if (access === "not_found" || remote.lastErrorCode.value === "instance_not_found") {
+      phase.value = "not_found";
       return;
     }
-    if (remote.lastErrorCode.value === "instance_not_found") {
-      phase.value = "not_found";
+    if (access === "offline" || access === "error") {
+      phase.value = "offline";
+      if (
+        access === "error" &&
+        remote.lastErrorCode.value &&
+        remote.lastErrorCode.value !== "instance_offline"
+      ) {
+        const key = `errors.${remote.lastErrorCode.value}`;
+        const translated = t(key);
+        if (translated !== key) {
+          errorNotice.value = translated;
+        }
+      }
       return;
     }
     phase.value = "ready";
@@ -440,6 +453,21 @@
     phase.value = "ready";
   }
 
+  function backToConnections(): void {
+    stopWork();
+    if (canOpenAndroidLocalHub() && openAndroidConnections()) {
+      return;
+    }
+    void router.push({ name: "connections" });
+  }
+
+  watch(
+    () => preferences.clientPreferencesRevision,
+    () => {
+      syncDefaultDeviceLabel();
+    },
+  );
+
   watch(
     currentInstanceId,
     () => {
@@ -495,6 +523,22 @@
     padding: 12px;
     border-radius: 6px;
     background: hsl(var(--muted) / 0.6);
+  }
+  .remote-status-box.is-pending-row {
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+  }
+  .remote-status-main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .remote-cancel-button {
+    flex: none;
+    white-space: nowrap;
   }
   .remote-code-card {
     display: grid;

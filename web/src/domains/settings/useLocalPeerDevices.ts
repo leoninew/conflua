@@ -2,12 +2,7 @@ import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from
 import { useI18n } from "vue-i18n";
 
 import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
-import { aggregatePeerDevices, probePreferredPeerTarget } from "@/domains/remote/deviceDirectory";
-import {
-  formatEndpointTitle,
-  type DeviceChannelBadge,
-  type UnifiedDeviceRow,
-} from "@/domains/settings/unifiedDeviceTypes";
+import { formatEndpointTitle, type UnifiedDeviceRow } from "@/domains/settings/unifiedDeviceTypes";
 import { translateMessage, type MessageDescriptor } from "@/i18n";
 import { describeApiError } from "@/services/api";
 import { removeDeviceCacheStorage } from "@/services/cacheStorage";
@@ -39,31 +34,37 @@ export function useLocalPeerDevices(options: {
   const switchController = new AbortController();
 
   const rows = computed<UnifiedDeviceRow[]>(() => {
-    const aggregated = aggregatePeerDevices(targets.value, activePeer.value?.targetId);
-    const peerRows: UnifiedDeviceRow[] = aggregated.map((device) => ({
-      id: device.id,
-      label: device.label,
-      icon: "monitor-cloud",
-      isLocalSelf: false,
-      channels: device.endpoints.map((endpoint) => ({
+    const peerRows: UnifiedDeviceRow[] = targets.value.map((endpoint) => {
+      const isCurrent = endpoint.targetId === activePeer.value?.targetId;
+      const address = formatEndpointTitle(endpoint.baseUrl, endpoint.mode, endpoint.instanceId);
+      return {
         id: endpoint.targetId,
-        mode: endpoint.mode,
-        title: formatEndpointTitle(endpoint.baseUrl, endpoint.mode, endpoint.instanceId),
-        active: endpoint.targetId === activePeer.value?.targetId,
-        authorized: endpoint.status === "authorized",
+        label: endpoint.label,
+        icon: "monitor-cloud",
+        isLocalSelf: false,
+        channels: [
+          {
+            id: endpoint.targetId,
+            mode: endpoint.mode,
+            title: address,
+            active: isCurrent,
+            authorized: endpoint.status === "authorized",
+            peer: endpoint,
+          },
+        ],
+        address,
+        isCurrent,
+        canSwitch: !isCurrent,
+        canRefresh: false,
+        canRename: true,
+        canRemove: true,
+        removeDisabled: isCurrent,
+        statusBadge: endpoint.status,
+        source: "local-peer",
         peer: endpoint,
-      })),
-      address: device.addressSummary,
-      isCurrent: device.isCurrent,
-      canSwitch: !device.isCurrent,
-      canRefresh: false,
-      canRename: true,
-      canRemove: true,
-      removeDisabled: device.isCurrent,
-      statusBadge: device.status,
-      source: "local-peer",
-      aggregatedPeer: device,
-    }));
+        instanceId: endpoint.instanceId || undefined,
+      };
+    });
     if (!options.standalone.value) {
       return peerRows;
     }
@@ -126,18 +127,16 @@ export function useLocalPeerDevices(options: {
     peerSwitcher.select(undefined);
   }
 
-  async function connectChannel(
-    device: UnifiedDeviceRow,
-    channel: DeviceChannelBadge,
-  ): Promise<void> {
-    if (!channel.peer || switchingDeviceId.value) {
+  async function switchDevice(device: UnifiedDeviceRow): Promise<void> {
+    const peer = device.peer;
+    if (!peer || switchingDeviceId.value) {
       return;
     }
     switchingDeviceId.value = device.id;
     actionError.value = null;
     const { signal } = switchController;
     try {
-      const { state, target } = await checkPeerAccess(channel.peer.targetId, signal);
+      const { state, target } = await checkPeerAccess(peer.targetId, signal);
       if (signal.aborted) {
         return;
       }
@@ -163,48 +162,11 @@ export function useLocalPeerDevices(options: {
     }
   }
 
-  async function switchDevice(device: UnifiedDeviceRow): Promise<void> {
-    const aggregated = device.aggregatedPeer;
-    if (!aggregated) {
-      return;
-    }
-    switchingDeviceId.value = device.id;
-    actionError.value = null;
-    const { signal } = switchController;
-    try {
-      const outcome = await probePreferredPeerTarget(aggregated.endpoints, checkPeerAccess, signal);
-      if (signal.aborted) {
-        return;
-      }
-      if (!outcome.preferred) {
-        const allErrored =
-          outcome.results.length > 0 && outcome.results.every((item) => item.state === "error");
-        if (allErrored && outcome.firstError) {
-          const described = describeApiError(outcome.firstError, "peers.failed");
-          actionError.value = translateMessage(described);
-          toasts.error(described);
-        } else {
-          toasts.error({ key: "remote.offlineNotice", params: { instanceId: device.label } });
-        }
-        return;
-      }
-      if (outcome.preferred.state === "authorized") {
-        peerSwitcher.select(outcome.preferred.endpoint);
-      } else {
-        peerSwitcher.openPairing(outcome.preferred.endpoint, false);
-      }
-    } finally {
-      if (switchingDeviceId.value === device.id) {
-        switchingDeviceId.value = null;
-      }
-    }
-  }
-
   async function renameDevice(device: UnifiedDeviceRow, nextLabel: string): Promise<void> {
-    if (!device.aggregatedPeer) {
+    if (!device.peer) {
       return;
     }
-    const updated = await renamePeer(device.aggregatedPeer.primaryTarget.targetId, nextLabel);
+    const updated = await renamePeer(device.peer.targetId, nextLabel);
     const targetInstanceId = updated.instanceId.trim();
     targets.value = targets.value.map((item) => {
       if (item.targetId === updated.targetId) {
@@ -224,29 +186,14 @@ export function useLocalPeerDevices(options: {
     peerSwitcher.notifyPeersChanged();
   }
 
-  async function removeChannel(channel: DeviceChannelBadge): Promise<void> {
-    if (!channel.peer) {
-      return;
-    }
-    await deletePeer(channel.peer.targetId, { scope: "endpoint" });
-    removeDeviceCacheStorage({ kind: "peer", id: channel.peer.targetId });
-    targets.value = targets.value.filter((item) => item.targetId !== channel.peer?.targetId);
-    peerSwitcher.notifyPeersChanged();
-  }
-
   async function removeDevice(device: UnifiedDeviceRow): Promise<void> {
-    if (!device.aggregatedPeer) {
+    if (!device.peer) {
       return;
     }
-    const primary = device.aggregatedPeer.primaryTarget;
-    await deletePeer(primary.targetId, { scope: "device" });
-    const removedIds = new Set(
-      device.aggregatedPeer.endpoints.map((endpoint) => endpoint.targetId),
-    );
-    for (const id of removedIds) {
-      removeDeviceCacheStorage({ kind: "peer", id });
-    }
-    targets.value = targets.value.filter((item) => !removedIds.has(item.targetId));
+    const targetId = device.peer.targetId;
+    await deletePeer(targetId, { scope: "endpoint" });
+    removeDeviceCacheStorage({ kind: "peer", id: targetId });
+    targets.value = targets.value.filter((item) => item.targetId !== targetId);
     peerSwitcher.notifyPeersChanged();
   }
 
@@ -272,10 +219,8 @@ export function useLocalPeerDevices(options: {
     loadPeers,
     openAddDialog,
     selectLocalSelf,
-    connectChannel,
     switchDevice,
     renameDevice,
-    removeChannel,
     removeDevice,
   };
 }

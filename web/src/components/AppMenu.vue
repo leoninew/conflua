@@ -161,7 +161,11 @@
     loadAppVersion,
   } from "@/services/appMeta";
   import { useAppUpdate } from "@/services/appUpdate";
-  import { isAndroidShell } from "@/services/capacitorShell";
+  import {
+    canOpenAndroidLocalHub,
+    isAndroidShell,
+    openAndroidClientSettings,
+  } from "@/services/capacitorShell";
   import { activePeer, isDesktopShell, useRemoteContext } from "@/services/remoteContext";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
@@ -313,7 +317,13 @@
   function openSettings(): void {
     closeMenu();
     const target = menuVisibility.value.settingsTarget;
-    if (!target || route.name === target) {
+    if (!target) {
+      return;
+    }
+    if (target === "client-settings" && canOpenAndroidLocalHub() && openAndroidClientSettings()) {
+      return;
+    }
+    if (route.name === target) {
       return;
     }
     void router.push({

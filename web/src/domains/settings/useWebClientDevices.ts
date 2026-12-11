@@ -183,7 +183,7 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
       const access = instanceId ? await verifyRemoteAccess(instanceId) : "unpaired";
       if (access === "authorized") {
         await router.push({ name: "room" });
-      } else if (access === "offline" || access === "error") {
+      } else if (access === "offline" || access === "not_found" || access === "error") {
         const lanLabel = resolveLanDeviceLabel({
           lanLabel: remote.lanLabel.value,
           hostname: typeof window !== "undefined" ? window.location.hostname : "",

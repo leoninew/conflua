@@ -43,7 +43,12 @@
     resolveGateDeviceLabel,
     resolveLanDeviceLabel,
   } from "@/domains/remote/remoteDeviceLabel";
-  import { getAndroidShellInfo, isAndroidShell } from "@/services/capacitorShell";
+  import {
+    canOpenAndroidLocalHub,
+    getAndroidShellInfo,
+    isAndroidShell,
+    openAndroidConnections,
+  } from "@/services/capacitorShell";
   import { useRemoteContext } from "@/services/remoteContext";
 
   const props = withDefaults(
@@ -106,6 +111,9 @@
 
   function handleAction(): void {
     emit("select");
+    if (canOpenAndroidLocalHub() && openAndroidConnections()) {
+      return;
+    }
     void router.push({
       name: "connections",
     });

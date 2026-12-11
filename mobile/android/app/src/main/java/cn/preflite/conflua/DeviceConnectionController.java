@@ -43,6 +43,15 @@ final class DeviceConnectionController {
 
         void dispatchActionResult(String detailJson);
 
+        void onStartupProbeFailed(
+            String deviceId,
+            String deviceLabel,
+            String origin,
+            String errorCode,
+            String message,
+            boolean permissionDenied
+        );
+
         String shellInfoJson();
 
         String permissionRequiredMessage();
@@ -181,6 +190,26 @@ final class DeviceConnectionController {
         return enqueueDeviceRequest("connect", deviceId, endpointId, true, fromPanel);
     }
 
+    String connectDeviceForStartup(String deviceId) {
+        ServerProfiles.DeviceRecord device = profiles.getDevice(deviceId);
+        if (device == null || device.endpoints.isEmpty()) {
+            host.runOnUiThread(() -> {
+                if (host.isUiAlive()) {
+                    host.onStartupProbeFailed(
+                        deviceId != null ? deviceId : "",
+                        "",
+                        "",
+                        "not_found",
+                        host.deviceOfflineMessage(),
+                        false
+                    );
+                }
+            });
+            return errorJson("not_found");
+        }
+        return enqueueDeviceRequest("startup", deviceId, null, true, false);
+    }
+
     boolean onLocalNetworkPermissionResult(boolean granted) {
         DeviceRequest request = pendingPermissionRequest;
         pendingPermissionRequest = null;
@@ -195,12 +224,15 @@ final class DeviceConnectionController {
         } else if (canFallbackWithoutLocalNetwork(request)) {
             runDeviceRequest(request.withoutLocalNetwork());
         } else {
+            ServerProfiles.DeviceRecord device = profiles.getDevice(request.deviceId);
+            List<ServerProfiles.EndpointRecord> candidates =
+                device != null ? device.endpoints : Collections.emptyList();
             deliverDeviceFailure(
                 request,
                 GatewayReachabilityProbe.ERROR_PERMISSION_DENIED,
                 host.permissionRequiredMessage(),
                 false,
-                Collections.emptyList()
+                candidates
             );
         }
         return true;
@@ -423,7 +455,11 @@ final class DeviceConnectionController {
             return;
         }
         ServerProfiles.DeviceSelection selected = profiles.selectEndpoint(current.id, currentEndpoint.id);
-        if (request.fromPanel || selected.originChanged || host.hasFailedPage() || !host.isNetworkReady()) {
+        if ("startup".equals(request.action)
+            || request.fromPanel
+            || selected.originChanged
+            || host.hasFailedPage()
+            || !host.isNetworkReady()) {
             host.applyActivation(selected);
             return;
         }
@@ -458,6 +494,29 @@ final class DeviceConnectionController {
         }
         if (device == null && !candidates.isEmpty()) {
             device = profiles.findDeviceByEndpointId(candidates.get(0).id);
+        }
+        if ("startup".equals(request.action)) {
+            String resolvedDeviceId = device != null ? device.id : (request.deviceId != null ? request.deviceId : "");
+            String resolvedLabel = device != null ? device.label : "";
+            String resolvedOrigin = "";
+            ServerProfiles.EndpointRecord activeEp = profiles.activeEndpoint();
+            if (device != null && activeEp != null && device.endpoint(activeEp.id) != null) {
+                resolvedOrigin = activeEp.origin;
+            } else if (!candidates.isEmpty()) {
+                resolvedOrigin = candidates.get(0).origin;
+            } else if (device != null && !device.endpoints.isEmpty()) {
+                resolvedOrigin = device.endpoints.get(0).origin;
+            }
+            boolean permissionDenied = GatewayReachabilityProbe.ERROR_PERMISSION_DENIED.equals(error);
+            host.onStartupProbeFailed(
+                resolvedDeviceId,
+                resolvedLabel,
+                resolvedOrigin,
+                error,
+                message,
+                permissionDenied
+            );
+            return;
         }
         ServerProfiles.EndpointRecord endpoint = device != null ? device.endpoint(request.endpointId) : null;
         String detail = buildDeviceResultDetailJson(
@@ -498,7 +557,10 @@ final class DeviceConnectionController {
         if (GatewayReachabilityProbe.ERROR_PERMISSION_DENIED.equals(failureError)) {
             return host.permissionRequiredMessage();
         }
-        if (GatewayReachabilityProbe.ERROR_SSL.equals(failureError) && candidates.size() == 1) {
+        if (candidates.size() == 1
+            && (GatewayReachabilityProbe.ERROR_SSL.equals(failureError)
+                || GatewayReachabilityProbe.ERROR_TIMEOUT.equals(failureError)
+                || GatewayReachabilityProbe.ERROR_HTTP.equals(failureError))) {
             GatewayReachabilityProbe.Result only = results.get(candidates.get(0).id);
             return formatProbeErrorMessage(only);
         }
@@ -568,8 +630,10 @@ final class DeviceConnectionController {
         }
         if (candidates.size() == 1) {
             GatewayReachabilityProbe.Result only = results.get(candidates.get(0).id);
-            if (only != null && GatewayReachabilityProbe.ERROR_SSL.equals(only.errorCode)) {
-                return GatewayReachabilityProbe.ERROR_SSL;
+            if (only != null && (GatewayReachabilityProbe.ERROR_SSL.equals(only.errorCode)
+                || GatewayReachabilityProbe.ERROR_TIMEOUT.equals(only.errorCode)
+                || GatewayReachabilityProbe.ERROR_HTTP.equals(only.errorCode))) {
+                return only.errorCode;
             }
         }
         return "device_offline";

@@ -94,10 +94,14 @@ public class ServerProfilesTest {
     public void mergesEndpointsByIdentityAndBuildsPureV4ShellInfoJson() {
         MemoryStore store = new MemoryStore();
         ServerProfiles profiles = new ServerProfiles(store);
+        assertFalse(profiles.hasDevices());
+        assertFalse(profiles.hasActiveEndpoint());
         assertEquals(GateUrlPolicy.DEFAULT_ORIGIN + "/connections", profiles.activeEntryUrl());
         ServerProfiles.DeviceSelection gate = profiles.addOrMergeDeviceEndpoint(
             "gate", "https://gate.example", "desk_01", "My Desk", true, true
         );
+        assertTrue(profiles.hasDevices());
+        assertTrue(profiles.hasActiveEndpoint());
         assertEquals("https://gate.example/?instance=desk_01", profiles.activeEntryUrl());
         ServerProfiles.DeviceSelection lan = profiles.addOrMergeDeviceEndpoint(
             "lan", "http://192.168.1.20:9082", "", "", false, false
@@ -121,7 +125,7 @@ public class ServerProfilesTest {
         assertEquals("cannot_remove_active", reloaded.removeDevice(reloadedDeviceId));
 
         String json = reloaded.buildShellInfoJson("0.136.0", DeviceLabelResolver.formatDeviceLabel("Leon 的手机"));
-        assertTrue(json.contains("\"apiVersion\":4"));
+        assertTrue(json.contains("\"apiVersion\":5"));
         assertTrue(json.contains("\"platform\":\"android\""));
         assertTrue(json.contains("\"deviceLabel\":\"Conflua Android from Leon 的手机\""));
         assertTrue(json.contains("\"defaultBootstrapOrigin\":\"https://conflua.preflite.cn\""));
@@ -189,6 +193,37 @@ public class ServerProfilesTest {
 
         assertEquals(64, ServerProfiles.sanitizeClientDeviceLabel("A".repeat(80)).length());
         assertEquals("system", ServerProfiles.normalizeLanguage("fr-FR"));
+
+        String eventJson = reloaded.buildClientPreferencesEventJson();
+        Map<String, Object> parsedEvent = SimpleJson.parseObject(eventJson);
+        assertNotNull(parsedEvent);
+        assertEquals("light", parsedEvent.get("theme"));
+        assertEquals("en", parsedEvent.get("language"));
+        assertEquals("en", parsedEvent.get("locale"));
+        assertEquals(Boolean.TRUE, parsedEvent.get("autoReadAloud"));
+        assertEquals("Pixel 9 Pro", parsedEvent.get("deviceLabel"));
+
+        assertEquals("en", ServerProfiles.resolveLocaleForLanguage("en", null));
+        assertEquals("zh-CN", ServerProfiles.resolveLocaleForLanguage("zh-CN", ""));
+        assertEquals("en", ServerProfiles.resolveLocaleForLanguage("system", "en-US"));
+    }
+
+    @Test
+    public void findsDeviceByIdOrInstanceWithActiveFallback() {
+        MemoryStore store = new MemoryStore();
+        ServerProfiles profiles = new ServerProfiles(store);
+        ServerProfiles.DeviceSelection dev1 = profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://conflua.preflite.cn", "office-01", "Office PC", true, true
+        );
+        ServerProfiles.DeviceSelection dev2 = profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://conflua.preflite.cn", "home-02", "Home PC", true, false
+        );
+
+        assertEquals(dev2.device.id, profiles.findDeviceByIdOrInstance(dev2.device.id).id);
+        assertEquals(dev2.device.id, profiles.findDeviceByIdOrInstance("home-02").id);
+        assertEquals(dev1.device.id, profiles.findDeviceByIdOrInstance("unknown-id").id);
+        assertEquals(dev1.device.id, profiles.findDeviceByIdOrInstance("").id);
+        assertEquals(dev1.device.id, profiles.findDeviceByIdOrInstance(null).id);
     }
 
     @Test

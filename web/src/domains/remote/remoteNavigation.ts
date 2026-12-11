@@ -332,10 +332,13 @@ export function resetRemoteProbeForTest(): void {
   lastSyncedAndroidEndpointKey = undefined;
 }
 
+export type RemoteAccessVerificationResult =
+  "authorized" | "unpaired" | "revoked" | "offline" | "not_found" | "error";
+
 export async function verifyRemoteAccess(
   instanceId: string,
   signal?: AbortSignal,
-): Promise<"authorized" | "unpaired" | "revoked" | "offline" | "error"> {
+): Promise<RemoteAccessVerificationResult> {
   const remote = useRemoteContext();
   const startGeneration = getRemoteSessionGeneration();
   const isCurrent = () =>
@@ -375,11 +378,22 @@ export async function verifyRemoteAccess(
         markOffline("instance_offline");
         return "offline";
       }
+      if (caught.code === "instance_not_found") {
+        markOffline("instance_not_found");
+        return "not_found";
+      }
+      if (caught.code === "upstream_timeout") {
+        markOffline("upstream_timeout");
+        return "offline";
+      }
       remote.setErrorCode(caught.code);
-      markUnpaired(caught.code);
       return "error";
     }
-    markOffline("upstream_timeout");
+    const errorCode =
+      caught instanceof ApiClientError && caught.kind === "network_error"
+        ? "network_error"
+        : "upstream_timeout";
+    markOffline(errorCode);
     return "offline";
   }
 }
