@@ -1236,6 +1236,13 @@
     return ++loadVersion;
   }
 
+  async function refreshRoomChannels(roomId: string): Promise<void> {
+    await channelsStore.load(roomId, true);
+    if (channelsStore.archivedLoaded(roomId)) {
+      void channelsStore.refreshArchived(roomId);
+    }
+  }
+
   function startEvents(scope: string, roomId: string, version: number): void {
     const current = roomsStore.snapshots[scope];
     const channelId = currentChannelId.value;
@@ -1254,6 +1261,14 @@
           roomPanel.closeDetails();
           replyTo.value = undefined;
           messageQueue.reset();
+          try {
+            await refreshRoomChannels(roomId);
+          } catch {
+            // Keep existing channel cache when resync channel refresh fails.
+          }
+          if (version !== loadVersion || isArchivedChannel.value) {
+            return;
+          }
           await loadRoom();
           return;
         }
@@ -1267,7 +1282,7 @@
         }
         const hasRoomEvent = events.some((event) => event.kind === "room");
         if (hasRoomEvent) {
-          await channelsStore.load(roomId, true);
+          await refreshRoomChannels(roomId);
           if (version !== loadVersion || isArchivedChannel.value) {
             return;
           }
@@ -1637,18 +1652,21 @@
     currentChannelId.value = undefined;
     roomsStore.rememberRoom(roomId);
     channelCreateOpen.value = false;
+    const hadCachedChannels = Boolean(channelsStore.loadedRooms[roomCacheKey(roomId, "channels")]);
     try {
-      await channelsStore.load(roomId);
+      await refreshRoomChannels(roomId);
     } catch {
       if (version !== loadVersion || !active.value) {
         return;
       }
-      loadError.value = channelsStore.errors[roomCacheKey(roomId, "channels")] ?? {
-        key: "errors.channelLoad",
-      };
-      toasts.error(loadError.value);
-      loading.value = false;
-      return;
+      if (!hadCachedChannels) {
+        loadError.value = channelsStore.errors[roomCacheKey(roomId, "channels")] ?? {
+          key: "errors.channelLoad",
+        };
+        toasts.error(loadError.value);
+        loading.value = false;
+        return;
+      }
     }
     if (version !== loadVersion || !active.value) {
       return;
@@ -2117,11 +2135,12 @@
       if (!runtimes.length) {
         runtimes.push("codex");
       }
-      await Promise.all(
-        runtimes.map((runtime) =>
+      await Promise.all([
+        ...runtimes.map((runtime) =>
           fetchRoomSessions(roomId, refreshController!.signal, channelId, runtime),
         ),
-      );
+        refreshRoomChannels(roomId).catch(() => undefined),
+      ]);
     } catch (caught) {
       if (active.value && version === initializationVersion) {
         toasts.error(describeApiError(caught, "errors.sessionRefresh"));

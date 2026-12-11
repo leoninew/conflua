@@ -693,6 +693,7 @@ export const useChannelsStore = defineStore("channels", () => {
     entryChannelId,
     load,
     loadArchived,
+    refreshArchived,
     loadMoreArchived,
     searchArchived,
     remember,

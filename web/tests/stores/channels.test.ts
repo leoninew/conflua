@@ -672,4 +672,27 @@ describe("channel state", () => {
     await store.loadMoreArchived("room-1");
     expect(fetchArchivedChannels).toHaveBeenCalledTimes(3);
   });
+
+  it("refreshes externally renamed channel metadata on forced load without eager archived fetch", async () => {
+    const original = channel({ id: "ch-1211", name: "1211", isDefault: false });
+    const renamed = channel({
+      id: "ch-1211",
+      name: "1211-补充-release",
+      description: "核对提交历史",
+      isDefault: false,
+    });
+    vi.mocked(fetchChannels)
+      .mockResolvedValueOnce([channel(), original])
+      .mockResolvedValueOnce([channel(), renamed]);
+
+    const store = useChannelsStore();
+    await store.load("room-1");
+    expect(store.channel("room-1", "ch-1211")?.name).toBe("1211");
+
+    await store.load("room-1", true);
+    expect(fetchChannels).toHaveBeenCalledTimes(2);
+    expect(store.channel("room-1", "ch-1211")?.name).toBe("1211-补充-release");
+    expect(store.channel("room-1", "ch-1211")?.description).toBe("核对提交历史");
+    expect(fetchArchivedChannels).not.toHaveBeenCalled();
+  });
 });

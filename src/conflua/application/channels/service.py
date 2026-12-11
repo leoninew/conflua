@@ -249,7 +249,7 @@ class ChannelService(ChannelQueries):
                     members=[],
                 )
                 save_room_state(repos, state, empty_state)
-                repos.events.append(current_room.id, channel.id, "room", channel.id)
+                self._record_directory_event(repos, current_room.id, channel.id)
             return channel
 
     def update(self, room_id: str, channel_id: str, request: UpdateChannel) -> Channel:
@@ -264,7 +264,7 @@ class ChannelService(ChannelQueries):
                 repos.channels.active_names(room_id, exclude_channel_id=channel_id),
             )
             repos.channels.save(updated)
-            repos.events.append(room_id, channel_id, "room", channel_id)
+            self._record_directory_event(repos, room_id, channel_id)
             return updated
 
     def delete(self, room_id: str, channel_id: str) -> None:

@@ -6,7 +6,7 @@ import pytest
 
 from conflua.application.channels.ports import WorktreeDriver
 from conflua.application.channels.service import ChannelService
-from conflua.application.dto.channels import CreateChannel
+from conflua.application.dto.channels import CreateChannel, UpdateChannel
 from conflua.application.dto.members import ClosedSession
 from conflua.application.errors.members import (
     ChannelArchivePartialError,
@@ -639,3 +639,74 @@ def test_record_observations_preserves_archived_channel_history(
 
     repositories.members.save_observation.assert_not_called()
     repositories.events.append.assert_not_called()
+
+
+def test_channel_create_broadcasts_directory_event_to_all_active_channels(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    tmp_path: Path,
+) -> None:
+    repositories.channels.active_channel_ids.return_value = {
+        (room_state.room.id, room_state.channel_id),
+        (room_state.room.id, "0000000000201"),
+        (room_state.room.id, "0000000000202"),
+    }
+    driver = Mock(spec=WorktreeDriver)
+
+    created = ChannelService(room_scope, operation_guard, driver, tmp_path).create(
+        room_state.room.id,
+        CreateChannel(
+            channel_id="0000000000202",
+            name="release",
+            description="Release notes",
+            use_worktree=False,
+        ),
+    )
+
+    assert created.id == "0000000000202"
+    for target_channel_id in (room_state.channel_id, "0000000000201", "0000000000202"):
+        repositories.events.append.assert_any_call(
+            room_state.room.id, target_channel_id, "room", "0000000000202"
+        )
+
+
+def test_channel_update_broadcasts_directory_event_to_all_active_channels(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    tmp_path: Path,
+) -> None:
+    target = Channel(
+        id="0000000000201",
+        room_id=room_state.room.id,
+        name="1211",
+        description="",
+        working_path=room_state.working_path,
+        is_default=False,
+        status="active",
+        workspace_kind="existing",
+    )
+    repositories.channels.channel.side_effect = None
+    repositories.channels.channel.return_value = target
+    repositories.channels.active_channel_ids.return_value = {
+        (room_state.room.id, room_state.channel_id),
+        (room_state.room.id, "0000000000201"),
+    }
+
+    updated = ChannelService(
+        room_scope, operation_guard, Mock(spec=WorktreeDriver), tmp_path
+    ).update(
+        room_state.room.id,
+        "0000000000201",
+        UpdateChannel(name="1211-补充-release", description="核对提交历史"),
+    )
+
+    assert updated.name == "1211-补充-release"
+    repositories.channels.save.assert_called_once_with(updated)
+    for target_channel_id in (room_state.channel_id, "0000000000201"):
+        repositories.events.append.assert_any_call(
+            room_state.room.id, target_channel_id, "room", "0000000000201"
+        )
