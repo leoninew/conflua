@@ -8,6 +8,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from websockets.exceptions import WebSocketException
 
 from conflua.application.errors.capabilities import CapabilityUnavailableError
+from conflua.application.errors.filesystem import DirectoryAccessError
 from conflua.application.errors.members import (
     ChannelArchivePartialError,
     MemberAdditionFailedError,
@@ -107,6 +108,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.exception_handler(SessionRenameRejectedError)(session_rename_exception_handler)
     app.exception_handler(SessionUnavailableError)(session_unavailable_handler)
     app.exception_handler(CapabilityUnavailableError)(session_unavailable_handler)
+    app.exception_handler(DirectoryAccessError)(directory_access_exception_handler)
     app.exception_handler(StarletteHTTPException)(http_exception_handler)
     app.exception_handler(RequestValidationError)(request_validation_exception_handler)
     for error_type in (RoomNotFoundError, RoomConflictError, RoomInputError):
@@ -126,6 +128,12 @@ async def preferences_exception_handler(
         "Preferences operation failed request_id=%s", response.headers["X-Request-Id"], exc_info=exc
     )
     return response
+
+
+async def directory_access_exception_handler(
+    request: Request, exc: DirectoryAccessError
+) -> JSONResponse:
+    return error_json_response(request, exc.status_code, str(exc), code=exc.code)
 
 
 async def room_exception_handler(

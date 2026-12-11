@@ -36,6 +36,7 @@ class RequestTransactionMiddleware:
                 "/api/preferences",
                 "/api/preferences/codex-proxy/apply",
                 "/api/app",
+                "/api/filesystem/directories",
             }
         ):
             await self.app(scope, receive, send)

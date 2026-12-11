@@ -40,7 +40,7 @@
           <label for="setup-path"
             >{{ t("setup.workspacePath") }} <span class="required-mark">*</span></label
           >
-          <div class="setup-path-row" :class="{ 'has-action': canPickDirectory }">
+          <div class="setup-path-row has-action">
             <AppInput
               id="setup-path"
               v-model="workspacePath"
@@ -48,16 +48,15 @@
               :disabled="dialogBusy"
               :invalid="!!errors.workspacePath"
               :clear-label="t('setup.clearPath')"
-              aria-describedby="setup-path-error"
+              :aria-describedby="errors.workspacePath ? 'setup-path-error' : undefined"
               placeholder=""
               autocomplete="off"
             />
             <AppButton
-              v-if="canPickDirectory"
               variant="secondary"
               :disabled="dialogBusy"
               :aria-label="t('setup.browsePathLabel')"
-              @click="roomPicker.browse"
+              @click="browseWorkspaceDirectory"
             >
               {{ t("setup.browsePath") }}
             </AppButton>
@@ -321,6 +320,14 @@
       </footer>
     </form>
   </AppDialog>
+  <DirectoryPickerDialog
+    :open="directoryPickerOpen"
+    :initial-path="workspacePath"
+    :quick-paths="quickParentPaths"
+    :occupied-paths="occupiedPaths"
+    @close="closeDirectoryPicker"
+    @select="selectEmbeddedDirectory"
+  />
 </template>
 
 <script setup lang="ts">
@@ -346,6 +353,8 @@
   import AppInput from "@/components/AppInput.vue";
   import AppLoading from "@/components/AppLoading.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
+  import DirectoryPickerDialog from "@/domains/room/DirectoryPickerDialog.vue";
+  import { useRoomWorkspaceDirectoryPicker } from "@/domains/room/directoryPicker";
   import MemberGroupSelect from "@/domains/room/MemberGroupSelect.vue";
   import { validateMemberName } from "@/domains/room/memberDisplayName";
   import {
@@ -361,11 +370,6 @@
     resolveSessionModel,
   } from "@/domains/room/useSessionModels";
   import { describeApiError } from "@/services/api";
-  import {
-    pickDesktopDirectory,
-    useDesktopPathPickerCapabilities,
-    useDesktopPathPickerField,
-  } from "@/services/desktopPathPicker";
   import { fetchSessionModels } from "@/services/roomApi";
   import type {
     AgentRuntime,
@@ -379,6 +383,7 @@
   } from "@/services/roomApi";
   import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
   import { usePreferencesStore } from "@/stores/preferences";
+  import { useRoomsStore } from "@/stores/rooms";
 
   import "./member-session.css";
 
@@ -405,6 +410,7 @@
   }>();
 
   const preferences = usePreferencesStore();
+  const roomsStore = useRoomsStore();
   const modelFilterStorage = createModelFilterStorage();
   const newSessionStorage = createNewSessionSelectionStorage();
   const name = ref("");
@@ -437,23 +443,24 @@
   const workspacePath = ref(props.room?.rawWorkspacePath ?? "");
   const errors = ref<Record<string, MessageDescriptor>>({});
   const { t, te } = useI18n();
-  const { canPickDirectory } = useDesktopPathPickerCapabilities();
-  const roomPicker = useDesktopPathPickerField({
-    available: canPickDirectory,
-    disabled: () => props.saving,
-    pick: pickDesktopDirectory,
-    getInitialPath: () => workspacePath.value,
-    getContext: () => `${props.mode ?? ""}:${props.room?.id ?? ""}`,
-    isStale: () => props.mode !== "room",
-    onSelected: (selected) => {
-      workspacePath.value = selected;
-      delete errors.value.workspacePath;
-    },
-    onError: () => {
-      errors.value.workspacePath = { key: "setup.browsePathFailed" };
-    },
+  const {
+    directoryPickerOpen,
+    pickingPath,
+    quickParentPaths,
+    occupiedPaths,
+    browse: browseWorkspaceDirectory,
+    selectEmbedded: selectEmbeddedDirectory,
+    closeEmbedded: closeDirectoryPicker,
+    reset: resetDirectoryPicker,
+  } = useRoomWorkspaceDirectoryPicker({
+    rooms: () => roomsStore.rooms,
+    editingRoom: () => props.room,
+    mode: () => props.mode,
+    saving: () => props.saving,
+    name,
+    workspacePath,
+    errors,
   });
-  const pickingPath = roomPicker.picking;
   const dialogBusy = computed(() => props.saving || pickingPath.value);
   const sortedSessions = computed(() =>
     (props.sessions ?? [])
@@ -591,6 +598,7 @@
         groupId.value = props.groupId ?? null;
         unavailableOpen.value = false;
         workspacePath.value = props.room?.rawWorkspacePath ?? "";
+        resetDirectoryPicker();
         errors.value = {};
       } finally {
         syncingSelection = false;

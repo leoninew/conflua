@@ -11,6 +11,7 @@ from conflua.interfaces.http.capabilities.routes import router as capability_rou
 from conflua.interfaces.http.channels.routes import router as channel_router
 from conflua.interfaces.http.diagnostics import router as diagnostics_router
 from conflua.interfaces.http.events import router as room_events_router
+from conflua.interfaces.http.filesystem import router as filesystem_router
 from conflua.interfaces.http.images.routes import router as image_router
 from conflua.interfaces.http.members.routes import router as member_router
 from conflua.interfaces.http.messages.routes import router as message_router
@@ -51,3 +52,4 @@ api_router.include_router(capability_router)
 api_router.include_router(session_router)
 api_router.include_router(room_events_router)
 api_router.include_router(terminal_router)
+api_router.include_router(filesystem_router)
