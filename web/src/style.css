@@ -169,6 +169,7 @@
   align-items: center;
   flex: 1 1 auto;
   min-width: 0;
+  height: 100%;
   overflow: hidden;
 }
 .room-navigation {
@@ -176,6 +177,7 @@
   align-items: center;
   gap: 8px;
   width: 100%;
+  height: 100%;
   min-width: 0;
   overflow: hidden;
 }
@@ -184,6 +186,7 @@
   align-items: center;
   gap: 8px;
   flex: 1 1 auto;
+  height: 100%;
   min-width: 0;
   overflow: hidden;
 }
@@ -779,7 +782,7 @@
   color: hsl(var(--primary));
   font-size: var(--font-size-micro);
   line-height: var(--line-height-micro);
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
 }
 .remote-mode-badge.is-local {
@@ -789,7 +792,6 @@
 .remote-mode-badge.is-active-channel {
   background: hsl(var(--primary) / 0.18);
   color: hsl(var(--primary));
-  font-weight: 400;
 }
 .status-badge {
   display: inline-flex;
@@ -960,25 +962,54 @@
 .segmented-option[data-state="checked"] {
   background: hsl(var(--primary) / 0.16);
   color: hsl(var(--primary));
-  font-weight: 500;
+  font-weight: 400;
 }
 .segmented-option:focus-visible {
   outline: 2px solid hsl(var(--primary));
   outline-offset: -2px;
 }
-@media (max-width: 480px) {
-  .segmented-options {
-    display: flex;
-    width: 100%;
-  }
-  .segmented-option {
-    flex: 1 1 auto;
-  }
-}
 @media (hover: none), (pointer: coarse) {
   .segmented-option {
-    min-height: 38px;
+    min-height: 36px;
   }
+}
+.app-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: hsl(var(--input));
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+.app-switch[data-state="checked"] {
+  background: hsl(var(--primary));
+}
+.app-switch:focus-visible {
+  outline: 2px solid hsl(var(--primary));
+  outline-offset: 2px;
+}
+.app-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.app-switch-thumb {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: hsl(var(--card));
+  box-shadow: var(--shadow-sm);
+  transform: translateX(0);
+  transition: transform 140ms ease;
+}
+.app-switch[data-state="checked"] .app-switch-thumb {
+  transform: translateX(16px);
 }
 .room-switcher-menu {
   padding: 6px;

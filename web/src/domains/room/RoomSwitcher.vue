@@ -608,13 +608,15 @@
   .project-tabs-bar {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 2px;
     flex: 1 1 auto;
+    height: 100%;
     min-width: 0;
     overflow: hidden;
   }
   .project-tabs-scroll {
     flex: 0 1 auto;
+    height: 100%;
     min-width: 0;
     overflow-x: auto;
     overflow-y: hidden;
@@ -626,38 +628,66 @@
   }
   .project-tabs-list {
     display: inline-flex;
-    align-items: center;
-    gap: 4px;
+    align-items: stretch;
+    gap: 0;
+    height: 100%;
     min-width: max-content;
   }
   .project-tab-item {
+    position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: 1px;
     flex: none;
     max-width: 196px;
-    height: 32px;
-    padding: 0 4px 0 10px;
-    border: 1px solid transparent;
-    border-radius: 6px;
+    height: 100%;
+    padding: 0 2px 0 8px;
+    border: 0;
+    border-radius: 0;
     background: transparent;
     color: hsl(var(--muted-foreground));
     cursor: pointer;
-    transition:
-      background-color 120ms ease,
-      border-color 120ms ease,
-      color 120ms ease;
+    transition: color 120ms ease;
+  }
+  .project-tab-item::before {
+    content: "";
+    position: absolute;
+    inset: 10px 2px;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    pointer-events: none;
+    transition: background-color 120ms ease;
+  }
+  .project-tab-item::after {
+    content: "";
+    position: absolute;
+    left: 8px;
+    right: 12px;
+    bottom: 0;
+    height: 2px;
+    border-radius: 2px 2px 0 0;
+    background: transparent;
+    pointer-events: none;
+    transition: background-color 140ms ease;
   }
   .project-tab-item:hover {
-    background: hsl(var(--muted) / 0.7);
     color: hsl(var(--foreground));
   }
+  .project-tab-item:hover::before {
+    background: hsl(var(--muted) / 0.75);
+  }
   .project-tab-item.is-current {
-    border-color: hsl(var(--primary) / 0.35);
-    background: var(--selection-background);
     color: hsl(var(--primary));
   }
+  .project-tab-item.is-current::after {
+    background: hsl(var(--primary));
+  }
+  .project-tab-item.is-current:hover::before {
+    background: hsl(var(--primary) / 0.08);
+  }
   .project-tab-select {
+    position: relative;
+    z-index: 1;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -670,13 +700,13 @@
     color: inherit;
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
-    font-weight: 400;
+    font-weight: 600;
     text-align: left;
     cursor: inherit;
   }
   .project-tab-select:focus-visible {
     outline: 2px solid hsl(var(--primary));
-    outline-offset: -1px;
+    outline-offset: -8px;
     border-radius: 4px;
   }
   .project-tab-name {
@@ -686,8 +716,10 @@
     white-space: nowrap;
   }
   .project-tab-more {
+    position: relative;
+    z-index: 1;
     flex: none;
-    width: 22px;
+    width: 16px;
     height: 22px;
     border-radius: 4px;
     opacity: 0;
@@ -698,8 +730,8 @@
       color 120ms ease;
   }
   .project-tab-more :deep(svg) {
-    width: 14px;
-    height: 14px;
+    width: 13px;
+    height: 13px;
   }
   .project-tab-item:hover .project-tab-more,
   .project-tab-item:focus-within .project-tab-more,
@@ -714,20 +746,23 @@
     }
   }
   .project-tab-drag-ghost {
-    opacity: 0.35;
+    opacity: 0.4;
+  }
+  .project-tab-drag-ghost::before {
     background: hsl(var(--primary) / 0.1);
   }
   .project-tab-drag-chosen {
-    cursor: grabbing;
+    cursor: pointer;
   }
   .project-switcher-add {
-    width: 32px;
-    height: 32px;
-    border: 1px solid transparent;
-    border-radius: 6px;
+    width: 30px;
+    height: 30px;
+    border: 0;
+    border-radius: var(--radius-sm);
   }
   .project-switcher-add:hover {
-    border-color: hsl(var(--border));
+    background: hsl(var(--muted));
+    color: hsl(var(--foreground));
   }
 </style>
 
