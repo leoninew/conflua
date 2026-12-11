@@ -16,6 +16,7 @@ export type ComposerCollapseAction =
   | "quote"
   | "focus-member"
   | "focus-group"
+  | "select-timeline-member"
   | "channel-change"
   | "viewport-desktop";
 
@@ -53,6 +54,7 @@ export function reduceComposerExpanded(
     case "quote":
     case "focus-member":
     case "focus-group":
+    case "select-timeline-member":
       return true;
     case "collapse":
     case "submit-success":

@@ -1023,7 +1023,7 @@
   font-weight: 400;
   box-shadow: var(--shadow-sm), var(--shadow-lg);
   outline: none;
-  z-index: 30;
+  z-index: 60;
   min-width: 152px;
   max-width: min(220px, calc(100vw - 24px));
   max-height: var(--reka-dropdown-menu-content-available-height);

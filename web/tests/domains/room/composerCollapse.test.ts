@@ -66,6 +66,8 @@ describe("composerCollapse", () => {
     expect(reduceComposerExpanded(false, true, "quote")).toBe(true);
     expect(reduceComposerExpanded(false, true, "focus-member")).toBe(true);
     expect(reduceComposerExpanded(false, true, "focus-group")).toBe(true);
+    expect(reduceComposerExpanded(false, true, "select-timeline-member")).toBe(true);
+    expect(reduceComposerExpanded(false, false, "select-timeline-member")).toBe(false);
 
     // Switching channels or resizing to desktop resets expanded flag
     expect(reduceComposerExpanded(true, true, "channel-change")).toBe(false);

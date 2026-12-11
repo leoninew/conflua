@@ -690,10 +690,25 @@
     { immediate: true },
   );
 
-  function selectOnlyMember(memberId: string): void {
-    if (routing.value.eligibleIds.has(memberId)) {
-      selectMember(memberId);
+  function selectOnlyMember(
+    memberId: string,
+    options: { expandIfCollapsed?: boolean } = {},
+  ): boolean {
+    if (!props.ready || props.sending || !routing.value.eligibleIds.has(memberId)) {
+      return false;
     }
+    selectMember(memberId);
+    if (options.expandIfCollapsed && props.collapsible && !expanded.value) {
+      expanded.value = reduceComposerExpanded(
+        expanded.value,
+        props.collapsible,
+        "select-timeline-member",
+      );
+      void nextTick(() => {
+        editor.value?.focus();
+      });
+    }
+    return true;
   }
 
   function selectMember(memberId: string): void {

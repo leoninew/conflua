@@ -36,55 +36,67 @@
       <div
         v-for="room in filteredRooms"
         :key="room.id"
-        class="mobile-project-group"
+        class="mobile-project-row"
+        :class="{ 'is-current': room.id === activeRoomId }"
         role="listitem"
       >
-        <div class="mobile-project-row" :class="{ 'is-current': room.id === activeRoomId }">
-          <button
-            type="button"
-            class="mobile-project-choice"
-            :aria-current="room.id === activeRoomId ? 'true' : undefined"
-            :aria-description="hasActivity(room.id) ? t('navigation.newMessages') : undefined"
-            @click="selectRoom(room)"
-          >
-            <span class="mobile-project-info">
-              <span class="mobile-project-name">{{ room.name }}</span>
-              <span
-                v-if="projectDisplayPath(room)"
-                class="mobile-project-path"
-                :title="projectDisplayPath(room)"
-                >{{ formatProjectPathSummary(projectDisplayPath(room)) }}</span
+        <button
+          type="button"
+          class="mobile-project-choice"
+          :aria-current="room.id === activeRoomId ? 'true' : undefined"
+          :aria-description="hasActivity(room.id) ? t('navigation.newMessages') : undefined"
+          @click="selectRoom(room)"
+        >
+          <span class="mobile-project-info">
+            <span class="mobile-project-name">{{ room.name }}</span>
+            <span
+              v-if="projectDisplayPath(room)"
+              class="mobile-project-path"
+              :title="projectDisplayPath(room)"
+              >{{ formatProjectPathSummary(projectDisplayPath(room)) }}</span
+            >
+          </span>
+          <span class="mobile-project-status" aria-hidden="true">
+            <AppIcon v-if="room.id === activeRoomId" name="check" />
+            <span v-else-if="hasActivity(room.id)" class="navigation-message-dot" />
+          </span>
+        </button>
+        <DropdownMenuRoot
+          :open="openMenuRoomId === room.id"
+          @update:open="setMenuOpen(room.id, $event)"
+        >
+          <DropdownMenuTrigger as-child>
+            <button
+              type="button"
+              class="icon-button mobile-project-more"
+              :aria-label="t('navigation.manageRoom', { name: room.name })"
+              :title="t('navigation.manageRoom', { name: room.name })"
+              @click.stop
+            >
+              <AppIcon name="more" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuPortal>
+            <DropdownMenuContent
+              class="room-switcher-menu"
+              :aria-label="t('navigation.manageRoom', { name: room.name })"
+              side="bottom"
+              align="end"
+              :side-offset="4"
+              :collision-padding="12"
+            >
+              <DropdownMenuItem class="room-menu-action" @select="triggerEdit(room)">
+                <AppIcon name="edit" />{{ t("navigation.edit") }}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                class="room-menu-action room-menu-danger"
+                @select="triggerDelete(room)"
               >
-            </span>
-            <span class="mobile-project-status" aria-hidden="true">
-              <AppIcon v-if="room.id === activeRoomId" name="check" />
-              <span v-else-if="hasActivity(room.id)" class="navigation-message-dot" />
-            </span>
-          </button>
-          <button
-            type="button"
-            class="icon-button mobile-project-more"
-            :aria-label="t('navigation.manageRoom', { name: room.name })"
-            :aria-expanded="expandedId === room.id"
-            @click="expandedId = expandedId === room.id ? undefined : room.id"
-          >
-            <AppIcon name="more" />
-          </button>
-        </div>
-        <div v-if="expandedId === room.id" class="mobile-project-actions">
-          <button type="button" class="mobile-project-action-btn" @click="triggerEdit(room)">
-            <AppIcon name="edit" />
-            <span>{{ t("navigation.edit") }}</span>
-          </button>
-          <button
-            type="button"
-            class="mobile-project-action-btn is-danger"
-            @click="triggerDelete(room)"
-          >
-            <AppIcon name="trash" />
-            <span>{{ t("common.delete") }}</span>
-          </button>
-        </div>
+                <AppIcon name="trash" />{{ t("common.delete") }}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenuPortal>
+        </DropdownMenuRoot>
       </div>
     </div>
     <p v-else-if="rooms.length > 0" class="mobile-project-empty" role="status">
@@ -104,6 +116,13 @@
 </template>
 
 <script setup lang="ts">
+  import {
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal,
+    DropdownMenuRoot,
+    DropdownMenuTrigger,
+  } from "reka-ui";
   import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import { useRouter } from "vue-router";
@@ -118,6 +137,7 @@
     formatProjectPathSummary,
     projectDisplayPath,
   } from "@/domains/room/projectDisplay";
+  import { useBackHandler } from "@/services/mobileBack";
   import type { Room } from "@/services/roomApi";
 
   const props = defineProps<{
@@ -130,7 +150,7 @@
   const router = useRouter();
   const open = ref(false);
   const searchQuery = ref("");
-  const expandedId = ref<string>();
+  const openMenuRoomId = ref<string>();
 
   const currentRoom = computed(() => props.rooms.find((room) => room.id === props.activeRoomId));
   const filteredRooms = computed(() => filterProjects(props.rooms, searchQuery.value));
@@ -142,28 +162,47 @@
   );
 
   watch(open, (show) => {
+    openMenuRoomId.value = undefined;
     if (show) {
-      expandedId.value = undefined;
       searchQuery.value = "";
     }
   });
 
+  useBackHandler(
+    () => Boolean(openMenuRoomId.value),
+    () => {
+      openMenuRoomId.value = undefined;
+    },
+  );
+
+  function setMenuOpen(roomId: string, isOpen: boolean): void {
+    if (isOpen) {
+      openMenuRoomId.value = roomId;
+    } else if (openMenuRoomId.value === roomId) {
+      openMenuRoomId.value = undefined;
+    }
+  }
+
   function selectRoom(room: Room): void {
+    openMenuRoomId.value = undefined;
     open.value = false;
     void router.push({ name: "room-entry", params: { roomId: room.id } });
   }
 
   function triggerEdit(room: Room): void {
+    openMenuRoomId.value = undefined;
     open.value = false;
     emit("edit", room);
   }
 
   function triggerDelete(room: Room): void {
+    openMenuRoomId.value = undefined;
     open.value = false;
     emit("remove", room);
   }
 
   function triggerCreate(): void {
+    openMenuRoomId.value = undefined;
     open.value = false;
     emit("create");
   }
@@ -243,10 +282,6 @@
     display: grid;
     gap: 6px;
   }
-  .mobile-project-group {
-    display: grid;
-    gap: 4px;
-  }
   .mobile-project-row {
     display: flex;
     align-items: center;
@@ -315,33 +350,9 @@
     height: 40px;
     margin-inline-end: 4px;
   }
-  .mobile-project-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-    padding: 0 2px 4px;
-  }
-  .mobile-project-action-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    min-height: 40px;
-    padding: 6px 10px;
-    border: 1px solid hsl(var(--border));
-    border-radius: 6px;
-    background: hsl(var(--card));
+  .mobile-project-more[aria-expanded="true"] {
+    background: hsl(var(--muted));
     color: hsl(var(--foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-  }
-  .mobile-project-action-btn :deep(svg) {
-    width: 15px;
-    height: 15px;
-  }
-  .mobile-project-action-btn.is-danger {
-    border-color: hsl(var(--destructive) / 0.35);
-    color: hsl(var(--destructive));
   }
   .mobile-project-empty {
     margin: 12px 0;

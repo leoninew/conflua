@@ -410,7 +410,7 @@
         @open-terminal="openMemberTerminal"
         @edit-group="openMemberGroup($event)"
         @delete-group="openDelete({ kind: 'group', node: $event })"
-        @select-member="selectTimelineMember"
+        @select-member="selectDetailsMember"
         @delete-member="openDelete({ kind: 'member', node: $event })"
       >
         <template #queue>
@@ -1855,6 +1855,13 @@
   }
 
   function selectTimelineMember(memberId: string): void {
+    composer.value?.selectOnlyMember(memberId, { expandIfCollapsed: true });
+    if (activeMembers.value.some((member) => member.id === memberId)) {
+      roomPanel.inspectMember(memberId);
+    }
+  }
+
+  function selectDetailsMember(memberId: string): void {
     composer.value?.selectOnlyMember(memberId);
     if (activeMembers.value.some((member) => member.id === memberId)) {
       roomPanel.inspectMember(memberId);
