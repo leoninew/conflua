@@ -786,6 +786,11 @@
   background: hsl(var(--muted));
   color: hsl(var(--muted-foreground));
 }
+.remote-mode-badge.is-active-channel {
+  background: hsl(var(--primary) / 0.18);
+  color: hsl(var(--primary));
+  font-weight: 600;
+}
 .status-badge {
   display: inline-flex;
   align-items: center;

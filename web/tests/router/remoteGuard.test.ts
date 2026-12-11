@@ -10,7 +10,11 @@ vi.mock("@/domains/remote/PairingView.vue", () => ({ default: {} }));
 vi.mock("@/domains/room/RoomPage.vue", () => ({ default: {} }));
 vi.mock("@/domains/settings/SettingsPage.vue", () => ({ default: {} }));
 
-import { buildAuthorizedTarget, resetRemoteProbeForTest } from "@/domains/remote/remoteNavigation";
+import {
+  buildAuthorizedTarget,
+  migrateLegacyKnownInstancesToAndroid,
+  resetRemoteProbeForTest,
+} from "@/domains/remote/remoteNavigation";
 import { createAppRouter } from "@/router";
 import { apiClient } from "@/services/api";
 import {
@@ -248,7 +252,8 @@ describe("remote router guard", () => {
       location: { pathname: "/", search: "" },
       matchMedia: () => ({ matches: false }),
       __confluaAndroidShell: {
-        getShellInfo: () => JSON.stringify({ platform: "android", gatewayCount: 1 }),
+        getShellInfo: () =>
+          JSON.stringify({ apiVersion: 4, platform: "android", devices: [], deviceCount: 0 }),
       },
     });
     const androidRouter = createAppRouter(createMemoryHistory());
@@ -415,19 +420,14 @@ describe("remote router guard", () => {
     expect(lanRouter.currentRoute.value.name).toBe("client-settings");
   });
 
-  it("enters workspace directly on Android cold start and lands on /connections only after gateway switch", async () => {
-    let pendingConnectionsLanding = false;
+  it("enters workspace directly on Android cold start in Gate and LAN modes", async () => {
     vi.stubGlobal("window", {
       localStorage: memoryStorage(),
       sessionStorage: memoryStorage(),
       location: { pathname: "/", search: "" },
       __confluaAndroidShell: {
-        getShellInfo: () => JSON.stringify({ platform: "android", gatewayCount: 2 }),
-        consumePendingConnectionsLanding: () => {
-          const current = pendingConnectionsLanding;
-          pendingConnectionsLanding = false;
-          return current;
-        },
+        getShellInfo: () =>
+          JSON.stringify({ apiVersion: 4, platform: "android", devices: [], deviceCount: 0 }),
       },
     });
     adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
@@ -452,18 +452,6 @@ describe("remote router guard", () => {
     const coldLanRouter = createAppRouter(createMemoryHistory());
     await coldLanRouter.push("/");
     expect(coldLanRouter.currentRoute.value.name).toBe("room");
-
-    // Switching gateway from /connections sets consumePendingConnectionsLanding() = true once
-    pendingConnectionsLanding = true;
-    resetRemoteContextForTest();
-    resetRemoteProbeForTest();
-    const switchedRouter = createAppRouter(createMemoryHistory());
-    await switchedRouter.push("/");
-    expect(switchedRouter.currentRoute.value.name).toBe("connections");
-
-    // Subsequent navigation enters room cleanly after the flag is consumed
-    await switchedRouter.push("/");
-    expect(switchedRouter.currentRoute.value.name).toBe("room");
   });
 
   it("enters workspace directly on mobile browser cold start and preserves explicit deep links", async () => {
@@ -524,5 +512,230 @@ describe("remote router guard", () => {
 
     await firstLaunchRouter.push("/remote?instance=pc-home-01");
     expect(firstLaunchRouter.currentRoute.value.name).toBe("connections");
+  });
+
+  it("lands Android V4 zero-device cold start on /connections, syncs auth state, and migrates legacy knownInstances", async () => {
+    const syncDeviceEndpointState = vi.fn(() => JSON.stringify({ ok: true }));
+    const v4ShellBase = {
+      addDeviceAddress: () => JSON.stringify({ ok: true }),
+      connectDevice: () => JSON.stringify({ ok: true }),
+      connectDeviceEndpoint: () => JSON.stringify({ ok: true }),
+      renameDevice: () => JSON.stringify({ ok: true }),
+      removeDevice: () => JSON.stringify({ ok: true }),
+      removeDeviceEndpoint: () => JSON.stringify({ ok: true }),
+      syncDeviceEndpointState,
+    };
+
+    // 1) Zero-device Android V4 cold start falls back to /connections
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: memoryStorage(),
+      location: { origin: "https://conflua.preflite.cn", pathname: "/", search: "" },
+      __confluaAndroidShell: {
+        ...v4ShellBase,
+        getShellInfo: () =>
+          JSON.stringify({
+            apiVersion: 4,
+            platform: "android",
+            devices: [],
+            deviceCount: 0,
+          }),
+      },
+    });
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
+      config.url === "/gate/access"
+        ? mockResponse({ state: "authorized", instanceId: "pc-home-01" })
+        : mockResponse({}, 200),
+    );
+    const emptyV4Router = createAppRouter(createMemoryHistory());
+    await emptyV4Router.push("/");
+    expect(emptyV4Router.currentRoute.value.name).toBe("connections");
+
+    // 2) Explicit ?instance= on Android V4 enters workspace directly and syncs authState
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    syncDeviceEndpointState.mockClear();
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: memoryStorage(),
+      location: {
+        origin: "https://conflua.preflite.cn",
+        pathname: "/",
+        search: "?instance=pc-home-01",
+      },
+      __confluaAndroidShell: {
+        ...v4ShellBase,
+        getShellInfo: () =>
+          JSON.stringify({
+            apiVersion: 4,
+            platform: "android",
+            devices: [
+              {
+                id: "dev-1",
+                instanceId: "pc-home-01",
+                label: "Home PC",
+                labelCustomized: true,
+                lastUsedAt: 1,
+                endpoints: [
+                  {
+                    id: "ep-1",
+                    mode: "gate",
+                    origin: "https://conflua.preflite.cn",
+                    instanceId: "pc-home-01",
+                    lastUsedAt: 1,
+                    authState: "unknown",
+                  },
+                ],
+              },
+            ],
+            deviceCount: 1,
+          }),
+      },
+    });
+    const directV4Router = createAppRouter(createMemoryHistory());
+    await directV4Router.push("/?instance=pc-home-01");
+    expect(directV4Router.currentRoute.value.name).toBe("room");
+    expect(syncDeviceEndpointState).toHaveBeenCalledWith(
+      "gate",
+      "https://conflua.preflite.cn",
+      "pc-home-01",
+      "",
+      "authorized",
+    );
+
+    // 3) Migrates legacy knownInstances absent from Android V4 shellInfo.devices once
+    syncDeviceEndpointState.mockClear();
+    useRemoteContext().rememberInstance("pc-home-01", "Already Synced");
+    useRemoteContext().rememberInstance("pc-legacy-02", "Legacy PC");
+    expect(migrateLegacyKnownInstancesToAndroid()).toBe(1);
+    expect(syncDeviceEndpointState).toHaveBeenCalledTimes(1);
+    expect(syncDeviceEndpointState).toHaveBeenCalledWith(
+      "gate",
+      "https://conflua.preflite.cn",
+      "pc-legacy-02",
+      "Legacy PC",
+      "unknown",
+    );
+    expect(migrateLegacyKnownInstancesToAndroid()).toBe(0);
+
+    // 4) Upgrading user with legacy knownInstances migrates before empty-device landing check
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    const migratedDevices: Array<Record<string, unknown>> = [];
+    const upgradingStorage = memoryStorage();
+    upgradingStorage.setItem(
+      "conflua:remote:instances",
+      JSON.stringify([
+        { instanceId: "pc-upgraded-01", label: "Upgraded PC", lastUsedAt: "2026-12-11T00:00:00Z" },
+      ]),
+    );
+    upgradingStorage.setItem("conflua:remote:current-instance", "pc-upgraded-01");
+    vi.stubGlobal("window", {
+      localStorage: upgradingStorage,
+      sessionStorage: memoryStorage(),
+      location: { origin: "https://conflua.preflite.cn", pathname: "/", search: "" },
+      __confluaAndroidShell: {
+        ...v4ShellBase,
+        syncDeviceEndpointState: (
+          mode: string,
+          origin: string,
+          instanceId: string,
+          label: string,
+          authState: string,
+        ) => {
+          migratedDevices.push({
+            id: `dev:${instanceId}`,
+            instanceId,
+            label: label || instanceId,
+            labelCustomized: Boolean(label),
+            lastUsedAt: 1,
+            endpoints: [
+              { id: `ep:${instanceId}`, mode, origin, instanceId, lastUsedAt: 1, authState },
+            ],
+          });
+          return JSON.stringify({ ok: true });
+        },
+        getShellInfo: () =>
+          JSON.stringify({
+            apiVersion: 4,
+            platform: "android",
+            devices: migratedDevices,
+            deviceCount: migratedDevices.length,
+          }),
+      },
+    });
+    initializeRemoteContextFromLocation();
+    useRemoteContext().rememberInstance("pc-upgraded-01", "Upgraded PC");
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
+      config.url === "/gate/access"
+        ? mockResponse({ state: "authorized", instanceId: "pc-upgraded-01" })
+        : mockResponse({}, 200),
+    );
+    const upgradingRouter = createAppRouter(createMemoryHistory());
+    await upgradingRouter.push("/");
+    expect(upgradingRouter.currentRoute.value.name).toBe("room");
+    expect(migratedDevices).toHaveLength(1);
+
+    // 5) Revocation mid-session syncs revoked state to Android V4 once and deduplicates repeat syncs
+    const syncSpy = vi.fn(() => JSON.stringify({ ok: true }));
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: memoryStorage(),
+      location: { origin: "https://conflua.preflite.cn", pathname: "/", search: "" },
+      __confluaAndroidShell: {
+        ...v4ShellBase,
+        syncDeviceEndpointState: syncSpy,
+        getShellInfo: () =>
+          JSON.stringify({
+            apiVersion: 4,
+            platform: "android",
+            devices: [
+              {
+                id: "dev-1",
+                instanceId: "pc-home-01",
+                label: "Home",
+                labelCustomized: false,
+                lastUsedAt: 1,
+                endpoints: [
+                  {
+                    id: "ep-1",
+                    mode: "gate",
+                    origin: "https://conflua.preflite.cn",
+                    instanceId: "pc-home-01",
+                    lastUsedAt: 1,
+                    authState: "authorized",
+                  },
+                ],
+              },
+            ],
+            deviceCount: 1,
+          }),
+      },
+    });
+    enableRemoteMode("pc-home-01");
+    adapterMock.mockResolvedValue(mockResponse({ state: "authorized", instanceId: "pc-home-01" }));
+    const revokeRouter = createAppRouter(createMemoryHistory());
+    await revokeRouter.push("/channel/c1?instance=pc-home-01");
+    expect(syncSpy).toHaveBeenCalledTimes(1);
+    expect(syncSpy).toHaveBeenLastCalledWith(
+      "gate",
+      "https://conflua.preflite.cn",
+      "pc-home-01",
+      "",
+      "authorized",
+    );
+
+    notifyRemoteRevoked("grant_revoked");
+    await vi.waitFor(() => expect(revokeRouter.currentRoute.value.name).toBe("remote-pair"));
+    expect(syncSpy).toHaveBeenCalledTimes(2);
+    expect(syncSpy).toHaveBeenLastCalledWith(
+      "gate",
+      "https://conflua.preflite.cn",
+      "pc-home-01",
+      "",
+      "revoked",
+    );
   });
 });

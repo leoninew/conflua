@@ -51,8 +51,8 @@ const CONNECTION_MAP: Record<string, { sectionId: string; elementId: string; loc
       localOnly: false,
     },
     "#settings-remote-hosts": {
-      sectionId: "remote-hosts",
-      elementId: "settings-remote-hosts",
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-gateways",
       localOnly: false,
     },
     "#settings-remote-auth": {
@@ -86,17 +86,10 @@ export function resolveSettingsHash(
   const connection = CONNECTION_MAP[hash];
   if (connection) {
     if (!localAccessAvailable && connection.localOnly) {
-      if (connection.sectionId === "remote-gateways" || connection.sectionId === "remote-lan") {
-        return {
-          group: "connection",
-          sectionId: "remote-gateways",
-          elementId: "settings-remote-gateways",
-        };
-      }
       return {
         group: "connection",
-        sectionId: "remote-hosts",
-        elementId: "settings-remote-hosts",
+        sectionId: "remote-gateways",
+        elementId: "settings-remote-gateways",
       };
     }
     return {

@@ -58,7 +58,6 @@
         <div v-show="activeGroup === 'connection'" id="settings-connection" tabindex="-1">
           <RemoteLanAccessCard />
           <RemoteGatewaysCard section-id="settings-remote-gateways" />
-          <RemoteHostsSettingsCard section-id="settings-remote-hosts" />
           <RemoteAuthSettingsCard
             v-if="remoteAccess.available.value"
             section-id="settings-remote-auth"
@@ -102,7 +101,6 @@
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
   import RemoteAuthSettingsCard from "@/domains/settings/RemoteAuthSettingsCard.vue";
   import RemoteGatewaysCard from "@/domains/settings/RemoteGatewaysCard.vue";
-  import RemoteHostsSettingsCard from "@/domains/settings/RemoteHostsSettingsCard.vue";
   import RemoteLanAccessCard from "@/domains/settings/RemoteLanAccessCard.vue";
   import SettingsNav, { type SettingsNavGroup } from "@/domains/settings/SettingsNav.vue";
   import { resolveSettingsHash, type SettingsGroupId } from "@/domains/settings/settingsNavigation";
@@ -145,26 +143,23 @@
         ...(showDesktopUpdateCard.value ? [{ id: "app-update", label: "appUpdate.title" }] : []),
       ],
     },
-    {
-      id: "connection",
-      label: "settings.tabConnection",
-      items: [
-        ...(remoteAccess.available.value
-          ? [{ id: "remote-lan", label: "remoteAccess.lanTitle" }]
-          : []),
-        { id: "remote-gateways", label: "gateways.title" },
-        { id: "remote-hosts", label: "peers.hostsTitle" },
-        ...(remoteAccess.available.value
-          ? [
+    ...(remoteAccess.available.value
+      ? [
+          {
+            id: "connection" as const,
+            label: "settings.tabConnection",
+            items: [
+              { id: "remote-lan", label: "remoteAccess.lanTitle" },
+              { id: "remote-gateways", label: "gateways.relayTitle" },
               {
                 id: "remote-auth",
                 label: "remoteAccess.authTitle",
                 badge: pendingCount.value > 0 ? pendingCount.value : undefined,
               },
-            ]
-          : []),
-      ],
-    },
+            ],
+          },
+        ]
+      : []),
     {
       id: "agents",
       label: "settings.agents",
@@ -190,6 +185,9 @@
   watch(
     () => remoteAccess.available.value,
     (available) => {
+      if (!available && activeGroup.value === "connection") {
+        activeGroup.value = "general";
+      }
       if (available && route.hash) {
         void syncHash(route.hash);
       }

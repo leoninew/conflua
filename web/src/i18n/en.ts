@@ -1,63 +1,32 @@
 export default {
   gateways: {
-    title: "Gateways",
-    count: "{count}",
-    add: "Add gateway",
-    switchAction: "Switch gateway",
-    pcDescription: "Save and enable public gateway tunnels so external devices can reach this PC.",
-    androidDescription:
-      "Manage saved gateway addresses (public HTTPS or local network). Switching gateways only changes the connection path without pairing.",
-    h5GateDescription:
-      "Currently connected through this public gateway. Enter another HTTPS gateway URL to switch.",
-    h5LanDescription:
-      "Currently connected directly over LAN. Enter an HTTPS public gateway URL to open it.",
-    empty: "No gateways saved yet.",
-    name: "Gateway name",
-    optionalName: "Gateway name (optional)",
-    requiredName: "Enter a gateway name.",
-    addressColumn: "Address",
-    enable: "Enable",
+    relayTitle: "Public relay",
+    relayAdd: "Add public relay",
+    relayEmpty: "No public relays saved yet.",
+    relayManage: "Manage public relay: {name}",
+    relayUrlLabel: "Relay address",
+    relayName: "Relay name",
+    relayOptionalName: "Relay name (optional)",
+    relayRequiredName: "Enter a relay name.",
+    relayDeleteConfirm: "Delete public relay “{name}”?",
+    relayAdded: "Public relay added",
+    relayRenamed: "Public relay name updated",
+    relayDeleted: "Public relay deleted",
     disable: "Disable",
     refresh: "Refresh",
-    cannotDeleteActive:
-      "The active gateway cannot be deleted. Disable it or switch to another gateway first.",
-    restoreDefault: "Restore default public gateway",
-    defaultRestored: "Restored default public gateway",
-    openOrigin: "Go to gateway",
-    invalidHttpsOrigin:
-      "Enter a valid HTTPS gateway origin without paths, query parameters, or credentials.",
-    invalidAndroidOrigin:
-      "Enter a valid public HTTPS gateway URL or a private LAN HTTP URL without paths or query parameters.",
-    instanceNotAllowed:
-      "Enter a gateway address only. Add device addresses from the device list after entering the gateway.",
-    urlLabel: "Gateway address",
     pcUrlPlaceholder: "https://conflua.preflite.cn",
-    androidUrlPlaceholder: "https://conflua.preflite.cn or http://192.168.1.10:9082",
-    pcUrlHint:
-      "Enter a public or self-hosted gateway URL (HTTP/HTTPS without credentials or query parameters).",
-    androidUrlHint:
-      "Enter a public HTTPS gateway URL or a local network HTTP URL. No pairing or query parameters needed.",
     renameTitle: "Rename {name}",
     deleteTitle: "Delete {name}",
-    deleteConfirm: "Delete gateway “{name}”?",
-    added: "Gateway added",
-    saved: "Gateway confirmed",
-    renamed: "Gateway name updated",
-    deleted: "Gateway deleted",
-    manage: "Manage gateway: {name}",
-    switching: "Switching…",
     timeout: "Connecting to this gateway timed out. Check the address and network, then try again.",
     sslError:
       "HTTPS certificate verification failed for this gateway. Check its TLS configuration.",
     localNetworkPermissionDenied:
       "Local network permission was denied. Allow local network access in system settings and try again.",
     unreachable: "Unable to reach this gateway. Check the address and network, then try again.",
-    failed: "Gateway request failed. Check the address and try again.",
   },
   peers: {
     switcher: "Switch device",
     connectionsTitle: "Connections",
-    savedDevices: "Saved devices",
     manageDevice: "Manage device: {name}",
     local: "This PC",
     localTag: "Local",
@@ -65,49 +34,43 @@ export default {
     add: "Add device",
     manageHosts: "Manage connected devices",
     manageHostsShort: "Manage",
-    manageAndSwitchHosts: "Manage & switch devices",
     hostsTitle: "Connected devices",
-    hostsCount: "{count}",
-    hostsDescription:
-      "Manage external devices connected from this PC, including adding, renaming, re-pairing, and removing.",
-    clientHostsDescription:
-      "View and manage devices connected through this gateway with inline switching, renaming, adding, and removal.",
-    lanDeviceDescription:
-      "Connected directly to this device over LAN. Use Gateways above to switch to another gateway or LAN address.",
     noSavedHosts: "No connected devices yet.",
-    addressColumn: "Address",
-    rePair: "Re-pair",
     renameShort: "Rename",
     removeShort: "Remove",
     renamed: "Device name updated",
     cannotRemoveActive: "The active device cannot be removed. Switch to another device first.",
-    gateOriginTitle: "Public gateway",
-    gateOriginAndroidDescription: "Configure the public gateway URL (HTTPS only).",
-    gateOriginWebGateDescription:
-      "Currently connected through this public gateway. Enter another HTTPS gateway URL to switch.",
-    gateOriginWebLanDescription:
-      "Currently connected directly over LAN. Enter an HTTPS public gateway URL to open it.",
-    enterGate: "Open gateway",
-    openGateOrigin: "Go to gateway",
-    restoreDefaultGate: "Restore default",
-    invalidHttpsGateOrigin:
-      "Enter a valid HTTPS gateway origin without paths, query parameters, or credentials.",
-    gateOriginSaved: "Public gateway updated",
-    gateOriginRestored: "Restored default public gateway",
     clientAddInputLabel: "Device address",
     clientAddInputPlaceholder:
       "https://gate.example.com/remote/pair?instance=... or http://192.168.1.10:9082",
     clientAddInvalid:
-      "Enter a valid HTTP/HTTPS device address (such as https://gate.example.com/remote/pair?instance=... or http://192.168.1.10:9082).",
+      "Enter a valid device access URL (such as http://192.168.1.10:9082 or https://conflua.preflite.cn/remote/pair?instance=...).",
+    missingInstanceId:
+      "Paste the full access URL copied from Settings → Connection on the target PC (including ?instance=...).",
+    addedOffline: "Device added while offline. Select it to connect once it is back online.",
+    deviceOffline: "The target device is currently offline. Check that it is online and try again.",
+    channel: {
+      lan: "LAN",
+      gate: "Public",
+    },
+    connectViaLan: "Connect via LAN",
+    connectViaGate: "Connect via public relay",
+    pairViaLan: "Pair via LAN",
+    pairViaGate: "Pair via public relay",
+    removeLanChannel: "Remove LAN channel",
+    removeGateChannel: "Remove public channel",
+    removeLanChannelTitle: "Remove LAN channel for {name}",
+    removeGateChannelTitle: "Remove public channel for {name}",
+    removeChannelConfirm:
+      "Remove the {channel} channel from “{name}”? Other channels will be kept.",
+    removeDevice: "Remove device",
+    h5CrossOriginHint:
+      "Public devices on this origin are saved directly to your list; LAN or other public addresses will open directly.",
     saved: "Device saved",
     name: "Device name",
     optionalName: "Device name (optional)",
     requiredName: "Enter a device name.",
-    connection: "Connection type",
     address: "Device address",
-    invalidLanAddress:
-      "Enter a local network device address from Settings, such as http://192.168.1.10:9082.",
-    invalidGateAddress: "Paste an HTTPS device address from Settings (including ?instance=...).",
     rename: "Rename {name}",
     remove: "Remove {name}",
     deleteConfirm: "Remove {name} and its saved authorization from this PC?",

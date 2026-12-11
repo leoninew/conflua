@@ -3,7 +3,6 @@
     <div v-if="errorBanner" class="connections-alert" role="alert">
       <span>{{ errorBanner }}</span>
     </div>
-    <RemoteGatewaysCard section-id="connections-gateways" stay-on-connections-on-switch />
     <RemoteHostsSettingsCard standalone section-id="connections-devices" />
   </div>
 </template>
@@ -13,7 +12,6 @@
   import { useI18n } from "vue-i18n";
   import { useRoute } from "vue-router";
 
-  import RemoteGatewaysCard from "@/domains/settings/RemoteGatewaysCard.vue";
   import RemoteHostsSettingsCard from "@/domains/settings/RemoteHostsSettingsCard.vue";
   import { useRemoteContext } from "@/services/remoteContext";
 

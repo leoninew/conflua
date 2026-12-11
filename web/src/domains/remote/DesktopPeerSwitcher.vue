@@ -72,18 +72,26 @@
             </span>
           </MenubarItem>
           <MenubarItem
-            v-for="peer in targets"
-            :key="peer.targetId"
+            v-for="device in aggregatedDevices"
+            :key="device.id"
             class="room-menu-action peer-menu-choice"
-            :aria-current="peer.targetId === activePeer?.targetId || undefined"
-            :title="peer.label"
-            @select="connect(peer)"
+            :aria-current="device.isCurrent || undefined"
+            :title="device.addressSummary"
+            @select="connect(device)"
           >
             <AppIcon name="monitor-cloud" />
-            <span class="remote-instance-id">{{ peer.label }}</span>
-            <span class="remote-mode-badge">{{ t(`remoteAccess.source.${peer.mode}`) }}</span>
+            <span class="remote-instance-id">{{ device.label }}</span>
+            <span class="peer-menu-badges">
+              <span
+                v-for="mode in device.modes"
+                :key="mode"
+                class="remote-mode-badge"
+                :class="{ 'is-active-channel': device.activeEndpoint?.mode === mode }"
+                >{{ t(`peers.channel.${mode}`) }}</span
+              >
+            </span>
             <span class="peer-menu-check" aria-hidden="true">
-              <AppIcon v-if="peer.targetId === activePeer?.targetId" name="check" />
+              <AppIcon v-if="device.isCurrent" name="check" />
             </span>
           </MenubarItem>
           <MenubarSeparator class="peer-menu-separator" />
@@ -116,6 +124,11 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
+  import {
+    aggregatePeerDevices,
+    probePreferredPeerTarget,
+    type AggregatedPeerDevice,
+  } from "@/domains/remote/deviceDirectory";
   import { describeApiError } from "@/services/api";
   import { activePeer, syncActiveDesktopPeer } from "@/services/remoteContext";
   import {
@@ -133,15 +146,18 @@
   const { localLabel, managing, openPairing, select } = useDesktopPeerSwitcher();
   const toasts = useToastsStore();
   const targets = ref<RemotePeerTargetView[]>([]);
+  const aggregatedDevices = computed(() =>
+    aggregatePeerDevices(targets.value, activePeer.value?.targetId),
+  );
   const connecting = ref(false);
   const localDisplayName = computed(() => localLabel.value || t("peers.local"));
   const activeDisplayName = computed(() => activePeer.value?.label ?? localDisplayName.value);
   const activeModeTag = computed(() =>
-    activePeer.value ? t(`remoteAccess.source.${activePeer.value.mode}`) : t("peers.localTag"),
+    activePeer.value ? t(`peers.channel.${activePeer.value.mode}`) : t("peers.localTag"),
   );
   const triggerTitle = computed(() => {
     if (activePeer.value) {
-      return `${t("peers.switcher")} · ${activePeer.value.label} (${t(`remoteAccess.source.${activePeer.value.mode}`)})`;
+      return `${t("peers.switcher")} · ${activePeer.value.label} (${t(`peers.channel.${activePeer.value.mode}`)})`;
     }
     return localLabel.value
       ? `${t("peers.switcher")} · ${localLabel.value} (${t("peers.localTag")})`
@@ -200,40 +216,35 @@
 
   function manageHosts() {
     emit("select");
-    if (activePeer.value) {
-      void router.push({ name: "connections" });
-      return;
-    }
-    void router.push({
-      name: "preferences",
-      hash: "#settings-remote-hosts",
-    });
+    void router.push({ name: "connections" });
   }
 
-  async function connect(peer: RemotePeerTargetView) {
+  async function connect(device: AggregatedPeerDevice) {
     if (connecting.value) {
       return;
     }
     connecting.value = true;
     const { signal } = controller;
     try {
-      const { state, target } = await checkPeerAccess(peer.targetId, signal);
+      const outcome = await probePreferredPeerTarget(device.endpoints, checkPeerAccess, signal);
       if (signal.aborted) {
         return;
       }
-      if (state === "offline") {
-        toasts.error({ key: "remote.offlineNotice", params: { instanceId: peer.label } });
+      if (!outcome.preferred) {
+        const allErrored =
+          outcome.results.length > 0 && outcome.results.every((item) => item.state === "error");
+        if (allErrored && outcome.firstError) {
+          toasts.error(describeApiError(outcome.firstError, "peers.failed"));
+        } else {
+          toasts.error({ key: "remote.offlineNotice", params: { instanceId: device.label } });
+        }
         return;
       }
       emit("select");
-      if (state === "authorized") {
-        select(target);
+      if (outcome.preferred.state === "authorized") {
+        select(outcome.preferred.endpoint);
       } else {
-        openPairing(target, false);
-      }
-    } catch (error) {
-      if (!signal.aborted) {
-        toasts.error(describeApiError(error, "peers.failed"));
+        openPairing(outcome.preferred.endpoint, false);
       }
     } finally {
       connecting.value = false;
@@ -265,6 +276,12 @@
   :global(.desktop-peer-menu .peer-menu-choice) {
     width: 100%;
     min-width: 0;
+  }
+  :global(.desktop-peer-menu .peer-menu-badges) {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
   }
   :global(.desktop-peer-menu .peer-menu-check) {
     display: inline-flex;

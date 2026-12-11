@@ -1,3 +1,5 @@
+import { ref } from "vue";
+
 import type { ResolvedLanguage } from "@/i18n";
 import {
   APP_UPDATE_STATE_EVENT,
@@ -15,12 +17,24 @@ export interface AndroidClientPreferences {
   deviceLabel: string;
 }
 
-export interface AndroidShellGatewayItem {
+export type AndroidEndpointAuthState = "unknown" | "authorized" | "unpaired" | "revoked";
+
+export interface AndroidShellEndpointItem {
   id: string;
-  label: string;
+  mode: "lan" | "gate";
   origin: string;
-  lastUsedAt?: number;
-  labelCustomized?: boolean;
+  instanceId: string;
+  lastUsedAt: number;
+  authState: AndroidEndpointAuthState;
+}
+
+export interface AndroidShellDeviceItem {
+  id: string;
+  instanceId: string;
+  label: string;
+  labelCustomized: boolean;
+  lastUsedAt: number;
+  endpoints: AndroidShellEndpointItem[];
 }
 
 export interface AndroidShellInfo {
@@ -28,15 +42,16 @@ export interface AndroidShellInfo {
   platform: "android";
   appVersion: string;
   deviceLabel: string;
-  defaultGatewayOrigin?: string;
-  activeGateway: AndroidShellGatewayItem | null;
-  gateways?: AndroidShellGatewayItem[];
-  gatewayCount: number;
+  defaultBootstrapOrigin?: string;
+  activeDeviceId: string | null;
+  activeEndpointId: string | null;
+  devices: AndroidShellDeviceItem[];
+  deviceCount: number;
   canScanQr: boolean;
   clientPreferences?: AndroidClientPreferences;
 }
 
-export const ANDROID_GATEWAY_SWITCH_RESULT_EVENT = "conflua-gateway-switch-result";
+export const ANDROID_DEVICE_ACTION_RESULT_EVENT = "conflua-device-action-result";
 export const ANDROID_SPEECH_STATE_EVENT = "conflua-tts-state";
 
 export type AndroidSpeechState = "start" | "done" | "error" | "stopped";
@@ -46,28 +61,58 @@ export interface AndroidSpeechStateDetail {
   state: AndroidSpeechState;
 }
 
-export interface AndroidShellMutationResult {
+export interface AndroidDeviceActionResult {
   ok: boolean;
   pending?: boolean;
+  sameOrigin?: boolean;
+  reachable?: boolean;
   requestId?: string;
   error?: string;
   message?: string;
-  gateway?: AndroidShellGatewayItem | null;
+  device?: AndroidShellDeviceItem | null;
+  endpoint?: AndroidShellEndpointItem | null;
   shellInfo?: AndroidShellInfo | null;
 }
 
-export interface AndroidGatewaySwitchResultDetail {
+export interface AndroidDeviceActionResultDetail {
   requestId?: string;
-  id?: string;
-  origin?: string;
+  action: "add" | "connect";
   ok: boolean;
+  reachable?: boolean;
+  sameOrigin?: boolean;
   error?: string;
   message?: string;
+  device?: AndroidShellDeviceItem | null;
+  endpoint?: AndroidShellEndpointItem | null;
   shellInfo?: AndroidShellInfo | null;
 }
 
 interface AndroidShellBridge {
   getShellInfo?: () => string | AndroidShellInfo | null | undefined;
+  addDeviceAddress?: (
+    rawAddress: string,
+    label: string,
+    connectNow: boolean,
+  ) => string | AndroidDeviceActionResult;
+  connectDevice?: (deviceId: string) => string | AndroidDeviceActionResult;
+  connectDeviceEndpoint?: (
+    deviceId: string,
+    endpointId: string,
+  ) => string | AndroidDeviceActionResult;
+  renameDevice?: (deviceId: string, label: string) => string | AndroidDeviceActionResult;
+  removeDevice?: (deviceId: string) => string | AndroidDeviceActionResult;
+  removeDeviceEndpoint?: (
+    deviceId: string,
+    endpointId: string,
+  ) => string | AndroidDeviceActionResult;
+  syncDeviceEndpointState?: (
+    mode: string,
+    origin: string,
+    instanceId: string,
+    label: string,
+    authState: string,
+  ) => string | AndroidDeviceActionResult;
+  reloadActiveDevice?: () => void;
   syncAppearance?: (theme: ThemePreference, locale: ResolvedLanguage) => void;
   syncClientPreferences?: (
     theme: ThemePreference,
@@ -76,7 +121,6 @@ interface AndroidShellBridge {
     autoReadAloud: boolean,
     deviceLabel: string,
   ) => void;
-  consumePendingConnectionsLanding?: () => boolean;
   notifyAppReady?: () => void;
   speakText?: (utteranceId: string, text: string, lang: string) => boolean;
   stopSpeaking?: () => void;
@@ -85,28 +129,18 @@ interface AndroidShellBridge {
   downloadAppUpdate?: () => string | AppUpdateSnapshot | null | undefined;
   cancelAppUpdateDownload?: () => string | AppUpdateSnapshot | null | undefined;
   installAppUpdate?: () => string | AppUpdateSnapshot | null | undefined;
-  addGateway?: (
-    origin: string,
-    label: string,
-    connectNow: boolean,
-  ) => string | AndroidShellMutationResult;
-  addGatewayAndStayOnConnections?: (
-    origin: string,
-    label: string,
-    connectNow: boolean,
-  ) => string | AndroidShellMutationResult;
-  selectGateway?: (id: string) => string | AndroidShellMutationResult;
-  selectGatewayAndStayOnConnections?: (id: string) => string | AndroidShellMutationResult;
-  reloadGateway?: () => void;
-  renameGateway?: (id: string, label: string) => string | AndroidShellMutationResult;
-  removeGateway?: (id: string) => string | AndroidShellMutationResult;
-  restoreDefaultGateway?: (connectNow: boolean) => string | AndroidShellMutationResult;
 }
 
 declare global {
   interface Window {
     __confluaAndroidShell?: AndroidShellBridge;
   }
+}
+
+const androidShellRevision = ref(0);
+
+function bumpAndroidShellRevision(): void {
+  androidShellRevision.value += 1;
 }
 
 function androidShell(): AndroidShellBridge | undefined {
@@ -116,29 +150,63 @@ function androidShell(): AndroidShellBridge | undefined {
   return window.__confluaAndroidShell;
 }
 
-function parseGatewayItem(value: unknown): AndroidShellGatewayItem | null {
+function parseEndpointAuthState(value: unknown): AndroidEndpointAuthState {
+  if (value === "authorized" || value === "unpaired" || value === "revoked") {
+    return value;
+  }
+  return "unknown";
+}
+
+function parseDeviceEndpointItem(value: unknown): AndroidShellEndpointItem | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;
   }
   const raw = value as Record<string, unknown>;
   const id = typeof raw.id === "string" ? raw.id.trim() : "";
-  const label = typeof raw.label === "string" ? raw.label.trim() : "";
+  const mode = raw.mode === "lan" || raw.mode === "gate" ? raw.mode : null;
   const origin = typeof raw.origin === "string" ? raw.origin.trim() : "";
-  if (!id || !origin) {
+  if (!id || !mode || !origin) {
     return null;
   }
+  const instanceId = typeof raw.instanceId === "string" ? raw.instanceId.trim() : "";
   const lastUsedAt =
-    typeof raw.lastUsedAt === "number" && Number.isFinite(raw.lastUsedAt)
-      ? raw.lastUsedAt
-      : undefined;
-  const labelCustomized =
-    typeof raw.labelCustomized === "boolean" ? raw.labelCustomized : undefined;
+    typeof raw.lastUsedAt === "number" && Number.isFinite(raw.lastUsedAt) ? raw.lastUsedAt : 0;
   return {
     id,
-    label: label || origin,
+    mode,
     origin,
-    ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
-    ...(labelCustomized !== undefined ? { labelCustomized } : {}),
+    instanceId,
+    lastUsedAt,
+    authState: parseEndpointAuthState(raw.authState),
+  };
+}
+
+function parseDeviceItem(value: unknown): AndroidShellDeviceItem | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const id = typeof raw.id === "string" ? raw.id.trim() : "";
+  if (!id) {
+    return null;
+  }
+  const instanceId = typeof raw.instanceId === "string" ? raw.instanceId.trim() : "";
+  const endpoints = Array.isArray(raw.endpoints)
+    ? raw.endpoints
+        .map(parseDeviceEndpointItem)
+        .filter((item): item is AndroidShellEndpointItem => item !== null)
+    : [];
+  const label = typeof raw.label === "string" ? raw.label.trim() : "";
+  const fallbackLabel = instanceId || endpoints[0]?.origin || id;
+  const lastUsedAt =
+    typeof raw.lastUsedAt === "number" && Number.isFinite(raw.lastUsedAt) ? raw.lastUsedAt : 0;
+  return {
+    id,
+    instanceId,
+    label: label || fallbackLabel,
+    labelCustomized: raw.labelCustomized === true,
+    lastUsedAt,
+    endpoints,
   };
 }
 
@@ -180,29 +248,29 @@ function parseShellInfoValue(rawResult: unknown): AndroidShellInfo | null {
   if (body.platform !== "android") {
     return null;
   }
-  const apiVersion = typeof body.apiVersion === "number" ? body.apiVersion : 1;
+  const apiVersion = typeof body.apiVersion === "number" ? body.apiVersion : 4;
   const appVersion = typeof body.appVersion === "string" ? body.appVersion.trim() : "";
   const deviceLabel = typeof body.deviceLabel === "string" ? body.deviceLabel.trim() : "";
-  const rawDefaultOrigin =
-    typeof body.defaultGatewayOrigin === "string"
-      ? body.defaultGatewayOrigin
-      : typeof body.defaultGateOrigin === "string"
-        ? body.defaultGateOrigin
-        : "";
-  const defaultGatewayOrigin = rawDefaultOrigin.trim() || undefined;
-  const gateways = Array.isArray(body.gateways)
-    ? body.gateways
-        .map(parseGatewayItem)
-        .filter((item): item is AndroidShellGatewayItem => item !== null)
-    : undefined;
-  const activeGateway = parseGatewayItem(body.activeGateway ?? body.activeHost);
-  const rawCount =
-    typeof body.gatewayCount === "number" && Number.isFinite(body.gatewayCount)
-      ? body.gatewayCount
-      : typeof body.hostCount === "number" && Number.isFinite(body.hostCount)
-        ? body.hostCount
-        : (gateways?.length ?? (activeGateway ? 1 : 0));
-  const gatewayCount = Math.max(0, Math.floor(rawCount));
+  const rawDefaultBootstrapOrigin =
+    typeof body.defaultBootstrapOrigin === "string" ? body.defaultBootstrapOrigin.trim() : "";
+  const defaultBootstrapOrigin = rawDefaultBootstrapOrigin || undefined;
+  const activeDeviceId =
+    typeof body.activeDeviceId === "string" && body.activeDeviceId.trim()
+      ? body.activeDeviceId.trim()
+      : null;
+  const activeEndpointId =
+    typeof body.activeEndpointId === "string" && body.activeEndpointId.trim()
+      ? body.activeEndpointId.trim()
+      : null;
+  const devices = Array.isArray(body.devices)
+    ? body.devices
+        .map(parseDeviceItem)
+        .filter((item): item is AndroidShellDeviceItem => item !== null)
+    : [];
+  const deviceCount =
+    typeof body.deviceCount === "number" && Number.isFinite(body.deviceCount)
+      ? Math.max(0, Math.floor(body.deviceCount))
+      : devices.length;
   const canScanQr = Boolean(body.canScanQr);
   const clientPreferences = parseClientPreferences(body.clientPreferences);
   return {
@@ -210,16 +278,17 @@ function parseShellInfoValue(rawResult: unknown): AndroidShellInfo | null {
     platform: "android",
     appVersion,
     deviceLabel,
-    ...(defaultGatewayOrigin ? { defaultGatewayOrigin } : {}),
-    activeGateway,
-    ...(gateways !== undefined ? { gateways } : {}),
-    gatewayCount,
+    ...(defaultBootstrapOrigin ? { defaultBootstrapOrigin } : {}),
+    activeDeviceId,
+    activeEndpointId,
+    devices,
+    deviceCount,
     canScanQr,
     ...(clientPreferences ? { clientPreferences } : {}),
   };
 }
 
-function parseMutationResult(rawResult: unknown): AndroidShellMutationResult {
+function parseDeviceActionResult(rawResult: unknown): AndroidDeviceActionResult {
   const parsed: unknown =
     typeof rawResult === "string" ? (JSON.parse(rawResult) as unknown) : rawResult;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -228,27 +297,33 @@ function parseMutationResult(rawResult: unknown): AndroidShellMutationResult {
   const body = parsed as Record<string, unknown>;
   const ok = Boolean(body.ok);
   const pending = typeof body.pending === "boolean" ? body.pending : undefined;
+  const sameOrigin = typeof body.sameOrigin === "boolean" ? body.sameOrigin : undefined;
+  const reachable = typeof body.reachable === "boolean" ? body.reachable : undefined;
   const requestId =
     typeof body.requestId === "string" && body.requestId.trim() ? body.requestId.trim() : undefined;
   const error = typeof body.error === "string" && body.error.trim() ? body.error.trim() : undefined;
   const message =
     typeof body.message === "string" && body.message.trim() ? body.message.trim() : undefined;
-  const gateway = body.gateway !== undefined ? parseGatewayItem(body.gateway) : undefined;
+  const device = body.device !== undefined ? parseDeviceItem(body.device) : undefined;
+  const endpoint = body.endpoint !== undefined ? parseDeviceEndpointItem(body.endpoint) : undefined;
   const shellInfo = body.shellInfo !== undefined ? parseShellInfoValue(body.shellInfo) : undefined;
   return {
     ok,
     ...(pending !== undefined ? { pending } : {}),
+    ...(sameOrigin !== undefined ? { sameOrigin } : {}),
+    ...(reachable !== undefined ? { reachable } : {}),
     ...(requestId ? { requestId } : {}),
     ...(error ? { error } : {}),
     ...(message ? { message } : {}),
-    ...(gateway !== undefined ? { gateway } : {}),
+    ...(device !== undefined ? { device } : {}),
+    ...(endpoint !== undefined ? { endpoint } : {}),
     ...(shellInfo !== undefined ? { shellInfo } : {}),
   };
 }
 
-export function parseAndroidGatewaySwitchResult(
+export function parseAndroidDeviceActionResult(
   rawDetail: unknown,
-): AndroidGatewaySwitchResultDetail | null {
+): AndroidDeviceActionResultDetail | null {
   let parsed: unknown = rawDetail;
   if (typeof rawDetail === "string") {
     try {
@@ -261,47 +336,54 @@ export function parseAndroidGatewaySwitchResult(
     return null;
   }
   const body = parsed as Record<string, unknown>;
+  const action = body.action === "add" || body.action === "connect" ? body.action : "connect";
   const ok = Boolean(body.ok);
   const requestId =
     typeof body.requestId === "string" && body.requestId.trim() ? body.requestId.trim() : undefined;
-  const id = typeof body.id === "string" && body.id.trim() ? body.id.trim() : undefined;
-  const origin =
-    typeof body.origin === "string" && body.origin.trim() ? body.origin.trim() : undefined;
+  const reachable = typeof body.reachable === "boolean" ? body.reachable : undefined;
+  const sameOrigin = typeof body.sameOrigin === "boolean" ? body.sameOrigin : undefined;
   const error = typeof body.error === "string" && body.error.trim() ? body.error.trim() : undefined;
   const message =
     typeof body.message === "string" && body.message.trim() ? body.message.trim() : undefined;
+  const device = body.device !== undefined ? parseDeviceItem(body.device) : undefined;
+  const endpoint = body.endpoint !== undefined ? parseDeviceEndpointItem(body.endpoint) : undefined;
   const shellInfo = body.shellInfo !== undefined ? parseShellInfoValue(body.shellInfo) : undefined;
   return {
-    ok,
     ...(requestId ? { requestId } : {}),
-    ...(id ? { id } : {}),
-    ...(origin ? { origin } : {}),
+    action,
+    ok,
+    ...(reachable !== undefined ? { reachable } : {}),
+    ...(sameOrigin !== undefined ? { sameOrigin } : {}),
     ...(error ? { error } : {}),
     ...(message ? { message } : {}),
+    ...(device !== undefined ? { device } : {}),
+    ...(endpoint !== undefined ? { endpoint } : {}),
     ...(shellInfo !== undefined ? { shellInfo } : {}),
   };
 }
 
-export function subscribeAndroidGatewaySwitchResult(
-  listener: (detail: AndroidGatewaySwitchResultDetail) => void,
+export function onAndroidDeviceActionResult(
+  listener: (detail: AndroidDeviceActionResultDetail) => void,
 ): () => void {
   if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
     return () => {};
   }
   const handler = (event: Event) => {
     const customEvent = event as CustomEvent<unknown>;
-    const detail = parseAndroidGatewaySwitchResult(customEvent.detail);
+    const detail = parseAndroidDeviceActionResult(customEvent.detail);
     if (detail) {
+      bumpAndroidShellRevision();
       listener(detail);
     }
   };
-  window.addEventListener(ANDROID_GATEWAY_SWITCH_RESULT_EVENT, handler);
+  window.addEventListener(ANDROID_DEVICE_ACTION_RESULT_EVENT, handler);
   return () => {
-    window.removeEventListener(ANDROID_GATEWAY_SWITCH_RESULT_EVENT, handler);
+    window.removeEventListener(ANDROID_DEVICE_ACTION_RESULT_EVENT, handler);
   };
 }
 
 export function getAndroidShellInfo(): AndroidShellInfo | null {
+  void androidShellRevision.value;
   try {
     const shell = androidShell();
     if (typeof shell?.getShellInfo !== "function") {
@@ -318,16 +400,169 @@ export function isAndroidShell(): boolean {
   return typeof shell?.getShellInfo === "function";
 }
 
-export function canManageAndroidGatewaysInline(): boolean {
+export function canManageAndroidDevices(): boolean {
   const shell = androidShell();
   return (
     typeof shell?.getShellInfo === "function" &&
-    typeof shell?.addGateway === "function" &&
-    typeof shell?.selectGateway === "function" &&
-    typeof shell?.renameGateway === "function" &&
-    typeof shell?.removeGateway === "function" &&
-    typeof shell?.restoreDefaultGateway === "function"
+    typeof shell?.addDeviceAddress === "function" &&
+    typeof shell?.connectDevice === "function" &&
+    typeof shell?.connectDeviceEndpoint === "function" &&
+    typeof shell?.renameDevice === "function" &&
+    typeof shell?.removeDevice === "function" &&
+    typeof shell?.removeDeviceEndpoint === "function"
   );
+}
+
+export function canSyncAndroidDeviceEndpointState(): boolean {
+  const shell = androidShell();
+  return typeof shell?.syncDeviceEndpointState === "function";
+}
+
+export function addAndroidDeviceAddress(
+  rawAddress: string,
+  label = "",
+  connectNow = true,
+): AndroidDeviceActionResult {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.addDeviceAddress !== "function") {
+      return { ok: false, error: "unavailable" };
+    }
+    const result = parseDeviceActionResult(shell.addDeviceAddress(rawAddress, label, connectNow));
+    if (result.ok || result.shellInfo !== undefined) {
+      bumpAndroidShellRevision();
+    }
+    return result;
+  } catch {
+    return { ok: false, error: "bridge_error" };
+  }
+}
+
+export function connectAndroidDevice(deviceId: string): AndroidDeviceActionResult {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.connectDevice !== "function") {
+      return { ok: false, error: "unavailable" };
+    }
+    const result = parseDeviceActionResult(shell.connectDevice(deviceId));
+    if (result.ok || result.shellInfo !== undefined) {
+      bumpAndroidShellRevision();
+    }
+    return result;
+  } catch {
+    return { ok: false, error: "bridge_error" };
+  }
+}
+
+export function connectAndroidDeviceEndpoint(
+  deviceId: string,
+  endpointId: string,
+): AndroidDeviceActionResult {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.connectDeviceEndpoint !== "function") {
+      return { ok: false, error: "unavailable" };
+    }
+    const result = parseDeviceActionResult(shell.connectDeviceEndpoint(deviceId, endpointId));
+    if (result.ok || result.shellInfo !== undefined) {
+      bumpAndroidShellRevision();
+    }
+    return result;
+  } catch {
+    return { ok: false, error: "bridge_error" };
+  }
+}
+
+export function renameAndroidDevice(deviceId: string, label: string): AndroidDeviceActionResult {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.renameDevice !== "function") {
+      return { ok: false, error: "unavailable" };
+    }
+    const result = parseDeviceActionResult(shell.renameDevice(deviceId, label));
+    if (result.ok || result.shellInfo !== undefined) {
+      bumpAndroidShellRevision();
+    }
+    return result;
+  } catch {
+    return { ok: false, error: "bridge_error" };
+  }
+}
+
+export function removeAndroidDevice(deviceId: string): AndroidDeviceActionResult {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.removeDevice !== "function") {
+      return { ok: false, error: "unavailable" };
+    }
+    const result = parseDeviceActionResult(shell.removeDevice(deviceId));
+    if (result.ok || result.shellInfo !== undefined) {
+      bumpAndroidShellRevision();
+    }
+    return result;
+  } catch {
+    return { ok: false, error: "bridge_error" };
+  }
+}
+
+export function removeAndroidDeviceEndpoint(
+  deviceId: string,
+  endpointId: string,
+): AndroidDeviceActionResult {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.removeDeviceEndpoint !== "function") {
+      return { ok: false, error: "unavailable" };
+    }
+    const result = parseDeviceActionResult(shell.removeDeviceEndpoint(deviceId, endpointId));
+    if (result.ok || result.shellInfo !== undefined) {
+      bumpAndroidShellRevision();
+    }
+    return result;
+  } catch {
+    return { ok: false, error: "bridge_error" };
+  }
+}
+
+export function syncAndroidDeviceEndpointState(
+  mode: "lan" | "gate",
+  origin: string,
+  instanceId: string,
+  label = "",
+  authState: AndroidEndpointAuthState = "unknown",
+): AndroidDeviceActionResult {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.syncDeviceEndpointState !== "function") {
+      return { ok: false, error: "unavailable" };
+    }
+    const result = parseDeviceActionResult(
+      shell.syncDeviceEndpointState(mode, origin, instanceId, label, authState),
+    );
+    if (result.ok || result.shellInfo !== undefined) {
+      bumpAndroidShellRevision();
+    }
+    return result;
+  } catch {
+    return { ok: false, error: "bridge_error" };
+  }
+}
+
+export function reloadAndroidActiveDevice(): boolean {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.reloadActiveDevice === "function") {
+      shell.reloadActiveDevice();
+      return true;
+    }
+  } catch {
+    // Fall back to standard browser reload below.
+  }
+  if (typeof window !== "undefined") {
+    window.location.reload();
+    return true;
+  }
+  return false;
 }
 
 export function getAndroidClientPreferences(): AndroidClientPreferences | null {
@@ -367,112 +602,6 @@ export function syncAndroidClientPreferences(payload: {
       return true;
     }
     return syncAndroidAppearance(payload.theme, payload.locale);
-  } catch {
-    return false;
-  }
-}
-
-export function addAndroidGateway(
-  origin: string,
-  label = "",
-  connectNow = true,
-  options?: { stayOnConnections?: boolean },
-): AndroidShellMutationResult {
-  try {
-    const shell = androidShell();
-    if (options?.stayOnConnections && typeof shell?.addGatewayAndStayOnConnections === "function") {
-      return parseMutationResult(shell.addGatewayAndStayOnConnections(origin, label, connectNow));
-    }
-    if (typeof shell?.addGateway !== "function") {
-      return { ok: false, error: "unavailable" };
-    }
-    return parseMutationResult(shell.addGateway(origin, label, connectNow));
-  } catch {
-    return { ok: false, error: "bridge_error" };
-  }
-}
-
-export function selectAndroidGateway(
-  id: string,
-  options?: { stayOnConnections?: boolean },
-): AndroidShellMutationResult {
-  try {
-    const shell = androidShell();
-    if (
-      options?.stayOnConnections &&
-      typeof shell?.selectGatewayAndStayOnConnections === "function"
-    ) {
-      return parseMutationResult(shell.selectGatewayAndStayOnConnections(id));
-    }
-    if (typeof shell?.selectGateway !== "function") {
-      return { ok: false, error: "unavailable" };
-    }
-    return parseMutationResult(shell.selectGateway(id));
-  } catch {
-    return { ok: false, error: "bridge_error" };
-  }
-}
-
-export function reloadAndroidGateway(): boolean {
-  try {
-    const shell = androidShell();
-    if (typeof shell?.reloadGateway === "function") {
-      shell.reloadGateway();
-      return true;
-    }
-  } catch {
-    // Fall back to standard browser reload below.
-  }
-  if (typeof window !== "undefined") {
-    window.location.reload();
-    return true;
-  }
-  return false;
-}
-
-export function renameAndroidGateway(id: string, label: string): AndroidShellMutationResult {
-  try {
-    const shell = androidShell();
-    if (typeof shell?.renameGateway !== "function") {
-      return { ok: false, error: "unavailable" };
-    }
-    return parseMutationResult(shell.renameGateway(id, label));
-  } catch {
-    return { ok: false, error: "bridge_error" };
-  }
-}
-
-export function removeAndroidGateway(id: string): AndroidShellMutationResult {
-  try {
-    const shell = androidShell();
-    if (typeof shell?.removeGateway !== "function") {
-      return { ok: false, error: "unavailable" };
-    }
-    return parseMutationResult(shell.removeGateway(id));
-  } catch {
-    return { ok: false, error: "bridge_error" };
-  }
-}
-
-export function restoreAndroidDefaultGateway(connectNow = false): AndroidShellMutationResult {
-  try {
-    const shell = androidShell();
-    if (typeof shell?.restoreDefaultGateway !== "function") {
-      return { ok: false, error: "unavailable" };
-    }
-    return parseMutationResult(shell.restoreDefaultGateway(connectNow));
-  } catch {
-    return { ok: false, error: "bridge_error" };
-  }
-}
-
-export function consumeAndroidPendingConnectionsLanding(): boolean {
-  try {
-    const shell = androidShell();
-    if (typeof shell?.consumePendingConnectionsLanding !== "function") {
-      return false;
-    }
-    return Boolean(shell.consumePendingConnectionsLanding());
   } catch {
     return false;
   }

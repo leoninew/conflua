@@ -18,6 +18,8 @@
     v-else-if="managing"
     @close="managing = false"
     @pair="openPairing($event, true)"
+    @connected="select($event)"
+    @saved="handleSaved"
   />
 </template>
 
@@ -39,6 +41,11 @@
     closePairing,
     select,
   } = useDesktopPeerSwitcher();
+
+  function handleSaved() {
+    managing.value = false;
+    notifyPeersChanged();
+  }
 
   function handleDeleted(targetId: string) {
     removing.value = undefined;

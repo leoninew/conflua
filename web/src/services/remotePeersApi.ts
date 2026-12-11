@@ -108,7 +108,13 @@ export async function renamePeer(id: string, label: string) {
   return targetView((await apiClient.patch(peerPath(id), { label })).data, id);
 }
 
-export async function deletePeer(id: string) {
+export type DeletePeerScope = "endpoint" | "device";
+
+export async function deletePeer(id: string, options?: { scope?: DeletePeerScope }) {
+  if (options?.scope) {
+    await apiClient.delete(peerPath(id), { params: { scope: options.scope } });
+    return;
+  }
   await apiClient.delete(peerPath(id));
 }
 

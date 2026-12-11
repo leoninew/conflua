@@ -15,7 +15,8 @@ import {
   ensureRemoteModeDetected,
   isMobileClient,
   sanitizeRedirectTarget,
-  shouldLandOnConnectionsAfterGatewaySwitch,
+  shouldLandOnEmptyConnectionsForAndroid,
+  syncCurrentEndpointToAndroid,
   verifyRemoteAccess,
 } from "@/domains/remote/remoteNavigation";
 import RoomPage from "@/domains/room/RoomPage.vue";
@@ -102,7 +103,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
       return true;
     }
 
-    if (shouldLandOnConnectionsAfterGatewaySwitch(to)) {
+    if (shouldLandOnEmptyConnectionsForAndroid(to)) {
       return {
         name: "connections",
         replace: true,
@@ -230,10 +231,14 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     return true;
   });
 
-  const stopRevoked = onRemoteRevoked(() => {
+  const stopRevoked = onRemoteRevoked((code) => {
     if (activePeerId.value) {
       return;
     }
+    const activeId = getActiveInstanceId();
+    syncCurrentEndpointToAndroid(code === "grant_missing" ? "unpaired" : "revoked", {
+      instanceId: activeId,
+    });
     const current = appRouter.currentRoute.value;
     if (
       !current.name ||
@@ -244,7 +249,6 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     ) {
       return;
     }
-    const activeId = getActiveInstanceId();
     if (!activeId) {
       void appRouter.replace({ name: "connections" });
       return;

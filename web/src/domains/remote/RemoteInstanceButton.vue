@@ -66,10 +66,17 @@
   );
   const modeTag = computed(() => t(`remoteAccess.source.${effectiveMode.value}`));
   const displayLabel = computed(() => {
+    const androidDevice = shellInfo.value?.devices?.find(
+      (device) =>
+        (shellInfo.value?.activeDeviceId && device.id === shellInfo.value.activeDeviceId) ||
+        (remote.instanceId.value && device.instanceId === remote.instanceId.value),
+    );
+    if (androidDevice?.label) {
+      return androidDevice.label;
+    }
     if (effectiveMode.value === "lan") {
       return resolveLanDeviceLabel({
         lanLabel: remote.lanLabel.value,
-        gatewayLabel: shellInfo.value?.activeGateway?.label,
         hostname: typeof window !== "undefined" ? window.location.hostname : "",
         fallback: t("remoteAccess.lanTitle"),
       });

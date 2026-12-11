@@ -54,8 +54,8 @@ describe("resolveSettingsHash", () => {
     });
     expect(resolveSettingsHash("#settings-remote-hosts", true)).toEqual({
       group: "connection",
-      sectionId: "remote-hosts",
-      elementId: "settings-remote-hosts",
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-gateways",
     });
     expect(resolveSettingsHash("#settings-remote-auth", true)).toEqual({
       group: "connection",
@@ -92,8 +92,8 @@ describe("resolveSettingsHash", () => {
     });
     expect(resolveSettingsHash("#settings-remote-auth", false)).toEqual({
       group: "connection",
-      sectionId: "remote-hosts",
-      elementId: "settings-remote-hosts",
+      sectionId: "remote-gateways",
+      elementId: "settings-remote-gateways",
     });
   });
 

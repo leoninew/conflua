@@ -1,0 +1,220 @@
+import { computed, ref, type Ref } from "vue";
+import { useI18n } from "vue-i18n";
+import { useRouter } from "vue-router";
+
+import type { ValidDeviceAddress } from "@/domains/remote/DeviceAddressDialog.vue";
+import { resolveLanDeviceLabel } from "@/domains/remote/remoteDeviceLabel";
+import { buildAuthorizedTarget, verifyRemoteAccess } from "@/domains/remote/remoteNavigation";
+import {
+  gatewayPreflightErrorKey,
+  probeGatewayReachability,
+  type GatewayPreflightResult,
+} from "@/domains/settings/gatewayPreflight";
+import type { UnifiedDeviceRow } from "@/domains/settings/unifiedDeviceTypes";
+import { useRemoteContext } from "@/services/remoteContext";
+
+export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
+  const { t } = useI18n();
+  const router = useRouter();
+  const remote = useRemoteContext();
+
+  const switchingDeviceId = ref<string | null>(null);
+  const addBusy = ref(false);
+  const addError = ref<string | null>(null);
+
+  const rows = computed<UnifiedDeviceRow[]>(() => {
+    const origin = typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
+    if (remote.accessMode.value === "gate") {
+      return remote.knownInstances.value.map((item) => {
+        const isCurrent = item.instanceId === remote.instanceId.value;
+        const address = origin ? `${origin} · ${item.instanceId}` : item.instanceId;
+        return {
+          id: item.instanceId,
+          label: item.label || item.instanceId,
+          icon: "monitor-cloud",
+          isLocalSelf: false,
+          channels: [
+            {
+              id: `gate:${item.instanceId}`,
+              mode: "gate",
+              title: address,
+              active: isCurrent,
+              authorized: isCurrent && remote.authState.value === "authorized",
+            },
+          ],
+          address,
+          isCurrent,
+          canSwitch: options.standalone.value ? true : !isCurrent,
+          canRefresh: false,
+          canRename: true,
+          canRemove: true,
+          removeDisabled: isCurrent,
+          source: "web-gate",
+          instanceId: item.instanceId,
+        };
+      });
+    }
+
+    const lanLabel = resolveLanDeviceLabel({
+      lanLabel: remote.lanLabel.value,
+      hostname: typeof window !== "undefined" ? window.location.hostname : "",
+      fallback: t("remoteAccess.lanTitle"),
+    });
+
+    return [
+      {
+        id: remote.instanceId.value || "lan-current",
+        label: lanLabel,
+        icon: "monitor-cloud",
+        isLocalSelf: false,
+        channels: [
+          {
+            id: "lan:current",
+            mode: "lan",
+            title: origin,
+            active: true,
+            authorized: remote.authState.value === "authorized",
+          },
+        ],
+        address: origin,
+        isCurrent: true,
+        canSwitch: options.standalone.value,
+        canRefresh: false,
+        canRename: true,
+        canRemove: true,
+        removeDisabled: true,
+        source: "web-lan",
+      },
+    ];
+  });
+
+  async function switchGateInstance(
+    instanceId: string,
+    label?: string,
+    rowId = instanceId,
+  ): Promise<void> {
+    switchingDeviceId.value = rowId;
+    try {
+      remote.enableRemoteMode(instanceId);
+      remote.selectInstance(instanceId);
+      const access = await verifyRemoteAccess(instanceId);
+      if (access === "authorized") {
+        if (label) {
+          remote.rememberInstance(instanceId, label);
+        }
+        await router.push(buildAuthorizedTarget(instanceId));
+      } else {
+        await router.push({
+          name: "remote-pair",
+          query: { instance: instanceId },
+        });
+      }
+    } finally {
+      if (switchingDeviceId.value === rowId) {
+        switchingDeviceId.value = null;
+      }
+    }
+  }
+
+  async function enterCurrentLanDevice(deviceId: string): Promise<void> {
+    switchingDeviceId.value = deviceId;
+    try {
+      const instanceId = remote.instanceId.value;
+      const access = instanceId ? await verifyRemoteAccess(instanceId) : "unpaired";
+      if (access === "authorized") {
+        await router.push({ name: "room" });
+      } else {
+        await router.push({ name: "remote-pair" });
+      }
+    } finally {
+      if (switchingDeviceId.value === deviceId) {
+        switchingDeviceId.value = null;
+      }
+    }
+  }
+
+  async function navigateWithReachabilityCheck(
+    probeOrigin: string,
+    targetUrl: string,
+  ): Promise<GatewayPreflightResult> {
+    const check = await probeGatewayReachability(probeOrigin);
+    if (!check.ok) {
+      return check;
+    }
+    if (typeof window !== "undefined") {
+      window.location.assign(targetUrl);
+    }
+    return check;
+  }
+
+  async function submitAdd(parsed: ValidDeviceAddress, label: string): Promise<boolean> {
+    addError.value = null;
+    const currentOrigin =
+      typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
+    const normalizedOrigin = parsed.origin.replace(/\/+$/, "");
+
+    if (parsed.mode === "gate") {
+      if (remote.accessMode.value === "gate" && normalizedOrigin === currentOrigin) {
+        remote.rememberInstance(parsed.instanceId, label || undefined);
+        await switchGateInstance(parsed.instanceId, label || undefined);
+        return true;
+      }
+      addBusy.value = true;
+      try {
+        const probe = await navigateWithReachabilityCheck(normalizedOrigin, parsed.url);
+        if (probe.ok) {
+          return true;
+        }
+        addError.value = t(gatewayPreflightErrorKey(probe.reason));
+        return false;
+      } finally {
+        addBusy.value = false;
+      }
+    }
+
+    if (normalizedOrigin === currentOrigin) {
+      if (label) {
+        remote.renameLanLabel(label);
+      }
+      return true;
+    }
+
+    addBusy.value = true;
+    try {
+      const probe = await navigateWithReachabilityCheck(normalizedOrigin, normalizedOrigin);
+      if (probe.ok) {
+        return true;
+      }
+      addError.value = t(gatewayPreflightErrorKey(probe.reason));
+      return false;
+    } finally {
+      addBusy.value = false;
+    }
+  }
+
+  function renameDevice(device: UnifiedDeviceRow, nextLabel: string): void {
+    if (device.source === "web-gate" && device.instanceId) {
+      remote.rememberInstance(device.instanceId, nextLabel);
+    } else if (device.source === "web-lan") {
+      remote.renameLanLabel(nextLabel);
+    }
+  }
+
+  function removeDevice(device: UnifiedDeviceRow): void {
+    if (device.source === "web-gate" && device.instanceId) {
+      remote.forgetInstance(device.instanceId);
+    }
+  }
+
+  return {
+    rows,
+    switchingDeviceId,
+    addBusy,
+    addError,
+    switchGateInstance,
+    enterCurrentLanDevice,
+    submitAdd,
+    renameDevice,
+    removeDevice,
+  };
+}

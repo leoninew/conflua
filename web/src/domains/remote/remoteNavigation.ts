@@ -1,6 +1,13 @@
 import type { LocationQueryRaw } from "vue-router";
 
-import { consumeAndroidPendingConnectionsLanding, isAndroidShell } from "@/services/capacitorShell";
+import {
+  canManageAndroidDevices,
+  canSyncAndroidDeviceEndpointState,
+  getAndroidShellInfo,
+  isAndroidShell,
+  syncAndroidDeviceEndpointState,
+  type AndroidEndpointAuthState,
+} from "@/services/capacitorShell";
 import {
   checkGateAccess,
   checkLanAccess,
@@ -67,20 +74,132 @@ export function buildAuthorizedTarget(
 }
 
 let probePromise: Promise<void> | undefined;
+let legacyMigrationDone = false;
+let lastSyncedAndroidEndpointKey: string | undefined;
 
-function applyAccessState(state: GateAccessState, target: RemoteRevocationTarget): void {
+export function syncCurrentEndpointToAndroid(
+  authState?: AndroidEndpointAuthState,
+  options?: { mode?: "lan" | "gate"; instanceId?: string; label?: string },
+): void {
+  if (typeof window === "undefined" || isDesktopShell() || !canSyncAndroidDeviceEndpointState()) {
+    return;
+  }
+  const remote = useRemoteContext();
+  const mode = options?.mode ?? (remote.accessMode.value === "lan" ? "lan" : "gate");
+  const origin = (window.location?.origin ?? "").replace(/\/+$/, "");
+  if (!origin) {
+    return;
+  }
+  const instanceId = (options?.instanceId ?? remote.instanceId.value ?? "").trim();
+  if (mode === "gate" && !instanceId) {
+    return;
+  }
+  const label = (
+    options?.label ??
+    (mode === "lan"
+      ? (remote.lanLabel.value ?? "")
+      : (remote.knownInstances.value.find((item) => item.instanceId === instanceId)?.label ?? ""))
+  ).trim();
+  const mappedState: AndroidEndpointAuthState =
+    authState ??
+    (remote.authState.value === "authorized" ||
+    remote.authState.value === "unpaired" ||
+    remote.authState.value === "revoked"
+      ? remote.authState.value
+      : "unknown");
+  const syncKey = `${mode}|${origin.toLowerCase()}|${instanceId}|${label}|${mappedState}`;
+  if (syncKey === lastSyncedAndroidEndpointKey) {
+    return;
+  }
+  const result = syncAndroidDeviceEndpointState(mode, origin, instanceId, label, mappedState);
+  if (result.ok) {
+    lastSyncedAndroidEndpointKey = syncKey;
+  }
+}
+
+export function migrateLegacyKnownInstancesToAndroid(): number {
+  if (
+    legacyMigrationDone ||
+    typeof window === "undefined" ||
+    isDesktopShell() ||
+    !canManageAndroidDevices()
+  ) {
+    return 0;
+  }
+  const remote = useRemoteContext();
+  if (remote.accessMode.value === "lan") {
+    return 0;
+  }
+  const origin = (window.location?.origin ?? "").replace(/\/+$/, "");
+  if (!origin) {
+    return 0;
+  }
+  const info = getAndroidShellInfo();
+  const existingKeys = new Set<string>();
+  for (const device of info?.devices ?? []) {
+    for (const endpoint of device.endpoints) {
+      if (endpoint.mode === "gate" && endpoint.instanceId) {
+        existingKeys.add(
+          `${endpoint.origin.replace(/\/+$/, "").toLowerCase()}|${endpoint.instanceId}`,
+        );
+      }
+    }
+  }
+  legacyMigrationDone = true;
+  let migrated = 0;
+  const normalizedOrigin = origin.toLowerCase();
+  for (const record of remote.knownInstances.value) {
+    const key = `${normalizedOrigin}|${record.instanceId}`;
+    if (existingKeys.has(key)) {
+      continue;
+    }
+    const result = syncAndroidDeviceEndpointState(
+      "gate",
+      origin,
+      record.instanceId,
+      record.label ?? "",
+      "unknown",
+    );
+    if (result.ok) {
+      migrated++;
+      existingKeys.add(key);
+    }
+  }
+  return migrated;
+}
+
+function applyAccessState(
+  state: GateAccessState,
+  target: RemoteRevocationTarget,
+  options?: { mode?: "lan" | "gate"; label?: string },
+): void {
   switch (state) {
     case "authorized":
       markAuthorized(target.instanceId);
+      syncCurrentEndpointToAndroid("authorized", {
+        mode: options?.mode,
+        instanceId: target.instanceId,
+        label: options?.label,
+      });
       break;
     case "revoked":
       notifyRemoteRevoked("grant_revoked", target);
+      syncCurrentEndpointToAndroid("revoked", {
+        mode: options?.mode,
+        instanceId: target.instanceId,
+        label: options?.label,
+      });
       break;
     case "offline":
       markOffline();
       break;
     case "unpaired":
       markUnpaired();
+      syncCurrentEndpointToAndroid("unpaired", {
+        mode: options?.mode,
+        instanceId: target.instanceId,
+        label: options?.label,
+      });
   }
 }
 
@@ -96,7 +215,7 @@ async function detectAccessMode(): Promise<void> {
   if (lan) {
     gateController.abort();
     enableLanMode(lan.instanceId, lan.label);
-    applyAccessState(lan.state, { instanceId: lan.instanceId });
+    applyAccessState(lan.state, { instanceId: lan.instanceId }, { mode: "lan", label: lan.label });
     return;
   }
   const result = await gateProbe;
@@ -112,7 +231,7 @@ async function detectAccessMode(): Promise<void> {
     return;
   }
   if (selectInstance(instanceId)) {
-    applyAccessState(state, { instanceId });
+    applyAccessState(state, { instanceId }, { mode: "gate" });
   }
 }
 
@@ -163,12 +282,26 @@ export function isMobileClient(mobileViewport = isMobileViewport()): boolean {
   return !isDesktopShell() && (isAndroidShell() || mobileViewport);
 }
 
-export function shouldLandOnConnectionsAfterGatewaySwitch(to: { name?: unknown }): boolean {
-  if (isDesktopShell() || !isAndroidShell()) {
+export function shouldLandOnEmptyConnectionsForAndroid(to: {
+  name?: unknown;
+  query?: Record<string, unknown>;
+}): boolean {
+  if (isDesktopShell() || !canManageAndroidDevices()) {
     return false;
   }
-  const pending = consumeAndroidPendingConnectionsLanding();
-  return pending && to.name !== "connections";
+  if (to.name === "connections" || to.name === "client-settings") {
+    return false;
+  }
+  const remote = useRemoteContext();
+  if (remote.accessMode.value === "lan") {
+    return false;
+  }
+  if (to.query && INSTANCE_QUERY_PARAM in to.query) {
+    return false;
+  }
+  migrateLegacyKnownInstancesToAndroid();
+  const info = getAndroidShellInfo();
+  return Boolean(info && info.devices.length === 0);
 }
 
 export function claimMobileWebColdSplash(): boolean {
@@ -195,6 +328,8 @@ export function claimMobileWebColdSplash(): boolean {
 
 export function resetRemoteProbeForTest(): void {
   probePromise = undefined;
+  legacyMigrationDone = false;
+  lastSyncedAndroidEndpointKey = undefined;
 }
 
 export async function verifyRemoteAccess(
@@ -215,7 +350,10 @@ export async function verifyRemoteAccess(
         ? await checkLanAccess(signal)
         : await checkGateAccess(instanceId, signal);
     if (isCurrent()) {
-      applyAccessState(result.state, target);
+      applyAccessState(result.state, target, {
+        mode: remote.accessMode.value === "lan" ? "lan" : "gate",
+        label: remote.accessMode.value === "lan" ? remote.lanLabel.value : undefined,
+      });
     }
     return result.state;
   } catch (caught) {
@@ -225,10 +363,12 @@ export async function verifyRemoteAccess(
     if (caught instanceof ApiClientError && caught.kind === "http_error") {
       if (caught.code === "grant_revoked") {
         notifyRemoteRevoked("grant_revoked", target);
+        syncCurrentEndpointToAndroid("revoked", { instanceId });
         return "revoked";
       }
       if (caught.code === "grant_missing") {
         markUnpaired("grant_missing");
+        syncCurrentEndpointToAndroid("unpaired", { instanceId });
         return "unpaired";
       }
       if (caught.code === "instance_offline") {

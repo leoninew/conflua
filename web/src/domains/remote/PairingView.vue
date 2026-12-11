@@ -109,7 +109,11 @@
   import AppButton from "@/components/AppButton.vue";
   import AppInput from "@/components/AppInput.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
-  import { buildAuthorizedTarget, verifyRemoteAccess } from "@/domains/remote/remoteNavigation";
+  import {
+    buildAuthorizedTarget,
+    syncCurrentEndpointToAndroid,
+    verifyRemoteAccess,
+  } from "@/domains/remote/remoteNavigation";
   import { ApiClientError, describeApiError } from "@/services/api";
   import { translateMessage } from "@/i18n";
   import {
@@ -252,6 +256,7 @@
         return;
       }
       markAuthorized(id);
+      syncCurrentEndpointToAndroid("authorized", { instanceId: id });
       await router.replace(buildAuthorizedTarget(id, route.query.redirect));
     } catch (caught) {
       if (version !== lifecycleVersion || controller.signal.aborted) {

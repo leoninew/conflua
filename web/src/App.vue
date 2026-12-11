@@ -147,7 +147,10 @@
     resolveGateDeviceLabel,
     resolveLanDeviceLabel,
   } from "@/domains/remote/remoteDeviceLabel";
-  import { claimMobileWebColdSplash } from "@/domains/remote/remoteNavigation";
+  import {
+    claimMobileWebColdSplash,
+    migrateLegacyKnownInstancesToAndroid,
+  } from "@/domains/remote/remoteNavigation";
   import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
   import {
     isWorkspaceRouteName,
@@ -277,10 +280,18 @@
     if (activePeer.value) {
       return activePeer.value.label;
     }
+    const androidInfo = getAndroidShellInfo();
+    const androidDevice = androidInfo?.devices?.find(
+      (device) =>
+        (androidInfo.activeDeviceId && device.id === androidInfo.activeDeviceId) ||
+        (remote.instanceId.value && device.instanceId === remote.instanceId.value),
+    );
+    if (androidDevice?.label) {
+      return androidDevice.label;
+    }
     if (remote.accessMode.value === "lan") {
       return resolveLanDeviceLabel({
         lanLabel: remote.lanLabel.value,
-        gatewayLabel: getAndroidShellInfo()?.activeGateway?.label,
         hostname: typeof window !== "undefined" ? window.location.hostname : "",
         instanceId: remote.instanceId.value,
         fallback: t("remoteAccess.lanTitle"),
@@ -412,6 +423,7 @@
     updateDesktopShell();
     initAppUpdate();
     syncCurrentClientPreferencesToAndroid();
+    migrateLegacyKnownInstancesToAndroid();
     mounted.value = true;
 
     const splashStartedAt = Date.now();

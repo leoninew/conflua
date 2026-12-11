@@ -82,3 +82,16 @@ it("reads the local host label from listPeerDirectory and rejects invalid labels
   expect(await listPeerDirectory()).toEqual({ targets: [view], localLabel: "" });
   await expect(listPeerDirectory()).rejects.toMatchObject({ kind: "contract_mismatch" });
 });
+
+it("forwards optional scope query param on deletePeer for endpoint and device removal", async () => {
+  const remove = vi.spyOn(apiClient, "delete").mockResolvedValue({ status: 204 });
+  await deletePeer("peer-1", { scope: "device" });
+  await deletePeer("peer-2", { scope: "endpoint" });
+
+  expect(remove).toHaveBeenNthCalledWith(1, "/local/remote-peers/peer-1", {
+    params: { scope: "device" },
+  });
+  expect(remove).toHaveBeenNthCalledWith(2, "/local/remote-peers/peer-2", {
+    params: { scope: "endpoint" },
+  });
+});
