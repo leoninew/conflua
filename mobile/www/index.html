@@ -269,16 +269,6 @@
       .notice-main {
         flex: 1 1 auto;
         min-width: 0;
-        display: grid;
-        gap: 6px;
-      }
-
-      .notice-target {
-        margin: 0;
-        font-size: 12px;
-        font-weight: 400;
-        color: var(--fg);
-        word-break: break-all;
       }
 
       .notice-message-row {
@@ -295,13 +285,13 @@
 
       .notice-retry-link {
         display: inline;
-        margin-left: 8px;
+        margin-left: 0;
         padding: 0;
         border: 0;
         background: transparent;
         color: var(--primary);
         font: inherit;
-        font-weight: 500;
+        font-weight: 400;
         text-decoration: underline;
         text-underline-offset: 2px;
         white-space: nowrap;
@@ -710,9 +700,11 @@
       }
 
       .segmented-options {
-        display: flex;
-        width: 100%;
-        gap: 3px;
+        display: inline-flex;
+        flex-wrap: wrap;
+        width: fit-content;
+        max-width: 100%;
+        gap: 2px;
         padding: 3px;
         border: 1px solid var(--border);
         border-radius: var(--radius-sm);
@@ -720,13 +712,13 @@
       }
 
       .segmented-option {
-        flex: 1 1 0;
+        flex: none;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         gap: 6px;
-        min-height: 36px;
-        padding: 5px 8px;
+        min-height: 34px;
+        padding: 4px 12px;
         border: 0;
         border-radius: var(--radius-xs);
         background: transparent;
@@ -750,46 +742,49 @@
       .toggle-row {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
+        gap: 10px;
         width: fit-content;
         max-width: 100%;
-        min-height: 36px;
-        padding: 4px 8px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--card);
+        min-height: 32px;
+        padding: 2px 0;
+        border: 0;
+        background: transparent;
         color: var(--fg);
-        font-size: 13px;
+        font-size: 14px;
+        font-weight: 400;
         text-align: left;
       }
 
-      .toggle-row[aria-checked="true"] {
-        border-color: var(--primary);
-        background: var(--primary-soft);
-        color: var(--primary);
-      }
-
-      .toggle-box {
+      .toggle-switch {
+        position: relative;
         display: inline-flex;
         align-items: center;
-        justify-content: center;
+        flex: none;
+        width: 36px;
+        height: 20px;
+        padding: 2px;
+        border-radius: 999px;
+        background: var(--border-strong);
+        transition: background-color 140ms ease;
+      }
+
+      .toggle-row[aria-checked="true"] .toggle-switch {
+        background: var(--primary);
+      }
+
+      .toggle-switch-thumb {
+        display: block;
         width: 16px;
         height: 16px;
-        flex: none;
-        border: 1px solid var(--border-strong);
-        border-radius: var(--radius-xs);
-        background: var(--bg);
+        border-radius: 999px;
+        background: var(--card);
+        box-shadow: var(--shadow-sm);
+        transform: translateX(0);
+        transition: transform 140ms ease;
       }
 
-      .toggle-row[aria-checked="true"] .toggle-box {
-        border-color: var(--primary);
-        background: var(--primary);
-        color: var(--primary-fg);
-      }
-
-      .toggle-box svg {
-        width: 12px;
-        height: 12px;
+      .toggle-row[aria-checked="true"] .toggle-switch-thumb {
+        transform: translateX(16px);
       }
 
       .device-label-row {
@@ -904,24 +899,22 @@
 
       .update-card {
         display: grid;
-        gap: 10px;
-        padding: 12px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--card);
-        box-shadow: var(--shadow-sm);
+        gap: 6px;
+        padding-top: 2px;
       }
 
-      .update-card[data-tone="error"] {
-        border-color: var(--danger-border);
-        background: var(--danger-soft);
+      .update-status-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 4px 10px;
       }
 
       .update-status-text {
         margin: 0;
         font-size: 13px;
-        font-weight: 500;
-        color: var(--fg);
+        font-weight: 400;
+        color: var(--muted);
       }
 
       .update-sub-text {
@@ -955,10 +948,29 @@
       }
 
       .update-actions {
-        display: flex;
+        display: inline-flex;
         flex-wrap: wrap;
+        align-items: baseline;
+        gap: 4px 10px;
+      }
+
+      .update-link-btn {
+        display: inline-flex;
         align-items: center;
-        gap: 8px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--primary);
+        font-size: 13px;
+        font-weight: 400;
+        line-height: 1.5;
+        text-decoration: none;
+        white-space: nowrap;
+      }
+
+      .update-link-btn:hover:not(:disabled),
+      .update-link-btn:active:not(:disabled) {
+        text-decoration: underline;
       }
 
       /* Form fields & modals */
@@ -1113,10 +1125,9 @@
             <line x1="12" y1="16" x2="12.01" y2="16" />
           </svg>
           <div class="notice-main">
-            <p id="notice-target" class="notice-target hidden"></p>
             <p class="notice-message-row">
               <span id="notice-message" class="notice-message"></span>
-              <button id="btn-notice-retry" type="button" class="notice-retry-link">重试连接</button>
+              <button id="btn-notice-retry" type="button" class="notice-retry-link">重新连接</button>
             </p>
           </div>
           <button id="btn-notice-dismiss" type="button" class="banner-dismiss" aria-label="关闭">
@@ -1236,11 +1247,9 @@
           <h2 id="settings-autoread-title" class="settings-section-title">自动朗读</h2>
         </header>
         <div class="settings-section-body">
-          <button id="btn-auto-read" type="button" class="toggle-row" role="checkbox" aria-checked="false">
-            <span class="toggle-box" aria-hidden="true">
-              <svg id="auto-read-check" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
+          <button id="btn-auto-read" type="button" class="toggle-row" role="switch" aria-checked="false">
+            <span class="toggle-switch" aria-hidden="true">
+              <span class="toggle-switch-thumb"></span>
             </span>
             <span id="auto-read-label">启用自动朗读</span>
           </button>
@@ -1313,12 +1322,14 @@
           </dl>
 
           <div id="update-card" class="update-card">
-            <p id="update-status-text" class="update-status-text">可从 GitHub Releases 检查更新</p>
+            <div class="update-status-row">
+              <p id="update-status-text" class="update-status-text">当前已是最新版本</p>
+              <div id="update-actions" class="update-actions"></div>
+            </div>
             <div id="update-progress-track" class="progress-track hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
               <div id="update-progress-fill" class="progress-fill"></div>
             </div>
             <p id="update-sub-text" class="update-sub-text hidden"></p>
-            <div id="update-actions" class="update-actions"></div>
           </div>
         </div>
       </section>
@@ -1415,8 +1426,12 @@
             statusOnline: "在线",
             statusOffline: "离线",
             statusChecking: "检测中…",
-            offlineRetry: "重试连接",
+            offlineRetry: "重新连接",
             offlineRetryPerm: "授予权限并重试",
+            unreachableNotice: "目标设备 {name} 不可达，请检查网络或地址，",
+            unreachableNoticeGeneric: "目标设备不可达，请检查网络或地址，",
+            unreachableNoticeNoRetry: "目标设备 {name} 不可达，请检查网络或地址。",
+            unreachableNoticeGenericNoRetry: "目标设备不可达，请检查网络或地址。",
             publicTag: "公网",
             lanTag: "局域网",
             connecting: "连接中…",
@@ -1498,6 +1513,7 @@
             updatePermissionHint: "请先在系统设置中允许 Conflua 安装应用，返回后将继续安装。",
             updateErrRateLimited: "GitHub API 访问受限，请稍后重试或前往 GitHub Releases 手动下载。",
             updateErrTimeout: "连接 GitHub 超时，请检查网络或代理后重试。",
+            updateErrNetwork: "无法连接 GitHub，请检查网络或代理后重试。",
             updateErrVerification: "安装包完整性校验失败，请重试或前往 GitHub Releases 下载。",
             updateErrUnsupported: "当前平台暂不支持应用内更新。",
             updateErrGeneric: "更新检查或下载失败，请稍后重试。",
@@ -1519,8 +1535,12 @@
             statusOnline: "Online",
             statusOffline: "Offline",
             statusChecking: "Checking…",
-            offlineRetry: "Retry",
+            offlineRetry: "Reconnect",
             offlineRetryPerm: "Grant Permission & Retry",
+            unreachableNotice: "Target device {name} is unreachable. Check your network or address, ",
+            unreachableNoticeGeneric: "Target device is unreachable. Check your network or address, ",
+            unreachableNoticeNoRetry: "Target device {name} is unreachable. Check your network or address.",
+            unreachableNoticeGenericNoRetry: "Target device is unreachable. Check your network or address.",
             publicTag: "Public",
             lanTag: "LAN",
             connecting: "Connecting…",
@@ -1602,6 +1622,7 @@
             updatePermissionHint: "Allow Conflua to install apps in system settings, then return to continue installation.",
             updateErrRateLimited: "GitHub API rate limit reached. Try again later or download directly from GitHub Releases.",
             updateErrTimeout: "Timed out connecting to GitHub. Check your network or proxy and try again.",
+            updateErrNetwork: "Unable to reach GitHub. Check your network or proxy and try again.",
             updateErrVerification: "Package integrity verification failed. Retry or download from GitHub Releases.",
             updateErrUnsupported: "In-app updates are not supported on this platform.",
             updateErrGeneric: "Failed to check or download the update. Please try again later.",
@@ -1905,12 +1926,14 @@
               return t("updateErrRateLimited");
             case "timeout":
               return t("updateErrTimeout");
+            case "network_error":
+              return t("updateErrNetwork");
             case "verification_failed":
               return t("updateErrVerification");
             case "unsupported_platform":
               return t("updateErrUnsupported");
             default:
-              return snapshot.errorMessage || t("updateErrGeneric");
+              return t("updateErrGeneric");
           }
         }
 
@@ -2053,6 +2076,21 @@
           $("view-settings").classList.toggle("hidden", !inSettings);
         }
 
+        function resolveNoticeDeviceName(notice) {
+          if (!notice) return "";
+          if (notice.deviceId) {
+            const matched = state.devices.find((d) => d.id === notice.deviceId);
+            if (matched && matched.label && !/^https?:\/\//i.test(matched.label.trim())) {
+              return matched.label.trim();
+            }
+          }
+          const raw = (notice.deviceLabel || "").trim();
+          if (raw && !/^https?:\/\//i.test(raw)) {
+            return raw;
+          }
+          return "";
+        }
+
         function renderNoticeBanner() {
           const banner = $("notice-banner");
           const notice = state.notice;
@@ -2061,22 +2099,24 @@
             return;
           }
           banner.classList.remove("hidden");
-          const targetEl = $("notice-target");
-          const targetText =
-            notice.deviceLabel && notice.origin && notice.deviceLabel !== notice.origin
-              ? notice.deviceLabel + " · " + notice.origin
-              : notice.deviceLabel || notice.origin || "";
-          if (targetText) {
-            targetEl.textContent = targetText;
-            targetEl.classList.remove("hidden");
-          } else {
-            targetEl.textContent = "";
-            targetEl.classList.add("hidden");
-          }
-          $("notice-message").textContent = notice.message || t("errUnreachable");
+          const retryable = notice.retryable !== false;
           const retryBtn = $("btn-notice-retry");
-          retryBtn.classList.toggle("hidden", notice.retryable === false);
+          retryBtn.classList.toggle("hidden", !retryable);
           retryBtn.textContent = notice.permissionDenied ? t("offlineRetryPerm") : t("offlineRetry");
+
+          if (notice.permissionDenied) {
+            $("notice-message").textContent = t("errPermissionDenied") + (retryable ? " " : "");
+            return;
+          }
+
+          const deviceName = resolveNoticeDeviceName(notice);
+          if (deviceName) {
+            const key = retryable ? "unreachableNotice" : "unreachableNoticeNoRetry";
+            $("notice-message").textContent = t(key).replace("{name}", deviceName);
+          } else {
+            const key = retryable ? "unreachableNoticeGeneric" : "unreachableNoticeGenericNoRetry";
+            $("notice-message").textContent = t(key);
+          }
         }
 
         function renderSwitchErrorBanner() {
@@ -2327,7 +2367,7 @@
         function makeActionBtn(label, variant, onClick, disabled = false) {
           const btn = document.createElement("button");
           btn.type = "button";
-          btn.className = "btn btn-sm" + (variant === "primary" ? " btn-primary" : "");
+          btn.className = "update-link-btn";
           btn.textContent = label;
           btn.disabled = disabled;
           btn.addEventListener("click", onClick);
@@ -2358,7 +2398,6 @@
 
           if (status === "checking") {
             statusEl.textContent = t("updateChecking");
-            actionsEl.appendChild(makeActionBtn(t("updateCheckingBtn"), "secondary", () => {}, true));
             return;
           }
           if (status === "up_to_date") {
@@ -2458,7 +2497,6 @@
           }
           const autoBtn = $("btn-auto-read");
           autoBtn.setAttribute("aria-checked", state.autoReadAloud ? "true" : "false");
-          $("auto-read-check").classList.toggle("hidden", !state.autoReadAloud);
           updateDeviceLabelControls();
           renderDeviceLabelFeedback();
           renderUpdateSection();
@@ -2886,10 +2924,24 @@
           if (detail && !detail.ok) {
             const nextMessage = mapDeviceActionErrorMessage(detail.error, detail.message);
             const detailDeviceId = detail.device && typeof detail.device.id === "string" ? detail.device.id : "";
+            const detailDeviceLabel =
+              detail.device && typeof detail.device.label === "string" ? detail.device.label.trim() : "";
             if (state.notice && (!detailDeviceId || detailDeviceId === state.notice.deviceId)) {
               state.notice = {
                 ...state.notice,
+                deviceLabel: detailDeviceLabel || state.notice.deviceLabel,
                 errorCode: typeof detail.error === "string" ? detail.error : state.notice.errorCode,
+                message: nextMessage,
+                permissionDenied: detail.error === "local_network_permission_denied",
+                retryable: true,
+              };
+              state.switchError = null;
+            } else if (detailDeviceId) {
+              state.notice = {
+                deviceId: detailDeviceId,
+                deviceLabel: detailDeviceLabel,
+                origin: detail.endpoint?.origin || "",
+                errorCode: typeof detail.error === "string" ? detail.error : "unreachable",
                 message: nextMessage,
                 permissionDenied: detail.error === "local_network_permission_denied",
                 retryable: true,
@@ -2900,7 +2952,7 @@
               state.switchError = {
                 tone: "error",
                 message: nextMessage,
-                origin: detail.endpoint?.origin || "",
+                origin: "",
               };
             }
           } else if (detail && detail.reachable === false) {
