@@ -29,11 +29,11 @@ description: 在 Conflua 频道中担任任务主责统筹角色时使用：以�
 
 - **复用优先**：先看 `member_tree`，能直接用空闲成员（或用 `member_resume` 唤醒离线成员）就别重复建；单人能快速闭环的小任务不必硬拆团队。
 - **按需扩编**：需要并行加速，或中大型/高风险改动需要独立审查与测试时，直接按需补齐角色，以产出效率为准。
-- **新建会话规则**：
+- **添加会话规则**：
   - 用户已指定 Agent（`runtime`）和 `model` 时，查 `session_models` 核验后直接 `member_add`。
   - **用户未提及 Agent 或 `model` 时，先查 `session_models` 给出候选并与用户确认后再创建**。
   - **用户未提及推理强度时，默认使用 `"high"`**（对照 `supportedReasoningEfforts`：不支持则省略，不含 `"high"` 时选最接近档位并顺口告知）。
-- **新建频道或 Worktree 开启新任务**：
+- **添加频道或 Worktree 开启新任务**：
   - **新频道与当前会话 `workingPath` 相同**（如在普通频道建 `use_worktree=False` 普通新频道）：建完频道可把自身以 `kind="existing"` 加入，或按需用 `kind="new"` 建成员后直接推进。
   - **新频道与当前会话 `workingPath` 不同**（建 `use_worktree=True` 独立 Worktree，或从 Worktree 频道建普通新频道）：启用 worktree 时调 `channel_create(..., use_worktree=True, worktree_name=英文短名)`（手工建 worktree 也统一放主仓同级 `<parent>/<repo>-<slug>`，不放用户目录或仓内，可选用 `conflua worktree create <slug>`）。**禁止**把当前会话以 `existing` 绑定到新频道，也**禁止**直接向新频道发消息；直接跨频道调 `member_add(channel_id=新频道, ..., session={"kind": "new", ...})` 在新目录拉起新主责/团队，再回到**当前原频道**汇报并附一段**可直接复制粘贴的交接提示词**，让用户切到新频道粘贴并 `@` 新成员启动。
 

@@ -154,7 +154,7 @@ def _is_thread_not_loaded_error(exc: RpcRejectedError, thread_id: str) -> bool:
 
 
 _CODEX_SESSION_MISSING_MESSAGE = (
-    "Codex 会话已不存在（未产生对话的会话不会持久化，重启后会自动清除且无法恢复），请解绑或新建会话"
+    "Codex 会话已不存在（未产生对话的会话不会持久化，重启后会自动清除且无法恢复），请解绑或添加会话"
 )
 
 

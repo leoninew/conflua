@@ -22,11 +22,11 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 - 所有频道作用域工具/CLI 均须显式传 `channel_id`（CLI `--channel-id` 或 `CONFLUA_CHANNEL_ID`）；当前会话身份由 MCP/CLI 自动识别。优先用已连接的 Conflua MCP，CLI 需机器读取 `{requestId, data|error}` 时加 `-o json`。
 - 普通频道沿用房间目录，仅 worktree 频道有独立 `workingPath`。同一会话可加入多个**同 `workingPath`** 的频道（同频道仅限一个活动成员）；跨目录绑定已有会话会被拒绝（`session_directory_mismatch`）。
 
-## 新建频道或 Worktree 开启新任务（必读）
+## 添加频道或 Worktree 开启新任务（必读）
 
 管理类工具（`member_add`、`member_tree`、`member_sessions`、成员/分组管理、`channel_skills`、`member_mcp`）支持跨频道调用，无需先加入目标频道；协作类工具（`message_publish`、`member_context`、`member_catalog`、`task_*` 等）仍要求调用者已加入目标频道。
 
-收到“新建频道”或“新建 Worktree 开启新任务”的需求时，按 `use_worktree` 严格区分两种走法：
+收到“添加频道”或“添加 Worktree 开启新任务”的需求时，按 `use_worktree` 严格区分两种走法：
 
 ### 场景 A：新频道与当前会话的 `workingPath` 相同（常见：从普通频道建 `use_worktree=False` 普通新频道）
 1. 调 `channel_create(room_id=ROOM, name=NAME, use_worktree=False)` 建频道，得到 `NEW_CH` 并核对 `NEW_CH.workingPath` 与当前会话 `workingPath` 一致。
@@ -48,7 +48,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 ## 管理成员与智能体会话
 
 `member_add` 覆盖三种场景（`runtime` 可选 `codex`/`antigravity`/`grok`/`claude`，默认 `codex`）：
-- **新建会话**：先 `session_models(runtime=RUNTIME)` 查模型与 `supportedReasoningEfforts`，再 `member_add(channel_id=CH, name=NAME, session={"kind": "new", "model": MODEL, "runtime": RUNTIME, "reasoningEffort": EFFORT})`（在目标频道 `workingPath` 建会话并绑定）。
+- **添加会话**：先 `session_models(runtime=RUNTIME)` 查模型与 `supportedReasoningEfforts`，再 `member_add(channel_id=CH, name=NAME, session={"kind": "new", "model": MODEL, "runtime": RUNTIME, "reasoningEffort": EFFORT})`（在目标频道 `workingPath` 建会话并绑定）。
 - **已有会话**：仅限同 `workingPath` 会话；先 `member_sessions(channel_id=CH, runtime=RUNTIME)` 筛选，再 `member_add(channel_id=CH, name=NAME, session={"kind": "existing", "id": SESSION_ID, "runtime": RUNTIME})`（不传模型或推理强度）。
 - **未绑定成员**：省略 `session`，后续用 `member_bind` 绑定。
 

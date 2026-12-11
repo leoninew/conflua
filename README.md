@@ -64,7 +64,7 @@ make binary
 make install
 ```
 
-`make install` 安装 Conflua CLI，并为本机客户端分发包含 MCP 和 Skill 的插件；若只想更新已安装插件中的 Skill 与文件，运行 `make skill`。桌面应用启动时也会同步插件。同步后新建客户端会话以加载插件，详见[MCP 工具总览](https://leoninew.github.io/conflua/reference/mcp.html)。
+`make install` 安装 Conflua CLI，并为本机客户端分发包含 MCP 和 Skill 的插件；若只想更新已安装插件中的 Skill 与文件，运行 `make skill`。桌面应用启动时也会同步插件。同步后添加客户端会话以加载插件，详见[MCP 工具总览](https://leoninew.github.io/conflua/reference/mcp.html)。
 
 ## 检查与贡献
 

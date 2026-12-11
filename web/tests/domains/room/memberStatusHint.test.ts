@@ -48,7 +48,7 @@ describe("memberStatusHint", () => {
         kind: "agent" as const,
         presence: "unknown" as const,
         activity:
-          "Codex 会话已不存在（未产生对话的会话不会持久化，重启后会自动清除且无法恢复），请解绑或新建会话",
+          "Codex 会话已不存在（未产生对话的会话不会持久化，重启后会自动清除且无法恢复），请解绑或添加会话",
         sessionId: "019d0000-0000-7000-8000-000000000001",
       },
       expectedKey: "member.statusHint.codexSessionMissing",

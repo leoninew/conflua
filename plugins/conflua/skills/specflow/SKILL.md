@@ -11,7 +11,7 @@ description: 使用 SpecFlow 梳理变更意图、制定计划、实施和验证
 
 同一变更使用 `<yyyymmdd>-<feature>` 标识，例如 `20261201-report-export`。写入或更新文档时，在一级标题下记录 `最后修改时间: <yyyy-MM-dd HH:mm:ss>`，正文以中文为主。
 
-新建文档时，在对应阶段获授权后运行[文档生成脚本](scripts/create_document.py)。用当前加载的 SpecFlow skill 的实际路径替换 `<skill目录>`。脚本默认使用当前工作目录作为项目根，可用 `--project "<项目目录>"` 指定已有目录。项目有符合契约且使用相同占位符的定制模板时，可加 `--template "<模板路径>"`。
+添加文档时，在对应阶段获授权后运行[文档生成脚本](scripts/create_document.py)。用当前加载的 SpecFlow skill 的实际路径替换 `<skill目录>`。脚本默认使用当前工作目录作为项目根，可用 `--project "<项目目录>"` 指定已有目录。项目有符合契约且使用相同占位符的定制模板时，可加 `--template "<模板路径>"`。
 
 ```bash
 python "<skill目录>/scripts/create_document.py" intent 20261201-report-export

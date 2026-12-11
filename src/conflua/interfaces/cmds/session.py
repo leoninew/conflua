@@ -50,7 +50,7 @@ def session_create(
     return client.session_create(cwd, model, runtime=selected, reasoning_effort=reasoning_effort)
 
 
-@session_commands.command("models", help="列出指定运行时可用于新建会话的模型及推理强度")
+@session_commands.command("models", help="列出指定运行时可用于添加会话的模型及推理强度")
 @click.option(
     "--runtime",
     type=click.Choice(AGENT_RUNTIMES),

@@ -65,7 +65,7 @@ conflua
 │  └─ context       查阅成员可见消息
 │
 ├─ session
-│  ├─ models        列出指定运行时可用于新建会话的模型与推理强度
+│  ├─ models        列出指定运行时可用于添加会话的模型与推理强度
 │  ├─ create        通过服务端创建会话（--cwd/-m/--runtime/--reasoning-effort）
 │  ├─ get           查询单个服务端会话的状态、运行时、模型与推理强度
 │  ├─ bindings      查询会话在所有频道中的活动绑定
@@ -101,7 +101,7 @@ conflua
 ├─ task
 │  ├─ list          查询当前频道的任务，可按状态或负责人筛选
 │  ├─ get           查看任务（支持 TASK_ID 或 --task-seq）
-│  ├─ create        新建任务，可指定负责人、父任务和前置依赖
+│  ├─ create        添加任务，可指定负责人、父任务和前置依赖
 │  ├─ update        修改任务（支持 TASK_ID 或 --task-seq）
 │  ├─ delete        删除单条任务（支持 TASK_ID 或 --task-seq）
 │  └─ clear         按状态批量清理，默认清理已完成与已取消
