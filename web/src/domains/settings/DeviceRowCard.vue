@@ -16,20 +16,6 @@
       <span class="entity-card-meta">
         <span class="entity-card-name-row">
           <span class="entity-card-name" :title="device.label">{{ device.label }}</span>
-          <span v-if="device.isLocalSelf" class="remote-mode-badge is-local">{{
-            t("peers.localTag")
-          }}</span>
-          <template v-else>
-            <span
-              v-for="channel in device.channels"
-              :key="channel.id"
-              class="remote-mode-badge"
-              :class="{ 'is-active-channel': channel.active }"
-              :title="channel.title"
-            >
-              {{ t(`peers.channel.${channel.mode}`) }}
-            </span>
-          </template>
           <span
             v-if="device.statusBadge"
             class="status-badge"
@@ -38,10 +24,20 @@
             {{ t(`peers.${device.statusBadge}`) }}
           </span>
         </span>
+        <span v-if="subtitleText" class="entity-card-subtitle" :title="subtitleText">{{
+          subtitleText
+        }}</span>
       </span>
     </button>
     <div class="entity-card-actions">
       <AppSpinner v-if="switching" class="entity-card-spinner" />
+      <span
+        v-else-if="device.liveStatus"
+        class="device-live-status"
+        :data-status="device.liveStatus"
+      >
+        {{ t(`peers.liveStatus.${device.liveStatus}`) }}
+      </span>
       <DropdownMenuRoot v-if="hasDeviceRowMenu(device)" :modal="false">
         <DropdownMenuTrigger as-child>
           <button
@@ -67,7 +63,7 @@
             <DropdownMenuItem
               v-if="device.canRefresh"
               class="room-menu-action"
-              @select="emit('refresh')"
+              @select="emit('refresh', device)"
             >
               <AppIcon name="refresh" />{{ t("gateways.refresh") }}
             </DropdownMenuItem>
@@ -94,6 +90,7 @@
 </template>
 
 <script setup lang="ts">
+  import { computed } from "vue";
   import {
     DropdownMenuContent,
     DropdownMenuItem,
@@ -111,7 +108,7 @@
     type UnifiedDeviceRow,
   } from "@/domains/settings/unifiedDeviceTypes";
 
-  defineProps<{
+  const props = defineProps<{
     device: UnifiedDeviceRow;
     busy: boolean;
     switching: boolean;
@@ -120,17 +117,50 @@
 
   const emit = defineEmits<{
     select: [device: UnifiedDeviceRow];
-    refresh: [];
+    refresh: [device: UnifiedDeviceRow];
     rename: [device: UnifiedDeviceRow];
     removeDevice: [device: UnifiedDeviceRow];
   }>();
 
   const { t } = useI18n();
+
+  const subtitleText = computed(() => {
+    if (props.device.isLocalSelf) {
+      return t("peers.localTag");
+    }
+    const channel = props.device.channels[0];
+    if (!channel) {
+      return "";
+    }
+    const modeLabel = t(`peers.channel.${channel.mode}`);
+    return channel.origin ? `${modeLabel} ${channel.origin}` : modeLabel;
+  });
 </script>
 
 <style scoped>
+  .entity-card-subtitle {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 400;
+    color: hsl(var(--muted-foreground));
+  }
   .entity-card-spinner {
     width: 14px;
     height: 14px;
+  }
+  .device-live-status {
+    flex: none;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 400;
+    white-space: nowrap;
+    color: hsl(var(--muted-foreground));
+  }
+  .device-live-status[data-status="online"] {
+    color: hsl(var(--success));
   }
 </style>

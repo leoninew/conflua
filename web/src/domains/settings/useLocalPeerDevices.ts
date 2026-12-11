@@ -2,7 +2,12 @@ import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from
 import { useI18n } from "vue-i18n";
 
 import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
-import { formatEndpointTitle, type UnifiedDeviceRow } from "@/domains/settings/unifiedDeviceTypes";
+import {
+  formatEndpointTitle,
+  normalizeEndpointOrigin,
+  type DeviceLiveStatus,
+  type UnifiedDeviceRow,
+} from "@/domains/settings/unifiedDeviceTypes";
 import { translateMessage, type MessageDescriptor } from "@/i18n";
 import { describeApiError } from "@/services/api";
 import { removeDeviceCacheStorage } from "@/services/cacheStorage";
@@ -25,12 +30,14 @@ export function useLocalPeerDevices(options: {
   const toasts = useToastsStore();
 
   const targets = ref<RemotePeerTargetView[]>([]);
+  const liveStatuses = ref<Record<string, DeviceLiveStatus>>({});
   const loading = ref(false);
   const loadError = ref<MessageDescriptor | null>(null);
   const switchingDeviceId = ref<string | null>(null);
   const actionError = ref<string | null>(null);
 
   let activeRequest: AbortController | undefined;
+  let probeController: AbortController | undefined;
   const switchController = new AbortController();
 
   const rows = computed<UnifiedDeviceRow[]>(() => {
@@ -46,6 +53,7 @@ export function useLocalPeerDevices(options: {
           {
             id: endpoint.targetId,
             mode: endpoint.mode,
+            origin: normalizeEndpointOrigin(endpoint.baseUrl),
             title: address,
             active: isCurrent,
             authorized: endpoint.status === "authorized",
@@ -55,11 +63,12 @@ export function useLocalPeerDevices(options: {
         address,
         isCurrent,
         canSwitch: !isCurrent,
-        canRefresh: false,
+        canRefresh: true,
         canRename: true,
         canRemove: true,
         removeDisabled: isCurrent,
         statusBadge: endpoint.status,
+        liveStatus: liveStatuses.value[endpoint.targetId],
         source: "local-peer",
         peer: endpoint,
         instanceId: endpoint.instanceId || undefined,
@@ -107,6 +116,7 @@ export function useLocalPeerDevices(options: {
         if (active) {
           syncActiveDesktopPeer(active);
         }
+        void probeAllPeers();
       }
     } catch (caught) {
       if (!controller.signal.aborted) {
@@ -127,6 +137,47 @@ export function useLocalPeerDevices(options: {
     peerSwitcher.select(undefined);
   }
 
+  function setPeerLiveStatus(targetId: string, status: DeviceLiveStatus): void {
+    liveStatuses.value = {
+      ...liveStatuses.value,
+      [targetId]: status,
+    };
+  }
+
+  async function probeSinglePeer(targetId: string, signal?: AbortSignal): Promise<void> {
+    setPeerLiveStatus(targetId, "checking");
+    try {
+      const { state, target } = await checkPeerAccess(targetId, signal);
+      if (signal?.aborted) {
+        return;
+      }
+      targets.value = targets.value.map((item) =>
+        item.targetId === target.targetId ? target : item,
+      );
+      if (target.targetId === activePeer.value?.targetId) {
+        syncActiveDesktopPeer(target);
+      }
+      setPeerLiveStatus(targetId, state === "offline" ? "offline" : "online");
+    } catch {
+      if (!signal?.aborted) {
+        setPeerLiveStatus(targetId, "offline");
+      }
+    }
+  }
+
+  function probeAllPeers(): void {
+    probeController?.abort();
+    if (!options.enabled.value || targets.value.length === 0) {
+      return;
+    }
+    const controller = new AbortController();
+    probeController = controller;
+    const snapshot = [...targets.value];
+    for (const peer of snapshot) {
+      void probeSinglePeer(peer.targetId, controller.signal);
+    }
+  }
+
   async function switchDevice(device: UnifiedDeviceRow): Promise<void> {
     const peer = device.peer;
     if (!peer || switchingDeviceId.value) {
@@ -141,9 +192,11 @@ export function useLocalPeerDevices(options: {
         return;
       }
       if (state === "offline") {
+        setPeerLiveStatus(peer.targetId, "offline");
         toasts.error({ key: "remote.offlineNotice", params: { instanceId: device.label } });
         return;
       }
+      setPeerLiveStatus(peer.targetId, "online");
       if (state === "authorized") {
         peerSwitcher.select(target);
       } else {
@@ -151,6 +204,7 @@ export function useLocalPeerDevices(options: {
       }
     } catch (caught) {
       if (!signal.aborted) {
+        setPeerLiveStatus(peer.targetId, "offline");
         const described = describeApiError(caught, "peers.failed");
         actionError.value = translateMessage(described);
         toasts.error(described);
@@ -160,6 +214,16 @@ export function useLocalPeerDevices(options: {
         switchingDeviceId.value = null;
       }
     }
+  }
+
+  async function refreshDevice(device: UnifiedDeviceRow): Promise<void> {
+    const peer = device.peer;
+    if (!peer) {
+      return;
+    }
+    actionError.value = null;
+    await probeSinglePeer(peer.targetId, switchController.signal);
+    peerSwitcher.notifyPeersChanged();
   }
 
   async function renameDevice(device: UnifiedDeviceRow, nextLabel: string): Promise<void> {
@@ -207,6 +271,7 @@ export function useLocalPeerDevices(options: {
 
   onScopeDispose(() => {
     activeRequest?.abort();
+    probeController?.abort();
     switchController.abort();
   });
 
@@ -220,6 +285,7 @@ export function useLocalPeerDevices(options: {
     openAddDialog,
     selectLocalSelf,
     switchDevice,
+    refreshDevice,
     renameDevice,
     removeDevice,
   };

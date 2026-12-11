@@ -1,8 +1,8 @@
 <template>
   <div class="connections-page">
     <div v-if="errorBanner" class="connections-alert" role="alert">
-      <span class="connections-alert-message">{{ errorBanner.message }}</span>
-      <div class="connections-alert-actions">
+      <p class="connections-alert-body">
+        <span class="connections-alert-message">{{ errorBanner.message }}</span>
         <button
           v-if="errorBanner.canRetry"
           type="button"
@@ -12,16 +12,16 @@
         >
           {{ retrying ? t("remote.connectingInstance") : t("remote.retryAccess") }}
         </button>
-        <button
-          type="button"
-          class="icon-button connections-alert-close"
-          :aria-label="t('common.closeNotification')"
-          :title="t('common.closeNotification')"
-          @click="dismissErrorBanner"
-        >
-          <AppIcon name="close" />
-        </button>
-      </div>
+      </p>
+      <button
+        type="button"
+        class="icon-button connections-alert-close"
+        :aria-label="t('common.closeNotification')"
+        :title="t('common.closeNotification')"
+        @click="dismissErrorBanner"
+      >
+        <AppIcon name="close" />
+      </button>
     </div>
     <RemoteHostsSettingsCard standalone section-id="connections-devices" />
   </div>
@@ -241,8 +241,11 @@
 <style scoped>
   .connections-page {
     width: min(100%, 640px);
+    min-height: 100%;
     margin: 0 auto;
-    padding: 16px 16px 48px;
+    padding: 16px 16px 0;
+    display: flex;
+    flex-direction: column;
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
   }
@@ -260,36 +263,34 @@
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
   }
-  .connections-alert-message {
+  .connections-alert-body {
     flex: 1 1 auto;
     min-width: 0;
-  }
-  .connections-alert-actions {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 6px;
+    margin: 0;
   }
   .connections-alert-retry {
-    padding: 4px 10px;
-    border: 1px solid hsl(var(--destructive) / 0.45);
-    border-radius: var(--radius-sm);
-    background: hsl(var(--background));
-    color: hsl(var(--destructive));
+    display: inline;
+    margin-left: 8px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: hsl(var(--primary));
     font: inherit;
-    font-size: var(--font-size-caption);
     font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 2px;
     white-space: nowrap;
     cursor: pointer;
   }
   .connections-alert-retry:hover:not(:disabled) {
-    background: hsl(var(--destructive) / 0.12);
+    opacity: 0.85;
   }
   .connections-alert-retry:disabled {
     opacity: 0.6;
     cursor: wait;
   }
   .connections-alert-close {
+    flex: none;
     width: 24px;
     height: 24px;
     color: hsl(var(--destructive));
@@ -306,11 +307,7 @@
   }
   @media (max-width: 720px) {
     .connections-page {
-      padding: 16px max(14px, env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom))
-        max(14px, env(safe-area-inset-left));
-    }
-    .connections-alert {
-      flex-wrap: wrap;
+      padding: 16px max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left));
     }
   }
 </style>

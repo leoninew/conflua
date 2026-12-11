@@ -52,6 +52,8 @@ final class DeviceConnectionController {
             boolean permissionDenied
         );
 
+        default void onEndpointOnlineStatus(String endpointId, String status) {}
+
         String shellInfoJson();
 
         String permissionRequiredMessage();
@@ -107,6 +109,7 @@ final class DeviceConnectionController {
     private final ProbeRunner probeRunner;
     private final ExecutorService probeExecutor;
     private final AtomicLong requestGeneration = new AtomicLong(0);
+    private final AtomicLong statusProbeGeneration = new AtomicLong(0);
     private DeviceRequest pendingPermissionRequest;
 
     DeviceConnectionController(
@@ -245,8 +248,90 @@ final class DeviceConnectionController {
         }
     }
 
+    void cancelStatusProbes() {
+        statusProbeGeneration.incrementAndGet();
+    }
+
+    void probeAllEndpointsForStatus() {
+        if (!host.isUiAlive() || probeExecutor.isShutdown()) {
+            return;
+        }
+        long generation = statusProbeGeneration.incrementAndGet();
+        List<ServerProfiles.DeviceRecord> devices = profiles.listDevices();
+        for (ServerProfiles.DeviceRecord device : devices) {
+            for (ServerProfiles.EndpointRecord endpoint : device.endpoints) {
+                launchPassiveStatusProbe(endpoint, generation);
+            }
+        }
+    }
+
+    void probeSingleEndpointForStatus(String deviceId, String endpointId) {
+        if (!host.isUiAlive() || probeExecutor.isShutdown()) {
+            return;
+        }
+        ServerProfiles.DeviceRecord device = profiles.findDeviceByIdOrInstance(deviceId);
+        if (device == null || device.endpoints.isEmpty()) {
+            return;
+        }
+        ServerProfiles.EndpointRecord endpoint = (endpointId != null && !endpointId.trim().isEmpty())
+            ? device.endpoint(endpointId.trim())
+            : device.endpoints.get(0);
+        if (endpoint == null) {
+            return;
+        }
+        long generation = statusProbeGeneration.get();
+        launchPassiveStatusProbe(endpoint, generation);
+    }
+
+    private void launchPassiveStatusProbe(ServerProfiles.EndpointRecord endpoint, long generation) {
+        if (endpoint == null || host.needsLocalNetworkPermission(endpoint.origin)) {
+            return;
+        }
+        host.runOnUiThread(() -> {
+            if (host.isUiAlive() && generation == statusProbeGeneration.get()) {
+                host.onEndpointOnlineStatus(endpoint.id, "checking");
+            }
+        });
+        try {
+            probeExecutor.execute(() -> {
+                if (!host.isUiAlive() || generation != statusProbeGeneration.get()) {
+                    return;
+                }
+                GatewayReachabilityProbe.Result result;
+                try {
+                    result = probeRunner.probe(endpoint);
+                } catch (RuntimeException error) {
+                    result = GatewayReachabilityProbe.Result.accessFailure(
+                        GatewayReachabilityProbe.ERROR_UNREACHABLE,
+                        0,
+                        error.getMessage(),
+                        false
+                    );
+                }
+                boolean reachable = result != null && result.reachable;
+                if (reachable) {
+                    profiles.syncEndpointState(
+                        endpoint.mode, endpoint.origin, result.instanceId, result.label, null
+                    );
+                }
+                String status = reachable ? "online" : "offline";
+                host.runOnUiThread(() -> {
+                    if (host.isUiAlive() && generation == statusProbeGeneration.get()) {
+                        if (reachable) {
+                            host.refreshOfflineProfiles();
+                        }
+                        host.onEndpointOnlineStatus(endpoint.id, status);
+                    }
+                });
+            });
+        } catch (RejectedExecutionException ignored) {
+            // Controller shutting down.
+        }
+    }
+
     void shutdown() {
         requestGeneration.incrementAndGet();
+        statusProbeGeneration.incrementAndGet();
         pendingPermissionRequest = null;
         probeExecutor.shutdownNow();
     }
@@ -434,6 +519,12 @@ final class DeviceConnectionController {
     ) {
         if (!host.isUiAlive() || request.generation != requestGeneration.get()) {
             return;
+        }
+        for (ServerProfiles.EndpointRecord candidate : candidates) {
+            GatewayReachabilityProbe.Result candidateResult = results.get(candidate.id);
+            if (candidateResult != null) {
+                host.onEndpointOnlineStatus(candidate.id, candidateResult.reachable ? "online" : "offline");
+            }
         }
         ServerProfiles.DeviceRecord current = chosen != null
             ? profiles.findDeviceByEndpointId(chosen.id)

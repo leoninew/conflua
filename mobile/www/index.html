@@ -276,24 +276,41 @@
       .notice-target {
         margin: 0;
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 400;
         color: var(--fg);
         word-break: break-all;
       }
 
-      .notice-message {
+      .notice-message-row {
         margin: 0;
         font-size: 13px;
+        line-height: 1.5;
         color: var(--fg);
         word-break: break-word;
       }
 
-      .notice-actions {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 8px;
-        margin-top: 2px;
+      .notice-message {
+        margin: 0;
+      }
+
+      .notice-retry-link {
+        display: inline;
+        margin-left: 8px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--primary);
+        font: inherit;
+        font-weight: 500;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+
+      .notice-retry-link:hover,
+      .notice-retry-link:active {
+        color: var(--primary-hover);
       }
 
       .banner-dismiss {
@@ -352,44 +369,53 @@
         word-break: break-all;
       }
 
-      .section-header {
+      .content.connections-view {
+        padding-bottom: 0;
+        gap: 12px;
+      }
+
+      .connections-main {
+        flex: 1 1 auto;
         display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
+        flex-direction: column;
+        gap: 12px;
+        min-height: 0;
+        padding-bottom: 12px;
       }
 
-      .section-title {
-        margin: 0;
+      .device-search {
+        flex-shrink: 0;
+      }
+
+      .device-search .input {
+        min-height: 38px;
+        padding: 7px 34px 7px 10px;
+        border-color: var(--border);
+        border-radius: 6px;
+        background: var(--card);
         font-size: 14px;
-        font-weight: 600;
-        color: var(--fg);
       }
 
-      .text-link-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        min-height: 36px;
-        padding: 4px 8px;
-        margin-inline-end: -8px;
-        border: 0;
-        border-radius: var(--radius-xs);
-        background: transparent;
-        color: var(--primary);
-        font-size: 13px;
-        font-weight: 500;
-        white-space: nowrap;
+      .device-search .input::-webkit-search-cancel-button {
+        -webkit-appearance: none;
+        appearance: none;
       }
 
-      .text-link-btn:hover:not(:disabled) {
-        background: var(--primary-soft);
+      .connections-footer {
+        position: sticky;
+        bottom: 0;
+        z-index: 10;
+        flex-shrink: 0;
+        margin-top: auto;
+        padding: 10px 0 max(12px, env(safe-area-inset-bottom));
+        border-top: 1px solid var(--border);
+        background: var(--bg);
       }
 
-      .text-link-btn svg {
-        width: 14px;
-        height: 14px;
-        flex: none;
+      .connections-add-btn {
+        width: 100%;
+        min-height: 44px;
+        font-size: 14px;
       }
 
       .device-list {
@@ -464,37 +490,43 @@
         text-overflow: ellipsis;
         white-space: nowrap;
         font-size: 14px;
-        font-weight: 600;
+        font-weight: 400;
       }
 
       .device-card.is-active .device-name {
         color: var(--primary);
       }
 
-      .channel-badge {
-        flex: none;
-        display: inline-flex;
-        align-items: center;
-        padding: 1px 6px;
-        border-radius: var(--radius-xs);
-        font-size: 11px;
-        font-weight: 500;
-        line-height: 1.4;
-        background: var(--primary-soft);
-        color: var(--primary);
-      }
-
-      .channel-badge.is-active-channel {
-        font-weight: 600;
-        box-shadow: inset 0 0 0 1px var(--primary);
+      .device-subtitle {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 12px;
+        line-height: 1.35;
+        font-weight: 400;
+        color: var(--muted);
       }
 
       .device-status {
         flex: none;
         font-size: 12px;
         color: var(--primary);
-        font-weight: 500;
+        font-weight: 400;
         white-space: nowrap;
+      }
+
+      .live-status {
+        flex: none;
+        font-size: 12px;
+        font-weight: 400;
+        line-height: 1.3;
+        white-space: nowrap;
+        color: var(--muted);
+      }
+
+      .live-status.is-online {
+        color: var(--ok);
       }
 
       .device-main {
@@ -1073,53 +1105,73 @@
       </div>
     </header>
 
-    <main id="view-connections" class="content">
-      <section id="notice-banner" class="notice-banner hidden" role="alert">
-        <svg class="notice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="10" />
-          <line x1="12" y1="8" x2="12" y2="12" />
-          <line x1="12" y1="16" x2="12.01" y2="16" />
-        </svg>
-        <div class="notice-main">
-          <p id="notice-target" class="notice-target hidden"></p>
-          <p id="notice-message" class="notice-message"></p>
-          <div class="notice-actions">
-            <button id="btn-notice-retry" type="button" class="btn btn-primary btn-sm">重试连接</button>
+    <main id="view-connections" class="content connections-view">
+      <div class="connections-main">
+        <section id="notice-banner" class="notice-banner hidden" role="alert">
+          <svg class="notice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" y1="8" x2="12" y2="12" />
+            <line x1="12" y1="16" x2="12.01" y2="16" />
+          </svg>
+          <div class="notice-main">
+            <p id="notice-target" class="notice-target hidden"></p>
+            <p class="notice-message-row">
+              <span id="notice-message" class="notice-message"></span>
+              <button id="btn-notice-retry" type="button" class="notice-retry-link">重试连接</button>
+            </p>
+          </div>
+          <button id="btn-notice-dismiss" type="button" class="banner-dismiss" aria-label="关闭">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18" />
+              <path d="m6 6 12 12" />
+            </svg>
+          </button>
+        </section>
+
+        <div id="switch-error-banner" class="switch-error-banner hidden" role="alert">
+          <div class="switch-error-body">
+            <span id="switch-error-message"></span>
+            <span id="switch-error-origin" class="switch-error-origin"></span>
+          </div>
+          <button id="btn-switch-error-close" type="button" class="banner-dismiss" aria-label="关闭">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18" />
+              <path d="m6 6 12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="device-search">
+          <div class="input-wrap">
+            <input
+              id="input-device-search"
+              class="input"
+              type="search"
+              autocomplete="off"
+              placeholder="搜索设备名或地址…"
+              aria-label="搜索设备"
+            />
+            <button id="btn-clear-device-search" type="button" class="input-clear-btn hidden" aria-label="清空设备搜索">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
+            </button>
           </div>
         </div>
-        <button id="btn-notice-dismiss" type="button" class="banner-dismiss" aria-label="关闭">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M18 6 6 18" />
-            <path d="m6 6 12 12" />
-          </svg>
-        </button>
-      </section>
 
-      <div id="switch-error-banner" class="switch-error-banner hidden" role="alert">
-        <div class="switch-error-body">
-          <span id="switch-error-message"></span>
-          <span id="switch-error-origin" class="switch-error-origin"></span>
-        </div>
-        <button id="btn-switch-error-close" type="button" class="banner-dismiss" aria-label="关闭">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M18 6 6 18" />
-            <path d="m6 6 12 12" />
-          </svg>
-        </button>
+        <div id="device-list" class="device-list" role="list"></div>
       </div>
 
-      <div class="section-header">
-        <h2 id="list-heading" class="section-title">已连接设备</h2>
-        <button id="btn-list-add" type="button" class="text-link-btn">
+      <footer class="connections-footer">
+        <button id="btn-list-add" type="button" class="btn btn-primary connections-add-btn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 5v14" />
             <path d="M5 12h14" />
           </svg>
           <span id="btn-list-add-text">添加设备</span>
         </button>
-      </div>
-
-      <div id="device-list" class="device-list" role="list"></div>
+      </footer>
     </main>
 
     <main id="view-settings" class="content settings-stack hidden">
@@ -1355,8 +1407,15 @@
             closeLabel: "关闭",
             settingsLabel: "设置",
             addDevice: "添加设备",
-            listHeading: "已连接设备",
-            emptyDevices: "暂无已连接的设备。",
+            listHeading: "设备列表",
+            searchDevices: "搜索设备",
+            searchDevicesPlaceholder: "搜索设备名或地址…",
+            clearDeviceSearch: "清空设备搜索",
+            emptyDevices: "暂无设备。",
+            noMatchingDevices: "没有匹配的设备",
+            statusOnline: "在线",
+            statusOffline: "离线",
+            statusChecking: "检测中…",
             offlineRetry: "重试连接",
             offlineRetryPerm: "授予权限并重试",
             publicTag: "公网",
@@ -1452,8 +1511,15 @@
             closeLabel: "Close",
             settingsLabel: "Settings",
             addDevice: "Add device",
-            listHeading: "Connected devices",
-            emptyDevices: "No connected devices yet.",
+            listHeading: "Device list",
+            searchDevices: "Search devices",
+            searchDevicesPlaceholder: "Search device name or address...",
+            clearDeviceSearch: "Clear device search",
+            emptyDevices: "No devices yet.",
+            noMatchingDevices: "No matching devices",
+            statusOnline: "Online",
+            statusOffline: "Offline",
+            statusChecking: "Checking…",
             offlineRetry: "Retry",
             offlineRetryPerm: "Grant Permission & Retry",
             publicTag: "Public",
@@ -1579,6 +1645,8 @@
           devices: [],
           activeDeviceId: "",
           activeEndpointId: "",
+          endpointStatuses: {},
+          searchQuery: "",
           openMenuId: null,
           switchingId: null,
           switchingEndpointId: null,
@@ -1916,8 +1984,10 @@
           $("btn-back-text").textContent = t("back");
           $("btn-notice-dismiss").setAttribute("aria-label", t("closeLabel"));
           $("btn-switch-error-close").setAttribute("aria-label", t("closeLabel"));
+          $("input-device-search").placeholder = t("searchDevicesPlaceholder");
+          $("input-device-search").setAttribute("aria-label", t("searchDevices"));
+          $("btn-clear-device-search").setAttribute("aria-label", t("clearDeviceSearch"));
           $("btn-list-add-text").textContent = t("addDevice");
-          $("list-heading").textContent = t("listHeading");
           $("add-title").textContent = t("titleAdd");
           $("label-origin").textContent = t("labelOrigin");
           $("input-origin").placeholder = t("originPlaceholder");
@@ -2109,7 +2179,25 @@
             container.appendChild(empty);
             return;
           }
-          for (const row of rows) {
+          const query = (state.searchQuery || "").trim().toLowerCase();
+          const visibleRows = query
+            ? rows.filter(({ device, endpoint }) => {
+                const cleanOrigin = (endpoint.origin || "").replace(/[?#].*$/, "").replace(/\/+$/, "");
+                const modeText = endpoint.mode === "lan" ? t("lanTag") : t("publicTag");
+                return [device.label, cleanOrigin, modeText, endpoint.instanceId]
+                  .filter(Boolean)
+                  .some((part) => String(part).toLowerCase().includes(query));
+              })
+            : rows;
+          if (!visibleRows.length) {
+            const empty = document.createElement("p");
+            empty.className = "empty-state";
+            empty.setAttribute("role", "status");
+            empty.textContent = t("noMatchingDevices");
+            container.appendChild(empty);
+            return;
+          }
+          for (const row of visibleRows) {
             const { device, endpoint, endpointCount } = row;
             const rowKey = device.id + ":" + endpoint.id;
             const active =
@@ -2152,11 +2240,6 @@
             name.textContent = device.label;
             nameRow.appendChild(name);
 
-            const badge = document.createElement("span");
-            badge.className = "channel-badge" + (active ? " is-active-channel" : "");
-            badge.textContent = endpoint.mode === "lan" ? t("lanTag") : t("publicTag");
-            nameRow.appendChild(badge);
-
             if (switching) {
               const status = document.createElement("span");
               status.className = "device-status";
@@ -2164,10 +2247,33 @@
               nameRow.appendChild(status);
             }
 
+            const cleanOrigin = (endpoint.origin || "").replace(/[?#].*$/, "").replace(/\/+$/, "");
+            const subtitle = document.createElement("span");
+            subtitle.className = "device-subtitle";
+            const modeText = endpoint.mode === "lan" ? t("lanTag") : t("publicTag");
+            subtitle.textContent = cleanOrigin ? modeText + " " + cleanOrigin : modeText;
+
             meta.appendChild(nameRow);
+            meta.appendChild(subtitle);
             select.appendChild(icon);
             select.appendChild(meta);
             main.appendChild(select);
+
+            const liveStatus = state.endpointStatuses[endpoint.id];
+            if (!switching && (liveStatus === "online" || liveStatus === "offline" || liveStatus === "checking")) {
+              const statusEl = document.createElement("span");
+              statusEl.className = "live-status is-" + liveStatus;
+              statusEl.textContent =
+                liveStatus === "online"
+                  ? t("statusOnline")
+                  : liveStatus === "offline"
+                    ? t("statusOffline")
+                    : t("statusChecking");
+              card.appendChild(main);
+              card.appendChild(statusEl);
+            } else {
+              card.appendChild(main);
+            }
 
             const wrap = document.createElement("div");
             wrap.className = "row-menu-wrap";
@@ -2191,9 +2297,16 @@
               menu.className = "row-menu";
               menu.setAttribute("role", "menu");
               menu.addEventListener("click", (event) => event.stopPropagation());
-              if (active) {
-                menu.appendChild(menuItem(t("refresh"), () => sendAction("/refresh")));
-              }
+              menu.appendChild(
+                menuItem(t("refresh"), () => {
+                  state.openMenuId = null;
+                  if (!active || state.notice || !state.canReturn) {
+                    state.endpointStatuses[endpoint.id] = "checking";
+                  }
+                  renderDeviceList();
+                  sendAction("/refresh", { id: device.id, endpointId: endpoint.id });
+                }),
+              );
               menu.appendChild(menuItem(t("rename"), () => openRenameModal(device)));
               const removeTargetEndpoint = endpointCount > 1 ? endpoint : null;
               const deleteItem = menuItem(
@@ -2207,7 +2320,6 @@
               wrap.appendChild(menu);
             }
 
-            card.appendChild(main);
             card.appendChild(wrap);
             container.appendChild(card);
           }
@@ -2521,6 +2633,20 @@
           renderSwitchErrorBanner();
         });
 
+        $("input-device-search").addEventListener("input", () => {
+          state.searchQuery = $("input-device-search").value;
+          $("btn-clear-device-search").classList.toggle("hidden", !state.searchQuery.length);
+          renderDeviceList();
+        });
+
+        $("btn-clear-device-search").addEventListener("click", () => {
+          state.searchQuery = "";
+          $("input-device-search").value = "";
+          $("btn-clear-device-search").classList.add("hidden");
+          renderDeviceList();
+          $("input-device-search").focus();
+        });
+
         $("btn-list-add").addEventListener("click", (e) => {
           e.stopPropagation();
           openAddModal();
@@ -2688,7 +2814,14 @@
           state.devices = Array.isArray(payload.devices) ? payload.devices : [];
           state.activeDeviceId = payload.activeDeviceId || "";
           state.activeEndpointId = payload.activeEndpointId || "";
+          state.endpointStatuses =
+            payload.endpointStatuses && typeof payload.endpointStatuses === "object"
+              ? { ...payload.endpointStatuses }
+              : {};
           state.notice = normalizeNotice(payload.notice);
+          state.searchQuery = "";
+          $("input-device-search").value = "";
+          $("btn-clear-device-search").classList.add("hidden");
           state.openMenuId = null;
           state.switchingId = null;
           state.switchingEndpointId = null;
@@ -2722,11 +2855,32 @@
           renderAll();
         };
 
+        window.updateEndpointStatus = function (endpointId, status) {
+          if (!endpointId) return;
+          if (status === "online" || status === "offline" || status === "checking") {
+            state.endpointStatuses[endpointId] = status;
+          } else {
+            delete state.endpointStatuses[endpointId];
+          }
+          renderDeviceList();
+        };
+
         window.showDeviceActionResult = function (detail) {
           if (detail && detail.shellInfo) {
             state.devices = Array.isArray(detail.shellInfo.devices) ? detail.shellInfo.devices : [];
             state.activeDeviceId = detail.shellInfo.activeDeviceId || "";
             state.activeEndpointId = detail.shellInfo.activeEndpointId || "";
+          }
+          const actionEndpointId =
+            (detail && detail.endpoint && typeof detail.endpoint.id === "string" && detail.endpoint.id) ||
+            state.switchingEndpointId ||
+            "";
+          if (actionEndpointId && detail) {
+            if (!detail.ok || detail.reachable === false) {
+              state.endpointStatuses[actionEndpointId] = "offline";
+            } else {
+              state.endpointStatuses[actionEndpointId] = "online";
+            }
           }
           state.switchingId = null;
           state.switchingEndpointId = null;

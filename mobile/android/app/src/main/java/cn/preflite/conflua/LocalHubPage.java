@@ -6,6 +6,8 @@ import android.net.Uri;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import java.util.Collections;
+import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -58,6 +60,8 @@ final class LocalHubPage extends WebView {
     private final String appVersion;
     private final String defaultDeviceLabel;
     private final Supplier<String> appUpdateSupplier;
+    private final Supplier<Map<String, String>> endpointStatusesSupplier;
+    private final Runnable onReadyCallback;
 
     private boolean pageReady;
     private String currentView;
@@ -74,6 +78,8 @@ final class LocalHubPage extends WebView {
         String appVersion,
         String defaultDeviceLabel,
         Supplier<String> appUpdateSupplier,
+        Supplier<Map<String, String>> endpointStatusesSupplier,
+        Runnable onReadyCallback,
         BiConsumer<String, Uri> action
     ) {
         super(context);
@@ -84,6 +90,8 @@ final class LocalHubPage extends WebView {
         this.appVersion = appVersion;
         this.defaultDeviceLabel = defaultDeviceLabel;
         this.appUpdateSupplier = appUpdateSupplier;
+        this.endpointStatusesSupplier = endpointStatusesSupplier;
+        this.onReadyCallback = onReadyCallback;
 
         getSettings().setJavaScriptEnabled(true);
         getSettings().setAllowFileAccess(false);
@@ -95,6 +103,9 @@ final class LocalHubPage extends WebView {
                 if (PAGE_URL.equals(url)) {
                     pageReady = true;
                     view.evaluateJavascript("window.showHub(" + buildCurrentPayload() + ")", null);
+                    if (LocalHubPage.this.onReadyCallback != null) {
+                        LocalHubPage.this.onReadyCallback.run();
+                    }
                 }
             }
 
@@ -182,6 +193,19 @@ final class LocalHubPage extends WebView {
         evaluateJavascript("window.updateAppUpdateState(" + snapshotJson + ")", null);
     }
 
+    void updateEndpointStatus(String endpointId, String status) {
+        if (!pageReady || endpointId == null || endpointId.trim().isEmpty()) {
+            return;
+        }
+        evaluateJavascript(
+            "window.updateEndpointStatus("
+                + SimpleJson.quote(endpointId.trim()) + ","
+                + SimpleJson.quote(status != null ? status : "")
+                + ")",
+            null
+        );
+    }
+
     void handleBack(Consumer<Boolean> onResult) {
         if (!pageReady) {
             onResult.accept(false);
@@ -195,6 +219,9 @@ final class LocalHubPage extends WebView {
 
     private String buildCurrentPayload() {
         String appUpdateJson = appUpdateSupplier != null ? appUpdateSupplier.get() : null;
+        Map<String, String> statuses = endpointStatusesSupplier != null
+            ? endpointStatusesSupplier.get()
+            : Collections.emptyMap();
         return buildShowHubPayload(
             profiles,
             currentView,
@@ -202,7 +229,8 @@ final class LocalHubPage extends WebView {
             currentNotice,
             appVersion,
             defaultDeviceLabel,
-            appUpdateJson
+            appUpdateJson,
+            statuses
         );
     }
 
@@ -218,6 +246,28 @@ final class LocalHubPage extends WebView {
         String appVersion,
         String defaultDeviceLabel,
         String appUpdateJson
+    ) {
+        return buildShowHubPayload(
+            profiles,
+            view,
+            canReturn,
+            notice,
+            appVersion,
+            defaultDeviceLabel,
+            appUpdateJson,
+            Collections.emptyMap()
+        );
+    }
+
+    static String buildShowHubPayload(
+        ServerProfiles profiles,
+        String view,
+        boolean canReturn,
+        Notice notice,
+        String appVersion,
+        String defaultDeviceLabel,
+        String appUpdateJson,
+        Map<String, String> endpointStatuses
     ) {
         String normalizedView = normalizeView(view);
         String resolvedAppUpdate = (appUpdateJson != null && !appUpdateJson.trim().isEmpty())
@@ -237,7 +287,30 @@ final class LocalHubPage extends WebView {
             + "\"devices\":" + profiles.devicesJson() + ","
             + "\"activeDeviceId\":" + SimpleJson.quote(profiles.activeDeviceId()) + ","
             + "\"activeEndpointId\":" + SimpleJson.quote(profiles.activeEndpointId()) + ","
+            + "\"endpointStatuses\":" + buildEndpointStatusesJson(endpointStatuses) + ","
             + "\"appUpdate\":" + resolvedAppUpdate
             + "}";
+    }
+
+    private static String buildEndpointStatusesJson(Map<String, String> endpointStatuses) {
+        if (endpointStatuses == null || endpointStatuses.isEmpty()) {
+            return "{}";
+        }
+        StringBuilder out = new StringBuilder("{");
+        boolean first = true;
+        for (Map.Entry<String, String> entry : endpointStatuses.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+            if (key == null || key.isEmpty() || value == null || value.isEmpty()) {
+                continue;
+            }
+            if (!first) {
+                out.append(',');
+            }
+            first = false;
+            out.append(SimpleJson.quote(key)).append(':').append(SimpleJson.quote(value));
+        }
+        out.append('}');
+        return out.toString();
     }
 }

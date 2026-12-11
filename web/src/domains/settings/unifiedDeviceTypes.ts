@@ -9,12 +9,15 @@ import type { RemotePeerTargetView } from "@/services/remotePeersApi";
 export interface DeviceChannelBadge {
   id: string;
   mode: DeviceChannelMode;
+  origin: string;
   title: string;
   active: boolean;
   authorized: boolean;
   peer?: RemotePeerTargetView;
   androidEndpoint?: AndroidShellEndpointItem;
 }
+
+export type DeviceLiveStatus = "checking" | "online" | "offline";
 
 export interface UnifiedDeviceRow {
   id: string;
@@ -30,6 +33,7 @@ export interface UnifiedDeviceRow {
   canRemove: boolean;
   removeDisabled: boolean;
   statusBadge?: RemotePeerTargetView["status"];
+  liveStatus?: DeviceLiveStatus;
   source: "local-self" | "local-peer" | "android-device" | "web-gate" | "web-lan";
   peer?: RemotePeerTargetView;
   androidDevice?: AndroidShellDeviceItem;
@@ -38,6 +42,13 @@ export interface UnifiedDeviceRow {
 }
 
 export type RemovalRequest = { kind: "device"; device: UnifiedDeviceRow };
+
+export function normalizeEndpointOrigin(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[?#].*$/, "")
+    .replace(/\/+$/, "");
+}
 
 export function formatEndpointTitle(
   origin: string,

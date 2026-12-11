@@ -3,6 +3,7 @@ import { useI18n } from "vue-i18n";
 
 import {
   formatEndpointTitle,
+  normalizeEndpointOrigin,
   summarizeAndroidAuthState,
   type UnifiedDeviceRow,
 } from "@/domains/settings/unifiedDeviceTypes";
@@ -134,6 +135,7 @@ export function useAndroidShellDevices(options: {
             {
               id: endpoint.id,
               mode: endpoint.mode,
+              origin: normalizeEndpointOrigin(endpoint.origin),
               title,
               active: isCurrent,
               authorized: endpoint.authState === "authorized",
@@ -143,7 +145,7 @@ export function useAndroidShellDevices(options: {
           address: title,
           isCurrent,
           canSwitch: options.standalone.value ? true : !isCurrent,
-          canRefresh: isCurrent,
+          canRefresh: true,
           canRename: true,
           canRemove: true,
           removeDisabled: isCurrent,

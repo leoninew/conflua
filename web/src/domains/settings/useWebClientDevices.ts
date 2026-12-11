@@ -1,4 +1,4 @@
-import { computed, ref, type Ref } from "vue";
+import { computed, getCurrentScope, onScopeDispose, ref, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
@@ -14,9 +14,13 @@ import {
   probeGatewayReachability,
   type GatewayPreflightResult,
 } from "@/domains/settings/gatewayPreflight";
-import type { UnifiedDeviceRow } from "@/domains/settings/unifiedDeviceTypes";
+import {
+  normalizeEndpointOrigin,
+  type DeviceLiveStatus,
+  type UnifiedDeviceRow,
+} from "@/domains/settings/unifiedDeviceTypes";
 import { ApiClientError } from "@/services/api";
-import { checkGateAccess } from "@/services/pairingApi";
+import { checkGateAccess, checkLanAccess } from "@/services/pairingApi";
 import {
   markAuthorized,
   markUnpaired,
@@ -32,8 +36,86 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
   const toasts = useToastsStore();
 
   const switchingDeviceId = ref<string | null>(null);
+  const liveStatuses = ref<Record<string, DeviceLiveStatus>>({});
   const addBusy = ref(false);
   const addError = ref<string | null>(null);
+  let probeController: AbortController | undefined;
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      probeController?.abort();
+    });
+  }
+
+  function setLiveStatus(rowId: string, status: DeviceLiveStatus): void {
+    liveStatuses.value = {
+      ...liveStatuses.value,
+      [rowId]: status,
+    };
+  }
+
+  async function probeGateRow(instanceId: string, signal?: AbortSignal): Promise<void> {
+    setLiveStatus(instanceId, "checking");
+    try {
+      const result = await checkGateAccess(instanceId, signal);
+      if (signal?.aborted) {
+        return;
+      }
+      setLiveStatus(instanceId, result.state === "offline" ? "offline" : "online");
+    } catch (caught) {
+      if (signal?.aborted) {
+        return;
+      }
+      if (
+        caught instanceof ApiClientError &&
+        caught.kind === "http_error" &&
+        (caught.code === "grant_revoked" || caught.code === "grant_missing")
+      ) {
+        setLiveStatus(instanceId, "online");
+      } else {
+        setLiveStatus(instanceId, "offline");
+      }
+    }
+  }
+
+  async function probeLanRow(rowId: string, signal?: AbortSignal): Promise<void> {
+    setLiveStatus(rowId, "checking");
+    try {
+      const result = await checkLanAccess(signal);
+      if (signal?.aborted) {
+        return;
+      }
+      setLiveStatus(rowId, result && result.state !== "offline" ? "online" : "offline");
+    } catch {
+      if (!signal?.aborted) {
+        setLiveStatus(rowId, "offline");
+      }
+    }
+  }
+
+  function probeAll(): void {
+    probeController?.abort();
+    const controller = new AbortController();
+    probeController = controller;
+    if (remote.accessMode.value === "gate") {
+      for (const item of remote.knownInstances.value) {
+        void probeGateRow(item.instanceId, controller.signal);
+      }
+      return;
+    }
+    if (remote.accessMode.value === "lan") {
+      const lanRowId = remote.instanceId.value || "lan-current";
+      void probeLanRow(lanRowId, controller.signal);
+    }
+  }
+
+  async function probeRow(device: UnifiedDeviceRow): Promise<void> {
+    if (device.source === "web-gate" && device.instanceId) {
+      await probeGateRow(device.instanceId);
+    } else if (device.source === "web-lan") {
+      await probeLanRow(device.id);
+    }
+  }
 
   const rows = computed<UnifiedDeviceRow[]>(() => {
     const origin = typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
@@ -50,6 +132,7 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
             {
               id: `gate:${item.instanceId}`,
               mode: "gate",
+              origin: normalizeEndpointOrigin(origin),
               title: address,
               active: isCurrent,
               authorized: isCurrent && remote.authState.value === "authorized",
@@ -58,10 +141,11 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
           address,
           isCurrent,
           canSwitch: options.standalone.value ? true : !isCurrent,
-          canRefresh: false,
+          canRefresh: true,
           canRename: true,
           canRemove: true,
           removeDisabled: isCurrent,
+          liveStatus: liveStatuses.value[item.instanceId],
           source: "web-gate",
           instanceId: item.instanceId,
         };
@@ -84,6 +168,7 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
           {
             id: "lan:current",
             mode: "lan",
+            origin: normalizeEndpointOrigin(origin),
             title: origin,
             active: true,
             authorized: remote.authState.value === "authorized",
@@ -92,10 +177,11 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
         address: origin,
         isCurrent: true,
         canSwitch: options.standalone.value,
-        canRefresh: false,
+        canRefresh: true,
         canRename: true,
         canRemove: true,
         removeDisabled: true,
+        liveStatus: liveStatuses.value[remote.instanceId.value || "lan-current"],
         source: "web-lan",
       },
     ];
@@ -131,6 +217,7 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
       }
 
       if (state === "offline" || state === "not_found") {
+        setLiveStatus(rowId, "offline");
         if (switchOptions?.fromAdd) {
           toasts.info({ key: "peers.addedOffline" });
         } else if (state === "not_found") {
@@ -147,6 +234,7 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
         return;
       }
 
+      setLiveStatus(rowId, "online");
       remote.enableRemoteMode(instanceId);
       remote.selectInstance(instanceId);
       if (state === "authorized") {
@@ -182,8 +270,10 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
       const instanceId = remote.instanceId.value;
       const access = instanceId ? await verifyRemoteAccess(instanceId) : "unpaired";
       if (access === "authorized") {
+        setLiveStatus(deviceId, "online");
         await router.push({ name: "room" });
       } else if (access === "offline" || access === "not_found" || access === "error") {
+        setLiveStatus(deviceId, "offline");
         const lanLabel = resolveLanDeviceLabel({
           lanLabel: remote.lanLabel.value,
           hostname: typeof window !== "undefined" ? window.location.hostname : "",
@@ -194,6 +284,7 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
           params: { instanceId: lanLabel },
         });
       } else {
+        setLiveStatus(deviceId, "online");
         await router.push({ name: "remote-pair" });
       }
     } finally {
@@ -285,6 +376,8 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
     addError,
     switchGateInstance,
     enterCurrentLanDevice,
+    probeAll,
+    probeRow,
     submitAdd,
     renameDevice,
     removeDevice,

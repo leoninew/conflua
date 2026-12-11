@@ -1,44 +1,63 @@
 <template>
-  <SettingsCard :title="t('peers.hostsTitle')" :section-id="sectionId">
-    <template #actions>
-      <button type="button" class="remote-text-link" :disabled="loading" @click="openAddDevice">
-        <AppIcon name="plus" />
-        <span>{{ t("peers.add") }}</span>
-      </button>
-    </template>
-
+  <section :id="sectionId" class="remote-hosts-section">
     <div class="remote-hosts-body">
-      <AppLoading v-if="loading && unifiedDevices.length === 0">{{
-        t("common.loading")
-      }}</AppLoading>
-      <div v-else-if="loadError" class="remote-hosts-error" role="alert">
-        <p class="field-error">{{ translateMessage(loadError) }}</p>
-        <button type="button" class="remote-text-link" @click="localPeers.loadPeers">
-          {{ t("common.retry") }}
-        </button>
-      </div>
-      <p v-else-if="unifiedDevices.length === 0" class="remote-hosts-empty">
-        {{ t("peers.noSavedHosts") }}
-      </p>
-      <ul v-else class="entity-card-list" :aria-label="t('peers.hostsTitle')">
-        <DeviceRowCard
-          v-for="device in unifiedDevices"
-          :key="device.id"
-          :device="device"
-          :busy="isSwitchingBusy"
-          :switching="activeSwitchingId === device.id"
-          :menu-disabled="
-            activeSwitchingId === device.id || Boolean(androidDevices.pendingAction.value)
-          "
-          @select="handleDeviceRowClick"
-          @refresh="androidDevices.refreshActiveDevice"
-          @rename="startRename"
-          @remove-device="startRemoveDevice"
+      <div v-if="!loading && !loadError" class="remote-hosts-search">
+        <AppInput
+          id="connections-search-input"
+          v-model="searchQuery"
+          :placeholder="t('peers.searchPlaceholder')"
+          :aria-label="t('peers.search')"
+          :clear-label="t('peers.clearSearch')"
+          autocomplete="off"
         />
-      </ul>
-      <p v-if="deviceActionError" class="field-error" role="alert">{{ deviceActionError }}</p>
+      </div>
+      <div class="remote-hosts-list-wrap">
+        <AppLoading v-if="loading && unifiedDevices.length === 0">{{
+          t("common.loading")
+        }}</AppLoading>
+        <div v-else-if="loadError" class="remote-hosts-error" role="alert">
+          <p class="field-error">{{ translateMessage(loadError) }}</p>
+          <button type="button" class="remote-text-link" @click="localPeers.loadPeers">
+            {{ t("common.retry") }}
+          </button>
+        </div>
+        <p v-else-if="unifiedDevices.length === 0" class="remote-hosts-empty">
+          {{ t("peers.noSavedHosts") }}
+        </p>
+        <p v-else-if="filteredDevices.length === 0" class="remote-hosts-empty" role="status">
+          {{ t("peers.noMatchingHosts") }}
+        </p>
+        <ul v-else class="entity-card-list" :aria-label="t('peers.hostsTitle')">
+          <DeviceRowCard
+            v-for="device in filteredDevices"
+            :key="device.id"
+            :device="device"
+            :busy="isSwitchingBusy"
+            :switching="activeSwitchingId === device.id"
+            :menu-disabled="
+              activeSwitchingId === device.id || Boolean(androidDevices.pendingAction.value)
+            "
+            @select="handleDeviceRowClick"
+            @refresh="handleRefreshDevice"
+            @rename="startRename"
+            @remove-device="startRemoveDevice"
+          />
+        </ul>
+        <p v-if="deviceActionError" class="field-error" role="alert">{{ deviceActionError }}</p>
+      </div>
+      <footer class="remote-hosts-footer">
+        <AppButton
+          class="remote-add-btn"
+          variant="primary"
+          :disabled="loading"
+          @click="openAddDevice"
+        >
+          <template #icon><AppIcon name="plus" /></template>
+          {{ t("peers.add") }}
+        </AppButton>
+      </footer>
     </div>
-  </SettingsCard>
+  </section>
 
   <DeviceManageDialogs
     :renaming-device="renamingDevice"
@@ -68,10 +87,12 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onActivated, ref, toRef } from "vue";
+  import { computed, onActivated, onMounted, ref, toRef } from "vue";
   import { useI18n } from "vue-i18n";
 
+  import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
+  import AppInput from "@/components/AppInput.vue";
   import AppLoading from "@/components/AppLoading.vue";
   import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import DeviceAddressDialog, {
@@ -79,7 +100,6 @@
   } from "@/domains/remote/DeviceAddressDialog.vue";
   import DeviceManageDialogs from "@/domains/settings/DeviceManageDialogs.vue";
   import DeviceRowCard from "@/domains/settings/DeviceRowCard.vue";
-  import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import type { RemovalRequest, UnifiedDeviceRow } from "@/domains/settings/unifiedDeviceTypes";
   import { useAndroidShellDevices } from "@/domains/settings/useAndroidShellDevices";
   import { useLocalPeerDevices } from "@/domains/settings/useLocalPeerDevices";
@@ -110,6 +130,7 @@
   const showH5CrossOriginHint = computed(() => !isLocalHostManager.value && !androidV4.value);
 
   const clientAddOpen = ref(false);
+  const searchQuery = ref("");
   const renamingDevice = ref<UnifiedDeviceRow | null>(null);
   const renaming = ref(false);
   const renameError = ref<MessageDescriptor | null>(null);
@@ -141,6 +162,24 @@
       return localPeers.rows.value;
     }
     return androidV4.value ? androidDevices.rows.value : webClient.rows.value;
+  });
+
+  const filteredDevices = computed<UnifiedDeviceRow[]>(() => {
+    const query = searchQuery.value.trim().toLowerCase();
+    if (!query) {
+      return unifiedDevices.value;
+    }
+    return unifiedDevices.value.filter((device) =>
+      [
+        device.label,
+        device.address,
+        device.instanceId,
+        device.isLocalSelf ? t("peers.localTag") : undefined,
+        ...device.channels.flatMap((ch) => [t(`peers.channel.${ch.mode}`), ch.origin]),
+      ]
+        .filter((part): part is string => Boolean(part))
+        .some((part) => part.toLowerCase().includes(query)),
+    );
   });
 
   const loading = computed(() => isLocalHostManager.value && localPeers.loading.value);
@@ -213,6 +252,33 @@
       await webClient.switchGateInstance(device.instanceId, device.label);
     } else if (device.source === "web-lan" && props.standalone) {
       await webClient.enterCurrentLanDevice(device.id);
+    }
+  }
+
+  async function handleRefreshDevice(device: UnifiedDeviceRow): Promise<void> {
+    if (isSwitchingBusy.value) {
+      return;
+    }
+    localPeers.actionError.value = null;
+    androidDevices.actionError.value = null;
+    if (device.source === "android-device") {
+      if (device.isCurrent) {
+        androidDevices.refreshActiveDevice();
+      } else {
+        androidDevices.connectDevice(device);
+      }
+      return;
+    }
+    if (device.source === "local-peer") {
+      await localPeers.refreshDevice(device);
+      return;
+    }
+    if (device.isCurrent && typeof window !== "undefined") {
+      window.location.reload();
+      return;
+    }
+    if (device.source === "web-gate" || device.source === "web-lan") {
+      await webClient.probeRow(device);
     }
   }
 
@@ -305,25 +371,71 @@
     }
   }
 
+  onMounted(() => {
+    if (!isLocalHostManager.value && !androidV4.value) {
+      webClient.probeAll();
+    }
+  });
+
   onActivated(() => {
+    searchQuery.value = "";
     if (isLocalHostManager.value) {
       void localPeers.loadPeers();
-    } else {
+    } else if (androidV4.value) {
       androidDevices.refreshShellInfo();
+    } else {
+      webClient.probeAll();
     }
   });
 </script>
 
 <style scoped>
+  .remote-hosts-section {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-height: 0;
+  }
   .remote-hosts-body {
-    display: grid;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
     gap: 10px;
+    min-height: 0;
+  }
+  .remote-hosts-search {
+    flex-shrink: 0;
+  }
+  .remote-hosts-list-wrap {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+    padding-bottom: 12px;
   }
   .remote-hosts-empty {
     margin: 0;
+    padding: 16px 8px 6px;
+    text-align: center;
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
+  }
+  .remote-hosts-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    flex-shrink: 0;
+    margin-top: auto;
+    padding: 10px 0 max(12px, env(safe-area-inset-bottom));
+    border-top: 1px solid hsl(var(--border));
+    background: hsl(var(--background));
+  }
+  .remote-add-btn {
+    width: 100%;
+    min-height: 44px;
   }
   .remote-hosts-error {
     display: flex;

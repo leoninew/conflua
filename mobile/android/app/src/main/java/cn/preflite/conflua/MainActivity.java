@@ -33,6 +33,7 @@ import com.getcapacitor.CapConfig;
 import com.getcapacitor.MessageHandler;
 import java.io.IOException;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import org.json.JSONObject;
 
@@ -76,6 +77,7 @@ public class MainActivity extends BridgeActivity {
     private boolean backInProgress;
     private AndroidSpeechBridge speechBridge;
     private AppUpdateManager updateManager;
+    private final Map<String, String> endpointLiveStatuses = new LinkedHashMap<>();
 
     private final ActivityResultLauncher<Intent> installPermissionLauncher =
         registerForActivityResult(
@@ -393,6 +395,26 @@ public class MainActivity extends BridgeActivity {
         }
 
         @Override
+        public void onEndpointOnlineStatus(String endpointId, String status) {
+            if (endpointId == null || endpointId.trim().isEmpty()) {
+                return;
+            }
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (status == null || status.trim().isEmpty()) {
+                    endpointLiveStatuses.remove(endpointId.trim());
+                } else {
+                    endpointLiveStatuses.put(endpointId.trim(), status.trim());
+                }
+                if (localHub != null) {
+                    localHub.updateEndpointStatus(endpointId.trim(), status != null ? status.trim() : "");
+                }
+            });
+        }
+
+        @Override
         public String shellInfoJson() {
             return MainActivity.this.shellInfoJson();
         }
@@ -600,8 +622,10 @@ public class MainActivity extends BridgeActivity {
                 if (matched != null) {
                     if (matched.id.equals(profiles.activeDeviceId()) && profiles.activeEndpoint() != null) {
                         resolvedOrigin = profiles.activeEndpoint().origin;
+                        endpointLiveStatuses.put(profiles.activeEndpoint().id, "offline");
                     } else if (!matched.endpoints.isEmpty()) {
                         resolvedOrigin = matched.endpoints.get(0).origin;
+                        endpointLiveStatuses.put(matched.endpoints.get(0).id, "offline");
                     }
                 }
                 String resolvedCode = (errorCode != null && !errorCode.trim().isEmpty())
@@ -760,6 +784,9 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         loadTimeout.cancel();
+        if (selection.endpoint != null) {
+            endpointLiveStatuses.put(selection.endpoint.id, "online");
+        }
         boolean sameOrigin = selection.endpoint.origin.equals(gateOrigin);
         if (!sameOrigin) {
             flushCookies();
@@ -934,6 +961,10 @@ public class MainActivity extends BridgeActivity {
             bridge.getWebView().stopLoading();
         }
         ServerProfiles.DeviceRecord active = profiles.activeDevice();
+        ServerProfiles.EndpointRecord activeEp = profiles.activeEndpoint();
+        if (activeEp != null) {
+            endpointLiveStatuses.put(activeEp.id, "offline");
+        }
         LocalHubPage.Notice notice = new LocalHubPage.Notice(
             active != null ? active.id : "",
             active != null ? active.label : profiles.activeLabel(),
@@ -957,12 +988,16 @@ public class MainActivity extends BridgeActivity {
         }
         if (localHub != null) {
             localHub.showHub(view, canReturn, notice);
+            if ("connections".equals(LocalHubPage.normalizeView(view)) && connectionController != null) {
+                connectionController.probeAllEndpointsForStatus();
+            }
             return;
         }
+        String normalizedView = LocalHubPage.normalizeView(view);
         localHub = new LocalHubPage(
             this,
             profiles,
-            view,
+            normalizedView,
             canReturn,
             notice,
             appVersionName(),
@@ -970,6 +1005,12 @@ public class MainActivity extends BridgeActivity {
             () -> {
                 AppUpdateManager manager = ensureUpdateManager();
                 return manager != null ? manager.getStateJson() : null;
+            },
+            () -> new LinkedHashMap<>(endpointLiveStatuses),
+            () -> {
+                if ("connections".equals(normalizedView) && connectionController != null) {
+                    connectionController.probeAllEndpointsForStatus();
+                }
             },
             this::hubAction
         );
@@ -986,6 +1027,7 @@ public class MainActivity extends BridgeActivity {
         }
         if (connectionController != null) {
             connectionController.cancelPendingPanelRequests();
+            connectionController.cancelStatusProbes();
         }
         if (localHub.getParent() instanceof ViewGroup parent) {
             parent.removeView(localHub);
@@ -1053,10 +1095,25 @@ public class MainActivity extends BridgeActivity {
             }
             case "/retry" -> retryHubDevice(url.getQueryParameter("id"));
             case "/refresh" -> {
-                if (failedUrl != null || !sessionLoaded || !networkReady || localHub.currentNotice() != null) {
-                    retryHubDevice(null);
-                } else {
+                String requestedId = url.getQueryParameter("id");
+                String requestedEndpointId = url.getQueryParameter("endpointId");
+                boolean hasDeviceParam = requestedId != null && !requestedId.trim().isEmpty();
+                boolean hasEndpointParam = requestedEndpointId != null && !requestedEndpointId.trim().isEmpty();
+                boolean matchesActive = (!hasDeviceParam || requestedId.trim().equals(profiles.activeDeviceId()))
+                    && (!hasEndpointParam || requestedEndpointId.trim().equals(profiles.activeEndpointId()));
+                if (matchesActive
+                    && failedUrl == null
+                    && sessionLoaded
+                    && networkReady
+                    && localHub.currentNotice() == null) {
                     reloadActiveDevicePage();
+                } else if (hasDeviceParam) {
+                    connectionController.probeSingleEndpointForStatus(
+                        requestedId.trim(),
+                        hasEndpointParam ? requestedEndpointId.trim() : null
+                    );
+                } else {
+                    connectionController.probeAllEndpointsForStatus();
                 }
             }
             case "/add-device" -> {

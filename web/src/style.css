@@ -789,7 +789,7 @@
 .remote-mode-badge.is-active-channel {
   background: hsl(var(--primary) / 0.18);
   color: hsl(var(--primary));
-  font-weight: 600;
+  font-weight: 400;
 }
 .status-badge {
   display: inline-flex;
@@ -801,7 +801,7 @@
   color: hsl(var(--muted-foreground));
   font-size: var(--font-size-micro);
   line-height: var(--line-height-micro);
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
 }
 .status-badge[data-tone="info"] {
@@ -897,7 +897,7 @@
   white-space: nowrap;
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
-  font-weight: 600;
+  font-weight: 400;
   color: hsl(var(--foreground));
 }
 .entity-card.is-active .entity-card-name {
