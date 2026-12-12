@@ -63,20 +63,3 @@ export function resolveEntryRoomId<RoomItem extends { id: string }>(
   }
   return rooms[0]?.id;
 }
-
-export function resolveStoredEntryRoomId<RoomItem extends { id: string }>(
-  rooms: readonly RoomItem[],
-  storage?: JSONStorage | null,
-): string | undefined {
-  const selection = createRoomSelectionStorage(storage);
-  const preferredRoomId = selection.load();
-  const hasPreferred =
-    preferredRoomId !== undefined && rooms.some((room) => room.id === preferredRoomId);
-  if (preferredRoomId && !hasPreferred) {
-    selection.remove();
-  }
-  return resolveEntryRoomId(rooms, {
-    preferredRoomId: hasPreferred ? preferredRoomId : undefined,
-    orderedRoomIds: readStoredRoomOrder(storage),
-  });
-}

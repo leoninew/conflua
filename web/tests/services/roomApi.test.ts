@@ -6,7 +6,6 @@ import { HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 import type { CreateMessage, SessionCandidate } from "@/services/roomApi";
 import {
   addRoomMember,
-  bindRoomMember,
   clearRoom,
   createRoom,
   deleteQueueMessage,
@@ -33,7 +32,6 @@ import {
   postRoomMessage,
   removeRoomMember,
   saveRoomMemberGroup,
-  unbindRoomMember,
   updateRoom,
   updateRoomMember,
   updateRoomMemberGroup,
@@ -369,7 +367,7 @@ describe("room API", () => {
     );
   });
 
-  it("loads project sessions and joins the selected session without creation fields", async () => {
+  it("loads project sessions for the selected channel", async () => {
     const signal = new AbortController().signal;
     const sessions: SessionCandidate[] = [
       {
@@ -405,28 +403,6 @@ describe("room API", () => {
         signal,
       }),
     );
-    const metadata = roomFixture();
-    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
-      config,
-      data: { ...metadata.members[0], id: "worker", sessionId: "existing-session", metadata },
-      headers: { "content-type": "application/json" },
-      status: 201,
-      statusText: "Created",
-    }));
-    await bindRoomMember("room/one", "worker", "existing-session", "channel-default");
-    expect(adapterMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        method: "post",
-        url: "/api/channel/channel-default/member/worker/bind",
-        data: JSON.stringify({ sessionId: "existing-session" }),
-      }),
-    );
-  });
-
-  it("does not automatically retry a failed join request", async () => {
-    adapterMock.mockRejectedValueOnce(new Error("connection lost"));
-    await expect(bindRoomMember("room", "worker", "existing", "channel-default")).rejects.toThrow();
-    expect(adapterMock).toHaveBeenCalledTimes(1);
   });
 
   it("deletes the selected room with close_session query parameter", async () => {
@@ -728,12 +704,6 @@ describe("room API", () => {
       expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.batchRuntime }),
     );
 
-    respondWith({ ...member, sessionId: null, metadata });
-    await unbindRoomMember("room-1", member.id, "ch-1");
-    expect(adapterMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
-    );
-
     respondWith({ id: "grp-1", name: "Group", parentGroupId: null });
     await updateRoomMemberGroup("room-1", "ch-1", "grp-1", { name: "Renamed" });
     expect(adapterMock).toHaveBeenLastCalledWith(
@@ -835,12 +805,6 @@ describe("room API", () => {
 
     respondWith({ ...member, id: "new-m", sessionId: "sess-1", metadata }, 201);
     await addRoomMember("room-1", { name: "Agent", session: { kind: "new", model: "m1" } }, "ch-1");
-    expect(adapterMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
-    );
-
-    respondWith({ ...member, sessionId: "sess-1", metadata });
-    await bindRoomMember("room-1", member.id, "sess-1", "ch-1");
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.runtime }),
     );

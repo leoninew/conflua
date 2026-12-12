@@ -6,7 +6,6 @@ import {
   createPeer,
   deletePeer,
   listPeerDirectory,
-  listPeers,
   pollPeerPairing,
   renamePeer,
   requestPeerPairing,
@@ -49,7 +48,7 @@ it("uses loopback management endpoints and projects only public target fields", 
   const base = "/local/remote-peers/peer%20%2F2";
   const id = view.targetId;
   const input = { mode: "lan" as const, baseUrl: view.baseUrl };
-  expect(await listPeers()).toEqual([view]);
+  expect(await listPeerDirectory()).toEqual({ targets: [view], localLabel: "" });
   expect(await createPeer(input)).toEqual(view);
   expect(await renamePeer(id, view.label)).toEqual(view);
   await deletePeer(id);

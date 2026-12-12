@@ -8,13 +8,10 @@ import {
   type AndroidSpeechStateDetail,
 } from "@/services/capacitorShell";
 import {
-  CLIENT_AUTO_READ_STORAGE_KEY,
   readClientAutoReadPreference,
   writeClientAutoReadPreference,
 } from "@/services/clientPreferences";
 import { detectSpeechLang, prepareSpeechText, splitSpeechChunks } from "@/services/speechText";
-
-export const AUTO_READ_STORAGE_KEY = CLIENT_AUTO_READ_STORAGE_KEY;
 
 interface QueuedSpeechItem {
   messageId: string;

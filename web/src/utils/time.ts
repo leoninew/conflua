@@ -4,10 +4,6 @@ function format(value: string, options: Intl.DateTimeFormatOptions): string {
   return new Intl.DateTimeFormat(i18n.global.locale.value, options).format(new Date(value));
 }
 
-export function formatTime(value: string): string {
-  return format(value, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
-}
-
 export function formatMinute(value: string): string {
   return format(value, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }

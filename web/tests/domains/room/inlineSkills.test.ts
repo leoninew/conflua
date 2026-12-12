@@ -4,7 +4,6 @@ import {
   inlineSkills,
   messageText,
   referencedCapabilities,
-  removeInlineSkill,
   skillQueryAt,
   withoutInlineSkills,
 } from "@/domains/room/inlineSkills";
@@ -117,15 +116,15 @@ describe("inline skill format", () => {
     expect(messageText(marker, [check])).toBe("$dev-check");
   });
 
-  it("removes all occurrences of a skill while preserving literal examples and other skills", () => {
+  it("deduplicates referenced skills while preserving code literals and MCP servers", () => {
     const content = `${formatSkillReference(check)} 文本 ${formatSkillReference(fix)} ${formatSkillReference(check)} \`${formatSkillReference(check)}\``;
-    expect(removeInlineSkill(content, check.id)).toBe(
-      ` 文本 ${formatSkillReference(fix)}  \`${formatSkillReference(check)}\``,
-    );
     expect(referencedCapabilities(content, [check, fix, check])).toEqual([check, fix]);
-    expect(referencedCapabilities(removeInlineSkill(content, check.id), [check, fix])).toEqual([
-      fix,
-    ]);
+    expect(
+      referencedCapabilities(
+        ` 文本 ${formatSkillReference(fix)}  \`${formatSkillReference(check)}\``,
+        [check, fix],
+      ),
+    ).toEqual([fix]);
     // A restored marker can reuse its selected identity after native textarea undo.
     expect(referencedCapabilities(content, [check, fix])).toEqual([check, fix]);
     expect(

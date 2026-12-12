@@ -4,7 +4,6 @@ import {
   blockedChoices,
   pickDefaultTask,
   resolveCollapsedTaskIds,
-  taskRelations,
   taskRows,
 } from "@/domains/room/taskTree";
 import { taskFixture } from "../../fixtures/task";
@@ -93,33 +92,6 @@ it("picks the first open task in tree order or falls back to the first closed ta
 
   const cancelled = taskFixture(4, { status: "cancelled" });
   expect(pickDefaultTask([root, cancelled])?.id).toBe(root.id);
-});
-
-it("resolves parent, ordered prerequisites, children, and dependents", () => {
-  const parent = taskFixture(1);
-  const depSecond = taskFixture(2);
-  const depFirst = taskFixture(3);
-  const target = taskFixture(4, {
-    parentTaskId: parent.id,
-    dependsOnTaskIds: [depFirst.id, depSecond.id],
-  });
-  const childA = taskFixture(5, { parentTaskId: target.id });
-  const childB = taskFixture(6, { parentTaskId: target.id, dependsOnTaskIds: [target.id] });
-  const downstream = taskFixture(7, { dependsOnTaskIds: [target.id] });
-  const tasks = [parent, depSecond, depFirst, target, childA, childB, downstream];
-
-  expect(taskRelations(tasks, target.id)).toEqual({
-    parent,
-    prerequisites: [depFirst, depSecond],
-    children: [childA, childB],
-    dependents: [childB, downstream],
-  });
-  expect(taskRelations(tasks, "missing")).toEqual({
-    parent: undefined,
-    prerequisites: [],
-    children: [],
-    dependents: [],
-  });
 });
 
 it("collapses parent tasks by default only when defaultCollapsed is enabled and honors overrides", () => {

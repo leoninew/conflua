@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   canEditMemberSessionName,
   filterMigratableChannels,
-  isSameWorkingDirectory,
   normalizeWorkingDirectory,
   validateMemberEditSubmission,
   validateMemberName,
@@ -165,10 +164,6 @@ describe("member validation and session rename rules", () => {
     expect(normalizeWorkingDirectory("/workspace/App/")).toBe("/workspace/App");
     expect(normalizeWorkingDirectory("/workspace/sub/../App")).toBe("/workspace/App");
     expect(normalizeWorkingDirectory("   ")).toBe("");
-
-    expect(isSameWorkingDirectory("D:\\Repo\\Conflua\\", "d:/repo/conflua")).toBe(true);
-    expect(isSameWorkingDirectory("/workspace/App", "/workspace/app")).toBe(false);
-    expect(isSameWorkingDirectory("", "")).toBe(false);
   });
 
   it("filters migratable channels to active non-archived same-room same-directory channels", () => {

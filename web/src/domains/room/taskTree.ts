@@ -116,24 +116,6 @@ export function pickDefaultTask(tasks: Task[]): Task | undefined {
   return (open ?? rows[0]).task;
 }
 
-export function taskRelations(
-  tasks: Task[],
-  taskId: string,
-): { parent: Task | undefined; prerequisites: Task[]; children: Task[]; dependents: Task[] } {
-  const byId = new Map(tasks.map((task) => [task.id, task]));
-  const target = byId.get(taskId);
-  if (!target) {
-    return { parent: undefined, prerequisites: [], children: [], dependents: [] };
-  }
-  const parent = target.parentTaskId ? byId.get(target.parentTaskId) : undefined;
-  const prerequisites = target.dependsOnTaskIds
-    .map((id) => byId.get(id))
-    .filter((task): task is Task => task !== undefined);
-  const children = tasks.filter((task) => task.parentTaskId === taskId);
-  const dependents = tasks.filter((task) => task.dependsOnTaskIds.includes(taskId));
-  return { parent, prerequisites, children, dependents };
-}
-
 export function blockedChoices(
   tasks: Task[],
   id: string | undefined,

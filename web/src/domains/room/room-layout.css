@@ -1,0 +1,160 @@
+.room-workbench {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 4px 16px;
+  overflow: hidden;
+  background: hsl(var(--card));
+}
+
+.room-splitter {
+  flex: 1;
+  min-height: 0;
+}
+
+.room-sidebar-panel,
+.room-main-panel,
+.room-details-panel {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.room-sidebar-panel > .room-sidebar,
+.room-main-panel > .conversation-panel,
+.room-details-panel > .room-context-panel {
+  flex: 1;
+}
+
+.room-sidebar-panel,
+.room-details-panel {
+  flex-direction: column;
+}
+
+.room-panel-footer {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 0 6px;
+}
+
+.room-sidebar-panel > .room-panel-footer {
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 8px 6px 4px;
+  border-top: 1px solid hsl(var(--border) / 0.75);
+}
+
+.room-sidebar-panel > .room-panel-footer .room-panel-collapse {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+}
+
+.room-sidebar-panel > .room-panel-footer .remote-instance-action-label {
+  display: none;
+}
+
+.room-resize-handle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 24px;
+  cursor: col-resize;
+  outline: none;
+}
+
+.room-resize-handle::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: 1px;
+  background: hsl(var(--border));
+  transition: background-color 120ms ease;
+}
+
+.room-resize-handle:hover::before,
+.room-resize-handle:focus-visible::before,
+.room-resize-handle[data-state="drag"]::before {
+  width: 3px;
+  transform: translateX(-1px);
+  background: hsl(var(--primary));
+}
+
+.room-resize-handle:focus-visible {
+  border-radius: 4px;
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
+  outline-offset: -4px;
+}
+
+.room-panel-rail {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 4px;
+  min-width: 0;
+}
+
+.room-panel-rail .desktop-peer-menubar {
+  flex: 0 0 auto;
+}
+
+.room-panel-restore {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+}
+
+.room-workbench
+  :is(button, a):not(
+    [role="checkbox"],
+    [role="radio"],
+    .app-clear-button,
+    .app-select-trigger,
+    .conversation-search-submit,
+    .task-dag-node
+  ):focus-visible {
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
+  outline-offset: 3px;
+}
+
+.room-workbench .conversation-search-submit:focus-visible {
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
+  outline-offset: 2px;
+}
+
+.room-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  min-height: 56px;
+  padding: 12px 20px;
+}
+.room-panel-title {
+  margin: 0;
+  color: hsl(var(--foreground));
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+  font-weight: 600;
+}
+.delete-description {
+  color: hsl(var(--muted-foreground));
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+}
+.delete-confirm.primary-button {
+  background: hsl(var(--destructive));
+  color: hsl(var(--destructive-foreground));
+}
+.delete-confirm.primary-button:hover:not(:disabled) {
+  background: hsl(var(--destructive) / 0.9);
+}

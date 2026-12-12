@@ -568,37 +568,6 @@ export async function addRoomMember(
   return data;
 }
 
-export async function bindRoomMember(
-  roomId: string,
-  memberId: string,
-  sessionId: string,
-  channelId: string,
-): Promise<ChangedMember> {
-  const { data } = await apiClient.post<ChangedMember>(
-    roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/bind`),
-    { sessionId },
-    { timeout: HTTP_TIMEOUT_MS.runtime },
-  );
-  if (data?.id !== memberId || data.sessionId !== sessionId || !data.metadata) {
-    throw new ApiClientError("Invalid member binding receipt.", "contract_mismatch");
-  }
-  return data;
-}
-
-export async function unbindRoomMember(
-  roomId: string,
-  memberId: string,
-  channelId: string,
-): Promise<ChangedMember> {
-  const { data } = await apiClient.post<ChangedMember>(
-    roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/unbind`),
-  );
-  if (data?.id !== memberId || data.sessionId !== null || !data.metadata) {
-    throw new ApiClientError("Invalid member unbinding receipt.", "contract_mismatch");
-  }
-  return data;
-}
-
 export async function saveRoomMemberGroup(
   roomId: string,
   channelId: string,

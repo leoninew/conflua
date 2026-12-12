@@ -45,8 +45,3 @@ export function loadAppVersion(): Promise<string | null> {
   }
   return versionRequest;
 }
-
-export function resetAppVersionCacheForTest(): void {
-  cachedVersion = null;
-  versionRequest = null;
-}

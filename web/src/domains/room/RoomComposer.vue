@@ -108,10 +108,8 @@
               :disabled="!ready || sending"
               :invalid="showContentError"
               :described-by="showContentError ? 'content-error' : undefined"
-              :picker-open="pickerOpen"
-              :active-descendant="
-                pickerOpen && options[activeIndex] ? `capability-${activeIndex}` : undefined
-              "
+              :picker-open="Boolean(autocompletePopup?.pickerOpen)"
+              :active-descendant="autocompletePopup?.activeDescendant"
               @change="updateContent"
               @uploading="uploading = $event"
               @too-long="insertionTooLong = true"
@@ -123,91 +121,21 @@
               @compositionend="composing = false"
               @keydown="onKeydown"
             />
-            <div
-              v-if="pickerOpen"
-              class="capability-picker"
-              :class="{ 'member-picker': memberPicker }"
-            >
-              <div class="capability-picker-heading">
-                <span>{{
-                  t(memberPicker ? "composer.selectMember" : "composer.selectSkill")
-                }}</span>
-                <button
-                  v-if="!memberPicker"
-                  type="button"
-                  class="icon-button"
-                  :aria-label="t('composer.refreshSkills')"
-                  :disabled="catalog?.skillsLoading"
-                  @mousedown.prevent
-                  @click="$emit('refreshCapabilities')"
-                >
-                  <AppIcon name="refresh" />
-                </button>
-              </div>
-              <div
-                id="capability-options"
-                role="listbox"
-                :aria-label="
-                  t(memberPicker ? 'composer.availableMembers' : 'composer.availableSkills')
-                "
-              >
-                <button
-                  v-for="option in options"
-                  :id="`capability-${option.index}`"
-                  :key="option.id"
-                  type="button"
-                  role="option"
-                  tabindex="-1"
-                  class="capability-option"
-                  :aria-selected="activeIndex === option.index"
-                  @mousedown.prevent
-                  @mouseenter="activeIndex = option.index"
-                  @click="selectOption(option)"
-                >
-                  <span
-                    class="capability-option-label"
-                    :class="{ 'member-option-label': option.type === 'member' }"
-                  >
-                    <AppIcon
-                      v-if="option.type === 'member'"
-                      :name="option.icon"
-                      class="member-marker"
-                    />
-                    <span v-else aria-hidden="true">/</span>
-                    <span class="capability-option-name">{{ option.label }}</span>
-                    <span
-                      v-if="option.type === 'member' && option.model"
-                      class="member-option-model"
-                      :title="option.model"
-                    >
-                      {{ option.model }}
-                    </span>
-                  </span>
-                  <span
-                    v-if="option.type === 'skill' && option.description"
-                    class="capability-option-description"
-                  >
-                    {{ option.description }}
-                  </span>
-                </button>
-              </div>
-              <div
-                v-if="memberPicker && !options.length"
-                class="capability-picker-status"
-                role="status"
-              >
-                <p>{{ t("composer.noMembers") }}</p>
-              </div>
-              <div v-if="!memberPicker" class="capability-picker-status" role="status">
-                <p v-if="catalog?.skillsLoading">{{ t("composer.loadingSkills") }}</p>
-                <p v-if="!options.length && !catalog?.skillsLoading">
-                  {{ t("composer.noSkills") }}
-                </p>
-                <p v-for="(issue, index) in catalog?.issues" :key="index">
-                  {{ translateMessage(issue) }}
-                </p>
-              </div>
-            </div>
+            <ComposerAutocompletePopup
+              ref="autocompletePopup"
+              :query="query"
+              :ready="ready"
+              :sending="sending"
+              :agent-members="agentMembers"
+              :members="members"
+              :sessions="sessions"
+              :catalog="catalog"
+              @select-member="insertSelectedMember"
+              @select-skill="insertSelectedSkill"
+              @dismiss="dismissAutocomplete"
+              @ensure-capabilities="emit('ensureCapabilities')"
+              @refresh-capabilities="emit('refreshCapabilities')"
+            />
           </div>
           <div class="composer-toolbar">
             <div class="composer-toolbar-meta">
@@ -277,15 +205,15 @@
   import { ImagePlus } from "@lucide/vue";
   import { computed, nextTick, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
-  import { translateMessage } from "@/i18n";
 
   import AppButton from "@/components/AppButton.vue";
   import AppCheckbox from "@/components/AppCheckbox.vue";
   import AppCheckboxGroup from "@/components/AppCheckboxGroup.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
-  import MemberIdentity from "@/domains/room/MemberIdentity.vue";
   import CapabilityTags from "@/domains/room/CapabilityTags.vue";
+  import ComposerAutocompletePopup from "@/domains/room/ComposerAutocompletePopup.vue";
+  import MemberIdentity from "@/domains/room/MemberIdentity.vue";
   import SkillMessageEditor from "@/domains/room/SkillMessageEditor.vue";
   import {
     updateComposerContent,
@@ -297,22 +225,13 @@
     resolveCollapsedComposerSummary,
   } from "@/domains/room/composerCollapse";
   import { createComposerHistory, humanHistoryMessages } from "@/domains/room/composerHistory";
-  import {
-    composerPickerKeyAction,
-    shouldOpenComposerPicker,
-    type ComposerQuery,
-  } from "@/domains/room/composerQuery";
+  import type { ComposerQuery } from "@/domains/room/composerQuery";
   import { createComposerRouting } from "@/domains/room/composerRecipients";
   import { evaluateComposerValidation } from "@/domains/room/composerValidation";
   import RoomModelPicker from "@/domains/room/RoomModelPicker.vue";
   import { modelTarget } from "@/domains/room/useSessionModels";
   import type { ComposerCatalog } from "@/domains/room/useRoomCapabilities";
-  import {
-    memberMarkerIcon,
-    memberSessionModel,
-    memberSessionName,
-    memberSessionRuntime,
-  } from "@/domains/room/memberSessionName";
+  import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { inlineSkills, messageText, referencedCapabilities } from "@/domains/room/inlineSkills";
   import { useBackHandler } from "@/services/mobileBack";
@@ -404,70 +323,11 @@
   const history = createComposerHistory();
   const historyMessages = computed(() => humanHistoryMessages(props.messages, props.members));
   const editor = ref<InstanceType<typeof SkillMessageEditor>>();
+  const autocompletePopup = ref<InstanceType<typeof ComposerAutocompletePopup>>();
   const imageInput = ref<HTMLInputElement>();
   const composing = ref(false);
   const uploading = ref(false);
   const query = ref<ComposerQuery>();
-  const activeIndex = ref(0);
-  const pickerOpen = computed(() =>
-    shouldOpenComposerPicker({
-      query: query.value,
-      ready: props.ready,
-      sending: props.sending,
-      optionCount: options.value.length,
-      skillsLoading: props.catalog?.skillsLoading,
-      hasSkillIssues: Boolean(props.catalog?.issues.length),
-    }),
-  );
-  const memberPicker = computed(() => query.value?.kind === "member");
-  const options = computed(() => {
-    const search = query.value?.text.toLocaleLowerCase() ?? "";
-    if (memberPicker.value) {
-      return agentMembers.value
-        .filter((member) => member.name.toLocaleLowerCase().includes(search))
-        .map((member, index) => ({
-          type: "member" as const,
-          id: member.id,
-          label: member.name,
-          icon: memberMarkerIcon(
-            member,
-            memberSessionRuntime(member, props.members, props.sessions),
-          ),
-          model: memberSessionModel(member, props.members, props.sessions),
-          index,
-        }));
-    }
-    return (props.catalog?.skills ?? [])
-      .filter((skill) => skill.enabled)
-      .map((skill) => ({
-        type: skill.type,
-        id: skill.id,
-        name: skill.name,
-        label: skill.displayName,
-        description: `${skill.source}${skill.pluginId ? ` · ${skill.pluginId}` : ""} · ${skill.description}`,
-      }))
-      .filter((option) =>
-        `${option.name} ${option.label} ${option.description}`.toLocaleLowerCase().includes(search),
-      )
-      .map((option, index) => ({ ...option, index }));
-  });
-  const skillQueryActive = computed(
-    () =>
-      (pickerOpen.value && !memberPicker.value) ||
-      Boolean(props.ready && !props.sending && query.value?.kind === "skill"),
-  );
-  watch(
-    skillQueryActive,
-    (active) => {
-      if (active) {
-        emit("ensureCapabilities");
-      }
-    },
-    { immediate: true },
-  );
-  watch(options, () => {
-    activeIndex.value = 0;
-  });
   watch(
     () => [props.roomId, props.sending],
     () => {
@@ -532,19 +392,18 @@
     };
   }
 
-  function selectOption(option: (typeof options.value)[number]): void {
-    if (!pickerOpen.value) {
-      return;
-    }
-    if (option.type === "member") {
-      const member = agentMembers.value.find((candidate) => candidate.id === option.id);
-      if (member) {
-        editor.value?.insertMember(member);
-      }
-      return;
-    }
+  function insertSelectedMember(member: Member): void {
+    editor.value?.insertMember(member);
+  }
+
+  function insertSelectedSkill(skill: SkillReference): void {
     insertionTooLong.value = false;
-    editor.value?.insertSkill(option);
+    editor.value?.insertSkill(skill);
+  }
+
+  function dismissAutocomplete(): void {
+    editor.value?.dismissQuery();
+    query.value = undefined;
   }
 
   function removeCapability(reference: CapabilityReference): void {
@@ -804,32 +663,7 @@
     if (composing.value || event.isComposing || event.keyCode === 229 || event.shiftKey) {
       return;
     }
-    const pickerAction = composerPickerKeyAction({
-      pickerOpen: pickerOpen.value,
-      kind: query.value?.kind,
-      optionCount: options.value.length,
-      key: event.key,
-    });
-    if (pickerAction) {
-      event.preventDefault();
-      if (pickerAction === "dismiss") {
-        editor.value?.dismissQuery();
-        query.value = undefined;
-      } else if (pickerAction === "move") {
-        activeIndex.value =
-          (activeIndex.value + (event.key === "ArrowDown" ? 1 : -1) + options.value.length) %
-          options.value.length;
-        void nextTick(() =>
-          document
-            .getElementById(`capability-${activeIndex.value}`)
-            ?.scrollIntoView?.({ block: "nearest" }),
-        );
-      } else if (pickerAction === "select") {
-        const option = options.value[activeIndex.value];
-        if (option) {
-          selectOption(option);
-        }
-      }
+    if (autocompletePopup.value?.handleKeydown(event)) {
       return;
     }
     if (
@@ -979,103 +813,5 @@
     position: relative;
     flex: 1;
     min-width: 0;
-  }
-  .capability-picker {
-    position: absolute;
-    z-index: 20;
-    bottom: calc(100% + 8px);
-    left: 0;
-    width: 100%;
-    min-width: min(260px, calc(100cqw - 64px));
-    max-height: 320px;
-    overflow-y: auto;
-    border: 1px solid hsl(var(--border));
-    border-radius: var(--radius-sm);
-    background: hsl(var(--popover));
-    color: hsl(var(--popover-foreground));
-    box-shadow: var(--shadow-md);
-  }
-  .capability-picker.member-picker {
-    width: min(100%, 240px);
-    min-width: 0;
-  }
-  .capability-picker-heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 6px 12px;
-  }
-  .capability-picker-status {
-    padding: 4px 12px;
-    color: hsl(var(--muted-foreground));
-  }
-  .capability-option {
-    display: block;
-    width: 100%;
-    padding: 8px 12px;
-    text-align: left;
-  }
-  .capability-option[aria-selected="true"] {
-    background: hsl(var(--accent));
-    color: hsl(var(--accent-foreground));
-  }
-  .capability-option[aria-selected="true"] :deep(.member-marker) {
-    color: currentColor;
-  }
-  .capability-option[aria-selected="true"] .member-option-model {
-    color: currentColor;
-    opacity: 0.78;
-  }
-  .capability-option-label,
-  .capability-option-description {
-    display: block;
-  }
-  .capability-option-label {
-    overflow-wrap: anywhere;
-  }
-  .member-option-label {
-    display: flex;
-    min-width: 0;
-    align-items: center;
-    gap: 6px;
-    overflow: hidden;
-    white-space: nowrap;
-  }
-  .capability-option-name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: inherit;
-  }
-  .member-option-label .capability-option-name {
-    flex: 0 0 auto;
-    max-width: 55%;
-  }
-  .member-option-model {
-    flex: 1 1 0;
-    min-width: 0;
-    margin-inline-start: auto;
-    overflow: hidden;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    text-align: right;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .member-option-label :deep(.member-marker) {
-    flex-shrink: 0;
-  }
-  .capability-option-description {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: hsl(var(--muted-foreground));
-  }
-
-  @container conversation (max-width: 600px) {
-    .capability-picker {
-      max-height: min(320px, 50dvh);
-    }
   }
 </style>

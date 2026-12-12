@@ -23,10 +23,6 @@ export async function fetchChannelMessageHeadsSummary(
   };
 }
 
-export async function fetchChannelMessageHeads(signal: AbortSignal): Promise<ChannelMessageHead[]> {
-  return (await fetchChannelMessageHeadsSummary(signal)).heads;
-}
-
 export type Channel = {
   id: string;
   roomId: string;

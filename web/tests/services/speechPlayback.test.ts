@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ANDROID_SPEECH_STATE_EVENT } from "@/services/capacitorShell";
+import { CLIENT_AUTO_READ_STORAGE_KEY } from "@/services/clientPreferences";
 import {
-  AUTO_READ_STORAGE_KEY,
   planIncomingSpeech,
   resetSpeechPlaybackForTest,
   useSpeechPlayback,
@@ -60,7 +60,7 @@ describe("speechPlayback", () => {
 
     speech.setAutoReadEnabled(true);
     expect(speech.autoReadEnabled.value).toBe(true);
-    expect(entries.get(AUTO_READ_STORAGE_KEY)).toBe("true");
+    expect(entries.get(CLIENT_AUTO_READ_STORAGE_KEY)).toBe("true");
 
     expect(speech.enqueueMessageSpeech("m1", "第一条消息。")).toBe(true);
     expect(speech.speakingMessageId.value).toBe("m1");
@@ -69,7 +69,7 @@ describe("speechPlayback", () => {
 
     speech.setAutoReadEnabled(false);
     expect(speech.autoReadEnabled.value).toBe(false);
-    expect(entries.get(AUTO_READ_STORAGE_KEY)).toBe("false");
+    expect(entries.get(CLIENT_AUTO_READ_STORAGE_KEY)).toBe("false");
     expect(speech.speakingMessageId.value).toBeNull();
     expect(cancel).toHaveBeenCalled();
   });
@@ -254,7 +254,7 @@ describe("speechPlayback", () => {
     resetSpeechPlaybackForTest();
     const speech = useSpeechPlayback();
     expect(speech.autoReadEnabled.value).toBe(true);
-    expect(entries.get(AUTO_READ_STORAGE_KEY)).toBe("true");
+    expect(entries.get(CLIENT_AUTO_READ_STORAGE_KEY)).toBe("true");
 
     speech.setAutoReadEnabled(false);
     expect(speech.autoReadEnabled.value).toBe(false);

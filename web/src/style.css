@@ -278,6 +278,31 @@
 .app-button:disabled {
   opacity: 0.6;
 }
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: var(--radius-xs);
+  color: hsl(var(--muted-foreground));
+}
+.icon-button svg {
+  width: 16px;
+  height: 16px;
+}
+.icon-button:hover:not(:disabled) {
+  background: hsl(var(--muted));
+  color: hsl(var(--foreground));
+}
+.icon-button:focus-visible {
+  outline: 1px solid hsl(var(--muted-foreground) / 0.7);
+  outline-offset: 2px;
+}
+.icon-button:disabled {
+  opacity: 0.45;
+}
 .primary-button,
 .warning-button {
   display: inline-flex;
@@ -498,6 +523,9 @@
   margin: 6px 0;
   font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
+  color: hsl(var(--destructive));
+}
+.required-mark {
   color: hsl(var(--destructive));
 }
 .app-select-trigger {

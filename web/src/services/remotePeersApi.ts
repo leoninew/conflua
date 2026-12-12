@@ -96,10 +96,6 @@ export async function listPeerDirectory(signal?: AbortSignal): Promise<RemotePee
   };
 }
 
-export async function listPeers(signal?: AbortSignal): Promise<RemotePeerTargetView[]> {
-  return (await listPeerDirectory(signal)).targets;
-}
-
 export async function createPeer(fields: NewPeer) {
   return targetView((await apiClient.post(collection, fields)).data);
 }

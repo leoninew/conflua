@@ -138,15 +138,6 @@ export function normalizeWorkingDirectory(value: string | null | undefined): str
   return resolvePathSegments(trimmed.replace(/\\/g, "/"));
 }
 
-export function isSameWorkingDirectory(
-  left: string | null | undefined,
-  right: string | null | undefined,
-): boolean {
-  const normalizedLeft = normalizeWorkingDirectory(left);
-  const normalizedRight = normalizeWorkingDirectory(right);
-  return Boolean(normalizedLeft && normalizedRight && normalizedLeft === normalizedRight);
-}
-
 export function filterMigratableChannels<T extends MigratableChannel>(input: {
   channels: readonly T[];
   currentChannelId?: string | null;

@@ -145,12 +145,6 @@ export function withoutInlineSkills(content: string): string {
   return replaceSkills(content, () => "");
 }
 
-export function removeInlineSkill(content: string, id: string): string {
-  return replaceSkills(content, (reference) =>
-    reference.id === id ? "" : content.slice(reference.start, reference.end),
-  );
-}
-
 export function messageText(
   content: string,
   capabilities: readonly CapabilityReference[] = [],

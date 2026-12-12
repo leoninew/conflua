@@ -66,14 +66,6 @@ export async function fetchTasks(
   return data.tasks;
 }
 
-export async function fetchTask(
-  channelId: string,
-  locator: { id: string } | { seq: number },
-): Promise<Task> {
-  const suffix = "id" in locator ? encodeURIComponent(locator.id) : `by-seq/${locator.seq}`;
-  return (await apiClient.get<Task>(`${path(channelId)}/${suffix}`)).data;
-}
-
 export async function createTask(channelId: string, request: CreateTask): Promise<Task> {
   return (await apiClient.post<Task>(path(channelId), request)).data;
 }
@@ -89,11 +81,4 @@ export async function updateTask(
 
 export async function deleteTask(channelId: string, id: string): Promise<void> {
   await apiClient.delete(`${path(channelId)}/${encodeURIComponent(id)}`);
-}
-
-export async function clearTasks(channelId: string, statuses?: TaskStatus[]): Promise<number> {
-  const { data } = await apiClient.post<{ clearedCount: number }>(`${path(channelId)}/clear`, {
-    statuses,
-  });
-  return data.clearedCount;
 }

@@ -2,14 +2,7 @@ import type { InternalAxiosRequestConfig } from "axios";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { apiClient } from "@/services/api";
-import {
-  clearTasks,
-  createTask,
-  deleteTask,
-  fetchTask,
-  fetchTasks,
-  updateTask,
-} from "@/services/taskApi";
+import { createTask, deleteTask, fetchTasks, updateTask } from "@/services/taskApi";
 import { taskFixture } from "../fixtures/task";
 
 describe("channel task API", () => {
@@ -52,14 +45,7 @@ describe("channel task API", () => {
     });
   });
 
-  it("reads a task by ID or sequence and writes camelCase partial updates", async () => {
-    const request = respond(task);
-    await expect(fetchTask("ch/1", { id: task.id })).resolves.toEqual(task);
-    await expect(fetchTask("ch/1", { seq: 1 })).resolves.toEqual(task);
-    expect(request.mock.calls.map(([config]) => config.url)).toEqual([
-      `${base}/t%2F1`,
-      `${base}/by-seq/1`,
-    ]);
+  it("creates tasks and writes camelCase partial updates", async () => {
     const fields = {
       title: "Review",
       dependsOnTaskIds: ["prior"],
@@ -88,16 +74,11 @@ describe("channel task API", () => {
     );
   });
 
-  it("accepts an empty deletion response and returns the server's clear count", async () => {
+  it("accepts an empty deletion response", async () => {
     const deletion = respond("", 204);
     await expect(deleteTask("ch/1", task.id)).resolves.toBeUndefined();
     expect(deletion).toHaveBeenCalledWith(
       expect.objectContaining({ method: "delete", url: `${base}/t%2F1` }),
-    );
-    const clear = respond({ clearedCount: 3 });
-    await expect(clearTasks("ch/1")).resolves.toBe(3);
-    expect(clear).toHaveBeenCalledWith(
-      expect.objectContaining({ method: "post", url: `${base}/clear`, data: "{}" }),
     );
   });
 });

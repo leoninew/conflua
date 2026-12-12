@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createRoomSelectionStorage,
+  readStoredRoomOrder,
   resolveEntryRoomId,
-  resolveStoredEntryRoomId,
 } from "@/domains/room/roomSelection";
 import { appCacheKey } from "@/services/cacheKeys";
 import {
@@ -62,12 +62,19 @@ describe("roomSelection", () => {
     expect(resolveEntryRoomId(rooms)).toBe("r1");
   });
 
-  it("clears stale selected-room and falls back to stored rooms-order or rooms[0]", () => {
+  it("reads stored rooms-order and removes selected-room explicitly", () => {
     const selection = createRoomSelectionStorage();
     selection.save("removed-room");
     local.setItem(appCacheKey("rooms-order"), JSON.stringify(["r3", "r2"]));
 
-    expect(resolveStoredEntryRoomId([{ id: "r1" }, { id: "r2" }, { id: "r3" }])).toBe("r3");
+    expect(readStoredRoomOrder()).toEqual(["r3", "r2"]);
+    expect(
+      resolveEntryRoomId([{ id: "r1" }, { id: "r2" }, { id: "r3" }], {
+        preferredRoomId: selection.load(),
+        orderedRoomIds: readStoredRoomOrder(),
+      }),
+    ).toBe("r3");
+    selection.remove();
     expect(selection.load()).toBeUndefined();
     expect(local.getItem(appCacheKey("selected-room"))).toBeNull();
   });
@@ -75,35 +82,40 @@ describe("roomSelection", () => {
   it("isolates selected-room independently across local PC, desktop peers, and Gate instances", () => {
     const selection = createRoomSelectionStorage();
     const rooms = [{ id: "p1" }, { id: "p2" }, { id: "p3" }];
+    const resolveCurrent = () =>
+      resolveEntryRoomId(rooms, {
+        preferredRoomId: selection.load(),
+        orderedRoomIds: readStoredRoomOrder(),
+      });
 
     // Local PC selects p2
     selection.save("p2");
-    expect(resolveStoredEntryRoomId(rooms)).toBe("p2");
+    expect(resolveCurrent()).toBe("p2");
 
     // Switch to desktop peer A (never visited -> falls back to peer's rooms-order or p1)
     selectDesktopPeer(desktopPeer({ targetId: "peer-a" }));
     local.setItem(appCacheKey("rooms-order"), JSON.stringify(["p3", "p1"]));
-    expect(resolveStoredEntryRoomId(rooms)).toBe("p3");
+    expect(resolveCurrent()).toBe("p3");
     selection.save("p1");
 
     // Switch back to local PC -> still p2
     selectDesktopPeer(undefined);
-    expect(resolveStoredEntryRoomId(rooms)).toBe("p2");
+    expect(resolveCurrent()).toBe("p2");
 
     // Switch back to desktop peer A -> restores p1
     selectDesktopPeer(desktopPeer({ targetId: "peer-a" }));
-    expect(resolveStoredEntryRoomId(rooms)).toBe("p1");
+    expect(resolveCurrent()).toBe("p1");
 
     // Gate multi-instance isolation
     resetRemoteContextForTest();
     enableRemoteMode("pc-home-01");
     selection.save("p2");
     selectInstance("pc-work-02");
-    expect(resolveStoredEntryRoomId(rooms)).toBe("p1");
+    expect(resolveCurrent()).toBe("p1");
     selection.save("p3");
     selectInstance("pc-home-01");
-    expect(resolveStoredEntryRoomId(rooms)).toBe("p2");
+    expect(resolveCurrent()).toBe("p2");
     selectInstance("pc-work-02");
-    expect(resolveStoredEntryRoomId(rooms)).toBe("p3");
+    expect(resolveCurrent()).toBe("p3");
   });
 });

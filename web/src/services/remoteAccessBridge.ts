@@ -250,10 +250,6 @@ function api() {
   return typeof window === "undefined" ? undefined : window.pywebview?.api;
 }
 
-export function isRemoteAccessBridgeAvailable(): boolean {
-  return typeof api()?.remote_access_get_state === "function" || transport === "http";
-}
-
 function stopHttpPolling(): void {
   if (httpPollTimer !== undefined) {
     clearInterval(httpPollTimer);

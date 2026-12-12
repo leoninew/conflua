@@ -387,10 +387,6 @@ export function isRemoteAuthorized(): boolean {
   return isRemoteMode() && Boolean(instanceId.value) && authState.value === "authorized";
 }
 
-export function readStoredCurrentInstanceId(): string | undefined {
-  return readCurrentInstanceFromStorage();
-}
-
 export function enableRemoteMode(preferredInstanceId?: string): void {
   if (isDesktopShell() || accessMode.value === "lan") {
     return;

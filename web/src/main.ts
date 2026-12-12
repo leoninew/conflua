@@ -2,6 +2,7 @@ import { createPinia } from "pinia";
 import { createApp, watch } from "vue";
 
 import "./style.css";
+import "./domains/remote/remote-controls.css";
 import App from "./App.vue";
 import { i18n } from "./i18n";
 import { router } from "./router";

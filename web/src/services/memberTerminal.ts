@@ -199,8 +199,6 @@ export const DARK_TERMINAL_THEME: TerminalTheme = {
   brightWhite: "#f8fafc",
 };
 
-export const READONLY_TERMINAL_THEME: TerminalTheme = DARK_TERMINAL_THEME;
-
 export function resolveReadonlyTerminalTheme(theme: ResolvedTheme): TerminalTheme {
   return theme === "dark" ? DARK_TERMINAL_THEME : LIGHT_TERMINAL_THEME;
 }

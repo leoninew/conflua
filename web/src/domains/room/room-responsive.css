@@ -1,0 +1,238 @@
+@container conversation (max-width: 600px) {
+  .conversation-heading {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .conversation-title,
+  .conversation-actions {
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .conversation-heading-tasks .conversation-title,
+  .task-heading-actions {
+    flex-basis: auto;
+  }
+  .task-heading-actions {
+    margin-inline-start: auto;
+  }
+  .conversation-search {
+    max-width: none;
+  }
+  .message-timeline {
+    padding: 8px 12px;
+  }
+  .message-main {
+    padding: 10px 12px;
+  }
+  .message-heading {
+    flex-wrap: wrap;
+  }
+  .message-heading,
+  .message-heading-main {
+    gap: 6px;
+  }
+  .mention-chip {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .room-composer {
+    display: flex;
+    flex-direction: column;
+    max-height: 45%;
+    padding: 8px 12px 10px;
+  }
+  .room-composer.is-collapsed {
+    max-height: none;
+    padding: 6px 12px;
+  }
+  .room-composer.is-collapsible-expanded {
+    max-height: 60%;
+    padding-top: 4px;
+  }
+  .composer-body {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .composer-fields {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .composer-fields > :not(.composer-routing) {
+    flex-shrink: 0;
+  }
+  .composer-routing {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    min-width: 0;
+    min-inline-size: 0;
+    max-width: 100%;
+    width: 100%;
+    padding-bottom: 4px;
+  }
+  .routing-row {
+    flex: 1 1 auto;
+    align-items: flex-start;
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+    gap: 4px;
+  }
+  .composer-routing .app-checkbox-group {
+    gap: 2px;
+    padding: 0;
+  }
+  .routing-choice {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@container conversation (max-width: 440px) {
+  .composer-editor {
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .composer-send-button {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 8px;
+  }
+  .composer-send-label {
+    display: none;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .message-actions {
+    opacity: 0.78;
+    visibility: visible;
+    gap: 2px;
+  }
+  .message.is-selected .message-actions,
+  .message.is-speaking .message-actions {
+    opacity: 1;
+  }
+  .room-workbench .icon-button,
+  .room-details-drawer .icon-button {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .room-workbench .message-actions .icon-button {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    min-height: 28px;
+  }
+  .sidebar-tree-item {
+    min-height: 40px;
+  }
+  .routing-choice,
+  .recipient-choice {
+    min-height: 28px;
+  }
+  .composer-routing .recipient-choice {
+    padding: 3px 6px;
+  }
+}
+
+@media (max-width: 1024px) {
+  .details-toggle,
+  .detail-drawer-close {
+    display: inline-flex;
+  }
+  .detail-clear-selection {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .room-workbench {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    padding: 0 max(8px, env(safe-area-inset-right)) env(safe-area-inset-bottom)
+      max(8px, env(safe-area-inset-left));
+  }
+  .conversation-panel {
+    flex: 1;
+    min-height: 0;
+  }
+  .conversation-heading {
+    flex-wrap: wrap;
+    min-height: 49px;
+    padding: 6px 12px;
+    gap: 6px;
+  }
+  .conversation-title,
+  .conversation-heading-tasks .conversation-title {
+    flex: 1 1 100%;
+    min-height: 36px;
+  }
+  .conversation-tabs {
+    flex-wrap: nowrap;
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 14px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .conversation-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .mobile-tab-scroll[data-state="active"] {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  .mobile-tab-scroll > .sidebar-section {
+    padding-top: 4px;
+  }
+  .conversation-title-actions {
+    min-height: 36px;
+  }
+  .task-heading-actions {
+    display: none;
+  }
+  .composer-send-trigger {
+    display: none;
+  }
+  .model-picker-trigger {
+    min-height: 32px;
+  }
+  .conversation-search-actions {
+    display: flex;
+    flex-basis: 100%;
+    max-width: none;
+  }
+  @supports (-webkit-touch-callout: none) {
+    .conversation-search .app-input-control {
+      font-size: 16px;
+    }
+  }
+  .room-details-drawer {
+    width: 100%;
+    border: 0;
+  }
+  .room-panel-heading {
+    padding-inline: 12px;
+  }
+  .primary-button {
+    gap: 8px;
+    padding: 8px 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .room-workbench * {
+    animation: none;
+    transition: none;
+  }
+}
