@@ -69,11 +69,6 @@ class IssuedChannelId(RoomModel):
     channel_id: ChannelId
 
 
-class ResolvedChannelRoom(RoomModel):
-    room_id: str
-    channel_id: str
-
-
 class ChannelPage(RoomModel):
     channels: list[Channel]
     total: int

@@ -52,10 +52,6 @@ def resolve_active_channel(
     return room, channel
 
 
-def resolve_channel_id(repos: Repositories, room_id: str, channel_id: str | None = None) -> str:
-    return channel_id if channel_id is not None else repos.channels.default_channel_id(room_id)
-
-
 def load_room_state(
     repos: Repositories,
     room_id: str,

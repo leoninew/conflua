@@ -403,7 +403,3 @@ class ManagedAcpSession:
             self._pending_prompts.clear()
             self._lock.notify_all()
         self._notify_activity_change()
-
-
-def monotonic_now() -> float:
-    return monotonic()

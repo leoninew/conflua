@@ -61,10 +61,6 @@ def ensure_workspace_available(
         raise RoomConflictError(message, code=code)
 
 
-def is_message_visible(message: Message, member_id: str) -> bool:
-    return message.sender_id == member_id or member_id in message.recipient_ids
-
-
 def validate_member(state: RoomState, name: str, member_id: str | None = None) -> None:
     if any(
         not member.deleted_at and member.name == name and member.id != member_id
