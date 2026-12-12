@@ -7,7 +7,11 @@ from ipaddress import IPv4Address, IPv6Address, IPv6Network, ip_address
 from typing import Literal
 from urllib.parse import urlsplit
 
-from conflua.application.dto.remote_access import INSTANCE_ID_PATTERN, AccessMode, is_lan_host
+from conflua.application.dto.remote_access import (
+    SERVER_DEVICE_ID_PATTERN,
+    AccessMode,
+    is_lan_host,
+)
 
 PeerStatus = Literal["unpaired", "authorized", "revoked"]
 AccessState = Literal["unpaired", "authorized", "revoked", "offline"]
@@ -79,19 +83,19 @@ def normalize_peer_origin(mode: AccessMode, raw: str) -> str:
 class CreatePeerRequest:
     mode: AccessMode
     base_url: str
-    instance_id: str = ""
+    server_device_id: str = ""
     label: str = ""
     has_explicit_label: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
-        if (self.mode == "gate" or self.instance_id) and not INSTANCE_ID_PATTERN.fullmatch(
-            self.instance_id
-        ):
+        if (
+            self.mode == "gate" or self.server_device_id
+        ) and not SERVER_DEVICE_ID_PATTERN.fullmatch(self.server_device_id):
             raise PeerError(400, "invalid_peer_instance")
         object.__setattr__(self, "base_url", normalize_peer_origin(self.mode, self.base_url))
         explicit = self.label.strip()
         object.__setattr__(self, "has_explicit_label", bool(explicit))
-        fallback_label = self.instance_id if self.mode == "gate" else self.base_url
+        fallback_label = self.server_device_id if self.mode == "gate" else self.base_url
         object.__setattr__(self, "label", explicit or fallback_label)
 
 
@@ -101,7 +105,7 @@ class RemotePeerTarget:
     label: str
     mode: AccessMode
     base_url: str
-    instance_id: str
+    server_device_id: str
     grant_id: str | None
     grant_token: str | None = field(repr=False)
     status: PeerStatus
@@ -116,7 +120,7 @@ class RemotePeerTargetView:
     label: str
     mode: AccessMode
     baseUrl: str
-    instanceId: str
+    serverDeviceId: str
     grantId: str | None
     hasGrant: bool
     status: PeerStatus
@@ -131,7 +135,7 @@ class RemotePeerTargetView:
             target.label,
             target.mode,
             target.base_url,
-            target.instance_id,
+            target.server_device_id,
             target.grant_id,
             bool(target.grant_token),
             target.status,
@@ -147,12 +151,12 @@ class PeerPairingTicket:
     confirmCode: str
     status: str
     expiresAt: datetime
-    instanceId: str
+    serverDeviceId: str
 
 
 @dataclass(frozen=True)
 class PeerGrant:
-    instance_id: str
+    server_device_id: str
     grant_id: str
     token: str = field(repr=False)
 
@@ -164,6 +168,6 @@ def resolve_existing_device_label(
     if not candidates:
         return None
     for peer in candidates:
-        if peer.label and peer.label not in {peer.base_url, peer.instance_id}:
+        if peer.label and peer.label not in {peer.base_url, peer.server_device_id}:
             return peer.label
     return candidates[0].label or None

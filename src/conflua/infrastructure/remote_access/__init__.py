@@ -5,9 +5,14 @@ from conflua.infrastructure.remote_access.asgi_dispatch import (
     dispatch_websocket_stream,
 )
 from conflua.infrastructure.remote_access.dependencies import (
+    create_device_identity_store,
     create_remote_access_service,
     create_remote_access_store,
     create_remote_access_tunnel,
+)
+from conflua.infrastructure.remote_access.device_identity import (
+    DeviceIdentity,
+    DeviceIdentityStore,
 )
 from conflua.infrastructure.remote_access.protocol import (
     FLAG_BINARY,
@@ -32,6 +37,8 @@ from conflua.infrastructure.remote_access.tunnel import RemoteAccessTunnelClient
 
 __all__ = [
     "ASGIApp",
+    "DeviceIdentity",
+    "DeviceIdentityStore",
     "FLAG_BINARY",
     "FLAG_FIN",
     "FLAG_NONE",
@@ -48,6 +55,7 @@ __all__ = [
     "SqliteRemoteAccessStore",
     "StreamFlowWindow",
     "VERSION",
+    "create_device_identity_store",
     "create_remote_access_service",
     "create_remote_access_store",
     "create_remote_access_tunnel",

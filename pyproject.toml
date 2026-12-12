@@ -12,6 +12,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
   "alembic>=1.14,<2",
+  "cryptography>=44",
   "dynaconf>=3.3,<4",
   "fastapi>=0.115",
   "pydantic>=2.10",

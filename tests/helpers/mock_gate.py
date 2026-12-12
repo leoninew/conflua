@@ -5,7 +5,6 @@ import asyncio
 import hashlib
 import hmac
 import json
-import re
 import secrets
 import socket
 import struct
@@ -22,6 +21,8 @@ import uvicorn
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+from conflua.application.dto.remote_access import SERVER_DEVICE_ID_PATTERN
+
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "gate" / "protocol" / "v1" / "fixtures"
 ERRORS = json.loads((FIXTURES / "errors.json").read_text(encoding="utf-8"))
@@ -33,7 +34,7 @@ FIN = FRAMES["flags"]["fin"]
 BINARY = FRAMES["flags"]["binary"]
 MAX_CHUNK = FRAMES["limits"]["maxChunkBytes"]
 WINDOW = FRAMES["limits"]["streamWindowBytes"]
-ID_PATTERN = re.compile(ERRORS["instanceIdPattern"])
+ID_PATTERN = SERVER_DEVICE_ID_PATTERN
 ERROR_BY_CODE = {item["code"]: item for item in ERRORS["errors"]}
 POLICY = PAIRING["cookiePolicy"]
 
@@ -78,7 +79,7 @@ def gate_error(code: str, headers: dict[str, str] | None = None) -> JSONResponse
 @dataclass
 class Pairing:
     request_id: str
-    instance_id: str
+    server_device_id: str
     code: str
     claim: str
     expires: float
@@ -99,7 +100,7 @@ class Pairing:
     def response(self, online: bool) -> dict[str, str]:
         return {
             "requestId": self.request_id,
-            "instanceId": self.instance_id,
+            "serverDeviceId": self.server_device_id,
             "confirmCode": self.code,
             "status": self.state(online),
             "expiresAt": timestamp(self.expires),
@@ -213,8 +214,8 @@ class MockGate:
         )
 
     def target(self, scope: Request | WebSocket) -> tuple[str | None, str | None]:
-        header = scope.headers.get("x-conflua-instance")
-        queries = scope.query_params.getlist("instance")
+        header = scope.headers.get("x-conflua-device")
+        queries = scope.query_params.getlist("device")
         target = header if header is not None else (queries[0] if queries else None)
         if (
             len(queries) > 1
@@ -222,9 +223,9 @@ class MockGate:
             or not target
             or not ID_PATTERN.fullmatch(target)
         ):
-            return None, "invalid_instance_routing"
+            return None, "invalid_device_routing"
         if target not in self.instances:
-            return None, "instance_not_found"
+            return None, "device_not_found"
         return target, None
 
     def origin_allowed(self, scope: Request | WebSocket) -> bool:
@@ -283,15 +284,15 @@ class MockGate:
         @app.websocket("/tunnel/v1")
         async def tunnel_endpoint(websocket: WebSocket) -> None:
             await websocket.accept()
-            instance_id = ""
+            server_device_id = ""
             tunnel: Tunnel | None = None
             try:
                 raw = await asyncio.wait_for(websocket.receive_bytes(), self.timeout)
                 kind, stream, _, payload = unpack(raw)
                 hello = json_payload(payload)
-                instance_id = hello.get("instanceId", "")
-                secret = hello.get("instanceSecret", "")
-                expected = self.instances.get(instance_id)
+                server_device_id = hello.get("serverDeviceId", "")
+                secret = hello.get("deviceSecret", "")
+                expected = self.instances.get(server_device_id)
                 if (
                     kind != TYPES["authHello"]
                     or stream != 0
@@ -304,44 +305,46 @@ class MockGate:
                     )
                     await websocket.close(code=4401)
                     return
-                generation = self.generations.get(instance_id, 0) + 1
-                self.generations[instance_id] = generation
-                previous = self.tunnels.get(instance_id)
+                generation = self.generations.get(server_device_id, 0) + 1
+                self.generations[server_device_id] = generation
+                previous = self.tunnels.get(server_device_id)
                 tunnel = Tunnel(websocket, generation)
-                self.tunnels[instance_id] = tunnel
+                self.tunnels[server_device_id] = tunnel
                 if previous:
                     await previous.websocket.close(code=4001)
                 await tunnel.send(
                     "authOk",
-                    payload={"instanceId": instance_id, "generation": generation},
+                    payload={"serverDeviceId": server_device_id, "generation": generation},
                     flags=FIN,
                 )
                 while True:
                     kind, stream_id, flags, payload = unpack(await websocket.receive_bytes())
-                    await self.receive_frame(instance_id, tunnel, kind, stream_id, flags, payload)
+                    await self.receive_frame(
+                        server_device_id, tunnel, kind, stream_id, flags, payload
+                    )
             except (TimeoutError, WebSocketDisconnect, ValueError, struct.error):
                 pass
             finally:
                 if tunnel:
-                    if self.tunnels.get(instance_id) is tunnel:
-                        self.tunnels.pop(instance_id, None)
+                    if self.tunnels.get(server_device_id) is tunnel:
+                        self.tunnels.pop(server_device_id, None)
                     for future in tunnel.access.values():
                         if not future.done():
                             future.set_result({"authorized": False})
                     for item in tunnel.streams.values():
                         await item.queue.put(
-                            (TYPES["streamReset"], FIN, b'{"code":"instance_offline"}')
+                            (TYPES["streamReset"], FIN, b'{"code":"device_offline"}')
                         )
                         item.updated.set()
 
         @app.get("/gate/access")
         async def access(request: Request) -> Response:
-            instance_id, error = self.target(request)
+            server_device_id, error = self.target(request)
             if error:
                 return gate_error(error)
-            assert instance_id is not None
-            token = request.cookies.get(POLICY["grantPrefix"] + instance_id)
-            tunnel = self.tunnels.get(instance_id)
+            assert server_device_id is not None
+            token = request.cookies.get(POLICY["grantPrefix"] + server_device_id)
+            tunnel = self.tunnels.get(server_device_id)
             if not tunnel:
                 state = "offline"
             elif not token:
@@ -352,30 +355,31 @@ class MockGate:
                 except (TimeoutError, RuntimeError):
                     return gate_error("upstream_timeout")
             response = JSONResponse(
-                {"state": state, "instanceId": instance_id}, headers={"Cache-Control": "no-store"}
+                {"state": state, "serverDeviceId": server_device_id},
+                headers={"Cache-Control": "no-store"},
             )
             if state == "revoked":
-                self.cookie(response, POLICY["grantPrefix"] + instance_id, "", 0)
+                self.cookie(response, POLICY["grantPrefix"] + server_device_id, "", 0)
             return response
 
         @app.post("/gate/pairing")
         async def create_pair(request: Request) -> Response:
             if not self.origin_allowed(request):
                 return gate_error("origin_forbidden")
-            instance_id, error = self.target(request)
+            server_device_id, error = self.target(request)
             if error:
                 return gate_error(error)
-            assert instance_id is not None
-            tunnel = self.tunnels.get(instance_id)
+            assert server_device_id is not None
+            tunnel = self.tunnels.get(server_device_id)
             if not tunnel:
-                return gate_error("instance_offline")
+                return gate_error("device_offline")
             try:
                 body = await request.json()
                 label = body.get("deviceLabel", "Web Browser")
                 if not isinstance(label, str):
                     raise ValueError()
             except (ValueError, json.JSONDecodeError, AttributeError):
-                return gate_error("invalid_instance_routing")
+                return gate_error("invalid_device_routing")
             now = time.time()
             self._prune_pairings(now)
             ip = request.client.host if request.client else "unknown"
@@ -383,14 +387,14 @@ class MockGate:
             pending = [
                 pair
                 for pair in self.pairings.values()
-                if pair.instance_id == instance_id and pair.state(True) == "pending"
+                if pair.server_device_id == server_device_id and pair.state(True) == "pending"
             ]
             if len(attempts) >= 10 or len(pending) >= 5:
                 return gate_error("pairing_rate_limited", {"Retry-After": "30"})
             self.ip_attempts[ip] = [*attempts, now]
             pair = Pairing(
                 f"pair_{secrets.token_hex(16)}",
-                instance_id,
+                server_device_id,
                 f"{secrets.randbelow(1_000_000):06d}",
                 secrets.token_urlsafe(32),
                 now + POLICY["pairingTtlSeconds"],
@@ -402,7 +406,7 @@ class MockGate:
                 "pairRequest",
                 payload={
                     "requestId": pair.request_id,
-                    "instanceId": instance_id,
+                    "serverDeviceId": server_device_id,
                     "deviceLabel": label,
                     "fingerprint": fingerprint,
                     "confirmCode": pair.code,
@@ -419,11 +423,12 @@ class MockGate:
             pair = self.get_pair(request, request_id)
             if not pair:
                 return gate_error("pairing_expired")
-            instance_id, error = self.target(request)
-            if error or instance_id != pair.instance_id:
-                return gate_error(error or "invalid_instance_routing")
+            server_device_id, error = self.target(request)
+            if error or server_device_id != pair.server_device_id:
+                return gate_error(error or "invalid_device_routing")
             return JSONResponse(
-                pair.response(instance_id in self.tunnels), headers={"Cache-Control": "no-store"}
+                pair.response(server_device_id in self.tunnels),
+                headers={"Cache-Control": "no-store"},
             )
 
         @app.post("/gate/pairing/{request_id}/claim")
@@ -433,21 +438,21 @@ class MockGate:
             pair = self.get_pair(request, request_id)
             if not pair:
                 return gate_error("pairing_expired")
-            instance_id, error = self.target(request)
-            if error or instance_id != pair.instance_id:
-                return gate_error(error or "invalid_instance_routing")
-            state = pair.state(instance_id in self.tunnels)
+            server_device_id, error = self.target(request)
+            if error or server_device_id != pair.server_device_id:
+                return gate_error(error or "invalid_device_routing")
+            state = pair.state(server_device_id in self.tunnels)
             if state == "offline":
-                return gate_error("instance_offline")
+                return gate_error("device_offline")
             if state != "approved" or not pair.token or not pair.grant_id:
                 return gate_error("pairing_expired")
             response = JSONResponse(
-                {"status": "claimed", "instanceId": instance_id, "grantId": pair.grant_id},
+                {"status": "claimed", "serverDeviceId": server_device_id, "grantId": pair.grant_id},
                 headers={"Cache-Control": "no-store"},
             )
             self.cookie(
                 response,
-                POLICY["grantPrefix"] + instance_id,
+                POLICY["grantPrefix"] + server_device_id,
                 pair.token,
                 POLICY["grantMaxAgeSeconds"],
             )
@@ -480,7 +485,7 @@ class MockGate:
 
     async def receive_frame(
         self,
-        instance_id: str,
+        server_device_id: str,
         tunnel: Tunnel,
         kind: int,
         stream_id: int,
@@ -492,7 +497,7 @@ class MockGate:
         elif kind == TYPES["pairDecision"]:
             body = json_payload(payload)
             pair = self.pairings.get(str(body.get("requestId")))
-            if pair and pair.instance_id == instance_id and pair.state(True) == "pending":
+            if pair and pair.server_device_id == server_device_id and pair.state(True) == "pending":
                 if (
                     body.get("approved") is True
                     and isinstance(body.get("grantId"), str)
@@ -535,7 +540,7 @@ class MockGate:
         query = "&".join(
             part
             for part in scope.url.query.split("&")
-            if unquote_plus(part.partition("=")[0]) != "instance"
+            if unquote_plus(part.partition("=")[0]) != "device"
         )
         headers = [
             [key.decode("latin-1"), value.decode("latin-1")]
@@ -546,26 +551,26 @@ class MockGate:
         return path, query, headers
 
     def prepare_proxy(self, scope: Request | WebSocket) -> tuple[Tunnel | None, str, str | None]:
-        instance_id, error = self.target(scope)
+        server_device_id, error = self.target(scope)
         if error:
             return None, "", error
-        assert instance_id is not None
+        assert server_device_id is not None
         raw_path = scope.scope.get("raw_path", b"").lower()
         decoded_path = unquote_to_bytes(raw_path.decode("ascii", errors="ignore"))
         if any(
             item in raw_path for item in (b"%2f", b"%5c", b"%00", b"\\")
         ) or b".." in decoded_path.split(b"/"):
-            return None, "", "invalid_instance_routing"
+            return None, "", "invalid_device_routing"
         if (
             isinstance(scope, WebSocket) or scope.method not in ("GET", "HEAD", "OPTIONS")
         ) and not self.origin_allowed(scope):
             return None, "", "origin_forbidden"
-        token = scope.cookies.get(POLICY["grantPrefix"] + instance_id, "")
+        token = scope.cookies.get(POLICY["grantPrefix"] + server_device_id, "")
         if not token:
             return None, "", "grant_missing"
-        tunnel = self.tunnels.get(instance_id)
+        tunnel = self.tunnels.get(server_device_id)
         if not tunnel:
-            return None, "", "instance_offline"
+            return None, "", "device_offline"
         return tunnel, token, None
 
     async def proxy_http(self, request: Request) -> Response:
@@ -576,7 +581,7 @@ class MockGate:
         try:
             stream_id, stream = tunnel.new_stream()
         except RuntimeError:
-            return gate_error("instance_offline")
+            return gate_error("device_offline")
         path, query, headers = self.proxy_details(request)
         stream_owned = True
         try:
@@ -676,7 +681,7 @@ class MockGate:
         try:
             stream_id, stream = tunnel.new_stream()
         except RuntimeError:
-            await websocket.send_denial_response(gate_error("instance_offline"))
+            await websocket.send_denial_response(gate_error("device_offline"))
             return
         path, query, headers = self.proxy_details(websocket)
         try:
@@ -770,10 +775,10 @@ def main() -> None:
     args = parser.parse_args()
     instances: dict[str, str] = {}
     for entry in args.instance:
-        instance_id, separator, secret = entry.partition("=")
+        server_device_id, separator, secret = entry.partition("=")
         if not separator or not secret:
             parser.error("--instance requires ID=SECRET")
-        instances[instance_id] = secret
+        instances[server_device_id] = secret
     gate = MockGate(instances, secure_cookies=not args.insecure_cookies)
     uvicorn.run(gate.app, host=args.host, port=args.port, access_log=False)
 

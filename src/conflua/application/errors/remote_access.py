@@ -46,3 +46,9 @@ class GatewayAlreadyExistsError(RemoteAccessError):
 class GatewayInUseError(RemoteAccessError):
     def __init__(self, gateway_id: str) -> None:
         super().__init__("gateway_in_use", f"Active gateway cannot be deleted: {gateway_id}")
+
+
+class DeviceAuthError(RemoteAccessError):
+    def __init__(self, status_code: int, code: str, message: str | None = None) -> None:
+        self.status_code = status_code
+        super().__init__(code, message or code)

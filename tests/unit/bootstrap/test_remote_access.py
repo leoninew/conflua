@@ -6,7 +6,7 @@ from unittest.mock import Mock
 from fastapi import FastAPI
 from pytest import MonkeyPatch
 
-from conflua.application.dto.remote_access import INSTANCE_ID_PATTERN, PendingPairing
+from conflua.application.dto.remote_access import SERVER_DEVICE_ID_PATTERN, PendingPairing
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.desktop import (
     DesktopExitBridge,
@@ -37,8 +37,8 @@ def test_remote_access_settings_map_to_app_config(monkeypatch: MonkeyPatch) -> N
     monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__VISIBLE", "true")
     monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__ENABLED", "true")
     monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__GATE_URL", "https://gate.example/")
-    monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__INSTANCE_ID", "pc-home-01")
-    monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__INSTANCE_SECRET", "sec_env_secret")
+    monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__SERVER_DEVICE_ID", "pc-home-01")
+    monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__DEVICE_SECRET", "sec_env_secret")
     monkeypatch.setenv("CONFLUA_REMOTE_ACCESS__HEARTBEAT_INTERVAL_SECONDS", "15")
     load_settings.cache_clear()
 
@@ -48,11 +48,11 @@ def test_remote_access_settings_map_to_app_config(monkeypatch: MonkeyPatch) -> N
     assert settings.remote_access.visible is True
     assert settings.remote_access.enabled is True
     assert settings.remote_access.gate_url == "https://gate.example"
-    assert settings.remote_access.instance_id == "pc-home-01"
+    assert settings.remote_access.server_device_id == "pc-home-01"
     assert config.remote_access.visible is True
     assert config.remote_access.enabled is True
     assert config.remote_access.gate_url == "https://gate.example"
-    assert config.remote_access.instance_id == "pc-home-01"
+    assert config.remote_access.server_device_id == "pc-home-01"
     assert config.remote_access.heartbeat_interval_seconds == 15
     assert "sec_env_secret" not in repr(settings.remote_access)
     assert "sec_env_secret" not in repr(config)
@@ -84,10 +84,10 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
 
     try:
         initial = bridge.remote_access_get_state()
-        auto_instance_id = initial["config"]["instanceId"]
-        assert INSTANCE_ID_PATTERN.fullmatch(auto_instance_id) is not None
-        assert "-" in auto_instance_id
-        assert len(auto_instance_id.rsplit("-", 1)[1]) == 8
+        auto_server_device_id = initial["config"]["serverDeviceId"]
+        assert SERVER_DEVICE_ID_PATTERN.fullmatch(auto_server_device_id) is not None
+        assert "-" in auto_server_device_id
+        assert len(auto_server_device_id.rsplit("-", 1)[1]) == 8
         assert len(initial["gateways"]) == 1
         default_gateway = initial["gateways"][0]
         assert default_gateway["label"] == "conflua.preflite.cn"
@@ -118,9 +118,9 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
             "config": {
                 "enabled": True,
                 "gateUrl": "https://conflua.preflite.cn",
-                "instanceId": auto_instance_id,
-                "hasInstanceSecret": True,
-                "pairingUrl": f"https://conflua.preflite.cn/remote/pair?instance={auto_instance_id}",
+                "serverDeviceId": auto_server_device_id,
+                "hasDeviceSecret": True,
+                "pairingUrl": f"https://conflua.preflite.cn/remote/pair?device={auto_server_device_id}",
             },
             "gateways": [default_gateway],
             "connectionStatus": "disabled",
@@ -139,34 +139,43 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
         assert cleared_host["lan"]["selectedHost"] is None
         assert bridge.remote_access_set_lan_enabled(False)["lan"]["port"] == 9083
 
-        # Auto-generated identity is saved in preferences.json and hidden from public preferences
-        prefs_file = tmp_path / "preferences.json"
-        raw_prefs = json.loads(prefs_file.read_text(encoding="utf-8"))
-        assert raw_prefs["remoteAccess"]["instanceId"] == auto_instance_id
-        auto_secret = raw_prefs["remoteAccess"]["instanceSecret"]
+        # Auto-generated identity is saved in device.json (not preferences.json)
+        # and hidden from public preferences
+        device_file = tmp_path / "device.json"
+        raw_device = json.loads(device_file.read_text(encoding="utf-8"))
+        assert raw_device["version"] == 1
+        assert raw_device["deviceId"] == auto_server_device_id
+        assert raw_device["keyAlgorithm"] == "ecdsa-p256"
+        auto_secret = raw_device["deviceSecret"]
         assert len(auto_secret) >= 32
         assert auto_secret not in str(initial)
+        assert raw_device["privateKey"] not in str(initial)
+
+        prefs_file = tmp_path / "preferences.json"
+        raw_prefs = json.loads(prefs_file.read_text(encoding="utf-8"))
+        assert "serverDeviceId" not in raw_prefs["remoteAccess"]
+        assert "deviceSecret" not in raw_prefs["remoteAccess"]
 
         prefs_service = create_preferences_service(settings, user_root=tmp_path)
         public_prefs = prefs_service.get().model_dump(by_alias=True)
         assert "remoteAccess" not in public_prefs
         assert auto_secret not in str(public_prefs)
 
-        # Updating regular preferences preserves remoteAccess in preferences.json
+        # Updating regular preferences keeps remoteAccess in preferences.json without identity
         prefs_service.update(theme="dark")
         after_theme = json.loads(prefs_file.read_text(encoding="utf-8"))
         assert after_theme["theme"] == "dark"
-        assert after_theme["remoteAccess"]["instanceId"] == auto_instance_id
-        assert after_theme["remoteAccess"]["instanceSecret"] == auto_secret
+        assert "serverDeviceId" not in after_theme["remoteAccess"]
+        assert "deviceSecret" not in after_theme["remoteAccess"]
 
         # Saving only gateUrl automatically enables remote access with the auto-generated identity
         url_only = bridge.remote_access_save_config({"gateUrl": "http://192.168.1.5:8443"})
         assert url_only["config"] == {
             "enabled": True,
             "gateUrl": "http://192.168.1.5:8443",
-            "instanceId": auto_instance_id,
-            "hasInstanceSecret": True,
-            "pairingUrl": f"http://192.168.1.5:8443/remote/pair?instance={auto_instance_id}",
+            "serverDeviceId": auto_server_device_id,
+            "hasDeviceSecret": True,
+            "pairingUrl": f"http://192.168.1.5:8443/remote/pair?device={auto_server_device_id}",
         }
 
         # Clearing gateUrl disables remote access while preserving saved gateways
@@ -204,39 +213,38 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
         saved = bridge.remote_access_save_config(
             {
                 "gateUrl": "https://gate.example/",
-                "instanceId": "pc-home-01",
-                "instanceSecret": "sec_secret_never_exposed",
+                "serverDeviceId": "pc-home-01",
+                "deviceSecret": "sec_secret_never_exposed",
                 "enabled": True,
             }
         )
         assert saved["config"] == {
             "enabled": True,
             "gateUrl": "https://gate.example",
-            "instanceId": "pc-home-01",
-            "hasInstanceSecret": True,
-            "pairingUrl": "https://gate.example/remote/pair?instance=pc-home-01",
+            "serverDeviceId": "pc-home-01",
+            "hasDeviceSecret": True,
+            "pairingUrl": "https://gate.example/remote/pair?device=pc-home-01",
         }
         assert "sec_secret_never_exposed" not in str(saved)
 
-        # Saving same instanceId with empty secret retains existing secret
+        # Saving same serverDeviceId with empty secret retains existing secret
         resaved = bridge.remote_access_save_config(
             {
                 "gateUrl": "http://127.0.0.1:9090",
-                "instanceId": "pc-home-01",
-                "instanceSecret": "",
+                "serverDeviceId": "pc-home-01",
+                "deviceSecret": "",
             }
         )
-        assert resaved["config"]["hasInstanceSecret"] is True
+        assert resaved["config"]["hasDeviceSecret"] is True
         assert (
-            resaved["config"]["pairingUrl"]
-            == "http://127.0.0.1:9090/remote/pair?instance=pc-home-01"
+            resaved["config"]["pairingUrl"] == "http://127.0.0.1:9090/remote/pair?device=pc-home-01"
         )
 
         now = datetime.now(UTC)
         runtime.service.register_pair_request(
             PendingPairing(
                 request_id="pair_1",
-                instance_id="pc-home-01",
+                server_device_id="pc-home-01",
                 device_label="iPhone Safari",
                 fingerprint="a1b2c3d4",
                 confirm_code="482917",
@@ -247,7 +255,7 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
         runtime.service.register_pair_request(
             PendingPairing(
                 request_id="pair_2",
-                instance_id="pc-home-01",
+                server_device_id="pc-home-01",
                 device_label="Android Chrome",
                 fingerprint="e5f6a7b8",
                 confirm_code="998877",

@@ -35,7 +35,7 @@ def test_management_contract_and_secret_boundary(
         "requestId": "req-001",
         "confirmCode": "000007",
         "status": "pending",
-        "instanceId": "work-pc",
+        "serverDeviceId": "work-pc",
         "expiresAt": expires,
     }
 
@@ -43,9 +43,17 @@ def test_management_contract_and_secret_boundary(
         match (request.method, request.url.path):
             case "GET", "/lan/access":
                 state = "authorized" if "authorization" in request.headers else "unpaired"
-                return httpx.Response(200, json={"state": state, "instanceId": "work-pc"})
+                return httpx.Response(200, json={"state": state, "serverDeviceId": "work-pc"})
+            case "POST", "/lan/auth/challenge":
+                return httpx.Response(404, json={"code": "not_found"})
             case "POST", "/lan/pairing":
-                sent_labels.append(json.loads(request.content)["deviceLabel"])
+                body = json.loads(request.content)
+                assert body["clientDeviceId"]
+                assert body["clientKeyAlgorithm"] == "ecdsa-p256"
+                assert body["clientPublicKey"]
+                assert body["clientProof"]
+                assert body["clientProofIssuedAt"]
+                sent_labels.append(body["deviceLabel"])
                 req_id = f"req-{len(sent_labels):03d}"
                 return httpx.Response(201, json={**pairing_ticket, "requestId": req_id})
             case "GET", "/lan/pairing/req-001":
@@ -56,7 +64,7 @@ def test_management_contract_and_secret_boundary(
                     200,
                     json={
                         "status": "claimed",
-                        "instanceId": "work-pc",
+                        "serverDeviceId": "work-pc",
                         "grantId": "grant-001",
                         "grantToken": secret,
                     },
@@ -91,7 +99,7 @@ def test_management_contract_and_secret_boundary(
             "label",
             "mode",
             "baseUrl",
-            "instanceId",
+            "serverDeviceId",
             "grantId",
             "hasGrant",
             "status",
@@ -122,7 +130,7 @@ def test_management_contract_and_secret_boundary(
         saved = claim.json()["target"]
         assert claim.json() == {"status": "claimed", "target": saved}
         assert set(saved) == set(target) and saved["hasGrant"] and saved["grantId"] == "grant-001"
-        assert saved["instanceId"] == "work-pc" and saved["status"] == "authorized"
+        assert saved["serverDeviceId"] == "work-pc" and saved["status"] == "authorized"
         access = client.get(f"{path}/access")
         assert access.status_code == 200 and access.json()["state"] == "authorized"
         listed = client.get(ROOT)
@@ -229,7 +237,7 @@ def test_http_create_rename_and_delete_scope_aggregation(
         if request.method == "GET" and request.url.path == "/lan/access":
             return httpx.Response(
                 200,
-                json={"state": "unpaired", "instanceId": "work-pc-9", "label": "Workstation-9"},
+                json={"state": "unpaired", "serverDeviceId": "work-pc-9", "label": "Workstation-9"},
             )
         pytest.fail(f"Unexpected upstream request: {request.method} {request.url.path}")
 
@@ -242,32 +250,32 @@ def test_http_create_rename_and_delete_scope_aggregation(
     register_exception_handlers(app)
 
     with TestClient(app, headers={"Origin": "http://localhost:9000"}) as client:
-        # Offline LAN add succeeds immediately with 201 and empty instanceId
+        # Offline LAN add succeeds immediately with 201 and empty serverDeviceId
         offline_resp = client.post(
             ROOT, json={"mode": "lan", "baseUrl": "http://192.168.10.2:9080"}
         )
         assert offline_resp.status_code == 201
         offline_target = offline_resp.json()
-        assert offline_target["instanceId"] == ""
+        assert offline_target["serverDeviceId"] == ""
         assert offline_target["status"] == "unpaired"
         assert offline_target["label"] == "http://192.168.10.2:9080"
 
-        # Online LAN add dedups and fills instanceId + hostname
+        # Online LAN add dedups and fills serverDeviceId + hostname
         online = True
         dedup_resp = client.post(ROOT, json={"mode": "lan", "baseUrl": "http://192.168.10.2:9080"})
         assert dedup_resp.status_code == 201
         dedup_target = dedup_resp.json()
         assert dedup_target["targetId"] == offline_target["targetId"]
-        assert dedup_target["instanceId"] == "work-pc-9"
+        assert dedup_target["serverDeviceId"] == "work-pc-9"
         assert dedup_target["label"] == "Workstation-9"
 
-        # Add Gate channel for same instanceId without label -> inherits "Workstation-9"
+        # Add Gate channel for same serverDeviceId without label -> inherits "Workstation-9"
         gate_resp = client.post(
             ROOT,
             json={
                 "mode": "gate",
                 "baseUrl": "https://gate.example",
-                "instanceId": "work-pc-9",
+                "serverDeviceId": "work-pc-9",
             },
         )
         assert gate_resp.status_code == 201

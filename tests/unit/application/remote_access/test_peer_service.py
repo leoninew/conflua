@@ -11,6 +11,7 @@ import pytest
 
 from conflua.application.dto.remote_peers import CreatePeerRequest, PeerError, RemotePeerTargetView
 from conflua.application.remote_access.peer_service import RemotePeerService
+from conflua.infrastructure.remote_access.device_identity import DeviceIdentityStore
 from conflua.infrastructure.remote_access.peer_client import RemotePeerClient
 from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 
@@ -79,7 +80,7 @@ def test_invalid_lan_origin(authority: str) -> None:
             CreatePeerRequest("lan", f"{scheme}://{authority}")
 
 
-def test_gate_requires_https_and_routable_instance_id() -> None:
+def test_gate_requires_https_and_routable_server_device_id() -> None:
     for url, instance in [
         ("http://pc.local", "peer-B"),
         ("https://gate.example", ""),
@@ -105,7 +106,9 @@ def test_restart_secret_boundary_and_stale_revocation(tmp_path: Path) -> None:
         first = store.save_peer_access(target, "peer-B", "authorized", "grant1", "token-first")
         store.save_peer_access(first, "peer-B", "authorized", "grant2", "token-second")
     with closing(SqliteRemoteAccessStore(path)) as store:
-        service = RemotePeerService(store, RemotePeerClient())
+        service = RemotePeerService(
+            store, RemotePeerClient(), DeviceIdentityStore(tmp_path / "device.json")
+        )
         saved = service.get_target(first.target_id)
         assert saved.grant_token == "token-second" and saved.last_used_at
         assert saved.grant_token not in repr(saved)
@@ -115,7 +118,7 @@ def test_restart_secret_boundary_and_stale_revocation(tmp_path: Path) -> None:
             "label",
             "mode",
             "baseUrl",
-            "instanceId",
+            "serverDeviceId",
             "grantId",
             "hasGrant",
             "status",
@@ -142,8 +145,10 @@ def test_device_aggregation_probe_dedup_rename_and_scope_delete(tmp_path: Path) 
         if request.url.path == "/lan/access":
             return httpx.Response(
                 200,
-                json={"state": "unpaired", "instanceId": "inst-pc-1", "label": lan_host_label},
+                json={"state": "unpaired", "serverDeviceId": "inst-pc-1", "label": lan_host_label},
             )
+        if request.url.path == "/lan/auth/challenge":
+            return httpx.Response(401, json={"code": "device_not_trusted"})
         pytest.fail(f"Unexpected path: {request.url.path}")
 
     async def scenario() -> None:
@@ -152,14 +157,16 @@ def test_device_aggregation_probe_dedup_rename_and_scope_delete(tmp_path: Path) 
             client = RemotePeerClient(transport=httpx.MockTransport(transport_handler))
             clear_spy = Mock(wraps=client.clear)
             client.clear = clear_spy  # type: ignore[method-assign]
-            service = RemotePeerService(store, client)
+            service = RemotePeerService(
+                store, client, DeviceIdentityStore(tmp_path / "device.json")
+            )
 
-            # 1) Offline LAN target saves without blocking, with instanceId == ""
+            # 1) Offline LAN target saves without blocking, with serverDeviceId == ""
             upstream_online = False
             offline_lan = await service.create_target(
                 CreatePeerRequest("lan", "http://192.168.1.10:9080")
             )
-            assert offline_lan.instanceId == ""
+            assert offline_lan.serverDeviceId == ""
             assert offline_lan.status == "unpaired"
             assert offline_lan.label == "http://192.168.1.10:9080"
 
@@ -181,7 +188,7 @@ def test_device_aggregation_probe_dedup_rename_and_scope_delete(tmp_path: Path) 
             upstream_online = True
             state, checked_lan = await service.check_access(offline_lan.targetId)
             assert state == "unpaired"
-            assert checked_lan.instanceId == "inst-pc-1"
+            assert checked_lan.serverDeviceId == "inst-pc-1"
             assert checked_lan.label == "Studio PC"
 
             # 5) Second LAN URL for same PC added without label while online
@@ -190,17 +197,17 @@ def test_device_aggregation_probe_dedup_rename_and_scope_delete(tmp_path: Path) 
                 CreatePeerRequest("lan", "http://studio.local:9080")
             )
             assert lan_second.targetId != checked_lan.targetId
-            assert lan_second.instanceId == "inst-pc-1"
+            assert lan_second.serverDeviceId == "inst-pc-1"
             assert lan_second.label == "Studio PC"
 
-            # 6) Explicit label on idempotent re-add syncs all channels of same instance_id
+            # 6) Explicit label on idempotent re-add syncs all channels of same server_device_id
             lan_readd = await service.create_target(
                 CreatePeerRequest("lan", "http://studio.local:9080", label="Renamed Studio")
             )
             assert lan_readd.targetId == lan_second.targetId
             assert all(t.label == "Renamed Studio" for t in service.list_targets())
 
-            # 7) PATCH rename atomically updates all channels sharing instance_id
+            # 7) PATCH rename atomically updates all channels sharing server_device_id
             renamed = service.rename(gate_ep.targetId, "Main Workstation")
             assert renamed.label == "Main Workstation"
             assert all(t.label == "Main Workstation" for t in service.list_targets())
@@ -225,9 +232,44 @@ def test_device_aggregation_probe_dedup_rename_and_scope_delete(tmp_path: Path) 
             standalone = await service.create_target(
                 CreatePeerRequest("lan", "http://10.0.0.5:9080")
             )
-            assert standalone.instanceId == "inst-pc-1"
+            assert standalone.serverDeviceId == "inst-pc-1"
             assert standalone.label == "Render-Node"
             await service.delete(standalone.targetId, scope="device")
             assert service.list_targets() == []
+
+    asyncio.run(scenario())
+
+
+def test_check_access_propagates_409_peer_device_changed_during_silent_auth(
+    tmp_path: Path,
+) -> None:
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/lan/access":
+            return httpx.Response(200, json={"state": "unpaired", "serverDeviceId": "inst-pc-1"})
+        if request.url.path == "/lan/auth/challenge":
+            return httpx.Response(
+                200,
+                json={
+                    "challengeId": "chl_1",
+                    "nonce": "nonce_1234",
+                    "serverDeviceId": "inst-pc-other",
+                    "expiresAt": "2026-12-12T12:00:30Z",
+                },
+            )
+        pytest.fail(f"Unexpected path: {request.url.path}")
+
+    async def scenario() -> None:
+        with closing(SqliteRemoteAccessStore(tmp_path / "remote_access.db")) as store:
+            client = RemotePeerClient(transport=httpx.MockTransport(transport_handler))
+            service = RemotePeerService(
+                store, client, DeviceIdentityStore(tmp_path / "device.json")
+            )
+            target = await service.create_target(
+                CreatePeerRequest("lan", "http://192.168.1.10:9080", "inst-pc-1")
+            )
+            with pytest.raises(PeerError) as exc_info:
+                await service.check_access(target.targetId)
+            assert exc_info.value.status == 409
+            assert exc_info.value.code == "peer_device_changed"
 
     asyncio.run(scenario())

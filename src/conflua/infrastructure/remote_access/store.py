@@ -19,6 +19,7 @@ from conflua.application.dto.remote_access import (
     DeviceGrant,
     RemoteGateway,
     RemoteInstanceConfig,
+    TrustedDevice,
     default_gateway_label,
     stable_gateway_id,
     validate_gate_url,
@@ -32,6 +33,7 @@ from conflua.application.dto.remote_peers import (
 )
 from conflua.application.errors.remote_access import InvalidRemoteConfigError
 from conflua.infrastructure.preferences.store import FilePreferencesStore
+from conflua.infrastructure.remote_access.device_identity import DeviceIdentityStore
 
 _DEFAULT_BUSY_TIMEOUT_MS = 30_000
 
@@ -55,14 +57,32 @@ def _decode_dt(raw: str | None) -> datetime | None:
 def _row_to_grant(row: sqlite3.Row) -> DeviceGrant:
     created_at = _decode_dt(row["created_at"])
     assert created_at is not None
+    raw_client_id = row["client_device_id"]
     return DeviceGrant(
         grant_id=str(row["grant_id"]),
-        instance_id=str(row["instance_id"]),
+        server_device_id=str(row["server_device_id"]),
         access_mode=row["access_mode"],
         device_label=str(row["device_label"]),
         fingerprint=str(row["fingerprint"]),
         created_at=created_at,
         first_used_at=_decode_dt(row["first_used_at"]),
+        last_seen_at=_decode_dt(row["last_seen_at"]),
+        revoked_at=_decode_dt(row["revoked_at"]),
+        client_device_id=str(raw_client_id) if raw_client_id is not None else None,
+    )
+
+
+def _row_to_trusted_device(row: sqlite3.Row) -> TrustedDevice:
+    created_at = _decode_dt(row["created_at"])
+    assert created_at is not None
+    return TrustedDevice(
+        client_device_id=str(row["client_device_id"]),
+        server_device_id=str(row["server_device_id"]),
+        device_label=str(row["device_label"]),
+        key_algorithm=str(row["key_algorithm"]),
+        public_key=str(row["public_key"]),
+        fingerprint=str(row["fingerprint"]),
+        created_at=created_at,
         last_seen_at=_decode_dt(row["last_seen_at"]),
         revoked_at=_decode_dt(row["revoked_at"]),
     )
@@ -116,11 +136,15 @@ class SqliteRemoteAccessStore:
         *,
         busy_timeout_ms: int = _DEFAULT_BUSY_TIMEOUT_MS,
         preferences_store: FilePreferencesStore | None = None,
+        device_identity_store: DeviceIdentityStore | None = None,
     ) -> None:
         self._db_path = Path(db_path).expanduser().resolve()
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._preferences_store = preferences_store or FilePreferencesStore(
             self._db_path.parent / "preferences.json"
+        )
+        self._device_identity_store = device_identity_store or DeviceIdentityStore(
+            self._db_path.parent / "device.json"
         )
         self._lock = threading.RLock()
         if _is_posix():
@@ -155,7 +179,7 @@ class SqliteRemoteAccessStore:
                 """CREATE TABLE IF NOT EXISTS remote_peer_targets (
                     target_id TEXT PRIMARY KEY, label TEXT NOT NULL,
                     mode TEXT NOT NULL CHECK(mode IN ('lan', 'gate')), base_url TEXT NOT NULL,
-                    instance_id TEXT NOT NULL DEFAULT '', grant_id TEXT, grant_token TEXT,
+                    server_device_id TEXT NOT NULL DEFAULT '', grant_id TEXT, grant_token TEXT,
                     status TEXT NOT NULL DEFAULT 'unpaired'
                         CHECK(status IN ('unpaired', 'authorized', 'revoked')),
                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_used_at TEXT
@@ -165,12 +189,48 @@ class SqliteRemoteAccessStore:
                 """
                 CREATE TABLE IF NOT EXISTS remote_device_grants (
                     grant_id TEXT PRIMARY KEY,
-                    instance_id TEXT NOT NULL,
+                    server_device_id TEXT NOT NULL,
+                    access_mode TEXT NOT NULL DEFAULT 'gate'
+                        CHECK(access_mode IN ('gate','lan')),
                     device_label TEXT NOT NULL,
                     fingerprint TEXT NOT NULL,
                     token_hash TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     first_used_at TEXT,
+                    last_seen_at TEXT,
+                    revoked_at TEXT,
+                    client_device_id TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS ix_remote_device_grants_token_hash
+                ON remote_device_grants (server_device_id, token_hash)
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS ix_remote_device_grants_server_device_created
+                ON remote_device_grants (server_device_id, created_at DESC)
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS ix_remote_device_grants_client_device
+                ON remote_device_grants (server_device_id, client_device_id)
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS remote_trusted_devices (
+                    client_device_id TEXT PRIMARY KEY,
+                    server_device_id TEXT NOT NULL,
+                    device_label TEXT NOT NULL,
+                    key_algorithm TEXT NOT NULL DEFAULT 'ecdsa-p256',
+                    public_key TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
                     last_seen_at TEXT,
                     revoked_at TEXT
                 )
@@ -178,22 +238,8 @@ class SqliteRemoteAccessStore:
             )
             conn.execute(
                 """
-                CREATE UNIQUE INDEX IF NOT EXISTS ix_remote_device_grants_token_hash
-                ON remote_device_grants (instance_id, token_hash)
-                """
-            )
-            columns = {
-                row["name"] for row in conn.execute("PRAGMA table_info(remote_device_grants)")
-            }
-            if "access_mode" not in columns:
-                conn.execute(
-                    "ALTER TABLE remote_device_grants ADD COLUMN access_mode TEXT NOT NULL "
-                    "DEFAULT 'gate' CHECK(access_mode IN ('gate','lan'))"
-                )
-            conn.execute(
-                """
-                CREATE INDEX IF NOT EXISTS ix_remote_device_grants_instance_created
-                ON remote_device_grants (instance_id, created_at DESC)
+                CREATE INDEX IF NOT EXISTS ix_remote_trusted_devices_server_device
+                ON remote_trusted_devices (server_device_id, revoked_at)
                 """
             )
 
@@ -214,20 +260,25 @@ class SqliteRemoteAccessStore:
             else:
                 self._conn.execute("COMMIT")
 
+    @property
+    def device_identity_store(self) -> DeviceIdentityStore:
+        return self._device_identity_store
+
     def get_config(self) -> RemoteInstanceConfig:
         stored = self._preferences_store.get_remote_access()
-        if stored is None:
+        identity = self._device_identity_store.load()
+        if stored is None and identity is None:
             return RemoteInstanceConfig()
-        gate_url = str(stored.gate_url or "")
+        gate_url = str(stored.gate_url or "") if stored is not None else ""
         return RemoteInstanceConfig(
-            enabled=bool(stored.enabled),
+            enabled=bool(stored.enabled) if stored is not None else False,
             gate_url=gate_url,
-            instance_id=str(stored.instance_id or ""),
-            instance_secret=str(stored.instance_secret or ""),
-            lan_enabled=stored.lan_enabled,
-            lan_port=stored.lan_port,
-            lan_host=stored.lan_host,
-            gateways=_decode_gateways(stored, gate_url=gate_url),
+            server_device_id=identity.device_id if identity is not None else "",
+            device_secret=identity.device_secret if identity is not None else "",
+            lan_enabled=stored.lan_enabled if stored is not None else False,
+            lan_port=stored.lan_port if stored is not None else 9082,
+            lan_host=stored.lan_host if stored is not None else "",
+            gateways=_decode_gateways(stored, gate_url=gate_url) if stored is not None else (),
         )
 
     def save_config(
@@ -235,8 +286,8 @@ class SqliteRemoteAccessStore:
         *,
         enabled: bool,
         gate_url: str,
-        instance_id: str,
-        instance_secret: str,
+        server_device_id: str,
+        device_secret: str,
         updated_at: datetime,
         gateways: tuple[RemoteGateway, ...] | None = None,
     ) -> RemoteInstanceConfig:
@@ -261,8 +312,8 @@ class SqliteRemoteAccessStore:
                     current,
                     enabled=enabled,
                     gate_url=gate_url,
-                    instance_id=instance_id,
-                    instance_secret=instance_secret,
+                    server_device_id=server_device_id,
+                    device_secret=device_secret,
                     updated_at=updated_at,
                     gateways=next_gateways,
                 )
@@ -274,8 +325,8 @@ class SqliteRemoteAccessStore:
         gateways: tuple[RemoteGateway, ...],
         gate_url: str | None = None,
         enabled: bool | None = None,
-        instance_id: str | None = None,
-        instance_secret: str | None = None,
+        server_device_id: str | None = None,
+        device_secret: str | None = None,
         updated_at: datetime,
     ) -> RemoteInstanceConfig:
         with self._lock:
@@ -286,16 +337,18 @@ class SqliteRemoteAccessStore:
                     gateways=gateways,
                     gate_url=current.gate_url if gate_url is None else gate_url,
                     enabled=current.enabled if enabled is None else enabled,
-                    instance_id=current.instance_id if instance_id is None else instance_id,
-                    instance_secret=(
-                        current.instance_secret if instance_secret is None else instance_secret
+                    server_device_id=(
+                        current.server_device_id if server_device_id is None else server_device_id
+                    ),
+                    device_secret=(
+                        current.device_secret if device_secret is None else device_secret
                     ),
                     updated_at=updated_at,
                 )
             )
 
     def save_lan_config(
-        self, *, enabled: bool, port: int, host: str, instance_id: str, updated_at: datetime
+        self, *, enabled: bool, port: int, host: str, server_device_id: str, updated_at: datetime
     ) -> RemoteInstanceConfig:
         with self._lock:
             return self._persist_config(
@@ -304,18 +357,25 @@ class SqliteRemoteAccessStore:
                     lan_enabled=enabled,
                     lan_port=port,
                     lan_host=host,
-                    instance_id=instance_id,
+                    server_device_id=server_device_id,
                     updated_at=updated_at,
                 )
             )
 
     def _persist_config(self, config: RemoteInstanceConfig) -> RemoteInstanceConfig:
+        resolved_server_device_id = config.server_device_id
+        resolved_secret = config.device_secret
+        if resolved_server_device_id or resolved_secret:
+            identity = self._device_identity_store.ensure_identity(
+                device_id=resolved_server_device_id,
+                device_secret=resolved_secret,
+            )
+            resolved_server_device_id = identity.device_id
+            resolved_secret = identity.device_secret
         self._preferences_store.update_remote_access(
             StoredRemoteAccessPreferences(
                 enabled=config.enabled,
                 gateUrl=config.gate_url,
-                instanceId=config.instance_id,
-                instanceSecret=config.instance_secret,
                 lanEnabled=config.lan_enabled,
                 lanPort=config.lan_port,
                 lanHost=config.lan_host,
@@ -325,7 +385,11 @@ class SqliteRemoteAccessStore:
                 ],
             )
         )
-        return config
+        return replace(
+            config,
+            server_device_id=resolved_server_device_id,
+            device_secret=resolved_secret,
+        )
 
     def set_enabled(self, enabled: bool, *, updated_at: datetime) -> RemoteInstanceConfig:
         with self._lock:
@@ -337,12 +401,13 @@ class SqliteRemoteAccessStore:
         self,
         *,
         grant_id: str,
-        instance_id: str,
+        server_device_id: str,
         device_label: str,
         fingerprint: str,
         token_hash: str,
         created_at: datetime,
         access_mode: AccessMode = "gate",
+        client_device_id: str | None = None,
     ) -> DeviceGrant:
         encoded_created = _encode_dt(created_at)
         assert encoded_created is not None
@@ -350,46 +415,48 @@ class SqliteRemoteAccessStore:
             conn.execute(
                 """
                 INSERT INTO remote_device_grants (
-                    grant_id, instance_id, device_label, fingerprint,
-                    token_hash, created_at, access_mode
+                    grant_id, server_device_id, device_label, fingerprint,
+                    token_hash, created_at, access_mode, client_device_id
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     grant_id,
-                    instance_id,
+                    server_device_id,
                     device_label,
                     fingerprint,
                     token_hash,
                     encoded_created,
                     access_mode,
+                    client_device_id,
                 ),
             )
         return DeviceGrant(
             grant_id=grant_id,
             access_mode=access_mode,
-            instance_id=instance_id,
+            server_device_id=server_device_id,
             device_label=device_label,
             fingerprint=fingerprint,
             created_at=_decode_dt(encoded_created) or created_at,
+            client_device_id=client_device_id,
         )
 
     def list_grants(
-        self, instance_id: str | None = None, *, include_revoked: bool = True
+        self, server_device_id: str | None = None, *, include_revoked: bool = True
     ) -> list[DeviceGrant]:
         clauses: list[str] = []
         params: list[str] = []
-        if instance_id is not None:
-            clauses.append("instance_id = ?")
-            params.append(instance_id)
+        if server_device_id is not None:
+            clauses.append("server_device_id = ?")
+            params.append(server_device_id)
         if not include_revoked:
             clauses.append("revoked_at IS NULL")
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._read() as conn:
             rows = conn.execute(
                 f"""
-                SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
-                       created_at, first_used_at, last_seen_at, revoked_at
+                SELECT grant_id, server_device_id, access_mode, device_label, fingerprint,
+                       created_at, first_used_at, last_seen_at, revoked_at, client_device_id
                 FROM remote_device_grants
                 {where_sql}
                 ORDER BY created_at DESC, grant_id DESC
@@ -402,8 +469,8 @@ class SqliteRemoteAccessStore:
         with self._read() as conn:
             row = conn.execute(
                 """
-                SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
-                       created_at, first_used_at, last_seen_at, revoked_at
+                SELECT grant_id, server_device_id, access_mode, device_label, fingerprint,
+                       created_at, first_used_at, last_seen_at, revoked_at, client_device_id
                 FROM remote_device_grants
                 WHERE grant_id = ?
                 """,
@@ -414,7 +481,7 @@ class SqliteRemoteAccessStore:
     def verify_grant_token(
         self,
         *,
-        instance_id: str,
+        server_device_id: str,
         token_hash: str,
         now: datetime,
         last_seen_throttle_seconds: float,
@@ -423,12 +490,13 @@ class SqliteRemoteAccessStore:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
-                       created_at, first_used_at, last_seen_at, revoked_at
+                SELECT grant_id, server_device_id, access_mode, device_label, fingerprint,
+                       created_at, first_used_at, last_seen_at, revoked_at, client_device_id
                 FROM remote_device_grants
-                WHERE instance_id = ? AND token_hash = ? AND access_mode = ? AND revoked_at IS NULL
+                WHERE server_device_id = ? AND token_hash = ?
+                  AND access_mode = ? AND revoked_at IS NULL
                 """,
-                (instance_id, token_hash, access_mode),
+                (server_device_id, token_hash, access_mode),
             ).fetchone()
             if row is None:
                 return None
@@ -458,8 +526,8 @@ class SqliteRemoteAccessStore:
                     return None
                 updated_row = conn.execute(
                     """
-                    SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
-                           created_at, first_used_at, last_seen_at, revoked_at
+                    SELECT grant_id, server_device_id, access_mode, device_label, fingerprint,
+                           created_at, first_used_at, last_seen_at, revoked_at, client_device_id
                     FROM remote_device_grants
                     WHERE grant_id = ?
                     """,
@@ -473,8 +541,8 @@ class SqliteRemoteAccessStore:
         with self._write() as conn:
             row = conn.execute(
                 """
-                SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
-                       created_at, first_used_at, last_seen_at, revoked_at
+                SELECT grant_id, server_device_id, access_mode, device_label, fingerprint,
+                       created_at, first_used_at, last_seen_at, revoked_at, client_device_id
                 FROM remote_device_grants
                 WHERE grant_id = ?
                 """,
@@ -493,8 +561,8 @@ class SqliteRemoteAccessStore:
                 )
                 row = conn.execute(
                     """
-                    SELECT grant_id, instance_id, access_mode, device_label, fingerprint,
-                           created_at, first_used_at, last_seen_at, revoked_at
+                    SELECT grant_id, server_device_id, access_mode, device_label, fingerprint,
+                           created_at, first_used_at, last_seen_at, revoked_at, client_device_id
                     FROM remote_device_grants
                     WHERE grant_id = ?
                     """,
@@ -502,6 +570,174 @@ class SqliteRemoteAccessStore:
                 ).fetchone()
                 assert row is not None
         return _row_to_grant(row)
+
+    def upsert_trusted_device(
+        self,
+        *,
+        client_device_id: str,
+        server_device_id: str,
+        device_label: str,
+        key_algorithm: str,
+        public_key: str,
+        fingerprint: str,
+        now: datetime,
+    ) -> TrustedDevice:
+        encoded_now = _encode_dt(now)
+        assert encoded_now is not None
+        with self._write() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO remote_trusted_devices (
+                    client_device_id, server_device_id, device_label, key_algorithm,
+                    public_key, fingerprint, created_at, last_seen_at, revoked_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                ON CONFLICT(client_device_id) DO UPDATE SET
+                    server_device_id = excluded.server_device_id,
+                    device_label = excluded.device_label,
+                    key_algorithm = excluded.key_algorithm,
+                    public_key = excluded.public_key,
+                    fingerprint = excluded.fingerprint,
+                    last_seen_at = excluded.last_seen_at,
+                    revoked_at = NULL
+                RETURNING *
+                """,
+                (
+                    client_device_id,
+                    server_device_id,
+                    device_label,
+                    key_algorithm,
+                    public_key,
+                    fingerprint,
+                    encoded_now,
+                    encoded_now,
+                ),
+            ).fetchone()
+            assert row is not None
+        return _row_to_trusted_device(row)
+
+    def get_trusted_device(self, client_device_id: str) -> TrustedDevice | None:
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT * FROM remote_trusted_devices WHERE client_device_id = ?",
+                (client_device_id,),
+            ).fetchone()
+        return _row_to_trusted_device(row) if row is not None else None
+
+    def touch_trusted_device(self, client_device_id: str, *, now: datetime) -> None:
+        encoded_now = _encode_dt(now)
+        assert encoded_now is not None
+        with self._write() as conn:
+            conn.execute(
+                """
+                UPDATE remote_trusted_devices
+                SET last_seen_at = ?
+                WHERE client_device_id = ? AND revoked_at IS NULL
+                """,
+                (encoded_now, client_device_id),
+            )
+
+    def list_trusted_devices(
+        self, server_device_id: str | None = None, *, include_revoked: bool = True
+    ) -> list[TrustedDevice]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if server_device_id is not None:
+            clauses.append("server_device_id = ?")
+            params.append(server_device_id)
+        if not include_revoked:
+            clauses.append("revoked_at IS NULL")
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._read() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM remote_trusted_devices
+                {where_sql}
+                ORDER BY created_at DESC, client_device_id DESC
+                """,
+                params,
+            ).fetchall()
+        return [_row_to_trusted_device(row) for row in rows]
+
+    def revoke_trusted_device(
+        self,
+        client_device_id: str,
+        *,
+        server_device_id: str | None = None,
+        revoked_at: datetime,
+    ) -> tuple[TrustedDevice | None, list[DeviceGrant]]:
+        encoded_revoked = _encode_dt(revoked_at)
+        assert encoded_revoked is not None
+        with self._write() as conn:
+            if server_device_id is not None:
+                conn.execute(
+                    """
+                    UPDATE remote_trusted_devices
+                    SET revoked_at = COALESCE(revoked_at, ?)
+                    WHERE client_device_id = ? AND server_device_id = ?
+                    """,
+                    (encoded_revoked, client_device_id, server_device_id),
+                )
+                trusted_row = conn.execute(
+                    "SELECT * FROM remote_trusted_devices "
+                    "WHERE client_device_id = ? AND server_device_id = ?",
+                    (client_device_id, server_device_id),
+                ).fetchone()
+                target_rows = conn.execute(
+                    """
+                    SELECT grant_id
+                    FROM remote_device_grants
+                    WHERE client_device_id = ? AND server_device_id = ? AND revoked_at IS NULL
+                    """,
+                    (client_device_id, server_device_id),
+                ).fetchall()
+            else:
+                conn.execute(
+                    """
+                    UPDATE remote_trusted_devices
+                    SET revoked_at = COALESCE(revoked_at, ?)
+                    WHERE client_device_id = ?
+                    """,
+                    (encoded_revoked, client_device_id),
+                )
+                trusted_row = conn.execute(
+                    "SELECT * FROM remote_trusted_devices WHERE client_device_id = ?",
+                    (client_device_id,),
+                ).fetchone()
+                target_rows = conn.execute(
+                    """
+                    SELECT grant_id
+                    FROM remote_device_grants
+                    WHERE client_device_id = ? AND revoked_at IS NULL
+                    """,
+                    (client_device_id,),
+                ).fetchall()
+
+            grant_ids = [str(row["grant_id"]) for row in target_rows]
+            revoked_grants: list[DeviceGrant] = []
+            if grant_ids:
+                placeholders = ", ".join("?" for _ in grant_ids)
+                conn.execute(
+                    f"""
+                    UPDATE remote_device_grants
+                    SET revoked_at = ?
+                    WHERE grant_id IN ({placeholders}) AND revoked_at IS NULL
+                    """,
+                    [encoded_revoked, *grant_ids],
+                )
+                updated_rows = conn.execute(
+                    f"""
+                    SELECT grant_id, server_device_id, access_mode, device_label, fingerprint,
+                           created_at, first_used_at, last_seen_at, revoked_at, client_device_id
+                    FROM remote_device_grants
+                    WHERE grant_id IN ({placeholders})
+                    ORDER BY created_at DESC, grant_id DESC
+                    """,
+                    grant_ids,
+                ).fetchall()
+                revoked_grants = [_row_to_grant(row) for row in updated_rows]
+        trusted = _row_to_trusted_device(trusted_row) if trusted_row is not None else None
+        return trusted, revoked_grants
 
     def close(self) -> None:
         with self._lock:
@@ -525,16 +761,16 @@ class SqliteRemoteAccessStore:
             raise PeerError(404, "peer_not_found")
         return RemotePeerTarget(**row)
 
-    def list_peers_by_instance(self, instance_id: str) -> list[RemotePeerTarget]:
-        if not instance_id:
+    def list_peers_by_server_device(self, server_device_id: str) -> list[RemotePeerTarget]:
+        if not server_device_id:
             return []
         with self._read() as conn:
             return [
                 RemotePeerTarget(**row)
                 for row in conn.execute(
-                    "SELECT * FROM remote_peer_targets WHERE instance_id=? "
+                    "SELECT * FROM remote_peer_targets WHERE server_device_id=? "
                     "ORDER BY created_at, target_id",
-                    (instance_id,),
+                    (server_device_id,),
                 )
             ]
 
@@ -545,10 +781,10 @@ class SqliteRemoteAccessStore:
         self,
         request: CreatePeerRequest,
         *,
-        probed_instance_id: str = "",
+        probed_server_device_id: str = "",
         remote_label: str | None = None,
     ) -> RemotePeerTarget:
-        effective_instance_id = request.instance_id or probed_instance_id
+        effective_server_device_id = request.server_device_id or probed_server_device_id
         now = datetime.now(UTC).isoformat()
         with self._write() as conn:
             if request.mode == "lan":
@@ -560,25 +796,25 @@ class SqliteRemoteAccessStore:
             else:
                 existing_row = conn.execute(
                     "SELECT * FROM remote_peer_targets "
-                    "WHERE mode='gate' AND base_url=? AND instance_id=? "
+                    "WHERE mode='gate' AND base_url=? AND server_device_id=? "
                     "ORDER BY created_at, target_id LIMIT 1",
-                    (request.base_url, effective_instance_id),
+                    (request.base_url, effective_server_device_id),
                 ).fetchone()
 
             if existing_row is not None:
                 existing = RemotePeerTarget(**existing_row)
                 target_id = existing.target_id
-                next_instance_id = existing.instance_id or effective_instance_id
+                next_server_device_id = existing.server_device_id or effective_server_device_id
                 siblings = (
                     [
                         RemotePeerTarget(**row)
                         for row in conn.execute(
-                            "SELECT * FROM remote_peer_targets WHERE instance_id=? "
+                            "SELECT * FROM remote_peer_targets WHERE server_device_id=? "
                             "ORDER BY created_at, target_id",
-                            (next_instance_id,),
+                            (next_server_device_id,),
                         )
                     ]
-                    if next_instance_id
+                    if next_server_device_id
                     else []
                 )
                 inherited_label = resolve_existing_device_label(
@@ -591,18 +827,19 @@ class SqliteRemoteAccessStore:
                     candidate = inherited_label or remote_label
                     if candidate and candidate != existing.label:
                         next_label = candidate
-                if next_instance_id != existing.instance_id or next_label is not None:
+                if next_server_device_id != existing.server_device_id or next_label is not None:
                     updated_row = conn.execute(
                         "UPDATE remote_peer_targets "
-                        "SET label=COALESCE(?, label), instance_id=?, updated_at=? "
+                        "SET label=COALESCE(?, label), server_device_id=?, updated_at=? "
                         "WHERE target_id=? RETURNING *",
-                        (next_label, next_instance_id, now, target_id),
+                        (next_label, next_server_device_id, now, target_id),
                     ).fetchone()
                     existing = RemotePeerTarget(**updated_row)
-                if request.has_explicit_label and next_instance_id and siblings:
+                if request.has_explicit_label and next_server_device_id and siblings:
                     conn.execute(
-                        "UPDATE remote_peer_targets SET label=?, updated_at=? WHERE instance_id=?",
-                        (request.label, now, next_instance_id),
+                        "UPDATE remote_peer_targets SET label=?, updated_at=? "
+                        "WHERE server_device_id=?",
+                        (request.label, now, next_server_device_id),
                     )
                     refreshed = conn.execute(
                         "SELECT * FROM remote_peer_targets WHERE target_id=?", (target_id,)
@@ -614,12 +851,12 @@ class SqliteRemoteAccessStore:
                 [
                     RemotePeerTarget(**row)
                     for row in conn.execute(
-                        "SELECT * FROM remote_peer_targets WHERE instance_id=? "
+                        "SELECT * FROM remote_peer_targets WHERE server_device_id=? "
                         "ORDER BY created_at, target_id",
-                        (effective_instance_id,),
+                        (effective_server_device_id,),
                     )
                 ]
-                if effective_instance_id
+                if effective_server_device_id
                 else []
             )
             inherited_label = resolve_existing_device_label(siblings)
@@ -633,23 +870,23 @@ class SqliteRemoteAccessStore:
                 initial_label = request.label
             created_row = conn.execute(
                 """INSERT INTO remote_peer_targets
-                   (target_id, label, mode, base_url, instance_id, created_at, updated_at)
+                   (target_id, label, mode, base_url, server_device_id, created_at, updated_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *""",
                 (
                     uuid4().hex,
                     initial_label,
                     request.mode,
                     request.base_url,
-                    effective_instance_id,
+                    effective_server_device_id,
                     now,
                     now,
                 ),
             ).fetchone()
             created = RemotePeerTarget(**created_row)
-            if request.has_explicit_label and effective_instance_id and siblings:
+            if request.has_explicit_label and effective_server_device_id and siblings:
                 conn.execute(
-                    "UPDATE remote_peer_targets SET label=?, updated_at=? WHERE instance_id=?",
-                    (request.label, now, effective_instance_id),
+                    "UPDATE remote_peer_targets SET label=?, updated_at=? WHERE server_device_id=?",
+                    (request.label, now, effective_server_device_id),
                 )
                 refreshed = conn.execute(
                     "SELECT * FROM remote_peer_targets WHERE target_id=?", (created.target_id,)
@@ -668,10 +905,10 @@ class SqliteRemoteAccessStore:
             if row is None:
                 raise PeerError(404, "peer_not_found")
             target = RemotePeerTarget(**row)
-            if target.instance_id:
+            if target.server_device_id:
                 conn.execute(
-                    "UPDATE remote_peer_targets SET label=?, updated_at=? WHERE instance_id=?",
-                    (label, now, target.instance_id),
+                    "UPDATE remote_peer_targets SET label=?, updated_at=? WHERE server_device_id=?",
+                    (label, now, target.server_device_id),
                 )
         return target
 
@@ -679,16 +916,17 @@ class SqliteRemoteAccessStore:
         with self._write() as conn:
             if scope == "device":
                 target_row = conn.execute(
-                    "SELECT instance_id FROM remote_peer_targets WHERE target_id=?",
+                    "SELECT server_device_id FROM remote_peer_targets WHERE target_id=?",
                     (target_id,),
                 ).fetchone()
                 if target_row is None:
                     raise PeerError(404, "peer_not_found")
-                instance_id = str(target_row["instance_id"] or "")
-                if instance_id:
+                server_device_id = str(target_row["server_device_id"] or "")
+                if server_device_id:
                     rows = conn.execute(
-                        "DELETE FROM remote_peer_targets WHERE instance_id=? RETURNING target_id",
-                        (instance_id,),
+                        "DELETE FROM remote_peer_targets WHERE server_device_id=? "
+                        "RETURNING target_id",
+                        (server_device_id,),
                     ).fetchall()
                     return [str(row["target_id"]) for row in rows]
             cursor = conn.execute("DELETE FROM remote_peer_targets WHERE target_id=?", (target_id,))
@@ -699,7 +937,7 @@ class SqliteRemoteAccessStore:
     def save_peer_access(
         self,
         previous: RemotePeerTarget,
-        instance_id: str,
+        server_device_id: str,
         status: PeerStatus,
         grant_id: str | None,
         token: str | None,
@@ -710,14 +948,14 @@ class SqliteRemoteAccessStore:
         with self._write() as conn:
             row = conn.execute(
                 """UPDATE remote_peer_targets
-                   SET label=COALESCE(?,label), instance_id=?, status=?, grant_id=?,
+                   SET label=COALESCE(?,label), server_device_id=?, status=?, grant_id=?,
                        grant_token=?, updated_at=?, last_used_at=COALESCE(?,last_used_at)
                    WHERE target_id=? AND grant_token IS ? AND grant_id IS ? AND status=?
-                       AND instance_id IN ('',?)
+                       AND server_device_id IN ('',?)
                    RETURNING *""",
                 (
                     label,
-                    instance_id,
+                    server_device_id,
                     status,
                     grant_id,
                     token,
@@ -727,7 +965,7 @@ class SqliteRemoteAccessStore:
                     previous.grant_token,
                     previous.grant_id,
                     previous.status,
-                    instance_id,
+                    server_device_id,
                 ),
             ).fetchone()
             if row is None:

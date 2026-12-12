@@ -97,3 +97,75 @@ def test_decode_rejects_invalid_headers_and_payloads() -> None:
     )
     with pytest.raises(protocol.ProtocolError, match="Invalid JSON"):
         protocol.decode_json_payload(bad_json_frame)
+
+
+def test_device_auth_frames_16_to_19_round_trip() -> None:
+    assert int(protocol.FrameType.DEVICE_AUTH_CHALLENGE) == 16
+    assert int(protocol.FrameType.DEVICE_AUTH_CHALLENGE_RESULT) == 17
+    assert int(protocol.FrameType.DEVICE_AUTH_EXCHANGE) == 18
+    assert int(protocol.FrameType.DEVICE_AUTH_EXCHANGE_RESULT) == 19
+
+    challenge_ok = protocol.decode_frame(
+        protocol.build_device_auth_challenge_result(
+            request_id="req_1",
+            ok=True,
+            challenge_id="chl_123",
+            nonce="nonce_abc",
+            server_device_id="pc-home-01",
+            expires_at="2026-12-12T12:00:30Z",
+        )
+    )
+    assert challenge_ok.frame_type == protocol.FrameType.DEVICE_AUTH_CHALLENGE_RESULT
+    assert challenge_ok.is_control and challenge_ok.is_fin
+    assert protocol.decode_json_payload(challenge_ok) == {
+        "requestId": "req_1",
+        "ok": True,
+        "challengeId": "chl_123",
+        "nonce": "nonce_abc",
+        "serverDeviceId": "pc-home-01",
+        "expiresAt": "2026-12-12T12:00:30Z",
+    }
+
+    challenge_err = protocol.decode_frame(
+        protocol.build_device_auth_challenge_result(
+            request_id="req_2",
+            ok=False,
+            error_code="device_not_trusted",
+        )
+    )
+    assert protocol.decode_json_payload(challenge_err) == {
+        "requestId": "req_2",
+        "ok": False,
+        "errorCode": "device_not_trusted",
+    }
+
+    exchange_ok = protocol.decode_frame(
+        protocol.build_device_auth_exchange_result(
+            request_id="req_3",
+            ok=True,
+            grant_id="grant_1",
+            device_token="tok_xyz",
+            server_device_id="pc-home-01",
+        )
+    )
+    assert exchange_ok.frame_type == protocol.FrameType.DEVICE_AUTH_EXCHANGE_RESULT
+    assert protocol.decode_json_payload(exchange_ok) == {
+        "requestId": "req_3",
+        "ok": True,
+        "grantId": "grant_1",
+        "deviceToken": "tok_xyz",
+        "serverDeviceId": "pc-home-01",
+    }
+
+    exchange_err = protocol.decode_frame(
+        protocol.build_device_auth_exchange_result(
+            request_id="req_4",
+            ok=False,
+            error_code="auth_challenge_expired",
+        )
+    )
+    assert protocol.decode_json_payload(exchange_err) == {
+        "requestId": "req_4",
+        "ok": False,
+        "errorCode": "auth_challenge_expired",
+    }

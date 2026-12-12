@@ -32,14 +32,14 @@ def test_store_concurrent_reads_and_writes_are_thread_safe(tmp_path: Path) -> No
                 token_digest = hash_token(f"tok_{idx}_{step}")
                 store.create_grant(
                     grant_id=grant_id,
-                    instance_id="pc-home-01",
+                    server_device_id="pc-home-01",
                     device_label=f"Device {idx}",
                     fingerprint=f"fp-{idx}",
                     token_hash=token_digest,
                     created_at=now + timedelta(seconds=step),
                 )
                 verified = store.verify_grant_token(
-                    instance_id="pc-home-01",
+                    server_device_id="pc-home-01",
                     token_hash=token_digest,
                     now=now + timedelta(seconds=step + 1),
                     last_seen_throttle_seconds=0.0,
@@ -76,13 +76,13 @@ def test_pairing_approval_race_allows_single_winner(tmp_path: Path) -> None:
         service.save_config(
             SaveRemoteConfigRequest(
                 gate_url="https://conflua.example.com",
-                instance_id="pc-home-01",
+                server_device_id="pc-home-01",
                 enabled=True,
             )
         )
         pending = PendingPairing(
             request_id="pair_ok",
-            instance_id="pc-home-01",
+            server_device_id="pc-home-01",
             device_label="iPhone Safari",
             fingerprint="fp-1",
             confirm_code="654321",
@@ -118,7 +118,7 @@ def test_pairing_approval_race_allows_single_winner(tmp_path: Path) -> None:
         assert approved.grant is not None
         assert approved.device_token is not None
         assert store.verify_grant_token(
-            instance_id="pc-home-01",
+            server_device_id="pc-home-01",
             token_hash=hash_token(approved.device_token),
             now=current,
             last_seen_throttle_seconds=60.0,

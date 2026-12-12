@@ -25,9 +25,10 @@ from conflua.application.dto.remote_peers import PeerError
 from conflua.application.remote_access.peer_service import RemotePeerService
 from conflua.application.remote_access.service import (
     RemoteAccessService,
-    generate_instance_id,
-    generate_instance_secret,
+    generate_device_secret,
+    generate_server_device_id,
 )
+from conflua.bootstrap.paths import user_data_root
 from conflua.bootstrap.preferences import resolve_preferences_path
 from conflua.bootstrap.settings import Settings
 from conflua.infrastructure.preferences.dependencies import (
@@ -37,12 +38,14 @@ from conflua.infrastructure.preferences.dependencies import (
 from conflua.infrastructure.remote_access.dependencies import (
     ASGIApp,
     ConnectFn,
+    DeviceIdentityStore,
     LanAccessListener,
     LanInterface,
     LanPairingBroker,
     RemoteAccessTunnelClient,
     SqliteRemoteAccessStore,
     active_lan_interfaces,
+    create_device_identity_store,
     create_lan_access_runtime,
     create_remote_access_service,
     create_remote_access_store,
@@ -62,9 +65,10 @@ def mount_remote_peers(app: FastAPI, user_root: Path) -> None:
     @asynccontextmanager
     async def lifespan(server: FastAPI) -> AsyncIterator[None]:
         store = await asyncio.to_thread(create_remote_access_store, user_root / "remote_access.db")
+        device_identity = create_device_identity_store(user_root / "device.json")
         client = create_remote_peer_client()
         try:
-            peers = RemotePeerService(store, client)
+            peers = RemotePeerService(store, client, device_identity=device_identity)
             server.state.remote_peers = peers
             proxy = create_remote_peer_proxy(peers)
             server.state.remote_proxy = proxy
@@ -100,7 +104,7 @@ def _serialize_pending(item: PendingPairing) -> dict[str, Any]:
     return {
         "requestId": item.request_id,
         "accessMode": item.access_mode,
-        "instanceId": item.instance_id,
+        "serverDeviceId": item.server_device_id,
         "deviceLabel": item.device_label,
         "fingerprint": item.fingerprint,
         "confirmCode": item.confirm_code,
@@ -113,7 +117,8 @@ def _serialize_grant(grant: DeviceGrant) -> dict[str, Any]:
     return {
         "grantId": grant.grant_id,
         "accessMode": grant.access_mode,
-        "instanceId": grant.instance_id,
+        "serverDeviceId": grant.server_device_id,
+        "clientDeviceId": grant.client_device_id,
         "deviceLabel": grant.device_label,
         "fingerprint": grant.fingerprint,
         "createdAt": _format_dt(grant.created_at),
@@ -160,8 +165,8 @@ def snapshot_to_bridge_dict(
         "config": {
             "enabled": snapshot.config.enabled,
             "gateUrl": snapshot.config.gate_url,
-            "instanceId": snapshot.config.instance_id,
-            "hasInstanceSecret": snapshot.config.has_instance_secret,
+            "serverDeviceId": snapshot.config.server_device_id,
+            "hasDeviceSecret": snapshot.config.has_device_secret,
             "pairingUrl": snapshot.config.pairing_url or None,
         },
         "gateways": [
@@ -266,22 +271,22 @@ class DesktopRemoteAccessBridge:
         if not isinstance(payload, dict):
             raise ValueError("Remote access configuration payload must be an object")
         gate_url = payload.get("gateUrl")
-        instance_id = payload.get("instanceId")
-        instance_secret = payload.get("instanceSecret")
+        server_device_id = payload.get("serverDeviceId")
+        device_secret = payload.get("deviceSecret")
         enabled = payload.get("enabled")
         if not isinstance(gate_url, str):
             raise ValueError("gateUrl must be a string")
-        if instance_id is not None and not isinstance(instance_id, str):
-            raise ValueError("instanceId must be a string when provided")
-        if instance_secret is not None and not isinstance(instance_secret, str):
-            raise ValueError("instanceSecret must be a string when provided")
+        if server_device_id is not None and not isinstance(server_device_id, str):
+            raise ValueError("serverDeviceId must be a string when provided")
+        if device_secret is not None and not isinstance(device_secret, str):
+            raise ValueError("deviceSecret must be a string when provided")
         if enabled is not None and not isinstance(enabled, bool):
             raise ValueError("enabled must be a boolean when provided")
         snapshot = self._service.save_config(
             SaveRemoteConfigRequest(
                 gate_url=gate_url,
-                instance_id=instance_id,
-                instance_secret=instance_secret,
+                server_device_id=server_device_id,
+                device_secret=device_secret,
                 enabled=enabled,
             )
         )
@@ -422,6 +427,14 @@ async def _noop_asgi_app(
     raise RuntimeError("Local FastAPI ASGI app is unavailable")
 
 
+def resolve_device_identity_path(settings: Settings, *, user_root: Path | None = None) -> Path:
+    if user_root is not None:
+        return user_root / "device.json"
+    if settings.profile == "dev":
+        return settings.data.directory / "device.json"
+    return user_data_root() / "device.json"
+
+
 def create_desktop_remote_access(
     *,
     app: ASGIApp | None,
@@ -430,13 +443,21 @@ def create_desktop_remote_access(
     settings: Settings,
     db_path: Path | None = None,
     preferences_store: FilePreferencesStore | None = None,
+    device_identity_store: DeviceIdentityStore | None = None,
     connect_fn: ConnectFn | None = None,
 ) -> DesktopRemoteAccessRuntime:
     resolved_db = (db_path or (user_root / "remote_access.db")).resolve()
     resolved_prefs = preferences_store or create_preferences_store(
         resolve_preferences_path(settings, user_root=user_root)
     )
-    store = create_remote_access_store(resolved_db, preferences_store=resolved_prefs)
+    resolved_device_identity = device_identity_store or create_device_identity_store(
+        resolve_device_identity_path(settings, user_root=user_root),
+    )
+    store = create_remote_access_store(
+        resolved_db,
+        preferences_store=resolved_prefs,
+        device_identity_store=resolved_device_identity,
+    )
     app_config = settings.to_app_config()
     service = create_remote_access_service(
         store,
@@ -451,36 +472,36 @@ def create_desktop_remote_access(
 
     existing = store.get_config()
     seed = settings.remote_access
-    seed_secret = seed.instance_secret.get_secret_value().strip() if seed.instance_secret else ""
+    seed_secret = seed.device_secret.get_secret_value().strip() if seed.device_secret else ""
 
     has_existing_identity = bool(
-        existing.gate_url or existing.instance_id or existing.has_instance_secret
+        existing.gate_url or existing.server_device_id or existing.has_device_secret
     )
     gate_url = existing.gate_url or ("" if existing.gateways else seed.gate_url)
-    instance_id = existing.instance_id or seed.instance_id
-    instance_secret = existing.instance_secret or seed_secret
+    server_device_id = existing.server_device_id or seed.server_device_id
+    device_secret = existing.device_secret or seed_secret
     enabled = existing.enabled if has_existing_identity else bool(seed.enabled)
 
     needs_persist = False
-    if not instance_id:
-        instance_id = generate_instance_id()
+    if not server_device_id:
+        server_device_id = generate_server_device_id()
         needs_persist = True
-    if not instance_secret:
-        instance_secret = generate_instance_secret()
+    if not device_secret:
+        device_secret = generate_device_secret()
         needs_persist = True
     if (
         needs_persist
         or gate_url != existing.gate_url
-        or instance_id != existing.instance_id
-        or instance_secret != existing.instance_secret
+        or server_device_id != existing.server_device_id
+        or device_secret != existing.device_secret
         or enabled != existing.enabled
     ):
-        can_enable = bool(enabled and gate_url and instance_id and instance_secret)
+        can_enable = bool(enabled and gate_url and server_device_id and device_secret)
         store.save_config(
             enabled=can_enable,
             gate_url=gate_url,
-            instance_id=instance_id,
-            instance_secret=instance_secret,
+            server_device_id=server_device_id,
+            device_secret=device_secret,
             updated_at=datetime.now(UTC),
         )
     if existing.lan_enabled and not existing.lan_host:
@@ -488,7 +509,7 @@ def create_desktop_remote_access(
             enabled=False,
             port=existing.lan_port,
             host="",
-            instance_id=instance_id,
+            server_device_id=server_device_id,
             updated_at=datetime.now(UTC),
         )
 

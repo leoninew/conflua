@@ -36,6 +36,10 @@ class FrameType(IntEnum):
     GRANT_REVOKED_ACK = 13
     ACCESS_CHECK = 14
     ACCESS_RESULT = 15
+    DEVICE_AUTH_CHALLENGE = 16
+    DEVICE_AUTH_CHALLENGE_RESULT = 17
+    DEVICE_AUTH_EXCHANGE = 18
+    DEVICE_AUTH_EXCHANGE_RESULT = 19
     HTTP_REQ_HEAD = 20
     HTTP_REQ_BODY = 21
     HTTP_RESP_HEAD = 22
@@ -133,11 +137,11 @@ def decode_json_payload(frame: Frame) -> dict[str, Any]:
     return parsed
 
 
-def build_auth_hello(*, instance_id: str, instance_secret: str) -> bytes:
+def build_auth_hello(*, server_device_id: str, device_secret: str) -> bytes:
     return encode_frame(
         FrameType.AUTH_HELLO,
         0,
-        {"instanceId": instance_id, "instanceSecret": instance_secret},
+        {"serverDeviceId": server_device_id, "deviceSecret": device_secret},
         flags=FLAG_FIN,
     )
 
@@ -184,6 +188,59 @@ def build_access_result(
     if authorized and grant_id:
         body["grantId"] = grant_id
     return encode_frame(FrameType.ACCESS_RESULT, 0, body, flags=FLAG_FIN)
+
+
+def build_device_auth_challenge_result(
+    *,
+    request_id: str,
+    ok: bool,
+    error_code: str | None = None,
+    challenge_id: str | None = None,
+    nonce: str | None = None,
+    server_device_id: str | None = None,
+    expires_at: str | None = None,
+) -> bytes:
+    body: dict[str, Any] = {
+        "requestId": request_id,
+        "ok": ok,
+    }
+    if ok:
+        if challenge_id:
+            body["challengeId"] = challenge_id
+        if nonce:
+            body["nonce"] = nonce
+        if server_device_id:
+            body["serverDeviceId"] = server_device_id
+        if expires_at:
+            body["expiresAt"] = expires_at
+    elif error_code:
+        body["errorCode"] = error_code
+    return encode_frame(FrameType.DEVICE_AUTH_CHALLENGE_RESULT, 0, body, flags=FLAG_FIN)
+
+
+def build_device_auth_exchange_result(
+    *,
+    request_id: str,
+    ok: bool,
+    error_code: str | None = None,
+    grant_id: str | None = None,
+    device_token: str | None = None,
+    server_device_id: str | None = None,
+) -> bytes:
+    body: dict[str, Any] = {
+        "requestId": request_id,
+        "ok": ok,
+    }
+    if ok:
+        if grant_id:
+            body["grantId"] = grant_id
+        if device_token:
+            body["deviceToken"] = device_token
+        if server_device_id:
+            body["serverDeviceId"] = server_device_id
+    elif error_code:
+        body["errorCode"] = error_code
+    return encode_frame(FrameType.DEVICE_AUTH_EXCHANGE_RESULT, 0, body, flags=FLAG_FIN)
 
 
 def build_http_resp_head(

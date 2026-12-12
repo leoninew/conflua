@@ -7,39 +7,42 @@ from pytest import MonkeyPatch
 
 from conflua.application.remote_access.service import hash_token
 from conflua.infrastructure.remote_access import store as store_module
+from conflua.infrastructure.remote_access.device_identity import DeviceIdentityStore
 from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 
 
-def test_legacy_grant_migration_is_idempotent_and_preserves_token(tmp_path: Path) -> None:
+def test_store_reads_identity_from_device_json_and_isolates_access_modes(tmp_path: Path) -> None:
     db_path = tmp_path / "remote_access.db"
-    conn = sqlite3.connect(db_path)
-    conn.executescript("""
-        CREATE TABLE remote_device_grants (
-            grant_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL, device_label TEXT NOT NULL,
-            fingerprint TEXT NOT NULL, token_hash TEXT NOT NULL, created_at TEXT NOT NULL,
-            first_used_at TEXT, last_seen_at TEXT, revoked_at TEXT
-        );
-        INSERT INTO remote_device_grants VALUES
-            ('old', 'home', 'phone', 'fp', 'digest', '2026-01-01', NULL, NULL, NULL);
-    """)
-    conn.close()
-    (tmp_path / "preferences.json").write_text(
-        '{"remoteAccess":{"instanceId":"home","gateUrl":"https://legacy.example/"}}'
+    DeviceIdentityStore(tmp_path / "device.json").ensure_identity(
+        device_id="home", device_secret="sec_home_value_123456"
     )
-    for _ in range(2):
+    (tmp_path / "preferences.json").write_text(
+        '{"remoteAccess":{"gateUrl":"https://gate.example/"}}'
+    )
+    for idx in range(2):
         store = SqliteRemoteAccessStore(db_path)
         try:
+            if idx == 0:
+                store.create_grant(
+                    grant_id="grant_gate",
+                    server_device_id="home",
+                    device_label="phone",
+                    fingerprint="fp",
+                    token_hash="digest",
+                    created_at=datetime(2026, 1, 1, tzinfo=UTC),
+                )
             config = store.get_config()
             assert (config.lan_enabled, config.lan_port, config.lan_host) == (False, 9082, "")
-            assert config.instance_id == "home"
-            assert config.gate_url == "https://legacy.example/"
+            assert config.server_device_id == "home"
+            assert config.device_secret == "sec_home_value_123456"
+            assert config.gate_url == "https://gate.example/"
             assert len(config.gateways) == 1
-            assert config.gateways[0].url == "https://legacy.example"
-            assert config.gateways[0].label == "legacy.example"
+            assert config.gateways[0].url == "https://gate.example"
+            assert config.gateways[0].label == "gate.example"
             assert config.gateways[0].id == store.get_config().gateways[0].id
             assert store.list_grants()[0].access_mode == "gate"
             assert store.verify_grant_token(
-                instance_id="home",
+                server_device_id="home",
                 token_hash="digest",
                 access_mode="gate",
                 now=datetime.now(UTC),
@@ -47,7 +50,7 @@ def test_legacy_grant_migration_is_idempotent_and_preserves_token(tmp_path: Path
             )
             assert (
                 store.verify_grant_token(
-                    instance_id="home",
+                    server_device_id="home",
                     token_hash="digest",
                     access_mode="lan",
                     now=datetime.now(UTC),
@@ -91,13 +94,13 @@ def test_store_never_persists_plaintext_device_token_and_handles_throttled_verif
         store.save_config(
             enabled=True,
             gate_url="https://gate.example",
-            instance_id="pc-home-01",
-            instance_secret="sec_secret_value",
+            server_device_id="pc-home-01",
+            device_secret="sec_secret_value",
             updated_at=t0,
         )
         created = store.create_grant(
             grant_id="grant_1",
-            instance_id="pc-home-01",
+            server_device_id="pc-home-01",
             device_label="iPhone Safari",
             fingerprint="fp-1",
             token_hash=token_digest,
@@ -120,7 +123,7 @@ def test_store_never_persists_plaintext_device_token_and_handles_throttled_verif
         # Wrong token returns None
         assert (
             store.verify_grant_token(
-                instance_id="pc-home-01",
+                server_device_id="pc-home-01",
                 token_hash=hash_token("wrong"),
                 now=t0,
                 last_seen_throttle_seconds=60.0,
@@ -131,7 +134,7 @@ def test_store_never_persists_plaintext_device_token_and_handles_throttled_verif
         # First valid verify populates first_used_at and last_seen_at
         t1 = t0 + timedelta(seconds=5)
         verified_1 = store.verify_grant_token(
-            instance_id="pc-home-01",
+            server_device_id="pc-home-01",
             token_hash=token_digest,
             now=t1,
             last_seen_throttle_seconds=60.0,
@@ -143,7 +146,7 @@ def test_store_never_persists_plaintext_device_token_and_handles_throttled_verif
         # Within throttle window: last_seen_at stays at t1 without extra write
         t2 = t1 + timedelta(seconds=10)
         verified_2 = store.verify_grant_token(
-            instance_id="pc-home-01",
+            server_device_id="pc-home-01",
             token_hash=token_digest,
             now=t2,
             last_seen_throttle_seconds=60.0,
@@ -155,7 +158,7 @@ def test_store_never_persists_plaintext_device_token_and_handles_throttled_verif
         # After throttle window: last_seen_at advances, first_used_at stays at t1
         t3 = t1 + timedelta(seconds=65)
         verified_3 = store.verify_grant_token(
-            instance_id="pc-home-01",
+            server_device_id="pc-home-01",
             token_hash=token_digest,
             now=t3,
             last_seen_throttle_seconds=60.0,
@@ -171,7 +174,7 @@ def test_store_never_persists_plaintext_device_token_and_handles_throttled_verif
         assert store.list_grants("pc-home-01", include_revoked=False) == []
         assert (
             store.verify_grant_token(
-                instance_id="pc-home-01",
+                server_device_id="pc-home-01",
                 token_hash=token_digest,
                 now=t3 + timedelta(seconds=2),
                 last_seen_throttle_seconds=0.0,

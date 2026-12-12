@@ -103,8 +103,8 @@ async def test_tunnel_auth_access_check_http_forwarding_and_live_revocation(tmp_
         service.save_config(
             SaveRemoteConfigRequest(
                 gate_url="https://gate.example",
-                instance_id="pc-home-01",
-                instance_secret="sec_tunnel_secret",
+                server_device_id="pc-home-01",
+                device_secret="sec_tunnel_secret",
                 enabled=True,
             )
         )
@@ -113,15 +113,15 @@ async def test_tunnel_auth_access_check_http_forwarding_and_live_revocation(tmp_
         hello = await socket.pop_from_pc()
         assert hello.frame_type == FrameType.AUTH_HELLO
         assert decode_json_payload(hello) == {
-            "instanceId": "pc-home-01",
-            "instanceSecret": "sec_tunnel_secret",
+            "serverDeviceId": "pc-home-01",
+            "deviceSecret": "sec_tunnel_secret",
         }
 
         await socket.push_from_gate(
             encode_frame(
                 FrameType.AUTH_OK,
                 0,
-                {"instanceId": "pc-home-01", "generation": 1},
+                {"serverDeviceId": "pc-home-01", "generation": 1},
                 flags=FLAG_FIN,
             )
         )
@@ -136,7 +136,7 @@ async def test_tunnel_auth_access_check_http_forwarding_and_live_revocation(tmp_
                 0,
                 {
                     "requestId": "pair_01",
-                    "instanceId": "pc-home-01",
+                    "serverDeviceId": "pc-home-01",
                     "deviceLabel": "iPhone Safari",
                     "fingerprint": "fp-1",
                     "confirmCode": "482917",
@@ -286,8 +286,8 @@ async def test_tunnel_stops_reconnecting_on_auth_error(tmp_path: Path) -> None:
         service.save_config(
             SaveRemoteConfigRequest(
                 gate_url="https://gate.example",
-                instance_id="pc-home-01",
-                instance_secret="bad-secret",
+                server_device_id="pc-home-01",
+                device_secret="bad-secret",
                 enabled=True,
             )
         )
@@ -316,7 +316,7 @@ async def test_tunnel_control_frame_priority_and_heartbeat_timeout(tmp_path: Pat
             encode_frame(
                 FrameType.AUTH_OK,
                 0,
-                {"instanceId": "pc-home-01", "generation": len(sockets)},
+                {"serverDeviceId": "pc-home-01", "generation": len(sockets)},
                 flags=FLAG_FIN,
             )
         )
@@ -338,8 +338,8 @@ async def test_tunnel_control_frame_priority_and_heartbeat_timeout(tmp_path: Pat
         service.save_config(
             SaveRemoteConfigRequest(
                 gate_url="https://gate.example",
-                instance_id="pc-home-01",
-                instance_secret="sec_value",
+                server_device_id="pc-home-01",
+                device_secret="sec_value",
                 enabled=True,
             )
         )
@@ -396,7 +396,7 @@ async def test_tunnel_rapid_disable_then_enable_preserves_connected_state(tmp_pa
             encode_frame(
                 FrameType.AUTH_OK,
                 0,
-                {"instanceId": "pc-home-01", "generation": call_index},
+                {"serverDeviceId": "pc-home-01", "generation": call_index},
                 flags=FLAG_FIN,
             )
         )
@@ -421,8 +421,8 @@ async def test_tunnel_rapid_disable_then_enable_preserves_connected_state(tmp_pa
         service.save_config(
             SaveRemoteConfigRequest(
                 gate_url="https://gate.example",
-                instance_id="pc-home-01",
-                instance_secret="sec_value",
+                server_device_id="pc-home-01",
+                device_secret="sec_value",
                 enabled=True,
             )
         )

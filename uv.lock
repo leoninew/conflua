@@ -278,6 +278,7 @@ source = { editable = "." }
 dependencies = [
     { name = "alembic" },
     { name = "click" },
+    { name = "cryptography" },
     { name = "dynaconf" },
     { name = "fastapi" },
     { name = "mcp" },
@@ -318,6 +319,7 @@ dev = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.14,<2" },
     { name = "click", specifier = ">=8.1,<9" },
+    { name = "cryptography", specifier = ">=44" },
     { name = "dynaconf", specifier = ">=3.3,<4" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "mcp", specifier = ">=2.2,<3" },

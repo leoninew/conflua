@@ -12,6 +12,7 @@ from conflua.application.dto.remote_access import (
     PairingApprovalResult,
     RemoteGateway,
     RemoteInstanceConfig,
+    TrustedDevice,
     TunnelStatus,
 )
 from conflua.application.dto.remote_peers import RemotePeerTarget
@@ -25,8 +26,8 @@ class RemoteAccessStorePort(Protocol):
         *,
         enabled: bool,
         gate_url: str,
-        instance_id: str,
-        instance_secret: str,
+        server_device_id: str,
+        device_secret: str,
         updated_at: datetime,
         gateways: tuple[RemoteGateway, ...] | None = None,
     ) -> RemoteInstanceConfig: ...
@@ -37,31 +38,32 @@ class RemoteAccessStorePort(Protocol):
         gateways: tuple[RemoteGateway, ...],
         gate_url: str | None = None,
         enabled: bool | None = None,
-        instance_id: str | None = None,
-        instance_secret: str | None = None,
+        server_device_id: str | None = None,
+        device_secret: str | None = None,
         updated_at: datetime,
     ) -> RemoteInstanceConfig: ...
 
     def set_enabled(self, enabled: bool, *, updated_at: datetime) -> RemoteInstanceConfig: ...
 
     def save_lan_config(
-        self, *, enabled: bool, port: int, host: str, instance_id: str, updated_at: datetime
+        self, *, enabled: bool, port: int, host: str, server_device_id: str, updated_at: datetime
     ) -> RemoteInstanceConfig: ...
 
     def create_grant(
         self,
         *,
         grant_id: str,
-        instance_id: str,
+        server_device_id: str,
         device_label: str,
         fingerprint: str,
         token_hash: str,
         created_at: datetime,
         access_mode: AccessMode = "gate",
+        client_device_id: str | None = None,
     ) -> DeviceGrant: ...
 
     def list_grants(
-        self, instance_id: str | None = None, *, include_revoked: bool = True
+        self, server_device_id: str | None = None, *, include_revoked: bool = True
     ) -> list[DeviceGrant]: ...
 
     def get_grant(self, grant_id: str) -> DeviceGrant | None: ...
@@ -69,7 +71,7 @@ class RemoteAccessStorePort(Protocol):
     def verify_grant_token(
         self,
         *,
-        instance_id: str,
+        server_device_id: str,
         token_hash: str,
         now: datetime,
         last_seen_throttle_seconds: float,
@@ -77,6 +79,66 @@ class RemoteAccessStorePort(Protocol):
     ) -> DeviceGrant | None: ...
 
     def revoke_grant(self, grant_id: str, *, revoked_at: datetime) -> DeviceGrant | None: ...
+
+    def upsert_trusted_device(
+        self,
+        *,
+        client_device_id: str,
+        server_device_id: str,
+        device_label: str,
+        key_algorithm: str,
+        public_key: str,
+        fingerprint: str,
+        now: datetime,
+    ) -> TrustedDevice: ...
+
+    def get_trusted_device(self, client_device_id: str) -> TrustedDevice | None: ...
+
+    def touch_trusted_device(self, client_device_id: str, *, now: datetime) -> None: ...
+
+    def list_trusted_devices(
+        self, server_device_id: str | None = None, *, include_revoked: bool = True
+    ) -> list[TrustedDevice]: ...
+
+    def revoke_trusted_device(
+        self,
+        client_device_id: str,
+        *,
+        server_device_id: str | None = None,
+        revoked_at: datetime,
+    ) -> tuple[TrustedDevice | None, list[DeviceGrant]]: ...
+
+
+class DeviceIdentityPort(Protocol):
+    @property
+    def device_id(self) -> str: ...
+
+    @property
+    def key_algorithm(self) -> str: ...
+
+    @property
+    def public_key(self) -> str: ...
+
+    def sign_pairing_proof(
+        self,
+        *,
+        server_device_id: str,
+        access_mode: AccessMode,
+        issued_at: str | None = None,
+    ) -> tuple[str, str]: ...
+
+    def sign_auth_challenge(
+        self,
+        *,
+        challenge_id: str,
+        nonce: str,
+        server_device_id: str,
+        access_mode: AccessMode,
+    ) -> str: ...
+
+
+class DeviceIdentityStorePort(Protocol):
+    def get_or_create(self, *, hostname: str | None = None) -> DeviceIdentityPort: ...
 
 
 class LanListenerPort(Protocol):

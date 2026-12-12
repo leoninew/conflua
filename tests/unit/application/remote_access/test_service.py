@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from conflua.application.dto.remote_access import (
-    INSTANCE_ID_PATTERN,
+    SERVER_DEVICE_ID_PATTERN,
     AddGatewayRequest,
     PairingApprovalResult,
     PendingPairing,
@@ -28,7 +28,7 @@ from conflua.application.errors.remote_access import (
 from conflua.application.remote_access.service import (
     MAX_PAIRING_TTL,
     RemoteAccessService,
-    generate_instance_id,
+    generate_server_device_id,
     hash_token,
 )
 from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
@@ -68,61 +68,61 @@ def test_save_config_accepts_https_and_loopback_http(tmp_path: Path, gate_url: s
         snapshot = service.save_config(
             SaveRemoteConfigRequest(
                 gate_url=gate_url,
-                instance_id="pc-home-01",
-                instance_secret="sec_value_1234",
+                server_device_id="pc-home-01",
+                device_secret="sec_value_1234",
                 enabled=True,
             )
         )
         assert snapshot.config.enabled is True
-        assert snapshot.config.has_instance_secret is True
+        assert snapshot.config.has_device_secret is True
         assert (
-            snapshot.config.pairing_url == f"{gate_url.rstrip('/')}/remote/pair?instance=pc-home-01"
+            snapshot.config.pairing_url == f"{gate_url.rstrip('/')}/remote/pair?device=pc-home-01"
         )
         tunnel.apply_config.assert_called_once()
         # Secrets must never appear in repr()
         assert "sec_value_1234" not in repr(snapshot.config)
         assert "sec_value_1234" not in repr(snapshot)
 
-        # Updating gate_url on the same instanceId with blank secret preserves existing secret
+        # Updating gate_url on the same serverDeviceId with blank secret preserves existing secret
         updated = service.save_config(
             SaveRemoteConfigRequest(
                 gate_url="https://gate2.example",
-                instance_id="pc-home-01",
-                instance_secret="",
+                server_device_id="pc-home-01",
+                device_secret="",
                 enabled=None,
             )
         )
-        assert updated.config.has_instance_secret is True
+        assert updated.config.has_device_secret is True
         assert updated.config.enabled is True
-        assert store.get_config().instance_secret == "sec_value_1234"
+        assert store.get_config().device_secret == "sec_value_1234"
 
-        # Changing instanceId without providing a new secret rotates to a fresh secret
+        # Changing serverDeviceId without providing a new secret rotates to a fresh secret
         rotated = service.save_config(
             SaveRemoteConfigRequest(
                 gate_url="https://gate2.example",
-                instance_id="pc-work-02",
-                instance_secret="",
+                server_device_id="pc-work-02",
+                device_secret="",
                 enabled=True,
             )
         )
-        assert rotated.config.instance_id == "pc-work-02"
-        assert rotated.config.has_instance_secret is True
-        assert store.get_config().instance_secret != "sec_value_1234"
-        assert len(store.get_config().instance_secret) >= 32
+        assert rotated.config.server_device_id == "pc-work-02"
+        assert rotated.config.has_device_secret is True
+        assert store.get_config().device_secret != "sec_value_1234"
+        assert len(store.get_config().device_secret) >= 32
 
-        # Saving with gateUrl alone keeps existing instanceId & secret and auto-enables
+        # Saving with gateUrl alone keeps existing serverDeviceId & secret and auto-enables
         url_only = service.save_config(SaveRemoteConfigRequest(gate_url="http://192.168.1.20:8443"))
         assert url_only.config.enabled is True
         assert url_only.config.gate_url == "http://192.168.1.20:8443"
-        assert url_only.config.instance_id == "pc-work-02"
-        assert url_only.config.has_instance_secret is True
+        assert url_only.config.server_device_id == "pc-work-02"
+        assert url_only.config.has_device_secret is True
 
-        # Clearing gate_url disables remote access while preserving instanceId, secret, and gateways
+        # Clearing gate_url disables remote access while keeping identity and gateways
         cleared = service.save_config(SaveRemoteConfigRequest(gate_url=""))
         assert cleared.config.enabled is False
         assert cleared.config.gate_url == ""
-        assert cleared.config.instance_id == "pc-work-02"
-        assert cleared.config.has_instance_secret is True
+        assert cleared.config.server_device_id == "pc-work-02"
+        assert cleared.config.has_device_secret is True
         assert [gw.url for gw in cleared.config.gateways] == [
             gate_url.rstrip("/"),
             "https://gate2.example",
@@ -158,8 +158,8 @@ def test_multi_gateway_crud_selection_and_active_protection(tmp_path: Path) -> N
         assert second.label == "Work"
         assert added_second.config.enabled is True
         assert added_second.config.gate_url == "https://gate.work.example:8443"
-        assert INSTANCE_ID_PATTERN.fullmatch(added_second.config.instance_id)
-        assert added_second.config.has_instance_secret is True
+        assert SERVER_DEVICE_ID_PATTERN.fullmatch(added_second.config.server_device_id)
+        assert added_second.config.has_device_secret is True
         assert tunnel.apply_config.call_count == 1
 
         # Active gateway cannot be deleted
@@ -209,7 +209,7 @@ def test_multi_gateway_crud_selection_and_active_protection(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize(
-    ("gate_url", "instance_id"),
+    ("gate_url", "server_device_id"),
     [
         ("not-a-url", "pc-home-01"),
         ("ftp://gate.example.com", "pc-home-01"),
@@ -219,8 +219,8 @@ def test_multi_gateway_crud_selection_and_active_protection(tmp_path: Path) -> N
         ("https://gate.example.com", "bad/id"),
     ],
 )
-def test_save_config_rejects_invalid_gate_url_or_instance_id(
-    tmp_path: Path, gate_url: str, instance_id: str
+def test_save_config_rejects_invalid_gate_url_or_server_device_id(
+    tmp_path: Path, gate_url: str, server_device_id: str
 ) -> None:
     store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
     service = RemoteAccessService(store)
@@ -229,8 +229,8 @@ def test_save_config_rejects_invalid_gate_url_or_instance_id(
             service.save_config(
                 SaveRemoteConfigRequest(
                     gate_url=gate_url,
-                    instance_id=instance_id,
-                    instance_secret="sec_value",
+                    server_device_id=server_device_id,
+                    device_secret="sec_value",
                     enabled=True,
                 )
             )
@@ -249,14 +249,14 @@ def test_pairing_approval_prevents_duplicates_rejects_expired_and_keeps_token_ou
         service.save_config(
             SaveRemoteConfigRequest(
                 gate_url="https://gate.example",
-                instance_id="pc-home-01",
-                instance_secret="sec_value",
+                server_device_id="pc-home-01",
+                device_secret="sec_value",
                 enabled=True,
             )
         )
         pending_ok = PendingPairing(
             request_id="pair_ok",
-            instance_id="pc-home-01",
+            server_device_id="pc-home-01",
             device_label="iPhone Safari",
             fingerprint="fp-1",
             confirm_code="482917",
@@ -265,7 +265,7 @@ def test_pairing_approval_prevents_duplicates_rejects_expired_and_keeps_token_ou
         )
         pending_exp = PendingPairing(
             request_id="pair_exp",
-            instance_id="pc-home-01",
+            server_device_id="pc-home-01",
             device_label="Android Chrome",
             fingerprint="fp-2",
             confirm_code="112233",
@@ -286,7 +286,7 @@ def test_pairing_approval_prevents_duplicates_rejects_expired_and_keeps_token_ou
         assert len(approved.device_token) >= 40
         assert approved.device_token not in repr(approved)
         assert store.verify_grant_token(
-            instance_id="pc-home-01",
+            server_device_id="pc-home-01",
             token_hash=hash_token(approved.device_token),
             now=clock(),
             last_seen_throttle_seconds=60.0,
@@ -315,15 +315,15 @@ def test_online_and_offline_grant_revocation(tmp_path: Path) -> None:
         service.save_config(
             SaveRemoteConfigRequest(
                 gate_url="https://gate.example",
-                instance_id="pc-home-01",
-                instance_secret="sec_value",
+                server_device_id="pc-home-01",
+                device_secret="sec_value",
                 enabled=True,
             )
         )
         service.register_pair_request(
             PendingPairing(
                 request_id="pair_1",
-                instance_id="pc-home-01",
+                server_device_id="pc-home-01",
                 device_label="iPhone",
                 fingerprint="fp-1",
                 confirm_code="123456",
@@ -356,11 +356,11 @@ def test_lan_only_identity_mode_isolation_and_revoke_hook(tmp_path: Path) -> Non
     try:
         config = service.save_lan_config(SaveLanConfigRequest(enabled=True)).config
         assert config.lan_enabled and not config.enabled and not config.gate_url
-        assert INSTANCE_ID_PATTERN.fullmatch(config.instance_id)
-        assert store.get_config().instance_id == config.instance_id
+        assert SERVER_DEVICE_ID_PATTERN.fullmatch(config.server_device_id)
+        assert store.get_config().server_device_id == config.server_device_id
         lan = PendingPairing(
             "lan:1",
-            config.instance_id,
+            config.server_device_id,
             "phone",
             "fp",
             "123456",
@@ -378,25 +378,31 @@ def test_lan_only_identity_mode_isolation_and_revoke_hook(tmp_path: Path) -> Non
         tunnel.send_pair_decision.assert_not_called()
         assert approved.grant and approved.device_token and approved.grant.access_mode == "lan"
         token = approved.device_token
-        assert service.verify_grant_token(config.instance_id, token, access_mode="lan")
+        assert service.verify_grant_token(config.server_device_id, token, access_mode="lan")
         service.save_config(SaveRemoteConfigRequest(gate_url="https://gate.example"))
-        assert service.verify_grant_token(config.instance_id, token, access_mode="gate") is None
+        assert (
+            service.verify_grant_token(config.server_device_id, token, access_mode="gate") is None
+        )
         assert service.register_pair_request(replace(lan, request_id="gate:2", access_mode="gate"))
         service.save_lan_config(SaveLanConfigRequest(enabled=False))
-        assert service.verify_grant_token(config.instance_id, token, access_mode="lan") is None
+        assert service.verify_grant_token(config.server_device_id, token, access_mode="lan") is None
         gate = service.approve_pairing("gate:2")
         assert gate.device_token and gate.grant and gate.grant.access_mode == "gate"
         service.save_lan_config(SaveLanConfigRequest(enabled=True))
         assert (
-            service.verify_grant_token(config.instance_id, gate.device_token, access_mode="lan")
+            service.verify_grant_token(
+                config.server_device_id, gate.device_token, access_mode="lan"
+            )
             is None
         )
         observed = []
         service.set_on_grant_revoked(lambda grant: observed.append(store.get_grant(grant.grant_id)))
         revoked = service.revoke_grant(approved.grant.grant_id)
         assert observed == [revoked] and revoked.status == "revoked"
-        assert service.verify_grant_token(config.instance_id, token, access_mode="lan") is None
-        assert service.verify_grant_token(config.instance_id, gate.device_token, access_mode="gate")
+        assert service.verify_grant_token(config.server_device_id, token, access_mode="lan") is None
+        assert service.verify_grant_token(
+            config.server_device_id, gate.device_token, access_mode="gate"
+        )
         tunnel.revoke_grant_streams.assert_not_called()
     finally:
         store.close()
@@ -413,10 +419,10 @@ def test_start_restores_lan_only_listener_and_persists_missing_identity(tmp_path
     try:
         service.start()
         config = store.get_config()
-        assert INSTANCE_ID_PATTERN.fullmatch(config.instance_id)
+        assert SERVER_DEVICE_ID_PATTERN.fullmatch(config.server_device_id)
         assert config.lan_port == 9876 and config.lan_enabled and not config.enabled
         applied = listener.apply_config.call_args.args[0]
-        assert applied.instance_id == config.instance_id
+        assert applied.server_device_id == config.server_device_id
         service.start()
         assert store.get_config() == config
     finally:
@@ -435,14 +441,14 @@ def test_start_restores_lan_only_listener_and_persists_missing_identity(tmp_path
         (".local", "pc"),
     ],
 )
-def test_generate_instance_id_uses_sanitized_hostname_with_random_suffix(
+def test_generate_server_device_id_uses_sanitized_hostname_with_random_suffix(
     hostname: str, expected_prefix: str
 ) -> None:
-    first = generate_instance_id(hostname)
-    second = generate_instance_id(hostname)
+    first = generate_server_device_id(hostname)
+    second = generate_server_device_id(hostname)
 
-    assert INSTANCE_ID_PATTERN.fullmatch(first) is not None
-    assert INSTANCE_ID_PATTERN.fullmatch(second) is not None
+    assert SERVER_DEVICE_ID_PATTERN.fullmatch(first) is not None
+    assert SERVER_DEVICE_ID_PATTERN.fullmatch(second) is not None
     assert len(first) <= 32
     assert first.startswith(f"{expected_prefix}-")
     suffix = first.removeprefix(f"{expected_prefix}-")
@@ -474,8 +480,8 @@ def test_session_revoked_grants_stay_visible_until_restart_and_clearing_host_dis
         service.save_config(
             SaveRemoteConfigRequest(
                 gate_url="https://gate.example",
-                instance_id="pc-home-01",
-                instance_secret="sec_value",
+                server_device_id="pc-home-01",
+                device_secret="sec_value",
                 enabled=True,
             )
         )
@@ -483,7 +489,7 @@ def test_session_revoked_grants_stay_visible_until_restart_and_clearing_host_dis
             service.register_pair_request(
                 PendingPairing(
                     request_id=f"pair_{idx}",
-                    instance_id="pc-home-01",
+                    server_device_id="pc-home-01",
                     device_label=f"Device {idx}",
                     fingerprint=f"fp-{idx}",
                     confirm_code=f"12345{idx}",
@@ -530,8 +536,8 @@ def test_pairing_request_clamps_ttl_to_three_minutes_and_purges_expired_from_sna
         service.save_config(
             SaveRemoteConfigRequest(
                 gate_url="https://gate.example",
-                instance_id="pc-home-01",
-                instance_secret="sec_value",
+                server_device_id="pc-home-01",
+                device_secret="sec_value",
                 enabled=True,
             )
         )
@@ -540,7 +546,7 @@ def test_pairing_request_clamps_ttl_to_three_minutes_and_purges_expired_from_sna
         # Already expired request is rejected immediately without notifying
         already_expired = PendingPairing(
             request_id="pair_old",
-            instance_id="pc-home-01",
+            server_device_id="pc-home-01",
             device_label="Old Phone",
             fingerprint="fp-old",
             confirm_code="000000",
@@ -554,7 +560,7 @@ def test_pairing_request_clamps_ttl_to_three_minutes_and_purges_expired_from_sna
         # Request exceeding 3 minutes is clamped to now + 180s
         over_ttl = PendingPairing(
             request_id="pair_long",
-            instance_id="pc-home-01",
+            server_device_id="pc-home-01",
             device_label="Long TTL Phone",
             fingerprint="fp-long",
             confirm_code="111111",
@@ -582,7 +588,7 @@ def test_pairing_request_clamps_ttl_to_three_minutes_and_purges_expired_from_sna
         assert service.register_pair_request(
             PendingPairing(
                 request_id="pair_short",
-                instance_id="pc-home-01",
+                server_device_id="pc-home-01",
                 device_label="Short",
                 fingerprint="fp-s",
                 confirm_code="222222",
@@ -593,7 +599,7 @@ def test_pairing_request_clamps_ttl_to_three_minutes_and_purges_expired_from_sna
         assert service.register_pair_request(
             PendingPairing(
                 request_id="pair_valid",
-                instance_id="pc-home-01",
+                server_device_id="pc-home-01",
                 device_label="Valid",
                 fingerprint="fp-v",
                 confirm_code="333333",
@@ -612,7 +618,7 @@ def test_pairing_request_clamps_ttl_to_three_minutes_and_purges_expired_from_sna
         assert service.register_pair_request(
             PendingPairing(
                 request_id="pair_exp_a",
-                instance_id="pc-home-01",
+                server_device_id="pc-home-01",
                 device_label="Exp A",
                 fingerprint="fp-a",
                 confirm_code="444444",
@@ -623,7 +629,7 @@ def test_pairing_request_clamps_ttl_to_three_minutes_and_purges_expired_from_sna
         assert service.register_pair_request(
             PendingPairing(
                 request_id="pair_exp_b",
-                instance_id="pc-home-01",
+                server_device_id="pc-home-01",
                 device_label="Exp B",
                 fingerprint="fp-b",
                 confirm_code="555555",

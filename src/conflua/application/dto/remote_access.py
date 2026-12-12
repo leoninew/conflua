@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from conflua.application.errors.remote_access import InvalidRemoteConfigError
 
-INSTANCE_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{4,32}$")
+SERVER_DEVICE_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{4,32}$")
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 ConnectionStatus = Literal[
@@ -63,11 +63,11 @@ class SaveLanConfigRequest:
             raise InvalidRemoteConfigError("host must be a private IPv4 address or empty")
 
 
-def validate_instance_id(raw: str) -> str:
+def validate_server_device_id(raw: str) -> str:
     value = raw.strip()
-    if not INSTANCE_ID_PATTERN.fullmatch(value):
+    if not SERVER_DEVICE_ID_PATTERN.fullmatch(value):
         raise InvalidRemoteConfigError(
-            "instanceId must be 4-32 characters matching ^[a-zA-Z0-9_-]{4,32}$"
+            "serverDeviceId must be 4-32 characters matching ^[a-zA-Z0-9_-]{4,32}$"
         )
     return value
 
@@ -101,11 +101,11 @@ def ws_tunnel_url(gate_url: str) -> str:
     return urlunsplit((ws_scheme, parsed.netloc, tunnel_path, "", ""))
 
 
-def pairing_url_for(gate_url: str, instance_id: str) -> str:
-    if not gate_url or not instance_id:
+def pairing_url_for(gate_url: str, server_device_id: str) -> str:
+    if not gate_url or not server_device_id:
         return ""
     base = gate_url.rstrip("/")
-    return f"{base}/remote/pair?instance={instance_id}"
+    return f"{base}/remote/pair?device={server_device_id}"
 
 
 def default_gateway_label(url: str) -> str:
@@ -161,8 +161,8 @@ class UpdateGatewayRequest:
 class RemoteInstanceConfig:
     enabled: bool = False
     gate_url: str = ""
-    instance_id: str = ""
-    instance_secret: str = field(default="", repr=False)
+    server_device_id: str = ""
+    device_secret: str = field(default="", repr=False)
     updated_at: datetime | None = None
     lan_enabled: bool = False
     lan_port: int = 9082
@@ -177,26 +177,26 @@ class RemoteInstanceConfig:
         return self.lan_enabled if mode == "lan" else self.enabled
 
     @property
-    def has_instance_secret(self) -> bool:
-        return bool(self.instance_secret)
+    def has_device_secret(self) -> bool:
+        return bool(self.device_secret)
 
     @property
     def pairing_url(self) -> str:
-        return pairing_url_for(self.gate_url, self.instance_id)
+        return pairing_url_for(self.gate_url, self.server_device_id)
 
 
 @dataclass(frozen=True)
 class SaveRemoteConfigRequest:
     gate_url: str
-    instance_id: str | None = None
-    instance_secret: str | None = field(default=None, repr=False)
+    server_device_id: str | None = None
+    device_secret: str | None = field(default=None, repr=False)
     enabled: bool | None = None
 
 
 @dataclass(frozen=True)
 class DeviceGrant:
     grant_id: str
-    instance_id: str
+    server_device_id: str
     device_label: str
     fingerprint: str
     created_at: datetime
@@ -204,6 +204,7 @@ class DeviceGrant:
     last_seen_at: datetime | None = None
     revoked_at: datetime | None = None
     access_mode: AccessMode = "gate"
+    client_device_id: str | None = None
 
     @property
     def status(self) -> GrantStatus:
@@ -213,13 +214,43 @@ class DeviceGrant:
 @dataclass(frozen=True)
 class PendingPairing:
     request_id: str
-    instance_id: str
+    server_device_id: str
     device_label: str
     fingerprint: str
     confirm_code: str
     received_at: datetime
     expires_at: datetime
     access_mode: AccessMode = "gate"
+    client_device_id: str | None = None
+    client_key_algorithm: str | None = None
+    client_public_key: str | None = None
+    client_proof: str | None = None
+    client_proof_issued_at: str | None = None
+
+
+@dataclass(frozen=True)
+class TrustedDevice:
+    client_device_id: str
+    server_device_id: str
+    device_label: str
+    key_algorithm: str
+    public_key: str
+    fingerprint: str
+    created_at: datetime
+    last_seen_at: datetime | None = None
+    revoked_at: datetime | None = None
+
+    @property
+    def status(self) -> GrantStatus:
+        return "revoked" if self.revoked_at is not None else "active"
+
+
+@dataclass(frozen=True)
+class DeviceAuthChallenge:
+    challenge_id: str
+    nonce: str
+    server_device_id: str
+    expires_at: datetime
 
 
 @dataclass(frozen=True)

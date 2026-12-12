@@ -11,6 +11,7 @@ from conflua.application.dto.remote_access import SaveLanConfigRequest
 from conflua.application.dto.remote_peers import CreatePeerRequest, PeerError
 from conflua.application.remote_access.peer_service import RemotePeerService
 from conflua.application.remote_access.service import RemoteAccessService
+from conflua.infrastructure.remote_access.device_identity import DeviceIdentityStore
 from conflua.infrastructure.remote_access.lan_gate import (
     LanAccessAsgiGate,
     LanConnectionRegistry,
@@ -32,10 +33,12 @@ def test_lan_approval_claim_access_and_revocation(tmp_path: Path) -> None:
             server.set_on_lan_decision(broker.decide)
             gate = LanAccessAsgiGate(FastAPI(), server, broker, LanConnectionRegistry())
             client = RemotePeerClient(transport=httpx.ASGITransport(app=gate))
-            peers = RemotePeerService(local, client)
+            peers = RemotePeerService(
+                local, client, DeviceIdentityStore(tmp_path / "device_a.json")
+            )
             try:
                 target = await peers.create_target(CreatePeerRequest("lan", "http://pc.local"))
-                assert target.instanceId == server.get_config().instance_id
+                assert target.serverDeviceId == server.get_config().server_device_id
                 custom = await peers.create_target(
                     CreatePeerRequest("lan", "http://pc.local", label="Custom PC")
                 )
@@ -43,7 +46,7 @@ def test_lan_approval_claim_access_and_revocation(tmp_path: Path) -> None:
                 _, custom_view = await peers.check_access(custom.targetId)
                 assert custom_view.label == "Custom PC"
                 ticket = await peers.create_pairing(target.targetId, "PC-A")
-                assert ticket.instanceId == peers.get_target(target.targetId).instance_id
+                assert ticket.serverDeviceId == peers.get_target(target.targetId).server_device_id
                 assert len(ticket.confirmCode) == 6
                 approved = server.approve_pairing(ticket.requestId)
                 status = await peers.get_pairing_status(target.targetId, ticket.requestId)
@@ -73,12 +76,12 @@ def test_gate_cookies_isolated_by_target_and_ticket(tmp_path: Path) -> None:
 
     def reply(request: httpx.Request) -> httpx.Response:
         nonlocal issued
-        instance = request.headers["X-Conflua-Instance"]
+        instance = request.headers["X-Conflua-Device"]
         assert request.headers["Origin"] == "https://gate.example"
         path = request.url.path
         if path.endswith("/access"):
             assert request.headers["cookie"] == f"conflua_grant_{instance}=device-token"
-            return httpx.Response(200, json={"instanceId": instance, "state": "authorized"})
+            return httpx.Response(200, json={"serverDeviceId": instance, "state": "authorized"})
         if path == "/gate/pairing":
             issued += 1
             assert "cookie" not in request.headers
@@ -92,7 +95,7 @@ def test_gate_cookies_isolated_by_target_and_ticket(tmp_path: Path) -> None:
                 headers={
                     "Set-Cookie": f"conflua_grant_{instance}=device-token; Path=/; HttpOnly; Secure"
                 },
-                json={"status": "claimed", "instanceId": instance, "grantId": "g_1"},
+                json={"status": "claimed", "serverDeviceId": instance, "grantId": "g_1"},
             )
         return httpx.Response(
             200,
@@ -101,7 +104,7 @@ def test_gate_cookies_isolated_by_target_and_ticket(tmp_path: Path) -> None:
                 "requestId": seq,
                 "confirmCode": "000009",
                 "status": "pending" if path == "/gate/pairing" else "approved",
-                "instanceId": instance,
+                "serverDeviceId": instance,
                 "expiresAt": (datetime.now(UTC) + timedelta(minutes=2)).isoformat(),
             },
         )
@@ -109,7 +112,7 @@ def test_gate_cookies_isolated_by_target_and_ticket(tmp_path: Path) -> None:
     async def scenario() -> None:
         with closing(SqliteRemoteAccessStore(tmp_path / "remote.db")) as store:
             client = RemotePeerClient(transport=httpx.MockTransport(reply), max_sessions=2)
-            peers = RemotePeerService(store, client)
+            peers = RemotePeerService(store, client, DeviceIdentityStore(tmp_path / "device.json"))
             first, second = [
                 (
                     await peers.create_target(
@@ -143,7 +146,7 @@ def test_redirects_and_expiry(tmp_path: Path) -> None:
             201,
             json={
                 "requestId": "ticket",
-                "instanceId": "peer-1",
+                "serverDeviceId": "peer-1",
                 "status": "pending",
                 "confirmCode": "000001",
                 "expiresAt": (datetime.now(UTC) + timedelta(minutes=2)).isoformat(),
@@ -153,7 +156,10 @@ def test_redirects_and_expiry(tmp_path: Path) -> None:
     async def scenario() -> None:
         with closing(SqliteRemoteAccessStore(tmp_path / "remote.db")) as store:
             client = RemotePeerClient(
-                transport=httpx.MockTransport(reply), session_ttl=0.01, max_sessions=1
+                transport=httpx.MockTransport(reply),
+                session_ttl=0.01,
+                max_sessions=1,
+                device_identity=DeviceIdentityStore(tmp_path / "device.json"),
             )
             target = store.create_peer(CreatePeerRequest("lan", "http://127.0.0.1"))
             assert (await client.check_access(target))[0] == "offline"
@@ -174,7 +180,7 @@ def test_probe_access_uses_mode_and_explicit_short_timeouts(
     recorded_timeouts: list[float] = []
 
     def reply(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"state": "unpaired", "instanceId": "peer-1"})
+        return httpx.Response(200, json={"state": "unpaired", "serverDeviceId": "peer-1"})
 
     orig_timeout = asyncio.timeout
 

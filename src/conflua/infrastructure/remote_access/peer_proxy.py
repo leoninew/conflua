@@ -85,9 +85,9 @@ def peer_url(
         parts = [
             item
             for item in query.split(b"&")
-            if item and unquote_to_bytes(item.partition(b"=")[0]) != b"instance"
+            if item and unquote_to_bytes(item.partition(b"=")[0]) != b"device"
         ]
-        parts.append(b"instance=" + target.instance_id.encode("ascii"))
+        parts.append(b"device=" + target.server_device_id.encode("ascii"))
         query = b"&".join(parts)
     if websocket:
         url = url.copy_with(scheme="wss" if url.scheme == "https" else "ws")
@@ -97,7 +97,9 @@ def peer_url(
 def credential_cookie(target: RemotePeerTarget) -> str:
     if not target.grant_token or target.status != "authorized":
         raise PeerError(401, "grant_missing")
-    name = f"conflua_grant_{target.instance_id}" if target.mode == "gate" else "conflua_lan_grant"
+    name = (
+        f"conflua_grant_{target.server_device_id}" if target.mode == "gate" else "conflua_lan_grant"
+    )
     return f"{name}={target.grant_token}"
 
 
@@ -195,7 +197,7 @@ class RemotePeerProxy:
             ]
         )
         if target.mode == "gate":
-            forwarded.append((b"x-conflua-instance", target.instance_id.encode("ascii")))
+            forwarded.append((b"x-conflua-device", target.server_device_id.encode("ascii")))
         request = httpx.Request(method, url, headers=forwarded, content=content)
         try:
             upstream = await self._http.send(request, stream=True, follow_redirects=False)
@@ -244,7 +246,7 @@ class RemotePeerProxy:
         url = peer_url(target, path, query, websocket=True)
         headers = {"Cookie": credential_cookie(target)}
         if target.mode == "gate":
-            headers["X-Conflua-Instance"] = target.instance_id
+            headers["X-Conflua-Device"] = target.server_device_id
 
         def opener(url: str, *, proxy: Literal[True] | None) -> _PeerSocketConnect:
             return _PeerSocketConnect(

@@ -65,11 +65,11 @@ def test_gate_routing_representation_headers_and_redirect(
         for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
             result = client.request(
                 method,
-                f"/local/remote-proxy/{target.target_id}/api/room?tag=a%2Bb&%69nstance=other&tag=b&instance=x",
+                f"/local/remote-proxy/{target.target_id}/api/room?tag=a%2Bb&%64evice=other&tag=b&device=x",
                 headers={
                     "Cookie": "local=private",
                     "Origin": "http://localhost:9081",
-                    "X-Conflua-Instance": "wrong",
+                    "X-Conflua-Device": "wrong",
                     "Authorization": "Bearer local",
                     "Range": "bytes=1-2",
                 },
@@ -80,15 +80,14 @@ def test_gate_routing_representation_headers_and_redirect(
                 for name in ("location", "set-cookie", "connection", "content-language")
             )
             req = requests[-1]
-            assert str(req.url) == "https://gate.example/api/room?tag=a%2Bb&tag=b&instance=upstream"
+            assert str(req.url) == "https://gate.example/api/room?tag=a%2Bb&tag=b&device=upstream"
             assert req.headers["Cookie"] == "conflua_grant_upstream=test-grant"
             assert (
                 req.headers["Host"] == "gate.example"
                 and req.headers["Origin"] == "https://gate.example"
             )
             assert (
-                req.headers["X-Conflua-Instance"] == "upstream"
-                and "authorization" not in req.headers
+                req.headers["X-Conflua-Device"] == "upstream" and "authorization" not in req.headers
             )
             assert req.headers["Range"] == "bytes=1-2"
     assert len(requests) == 5
@@ -322,11 +321,11 @@ def test_gate_socket_routes_and_retries_direct(
         **options: object,
     ) -> AsyncIterator[object]:
         attempts.append(proxy)
-        assert url == "wss://gate.example/api/channel/one/event/stream?after=1&instance=upstream"
+        assert url == "wss://gate.example/api/channel/one/event/stream?after=1&device=upstream"
         assert origin == "https://gate.example"
         assert additional_headers == {
             "Cookie": "conflua_grant_upstream=test-grant",
-            "X-Conflua-Instance": "upstream",
+            "X-Conflua-Device": "upstream",
         }
         assert "ssl" in options
         if proxy:
@@ -343,7 +342,7 @@ def test_gate_socket_routes_and_retries_direct(
     async def scenario() -> None:
         proxy = RemotePeerProxy(Mock())
         try:
-            async with proxy.socket(target, "channel/one/event/stream", b"instance=other&after=1"):
+            async with proxy.socket(target, "channel/one/event/stream", b"device=other&after=1"):
                 assert attempts == [True, None]
         finally:
             await proxy.aclose()

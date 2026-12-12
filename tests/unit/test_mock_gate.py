@@ -31,9 +31,13 @@ def receive(socket: Any, expected: str) -> tuple[int, int, bytes]:
 
 def authorize(socket: Any) -> None:
     socket.send_bytes(
-        pack("authHello", payload={"instanceId": "pc-test", "instanceSecret": "secret"}, flags=FIN)
+        pack(
+            "authHello",
+            payload={"serverDeviceId": "pc-test", "deviceSecret": "secret"},
+            flags=FIN,
+        )
     )
-    assert json.loads(receive(socket, "authOk")[2])["instanceId"] == "pc-test"
+    assert json.loads(receive(socket, "authOk")[2])["serverDeviceId"] == "pc-test"
 
 
 def test_fixture_frames_and_authentication() -> None:
@@ -49,11 +53,11 @@ def test_fixture_frames_and_authentication() -> None:
 def test_pairing_access_and_http_proxy() -> None:
     gate = MockGate({"pc-test": "secret"}, secure_cookies=False)
     origin = "http://testserver"
-    headers = {"X-Conflua-Instance": "pc-test", "Origin": origin}
+    headers = {"X-Conflua-Device": "pc-test", "Origin": origin}
     with TestClient(gate.app) as client, client.websocket_connect("/tunnel/v1") as socket:
         authorize(socket)
-        result = client.get("/gate/access?instance=pc-test")
-        assert result.json() == {"state": "unpaired", "instanceId": "pc-test"}
+        result = client.get("/gate/access?device=pc-test")
+        assert result.json() == {"state": "unpaired", "serverDeviceId": "pc-test"}
         result = client.post("/gate/pairing", headers=headers, json={"deviceLabel": "Mobile"})
         assert result.status_code == 200
         assert "HttpOnly" in result.headers["set-cookie"]
@@ -83,7 +87,7 @@ def test_pairing_access_and_http_proxy() -> None:
             claim = client.post(f"/gate/pairing/{pair['requestId']}/claim", headers=headers)
             assert claim.json() == {
                 "status": "claimed",
-                "instanceId": "pc-test",
+                "serverDeviceId": "pc-test",
                 "grantId": "grant-a",
             }
             assert (
@@ -108,7 +112,7 @@ def test_pairing_access_and_http_proxy() -> None:
             assert access.result(timeout=3).json()["state"] == "authorized"
             proxied = pool.submit(
                 client.post,
-                "/api/test?instance=pc-test&x=%2f&value=one%20two",
+                "/api/test?device=pc-test&x=%2f&value=one%20two",
                 headers={
                     "Origin": origin,
                     "Authorization": "Bearer ignore",
@@ -146,26 +150,24 @@ def test_invalid_routes_origin_and_offline() -> None:
     gate = MockGate({"pc-test": "secret"}, secure_cookies=False)
     with TestClient(gate.app) as client:
         assert (
-            client.get("/gate/access", headers={"X-Conflua-Instance": "pc-test"}).json()["state"]
+            client.get("/gate/access", headers={"X-Conflua-Device": "pc-test"}).json()["state"]
             == "offline"
         )
-        response = client.get(
-            "/api/test?instance=pc-test", headers={"X-Conflua-Instance": "pc-other"}
-        )
+        response = client.get("/api/test?device=pc-test", headers={"X-Conflua-Device": "pc-other"})
         assert response.status_code == 400
-        assert response.json()["code"] == "invalid_instance_routing"
+        assert response.json()["code"] == "invalid_device_routing"
         assert response.headers["x-request-id"] == response.json()["requestId"]
         assert (
             client.post(
                 "/gate/pairing",
-                headers={"X-Conflua-Instance": "pc-test", "Origin": "http://bad"},
+                headers={"X-Conflua-Device": "pc-test", "Origin": "http://bad"},
                 json={},
             ).status_code
             == 403
         )
-        assert client.get("/api/test?instance=pc-test").json()["code"] == "grant_missing"
+        assert client.get("/api/test?device=pc-test").json()["code"] == "grant_missing"
         client.cookies.set("conflua_grant_pc-test", "token-a")
-        assert client.get("/api/test?instance=pc-test").json()["code"] == "instance_offline"
+        assert client.get("/api/test?device=pc-test").json()["code"] == "device_offline"
 
 
 def test_websocket_proxy_and_revocation() -> None:
@@ -176,7 +178,7 @@ def test_websocket_proxy_and_revocation() -> None:
 
         def run_browser() -> int:
             with client.websocket_connect(
-                "/api/events?instance=pc-test&after=5", headers={"Origin": "http://testserver"}
+                "/api/events?device=pc-test&after=5", headers={"Origin": "http://testserver"}
             ) as browser:
                 browser.send_text("hello")
                 assert browser.receive_text() == "world"
@@ -206,8 +208,8 @@ def test_static_files_and_spa_fallback(tmp_path: Path) -> None:
     with TestClient(MockGate({"pc-test": "secret"}, static_dir=tmp_path).app) as client:
         assert client.get("/static/assets/main.js").text == "asset"
         assert client.get("/remote/pair").text == "app"
-        assert client.get("/static/remote/pair?instance=pc-test").text == "app"
-        assert client.get("/static/channel/0SD1234567890?instance=pc-test").text == "app"
+        assert client.get("/static/remote/pair?device=pc-test").text == "app"
+        assert client.get("/static/channel/0SD1234567890?device=pc-test").text == "app"
         assert client.get("/static/missing.js").status_code == 404
         assert client.get("/static/assets/missing.js").status_code == 404
 
@@ -215,7 +217,7 @@ def test_static_files_and_spa_fallback(tmp_path: Path) -> None:
 def test_pairing_records_are_pruned_after_expiry() -> None:
     gate = MockGate({"pc-test": "secret"}, secure_cookies=False)
     origin = "http://testserver"
-    headers = {"X-Conflua-Instance": "pc-test", "Origin": origin}
+    headers = {"X-Conflua-Device": "pc-test", "Origin": origin}
     with TestClient(gate.app) as client, client.websocket_connect("/tunnel/v1") as socket:
         authorize(socket)
         created = client.post("/gate/pairing", headers=headers, json={"deviceLabel": "Mobile"})
@@ -266,7 +268,10 @@ def test_real_pc_tunnel_pairing_and_revocation(tmp_path: Path) -> None:
         try:
             service.save_config(
                 SaveRemoteConfigRequest(
-                    gate_url=origin, instance_id="pc-test", instance_secret="secret", enabled=True
+                    gate_url=origin,
+                    server_device_id="pc-test",
+                    device_secret="secret",
+                    enabled=True,
                 )
             )
             async with httpx2.AsyncClient(base_url=origin, headers={"Origin": origin}) as client:
@@ -276,7 +281,7 @@ def test_real_pc_tunnel_pairing_and_revocation(tmp_path: Path) -> None:
                     await asyncio.sleep(0.01)
                 assert service.get_snapshot().connection_status == "connected"
                 response = await client.post(
-                    "/gate/pairing?instance=pc-test", json={"deviceLabel": "phone"}
+                    "/gate/pairing?device=pc-test", json={"deviceLabel": "phone"}
                 )
                 assert response.status_code == 200
                 request_id = response.json()["requestId"]
@@ -286,18 +291,18 @@ def test_real_pc_tunnel_pairing_and_revocation(tmp_path: Path) -> None:
                     await asyncio.sleep(0.01)
                 approval = service.approve_pairing(request_id)
                 for _ in range(200):
-                    response = await client.get(f"/gate/pairing/{request_id}?instance=pc-test")
+                    response = await client.get(f"/gate/pairing/{request_id}?device=pc-test")
                     if response.json()["status"] == "approved":
                         break
                     await asyncio.sleep(0.01)
                 assert response.json()["status"] == "approved"
-                response = await client.post(f"/gate/pairing/{request_id}/claim?instance=pc-test")
+                response = await client.post(f"/gate/pairing/{request_id}/claim?device=pc-test")
                 assert response.status_code == 200
                 response = await client.post(
-                    "/api/echo?instance=pc-test&name=value", content=b"hello"
+                    "/api/echo?device=pc-test&name=value", content=b"hello"
                 )
                 assert response.json() == {"body": "hello", "query": "name=value"}
-                async with client.stream("GET", "/api/stream?instance=pc-test") as streamed:
+                async with client.stream("GET", "/api/stream?device=pc-test") as streamed:
                     chunks = streamed.aiter_bytes()
                     assert await asyncio.wait_for(anext(chunks), 2) == b"first"
                     release_stream.set()
@@ -305,7 +310,7 @@ def test_real_pc_tunnel_pairing_and_revocation(tmp_path: Path) -> None:
                 assert approval.grant is not None
                 cookie = client.cookies.get("conflua_grant_pc-test")
                 async with connect(
-                    origin.replace("http://", "ws://") + "/api/events?instance=pc-test",
+                    origin.replace("http://", "ws://") + "/api/events?device=pc-test",
                     origin=Origin(origin),
                     additional_headers={"Cookie": f"conflua_grant_pc-test={cookie}"},
                 ) as browser:
@@ -318,7 +323,7 @@ def test_real_pc_tunnel_pairing_and_revocation(tmp_path: Path) -> None:
                         assert error.rcvd is not None and error.rcvd.code == 4401
                     else:
                         raise AssertionError("Revoked WebSocket remained open")
-                response = await client.get("/api/echo?instance=pc-test")
+                response = await client.get("/api/echo?device=pc-test")
                 assert response.status_code == 401
                 assert response.json()["code"] == "grant_revoked"
         finally:

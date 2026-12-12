@@ -26,6 +26,8 @@ from conflua.application.dto.remote_access import (
     TunnelStatus,
     ws_tunnel_url,
 )
+from conflua.application.errors.remote_access import DeviceAuthError
+from conflua.application.remote_access.device_crypto import format_rfc3339_utc
 from conflua.infrastructure.remote_access.asgi_dispatch import (
     ASGIApp,
     Message,
@@ -46,6 +48,8 @@ from conflua.infrastructure.remote_access.protocol import (
     ProtocolError,
     build_access_result,
     build_auth_hello,
+    build_device_auth_challenge_result,
+    build_device_auth_exchange_result,
     build_grant_revoked,
     build_pair_decision,
     build_ping,
@@ -134,6 +138,13 @@ def _parse_iso_dt(raw: object) -> datetime:
             return parsed.replace(tzinfo=UTC)
         return parsed.astimezone(UTC)
     return datetime.now(UTC)
+
+
+def _opt_str(payload: dict[str, Any], key: str) -> str | None:
+    value = payload.get(key)
+    if value is None or value == "":
+        return None
+    return value if isinstance(value, str) else str(value)
 
 
 @dataclass
@@ -314,7 +325,7 @@ class RemoteAccessTunnelClient:
                 runner.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await runner
-            await self._cancel_all_streams_async(code="instance_offline", reason="Tunnel closing")
+            await self._cancel_all_streams_async(code="device_offline", reason="Tunnel closing")
             ws = self._active_ws
             self._active_ws = None
             if ws is not None:
@@ -359,7 +370,7 @@ class RemoteAccessTunnelClient:
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await previous
                 await self._cancel_all_streams_async(
-                    code="instance_offline", reason="Configuration updated"
+                    code="device_offline", reason="Configuration updated"
                 )
                 ws = self._active_ws
                 self._active_ws = None
@@ -382,7 +393,7 @@ class RemoteAccessTunnelClient:
                     )
                     return
 
-                if not config.gate_url or not config.instance_id or not config.instance_secret:
+                if not config.gate_url or not config.server_device_id or not config.device_secret:
                     self._set_status(
                         "error",
                         last_error="Incomplete remote access configuration",
@@ -476,8 +487,8 @@ class RemoteAccessTunnelClient:
         try:
             await ws.send(
                 build_auth_hello(
-                    instance_id=config.instance_id,
-                    instance_secret=config.instance_secret,
+                    server_device_id=config.server_device_id,
+                    device_secret=config.device_secret,
                 )
             )
             raw_auth = await asyncio.wait_for(ws.recv(), timeout=self._heartbeat_timeout_seconds)
@@ -537,7 +548,7 @@ class RemoteAccessTunnelClient:
                 self._wake_writer = None
                 self._pong_event = None
                 await self._cancel_all_streams_async(
-                    code="instance_offline",
+                    code="device_offline",
                     reason="Tunnel session closed",
                 )
             if (
@@ -614,7 +625,7 @@ class RemoteAccessTunnelClient:
             request_id = str(payload.get("requestId") or "")
             grant_token = str(payload.get("grantToken") or "")
             grant = await asyncio.to_thread(
-                self._service.verify_grant_token, config.instance_id, grant_token
+                self._service.verify_grant_token, config.server_device_id, grant_token
             )
             await self._enqueue_control_async(
                 build_access_result(
@@ -628,15 +639,26 @@ class RemoteAccessTunnelClient:
             payload = decode_json_payload(frame)
             pending = PendingPairing(
                 request_id=str(payload.get("requestId") or ""),
-                instance_id=str(payload.get("instanceId") or config.instance_id),
+                server_device_id=str(payload.get("serverDeviceId") or config.server_device_id),
                 device_label=str(payload.get("deviceLabel") or "Remote Browser"),
                 fingerprint=str(payload.get("fingerprint") or ""),
                 confirm_code=str(payload.get("confirmCode") or ""),
                 received_at=datetime.now(UTC),
                 expires_at=_parse_iso_dt(payload.get("expiresAt")),
+                client_device_id=_opt_str(payload, "clientDeviceId"),
+                client_key_algorithm=_opt_str(payload, "clientKeyAlgorithm"),
+                client_public_key=_opt_str(payload, "clientPublicKey"),
+                client_proof=_opt_str(payload, "clientProof"),
+                client_proof_issued_at=_opt_str(payload, "clientProofIssuedAt"),
             )
             if pending.request_id:
                 self._service.register_pair_request(pending)
+            return
+        if frame.frame_type == FrameType.DEVICE_AUTH_CHALLENGE:
+            await self._handle_device_auth_challenge(frame)
+            return
+        if frame.frame_type == FrameType.DEVICE_AUTH_EXCHANGE:
+            await self._handle_device_auth_exchange(frame)
             return
         if frame.frame_type == FrameType.HTTP_REQ_HEAD:
             await self._open_http_stream(frame, config)
@@ -663,6 +685,95 @@ class RemoteAccessTunnelClient:
         if frame.frame_type == FrameType.STREAM_RESET:
             await self._cancel_stream_async(frame.stream_id, send_reset=False)
 
+    async def _handle_device_auth_challenge(self, frame: Frame) -> None:
+        payload = decode_json_payload(frame)
+        request_id = str(payload.get("requestId") or "")
+        raw_device_id = payload.get("clientDeviceId")
+        raw_mode = payload.get("accessMode")
+        if not request_id or not isinstance(raw_device_id, str) or raw_mode != "gate":
+            await self._enqueue_control_async(
+                build_device_auth_challenge_result(
+                    request_id=request_id,
+                    ok=False,
+                    error_code="invalid_device_auth",
+                )
+            )
+            return
+        try:
+            challenge = await asyncio.to_thread(
+                self._service.issue_device_auth_challenge,
+                client_device_id=raw_device_id,
+                access_mode="gate",
+            )
+        except DeviceAuthError as exc:
+            await self._enqueue_control_async(
+                build_device_auth_challenge_result(
+                    request_id=request_id,
+                    ok=False,
+                    error_code=exc.code,
+                )
+            )
+            return
+        await self._enqueue_control_async(
+            build_device_auth_challenge_result(
+                request_id=request_id,
+                ok=True,
+                challenge_id=challenge.challenge_id,
+                nonce=challenge.nonce,
+                server_device_id=challenge.server_device_id,
+                expires_at=format_rfc3339_utc(challenge.expires_at),
+            )
+        )
+
+    async def _handle_device_auth_exchange(self, frame: Frame) -> None:
+        payload = decode_json_payload(frame)
+        request_id = str(payload.get("requestId") or "")
+        raw_challenge_id = payload.get("challengeId")
+        raw_device_id = payload.get("clientDeviceId")
+        raw_signature = payload.get("signature")
+        raw_mode = payload.get("accessMode")
+        if (
+            not request_id
+            or not isinstance(raw_challenge_id, str)
+            or not isinstance(raw_device_id, str)
+            or not isinstance(raw_signature, str)
+            or raw_mode != "gate"
+        ):
+            await self._enqueue_control_async(
+                build_device_auth_exchange_result(
+                    request_id=request_id,
+                    ok=False,
+                    error_code="invalid_device_auth",
+                )
+            )
+            return
+        try:
+            grant, raw_token = await asyncio.to_thread(
+                self._service.exchange_device_auth,
+                challenge_id=raw_challenge_id,
+                client_device_id=raw_device_id,
+                signature=raw_signature,
+                access_mode="gate",
+            )
+        except DeviceAuthError as exc:
+            await self._enqueue_control_async(
+                build_device_auth_exchange_result(
+                    request_id=request_id,
+                    ok=False,
+                    error_code=exc.code,
+                )
+            )
+            return
+        await self._enqueue_control_async(
+            build_device_auth_exchange_result(
+                request_id=request_id,
+                ok=True,
+                grant_id=grant.grant_id,
+                device_token=raw_token,
+                server_device_id=grant.server_device_id,
+            )
+        )
+
     async def _open_http_stream(self, frame: Frame, config: RemoteInstanceConfig) -> None:
         stream_id = frame.stream_id
         if stream_id <= 0:
@@ -680,7 +791,7 @@ class RemoteAccessTunnelClient:
         payload = decode_json_payload(frame)
         grant_token = str(payload.get("grantToken") or "")
         grant = await asyncio.to_thread(
-            self._service.verify_grant_token, config.instance_id, grant_token
+            self._service.verify_grant_token, config.server_device_id, grant_token
         )
         if grant is None:
             await self._enqueue_data_async(
@@ -763,7 +874,7 @@ class RemoteAccessTunnelClient:
         payload = decode_json_payload(frame)
         grant_token = str(payload.get("grantToken") or "")
         grant = await asyncio.to_thread(
-            self._service.verify_grant_token, config.instance_id, grant_token
+            self._service.verify_grant_token, config.server_device_id, grant_token
         )
         if grant is None:
             await self._enqueue_data_async(

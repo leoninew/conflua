@@ -36,7 +36,7 @@ class _Create(_Body):
     mode: AccessMode
     baseUrl: str = Field(max_length=2048)
     label: str = Field(default="", max_length=128)
-    instanceId: str = Field(default="", max_length=32)
+    serverDeviceId: str = Field(default="", max_length=32)
 
 
 class _Rename(_Body):
@@ -85,7 +85,7 @@ def list_targets(peers: Peers) -> PeerDirectoryResponse:
 @router.post("", status_code=201)
 async def create_target(body: _Create, peers: Peers) -> RemotePeerTargetView:
     return await peers.create_target(
-        CreatePeerRequest(body.mode, body.baseUrl, body.instanceId, body.label)
+        CreatePeerRequest(body.mode, body.baseUrl, body.serverDeviceId, body.label)
     )
 
 

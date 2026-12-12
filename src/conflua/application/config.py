@@ -68,7 +68,7 @@ class RemoteAccessConfig:
     visible: bool = False
     enabled: bool = False
     gate_url: str = ""
-    instance_id: str = ""
+    server_device_id: str = ""
     heartbeat_interval_seconds: int = 20
     heartbeat_timeout_seconds: int = 10
     reconnect_base_seconds: float = 1.0

@@ -45,8 +45,8 @@ class _UpdateGatewayBody(BaseModel):
 class _SaveRemoteConfigBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     gate_url: str = Field(alias="gateUrl")
-    instance_id: str | None = Field(default=None, alias="instanceId")
-    instance_secret: str | None = Field(default=None, alias="instanceSecret")
+    server_device_id: str | None = Field(default=None, alias="serverDeviceId")
+    device_secret: str | None = Field(default=None, alias="deviceSecret")
     enabled: bool | None = None
 
 
@@ -127,10 +127,10 @@ async def save_local_remote_access_config(
     controller: LocalRemoteAccessDependency,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {"gateUrl": body.gate_url}
-    if body.instance_id is not None:
-        payload["instanceId"] = body.instance_id
-    if body.instance_secret is not None:
-        payload["instanceSecret"] = body.instance_secret
+    if body.server_device_id is not None:
+        payload["serverDeviceId"] = body.server_device_id
+    if body.device_secret is not None:
+        payload["deviceSecret"] = body.device_secret
     if body.enabled is not None:
         payload["enabled"] = body.enabled
     try:

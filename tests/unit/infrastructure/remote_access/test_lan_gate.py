@@ -111,7 +111,7 @@ def test_browser_pairing_approval_claim_origin_and_revocation(
     lan: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = lan.client
-    instance_id = lan.service.get_config().instance_id
+    server_device_id = lan.service.get_config().server_device_id
     assert client.get("/lan/access").json()["state"] == "unpaired"
     assert client.get("/api/test").json()["code"] == "grant_missing"
     monkeypatch.setattr("secrets.randbelow", lambda _: 3)
@@ -131,7 +131,7 @@ def test_browser_pairing_approval_claim_origin_and_revocation(
     assert ticket == {
         "status": "pending",
         "requestId": ticket["requestId"],
-        "instanceId": instance_id,
+        "serverDeviceId": server_device_id,
         "confirmCode": "000003",
         "expiresAt": (lan.now + timedelta(seconds=120)).isoformat(),
     }
@@ -151,7 +151,7 @@ def test_browser_pairing_approval_claim_origin_and_revocation(
     assert claimed.json() == {
         "status": "claimed",
         "grantId": approved.grant.grant_id,
-        "instanceId": instance_id,
+        "serverDeviceId": server_device_id,
     }
     grant_cookie = claimed.headers.get_list("set-cookie")[0]
     assert all(
@@ -163,7 +163,7 @@ def test_browser_pairing_approval_claim_origin_and_revocation(
     access = client.get("/lan/access").json()
     assert (
         access["state"] == "authorized"
-        and access["instanceId"] == instance_id
+        and access["serverDeviceId"] == server_device_id
         and access["mode"] == "lan"
         and access["label"]
     )
@@ -255,7 +255,7 @@ def test_only_read_only_static_and_lan_routes_are_public(lan: Harness) -> None:
     )
 
 
-def test_lan_access_falls_back_to_instance_id_when_hostname_unavailable(
+def test_lan_access_falls_back_to_server_device_id_when_hostname_unavailable(
     lan: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def _raise_hostname() -> str:
@@ -267,4 +267,4 @@ def test_lan_access_falls_back_to_instance_id_when_hostname_unavailable(
     )
     payload = lan.client.get("/lan/access").json()
     assert payload["mode"] == "lan"
-    assert payload["label"] == lan.service.get_config().instance_id
+    assert payload["label"] == lan.service.get_config().server_device_id

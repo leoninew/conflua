@@ -30,7 +30,7 @@ from conflua.application.dto.preferences import (
     LanguagePreference,
     ThemePreference,
 )
-from conflua.application.dto.remote_access import validate_gate_url, validate_instance_id
+from conflua.application.dto.remote_access import validate_gate_url, validate_server_device_id
 from conflua.application.errors.remote_access import InvalidRemoteConfigError
 from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
 
@@ -218,8 +218,8 @@ class RemoteAccessSettings(BaseModel):
     visible: bool = False
     enabled: bool = False
     gate_url: str = ""
-    instance_id: str = ""
-    instance_secret: SecretStr | None = None
+    server_device_id: str = ""
+    device_secret: SecretStr | None = None
     heartbeat_interval_seconds: int = Field(default=20, ge=1, le=300)
     heartbeat_timeout_seconds: int = Field(default=10, ge=1, le=120)
     reconnect_base_seconds: float = Field(default=1.0, gt=0, le=60)
@@ -240,14 +240,14 @@ class RemoteAccessSettings(BaseModel):
         except InvalidRemoteConfigError as exc:
             raise ValueError(str(exc)) from None
 
-    @field_validator("instance_id")
+    @field_validator("server_device_id")
     @classmethod
-    def validate_optional_instance_id(cls, value: str) -> str:
+    def validate_optional_server_device_id(cls, value: str) -> str:
         stripped = value.strip()
         if not stripped:
             return ""
         try:
-            return validate_instance_id(stripped)
+            return validate_server_device_id(stripped)
         except InvalidRemoteConfigError as exc:
             raise ValueError(str(exc)) from None
 
@@ -329,7 +329,7 @@ class Settings(BaseModel):
                 visible=self.remote_access.visible,
                 enabled=self.remote_access.enabled,
                 gate_url=self.remote_access.gate_url,
-                instance_id=self.remote_access.instance_id,
+                server_device_id=self.remote_access.server_device_id,
                 heartbeat_interval_seconds=self.remote_access.heartbeat_interval_seconds,
                 heartbeat_timeout_seconds=self.remote_access.heartbeat_timeout_seconds,
                 reconnect_base_seconds=self.remote_access.reconnect_base_seconds,

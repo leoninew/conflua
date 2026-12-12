@@ -9,6 +9,12 @@ from conflua.application.remote_access.peer_service import RemotePeerService
 from conflua.application.remote_access.service import RemoteAccessService
 from conflua.infrastructure.preferences.store import FilePreferencesStore
 from conflua.infrastructure.remote_access.asgi_dispatch import ASGIApp as ASGIApp
+from conflua.infrastructure.remote_access.device_identity import (
+    DeviceIdentity as DeviceIdentity,
+)
+from conflua.infrastructure.remote_access.device_identity import (
+    DeviceIdentityStore as DeviceIdentityStore,
+)
 from conflua.infrastructure.remote_access.lan_gate import (
     LanAccessAsgiGate,
     LanConnectionRegistry,
@@ -40,6 +46,8 @@ from conflua.infrastructure.remote_access.tunnel import (
 __all__ = [
     "ASGIApp",
     "ConnectFn",
+    "DeviceIdentity",
+    "DeviceIdentityStore",
     "LanAccessListener",
     "LanInterface",
     "LanPairingBroker",
@@ -48,6 +56,7 @@ __all__ = [
     "RemotePeerProxy",
     "SqliteRemoteAccessStore",
     "active_lan_interfaces",
+    "create_device_identity_store",
     "create_lan_access_runtime",
     "create_remote_access_service",
     "create_remote_access_store",
@@ -57,12 +66,21 @@ __all__ = [
 ]
 
 
+def create_device_identity_store(path: Path) -> DeviceIdentityStore:
+    return DeviceIdentityStore(path)
+
+
 def create_remote_access_store(
     db_path: Path,
     *,
     preferences_store: FilePreferencesStore | None = None,
+    device_identity_store: DeviceIdentityStore | None = None,
 ) -> SqliteRemoteAccessStore:
-    return SqliteRemoteAccessStore(db_path, preferences_store=preferences_store)
+    return SqliteRemoteAccessStore(
+        db_path,
+        preferences_store=preferences_store,
+        device_identity_store=device_identity_store,
+    )
 
 
 def create_remote_access_service(
