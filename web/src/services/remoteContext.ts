@@ -56,6 +56,7 @@ let sessionGeneration = 0;
 
 const instanceChangeListeners = new Set<InstanceChangeListener>();
 const revokedListeners = new Set<RevokedListener>();
+const pendingDeviceLabels = new Map<string, string>();
 
 export function getRemoteSessionGeneration(): number {
   return sessionGeneration;
@@ -292,6 +293,31 @@ function writeStoredLanLabel(label: string): void {
   }
 }
 
+export function setPendingDeviceLabel(serverDeviceId: string, label: string): void {
+  const normalized = normalizeServerDeviceId(serverDeviceId);
+  if (!normalized) {
+    return;
+  }
+  const trimmed = label.trim();
+  if (trimmed) {
+    pendingDeviceLabels.set(normalized, trimmed);
+  } else {
+    pendingDeviceLabels.delete(normalized);
+  }
+}
+
+export function consumePendingDeviceLabel(serverDeviceId: string): string | undefined {
+  const normalized = normalizeServerDeviceId(serverDeviceId);
+  if (!normalized) {
+    return undefined;
+  }
+  const label = pendingDeviceLabels.get(normalized);
+  if (label !== undefined) {
+    pendingDeviceLabels.delete(normalized);
+  }
+  return label;
+}
+
 export function rememberInstance(id: string, label?: string): boolean {
   const normalized = normalizeServerDeviceId(id);
   if (!normalized) {
@@ -433,7 +459,9 @@ export function markAuthorized(targetServerDeviceId?: string, label?: string): v
       if (serverDeviceId.value !== resolvedId) {
         selectInstance(resolvedId);
       }
-      rememberInstance(resolvedId, label);
+      const pendingLabel = consumePendingDeviceLabel(resolvedId);
+      const effectiveLabel = label?.trim() || pendingLabel;
+      rememberInstance(resolvedId, effectiveLabel);
     }
   }
   authState.value = "authorized";
@@ -607,6 +635,7 @@ export function resetRemoteContextForTest(): void {
   sessionGeneration = 0;
   instanceChangeListeners.clear();
   revokedListeners.clear();
+  pendingDeviceLabels.clear();
 }
 
 export function useRemoteContext() {
@@ -623,6 +652,8 @@ export function useRemoteContext() {
     selectInstance,
     rememberInstance,
     forgetInstance,
+    setPendingDeviceLabel,
+    consumePendingDeviceLabel,
     renameLanLabel,
     markAuthorized,
     markUnpaired,

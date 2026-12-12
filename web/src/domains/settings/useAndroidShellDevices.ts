@@ -51,14 +51,6 @@ export function useAndroidShellDevices(options: {
     shellInfo.value = next ?? getAndroidShellInfo();
   }
 
-  function showOfflineAddNotice(errorCode?: string): void {
-    if (errorCode === "local_network_permission_denied") {
-      toasts.error({ key: "gateways.localNetworkPermissionDenied" });
-    } else {
-      toasts.info({ key: "peers.addedOffline" });
-    }
-  }
-
   const deviceAction = useAndroidDeviceAction<"add" | "connect">({
     onResult(current, detail, errorKey) {
       refreshShellInfo(detail.shellInfo);
@@ -71,10 +63,6 @@ export function useAndroidShellDevices(options: {
         options.onAddDialogClose();
         if (detail.sameOrigin && detail.endpoint) {
           void options.enterSameOriginEndpoint(detail.endpoint, detail.device);
-          return;
-        }
-        if (detail.reachable === false) {
-          showOfflineAddNotice(detail.error);
           return;
         }
         toasts.success({ key: "peers.saved" });
@@ -218,7 +206,7 @@ export function useAndroidShellDevices(options: {
 
   function submitAdd(rawAddress: string, label: string): void {
     addError.value = null;
-    const result = addAndroidDeviceAddress(rawAddress, label, true);
+    const result = addAndroidDeviceAddress(rawAddress, label, options.standalone.value);
     refreshShellInfo(result.shellInfo);
     if (!result.ok) {
       addError.value = result.message || t(mapAndroidDeviceErrorKey(result.error));
@@ -238,10 +226,6 @@ export function useAndroidShellDevices(options: {
     options.onAddDialogClose();
     if (result.sameOrigin && result.endpoint) {
       void options.enterSameOriginEndpoint(result.endpoint, result.device);
-      return;
-    }
-    if (result.reachable === false) {
-      showOfflineAddNotice(result.error);
       return;
     }
     toasts.success({ key: "peers.saved" });

@@ -129,7 +129,7 @@
   const emit = defineEmits<{ select: [] }>();
   const { t } = useI18n();
   const router = useRouter();
-  const { localLabel, targets, managing, openPairing, select } = useDesktopPeerSwitcher();
+  const { localLabel, targets, openAddDialog, openPairing, select } = useDesktopPeerSwitcher();
   const toasts = useToastsStore();
   const connecting = ref(false);
   const localDisplayName = computed(() => localLabel.value || t("peers.local"));
@@ -186,7 +186,7 @@
 
   function add() {
     emit("select");
-    managing.value = true;
+    openAddDialog({ navigateOnSuccess: true });
   }
 
   function openConnectionsPage() {
@@ -222,7 +222,7 @@
       if (state === "authorized") {
         select(verified);
       } else {
-        openPairing(verified, false);
+        openPairing(verified, false, { navigateOnSuccess: true });
       }
     } catch {
       if (!signal.aborted) {

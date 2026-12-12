@@ -56,7 +56,6 @@ export default {
       "Enter a valid device access URL (such as http://192.168.1.10:9082 or https://conflua.preflite.cn/remote/pair?device=...).",
     missingServerDeviceId:
       "Paste the full access URL copied from Settings → Connection on the target device (including ?device=...).",
-    addedOffline: "Device added while offline. Select it to connect once it is back online.",
     deviceOffline: "The target device is currently offline. Check that it is online and try again.",
     channel: {
       lan: "LAN",

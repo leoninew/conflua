@@ -110,4 +110,38 @@ describe("provideDesktopPeerSwitcher", () => {
     expect(state.localLabel.value).toBe("BROWSER-HOST");
     unmount();
   });
+
+  it("tracks navigateOnSuccess across openAddDialog, openPairing, closePairing, and select", async () => {
+    const view = desktopPeer({ targetId: "draft-1", status: "unpaired", hasGrant: false });
+    vi.spyOn(apiClient, "get").mockResolvedValue({ data: { targets: [], localLabel: "HOST" } });
+    const enabled = ref(true);
+    const desktopShell = ref(true);
+    const { state, unmount } = mountSwitcherHost(enabled, desktopShell);
+    await flushPromises();
+
+    state.openAddDialog({ navigateOnSuccess: false });
+    expect(state.managing.value).toBe(true);
+    expect(state.addNavigateOnSuccess.value).toBe(false);
+
+    state.openPairing(view, true, { navigateOnSuccess: state.addNavigateOnSuccess.value });
+    expect(state.managing.value).toBe(false);
+    expect(state.pairing.value).toEqual(view);
+    expect(state.pairingAutoStart.value).toBe(true);
+    expect(state.pairingNavigateOnSuccess.value).toBe(false);
+
+    state.closePairing();
+    expect(state.pairing.value).toBeUndefined();
+    expect(state.pairingAutoStart.value).toBe(false);
+    expect(state.pairingNavigateOnSuccess.value).toBe(true);
+
+    state.openAddDialog();
+    expect(state.managing.value).toBe(true);
+    expect(state.addNavigateOnSuccess.value).toBe(true);
+
+    state.select(view);
+    expect(state.managing.value).toBe(false);
+    expect(state.addNavigateOnSuccess.value).toBe(true);
+    expect(state.pairingNavigateOnSuccess.value).toBe(true);
+    unmount();
+  });
 });

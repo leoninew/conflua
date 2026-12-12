@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import closing
 from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
 from ipaddress import IPv6Address
 from pathlib import Path
 from unittest.mock import Mock
@@ -132,27 +133,92 @@ def test_restart_secret_boundary_and_stale_revocation(tmp_path: Path) -> None:
         assert service.mark_revoked(saved).grant_token is None
 
 
-def test_device_aggregation_probe_dedup_rename_and_scope_delete(tmp_path: Path) -> None:
+def test_prepare_draft_pairing_dedup_rename_and_scope_delete(tmp_path: Path) -> None:
     assert CreatePeerRequest("lan", "http://pc.local").has_explicit_label is False
     assert CreatePeerRequest("lan", "http://pc.local", label="  My PC  ").has_explicit_label is True
 
     upstream_online = True
     lan_host_label = "Host-B"
+    expires = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
+    req_seq = 0
+    claim_should_fail = False
 
     def transport_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal req_seq
         if not upstream_online:
             raise httpx.ConnectError("offline", request=request)
         if request.url.path == "/lan/access":
+            state = "authorized" if "authorization" in request.headers else "unpaired"
             return httpx.Response(
                 200,
-                json={"state": "unpaired", "serverDeviceId": "inst-pc-1", "label": lan_host_label},
+                json={"state": state, "serverDeviceId": "inst-pc-1", "label": lan_host_label},
             )
-        if request.url.path == "/lan/auth/challenge":
+        if request.url.path == "/gate/access":
+            state = "authorized" if "cookie" in request.headers else "unpaired"
+            return httpx.Response(
+                200,
+                json={"state": state, "serverDeviceId": "inst-pc-1"},
+            )
+        if request.url.path in ("/lan/auth/challenge", "/gate/auth/challenge"):
             return httpx.Response(401, json={"code": "device_not_trusted"})
+        if request.url.path in ("/lan/pairing", "/gate/pairing"):
+            req_seq += 1
+            headers = (
+                {"Set-Cookie": f"conflua_claim=claim-{req_seq}; Path=/; Secure"}
+                if request.url.path.startswith("/gate/")
+                else {}
+            )
+            return httpx.Response(
+                201,
+                headers=headers,
+                json={
+                    "requestId": f"req-{req_seq}",
+                    "confirmCode": "123456",
+                    "status": "pending",
+                    "serverDeviceId": "inst-pc-1",
+                    "expiresAt": expires,
+                },
+            )
+        if "/pairing/" in request.url.path and not request.url.path.endswith("/claim"):
+            rid = request.url.path.split("/")[-1]
+            return httpx.Response(
+                200,
+                json={
+                    "requestId": rid,
+                    "confirmCode": "123456",
+                    "status": "approved",
+                    "serverDeviceId": "inst-pc-1",
+                    "expiresAt": expires,
+                },
+            )
+        if request.url.path.endswith("/claim"):
+            if claim_should_fail:
+                return httpx.Response(410, json={"code": "pairing_expired"})
+            if request.url.path.startswith("/gate/"):
+                return httpx.Response(
+                    200,
+                    headers={
+                        "Set-Cookie": "conflua_grant_inst-pc-1=tok-gate; Path=/; HttpOnly; Secure"
+                    },
+                    json={
+                        "status": "claimed",
+                        "serverDeviceId": "inst-pc-1",
+                        "grantId": f"grant-{req_seq}",
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "status": "claimed",
+                    "serverDeviceId": "inst-pc-1",
+                    "grantId": f"grant-{req_seq}",
+                    "grantToken": f"tok-lan-{req_seq}",
+                },
+            )
         pytest.fail(f"Unexpected path: {request.url.path}")
 
     async def scenario() -> None:
-        nonlocal upstream_online, lan_host_label
+        nonlocal upstream_online, lan_host_label, claim_should_fail
         with closing(SqliteRemoteAccessStore(tmp_path / "remote_access.db")) as store:
             client = RemotePeerClient(transport=httpx.MockTransport(transport_handler))
             clear_spy = Mock(wraps=client.clear)
@@ -161,76 +227,111 @@ def test_device_aggregation_probe_dedup_rename_and_scope_delete(tmp_path: Path) 
                 store, client, DeviceIdentityStore(tmp_path / "device.json")
             )
 
-            # 1) Offline LAN target saves without blocking, with serverDeviceId == ""
+            # 1) Offline LAN target is rejected with 503 peer_offline and ZERO SQLite rows
             upstream_online = False
-            offline_lan = await service.create_target(
-                CreatePeerRequest("lan", "http://192.168.1.10:9080")
-            )
-            assert offline_lan.serverDeviceId == ""
-            assert offline_lan.status == "unpaired"
-            assert offline_lan.label == "http://192.168.1.10:9080"
+            with pytest.raises(PeerError) as offline_err:
+                await service.prepare_target(CreatePeerRequest("lan", "http://192.168.1.10:9080"))
+            assert offline_err.value.status == 503
+            assert offline_err.value.code == "peer_offline"
+            assert service.list_targets() == []
 
-            # 2) Gate channel added for same PC with custom name
-            gate_ep = await service.create_target(
+            # 2) Online Gate target prepares draft (not persisted until claim)
+            upstream_online = True
+            gate_state, gate_draft = await service.prepare_target(
                 CreatePeerRequest("gate", "https://gate.example", "inst-pc-1", "Studio PC")
             )
-            assert gate_ep.label == "Studio PC"
+            assert gate_state == "unpaired"
+            assert gate_draft.targetId.startswith("draft-")
+            assert gate_draft.label == "Studio PC"
+            assert service.list_targets() == []
 
-            # 3) Idempotent Gate creation reuses same targetId; explicit label updates it
-            gate_dup = await service.create_target(
+            # Failed claim must NOT persist draft to SQLite
+            t_fail = await service.create_pairing(gate_draft.targetId, "PC-A")
+            assert service.list_targets() == []
+            claim_should_fail = True
+            with pytest.raises(PeerError):
+                await service.claim_pairing(gate_draft.targetId, t_fail.requestId)
+            assert service.list_targets() == []
+            claim_should_fail = False
+
+            # Successful claim persists Gate target with real ID and explicit label
+            t_gate = await service.create_pairing(gate_draft.targetId, "PC-A")
+            assert (
+                await service.get_pairing_status(gate_draft.targetId, t_gate.requestId)
+            ).status == "approved"
+            gate_ep = await service.claim_pairing(gate_draft.targetId, t_gate.requestId)
+            assert not gate_ep.targetId.startswith("draft-")
+            assert gate_ep.label == "Studio PC"
+            assert gate_ep.status == "authorized"
+            assert len(service.list_targets()) == 1
+
+            # 3) Re-preparing already authorized Gate endpoint returns existing targetId
+            dup_state, gate_dup = await service.prepare_target(
                 CreatePeerRequest("gate", "https://gate.example", "inst-pc-1")
             )
+            assert dup_state == "authorized"
             assert gate_dup.targetId == gate_ep.targetId
             assert gate_dup.label == "Studio PC"
 
-            # 4) Offline LAN comes online during check_access:
-            # inherits existing device name ("Studio PC") over remote_label ("Host-B")
-            upstream_online = True
-            state, checked_lan = await service.check_access(offline_lan.targetId)
-            assert state == "unpaired"
-            assert checked_lan.serverDeviceId == "inst-pc-1"
-            assert checked_lan.label == "Studio PC"
+            # 4) LAN target for same PC inherits existing "Studio PC" over remote_label ("Host-B")
+            lan_state, lan_draft = await service.prepare_target(
+                CreatePeerRequest("lan", "http://192.168.1.10:9080")
+            )
+            assert lan_state == "unpaired"
+            assert lan_draft.targetId.startswith("draft-")
+            assert lan_draft.label == "Studio PC"
+            t_lan1 = await service.create_pairing(lan_draft.targetId, "PC-A")
+            lan_first = await service.claim_pairing(lan_draft.targetId, t_lan1.requestId)
+            assert lan_first.serverDeviceId == "inst-pc-1"
+            assert lan_first.label == "Studio PC"
 
-            # 5) Second LAN URL for same PC added without label while online
-            # inherits existing "Studio PC"
-            lan_second = await service.create_target(
+            # 5) Second LAN URL inherits "Studio PC"; explicit label on re-prepare syncs channels
+            _, lan2_draft = await service.prepare_target(
                 CreatePeerRequest("lan", "http://studio.local:9080")
             )
-            assert lan_second.targetId != checked_lan.targetId
-            assert lan_second.serverDeviceId == "inst-pc-1"
+            t_lan2 = await service.create_pairing(lan2_draft.targetId, "PC-A")
+            lan_second = await service.claim_pairing(lan2_draft.targetId, t_lan2.requestId)
+            assert lan_second.targetId != lan_first.targetId
             assert lan_second.label == "Studio PC"
 
-            # 6) Explicit label on idempotent re-add syncs all channels of same server_device_id
-            lan_readd = await service.create_target(
+            readd_state, lan_readd = await service.prepare_target(
                 CreatePeerRequest("lan", "http://studio.local:9080", label="Renamed Studio")
             )
+            assert readd_state == "authorized"
             assert lan_readd.targetId == lan_second.targetId
             assert all(t.label == "Renamed Studio" for t in service.list_targets())
 
-            # 7) PATCH rename atomically updates all channels sharing server_device_id
+            # 6) PATCH rename atomically updates all channels sharing server_device_id
             renamed = service.rename(gate_ep.targetId, "Main Workstation")
             assert renamed.label == "Main Workstation"
             assert all(t.label == "Main Workstation" for t in service.list_targets())
 
-            # 8) scope=endpoint removes only one channel
+            # 7) scope=endpoint removes only one channel
+            clear_spy.reset_mock()
             await service.delete(lan_second.targetId, scope="endpoint")
             clear_spy.assert_called_once_with(lan_second.targetId)
             remaining = service.list_targets()
-            assert {t.targetId for t in remaining} == {offline_lan.targetId, gate_ep.targetId}
+            assert {t.targetId for t in remaining} == {lan_first.targetId, gate_ep.targetId}
 
-            # 9) scope=device removes all remaining channels of inst-pc-1 and clears sessions
+            # 8) scope=device removes all remaining channels of inst-pc-1 and clears sessions
             clear_spy.reset_mock()
             await service.delete(gate_ep.targetId, scope="device")
             assert service.list_targets() == []
             assert {call.args[0] for call in clear_spy.call_args_list} == {
-                offline_lan.targetId,
+                lan_first.targetId,
                 gate_ep.targetId,
             }
 
-            # 10) Brand new PC LAN channel with no sibling adopts probed remote_label
+            # 9) New PC LAN channel with no sibling adopts probed remote_label on draft & claim
             lan_host_label = "Render-Node"
-            standalone = await service.create_target(
+            _, standalone_draft = await service.prepare_target(
                 CreatePeerRequest("lan", "http://10.0.0.5:9080")
+            )
+            assert standalone_draft.label == "Render-Node"
+            assert service.list_targets() == []
+            t_standalone = await service.create_pairing(standalone_draft.targetId, "PC-A")
+            standalone = await service.claim_pairing(
+                standalone_draft.targetId, t_standalone.requestId
             )
             assert standalone.serverDeviceId == "inst-pc-1"
             assert standalone.label == "Render-Node"
@@ -240,7 +341,93 @@ def test_device_aggregation_probe_dedup_rename_and_scope_delete(tmp_path: Path) 
     asyncio.run(scenario())
 
 
-def test_check_access_propagates_409_peer_device_changed_during_silent_auth(
+def test_prepare_draft_ttl_capacity_cancel_and_revoked_existing_peer(tmp_path: Path) -> None:
+    now_monotonic = 100.0
+    access_state = "unpaired"
+    expires = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/lan/access":
+            return httpx.Response(
+                200,
+                json={"state": access_state, "serverDeviceId": "inst-pc-2", "label": "Node-2"},
+            )
+        if request.url.path == "/lan/auth/challenge":
+            return httpx.Response(401, json={"code": "device_not_trusted"})
+        if request.url.path == "/lan/pairing":
+            return httpx.Response(
+                201,
+                json={
+                    "requestId": "req-1",
+                    "confirmCode": "654321",
+                    "status": "pending",
+                    "serverDeviceId": "inst-pc-2",
+                    "expiresAt": expires,
+                },
+            )
+        pytest.fail(f"Unexpected path: {request.url.path}")
+
+    async def scenario() -> None:
+        nonlocal now_monotonic, access_state
+        with closing(SqliteRemoteAccessStore(tmp_path / "remote_access.db")) as store:
+            client = RemotePeerClient(transport=httpx.MockTransport(transport_handler))
+            clear_spy = Mock(wraps=client.clear)
+            client.clear = clear_spy  # type: ignore[method-assign]
+            service = RemotePeerService(
+                store,
+                client,
+                DeviceIdentityStore(tmp_path / "device.json"),
+                draft_ttl_seconds=60.0,
+                max_drafts=2,
+                monotonic_fn=lambda: now_monotonic,
+            )
+
+            # 1) Draft cancel releases memory and calls client.clear without touching SQLite
+            _, d1 = await service.prepare_target(CreatePeerRequest("lan", "http://10.0.0.1:9080"))
+            assert d1.targetId.startswith("draft-")
+            await service.delete(d1.targetId)
+            clear_spy.assert_called_with(d1.targetId)
+            assert service.list_targets() == []
+            with pytest.raises(PeerError) as err:
+                await service.create_pairing(d1.targetId, "PC-A")
+            assert err.value.status == 410 and err.value.code == "pairing_expired"
+
+            # 2) Capacity bound evicts oldest draft cleanly
+            _, da = await service.prepare_target(CreatePeerRequest("lan", "http://10.0.0.2:9080"))
+            _, db = await service.prepare_target(CreatePeerRequest("lan", "http://10.0.0.3:9080"))
+            _, dc = await service.prepare_target(CreatePeerRequest("lan", "http://10.0.0.4:9080"))
+            with pytest.raises(PeerError) as evicted_err:
+                await service.get_pairing_status(da.targetId, "req-1")
+            assert evicted_err.value.status == 410 and evicted_err.value.code == "pairing_expired"
+            # Newer drafts remain active before TTL
+            ticket_b = await service.create_pairing(db.targetId, "PC-A")
+            assert ticket_b.requestId == "req-1"
+
+            # 3) Advancing clock past TTL expires remaining drafts with 410 pairing_expired
+            now_monotonic += 61.0
+            for expired_id in (db.targetId, dc.targetId):
+                with pytest.raises(PeerError) as ttl_err:
+                    await service.claim_pairing(expired_id, "req-1")
+                assert ttl_err.value.status == 410 and ttl_err.value.code == "pairing_expired"
+            assert service.list_targets() == []
+
+            # 4) Revoked persisted peer re-prepares with existing targetId (not a draft)
+            persisted = store.create_peer(CreatePeerRequest("lan", "http://10.0.0.9:9080"))
+            persisted = store.save_peer_access(
+                persisted, "inst-pc-2", "authorized", "g-old", "tok-old"
+            )
+            access_state = "unpaired"
+            rev_state, rev_view = await service.prepare_target(
+                CreatePeerRequest("lan", "http://10.0.0.9:9080")
+            )
+            assert rev_state == "revoked"
+            assert rev_view.targetId == persisted.target_id
+            assert rev_view.status == "revoked" and rev_view.hasGrant is False
+
+    asyncio.run(scenario())
+
+
+def test_prepare_and_check_access_propagate_409_peer_device_changed(
     tmp_path: Path,
 ) -> None:
     def transport_handler(request: httpx.Request) -> httpx.Response:
@@ -264,12 +451,22 @@ def test_check_access_propagates_409_peer_device_changed_during_silent_auth(
             service = RemotePeerService(
                 store, client, DeviceIdentityStore(tmp_path / "device.json")
             )
-            target = await service.create_target(
+            # prepare_target must propagate 409 and write NOTHING to SQLite
+            with pytest.raises(PeerError) as prep_exc:
+                await service.prepare_target(
+                    CreatePeerRequest("lan", "http://192.168.1.10:9080", "inst-pc-1")
+                )
+            assert prep_exc.value.status == 409
+            assert prep_exc.value.code == "peer_device_changed"
+            assert service.list_targets() == []
+
+            # Existing persisted peer check_access also propagates 409
+            persisted = store.create_peer(
                 CreatePeerRequest("lan", "http://192.168.1.10:9080", "inst-pc-1")
             )
-            with pytest.raises(PeerError) as exc_info:
-                await service.check_access(target.targetId)
-            assert exc_info.value.status == 409
-            assert exc_info.value.code == "peer_device_changed"
+            with pytest.raises(PeerError) as check_exc:
+                await service.check_access(persisted.target_id)
+            assert check_exc.value.status == 409
+            assert check_exc.value.code == "peer_device_changed"
 
     asyncio.run(scenario())

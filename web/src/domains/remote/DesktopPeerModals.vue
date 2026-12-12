@@ -4,7 +4,7 @@
     :key="pairing.targetId"
     :target="pairing"
     :auto-start="pairingAutoStart"
-    @select="select"
+    @select="handlePairingSelected"
     @close="closePairing"
   />
   <DesktopPeerDeleteDialog
@@ -16,50 +16,28 @@
   />
   <DesktopPeerDialog
     v-else-if="managing"
-    @close="managing = false"
-    @pair="openPairing($event, true)"
-    @connected="select($event)"
-    @saved="handleSaved"
+    @close="handleAddClosed"
+    @pair="handleAddPair"
+    @connected="handleAddConnected"
   />
 </template>
 
 <script setup lang="ts">
-  import { onScopeDispose } from "vue";
-  import { activePeer, activePeerId, onRemoteRevoked } from "@/services/remoteContext";
   import DesktopPeerDeleteDialog from "./DesktopPeerDeleteDialog.vue";
   import DesktopPeerDialog from "./DesktopPeerDialog.vue";
   import DesktopPeerPairingModal from "./DesktopPeerPairingModal.vue";
-  import { useDesktopPeerSwitcher } from "./desktopPeerSwitcher";
+  import { useDesktopPeerModalsController } from "./desktopPeerModals";
 
   const {
     managing,
     removing,
     pairing,
     pairingAutoStart,
-    notifyPeersChanged,
-    openPairing,
     closePairing,
-    select,
-  } = useDesktopPeerSwitcher();
-
-  function handleSaved() {
-    managing.value = false;
-    notifyPeersChanged();
-  }
-
-  function handleDeleted(targetId: string) {
-    removing.value = undefined;
-    notifyPeersChanged();
-    if (activePeerId.value === targetId) {
-      select(undefined);
-    }
-  }
-
-  onScopeDispose(
-    onRemoteRevoked(() => {
-      if (activePeer.value && !pairing.value && !removing.value) {
-        openPairing(activePeer.value, false);
-      }
-    }),
-  );
+    handleAddClosed,
+    handleAddPair,
+    handleAddConnected,
+    handlePairingSelected,
+    handleDeleted,
+  } = useDesktopPeerModalsController();
 </script>

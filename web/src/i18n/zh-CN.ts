@@ -54,7 +54,6 @@ export default {
       "请输入有效的设备访问地址（如 http://192.168.1.10:9082 或 https://conflua.preflite.cn/remote/pair?device=...）。",
     missingServerDeviceId:
       "请粘贴目标设备「设置 → 连接」复制的完整访问地址（需包含 ?device=...）。",
-    addedOffline: "已添加设备，当前离线。目标上线后点击即可连接。",
     deviceOffline: "目标设备当前离线，请确认设备在线后重试。",
     channel: {
       lan: "局域网",

@@ -4,6 +4,7 @@ import errorsFixture from "../../../gate/protocol/v1/fixtures/errors.json";
 import { appCacheKey, channelCacheKey, clientCacheKey } from "@/services/cacheKeys";
 import {
   appendRemoteInstanceQuery,
+  consumePendingDeviceLabel,
   enableLanMode,
   enableRemoteMode,
   forgetInstance,
@@ -22,6 +23,7 @@ import {
   resetRemoteContextForTest,
   resolveRemoteApiUrl,
   selectInstance,
+  setPendingDeviceLabel,
   useRemoteContext,
 } from "@/services/remoteContext";
 
@@ -282,5 +284,35 @@ describe("remoteContext", () => {
     expect(session.getItem(homeDraft)).toBeNull();
     expect(local.getItem(workSelected)).toBe(JSON.stringify("r2"));
     expect(local.getItem(clientTheme)).toBe(JSON.stringify("dark"));
+  });
+
+  it("holds pending device labels only in memory and consumes them on markAuthorized", () => {
+    const local = memoryStorage();
+    vi.stubGlobal("window", {
+      localStorage: local,
+      location: { pathname: "/remote", search: "" },
+    });
+    initializeRemoteContextFromLocation();
+    enableRemoteMode();
+
+    setPendingDeviceLabel("pc-lab-01", "  Lab Workstation  ");
+    expect(local.length).toBe(0);
+    expect(useRemoteContext().knownInstances.value).toEqual([]);
+
+    markAuthorized("pc-lab-01");
+    expect(useRemoteContext().knownInstances.value).toHaveLength(1);
+    expect(useRemoteContext().knownInstances.value[0]).toMatchObject({
+      serverDeviceId: "pc-lab-01",
+      label: "Lab Workstation",
+    });
+    expect(consumePendingDeviceLabel("pc-lab-01")).toBeUndefined();
+
+    setPendingDeviceLabel("pc-lab-02", "Draft Name");
+    markAuthorized("pc-lab-02", "Explicit Name");
+    expect(useRemoteContext().knownInstances.value[1]).toMatchObject({
+      serverDeviceId: "pc-lab-02",
+      label: "Explicit Name",
+    });
+    expect(consumePendingDeviceLabel("pc-lab-02")).toBeUndefined();
   });
 });

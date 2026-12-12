@@ -165,10 +165,9 @@ def test_guard_paths_credentials_and_transport_errors(
             error = client.get(base + path)
             assert error.status_code == status and error.json()["requestId"]
         assert client.get("/local/remote-proxy/absent/api/app").status_code == 404
-        saved = client.post(
-            "/local/remote-peers", json={"mode": "lan", "baseUrl": "http://localhost"}
-        ).json()
-        path = f"/local/remote-proxy/{saved['targetId']}/api/"
+        with closing(SqliteRemoteAccessStore(tmp_path / "remote_access.db")) as store:
+            saved_peer = store.create_peer(CreatePeerRequest("lan", "http://localhost"))
+        path = f"/local/remote-proxy/{saved_peer.target_id}/api/"
         missing = client.get(path + "app")
         assert missing.status_code == 401 and missing.json()["code"] == "grant_missing"
         with (

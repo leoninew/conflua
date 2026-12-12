@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Literal, Protocol
 
 from conflua.application.dto.remote_peers import (
@@ -16,7 +21,18 @@ from conflua.application.dto.remote_peers import (
 )
 from conflua.application.remote_access.ports import DeviceIdentityPort, DeviceIdentityStorePort
 
-LAN_CREATE_PROBE_TIMEOUT_SECONDS = 2.5
+DRAFT_ID_PREFIX = "draft-"
+DRAFT_TTL_SECONDS = 600.0
+MAX_DRAFTS = 64
+
+
+@dataclass
+class _PeerDraft:
+    request: CreatePeerRequest
+    probed_server_device_id: str
+    remote_label: str | None
+    target: RemotePeerTarget
+    expires_at: float
 
 
 class PeerStore(Protocol):
@@ -77,10 +93,18 @@ class RemotePeerService:
         store: PeerStore,
         client: PeerClient,
         device_identity: DeviceIdentityStorePort,
+        *,
+        draft_ttl_seconds: float = DRAFT_TTL_SECONDS,
+        max_drafts: int = MAX_DRAFTS,
+        monotonic_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self._store = store
         self._client = client
         self._device_identity = device_identity
+        self._draft_ttl_seconds = draft_ttl_seconds
+        self._max_drafts = max_drafts
+        self._monotonic = monotonic_fn
+        self._drafts: dict[str, _PeerDraft] = {}
 
     def list_targets(self) -> list[RemotePeerTargetView]:
         return [RemotePeerTargetView.from_target(peer) for peer in self._store.list_peers()]
@@ -88,44 +112,219 @@ class RemotePeerService:
     def get_target(self, target_id: str) -> RemotePeerTarget:
         return self._store.get_peer(target_id)
 
-    async def _probe_lan_for_create(self, base_url: str, label: str) -> tuple[str, str | None]:
-        probe_target = RemotePeerTarget(
-            target_id="",
-            label=label,
-            mode="lan",
-            base_url=base_url,
-            server_device_id="",
+    def _prune_drafts(self) -> None:
+        now = self._monotonic()
+        expired = [draft_id for draft_id, draft in self._drafts.items() if draft.expires_at <= now]
+        for draft_id in expired:
+            self._drafts.pop(draft_id, None)
+            self._client.clear(draft_id)
+
+    def _get_draft(self, target_id: str) -> _PeerDraft | None:
+        self._prune_drafts()
+        draft = self._drafts.get(target_id)
+        if draft is not None:
+            return draft
+        if target_id.startswith(DRAFT_ID_PREFIX):
+            raise PeerError(410, "pairing_expired")
+        return None
+
+    def _store_draft(
+        self,
+        *,
+        request: CreatePeerRequest,
+        probed_server_device_id: str,
+        remote_label: str | None,
+        status: PeerStatus,
+        existing_peers: list[RemotePeerTarget],
+    ) -> _PeerDraft:
+        self._prune_drafts()
+        while len(self._drafts) >= self._max_drafts:
+            oldest_id = next(iter(self._drafts))
+            self._drafts.pop(oldest_id, None)
+            self._client.clear(oldest_id)
+
+        effective_server_device_id = request.server_device_id or probed_server_device_id
+        siblings = (
+            [peer for peer in existing_peers if peer.server_device_id == effective_server_device_id]
+            if effective_server_device_id
+            else []
+        )
+        inherited_label = resolve_existing_device_label(siblings)
+        if request.has_explicit_label:
+            draft_label = request.label
+        elif inherited_label:
+            draft_label = inherited_label
+        elif request.mode == "lan" and remote_label:
+            draft_label = remote_label
+        else:
+            draft_label = request.label
+
+        draft_id = f"{DRAFT_ID_PREFIX}{secrets.token_urlsafe(12)}"
+        now_iso = datetime.now(UTC).isoformat()
+        target = RemotePeerTarget(
+            target_id=draft_id,
+            label=draft_label,
+            mode=request.mode,
+            base_url=request.base_url,
+            server_device_id=effective_server_device_id,
             grant_id=None,
             grant_token=None,
-            status="unpaired",
-            created_at="",
-            updated_at="",
+            status=status,
+            created_at=now_iso,
+            updated_at=now_iso,
             last_used_at=None,
         )
-        try:
-            state, server_device_id, remote_label = await self._client.probe_access(
-                probe_target, timeout_seconds=LAN_CREATE_PROBE_TIMEOUT_SECONDS
-            )
-        except (PeerError, TimeoutError, OSError):
-            return "", None
-        if state == "offline" or not server_device_id:
-            return "", None
-        return server_device_id, remote_label
-
-    async def create_target(self, request: CreatePeerRequest) -> RemotePeerTargetView:
-        probed_server_device_id = ""
-        remote_label: str | None = None
-        if request.mode == "lan" and not request.server_device_id:
-            probed_server_device_id, remote_label = await self._probe_lan_for_create(
-                request.base_url, request.label
-            )
-        target = await asyncio.to_thread(
-            self._store.upsert_peer,
-            request,
+        draft = _PeerDraft(
+            request=request,
             probed_server_device_id=probed_server_device_id,
             remote_label=remote_label,
+            target=target,
+            expires_at=self._monotonic() + self._draft_ttl_seconds,
         )
-        return RemotePeerTargetView.from_target(target)
+        self._drafts[draft_id] = draft
+        return draft
+
+    @staticmethod
+    def _find_matching_peer(
+        peers: list[RemotePeerTarget], request: CreatePeerRequest
+    ) -> RemotePeerTarget | None:
+        for peer in peers:
+            if peer.mode != request.mode or peer.base_url != request.base_url:
+                continue
+            if request.mode == "lan" or peer.server_device_id == request.server_device_id:
+                return peer
+        return None
+
+    async def prepare_target(
+        self, request: CreatePeerRequest
+    ) -> tuple[AccessState, RemotePeerTargetView]:
+        existing_peers = await asyncio.to_thread(self._store.list_peers)
+        existing = self._find_matching_peer(existing_peers, request)
+        if existing is not None:
+            probe_target = (
+                existing
+                if existing.server_device_id or not request.server_device_id
+                else replace(existing, server_device_id=request.server_device_id)
+            )
+        else:
+            now_iso = datetime.now(UTC).isoformat()
+            probe_target = RemotePeerTarget(
+                target_id="",
+                label=request.label,
+                mode=request.mode,
+                base_url=request.base_url,
+                server_device_id=request.server_device_id,
+                grant_id=None,
+                grant_token=None,
+                status="unpaired",
+                created_at=now_iso,
+                updated_at=now_iso,
+                last_used_at=None,
+            )
+
+        try:
+            state, probed_server_device_id, remote_label = await self._client.probe_access(
+                probe_target
+            )
+        except (TimeoutError, OSError):
+            raise PeerError(503, "peer_offline") from None
+        except PeerError as exc:
+            if exc.status in {404, 503}:
+                raise PeerError(503, "peer_offline") from None
+            raise
+
+        if state == "offline":
+            raise PeerError(503, "peer_offline")
+
+        if (
+            request.server_device_id
+            and probed_server_device_id
+            and request.server_device_id != probed_server_device_id
+        ):
+            raise PeerError(409, "peer_device_changed")
+
+        if (
+            state == "unpaired"
+            and existing is not None
+            and (existing.grant_token or existing.status == "revoked")
+        ):
+            state = "revoked"
+
+        if state == "authorized":
+            upserted = await asyncio.to_thread(
+                self._store.upsert_peer,
+                request,
+                probed_server_device_id=probed_server_device_id,
+                remote_label=remote_label,
+            )
+            saved = await asyncio.to_thread(
+                self._store.save_peer_access,
+                upserted,
+                probed_server_device_id or upserted.server_device_id,
+                "authorized",
+                upserted.grant_id,
+                upserted.grant_token,
+            )
+            return "authorized", RemotePeerTargetView.from_target(saved)
+
+        if state in ("unpaired", "revoked") and probed_server_device_id:
+            identity = await asyncio.to_thread(self._device_identity.get_or_create)
+            try:
+                grant = await self._client.authenticate_device(
+                    probe_target, probed_server_device_id, device_identity=identity
+                )
+            except PeerError as exc:
+                if exc.status == 409:
+                    raise
+                grant = None
+            if grant is not None:
+                upserted = await asyncio.to_thread(
+                    self._store.upsert_peer,
+                    request,
+                    probed_server_device_id=grant.server_device_id,
+                    remote_label=remote_label,
+                )
+                saved = await asyncio.to_thread(
+                    self._store.save_peer_access,
+                    upserted,
+                    grant.server_device_id,
+                    "authorized",
+                    grant.grant_id,
+                    grant.token,
+                )
+                return "authorized", RemotePeerTargetView.from_target(saved)
+
+        if existing is not None:
+            upserted = await asyncio.to_thread(
+                self._store.upsert_peer,
+                request,
+                probed_server_device_id=probed_server_device_id,
+                remote_label=remote_label,
+            )
+            effective_server_id = probed_server_device_id or upserted.server_device_id
+            if (
+                state != upserted.status
+                or effective_server_id != upserted.server_device_id
+                or upserted.grant_token is not None
+            ):
+                upserted = await asyncio.to_thread(
+                    self._store.save_peer_access,
+                    upserted,
+                    effective_server_id,
+                    state,
+                    upserted.grant_id,
+                    None,
+                )
+            return state, RemotePeerTargetView.from_target(upserted)
+
+        draft = self._store_draft(
+            request=request,
+            probed_server_device_id=probed_server_device_id,
+            remote_label=remote_label,
+            status=state,
+            existing_peers=existing_peers,
+        )
+        return state, RemotePeerTargetView.from_target(draft.target)
 
     def rename(self, target_id: str, label: str) -> RemotePeerTargetView:
         if not label.strip():
@@ -135,6 +334,11 @@ class RemotePeerService:
     async def delete(
         self, target_id: str, *, scope: Literal["endpoint", "device"] = "endpoint"
     ) -> None:
+        self._prune_drafts()
+        if target_id in self._drafts or target_id.startswith(DRAFT_ID_PREFIX):
+            self._drafts.pop(target_id, None)
+            self._client.clear(target_id)
+            return
         cleared_ids = await asyncio.to_thread(self._store.delete_peer_scope, target_id, scope)
         for cleared_id in cleared_ids:
             self._client.clear(cleared_id)
@@ -203,6 +407,17 @@ class RemotePeerService:
         return state, RemotePeerTargetView.from_target(target)
 
     async def create_pairing(self, target_id: str, device_label: str) -> PeerPairingTicket:
+        draft = self._get_draft(target_id)
+        if draft is not None:
+            identity = await asyncio.to_thread(self._device_identity.get_or_create)
+            ticket = await self._client.create_pairing(
+                draft.target, device_label, device_identity=identity
+            )
+            if not draft.target.server_device_id and ticket.serverDeviceId:
+                draft.probed_server_device_id = ticket.serverDeviceId
+                draft.target = replace(draft.target, server_device_id=ticket.serverDeviceId)
+            return ticket
+
         target = await asyncio.to_thread(self.get_target, target_id)
         identity = await asyncio.to_thread(self._device_identity.get_or_create)
         ticket = await self._client.create_pairing(target, device_label, device_identity=identity)
@@ -218,10 +433,36 @@ class RemotePeerService:
         return ticket
 
     async def get_pairing_status(self, target_id: str, request_id: str) -> PeerPairingTicket:
-        target = await asyncio.to_thread(self.get_target, target_id)
+        draft = self._get_draft(target_id)
+        target = (
+            draft.target
+            if draft is not None
+            else await asyncio.to_thread(self.get_target, target_id)
+        )
         return await self._client.get_pairing_status(target, request_id)
 
     async def claim_pairing(self, target_id: str, request_id: str) -> RemotePeerTargetView:
+        draft = self._get_draft(target_id)
+        if draft is not None:
+            grant = await self._client.claim_pairing(draft.target, request_id)
+            upserted = await asyncio.to_thread(
+                self._store.upsert_peer,
+                draft.request,
+                probed_server_device_id=grant.server_device_id,
+                remote_label=draft.remote_label,
+            )
+            saved = await asyncio.to_thread(
+                self._store.save_peer_access,
+                upserted,
+                grant.server_device_id,
+                "authorized",
+                grant.grant_id,
+                grant.token,
+            )
+            self._drafts.pop(target_id, None)
+            self._client.clear(target_id)
+            return RemotePeerTargetView.from_target(saved)
+
         target = await asyncio.to_thread(self.get_target, target_id)
         grant = await self._client.claim_pairing(target, request_id)
         saved = await asyncio.to_thread(

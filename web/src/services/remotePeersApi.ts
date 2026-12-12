@@ -96,8 +96,20 @@ export async function listPeerDirectory(signal?: AbortSignal): Promise<RemotePee
   };
 }
 
-export async function createPeer(fields: NewPeer) {
-  return targetView((await apiClient.post(collection, fields)).data);
+export type PreparedPeerResult = {
+  state: Exclude<GateAccessState, "offline">;
+  target: RemotePeerTargetView;
+};
+
+export async function preparePeer(
+  fields: NewPeer,
+  signal?: AbortSignal,
+): Promise<PreparedPeerResult> {
+  const { data } = await apiClient.post(`${collection}/prepare`, fields, { signal });
+  if (data?.state !== "authorized" && data?.state !== "unpaired" && data?.state !== "revoked") {
+    return invalid();
+  }
+  return { state: data.state, target: targetView(data.target) };
 }
 
 export async function renamePeer(id: string, label: string) {
@@ -142,5 +154,5 @@ export async function claimPeerPairing(id: string, requestId: string, signal?: A
   if (data?.status !== "claimed") {
     return invalid();
   }
-  return targetView(data.target, id);
+  return targetView(data.target);
 }

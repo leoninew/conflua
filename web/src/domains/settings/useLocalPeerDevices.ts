@@ -132,7 +132,7 @@ export function useLocalPeerDevices(options: {
   }
 
   function openAddDialog(): void {
-    peerSwitcher.managing.value = true;
+    peerSwitcher.openAddDialog({ navigateOnSuccess: options.standalone.value });
   }
 
   function selectLocalSelf(): void {
@@ -202,7 +202,7 @@ export function useLocalPeerDevices(options: {
       if (state === "authorized") {
         peerSwitcher.select(target);
       } else {
-        peerSwitcher.openPairing(target, false);
+        peerSwitcher.openPairing(target, false, { navigateOnSuccess: true });
       }
     } catch {
       if (!signal.aborted) {

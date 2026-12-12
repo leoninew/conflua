@@ -915,40 +915,45 @@ def test_pc_to_pc_cross_channel_silent_exchange_and_legacy_fallback(tmp_path: Pa
             )
             peers_a = RemotePeerService(store_a, client_a, device_identity=identity_a)
             try:
-                # 1) PC A pairs with PC B over LAN (attaching device identity & clientProof)
-                lan_target = await peers_a.create_target(
+                # 1) PC A prepares & pairs over LAN (attaching device identity & clientProof)
+                lan_state, lan_draft = await peers_a.prepare_target(
                     CreatePeerRequest("lan", "http://pc-b.local", label="PC B LAN")
                 )
-                ticket = await peers_a.create_pairing(lan_target.targetId, "PC-A")
+                assert lan_state == "unpaired"
+                assert lan_draft.targetId.startswith("draft-")
+                assert peers_a.list_targets() == []
+                ticket = await peers_a.create_pairing(lan_draft.targetId, "PC-A")
                 approved = service_b.approve_pairing(ticket.requestId)
                 assert approved.grant is not None
                 assert approved.grant.client_device_id == identity_a_loaded.device_id
-                claimed = await peers_a.claim_pairing(lan_target.targetId, ticket.requestId)
+                claimed = await peers_a.claim_pairing(lan_draft.targetId, ticket.requestId)
                 assert claimed.status == "authorized"
+                assert not claimed.targetId.startswith("draft-")
 
-                # 2) PC A adds Gate target for PC B -> check_access auto-exchanges without pairing!
-                gate_target = await peers_a.create_target(
+                # 2) PC A prepares Gate target -> auto-exchanges & persists without pairing!
+                gate_state, gate_view = await peers_a.prepare_target(
                     CreatePeerRequest("gate", "https://gate.example", "pc-b-0001", "PC B Gate")
                 )
-                gate_state, gate_view = await peers_a.check_access(gate_target.targetId)
                 assert gate_state == "authorized"
                 assert gate_view.status == "authorized" and gate_view.hasGrant is True
-                assert peers_a.get_target(gate_target.targetId).grant_token
+                assert not gate_view.targetId.startswith("draft-")
+                assert peers_a.get_target(gate_view.targetId).grant_token
 
                 # 3) Revoke on PC B -> both LAN and Gate silent auth fail and fall back to revoked
                 service_b.revoke_grant(approved.grant.grant_id)
-                lan_after, lan_view = await peers_a.check_access(lan_target.targetId)
-                gate_after, gate_view_after = await peers_a.check_access(gate_target.targetId)
+                lan_after, lan_view = await peers_a.check_access(claimed.targetId)
+                gate_after, gate_view_after = await peers_a.check_access(gate_view.targetId)
                 assert lan_after == "revoked" and lan_view.hasGrant is False
                 assert gate_after == "revoked" and gate_view_after.hasGrant is False
 
-                # 4) Legacy server returning 405 on /lan/auth/challenge falls back cleanly
-                legacy_target = await peers_a.create_target(
+                # 4) Legacy server returning 405 on /lan/auth/challenge falls back cleanly to draft
+                legacy_state, legacy_draft = await peers_a.prepare_target(
                     CreatePeerRequest("lan", "http://legacy.local", label="Legacy PC")
                 )
-                legacy_state, legacy_view = await peers_a.check_access(legacy_target.targetId)
                 assert legacy_state == "unpaired"
-                assert legacy_view.status == "unpaired"
+                assert legacy_draft.status == "unpaired"
+                assert legacy_draft.targetId.startswith("draft-")
+                assert all(t.baseUrl != "http://legacy.local" for t in peers_a.list_targets())
             finally:
                 broker_b.clear()
                 client_a.clear()

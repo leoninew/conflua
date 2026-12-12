@@ -3,10 +3,10 @@ import { apiClient } from "@/services/api";
 import {
   checkPeerAccess,
   claimPeerPairing,
-  createPeer,
   deletePeer,
   listPeerDirectory,
   pollPeerPairing,
+  preparePeer,
   renamePeer,
   requestPeerPairing,
 } from "@/services/remotePeersApi";
@@ -14,13 +14,45 @@ import { desktopPeer } from "../fixtures/desktopPeer";
 
 afterEach(() => vi.restoreAllMocks());
 
-it("rejects a claim carrying a different host's authorization", async () => {
-  vi.spyOn(apiClient, "post").mockResolvedValue({
-    data: { status: "claimed", target: desktopPeer() },
-  });
-  await expect(claimPeerPairing("other", "request")).rejects.toMatchObject({
+it("accepts draft-to-persisted targetId transition on claimPeerPairing and rejects malformed responses", async () => {
+  const persisted = desktopPeer({ targetId: "peer-persisted-1" });
+  const post = vi
+    .spyOn(apiClient, "post")
+    .mockResolvedValueOnce({ data: { status: "claimed", target: persisted } })
+    .mockResolvedValueOnce({ data: { status: "pending", target: persisted } })
+    .mockResolvedValueOnce({ data: { status: "claimed", target: { targetId: "" } } });
+
+  expect(await claimPeerPairing("draft-123", "request-1")).toEqual(persisted);
+  expect(post).toHaveBeenCalledWith(
+    "/local/remote-peers/draft-123/pairing/request-1/claim",
+    undefined,
+    { signal: undefined },
+  );
+  await expect(claimPeerPairing("draft-123", "request-2")).rejects.toMatchObject({
     kind: "contract_mismatch",
   });
+  await expect(claimPeerPairing("draft-123", "request-3")).rejects.toMatchObject({
+    kind: "contract_mismatch",
+  });
+});
+
+it("prepares a remote peer via /local/remote-peers/prepare and validates state", async () => {
+  const draft = desktopPeer({ targetId: "draft-99", status: "unpaired", hasGrant: false });
+  const authorized = desktopPeer({ targetId: "peer-real-1", status: "authorized" });
+  const controller = new AbortController();
+  const post = vi
+    .spyOn(apiClient, "post")
+    .mockResolvedValueOnce({ data: { state: "unpaired", target: draft } })
+    .mockResolvedValueOnce({ data: { state: "authorized", target: authorized } })
+    .mockResolvedValueOnce({ data: { state: "offline", target: draft } });
+
+  const input = { mode: "lan" as const, baseUrl: draft.baseUrl, label: "Office Mac" };
+  expect(await preparePeer(input, controller.signal)).toEqual({ state: "unpaired", target: draft });
+  expect(post).toHaveBeenNthCalledWith(1, "/local/remote-peers/prepare", input, {
+    signal: controller.signal,
+  });
+  expect(await preparePeer(input)).toEqual({ state: "authorized", target: authorized });
+  await expect(preparePeer(input)).rejects.toMatchObject({ kind: "contract_mismatch" });
 });
 
 it("uses loopback management endpoints and projects only public target fields", async () => {
@@ -40,7 +72,7 @@ it("uses loopback management endpoints and projects only public target fields", 
     .mockResolvedValueOnce({ data: ticket });
   const post = vi
     .spyOn(apiClient, "post")
-    .mockResolvedValueOnce({ data: target })
+    .mockResolvedValueOnce({ data: { state: "authorized", target } })
     .mockResolvedValueOnce({ data: ticket })
     .mockResolvedValueOnce({ data: { status: "claimed", target } });
   const patch = vi.spyOn(apiClient, "patch").mockResolvedValueOnce({ data: target });
@@ -49,7 +81,7 @@ it("uses loopback management endpoints and projects only public target fields", 
   const id = view.targetId;
   const input = { mode: "lan" as const, baseUrl: view.baseUrl };
   expect(await listPeerDirectory()).toEqual({ targets: [view], localLabel: "" });
-  expect(await createPeer(input)).toEqual(view);
+  expect(await preparePeer(input)).toEqual({ state: "authorized", target: view });
   expect(await renamePeer(id, view.label)).toEqual(view);
   await deletePeer(id);
   expect(await checkPeerAccess(id)).toEqual({ state: "authorized", target: view });
@@ -62,7 +94,7 @@ it("uses loopback management endpoints and projects only public target fields", 
     `${base}/pairing/id%2F1`,
   ]);
   expect(post.mock.calls.map(([url]) => url)).toEqual([
-    "/local/remote-peers",
+    "/local/remote-peers/prepare",
     `${base}/pairing`,
     `${base}/pairing/id%2F1/claim`,
   ]);

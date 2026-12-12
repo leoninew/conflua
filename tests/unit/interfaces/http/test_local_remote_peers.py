@@ -91,10 +91,19 @@ def test_management_contract_and_secret_boundary(
     app.add_middleware(RequestTransactionMiddleware, transaction_factory=transaction)
     caplog.set_level(logging.DEBUG)
     with TestClient(app, headers={"Origin": "http://[::1]:9000"}) as client:
-        created = client.post(ROOT, json={"mode": "lan", "baseUrl": "http://pc.local"})
-        assert created.status_code == 201
-        target = created.json()
-        assert set(target) == {
+        # Legacy POST /local/remote-peers is removed (no compatibility shim)
+        assert (
+            client.post(ROOT, json={"mode": "lan", "baseUrl": "http://pc.local"}).status_code == 405
+        )
+
+        prepared = client.post(
+            f"{ROOT}/prepare", json={"mode": "lan", "baseUrl": "http://pc.local"}
+        )
+        assert prepared.status_code == 200
+        prepared_body = prepared.json()
+        assert prepared_body["state"] == "unpaired"
+        draft = prepared_body["target"]
+        assert set(draft) == {
             "targetId",
             "label",
             "mode",
@@ -107,30 +116,41 @@ def test_management_contract_and_secret_boundary(
             "updatedAt",
             "lastUsedAt",
         }
-        path = f"{ROOT}/{target['targetId']}"
-        assert target["status"] == "unpaired" and target["hasGrant"] is False
-        assert client.get(ROOT).json() == {"targets": [target], "localLabel": "DESKTOP-5C03B03"}
-        renamed = client.patch(path, json={"label": "Office"})
-        assert renamed.status_code == 200 and renamed.json()["label"] == "Office"
-        assert client.get(f"{path}/access").json()["state"] == "unpaired"
-        pairing = client.post(f"{path}/pairing")
+        assert draft["targetId"].startswith("draft-")
+        assert draft["status"] == "unpaired" and draft["hasGrant"] is False
+        # Unpaired draft is NOT persisted in SQLite
+        assert client.get(ROOT).json() == {"targets": [], "localLabel": "DESKTOP-5C03B03"}
+
+        draft_path = f"{ROOT}/{draft['targetId']}"
+        pairing = client.post(f"{draft_path}/pairing")
         assert pairing.status_code == 201
         assert sent_labels == ["Conflua Desktop from DESKTOP-5C03B03"]
-        assert client.post(f"{path}/pairing", json={}).status_code == 201
+        assert client.post(f"{draft_path}/pairing", json={}).status_code == 201
         assert sent_labels[-1] == "Conflua Desktop from DESKTOP-5C03B03"
+        # Still not persisted while waiting for approval
+        assert client.get(ROOT).json() == {"targets": [], "localLabel": "DESKTOP-5C03B03"}
+
         ticket = pairing.json()
         assert set(ticket) == set(pairing_ticket)
         assert ticket["confirmCode"] == "000007" and ticket["status"] == "pending"
         assert datetime.fromisoformat(ticket["expiresAt"]) == datetime.fromisoformat(expires)
-        ticket_path = f"{path}/pairing/{ticket['requestId']}"
+        ticket_path = f"{draft_path}/pairing/{ticket['requestId']}"
         poll = client.get(ticket_path)
         assert poll.status_code == 200 and poll.json() == {**ticket, "status": "approved"}
+        assert client.get(ROOT).json() == {"targets": [], "localLabel": "DESKTOP-5C03B03"}
+
         claim = client.post(f"{ticket_path}/claim")
         assert claim.status_code == 200
         saved = claim.json()["target"]
         assert claim.json() == {"status": "claimed", "target": saved}
-        assert set(saved) == set(target) and saved["hasGrant"] and saved["grantId"] == "grant-001"
+        assert not saved["targetId"].startswith("draft-")
+        assert saved["targetId"] != draft["targetId"]
+        assert set(saved) == set(draft) and saved["hasGrant"] and saved["grantId"] == "grant-001"
         assert saved["serverDeviceId"] == "work-pc" and saved["status"] == "authorized"
+
+        path = f"{ROOT}/{saved['targetId']}"
+        renamed = client.patch(path, json={"label": "Office"})
+        assert renamed.status_code == 200 and renamed.json()["label"] == "Office"
         access = client.get(f"{path}/access")
         assert access.status_code == 200 and access.json()["state"] == "authorized"
         listed = client.get(ROOT)
@@ -181,7 +201,7 @@ def test_guards_precede_routing_and_body_validation(
 
     with TestClient(ingress, client=(host, 12345), headers={"Origin": origin}) as client:
         requests = [
-            ("POST", ROOT),
+            ("POST", f"{ROOT}/prepare"),
             ("PATCH", f"{ROOT}/one"),
             ("DELETE", f"{ROOT}/one"),
             ("POST", f"{ROOT}/one/pairing"),
@@ -226,18 +246,70 @@ def test_safe_methods_validate_present_origin(tmp_path: Path, method: str, path:
             assert client.request(method, path, headers=headers).status_code == 403
 
 
-def test_http_create_rename_and_delete_scope_aggregation(
+def test_http_prepare_draft_lifecycle_and_delete_scope_aggregation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     online = False
+    expires = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
+    gate_silent_auth_enabled = False
 
     def upstream(request: httpx.Request) -> httpx.Response:
         if not online:
             raise httpx.ConnectError("offline", request=request)
         if request.method == "GET" and request.url.path == "/lan/access":
+            state = "authorized" if "authorization" in request.headers else "unpaired"
             return httpx.Response(
                 200,
-                json={"state": "unpaired", "serverDeviceId": "work-pc-9", "label": "Workstation-9"},
+                json={"state": state, "serverDeviceId": "work-pc-9", "label": "Workstation-9"},
+            )
+        if request.method == "POST" and request.url.path == "/lan/auth/challenge":
+            return httpx.Response(401, json={"code": "device_not_trusted"})
+        if request.method == "POST" and request.url.path == "/lan/pairing":
+            return httpx.Response(
+                201,
+                json={
+                    "requestId": "req-lan-1",
+                    "confirmCode": "123456",
+                    "status": "pending",
+                    "serverDeviceId": "work-pc-9",
+                    "expiresAt": expires,
+                },
+            )
+        if request.method == "POST" and request.url.path == "/lan/pairing/req-lan-1/claim":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "claimed",
+                    "serverDeviceId": "work-pc-9",
+                    "grantId": "grant-lan-1",
+                    "grantToken": "tok-lan-1",
+                },
+            )
+        if request.method == "GET" and request.url.path == "/gate/access":
+            return httpx.Response(200, json={"state": "unpaired", "serverDeviceId": "work-pc-9"})
+        if request.method == "POST" and request.url.path == "/gate/auth/challenge":
+            if not gate_silent_auth_enabled:
+                return httpx.Response(401, json={"code": "device_not_trusted"})
+            return httpx.Response(
+                200,
+                json={
+                    "challengeId": "chl-gate-1",
+                    "nonce": "nonce-gate-1",
+                    "serverDeviceId": "work-pc-9",
+                    "expiresAt": expires,
+                },
+            )
+        if request.method == "POST" and request.url.path == "/gate/auth/exchange":
+            return httpx.Response(
+                200,
+                headers={
+                    "Set-Cookie": "conflua_grant_work-pc-9=tok-gate-1; Path=/; HttpOnly; Secure"
+                },
+                json={
+                    "status": "authorized",
+                    "serverDeviceId": "work-pc-9",
+                    "grantId": "grant-gate-1",
+                },
             )
         pytest.fail(f"Unexpected upstream request: {request.method} {request.url.path}")
 
@@ -250,37 +322,65 @@ def test_http_create_rename_and_delete_scope_aggregation(
     register_exception_handlers(app)
 
     with TestClient(app, headers={"Origin": "http://localhost:9000"}) as client:
-        # Offline LAN add succeeds immediately with 201 and empty serverDeviceId
+        # Offline LAN prepare rejects with 503 peer_offline and persists nothing
         offline_resp = client.post(
-            ROOT, json={"mode": "lan", "baseUrl": "http://192.168.10.2:9080"}
+            f"{ROOT}/prepare", json={"mode": "lan", "baseUrl": "http://192.168.10.2:9080"}
         )
-        assert offline_resp.status_code == 201
-        offline_target = offline_resp.json()
-        assert offline_target["serverDeviceId"] == ""
-        assert offline_target["status"] == "unpaired"
-        assert offline_target["label"] == "http://192.168.10.2:9080"
+        assert offline_resp.status_code == 503
+        assert offline_resp.json()["code"] == "peer_offline"
+        assert client.get(ROOT).json()["targets"] == []
 
-        # Online LAN add dedups and fills serverDeviceId + hostname
+        # Online LAN prepare returns unpaired draft with remote hostname, zero DB writes
         online = True
-        dedup_resp = client.post(ROOT, json={"mode": "lan", "baseUrl": "http://192.168.10.2:9080"})
-        assert dedup_resp.status_code == 201
-        dedup_target = dedup_resp.json()
-        assert dedup_target["targetId"] == offline_target["targetId"]
-        assert dedup_target["serverDeviceId"] == "work-pc-9"
-        assert dedup_target["label"] == "Workstation-9"
+        prep_resp = client.post(
+            f"{ROOT}/prepare", json={"mode": "lan", "baseUrl": "http://192.168.10.2:9080"}
+        )
+        assert prep_resp.status_code == 200
+        prep_body = prep_resp.json()
+        assert prep_body["state"] == "unpaired"
+        draft_target = prep_body["target"]
+        assert draft_target["targetId"].startswith("draft-")
+        assert draft_target["serverDeviceId"] == "work-pc-9"
+        assert draft_target["label"] == "Workstation-9"
+        assert client.get(ROOT).json()["targets"] == []
 
-        # Add Gate channel for same serverDeviceId without label -> inherits "Workstation-9"
+        # Canceling draft releases it with 204 and zero DB writes
+        assert client.delete(f"{ROOT}/{draft_target['targetId']}").status_code == 204
+        assert client.get(ROOT).json()["targets"] == []
+        # Calling pairing on a deleted draft returns 410 pairing_expired
+        expired_pair = client.post(f"{ROOT}/{draft_target['targetId']}/pairing")
+        assert expired_pair.status_code == 410
+        assert expired_pair.json()["code"] == "pairing_expired"
+
+        # Prepare again, pair, and claim -> persists with remote label "Workstation-9"
+        draft2 = client.post(
+            f"{ROOT}/prepare", json={"mode": "lan", "baseUrl": "http://192.168.10.2:9080"}
+        ).json()["target"]
+        ticket = client.post(f"{ROOT}/{draft2['targetId']}/pairing").json()
+        lan_claimed = client.post(
+            f"{ROOT}/{draft2['targetId']}/pairing/{ticket['requestId']}/claim"
+        ).json()["target"]
+        assert not lan_claimed["targetId"].startswith("draft-")
+        assert lan_claimed["label"] == "Workstation-9"
+        assert len(client.get(ROOT).json()["targets"]) == 1
+
+        # Gate channel for same device with silent auth authorizes & inherits "Workstation-9"
+        gate_silent_auth_enabled = True
         gate_resp = client.post(
-            ROOT,
+            f"{ROOT}/prepare",
             json={
                 "mode": "gate",
                 "baseUrl": "https://gate.example",
                 "serverDeviceId": "work-pc-9",
             },
         )
-        assert gate_resp.status_code == 201
-        gate_target = gate_resp.json()
+        assert gate_resp.status_code == 200
+        gate_body = gate_resp.json()
+        assert gate_body["state"] == "authorized"
+        gate_target = gate_body["target"]
+        assert not gate_target["targetId"].startswith("draft-")
         assert gate_target["label"] == "Workstation-9"
+        assert gate_target["hasGrant"] is True
 
         # PATCH renames both endpoints in one shot
         patch_resp = client.patch(

@@ -37,33 +37,44 @@ def test_lan_approval_claim_access_and_revocation(tmp_path: Path) -> None:
                 local, client, DeviceIdentityStore(tmp_path / "device_a.json")
             )
             try:
-                target = await peers.create_target(CreatePeerRequest("lan", "http://pc.local"))
-                assert target.serverDeviceId == server.get_config().server_device_id
-                custom = await peers.create_target(
+                state, draft = await peers.prepare_target(
+                    CreatePeerRequest("lan", "http://pc.local")
+                )
+                assert state == "unpaired"
+                assert draft.targetId.startswith("draft-")
+                assert draft.serverDeviceId == server.get_config().server_device_id
+                assert peers.list_targets() == []
+
+                state, custom = await peers.prepare_target(
                     CreatePeerRequest("lan", "http://pc.local", label="Custom PC")
                 )
-                assert custom.targetId == target.targetId
-                _, custom_view = await peers.check_access(custom.targetId)
-                assert custom_view.label == "Custom PC"
-                ticket = await peers.create_pairing(target.targetId, "PC-A")
-                assert ticket.serverDeviceId == peers.get_target(target.targetId).server_device_id
+                assert state == "unpaired"
+                assert custom.targetId.startswith("draft-")
+                assert custom.label == "Custom PC"
+                assert peers.list_targets() == []
+
+                ticket = await peers.create_pairing(custom.targetId, "PC-A")
+                assert ticket.serverDeviceId == custom.serverDeviceId
                 assert len(ticket.confirmCode) == 6
+                assert peers.list_targets() == []
                 approved = server.approve_pairing(ticket.requestId)
-                status = await peers.get_pairing_status(target.targetId, ticket.requestId)
+                status = await peers.get_pairing_status(custom.targetId, ticket.requestId)
                 assert status.status == "approved" and status.confirmCode == ticket.confirmCode
-                view = await peers.claim_pairing(target.targetId, ticket.requestId)
+                view = await peers.claim_pairing(custom.targetId, ticket.requestId)
+                assert not view.targetId.startswith("draft-")
+                assert view.label == "Custom PC"
                 assert approved.grant and view.grantId == approved.grant.grant_id
                 assert view.hasGrant and view.status == "authorized"
-                state, checked_view = await peers.check_access(target.targetId)
+                state, checked_view = await peers.check_access(view.targetId)
                 assert state == "authorized"
-                assert checked_view.label != "http://pc.local"
-                assert peers.get_target(target.targetId).label == checked_view.label
+                assert checked_view.label == "Custom PC"
+                assert peers.get_target(view.targetId).label == checked_view.label
                 with pytest.raises(PeerError, match="pairing_expired"):
-                    await peers.claim_pairing(target.targetId, ticket.requestId)
+                    await peers.claim_pairing(view.targetId, ticket.requestId)
                 server.revoke_grant(approved.grant.grant_id)
-                state, view = await peers.check_access(target.targetId)
-                assert state == "revoked" and not view.hasGrant
-                assert (await peers.check_access(target.targetId))[0] == "revoked"
+                state, revoked_view = await peers.check_access(view.targetId)
+                assert state == "revoked" and not revoked_view.hasGrant
+                assert (await peers.check_access(view.targetId))[0] == "revoked"
             finally:
                 broker.clear()
                 client.clear()
@@ -80,8 +91,12 @@ def test_gate_cookies_isolated_by_target_and_ticket(tmp_path: Path) -> None:
         assert request.headers["Origin"] == "https://gate.example"
         path = request.url.path
         if path.endswith("/access"):
-            assert request.headers["cookie"] == f"conflua_grant_{instance}=device-token"
-            return httpx.Response(200, json={"serverDeviceId": instance, "state": "authorized"})
+            if "cookie" in request.headers:
+                assert request.headers["cookie"] == f"conflua_grant_{instance}=device-token"
+                return httpx.Response(200, json={"serverDeviceId": instance, "state": "authorized"})
+            return httpx.Response(200, json={"serverDeviceId": instance, "state": "unpaired"})
+        if path == "/gate/auth/challenge":
+            return httpx.Response(401, json={"code": "device_not_trusted"})
         if path == "/gate/pairing":
             issued += 1
             assert "cookie" not in request.headers
@@ -115,12 +130,13 @@ def test_gate_cookies_isolated_by_target_and_ticket(tmp_path: Path) -> None:
             peers = RemotePeerService(store, client, DeviceIdentityStore(tmp_path / "device.json"))
             first, second = [
                 (
-                    await peers.create_target(
+                    await peers.prepare_target(
                         CreatePeerRequest("gate", "https://gate.example", label)
                     )
-                ).targetId
+                )[1].targetId
                 for label in ("pc-01", "pc-02")
             ]
+            assert peers.list_targets() == []
             one = await peers.create_pairing(first, "Desktop")
             two = await peers.create_pairing(second, "Desktop")
             with pytest.raises(PeerError, match="rate_limited"):
@@ -128,9 +144,10 @@ def test_gate_cookies_isolated_by_target_and_ticket(tmp_path: Path) -> None:
             with pytest.raises(PeerError, match="expired"):
                 await peers.claim_pairing(second, one.requestId)
             assert (await peers.get_pairing_status(first, one.requestId)).confirmCode == "000009"
-            for target, ticket in [(second, two), (first, one)]:
-                assert (await peers.claim_pairing(target, ticket.requestId)).hasGrant
-                assert (await peers.check_access(target))[0] == "authorized"
+            for draft_id, ticket in [(second, two), (first, one)]:
+                claimed = await peers.claim_pairing(draft_id, ticket.requestId)
+                assert claimed.hasGrant
+                assert (await peers.check_access(claimed.targetId))[0] == "authorized"
 
     asyncio.run(scenario())
 

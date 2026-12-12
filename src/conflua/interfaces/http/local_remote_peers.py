@@ -82,11 +82,12 @@ def list_targets(peers: Peers) -> PeerDirectoryResponse:
     return PeerDirectoryResponse(peers.list_targets(), _local_hostname())
 
 
-@router.post("", status_code=201)
-async def create_target(body: _Create, peers: Peers) -> RemotePeerTargetView:
-    return await peers.create_target(
+@router.post("/prepare")
+async def prepare_target(body: _Create, peers: Peers) -> PeerAccessResponse:
+    state, target = await peers.prepare_target(
         CreatePeerRequest(body.mode, body.baseUrl, body.serverDeviceId, body.label)
     )
+    return PeerAccessResponse(state, target)
 
 
 @router.patch("/{target_id}")
