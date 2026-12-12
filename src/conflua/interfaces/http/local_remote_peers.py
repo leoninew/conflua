@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import socket
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import JSONResponse
 
@@ -16,19 +16,12 @@ from conflua.application.dto.remote_peers import (
     PeerPairingTicket,
     RemotePeerTargetView,
 )
-from conflua.application.remote_access.peer_service import RemotePeerService
+from conflua.interfaces.http.dependencies import RemotePeersDependency
 from conflua.interfaces.http.errors import error_json_response
 
 router = APIRouter(prefix="/local/remote-peers", tags=["local-remote-peers"])
 
-
-def _service(request: Request, response: Response) -> RemotePeerService:
-    response.headers["Cache-Control"] = "no-store"
-    service: RemotePeerService = request.app.state.remote_peers
-    return service
-
-
-Peers = Annotated[RemotePeerService, Depends(_service)]
+Peers = RemotePeersDependency
 
 
 def peer_error(request: Request, exc: PeerError) -> JSONResponse:

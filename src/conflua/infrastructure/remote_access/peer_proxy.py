@@ -160,6 +160,14 @@ class RemotePeerProxy:
         finally:
             await self._http.aclose()
 
+    def relay_response_headers(
+        self, raw: Iterable[tuple[bytes, bytes]]
+    ) -> list[tuple[bytes, bytes]]:
+        return relay_headers(raw, response=True)
+
+    def is_grant_error_body(self, body: bytes | bytearray, encoding: str = "identity") -> bool:
+        return is_grant_error(body, encoding)
+
     async def revoke(self, target: RemotePeerTarget) -> None:
         try:
             await asyncio.to_thread(self.peers.mark_revoked, target)

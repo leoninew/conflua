@@ -1,21 +1,12 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Query
 
 from conflua.application.dto.filesystem import DirectoryListing
-from conflua.application.filesystem.service import DirectoryBrowseService
 from conflua.domain.rooms.text import NulFreeText
+from conflua.interfaces.http.filesystem.dependencies import DirectoryBrowseServiceDependency
 
 router = APIRouter(prefix="/filesystem", tags=["filesystem"])
-
-
-def get_directory_browse_service() -> DirectoryBrowseService:
-    return DirectoryBrowseService()
-
-
-DirectoryBrowseServiceDependency = Annotated[
-    DirectoryBrowseService, Depends(get_directory_browse_service)
-]
 
 
 @router.get("/directories", response_model=DirectoryListing)

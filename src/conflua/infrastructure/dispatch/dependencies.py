@@ -13,7 +13,7 @@ from conflua.domain.rooms.names import DEFAULT_NAME_MAX_LENGTH
 from conflua.infrastructure.dispatch.delivery import DeliveryRunner
 from conflua.infrastructure.dispatch.lock import SubmitterLock
 from conflua.infrastructure.dispatch.presence import MemberPresenceRunner
-from conflua.infrastructure.images.files import FileImageStore
+from conflua.infrastructure.images.dependencies import create_image_store
 from conflua.infrastructure.persistence.dependencies import create_repository_scope
 from conflua.infrastructure.persistence.orm.database import Database
 
@@ -32,11 +32,7 @@ def create_delivery_runner(
     dispatch: DispatchConfig | None = None,
 ) -> DeliveryRunner:
     active_dispatch = dispatch or DispatchConfig()
-    images = (
-        FileImageStore(rooms_directory)
-        if image_max_bytes is None
-        else FileImageStore(rooms_directory, max_bytes=image_max_bytes)
-    )
+    images = create_image_store(rooms_directory, max_bytes=image_max_bytes)
     service = DeliveryService(
         create_repository_scope(database),
         driver,

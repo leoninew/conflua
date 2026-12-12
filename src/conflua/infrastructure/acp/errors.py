@@ -1,11 +1,13 @@
 from typing import Any
 
+from conflua.application.errors.members import ExpectedRuntimeUnavailableError
 
-class AcpConfigurationError(RuntimeError):
+
+class AcpConfigurationError(RuntimeError, ExpectedRuntimeUnavailableError):
     """Raised when an ACP executable or launch configuration is invalid."""
 
 
-class AcpDisconnectedError(RuntimeError):
+class AcpDisconnectedError(RuntimeError, ExpectedRuntimeUnavailableError):
     """Raised when an ACP stdio transport closes or returns malformed data."""
 
 

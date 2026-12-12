@@ -32,7 +32,7 @@ def application(
     root: Path, transport: httpx.AsyncBaseTransport, monkeypatch: pytest.MonkeyPatch
 ) -> FastAPI:
     monkeypatch.setattr(
-        "conflua.bootstrap.remote_access.RemotePeerProxy",
+        "conflua.bootstrap.remote_access.create_remote_peer_proxy",
         lambda peers: RemotePeerProxy(peers, transport=transport),
     )
     app = FastAPI()

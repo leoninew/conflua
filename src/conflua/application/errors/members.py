@@ -3,6 +3,10 @@ from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
 from conflua.domain.rooms.models import AgentRuntime, Channel
 
 
+class ExpectedRuntimeUnavailableError(Exception):
+    """Marker base for expected external runtime config/transport/availability failures."""
+
+
 class SessionUnavailableError(RuntimeError):
     def __init__(
         self,

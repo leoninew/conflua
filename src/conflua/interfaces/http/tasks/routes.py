@@ -1,10 +1,10 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Path, Request, Response
+from fastapi import APIRouter, Body, Path, Response
 
 from conflua.application.dto.tasks import ClearedTasks, ClearTasks, CreateTask, TaskList, UpdateTask
 from conflua.domain.rooms.models.tasks import Task, TaskStatus
-from conflua.interfaces.http.persistence import RequestRoomIdDependency
+from conflua.interfaces.http.persistence import CallerMemberIdDependency, RequestRoomIdDependency
 from conflua.interfaces.http.tasks.dependencies import TaskServiceDependency
 
 router = APIRouter(prefix="/channel/{channel_id}/task", tags=["task"])
@@ -33,13 +33,11 @@ def list_tasks(
 @router.post("", status_code=201)
 def create_task(
     payload: CreateTask,
-    request: Request,
     room_id: RequestRoomIdDependency,
     service: TaskServiceDependency,
+    caller_member_id: CallerMemberIdDependency,
 ) -> Task:
-    return service.create(
-        room_id, payload, created_by_member_id=getattr(request.state, "caller_member_id", None)
-    )
+    return service.create(room_id, payload, created_by_member_id=caller_member_id)
 
 
 @router.post("/clear")

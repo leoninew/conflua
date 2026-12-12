@@ -1,5 +1,4 @@
 from collections.abc import Callable, Mapping, Sequence
-from typing import cast
 
 from conflua.application.capabilities.ports import CapabilityDriver
 from conflua.application.channels.service import ChannelService
@@ -7,6 +6,7 @@ from conflua.application.config import AppConfig, TerminalConfig
 from conflua.application.delivery.ports import QueueDriver
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import Repositories
+from conflua.application.preferences.service import PreferencesService
 from conflua.application.runtimes.ports import TerminalEventSupport
 from conflua.application.terminal.service import SessionTerminalService
 from conflua.application.transactions import OperationGuard, RepositoryScope
@@ -14,16 +14,17 @@ from conflua.bootstrap.paths import LocalStoragePaths
 from conflua.bootstrap.settings import LoggingSettings
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
-from conflua.infrastructure.acp.terminal import AcpAnsiFormatter
-from conflua.infrastructure.claude.terminal import ClaudeAnsiFormatter
-from conflua.infrastructure.codex.driver import CodexDriver
-from conflua.infrastructure.codex.terminal import CodexTerminalBridge
-from conflua.infrastructure.git.worktrees import GitWorktrees
-from conflua.infrastructure.images.files import FileImageStore
-from conflua.infrastructure.persistence.dependencies import create_repository_scope
-from conflua.infrastructure.persistence.orm.database import Database
-from conflua.infrastructure.persistence.orm.transaction import SQLAlchemyTransaction
-from conflua.infrastructure.terminal.hub import SessionTerminalHub
+from conflua.infrastructure.acp.dependencies import create_acp_terminal_formatter
+from conflua.infrastructure.claude.dependencies import create_claude_terminal_formatter
+from conflua.infrastructure.codex.dependencies import CodexDriver, create_codex_terminal_bridge
+from conflua.infrastructure.git.dependencies import create_git_worktrees
+from conflua.infrastructure.images.dependencies import create_image_store
+from conflua.infrastructure.persistence.dependencies import (
+    Database,
+    create_repository_scope,
+    create_request_repository_scope,
+)
+from conflua.infrastructure.terminal.dependencies import create_terminal_hub
 from conflua.interfaces.http.dto import HttpDependencies, HttpLogging
 from conflua.interfaces.http.transactions import RequestTransaction
 
@@ -36,12 +37,12 @@ def create_terminal_service(
     terminal: TerminalConfig | None = None,
 ) -> SessionTerminalService:
     active_terminal = terminal or TerminalConfig()
-    hub = SessionTerminalHub(
+    hub = create_terminal_hub(
         max_session_bytes=active_terminal.max_session_bytes,
         max_sessions=active_terminal.max_sessions,
         subscriber_queue_size=active_terminal.subscriber_queue_size,
     )
-    codex_bridge = CodexTerminalBridge(
+    codex_bridge = create_codex_terminal_bridge(
         codex_driver,
         hub,
         max_sessions=active_terminal.max_sessions,
@@ -50,9 +51,9 @@ def create_terminal_service(
     codex_driver.set_notification_callback(codex_bridge)
     for runtime, adapter in adapters.items():
         adapter.set_terminal_event_callback(
-            ClaudeAnsiFormatter(hub)
+            create_claude_terminal_formatter(hub)
             if runtime == "claude"
-            else AcpAnsiFormatter(hub, max_sessions=active_terminal.max_sessions)
+            else create_acp_terminal_formatter(hub, max_sessions=active_terminal.max_sessions)
         )
     return SessionTerminalService(
         scope,
@@ -72,21 +73,21 @@ def create_http_dependencies(
     paths: LocalStoragePaths,
     guard: OperationGuard,
     allowed_models_provider: Callable[[AgentRuntime], Sequence[str]],
+    preferences: PreferencesService | None = None,
     terminal_service: SessionTerminalService | None = None,
     session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH,
     config: AppConfig | None = None,
 ) -> HttpDependencies:
     scope = create_repository_scope(database)
     git_timeout = config.git.worktree_timeout_seconds if config is not None else 30.0
-    git = GitWorktrees(timeout_seconds=git_timeout)
-    image_store = (
-        FileImageStore(paths.rooms, max_bytes=config.limits.image_max_bytes)
-        if config is not None
-        else FileImageStore(paths.rooms)
+    git = create_git_worktrees(timeout_seconds=git_timeout)
+    image_store = create_image_store(
+        paths.rooms,
+        max_bytes=config.limits.image_max_bytes if config is not None else None,
     )
 
     def request_scope(transaction: RequestTransaction) -> RepositoryScope[Repositories]:
-        return create_repository_scope(database, cast(SQLAlchemyTransaction, transaction))
+        return create_request_repository_scope(database, transaction)
 
     def request_channel_service(transaction: RequestTransaction) -> ChannelService:
         return ChannelService(request_scope(transaction), guard, git, paths.worktrees)
@@ -104,6 +105,7 @@ def create_http_dependencies(
         queue_driver=queue,
         capability_driver=capabilities,
         image_store=image_store,
+        preferences=preferences,
         allowed_models_provider=allowed_models_provider,
         terminal_service=terminal_service,
         session_name_max_length=(

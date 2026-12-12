@@ -64,7 +64,7 @@ def test_concurrent_disconnect_and_shutdown_release_streams(
                 store.save_peer_access(target, "upstream", "authorized", "grant", "test-token")
 
             monkeypatch.setattr(
-                "conflua.bootstrap.remote_access.RemotePeerProxy",
+                "conflua.bootstrap.remote_access.create_remote_peer_proxy",
                 lambda peers: RemotePeerProxy(peers, transport=Transport()),
             )
             app = FastAPI()

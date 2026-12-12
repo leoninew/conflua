@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Protocol
 
+from conflua.application.channels.ports import WorktreeDriver
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
 from conflua.domain.rooms.rules import normalize_workspace_path
 from conflua.domain.rooms.worktrees import (
@@ -10,8 +12,17 @@ from conflua.domain.rooms.worktrees import (
     sibling_worktree_path,
     worktree_branch_name,
 )
-from conflua.infrastructure.git.worktrees import GitWorktrees
 from conflua.interfaces.errors import ConfluaClientError
+
+
+class LocalWorktreeDriver(WorktreeDriver, Protocol):
+    def run(self, source: str, *arguments: str) -> str: ...
+
+
+def _default_worktree_driver() -> LocalWorktreeDriver:
+    from conflua.infrastructure.git.dependencies import create_git_worktrees
+
+    return create_git_worktrees()
 
 
 def _primary_repo_root(checkout_root: str, common_dir: str) -> str:
@@ -26,9 +37,9 @@ def create_sibling_worktree(
     *,
     repo: Path,
     branch: str | None = None,
-    git: GitWorktrees | None = None,
+    git: LocalWorktreeDriver | None = None,
 ) -> dict[str, str]:
-    driver = git or GitWorktrees()
+    driver = git or _default_worktree_driver()
     try:
         slug = normalize_worktree_name(name)
         resolved_branch = (

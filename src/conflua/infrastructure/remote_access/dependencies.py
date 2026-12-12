@@ -5,11 +5,56 @@ from collections.abc import Callable
 from pathlib import Path
 
 from conflua.application.config import RemoteAccessConfig
+from conflua.application.remote_access.peer_service import RemotePeerService
 from conflua.application.remote_access.service import RemoteAccessService
 from conflua.infrastructure.preferences.store import FilePreferencesStore
-from conflua.infrastructure.remote_access.asgi_dispatch import ASGIApp
-from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
-from conflua.infrastructure.remote_access.tunnel import ConnectFn, RemoteAccessTunnelClient
+from conflua.infrastructure.remote_access.asgi_dispatch import ASGIApp as ASGIApp
+from conflua.infrastructure.remote_access.lan_gate import (
+    LanAccessAsgiGate,
+    LanConnectionRegistry,
+)
+from conflua.infrastructure.remote_access.lan_gate import (
+    LanPairingBroker as LanPairingBroker,
+)
+from conflua.infrastructure.remote_access.lan_listener import (
+    LanAccessListener as LanAccessListener,
+)
+from conflua.infrastructure.remote_access.lan_network import (
+    LanInterface as LanInterface,
+)
+from conflua.infrastructure.remote_access.lan_network import (
+    active_lan_interfaces as active_lan_interfaces,
+)
+from conflua.infrastructure.remote_access.peer_client import RemotePeerClient as RemotePeerClient
+from conflua.infrastructure.remote_access.peer_proxy import RemotePeerProxy as RemotePeerProxy
+from conflua.infrastructure.remote_access.store import (
+    SqliteRemoteAccessStore as SqliteRemoteAccessStore,
+)
+from conflua.infrastructure.remote_access.tunnel import (
+    ConnectFn as ConnectFn,
+)
+from conflua.infrastructure.remote_access.tunnel import (
+    RemoteAccessTunnelClient as RemoteAccessTunnelClient,
+)
+
+__all__ = [
+    "ASGIApp",
+    "ConnectFn",
+    "LanAccessListener",
+    "LanInterface",
+    "LanPairingBroker",
+    "RemoteAccessTunnelClient",
+    "RemotePeerClient",
+    "RemotePeerProxy",
+    "SqliteRemoteAccessStore",
+    "active_lan_interfaces",
+    "create_lan_access_runtime",
+    "create_remote_access_service",
+    "create_remote_access_store",
+    "create_remote_access_tunnel",
+    "create_remote_peer_client",
+    "create_remote_peer_proxy",
+]
 
 
 def create_remote_access_store(
@@ -31,6 +76,23 @@ def create_remote_access_service(
         last_seen_throttle_seconds=last_seen_throttle_seconds,
         on_state_changed=on_state_changed,
     )
+
+
+def create_lan_access_runtime(
+    app: ASGIApp,
+    service: RemoteAccessService,
+) -> tuple[LanAccessListener, LanPairingBroker]:
+    lan_broker = LanPairingBroker(service)
+    lan_registry = LanConnectionRegistry()
+    service.set_on_lan_decision(lan_broker.decide)
+    service.set_on_lan_disabled(lan_broker.clear)
+    service.set_on_grant_revoked(lan_registry.revoke)
+    lan_listener = LanAccessListener(
+        app,
+        wrapper=lambda inner: LanAccessAsgiGate(inner, service, lan_broker, lan_registry),
+    )
+    service.attach_lan_listener(lan_listener)
+    return lan_listener, lan_broker
 
 
 def create_remote_access_tunnel(
@@ -58,3 +120,11 @@ def create_remote_access_tunnel(
     )
     service.attach_tunnel(tunnel)
     return tunnel
+
+
+def create_remote_peer_client() -> RemotePeerClient:
+    return RemotePeerClient()
+
+
+def create_remote_peer_proxy(peers: RemotePeerService) -> RemotePeerProxy:
+    return RemotePeerProxy(peers)

@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Annotated, Any, Protocol
-from urllib.parse import urlparse
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -20,23 +19,12 @@ from conflua.application.errors.remote_access import (
     PairingNotFoundError,
     RemoteAccessError,
 )
-
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
-
-
-class LocalRemoteAccessController(Protocol):
-    def remote_access_get_state(self) -> dict[str, Any]: ...
-    def remote_access_save_config(self, payload: dict[str, Any]) -> dict[str, Any]: ...
-    def remote_access_set_enabled(self, enabled: bool) -> dict[str, Any]: ...
-    def remote_access_save_lan_config(self, payload: dict[str, Any]) -> dict[str, Any]: ...
-    def remote_access_set_lan_enabled(self, enabled: bool) -> dict[str, Any]: ...
-    def remote_access_approve_pairing(self, request_id: str) -> dict[str, Any]: ...
-    def remote_access_reject_pairing(self, request_id: str) -> dict[str, Any]: ...
-    def remote_access_revoke_grant(self, grant_id: str) -> dict[str, Any]: ...
-    def remote_access_add_gateway(self, payload: dict[str, Any]) -> dict[str, Any]: ...
-    def remote_access_update_gateway(self, payload: dict[str, Any]) -> dict[str, Any]: ...
-    def remote_access_select_gateway(self, gateway_id: str) -> dict[str, Any]: ...
-    def remote_access_delete_gateway(self, gateway_id: str) -> dict[str, Any]: ...
+from conflua.interfaces.http.dependencies import (
+    LocalRemoteAccessController as LocalRemoteAccessController,
+)
+from conflua.interfaces.http.dependencies import (
+    LocalRemoteAccessDependency,
+)
 
 
 class _AddGatewayBody(BaseModel):
@@ -79,43 +67,6 @@ class _SaveLanConfigBody(BaseModel):
     host: str = ""
 
 
-def _is_loopback_origin(origin: str) -> bool:
-    parsed = urlparse(origin.strip())
-    if parsed.scheme not in {"http", "https"}:
-        return False
-    return (parsed.hostname or "").lower() in {"127.0.0.1", "::1", "localhost"}
-
-
-def _require_local_controller(request: Request) -> LocalRemoteAccessController:
-    if request.scope.get("conflua_remote"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Remote access administration is restricted to local sessions.",
-        )
-    client_host = (request.client.host if request.client else "").strip().lower()
-    if client_host not in _LOOPBACK_HOSTS:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Remote access administration requires a local loopback connection.",
-        )
-    if request.method not in {"GET", "HEAD", "OPTIONS"}:
-        origin = request.headers.get("origin")
-        if origin is not None and not _is_loopback_origin(origin):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Cross-origin remote access administration is forbidden.",
-            )
-    controller: LocalRemoteAccessController | None = getattr(
-        request.app.state, "local_remote_access", None
-    )
-    if controller is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Local remote access administration is disabled.",
-        )
-    return controller
-
-
 def _map_error(exc: Exception) -> HTTPException:
     if isinstance(exc, (PairingNotFoundError, GrantNotFoundError, GatewayNotFoundError)):
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -133,10 +84,6 @@ def _map_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     raise exc
 
-
-LocalRemoteAccessDependency = Annotated[
-    LocalRemoteAccessController, Depends(_require_local_controller)
-]
 
 router = APIRouter(prefix="/local/remote-access", tags=["local-remote-access"])
 

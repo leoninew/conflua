@@ -31,7 +31,7 @@ class AntigravityRuntimeAdapter(AcpRuntimeAdapter):
         command: Sequence[str],
         timeout: float,
         *,
-        conflua_url: str = "http://127.0.0.1:9081",
+        conflua_url: str | None = None,
         permission: AntigravityPermission = "full-access",
         config_provider: Callable[[], AntigravityRuntimeConfig] | None = None,
         rpc_factory: Callable[..., AcpRpcClient] = AcpRpcClient,

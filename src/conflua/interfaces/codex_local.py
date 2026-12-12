@@ -10,13 +10,13 @@ from conflua.interfaces.errors import ConfluaClientError
 
 if TYPE_CHECKING:
     from conflua.application.dto.members import SessionInfo
-    from conflua.infrastructure.codex.driver import CodexDriver
+    from conflua.infrastructure.codex.dependencies import CodexDriver
 
 
 def _driver() -> CodexDriver:
-    from conflua.infrastructure.codex.driver import CodexDriver
+    from conflua.infrastructure.codex.dependencies import create_codex_driver
 
-    return CodexDriver(["codex", "app-server", "proxy"], 30.0)
+    return create_codex_driver(["codex", "app-server", "proxy"], 30.0)
 
 
 def _directory(cwd: str) -> Path:
@@ -76,8 +76,8 @@ def list_sessions(cwd: str = ".") -> list[dict[str, str]]:
     from websockets.exceptions import WebSocketException
 
     from conflua.domain.rooms.rules import normalize_workspace_path
+    from conflua.infrastructure.codex.dependencies import running_codex_session_ids
     from conflua.infrastructure.codex.errors import RpcDisconnectedError, RpcRejectedError
-    from conflua.infrastructure.codex.processes import running_session_ids
 
     directory = _directory(cwd)
     try:
@@ -88,7 +88,7 @@ def list_sessions(cwd: str = ".") -> list[dict[str, str]]:
             5, "codex_session_list_failed", "无法查询本机共享 Codex daemon 的会话"
         ) from exc
 
-    live_session_ids = running_session_ids(working_path)
+    live_session_ids = running_codex_session_ids(working_path)
     rows = []
     for session in sessions:
         if session.archived:
@@ -128,7 +128,7 @@ def _read_session(
 
 def get_session(session_id: UUID, cwd: str | None = None) -> dict[str, str | None]:
     from conflua.domain.rooms.rules import normalize_workspace_path
-    from conflua.infrastructure.codex.processes import running_session_ids
+    from conflua.infrastructure.codex.dependencies import running_codex_session_ids
 
     directory = _directory(cwd) if cwd is not None else None
     session = _read_session(_driver(), session_id, directory, check_archived=True)
@@ -136,7 +136,7 @@ def get_session(session_id: UUID, cwd: str | None = None) -> dict[str, str | Non
     status, daemon_status, source = _status(session, working_path, set())
     if status == "unknown" and working_path is not None:
         status, daemon_status, source = _status(
-            session, working_path, running_session_ids(working_path)
+            session, working_path, running_codex_session_ids(working_path)
         )
     return {
         "id": session.id,

@@ -1,10 +1,13 @@
-class ClaudeConfigurationError(RuntimeError):
+from conflua.application.errors.members import ExpectedRuntimeUnavailableError
+
+
+class ClaudeConfigurationError(RuntimeError, ExpectedRuntimeUnavailableError):
     pass
 
 
-class ClaudeDisconnectedError(ConnectionError):
+class ClaudeDisconnectedError(ConnectionError, ExpectedRuntimeUnavailableError):
     pass
 
 
-class ClaudeRejectedError(RuntimeError):
+class ClaudeRejectedError(RuntimeError, ExpectedRuntimeUnavailableError):
     pass

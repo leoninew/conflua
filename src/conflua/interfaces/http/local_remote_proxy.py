@@ -8,15 +8,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, WebSocket
 from starlette.responses import StreamingResponse
 from starlette.websockets import WebSocketDisconnect, WebSocketState
-from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
 from conflua.application.dto.remote_peers import PeerError, RemotePeerTarget
-from conflua.infrastructure.remote_access.peer_proxy import (
-    RemotePeerProxy,
-    is_grant_error,
-    relay_headers,
-)
+from conflua.application.remote_access.ports import RemotePeerProxyPort, UpstreamWebSocketPort
+from conflua.interfaces.http.dependencies import RemoteProxyDependency
 from conflua.interfaces.http.errors import error_json_response
 
 router = APIRouter(prefix="/local/remote-proxy", tags=["local-remote-proxy"])
@@ -36,9 +32,9 @@ async def proxy_http(
     request: Request,
     target_id: str,
     path: str,
+    proxy: RemoteProxyDependency,
     resources: Annotated[AsyncExitStack, Depends(_transfer_resources)],
 ) -> StreamingResponse:
-    proxy: RemotePeerProxy = request.app.state.remote_proxy
     if request.headers.get("service-worker") or request.headers.get("sec-fetch-dest") in {
         "script",
         "serviceworker",
@@ -69,7 +65,7 @@ async def proxy_http(
     response = StreamingResponse(
         await proxy.open_body(upstream, target), status_code=upstream.status_code
     )
-    response.raw_headers = relay_headers(upstream.headers.raw, response=True)
+    response.raw_headers = proxy.relay_response_headers(upstream.headers.raw)
     response.headers.update(
         {
             "Cache-Control": "no-store",
@@ -91,7 +87,10 @@ def _wire_close_code(code: int) -> int:
 
 
 async def _pump(
-    local: WebSocket, upstream: ClientConnection, proxy: RemotePeerProxy, target: RemotePeerTarget
+    local: WebSocket,
+    upstream: UpstreamWebSocketPort,
+    proxy: RemotePeerProxyPort,
+    target: RemotePeerTarget,
 ) -> None:
     async def from_local() -> None:
         while True:
@@ -131,8 +130,12 @@ async def _pump(
 
 
 @router.websocket(_ROUTE)
-async def proxy_websocket(websocket: WebSocket, target_id: str, path: str) -> None:
-    proxy: RemotePeerProxy = websocket.app.state.remote_proxy
+async def proxy_websocket(
+    websocket: WebSocket,
+    target_id: str,
+    path: str,
+    proxy: RemoteProxyDependency,
+) -> None:
     try:
         with proxy.operation():
             target = await asyncio.to_thread(proxy.peers.get_target, target_id)
@@ -150,7 +153,7 @@ async def proxy_websocket(websocket: WebSocket, target_id: str, path: str) -> No
     except InvalidStatus as exc:
         if exc.response.status_code == 401:
             encoding = exc.response.headers.get("content-encoding", "identity").lower()
-            if is_grant_error(exc.response.body, encoding):
+            if proxy.is_grant_error_body(exc.response.body, encoding):
                 await proxy.revoke(target)
             code, reason = 4401, "peer_unauthorized"
         else:

@@ -11,6 +11,7 @@ from conflua.application.errors.capabilities import CapabilityUnavailableError
 from conflua.application.errors.filesystem import DirectoryAccessError
 from conflua.application.errors.members import (
     ChannelArchivePartialError,
+    ExpectedRuntimeUnavailableError,
     MemberAdditionFailedError,
     MemberGroupRemovalPartialError,
     MemberRemovalPartialError,
@@ -34,26 +35,13 @@ from conflua.domain.rooms.errors import (
     RoomInputError,
     RoomNotFoundError,
 )
-from conflua.infrastructure.acp.errors import AcpConfigurationError, AcpDisconnectedError
-from conflua.infrastructure.claude.errors import (
-    ClaudeConfigurationError,
-    ClaudeDisconnectedError,
-    ClaudeRejectedError,
-)
-from conflua.infrastructure.codex.errors import ProxyConfigurationError, RpcDisconnectedError
 from conflua.interfaces.http.dependencies import get_app_config, get_logger
 from conflua.interfaces.http.errors import error_json_response
 from conflua.interfaces.http.middleware import log_request_failure
 
 _EXPECTED_UNAVAILABLE_CAUSES = (
     SessionUnavailableError,
-    ProxyConfigurationError,
-    RpcDisconnectedError,
-    AcpConfigurationError,
-    AcpDisconnectedError,
-    ClaudeConfigurationError,
-    ClaudeDisconnectedError,
-    ClaudeRejectedError,
+    ExpectedRuntimeUnavailableError,
     OSError,
     TimeoutError,
     EOFError,

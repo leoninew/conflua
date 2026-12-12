@@ -10,9 +10,11 @@ from conflua.application.dto.preferences import (
 from conflua.application.preferences.service import PreferencesService
 from conflua.bootstrap.paths import user_data_root
 from conflua.bootstrap.settings import Settings
-from conflua.infrastructure.codex.rpc import restart_codex_daemon
-from conflua.infrastructure.preferences.store import FilePreferencesStore
-from conflua.infrastructure.preferences.system_language import detect_system_language
+from conflua.infrastructure.codex.dependencies import restart_codex_daemon
+from conflua.infrastructure.preferences.dependencies import (
+    create_preferences_store,
+    detect_system_language,
+)
 
 
 def resolve_preferences_path(settings: Settings, *, user_root: Path | None = None) -> Path:
@@ -37,7 +39,7 @@ def create_preferences_service(
     return PreferencesService(
         settings.preferences.language,
         settings.preferences.theme,
-        FilePreferencesStore(resolve_preferences_path(settings, user_root=user_root)),
+        create_preferences_store(resolve_preferences_path(settings, user_root=user_root)),
         detect_system_language(),
         default_agents=default_agents,
         codex_timeout=settings.codex.rpc_timeout,

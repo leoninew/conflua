@@ -22,3 +22,10 @@ def create_antigravity_adapter(
         on_activity_change=on_activity_change,
         model_cache_ttl_seconds=model_cache_ttl_seconds,
     )
+
+
+def create_local_antigravity_adapter(
+    command: Sequence[str],
+    timeout: float,
+) -> AntigravityRuntimeAdapter:
+    return AntigravityRuntimeAdapter(command, timeout, conflua_url=None)

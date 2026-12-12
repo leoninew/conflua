@@ -10,7 +10,7 @@ from conflua.application.errors.filesystem import DirectoryAccessError
 from conflua.application.filesystem.service import DirectoryBrowseService
 from conflua.domain.rooms.rules import normalize_workspace_path
 from conflua.interfaces.http.exception_handlers import register_exception_handlers
-from conflua.interfaces.http.filesystem.routes import get_directory_browse_service
+from conflua.interfaces.http.filesystem.dependencies import get_directory_browse_service
 from conflua.interfaces.http.middleware import RequestTransactionMiddleware
 from conflua.interfaces.http.routes import api_router
 

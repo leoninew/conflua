@@ -102,6 +102,14 @@ def get_request_scope(request: Request) -> RepositoryScope[Repositories]:
 RequestScopeDependency = Annotated[RepositoryScope[Repositories], Depends(get_request_scope)]
 
 
+def get_caller_member_id(request: Request, _scope: RequestScopeDependency) -> str | None:
+    caller_member_id = getattr(request.state, "caller_member_id", None)
+    return caller_member_id if isinstance(caller_member_id, str) else None
+
+
+CallerMemberIdDependency = Annotated[str | None, Depends(get_caller_member_id)]
+
+
 def _resolve_path_room_id(connection: HTTPConnection, scope: RepositoryScope[Repositories]) -> str:
     return resolve_channel_room_id(connection, scope, connection.path_params["channel_id"])
 

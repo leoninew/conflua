@@ -70,7 +70,7 @@ def test_management_contract_and_secret_boundary(
         lambda: "DESKTOP-5C03B03",
     )
     monkeypatch.setattr(
-        "conflua.bootstrap.remote_access.RemotePeerClient",
+        "conflua.bootstrap.remote_access.create_remote_peer_client",
         lambda: RemotePeerClient(transport=httpx.MockTransport(upstream)),
     )
     app = FastAPI()
@@ -234,7 +234,7 @@ def test_http_create_rename_and_delete_scope_aggregation(
         pytest.fail(f"Unexpected upstream request: {request.method} {request.url.path}")
 
     monkeypatch.setattr(
-        "conflua.bootstrap.remote_access.RemotePeerClient",
+        "conflua.bootstrap.remote_access.create_remote_peer_client",
         lambda: RemotePeerClient(transport=httpx.MockTransport(upstream)),
     )
     app = FastAPI()

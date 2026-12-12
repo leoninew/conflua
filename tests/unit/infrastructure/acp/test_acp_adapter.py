@@ -195,6 +195,7 @@ def summary_adapter() -> AcpRuntimeAdapter:
     return AcpRuntimeAdapter(
         StubAdapterDialect(),
         launch_provider=lambda: AcpLaunchConfig(("demo",), ("demo",), 5),
+        conflua_url="http://test.local",
         rpc_factory=ScriptedGenericRpc,  # type: ignore[arg-type]
     )
 

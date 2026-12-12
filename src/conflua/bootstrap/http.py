@@ -32,19 +32,20 @@ from conflua.bootstrap.settings import Settings
 from conflua.bootstrap.storage import open_database
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.antigravity.dependencies import create_antigravity_adapter
-from conflua.infrastructure.claude.driver import ClaudeRuntimeAdapter
-from conflua.infrastructure.codex.dependencies import create_codex_driver
-from conflua.infrastructure.codex.driver import CodexDriver
+from conflua.infrastructure.claude.dependencies import create_claude_adapter
+from conflua.infrastructure.codex.dependencies import CodexDriver, create_codex_driver
 from conflua.infrastructure.dispatch.dependencies import (
     create_delivery_runner,
     create_presence_runner,
 )
-from conflua.infrastructure.grok.driver import GrokRuntimeAdapter
-from conflua.infrastructure.persistence.dependencies import create_repository_scope
-from conflua.infrastructure.persistence.guards import FileOperationGuard
-from conflua.infrastructure.persistence.orm.database import Database
-from conflua.infrastructure.preferences.store import FilePreferencesStore
-from conflua.infrastructure.runtimes.router import RuntimeRouter
+from conflua.infrastructure.grok.dependencies import create_grok_adapter
+from conflua.infrastructure.persistence.dependencies import (
+    Database,
+    create_operation_guard,
+    create_repository_scope,
+)
+from conflua.infrastructure.preferences.dependencies import FilePreferencesStore
+from conflua.infrastructure.runtimes.dependencies import RuntimeRouter, create_runtime_router
 from conflua.interfaces.http.exception_handlers import (
     register_exception_handlers,
     unexpected_exception_handler,
@@ -152,12 +153,12 @@ def _configure_app(
             config_provider=preferences.antigravity_config,
             model_cache_ttl_seconds=configured.antigravity.model_cache_ttl_seconds,
         )
-        grok_adapter = GrokRuntimeAdapter(
+        grok_adapter = create_grok_adapter(
             conflua_url=_local_server_url(configured.server.host, configured.server.port),
             config_provider=preferences.grok_config,
             model_cache_ttl_seconds=configured.grok.model_cache_ttl_seconds,
         )
-        claude_adapter = ClaudeRuntimeAdapter(
+        claude_adapter = create_claude_adapter(
             conflua_url=_local_server_url(configured.server.host, configured.server.port),
             config_provider=preferences.claude_config,
             cache_ttl_seconds=configured.claude.cache_ttl_seconds,
@@ -178,7 +179,7 @@ def _configure_app(
                 },
                 terminal=app_config.terminal,
             )
-        runtime_router = RuntimeRouter(
+        runtime_router = create_runtime_router(
             {
                 "codex": codex_driver,
                 "antigravity": antigravity_adapter,
@@ -196,7 +197,7 @@ def _configure_app(
 
     paths = LocalStoragePaths.resolve(configured.data.directory)
     paths.prepare()
-    guard = FileOperationGuard(directory=paths.locks)
+    guard = create_operation_guard(paths.locks)
     presence_runner = create_presence_runner(
         database, sessions, logger, guard=guard, dispatch=app_config.dispatch
     )
@@ -289,6 +290,7 @@ def _configure_app(
         paths=paths,
         guard=guard,
         allowed_models_provider=preferences.allowed_models,
+        preferences=preferences,
         terminal_service=terminal_service,
         session_name_max_length=configured.session.name_max_length,
         config=app_config,

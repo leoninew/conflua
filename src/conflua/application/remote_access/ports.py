@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Iterable
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from conflua.application.dto.remote_access import (
     AccessMode,
@@ -12,6 +14,7 @@ from conflua.application.dto.remote_access import (
     RemoteInstanceConfig,
     TunnelStatus,
 )
+from conflua.application.dto.remote_peers import RemotePeerTarget
 
 
 class RemoteAccessStorePort(Protocol):
@@ -92,3 +95,61 @@ class RemoteAccessTunnelPort(Protocol):
     def revoke_grant_streams(self, grant_id: str) -> None: ...
 
     def close(self) -> None: ...
+
+
+class UpstreamHeadersPort(Protocol):
+    @property
+    def raw(self) -> list[tuple[bytes, bytes]]: ...
+
+
+class UpstreamHttpResponsePort(Protocol):
+    @property
+    def status_code(self) -> int: ...
+
+    @property
+    def headers(self) -> UpstreamHeadersPort: ...
+
+
+class UpstreamWebSocketPort(Protocol):
+    async def recv(self) -> str | bytes: ...
+
+    async def send(self, message: str | bytes) -> None: ...
+
+    async def close(self, code: int = 1000, reason: str = "") -> None: ...
+
+
+class RemotePeerLookupPort(Protocol):
+    def get_target(self, target_id: str) -> RemotePeerTarget: ...
+
+
+class RemotePeerProxyPort(Protocol):
+    @property
+    def peers(self) -> RemotePeerLookupPort: ...
+
+    def operation(self) -> AbstractContextManager[None]: ...
+
+    def http(
+        self,
+        target: RemotePeerTarget,
+        method: str,
+        path: str,
+        query: bytes,
+        headers: list[tuple[bytes, bytes]],
+        content: AsyncIterator[bytes] | None,
+    ) -> AbstractAsyncContextManager[UpstreamHttpResponsePort]: ...
+
+    async def open_body(self, upstream: Any, target: RemotePeerTarget) -> AsyncIterator[bytes]: ...
+
+    def socket(
+        self, target: RemotePeerTarget, path: str, query: bytes
+    ) -> AbstractAsyncContextManager[UpstreamWebSocketPort]: ...
+
+    async def revoke(self, target: RemotePeerTarget) -> None: ...
+
+    def relay_response_headers(
+        self, raw: Iterable[tuple[bytes, bytes]]
+    ) -> list[tuple[bytes, bytes]]: ...
+
+    def is_grant_error_body(self, body: bytes | bytearray, encoding: str = "identity") -> bool: ...
+
+    async def aclose(self) -> None: ...

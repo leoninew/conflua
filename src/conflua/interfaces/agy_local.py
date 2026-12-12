@@ -9,13 +9,13 @@ from conflua.interfaces.errors import ConfluaClientError
 
 if TYPE_CHECKING:
     from conflua.application.dto.members import SessionInfo
-    from conflua.infrastructure.antigravity.driver import AntigravityRuntimeAdapter
+    from conflua.application.runtimes.ports import AgentRuntimeAdapter
 
 
-def _driver() -> AntigravityRuntimeAdapter:
-    from conflua.infrastructure.antigravity.driver import AntigravityRuntimeAdapter
+def _driver() -> AgentRuntimeAdapter:
+    from conflua.infrastructure.antigravity.dependencies import create_local_antigravity_adapter
 
-    return AntigravityRuntimeAdapter(["agy", "acp", "--stdio"], 30.0)
+    return create_local_antigravity_adapter(["agy", "acp", "--stdio"], 30.0)
 
 
 def _directory(cwd: str) -> Path:

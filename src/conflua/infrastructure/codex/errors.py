@@ -1,3 +1,6 @@
+from conflua.application.errors.members import ExpectedRuntimeUnavailableError
+
+
 class RpcRejectedError(RuntimeError):
     """The server returned an explicit JSON-RPC error response."""
 
@@ -7,7 +10,7 @@ class RpcRejectedError(RuntimeError):
         self.data = data
 
 
-class RpcDisconnectedError(RuntimeError):
+class RpcDisconnectedError(RuntimeError, ExpectedRuntimeUnavailableError):
     pass
 
 
@@ -15,5 +18,5 @@ class CodexDaemonNotRunningError(RpcDisconnectedError):
     """The shared Codex app-server daemon socket is unavailable or refused connection."""
 
 
-class ProxyConfigurationError(OSError):
+class ProxyConfigurationError(OSError, ExpectedRuntimeUnavailableError):
     pass

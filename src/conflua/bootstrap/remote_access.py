@@ -30,24 +30,26 @@ from conflua.application.remote_access.service import (
 )
 from conflua.bootstrap.preferences import resolve_preferences_path
 from conflua.bootstrap.settings import Settings
-from conflua.infrastructure.preferences.store import FilePreferencesStore
-from conflua.infrastructure.remote_access.asgi_dispatch import ASGIApp
+from conflua.infrastructure.preferences.dependencies import (
+    FilePreferencesStore,
+    create_preferences_store,
+)
 from conflua.infrastructure.remote_access.dependencies import (
+    ASGIApp,
+    ConnectFn,
+    LanAccessListener,
+    LanInterface,
+    LanPairingBroker,
+    RemoteAccessTunnelClient,
+    SqliteRemoteAccessStore,
+    active_lan_interfaces,
+    create_lan_access_runtime,
     create_remote_access_service,
     create_remote_access_store,
     create_remote_access_tunnel,
+    create_remote_peer_client,
+    create_remote_peer_proxy,
 )
-from conflua.infrastructure.remote_access.lan_gate import (
-    LanAccessAsgiGate,
-    LanConnectionRegistry,
-    LanPairingBroker,
-)
-from conflua.infrastructure.remote_access.lan_listener import LanAccessListener
-from conflua.infrastructure.remote_access.lan_network import LanInterface, active_lan_interfaces
-from conflua.infrastructure.remote_access.peer_client import RemotePeerClient
-from conflua.infrastructure.remote_access.peer_proxy import RemotePeerProxy
-from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
-from conflua.infrastructure.remote_access.tunnel import ConnectFn, RemoteAccessTunnelClient
 from conflua.interfaces.http.local_peer_guard import LocalPeerGuard
 from conflua.interfaces.http.local_remote_peers import peer_error
 from conflua.interfaces.http.local_remote_peers import router as peer_router
@@ -60,11 +62,11 @@ def mount_remote_peers(app: FastAPI, user_root: Path) -> None:
     @asynccontextmanager
     async def lifespan(server: FastAPI) -> AsyncIterator[None]:
         store = await asyncio.to_thread(create_remote_access_store, user_root / "remote_access.db")
-        client = RemotePeerClient()
+        client = create_remote_peer_client()
         try:
             peers = RemotePeerService(store, client)
             server.state.remote_peers = peers
-            proxy = RemotePeerProxy(peers)
+            proxy = create_remote_peer_proxy(peers)
             server.state.remote_proxy = proxy
             try:
                 yield
@@ -431,7 +433,7 @@ def create_desktop_remote_access(
     connect_fn: ConnectFn | None = None,
 ) -> DesktopRemoteAccessRuntime:
     resolved_db = (db_path or (user_root / "remote_access.db")).resolve()
-    resolved_prefs = preferences_store or FilePreferencesStore(
+    resolved_prefs = preferences_store or create_preferences_store(
         resolve_preferences_path(settings, user_root=user_root)
     )
     store = create_remote_access_store(resolved_db, preferences_store=resolved_prefs)
@@ -441,16 +443,10 @@ def create_desktop_remote_access(
         last_seen_throttle_seconds=app_config.remote_access.last_seen_throttle_seconds,
     )
     bridge = DesktopRemoteAccessBridge(service)
-    lan_broker = LanPairingBroker(service)
-    lan_registry = LanConnectionRegistry()
-    service.set_on_lan_decision(lan_broker.decide)
-    service.set_on_lan_disabled(lan_broker.clear)
-    service.set_on_grant_revoked(lan_registry.revoke)
-    lan_listener = LanAccessListener(
+    lan_listener, lan_broker = create_lan_access_runtime(
         app if app is not None else _noop_asgi_app,
-        wrapper=lambda inner: LanAccessAsgiGate(inner, service, lan_broker, lan_registry),
+        service,
     )
-    service.attach_lan_listener(lan_listener)
     service.set_on_state_changed(bridge.notify_ui)
 
     existing = store.get_config()

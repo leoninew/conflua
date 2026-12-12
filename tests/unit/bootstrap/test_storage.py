@@ -7,6 +7,7 @@ from sqlalchemy.engine import URL
 
 from conflua.bootstrap import storage
 from conflua.bootstrap.settings import DatabaseSettings
+from conflua.infrastructure.persistence import dependencies as persistence_dependencies
 from conflua.infrastructure.persistence.migrations import check_database_revision
 
 
@@ -17,7 +18,7 @@ def test_open_database_uses_sqlite_migration_entry(
     expected_url = URL.create("sqlite+pysqlite", database=db_path.as_posix())
     sentinel = Mock()
     create_database = Mock(return_value=sentinel)
-    monkeypatch.setattr(storage, "create_database", create_database)
+    monkeypatch.setattr(persistence_dependencies, "create_database", create_database)
 
     result = storage.open_database(
         DatabaseSettings(url=SecretStr(expected_url.render_as_string(hide_password=False)))
@@ -39,8 +40,8 @@ def test_open_database_configures_postgresql_with_revision_check(
     sentinel = Mock()
     create_engine_mock = Mock(return_value=engine)
     database_cls = Mock(return_value=sentinel)
-    monkeypatch.setattr(storage, "create_postgresql_engine", create_engine_mock)
-    monkeypatch.setattr(storage, "Database", database_cls)
+    monkeypatch.setattr(persistence_dependencies, "create_postgresql_engine", create_engine_mock)
+    monkeypatch.setattr(persistence_dependencies, "Database", database_cls)
 
     settings = DatabaseSettings(
         url=SecretStr("postgresql+psycopg://role:secret@localhost:5432/conflua"),
@@ -66,7 +67,7 @@ def test_migrate_database_dispatches_sqlite_and_postgresql(
     db_path = (tmp_path / "conflua.db").resolve()
     expected_url = URL.create("sqlite+pysqlite", database=db_path.as_posix())
     run_sqlite = Mock()
-    monkeypatch.setattr(storage, "run_migrations", run_sqlite)
+    monkeypatch.setattr(persistence_dependencies, "run_migrations", run_sqlite)
 
     storage.migrate_database(
         DatabaseSettings(url=SecretStr(expected_url.render_as_string(hide_password=False)))
@@ -77,8 +78,10 @@ def test_migrate_database_dispatches_sqlite_and_postgresql(
     engine = MagicMock()
     engine.connect.return_value.__enter__.return_value = connection
     run_pg = Mock(side_effect=RuntimeError("migration failed"))
-    monkeypatch.setattr(storage, "create_postgresql_engine", Mock(return_value=engine))
-    monkeypatch.setattr(storage, "run_postgresql_migrations", run_pg)
+    monkeypatch.setattr(
+        persistence_dependencies, "create_postgresql_engine", Mock(return_value=engine)
+    )
+    monkeypatch.setattr(persistence_dependencies, "run_postgresql_migrations", run_pg)
 
     settings = DatabaseSettings(
         url=SecretStr("postgresql+psycopg://role:secret@localhost:5432/conflua"),

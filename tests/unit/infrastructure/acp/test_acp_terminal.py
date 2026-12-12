@@ -58,6 +58,7 @@ def test_adapter_delivers_events_to_existing_worker_and_isolates_callback_errors
     adapter = AcpRuntimeAdapter(
         AntigravityDialect(),
         launch_provider=lambda: AcpLaunchConfig(("agy",), ("agy",), 2),
+        conflua_url="http://test.local",
         rpc_factory=factory,
     )
     worker = adapter._open_worker("session", "workspace")

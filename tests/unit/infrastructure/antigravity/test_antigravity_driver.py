@@ -232,7 +232,12 @@ def test_presence_cache_tracks_create_close_and_authoritative_lookup(
         launched.append(client)
         return client
 
-    adapter = AntigravityRuntimeAdapter(["agy"], 10.0, rpc_factory=factory)  # type: ignore[arg-type]
+    adapter = AntigravityRuntimeAdapter(
+        ["agy"],
+        10.0,
+        conflua_url="http://test.local",
+        rpc_factory=factory,  # type: ignore[arg-type]
+    )
     try:
         assert adapter.find_session(session_id) is None
         live = adapter.create_session(str(tmp_path), "gemini-3-pro")
@@ -464,6 +469,7 @@ def test_create_session_applies_config_options_model_and_thought_level(tmp_path:
     adapter = AntigravityRuntimeAdapter(
         ["agy"],
         10.0,
+        conflua_url="http://test.local",
         rpc_factory=factory,  # type: ignore[arg-type]
     )
     try:
@@ -535,6 +541,7 @@ def test_unhosted_antigravity_sessions_report_offline_and_resume_explicitly(tmp_
     adapter = AntigravityRuntimeAdapter(
         ["agy"],
         10.0,
+        conflua_url="http://test.local",
         rpc_factory=factory,  # type: ignore[arg-type]
     )
     try:

@@ -79,7 +79,7 @@ class AcpRuntimeAdapter:
         dialect: AcpDialect,
         *,
         launch_provider: Callable[[], AcpLaunchConfig],
-        conflua_url: str = "http://127.0.0.1:9081",
+        conflua_url: str | None = None,
         rpc_factory: Callable[..., AcpRpcClient] = AcpRpcClient,
         on_activity_change: Callable[[str], None] | None = None,
         allow_busy_prompt: bool = True,
@@ -92,7 +92,7 @@ class AcpRuntimeAdapter:
         self._dialect = dialect
         self.runtime: AgentRuntime = dialect.runtime
         self._launch_provider = launch_provider
-        self._conflua_url = conflua_url.rstrip("/")
+        self._conflua_url = conflua_url.rstrip("/") if conflua_url is not None else None
         self._rpc_factory = rpc_factory
         self._on_activity_change = on_activity_change
         self._allow_busy_prompt = allow_busy_prompt
@@ -132,6 +132,8 @@ class AcpRuntimeAdapter:
             callback(session_id)
 
     def _mcp_server_spec(self, session_id: str) -> dict[str, Any]:
+        if not self._conflua_url:
+            raise AcpConfigurationError("Conflua server URL is required to host ACP sessions")
         return build_conflua_mcp_server(session_id, self._conflua_url)
 
     def _metadata_rpc(self) -> AcpRpcClient:
