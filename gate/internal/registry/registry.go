@@ -25,9 +25,9 @@ var (
 )
 
 type InstanceVerifier interface {
-	HasActiveInstance(instanceID string) bool
-	VerifySecret(instanceID, secret string) bool
-	AuthenticateOrRegister(instanceID, secret string, autoRegister bool, maxInstances int) bool
+	HasActiveInstance(serverDeviceID string) bool
+	VerifySecret(serverDeviceID, secret string) bool
+	AuthenticateOrRegister(serverDeviceID, secret string, autoRegister bool, maxInstances int) bool
 }
 
 type RegistryConfig struct {
@@ -208,12 +208,12 @@ func (h *StreamHandle) SendData(ctx context.Context, frameBytes []byte) error {
 }
 
 type TunnelSession struct {
-	InstanceID string
-	Generation uint64
-	conn       *websocket.Conn
-	cfg        RegistryConfig
+	ServerDeviceID string
+	Generation     uint64
+	conn           *websocket.Conn
+	cfg            RegistryConfig
 
-	onPairDecision func(instanceID string, decision v1.PairDecisionPayload)
+	onPairDecision func(serverDeviceID string, decision v1.PairDecisionPayload)
 
 	controlCh chan []byte
 	dataCh    chan []byte
@@ -227,28 +227,34 @@ type TunnelSession struct {
 	accessMu      sync.Mutex
 	pendingAccess map[string]chan v1.AccessResultPayload
 
+	deviceAuthMu      sync.Mutex
+	pendingChallenges map[string]chan v1.DeviceAuthChallengeResultPayload
+	pendingExchanges  map[string]chan v1.DeviceAuthExchangeResultPayload
+
 	pongMu sync.Mutex
 	pongCh chan struct{}
 }
 
 func newTunnelSession(
-	instanceID string,
+	serverDeviceID string,
 	generation uint64,
 	conn *websocket.Conn,
 	cfg RegistryConfig,
 	onPairDecision func(string, v1.PairDecisionPayload),
 ) *TunnelSession {
 	return &TunnelSession{
-		InstanceID:     instanceID,
-		Generation:     generation,
-		conn:           conn,
-		cfg:            cfg,
-		onPairDecision: onPairDecision,
-		controlCh:      make(chan []byte, 256),
-		dataCh:         make(chan []byte, 1024),
-		done:           make(chan struct{}),
-		streams:        make(map[uint32]*StreamHandle),
-		pendingAccess:  make(map[string]chan v1.AccessResultPayload),
+		ServerDeviceID:    serverDeviceID,
+		Generation:        generation,
+		conn:              conn,
+		cfg:               cfg,
+		onPairDecision:    onPairDecision,
+		controlCh:         make(chan []byte, 256),
+		dataCh:            make(chan []byte, 1024),
+		done:              make(chan struct{}),
+		streams:           make(map[uint32]*StreamHandle),
+		pendingAccess:     make(map[string]chan v1.AccessResultPayload),
+		pendingChallenges: make(map[string]chan v1.DeviceAuthChallengeResultPayload),
+		pendingExchanges:  make(map[string]chan v1.DeviceAuthExchangeResultPayload),
 	}
 }
 
@@ -271,6 +277,11 @@ func (s *TunnelSession) failPending() {
 	clear(s.pendingAccess)
 	s.accessMu.Unlock()
 
+	s.deviceAuthMu.Lock()
+	clear(s.pendingChallenges)
+	clear(s.pendingExchanges)
+	s.deviceAuthMu.Unlock()
+
 	s.streamsMu.Lock()
 	all := make([]*StreamHandle, 0, len(s.streams))
 	for _, st := range s.streams {
@@ -280,7 +291,7 @@ func (s *TunnelSession) failPending() {
 	s.streamsMu.Unlock()
 
 	for _, st := range all {
-		st.abort(string(v1.CodeInstanceOffline), "Tunnel disconnected")
+		st.abort(string(v1.CodeDeviceOffline), "Tunnel disconnected")
 	}
 }
 
@@ -372,6 +383,100 @@ func (s *TunnelSession) CheckAccess(ctx context.Context, token string) (v1.Acces
 		return v1.AccessResultPayload{}, ErrInstanceOffline
 	case <-ctx.Done():
 		return v1.AccessResultPayload{}, ctx.Err()
+	case res := <-ch:
+		return res, nil
+	}
+}
+
+func (s *TunnelSession) RequestDeviceAuthChallenge(
+	ctx context.Context,
+	clientDeviceID string,
+	accessMode string,
+) (v1.DeviceAuthChallengeResultPayload, error) {
+	reqID := v1.NewRequestID()
+	ch := make(chan v1.DeviceAuthChallengeResultPayload, 1)
+
+	s.deviceAuthMu.Lock()
+	select {
+	case <-s.done:
+		s.deviceAuthMu.Unlock()
+		return v1.DeviceAuthChallengeResultPayload{}, ErrInstanceOffline
+	default:
+	}
+	s.pendingChallenges[reqID] = ch
+	s.deviceAuthMu.Unlock()
+
+	defer func() {
+		s.deviceAuthMu.Lock()
+		delete(s.pendingChallenges, reqID)
+		s.deviceAuthMu.Unlock()
+	}()
+
+	frameBytes, err := v1.EncodeJSONFrame(v1.FrameDeviceAuthChallenge, 0, v1.FlagFin, v1.DeviceAuthChallengePayload{
+		RequestID:      reqID,
+		ClientDeviceID: clientDeviceID,
+		AccessMode:     accessMode,
+	})
+	if err != nil {
+		return v1.DeviceAuthChallengeResultPayload{}, err
+	}
+	if err := s.SendControl(ctx, frameBytes); err != nil {
+		return v1.DeviceAuthChallengeResultPayload{}, err
+	}
+	select {
+	case <-s.done:
+		return v1.DeviceAuthChallengeResultPayload{}, ErrInstanceOffline
+	case <-ctx.Done():
+		return v1.DeviceAuthChallengeResultPayload{}, ctx.Err()
+	case res := <-ch:
+		return res, nil
+	}
+}
+
+func (s *TunnelSession) RequestDeviceAuthExchange(
+	ctx context.Context,
+	challengeID string,
+	clientDeviceID string,
+	signature string,
+	accessMode string,
+) (v1.DeviceAuthExchangeResultPayload, error) {
+	reqID := v1.NewRequestID()
+	ch := make(chan v1.DeviceAuthExchangeResultPayload, 1)
+
+	s.deviceAuthMu.Lock()
+	select {
+	case <-s.done:
+		s.deviceAuthMu.Unlock()
+		return v1.DeviceAuthExchangeResultPayload{}, ErrInstanceOffline
+	default:
+	}
+	s.pendingExchanges[reqID] = ch
+	s.deviceAuthMu.Unlock()
+
+	defer func() {
+		s.deviceAuthMu.Lock()
+		delete(s.pendingExchanges, reqID)
+		s.deviceAuthMu.Unlock()
+	}()
+
+	frameBytes, err := v1.EncodeJSONFrame(v1.FrameDeviceAuthExchange, 0, v1.FlagFin, v1.DeviceAuthExchangePayload{
+		RequestID:      reqID,
+		ChallengeID:    challengeID,
+		ClientDeviceID: clientDeviceID,
+		Signature:      signature,
+		AccessMode:     accessMode,
+	})
+	if err != nil {
+		return v1.DeviceAuthExchangeResultPayload{}, err
+	}
+	if err := s.SendControl(ctx, frameBytes); err != nil {
+		return v1.DeviceAuthExchangeResultPayload{}, err
+	}
+	select {
+	case <-s.done:
+		return v1.DeviceAuthExchangeResultPayload{}, ErrInstanceOffline
+	case <-ctx.Done():
+		return v1.DeviceAuthExchangeResultPayload{}, ctx.Err()
 	case res := <-ch:
 		return res, nil
 	}
@@ -471,7 +576,7 @@ func (s *TunnelSession) heartbeatLoop(ctx context.Context) {
 			case <-pongWait:
 				timer.Stop()
 			case <-timer.C:
-				slog.Warn("tunnel heartbeat timeout", "instanceId", s.InstanceID, "generation", s.Generation)
+				slog.Warn("tunnel heartbeat timeout", "serverDeviceId", s.ServerDeviceID, "generation", s.Generation)
 				s.Close(websocket.StatusGoingAway, "heartbeat timeout")
 				return
 			}
@@ -527,13 +632,43 @@ func (s *TunnelSession) handleFrame(ctx context.Context, frame v1.Frame) {
 			}
 		}
 
+	case v1.FrameDeviceAuthChallengeResult:
+		res, err := v1.DecodeJSONPayload[v1.DeviceAuthChallengeResultPayload](frame)
+		if err != nil || res.RequestID == "" {
+			return
+		}
+		s.deviceAuthMu.Lock()
+		ch := s.pendingChallenges[res.RequestID]
+		s.deviceAuthMu.Unlock()
+		if ch != nil {
+			select {
+			case ch <- res:
+			default:
+			}
+		}
+
+	case v1.FrameDeviceAuthExchangeResult:
+		res, err := v1.DecodeJSONPayload[v1.DeviceAuthExchangeResultPayload](frame)
+		if err != nil || res.RequestID == "" {
+			return
+		}
+		s.deviceAuthMu.Lock()
+		ch := s.pendingExchanges[res.RequestID]
+		s.deviceAuthMu.Unlock()
+		if ch != nil {
+			select {
+			case ch <- res:
+			default:
+			}
+		}
+
 	case v1.FramePairDecision:
 		decision, err := v1.DecodeJSONPayload[v1.PairDecisionPayload](frame)
 		if err != nil || decision.RequestID == "" {
 			return
 		}
 		if s.onPairDecision != nil {
-			s.onPairDecision(s.InstanceID, decision)
+			s.onPairDecision(s.ServerDeviceID, decision)
 		}
 
 	case v1.FrameGrantRevoked:
@@ -553,7 +688,7 @@ func (s *TunnelSession) handleFrame(ctx context.Context, frame v1.Frame) {
 		for _, st := range matched {
 			st.abort(string(v1.CodeGrantRevoked), "Device authorization revoked")
 		}
-		slog.Info("tunnel grant revoked", "instanceId", s.InstanceID, "grantId", payload.GrantID, "closedStreams", len(matched))
+		slog.Info("tunnel grant revoked", "serverDeviceId", s.ServerDeviceID, "grantId", payload.GrantID, "closedStreams", len(matched))
 		ack, _ := v1.EncodeJSONFrame(v1.FrameGrantRevokedAck, 0, v1.FlagFin, v1.GrantRevokedAckPayload{
 			GrantID: payload.GrantID,
 		})
@@ -610,7 +745,7 @@ func (s *TunnelSession) handleFrame(ctx context.Context, frame v1.Frame) {
 type Registry struct {
 	verifier       InstanceVerifier
 	cfg            RegistryConfig
-	onPairDecision func(instanceID string, decision v1.PairDecisionPayload)
+	onPairDecision func(serverDeviceID string, decision v1.PairDecisionPayload)
 
 	mu          sync.RWMutex
 	tunnels     map[string]*TunnelSession
@@ -620,7 +755,7 @@ type Registry struct {
 func NewRegistry(
 	verifier InstanceVerifier,
 	cfg RegistryConfig,
-	onPairDecision func(instanceID string, decision v1.PairDecisionPayload),
+	onPairDecision func(serverDeviceID string, decision v1.PairDecisionPayload),
 ) *Registry {
 	if cfg.HeartbeatInterval <= 0 {
 		cfg.HeartbeatInterval = v1.HeartbeatInterval
@@ -646,20 +781,20 @@ func NewRegistry(
 	}
 }
 
-func (r *Registry) HasInstance(instanceID string) bool {
-	return r.verifier.HasActiveInstance(instanceID)
+func (r *Registry) HasInstance(serverDeviceID string) bool {
+	return r.verifier.HasActiveInstance(serverDeviceID)
 }
 
-func (r *Registry) Get(instanceID string) *TunnelSession {
+func (r *Registry) Get(serverDeviceID string) *TunnelSession {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.tunnels[instanceID]
+	return r.tunnels[serverDeviceID]
 }
 
-func (r *Registry) Generation(instanceID string) uint64 {
+func (r *Registry) Generation(serverDeviceID string) uint64 {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.generations[instanceID]
+	return r.generations[serverDeviceID]
 }
 
 func (r *Registry) CloseAll() {
@@ -699,17 +834,17 @@ func (r *Registry) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	hello, err := v1.DecodeJSONPayload[v1.AuthHelloPayload](helloFrame)
-	if err != nil || !r.verifier.AuthenticateOrRegister(hello.InstanceID, hello.InstanceSecret, r.cfg.AutoRegister, r.cfg.MaxRegisteredInstances) {
+	if err != nil || !r.verifier.AuthenticateOrRegister(hello.ServerDeviceID, hello.DeviceSecret, r.cfg.AutoRegister, r.cfg.MaxRegisteredInstances) {
 		r.rejectAuth(req.Context(), conn, "Invalid instance credentials")
 		return
 	}
 
 	r.mu.Lock()
-	r.generations[hello.InstanceID]++
-	gen := r.generations[hello.InstanceID]
-	previous := r.tunnels[hello.InstanceID]
-	session := newTunnelSession(hello.InstanceID, gen, conn, r.cfg, r.onPairDecision)
-	r.tunnels[hello.InstanceID] = session
+	r.generations[hello.ServerDeviceID]++
+	gen := r.generations[hello.ServerDeviceID]
+	previous := r.tunnels[hello.ServerDeviceID]
+	session := newTunnelSession(hello.ServerDeviceID, gen, conn, r.cfg, r.onPairDecision)
+	r.tunnels[hello.ServerDeviceID] = session
 	r.mu.Unlock()
 
 	if previous != nil {
@@ -717,18 +852,18 @@ func (r *Registry) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 	}
 
 	authOK, _ := v1.EncodeJSONFrame(v1.FrameAuthOK, 0, v1.FlagFin, v1.AuthOKPayload{
-		InstanceID: hello.InstanceID,
-		Generation: gen,
+		ServerDeviceID: hello.ServerDeviceID,
+		Generation:     gen,
 	})
 	if err := session.SendControl(req.Context(), authOK); err != nil {
-		slog.Warn("tunnel auth_ok send failed", "instanceId", hello.InstanceID, "generation", gen, "err", err)
+		slog.Warn("tunnel auth_ok send failed", "serverDeviceId", hello.ServerDeviceID, "generation", gen, "err", err)
 		session.Close(websocket.StatusInternalError, "failed sending auth_ok")
-		r.removeIfMatch(hello.InstanceID, session)
+		r.removeIfMatch(hello.ServerDeviceID, session)
 		return
 	}
 
 	slog.Info("tunnel connected",
-		"instanceId", hello.InstanceID,
+		"serverDeviceId", hello.ServerDeviceID,
 		"generation", gen,
 		"remoteAddr", req.RemoteAddr,
 		"replacedPrevious", previous != nil,
@@ -736,17 +871,17 @@ func (r *Registry) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 
 	defer func() {
 		session.Close(websocket.StatusNormalClosure, "session ended")
-		r.removeIfMatch(hello.InstanceID, session)
-		slog.Info("tunnel disconnected", "instanceId", hello.InstanceID, "generation", gen)
+		r.removeIfMatch(hello.ServerDeviceID, session)
+		slog.Info("tunnel disconnected", "serverDeviceId", hello.ServerDeviceID, "generation", gen)
 	}()
 
 	session.run(req.Context())
 }
 
-func (r *Registry) removeIfMatch(instanceID string, session *TunnelSession) {
+func (r *Registry) removeIfMatch(serverDeviceID string, session *TunnelSession) {
 	r.mu.Lock()
-	if r.tunnels[instanceID] == session {
-		delete(r.tunnels, instanceID)
+	if r.tunnels[serverDeviceID] == session {
+		delete(r.tunnels, serverDeviceID)
 	}
 	r.mu.Unlock()
 }

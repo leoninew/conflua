@@ -2,9 +2,11 @@ package registry_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,7 +20,7 @@ import (
 func connectMockPC(
 	t *testing.T,
 	ctx context.Context,
-	wsURL, instanceID, secret string,
+	wsURL, serverDeviceID, secret string,
 ) (*websocket.Conn, v1.Frame) {
 	t.Helper()
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -26,8 +28,8 @@ func connectMockPC(
 		t.Fatalf("dial tunnel: %v", err)
 	}
 	hello, _ := v1.EncodeJSONFrame(v1.FrameAuthHello, 0, v1.FlagFin, v1.AuthHelloPayload{
-		InstanceID:     instanceID,
-		InstanceSecret: secret,
+		ServerDeviceID: serverDeviceID,
+		DeviceSecret:   secret,
 	})
 	if err := conn.Write(ctx, websocket.MessageBinary, hello); err != nil {
 		t.Fatalf("write auth_hello: %v", err)
@@ -139,7 +141,7 @@ func TestRegistryAuthGenerationReplacementAndRevocation(t *testing.T) {
 		}
 	}
 
-	// 3. Reconnecting same instanceId issues generation 2 and replaces generation 1 atomically.
+	// 3. Reconnecting same serverDeviceId issues generation 2 and replaces generation 1 atomically.
 	conn2, okFrame2 := connectMockPC(t, ctx, wsURL, "pc-home-01", "sec_valid_1")
 	defer conn2.CloseNow()
 	if okFrame2.Type != v1.FrameAuthOK {
@@ -229,5 +231,165 @@ func TestPriorityWriterControlPreemptsData(t *testing.T) {
 	}
 	if pingPos == -1 || pingPos > 2 {
 		t.Fatalf("expected control PING to preempt queued data chunks, observed index=%d in %v", pingPos, seenOrder)
+	}
+}
+
+func TestDeviceAuthChallengeAndExchangeRPC(t *testing.T) {
+	store, err := config.NewMemoryInstanceStore(map[string]string{"pc-auth-01": "sec_auth_1"})
+	if err != nil {
+		t.Fatalf("init store: %v", err)
+	}
+	reg := registry.NewRegistry(store, registry.RegistryConfig{
+		HeartbeatInterval: 10 * time.Second,
+		HeartbeatTimeout:  2 * time.Second,
+	}, nil)
+	defer reg.CloseAll()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/tunnel/v1", reg.HandleTunnel)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/tunnel/v1"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, frame := connectMockPC(t, ctx, wsURL, "pc-auth-01", "sec_auth_1")
+	if frame.Type != v1.FrameAuthOK {
+		t.Fatalf("expected auth_ok, got %d", frame.Type)
+	}
+	defer conn.CloseNow()
+
+	sess := reg.Get("pc-auth-01")
+	if sess == nil {
+		t.Fatal("expected active session")
+	}
+
+	// Mock PC responder supporting concurrent requests, explicit error, and intentional silent timeout.
+	go func() {
+		for {
+			_, raw, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			f, err := v1.DecodeFrame(raw)
+			if err != nil {
+				continue
+			}
+			switch f.Type {
+			case v1.FrameDeviceAuthChallenge:
+				req, _ := v1.DecodeJSONPayload[v1.DeviceAuthChallengePayload](f)
+				if req.ClientDeviceID == "dev-timeout" {
+					continue
+				}
+				if req.ClientDeviceID == "dev-untrusted" {
+					resp, _ := v1.EncodeJSONFrame(v1.FrameDeviceAuthChallengeResult, 0, v1.FlagFin, v1.DeviceAuthChallengeResultPayload{
+						RequestID: req.RequestID,
+						OK:        false,
+						ErrorCode: string(v1.CodeDeviceNotTrusted),
+					})
+					_ = conn.Write(ctx, websocket.MessageBinary, resp)
+					continue
+				}
+				resp, _ := v1.EncodeJSONFrame(v1.FrameDeviceAuthChallengeResult, 0, v1.FlagFin, v1.DeviceAuthChallengeResultPayload{
+					RequestID:      req.RequestID,
+					OK:             true,
+					ChallengeID:    "chl_" + req.ClientDeviceID,
+					Nonce:          "nonce_" + req.AccessMode,
+					ServerDeviceID: "pc-auth-01",
+					ExpiresAt:      "2026-12-12T12:00:30Z",
+				})
+				_ = conn.Write(ctx, websocket.MessageBinary, resp)
+			case v1.FrameDeviceAuthExchange:
+				req, _ := v1.DecodeJSONPayload[v1.DeviceAuthExchangePayload](f)
+				if req.Signature == "sig-timeout" {
+					continue
+				}
+				if req.Signature == "sig-bad" {
+					resp, _ := v1.EncodeJSONFrame(v1.FrameDeviceAuthExchangeResult, 0, v1.FlagFin, v1.DeviceAuthExchangeResultPayload{
+						RequestID: req.RequestID,
+						OK:        false,
+						ErrorCode: string(v1.CodeInvalidDeviceSignature),
+					})
+					_ = conn.Write(ctx, websocket.MessageBinary, resp)
+					continue
+				}
+				resp, _ := v1.EncodeJSONFrame(v1.FrameDeviceAuthExchangeResult, 0, v1.FlagFin, v1.DeviceAuthExchangeResultPayload{
+					RequestID:      req.RequestID,
+					OK:             true,
+					GrantID:        "grant_" + req.ClientDeviceID,
+					DeviceToken:    "tok_" + req.ChallengeID,
+					ServerDeviceID: "pc-auth-01",
+				})
+				_ = conn.Write(ctx, websocket.MessageBinary, resp)
+			}
+		}
+	}()
+
+	// 1. Concurrent challenge & exchange RPCs match their respective requestIds.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+	for _, devID := range []string{"dev-alpha", "dev-beta", "dev-gamma"} {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			chal, err := sess.RequestDeviceAuthChallenge(ctx, id, "gate")
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if !chal.OK || chal.ChallengeID != "chl_"+id || chal.Nonce != "nonce_gate" {
+				errCh <- errors.New("unexpected challenge result for " + id)
+				return
+			}
+			exch, err := sess.RequestDeviceAuthExchange(ctx, chal.ChallengeID, id, "sig-ok", "gate")
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if !exch.OK || exch.GrantID != "grant_"+id || exch.DeviceToken != "tok_"+chal.ChallengeID {
+				errCh <- errors.New("unexpected exchange result for " + id)
+				return
+			}
+		}(devID)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	// 2. Application error responses propagate cleanly.
+	chalErr, err := sess.RequestDeviceAuthChallenge(ctx, "dev-untrusted", "gate")
+	if err != nil || chalErr.OK || chalErr.ErrorCode != string(v1.CodeDeviceNotTrusted) {
+		t.Fatalf("expected untrusted error payload, got %+v err=%v", chalErr, err)
+	}
+	exchErr, err := sess.RequestDeviceAuthExchange(ctx, "chl_1", "dev-alpha", "sig-bad", "gate")
+	if err != nil || exchErr.OK || exchErr.ErrorCode != string(v1.CodeInvalidDeviceSignature) {
+		t.Fatalf("expected bad signature error payload, got %+v err=%v", exchErr, err)
+	}
+
+	// 3. Context timeout returns DeadlineExceeded cleanly.
+	shortCtx, shortCancel := context.WithTimeout(ctx, 60*time.Millisecond)
+	defer shortCancel()
+	if _, err := sess.RequestDeviceAuthChallenge(shortCtx, "dev-timeout", "gate"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded for silent challenge, got %v", err)
+	}
+	shortCtx2, shortCancel2 := context.WithTimeout(ctx, 60*time.Millisecond)
+	defer shortCancel2()
+	if _, err := sess.RequestDeviceAuthExchange(shortCtx2, "chl_1", "dev-alpha", "sig-timeout", "gate"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded for silent exchange, got %v", err)
+	}
+
+	// 4. Session close while awaiting response returns ErrInstanceOffline.
+	waitDone := make(chan error, 1)
+	go func() {
+		_, err := sess.RequestDeviceAuthChallenge(ctx, "dev-timeout", "gate")
+		waitDone <- err
+	}()
+	time.Sleep(30 * time.Millisecond)
+	sess.Close(websocket.StatusNormalClosure, "shutdown")
+	if err := <-waitDone; !errors.Is(err, registry.ErrInstanceOffline) {
+		t.Fatalf("expected ErrInstanceOffline on session close, got %v", err)
 	}
 }

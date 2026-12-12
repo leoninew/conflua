@@ -40,8 +40,8 @@ func TestBrokerClampsPairingTTLToThreeMinutesAndEnforcesExpiry(t *testing.T) {
 	reg := registry.NewRegistry(store, registry.RegistryConfig{
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		HeartbeatTimeout:  cfg.HeartbeatTimeout,
-	}, func(instanceID string, decision v1.PairDecisionPayload) {
-		broker.HandlePairDecision(instanceID, decision)
+	}, func(serverDeviceID string, decision v1.PairDecisionPayload) {
+		broker.HandlePairDecision(serverDeviceID, decision)
 	})
 	defer reg.CloseAll()
 
@@ -84,8 +84,8 @@ func TestBrokerClampsPairingTTLToThreeMinutesAndEnforcesExpiry(t *testing.T) {
 	}
 	defer pcConn.CloseNow()
 	hello, _ := v1.EncodeJSONFrame(v1.FrameAuthHello, 0, v1.FlagFin, v1.AuthHelloPayload{
-		InstanceID:     "pc-ttl-01",
-		InstanceSecret: "sec_ttl_1",
+		ServerDeviceID: "pc-ttl-01",
+		DeviceSecret:   "sec_ttl_1",
 	})
 	_ = pcConn.Write(ctx, websocket.MessageBinary, hello)
 	_, _, _ = pcConn.Read(ctx) // auth_ok
@@ -96,7 +96,7 @@ func TestBrokerClampsPairingTTLToThreeMinutesAndEnforcesExpiry(t *testing.T) {
 	// 1. Create pairing: ExpiresAt and conflua_claim Max-Age must be clamped to 180s.
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/gate/pairing", bytes.NewBufferString(`{"deviceLabel":"Phone"}`))
 	req.Header.Set("Origin", srv.URL)
-	req.Header.Set(v1.InstanceHeader, "pc-ttl-01")
+	req.Header.Set(v1.DeviceHeader, "pc-ttl-01")
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("create pairing: %v", err)
@@ -146,7 +146,7 @@ func TestBrokerClampsPairingTTLToThreeMinutesAndEnforcesExpiry(t *testing.T) {
 	})
 
 	statusReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/gate/pairing/"+ticket.RequestID, nil)
-	statusReq.Header.Set(v1.InstanceHeader, "pc-ttl-01")
+	statusReq.Header.Set(v1.DeviceHeader, "pc-ttl-01")
 	statusResp, err := client.Do(statusReq)
 	if err != nil {
 		t.Fatalf("poll expired pairing: %v", err)
@@ -158,7 +158,7 @@ func TestBrokerClampsPairingTTLToThreeMinutesAndEnforcesExpiry(t *testing.T) {
 
 	claimReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/gate/pairing/"+ticket.RequestID+"/claim", nil)
 	claimReq.Header.Set("Origin", srv.URL)
-	claimReq.Header.Set(v1.InstanceHeader, "pc-ttl-01")
+	claimReq.Header.Set(v1.DeviceHeader, "pc-ttl-01")
 	claimResp, err := client.Do(claimReq)
 	if err != nil {
 		t.Fatalf("claim expired pairing: %v", err)
@@ -171,7 +171,7 @@ func TestBrokerClampsPairingTTLToThreeMinutesAndEnforcesExpiry(t *testing.T) {
 	// 3. Even if approved right before the 3-minute mark, ClaimMemoryTTL cannot extend past ExpiresAt.
 	req2, _ := http.NewRequest(http.MethodPost, srv.URL+"/gate/pairing", bytes.NewBufferString(`{"deviceLabel":"Phone 2"}`))
 	req2.Header.Set("Origin", srv.URL)
-	req2.Header.Set(v1.InstanceHeader, "pc-ttl-01")
+	req2.Header.Set(v1.DeviceHeader, "pc-ttl-01")
 	resp2, err := client.Do(req2)
 	if err != nil {
 		t.Fatalf("create pairing 2: %v", err)
@@ -194,7 +194,7 @@ func TestBrokerClampsPairingTTLToThreeMinutesAndEnforcesExpiry(t *testing.T) {
 	advance(20 * time.Second) // total 180s from creation, only 20s after approval (< ClaimMemoryTTL=60s)
 	claim2Req, _ := http.NewRequest(http.MethodPost, srv.URL+"/gate/pairing/"+ticket2.RequestID+"/claim", nil)
 	claim2Req.Header.Set("Origin", srv.URL)
-	claim2Req.Header.Set(v1.InstanceHeader, "pc-ttl-01")
+	claim2Req.Header.Set(v1.DeviceHeader, "pc-ttl-01")
 	claim2Resp, err := client.Do(claim2Req)
 	if err != nil {
 		t.Fatalf("claim pairing 2 after 3m: %v", err)

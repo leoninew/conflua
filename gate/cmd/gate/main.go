@@ -162,7 +162,7 @@ func runInstance(args []string, stdout, stderr io.Writer) int {
 
 	configPath := fs.String("config", "", "Path to JSON config file")
 	instancesFile := fs.String("instances-file", "", "Path to hashed instances JSON store")
-	instanceID := fs.String("id", "", "Instance ID matching ^[a-zA-Z0-9_-]{4,32}$")
+	serverDeviceID := fs.String("id", "", "Instance ID matching ^[a-zA-Z0-9_-]{4,32}$")
 	publicOrigin := fs.String("public-origin", "", "Gate URL / public origin for client import JSON")
 	gateURL := fs.String("gate-url", "", "Alias for --public-origin")
 	jsonOutput := fs.Bool("json", false, "Format list output as JSON")
@@ -202,11 +202,11 @@ func runInstance(args []string, stdout, stderr io.Writer) int {
 
 	switch action {
 	case "add":
-		if strings.TrimSpace(*instanceID) == "" {
+		if strings.TrimSpace(*serverDeviceID) == "" {
 			fmt.Fprintln(stderr, "--id is required")
 			return 2
 		}
-		out, err := store.Add(*instanceID, origin)
+		out, err := store.Add(*serverDeviceID, origin)
 		if err != nil {
 			fmt.Fprintf(stderr, "add instance failed: %v\n", err)
 			return 1
@@ -214,11 +214,11 @@ func runInstance(args []string, stdout, stderr io.Writer) int {
 		return printJSON(stdout, stderr, out)
 
 	case "rotate":
-		if strings.TrimSpace(*instanceID) == "" {
+		if strings.TrimSpace(*serverDeviceID) == "" {
 			fmt.Fprintln(stderr, "--id is required")
 			return 2
 		}
-		out, err := store.Rotate(*instanceID, origin)
+		out, err := store.Rotate(*serverDeviceID, origin)
 		if err != nil {
 			fmt.Fprintf(stderr, "rotate instance failed: %v\n", err)
 			return 1
@@ -226,17 +226,17 @@ func runInstance(args []string, stdout, stderr io.Writer) int {
 		return printJSON(stdout, stderr, out)
 
 	case "revoke":
-		if strings.TrimSpace(*instanceID) == "" {
+		if strings.TrimSpace(*serverDeviceID) == "" {
 			fmt.Fprintln(stderr, "--id is required")
 			return 2
 		}
-		if err := store.Revoke(*instanceID); err != nil {
+		if err := store.Revoke(*serverDeviceID); err != nil {
 			fmt.Fprintf(stderr, "revoke instance failed: %v\n", err)
 			return 1
 		}
 		return printJSON(stdout, stderr, map[string]string{
-			"instanceId": *instanceID,
-			"status":     "revoked",
+			"serverDeviceId": *serverDeviceID,
+			"status":         "revoked",
 		})
 
 	case "list":
@@ -245,7 +245,7 @@ func runInstance(args []string, stdout, stderr io.Writer) int {
 			return printJSON(stdout, stderr, items)
 		}
 		for _, item := range items {
-			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", item.InstanceID, item.Status, item.UpdatedAt.Format("2006-01-02T15:04:05Z"), item.SecretDigestHint)
+			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", item.ServerDeviceID, item.Status, item.UpdatedAt.Format("2006-01-02T15:04:05Z"), item.SecretDigestHint)
 		}
 		return 0
 

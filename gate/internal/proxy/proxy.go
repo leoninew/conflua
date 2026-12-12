@@ -129,32 +129,32 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) prepareProxy(r *http.Request, isWS bool) (*registry.TunnelSession, string, v1.ErrorCode, bool) {
 	if HasUnsafePath(r) {
-		slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "code", v1.CodeInvalidInstanceRouting, "reason", "unsafe_path", "clientIP", h.cfg.ClientIP(r))
-		return nil, "", v1.CodeInvalidInstanceRouting, false
+		slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "code", v1.CodeInvalidDeviceRouting, "reason", "unsafe_path", "clientIP", h.cfg.ClientIP(r))
+		return nil, "", v1.CodeInvalidDeviceRouting, false
 	}
-	instanceID, errCode, ok := v1.ResolveTargetInstance(r)
+	serverDeviceID, errCode, ok := v1.ResolveTargetDevice(r)
 	if !ok {
 		slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "code", errCode, "clientIP", h.cfg.ClientIP(r))
 		return nil, "", errCode, false
 	}
-	if !h.registry.HasInstance(instanceID) {
-		slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "instanceId", instanceID, "code", v1.CodeInstanceNotFound, "clientIP", h.cfg.ClientIP(r))
-		return nil, "", v1.CodeInstanceNotFound, false
+	if !h.registry.HasInstance(serverDeviceID) {
+		slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "serverDeviceId", serverDeviceID, "code", v1.CodeDeviceNotFound, "clientIP", h.cfg.ClientIP(r))
+		return nil, "", v1.CodeDeviceNotFound, false
 	}
 	if isWS || (r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions) {
 		if !h.cfg.OriginAllowed(r) {
-			slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "instanceId", instanceID, "code", v1.CodeOriginForbidden, "origin", r.Header.Get("Origin"), "xfProto", r.Header.Get("X-Forwarded-Proto"), "clientIP", h.cfg.ClientIP(r))
+			slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "serverDeviceId", serverDeviceID, "code", v1.CodeOriginForbidden, "origin", r.Header.Get("Origin"), "xfProto", r.Header.Get("X-Forwarded-Proto"), "clientIP", h.cfg.ClientIP(r))
 			return nil, "", v1.CodeOriginForbidden, false
 		}
 	}
-	cookie, err := r.Cookie(v1.GrantCookiePrefix + instanceID)
+	cookie, err := r.Cookie(v1.GrantCookiePrefix + serverDeviceID)
 	if err != nil || cookie.Value == "" {
 		return nil, "", v1.CodeGrantMissing, false
 	}
-	tunnel := h.registry.Get(instanceID)
+	tunnel := h.registry.Get(serverDeviceID)
 	if tunnel == nil {
-		slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "instanceId", instanceID, "code", v1.CodeInstanceOffline)
-		return nil, "", v1.CodeInstanceOffline, false
+		slog.Warn("proxy rejected", "method", r.Method, "path", r.URL.Path, "serverDeviceId", serverDeviceID, "code", v1.CodeDeviceOffline)
+		return nil, "", v1.CodeDeviceOffline, false
 	}
 	return tunnel, cookie.Value, "", true
 }
@@ -173,7 +173,7 @@ func extractProxyDetails(r *http.Request, isWS bool) (path, query string, header
 			if err != nil {
 				keyDecoded = keyRaw
 			}
-			if keyDecoded == v1.InstanceQueryParam {
+			if keyDecoded == v1.DeviceQueryParam {
 				continue
 			}
 			kept = append(kept, part)
@@ -220,7 +220,7 @@ func (h *Handler) proxyHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 	if err != nil {
-		v1.WriteError(w, r, v1.CodeInvalidInstanceRouting)
+		v1.WriteError(w, r, v1.CodeInvalidDeviceRouting)
 		return
 	}
 	if len(body) > limit {
@@ -230,7 +230,7 @@ func (h *Handler) proxyHTTP(w http.ResponseWriter, r *http.Request) {
 
 	stream, err := tunnel.OpenStream()
 	if err != nil {
-		v1.WriteError(w, r, v1.CodeInstanceOffline)
+		v1.WriteError(w, r, v1.CodeDeviceOffline)
 		return
 	}
 	streamClosedByUs := false
@@ -263,7 +263,7 @@ func (h *Handler) proxyHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancelSend()
 	if err := stream.SendData(sendCtx, headBytes); err != nil {
 		if errors.Is(err, registry.ErrInstanceOffline) {
-			v1.WriteError(w, r, v1.CodeInstanceOffline)
+			v1.WriteError(w, r, v1.CodeDeviceOffline)
 		} else {
 			v1.WriteError(w, r, v1.CodeUpstreamTimeout)
 		}
@@ -299,7 +299,7 @@ func (h *Handler) proxyHTTP(w http.ResponseWriter, r *http.Request) {
 				if msg, ok := stream.TryNext(); ok && msg.Type == v1.FrameStreamReset {
 					v1.WriteError(w, r, resetCodeOf(msg))
 				} else {
-					v1.WriteError(w, r, v1.CodeInstanceOffline)
+					v1.WriteError(w, r, v1.CodeDeviceOffline)
 				}
 				return
 			}
@@ -314,7 +314,7 @@ func (h *Handler) proxyHTTP(w http.ResponseWriter, r *http.Request) {
 	firstMsg, err := stream.Next(waitCtx)
 	if err != nil {
 		if errors.Is(err, registry.ErrStreamClosed) {
-			v1.WriteError(w, r, v1.CodeInstanceOffline)
+			v1.WriteError(w, r, v1.CodeDeviceOffline)
 			return
 		}
 		sendStreamReset(tunnel, stream.ID, v1.CodeUpstreamTimeout, "Client or upstream timed out")
@@ -410,7 +410,7 @@ func (h *Handler) proxyWS(w http.ResponseWriter, r *http.Request) {
 	}
 	stream, err := tunnel.OpenStream()
 	if err != nil {
-		v1.WriteError(w, r, v1.CodeInstanceOffline)
+		v1.WriteError(w, r, v1.CodeDeviceOffline)
 		return
 	}
 	defer stream.Close()
@@ -431,13 +431,13 @@ func (h *Handler) proxyWS(w http.ResponseWriter, r *http.Request) {
 	openCtx, cancelOpen := context.WithTimeout(r.Context(), h.cfg.UpstreamTimeout)
 	defer cancelOpen()
 	if err := stream.SendData(openCtx, openBytes); err != nil {
-		v1.WriteError(w, r, v1.CodeInstanceOffline)
+		v1.WriteError(w, r, v1.CodeDeviceOffline)
 		return
 	}
 	firstMsg, err := stream.Next(openCtx)
 	if err != nil {
 		if errors.Is(err, registry.ErrStreamClosed) {
-			v1.WriteError(w, r, v1.CodeInstanceOffline)
+			v1.WriteError(w, r, v1.CodeDeviceOffline)
 			return
 		}
 		sendStreamReset(tunnel, stream.ID, v1.CodeUpstreamTimeout, "WebSocket open timed out")
@@ -457,7 +457,7 @@ func (h *Handler) proxyWS(w http.ResponseWriter, r *http.Request) {
 		InsecureSkipVerify: true,
 	})
 	if err != nil {
-		slog.Warn("browser websocket accept failed", "instanceId", tunnel.InstanceID, "path", path, "err", err)
+		slog.Warn("browser websocket accept failed", "serverDeviceId", tunnel.ServerDeviceID, "path", path, "err", err)
 		sendWSClose(tunnel, stream.ID, 1001, "Browser WebSocket handshake failed")
 		return
 	}

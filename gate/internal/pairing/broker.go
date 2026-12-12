@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -24,7 +25,7 @@ import (
 
 type pairRecord struct {
 	RequestID      string
-	InstanceID     string
+	ServerDeviceID string
 	ConfirmCode    string
 	ClaimSecret    string
 	Status         v1.PairingStatus
@@ -54,11 +55,11 @@ func (p *pairRecord) state(now time.Time, online bool) v1.PairingStatus {
 
 func (p *pairRecord) toTicket(now time.Time, online bool) v1.PairingTicket {
 	return v1.PairingTicket{
-		RequestID:   p.RequestID,
-		InstanceID:  p.InstanceID,
-		ConfirmCode: p.ConfirmCode,
-		Status:      p.state(now, online),
-		ExpiresAt:   p.ExpiresAt.UTC().Format(time.RFC3339),
+		RequestID:      p.RequestID,
+		ServerDeviceID: p.ServerDeviceID,
+		ConfirmCode:    p.ConfirmCode,
+		Status:         p.state(now, online),
+		ExpiresAt:      p.ExpiresAt.UTC().Format(time.RFC3339),
 	}
 }
 
@@ -67,9 +68,10 @@ type Broker struct {
 	registry *registry.Registry
 	nowFn    func() time.Time
 
-	mu         sync.Mutex
-	pairings   map[string]*pairRecord
-	ipAttempts map[string][]time.Time
+	mu           sync.Mutex
+	pairings     map[string]*pairRecord
+	ipAttempts   map[string][]time.Time
+	authAttempts map[string][]time.Time
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -77,12 +79,13 @@ type Broker struct {
 
 func NewBroker(cfg *config.Config, reg *registry.Registry) *Broker {
 	b := &Broker{
-		cfg:        cfg,
-		registry:   reg,
-		nowFn:      time.Now,
-		pairings:   make(map[string]*pairRecord),
-		ipAttempts: make(map[string][]time.Time),
-		stopCh:     make(chan struct{}),
+		cfg:          cfg,
+		registry:     reg,
+		nowFn:        time.Now,
+		pairings:     make(map[string]*pairRecord),
+		ipAttempts:   make(map[string][]time.Time),
+		authAttempts: make(map[string][]time.Time),
+		stopCh:       make(chan struct{}),
 	}
 	go b.cleanupLoop()
 	return b
@@ -97,6 +100,7 @@ func (b *Broker) Close() {
 			delete(b.pairings, id)
 		}
 		b.ipAttempts = make(map[string][]time.Time)
+		b.authAttempts = make(map[string][]time.Time)
 		b.mu.Unlock()
 	})
 }
@@ -124,7 +128,12 @@ func (b *Broker) pruneLocked(now time.Time) {
 		}
 	}
 	cutoff := now.Add(-time.Minute)
-	for ip, times := range b.ipAttempts {
+	pruneAttemptMap(b.ipAttempts, cutoff)
+	pruneAttemptMap(b.authAttempts, cutoff)
+}
+
+func pruneAttemptMap(attempts map[string][]time.Time, cutoff time.Time) {
+	for ip, times := range attempts {
 		kept := times[:0]
 		for _, ts := range times {
 			if ts.After(cutoff) {
@@ -132,20 +141,20 @@ func (b *Broker) pruneLocked(now time.Time) {
 			}
 		}
 		if len(kept) == 0 {
-			delete(b.ipAttempts, ip)
+			delete(attempts, ip)
 		} else {
-			b.ipAttempts[ip] = kept
+			attempts[ip] = kept
 		}
 	}
 }
 
-func (b *Broker) HandlePairDecision(instanceID string, decision v1.PairDecisionPayload) {
+func (b *Broker) HandlePairDecision(serverDeviceID string, decision v1.PairDecisionPayload) {
 	now := b.nowFn()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.pruneLocked(now)
 	rec, ok := b.pairings[decision.RequestID]
-	if !ok || rec.InstanceID != instanceID || rec.state(now, true) != v1.PairingPending {
+	if !ok || rec.ServerDeviceID != serverDeviceID || rec.state(now, true) != v1.PairingPending {
 		return
 	}
 	if decision.Approved && decision.GrantID != "" && decision.DeviceToken != "" {
@@ -157,14 +166,14 @@ func (b *Broker) HandlePairDecision(instanceID string, decision v1.PairDecisionP
 			claimExpiresAt = rec.ExpiresAt
 		}
 		rec.ClaimExpiresAt = claimExpiresAt
-		slog.Info("pairing decision received", "instanceId", instanceID, "requestId", decision.RequestID, "approved", true, "grantId", decision.GrantID)
+		slog.Info("pairing decision received", "serverDeviceId", serverDeviceID, "requestId", decision.RequestID, "approved", true, "grantId", decision.GrantID)
 	} else if !decision.Approved {
 		rec.Status = v1.PairingRejected
 		if len(rec.TokenBytes) > 0 {
 			clear(rec.TokenBytes)
 			rec.TokenBytes = nil
 		}
-		slog.Info("pairing decision received", "instanceId", instanceID, "requestId", decision.RequestID, "approved", false)
+		slog.Info("pairing decision received", "serverDeviceId", serverDeviceID, "requestId", decision.RequestID, "approved", false)
 	}
 }
 
@@ -174,23 +183,23 @@ func (b *Broker) HandleAccess(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	instanceID, errCode, ok := v1.ResolveTargetInstance(r)
+	serverDeviceID, errCode, ok := v1.ResolveTargetDevice(r)
 	if !ok {
 		v1.WriteError(w, r, errCode)
 		return
 	}
-	if !b.registry.HasInstance(instanceID) {
-		v1.WriteError(w, r, v1.CodeInstanceNotFound)
+	if !b.registry.HasInstance(serverDeviceID) {
+		v1.WriteError(w, r, v1.CodeDeviceNotFound)
 		return
 	}
 
-	cookieName := v1.GrantCookiePrefix + instanceID
+	cookieName := v1.GrantCookiePrefix + serverDeviceID
 	var token string
 	if c, err := r.Cookie(cookieName); err == nil {
 		token = c.Value
 	}
 
-	tunnel := b.registry.Get(instanceID)
+	tunnel := b.registry.Get(serverDeviceID)
 	var state v1.AccessState
 	switch {
 	case tunnel == nil:
@@ -219,8 +228,8 @@ func (b *Broker) HandleAccess(w http.ResponseWriter, r *http.Request) {
 		b.setCookie(w, r, cookieName, "", -1)
 	}
 	writeJSON(w, http.StatusOK, v1.AccessResponse{
-		State:      state,
-		InstanceID: instanceID,
+		State:          state,
+		ServerDeviceID: serverDeviceID,
 	})
 }
 
@@ -235,37 +244,44 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 		v1.WriteError(w, r, v1.CodeOriginForbidden)
 		return
 	}
-	instanceID, errCode, ok := v1.ResolveTargetInstance(r)
+	serverDeviceID, errCode, ok := v1.ResolveTargetDevice(r)
 	if !ok {
 		v1.WriteError(w, r, errCode)
 		return
 	}
-	if !b.registry.HasInstance(instanceID) {
-		v1.WriteError(w, r, v1.CodeInstanceNotFound)
+	if !b.registry.HasInstance(serverDeviceID) {
+		v1.WriteError(w, r, v1.CodeDeviceNotFound)
 		return
 	}
-	tunnel := b.registry.Get(instanceID)
+	tunnel := b.registry.Get(serverDeviceID)
 	if tunnel == nil {
-		v1.WriteError(w, r, v1.CodeInstanceOffline)
+		v1.WriteError(w, r, v1.CodeDeviceOffline)
 		return
 	}
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 16*1024+1))
 	if err != nil || len(bodyBytes) > 16*1024 {
-		v1.WriteError(w, r, v1.CodeInvalidInstanceRouting)
+		v1.WriteError(w, r, v1.CodeInvalidDeviceRouting)
 		return
 	}
 	label := "Web Browser"
+	var (
+		clientDeviceID      string
+		clientKeyAlgorithm  string
+		clientPublicKey     string
+		clientProof         string
+		clientProofIssuedAt string
+	)
 	if len(strings.TrimSpace(string(bodyBytes))) > 0 {
 		var rawMap map[string]any
 		if err := json.Unmarshal(bodyBytes, &rawMap); err != nil {
-			v1.WriteError(w, r, v1.CodeInvalidInstanceRouting)
+			v1.WriteError(w, r, v1.CodeInvalidDeviceRouting)
 			return
 		}
 		if rawLabel, exists := rawMap["deviceLabel"]; exists && rawLabel != nil {
 			strLabel, ok := rawLabel.(string)
 			if !ok {
-				v1.WriteError(w, r, v1.CodeInvalidInstanceRouting)
+				v1.WriteError(w, r, v1.CodeInvalidDeviceRouting)
 				return
 			}
 			trimmed := strings.TrimSpace(strLabel)
@@ -275,6 +291,27 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 				}
 				label = trimmed
 			}
+		}
+		var okField bool
+		if clientDeviceID, okField = parseOptionalStringField(rawMap, "clientDeviceId", 64); !okField || (clientDeviceID != "" && !v1.IsValidClientDeviceID(clientDeviceID)) {
+			v1.WriteError(w, r, v1.CodeInvalidDeviceAuth)
+			return
+		}
+		if clientKeyAlgorithm, okField = parseOptionalStringField(rawMap, "clientKeyAlgorithm", 64); !okField {
+			v1.WriteError(w, r, v1.CodeInvalidDeviceAuth)
+			return
+		}
+		if clientPublicKey, okField = parseOptionalStringField(rawMap, "clientPublicKey", 2048); !okField {
+			v1.WriteError(w, r, v1.CodeInvalidDeviceAuth)
+			return
+		}
+		if clientProof, okField = parseOptionalStringField(rawMap, "clientProof", 2048); !okField {
+			v1.WriteError(w, r, v1.CodeInvalidDeviceAuth)
+			return
+		}
+		if clientProofIssuedAt, okField = parseOptionalStringField(rawMap, "clientProofIssuedAt", 64); !okField {
+			v1.WriteError(w, r, v1.CodeInvalidDeviceAuth)
+			return
 		}
 	}
 
@@ -288,12 +325,12 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 	pairingTTL := b.effectivePairingTTL()
 	expiresAt := now.Add(pairingTTL)
 	rec := &pairRecord{
-		RequestID:   reqID,
-		InstanceID:  instanceID,
-		ConfirmCode: confirmCode,
-		ClaimSecret: claimSecret,
-		Status:      v1.PairingPending,
-		ExpiresAt:   expiresAt,
+		RequestID:      reqID,
+		ServerDeviceID: serverDeviceID,
+		ConfirmCode:    confirmCode,
+		ClaimSecret:    claimSecret,
+		Status:         v1.PairingPending,
+		ExpiresAt:      expiresAt,
 	}
 
 	b.mu.Lock()
@@ -301,13 +338,13 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 	attempts := b.ipAttempts[clientIP]
 	pendingCount := 0
 	for _, existing := range b.pairings {
-		if existing.InstanceID == instanceID && existing.state(now, true) == v1.PairingPending {
+		if existing.ServerDeviceID == serverDeviceID && existing.state(now, true) == v1.PairingPending {
 			pendingCount++
 		}
 	}
 	if len(attempts) >= b.cfg.PairRateLimitPerMinute || pendingCount >= b.cfg.PairMaxPendingPerInstance {
 		b.mu.Unlock()
-		slog.Warn("pairing rate limited", "instanceId", instanceID, "clientIP", clientIP, "ipAttempts", len(attempts), "pendingCount", pendingCount)
+		slog.Warn("pairing rate limited", "serverDeviceId", serverDeviceID, "clientIP", clientIP, "ipAttempts", len(attempts), "pendingCount", pendingCount)
 		v1.WriteError(w, r, v1.CodePairingRateLimited, [2]string{"Retry-After", "30"})
 		return
 	}
@@ -320,12 +357,17 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 
 	sendCtx, cancel := context.WithTimeout(r.Context(), b.cfg.UpstreamTimeout)
 	err = tunnel.SendPairRequest(sendCtx, v1.PairRequestPayload{
-		RequestID:   rec.RequestID,
-		InstanceID:  instanceID,
-		DeviceLabel: label,
-		Fingerprint: fingerprint,
-		ConfirmCode: rec.ConfirmCode,
-		ExpiresAt:   rec.ExpiresAt.UTC().Format(time.RFC3339),
+		RequestID:           rec.RequestID,
+		ServerDeviceID:      serverDeviceID,
+		DeviceLabel:         label,
+		Fingerprint:         fingerprint,
+		ConfirmCode:         rec.ConfirmCode,
+		ExpiresAt:           rec.ExpiresAt.UTC().Format(time.RFC3339),
+		ClientDeviceID:      clientDeviceID,
+		ClientKeyAlgorithm:  clientKeyAlgorithm,
+		ClientPublicKey:     clientPublicKey,
+		ClientProof:         clientProof,
+		ClientProofIssuedAt: clientProofIssuedAt,
 	})
 	cancel()
 	if err != nil {
@@ -335,12 +377,12 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 			delete(b.pairings, rec.RequestID)
 		}
 		b.mu.Unlock()
-		slog.Warn("pairing dispatch failed", "instanceId", instanceID, "requestId", rec.RequestID, "err", err)
-		v1.WriteError(w, r, v1.CodeInstanceOffline)
+		slog.Warn("pairing dispatch failed", "serverDeviceId", serverDeviceID, "requestId", rec.RequestID, "err", err)
+		v1.WriteError(w, r, v1.CodeDeviceOffline)
 		return
 	}
 
-	slog.Info("pairing created", "instanceId", instanceID, "requestId", rec.RequestID, "clientIP", clientIP)
+	slog.Info("pairing created", "serverDeviceId", serverDeviceID, "requestId", rec.RequestID, "clientIP", clientIP)
 	b.setCookie(w, r, v1.ClaimCookieName, rec.ClaimSecret, int(pairingTTL.Seconds()))
 	writeJSON(w, http.StatusOK, rec.toTicket(now, true))
 }
@@ -373,22 +415,22 @@ func (b *Broker) HandlePairingStatus(w http.ResponseWriter, r *http.Request, req
 		v1.WriteError(w, r, v1.CodePairingExpired)
 		return
 	}
-	recInstance := rec.InstanceID
+	recInstance := rec.ServerDeviceID
 	online := b.registry.Get(recInstance) != nil
 	ticket := rec.toTicket(now, online)
 	b.mu.Unlock()
 
-	targetID, errCode, ok := v1.ResolveTargetInstance(r)
+	targetID, errCode, ok := v1.ResolveTargetDevice(r)
 	if !ok {
 		v1.WriteError(w, r, errCode)
 		return
 	}
 	if !b.registry.HasInstance(targetID) {
-		v1.WriteError(w, r, v1.CodeInstanceNotFound)
+		v1.WriteError(w, r, v1.CodeDeviceNotFound)
 		return
 	}
 	if targetID != recInstance {
-		v1.WriteError(w, r, v1.CodeInvalidInstanceRouting)
+		v1.WriteError(w, r, v1.CodeInvalidDeviceRouting)
 		return
 	}
 	writeJSON(w, http.StatusOK, ticket)
@@ -416,7 +458,7 @@ func (b *Broker) HandleClaimPairing(w http.ResponseWriter, r *http.Request, requ
 		v1.WriteError(w, r, v1.CodePairingExpired)
 		return
 	}
-	targetID, errCode, ok := v1.ResolveTargetInstance(r)
+	targetID, errCode, ok := v1.ResolveTargetDevice(r)
 	if !ok {
 		b.mu.Unlock()
 		v1.WriteError(w, r, errCode)
@@ -424,19 +466,19 @@ func (b *Broker) HandleClaimPairing(w http.ResponseWriter, r *http.Request, requ
 	}
 	if !b.registry.HasInstance(targetID) {
 		b.mu.Unlock()
-		v1.WriteError(w, r, v1.CodeInstanceNotFound)
+		v1.WriteError(w, r, v1.CodeDeviceNotFound)
 		return
 	}
-	if targetID != rec.InstanceID {
+	if targetID != rec.ServerDeviceID {
 		b.mu.Unlock()
-		v1.WriteError(w, r, v1.CodeInvalidInstanceRouting)
+		v1.WriteError(w, r, v1.CodeInvalidDeviceRouting)
 		return
 	}
 	online := b.registry.Get(targetID) != nil
 	state := rec.state(now, online)
 	if state == v1.PairingOffline {
 		b.mu.Unlock()
-		v1.WriteError(w, r, v1.CodeInstanceOffline)
+		v1.WriteError(w, r, v1.CodeDeviceOffline)
 		return
 	}
 	if state != v1.PairingApproved || len(rec.TokenBytes) == 0 || rec.GrantID == "" {
@@ -450,14 +492,251 @@ func (b *Broker) HandleClaimPairing(w http.ResponseWriter, r *http.Request, requ
 	delete(b.pairings, requestID)
 	b.mu.Unlock()
 
-	slog.Info("pairing claimed", "instanceId", targetID, "requestId", requestID, "grantId", grantID, "clientIP", b.cfg.ClientIP(r))
+	slog.Info("pairing claimed", "serverDeviceId", targetID, "requestId", requestID, "grantId", grantID, "clientIP", b.cfg.ClientIP(r))
 	b.setCookie(w, r, v1.ClaimCookieName, "", -1)
 	b.setCookie(w, r, v1.GrantCookiePrefix+targetID, deviceToken, v1.GrantMaxAgeSeconds)
 	writeJSON(w, http.StatusOK, v1.ClaimPairingResponse{
-		Status:     "claimed",
-		InstanceID: targetID,
-		GrantID:    grantID,
+		Status:         "claimed",
+		ServerDeviceID: targetID,
+		GrantID:        grantID,
 	})
+}
+
+func (b *Broker) HandleDeviceAuthChallenge(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.cfg.OriginAllowed(r) {
+		slog.Warn("device auth challenge rejected", "reason", v1.CodeOriginForbidden, "origin", r.Header.Get("Origin"), "clientIP", b.cfg.ClientIP(r))
+		v1.WriteError(w, r, v1.CodeOriginForbidden)
+		return
+	}
+	serverDeviceID, errCode, ok := v1.ResolveTargetDevice(r)
+	if !ok {
+		v1.WriteError(w, r, errCode)
+		return
+	}
+	if !b.registry.HasInstance(serverDeviceID) {
+		v1.WriteError(w, r, v1.CodeDeviceNotFound)
+		return
+	}
+	tunnel := b.registry.Get(serverDeviceID)
+	if tunnel == nil {
+		v1.WriteError(w, r, v1.CodeDeviceOffline)
+		return
+	}
+
+	rawMap, ok := readJSONObject(r, 16*1024)
+	if !ok {
+		v1.WriteError(w, r, v1.CodeInvalidDeviceAuth)
+		return
+	}
+	clientDeviceID, ok := parseRequiredStringField(rawMap, "clientDeviceId", 64)
+	if !ok || !v1.IsValidClientDeviceID(clientDeviceID) {
+		v1.WriteError(w, r, v1.CodeInvalidDeviceAuth)
+		return
+	}
+
+	clientIP := b.cfg.ClientIP(r)
+	if !b.allowAuthAttempt(clientIP, b.nowFn()) {
+		slog.Warn("device auth challenge rate limited", "serverDeviceId", serverDeviceID, "clientIP", clientIP)
+		v1.WriteError(w, r, v1.CodePairingRateLimited, [2]string{"Retry-After", "30"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), b.cfg.UpstreamTimeout)
+	res, err := tunnel.RequestDeviceAuthChallenge(ctx, clientDeviceID, "gate")
+	cancel()
+	if err != nil {
+		if errors.Is(err, registry.ErrInstanceOffline) {
+			v1.WriteError(w, r, v1.CodeDeviceOffline)
+			return
+		}
+		v1.WriteError(w, r, v1.CodeUpstreamTimeout)
+		return
+	}
+	if !res.OK {
+		b.writeDeviceAuthError(w, r, res.ErrorCode, v1.CodeDeviceNotTrusted)
+		return
+	}
+	if res.ChallengeID == "" || res.Nonce == "" || res.ExpiresAt == "" || (res.ServerDeviceID != "" && res.ServerDeviceID != serverDeviceID) {
+		v1.WriteError(w, r, v1.CodeUpstreamTimeout)
+		return
+	}
+	writeJSON(w, http.StatusOK, v1.DeviceAuthChallengeResponse{
+		ChallengeID:    res.ChallengeID,
+		Nonce:          res.Nonce,
+		ServerDeviceID: serverDeviceID,
+		ExpiresAt:      res.ExpiresAt,
+	})
+}
+
+func (b *Broker) HandleDeviceAuthExchange(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.cfg.OriginAllowed(r) {
+		slog.Warn("device auth exchange rejected", "reason", v1.CodeOriginForbidden, "origin", r.Header.Get("Origin"), "clientIP", b.cfg.ClientIP(r))
+		v1.WriteError(w, r, v1.CodeOriginForbidden)
+		return
+	}
+	serverDeviceID, errCode, ok := v1.ResolveTargetDevice(r)
+	if !ok {
+		v1.WriteError(w, r, errCode)
+		return
+	}
+	if !b.registry.HasInstance(serverDeviceID) {
+		v1.WriteError(w, r, v1.CodeDeviceNotFound)
+		return
+	}
+	tunnel := b.registry.Get(serverDeviceID)
+	if tunnel == nil {
+		v1.WriteError(w, r, v1.CodeDeviceOffline)
+		return
+	}
+
+	rawMap, ok := readJSONObject(r, 16*1024)
+	if !ok {
+		v1.WriteError(w, r, v1.CodeInvalidDeviceAuth)
+		return
+	}
+	challengeID, ok := parseRequiredStringField(rawMap, "challengeId", 128)
+	if !ok {
+		v1.WriteError(w, r, v1.CodeInvalidDeviceAuth)
+		return
+	}
+	clientDeviceID, ok := parseRequiredStringField(rawMap, "clientDeviceId", 64)
+	if !ok || !v1.IsValidClientDeviceID(clientDeviceID) {
+		v1.WriteError(w, r, v1.CodeInvalidDeviceAuth)
+		return
+	}
+	signature, ok := parseRequiredStringField(rawMap, "signature", 2048)
+	if !ok {
+		v1.WriteError(w, r, v1.CodeInvalidDeviceAuth)
+		return
+	}
+
+	clientIP := b.cfg.ClientIP(r)
+	if !b.allowAuthAttempt(clientIP, b.nowFn()) {
+		slog.Warn("device auth exchange rate limited", "serverDeviceId", serverDeviceID, "clientIP", clientIP)
+		v1.WriteError(w, r, v1.CodePairingRateLimited, [2]string{"Retry-After", "30"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), b.cfg.UpstreamTimeout)
+	res, err := tunnel.RequestDeviceAuthExchange(ctx, challengeID, clientDeviceID, signature, "gate")
+	cancel()
+	if err != nil {
+		if errors.Is(err, registry.ErrInstanceOffline) {
+			v1.WriteError(w, r, v1.CodeDeviceOffline)
+			return
+		}
+		v1.WriteError(w, r, v1.CodeUpstreamTimeout)
+		return
+	}
+	if !res.OK {
+		b.writeDeviceAuthError(w, r, res.ErrorCode, v1.CodeInvalidDeviceSignature)
+		return
+	}
+	if res.GrantID == "" || res.DeviceToken == "" || (res.ServerDeviceID != "" && res.ServerDeviceID != serverDeviceID) {
+		v1.WriteError(w, r, v1.CodeUpstreamTimeout)
+		return
+	}
+
+	slog.Info("device auth exchanged", "serverDeviceId", serverDeviceID, "clientDeviceId", clientDeviceID, "grantId", res.GrantID, "clientIP", clientIP)
+	b.setCookie(w, r, v1.GrantCookiePrefix+serverDeviceID, res.DeviceToken, v1.GrantMaxAgeSeconds)
+	writeJSON(w, http.StatusOK, v1.DeviceAuthExchangeResponse{
+		Status:         "authorized",
+		ServerDeviceID: serverDeviceID,
+		GrantID:        res.GrantID,
+	})
+}
+
+func (b *Broker) allowAuthAttempt(clientIP string, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pruneLocked(now)
+	attempts := b.authAttempts[clientIP]
+	if len(attempts) >= b.cfg.PairRateLimitPerMinute {
+		return false
+	}
+	b.authAttempts[clientIP] = append(attempts, now)
+	return true
+}
+
+func (b *Broker) writeDeviceAuthError(w http.ResponseWriter, r *http.Request, rawCode string, fallback v1.ErrorCode) {
+	code := fallback
+	switch v1.ErrorCode(strings.TrimSpace(rawCode)) {
+	case v1.CodeDeviceNotTrusted:
+		code = v1.CodeDeviceNotTrusted
+	case v1.CodeInvalidDeviceSignature:
+		code = v1.CodeInvalidDeviceSignature
+	case v1.CodeAuthChallengeExpired:
+		code = v1.CodeAuthChallengeExpired
+	case v1.CodeInvalidDeviceAuth:
+		code = v1.CodeInvalidDeviceAuth
+	case v1.CodePairingRateLimited:
+		v1.WriteError(w, r, v1.CodePairingRateLimited, [2]string{"Retry-After", "30"})
+		return
+	default:
+		if candidate := v1.ErrorCode(strings.TrimSpace(rawCode)); candidate != "" {
+			if _, ok := v1.LookupErrorSpec(candidate); ok {
+				code = candidate
+			}
+		}
+	}
+	v1.WriteError(w, r, code)
+}
+
+func readJSONObject(r *http.Request, maxBytes int64) (map[string]any, bool) {
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if err != nil || int64(len(bodyBytes)) > maxBytes {
+		return nil, false
+	}
+	if len(strings.TrimSpace(string(bodyBytes))) == 0 {
+		return nil, false
+	}
+	var rawMap map[string]any
+	if err := json.Unmarshal(bodyBytes, &rawMap); err != nil || rawMap == nil {
+		return nil, false
+	}
+	return rawMap, true
+}
+
+func parseOptionalStringField(rawMap map[string]any, key string, maxLen int) (string, bool) {
+	val, exists := rawMap[key]
+	if !exists || val == nil {
+		return "", true
+	}
+	s, ok := val.(string)
+	if !ok {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(s)
+	if maxLen > 0 && len(trimmed) > maxLen {
+		return "", false
+	}
+	return trimmed, true
+}
+
+func parseRequiredStringField(rawMap map[string]any, key string, maxLen int) (string, bool) {
+	val, exists := rawMap[key]
+	if !exists || val == nil {
+		return "", false
+	}
+	s, ok := val.(string)
+	if !ok {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || (maxLen > 0 && len(trimmed) > maxLen) {
+		return "", false
+	}
+	return trimmed, true
 }
 
 func (b *Broker) findAuthorizedRecordLocked(requestID string, claimCookie *http.Cookie) *pairRecord {

@@ -28,6 +28,10 @@
     "grantRevokedAck": 13,
     "accessCheck": 14,
     "accessResult": 15,
+    "deviceAuthChallenge": 16,
+    "deviceAuthChallengeResult": 17,
+    "deviceAuthExchange": 18,
+    "deviceAuthExchangeResult": 19,
     "httpReqHead": 20,
     "httpReqBody": 21,
     "httpRespHead": 22,
@@ -47,8 +51,8 @@
       "streamId": 0,
       "flags": 1,
       "payload": {
-        "instanceId": "pc-home-01",
-        "instanceSecret": "sec_fixture_secret_value"
+        "serverDeviceId": "pc-home-01",
+        "deviceSecret": "sec_fixture_secret_value"
       }
     },
     {
@@ -58,7 +62,7 @@
       "streamId": 0,
       "flags": 1,
       "payload": {
-        "instanceId": "pc-home-01",
+        "serverDeviceId": "pc-home-01",
         "generation": 1
       }
     },
@@ -70,11 +74,31 @@
       "flags": 1,
       "payload": {
         "requestId": "pair_01JFX9Q8A2K3M4N5P6Q7R8S9",
-        "instanceId": "pc-home-01",
+        "serverDeviceId": "pc-home-01",
         "deviceLabel": "iPhone Safari",
         "fingerprint": "a1b2c3d4",
         "confirmCode": "482917",
         "expiresAt": "2026-12-05T02:00:00Z"
+      }
+    },
+    {
+      "name": "pair_request_with_device_identity",
+      "version": 1,
+      "type": 10,
+      "streamId": 0,
+      "flags": 1,
+      "payload": {
+        "requestId": "pair_01JFX9Q8A2K3M4N5P6Q7R8SA",
+        "serverDeviceId": "pc-home-01",
+        "deviceLabel": "Android App",
+        "fingerprint": "a1b2c3d4",
+        "confirmCode": "482918",
+        "expiresAt": "2026-12-12T12:00:00Z",
+        "clientDeviceId": "and-9f8e7d6c5b4a3210",
+        "clientKeyAlgorithm": "ecdsa-p256",
+        "clientPublicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEfixturePublicKey",
+        "clientProof": "MEUCIQDfixtureProofSignature",
+        "clientProofIssuedAt": "2026-12-12T11:45:00Z"
       }
     },
     {
@@ -121,6 +145,61 @@
         "requestId": "req-access-01",
         "authorized": true,
         "grantId": "grant_01JFX9R1B2C3D4E5F6G7H8J9"
+      }
+    },
+    {
+      "name": "device_auth_challenge",
+      "version": 1,
+      "type": 16,
+      "streamId": 0,
+      "flags": 1,
+      "payload": {
+        "requestId": "req-auth-chal-01",
+        "clientDeviceId": "and-9f8e7d6c5b4a3210",
+        "accessMode": "gate"
+      }
+    },
+    {
+      "name": "device_auth_challenge_result",
+      "version": 1,
+      "type": 17,
+      "streamId": 0,
+      "flags": 1,
+      "payload": {
+        "requestId": "req-auth-chal-01",
+        "ok": true,
+        "challengeId": "chl_fixture_01",
+        "nonce": "nonce_fixture_32bytes_urlsafe",
+        "serverDeviceId": "pc-home-01",
+        "expiresAt": "2026-12-12T11:45:30Z"
+      }
+    },
+    {
+      "name": "device_auth_exchange",
+      "version": 1,
+      "type": 18,
+      "streamId": 0,
+      "flags": 1,
+      "payload": {
+        "requestId": "req-auth-exch-01",
+        "challengeId": "chl_fixture_01",
+        "clientDeviceId": "and-9f8e7d6c5b4a3210",
+        "signature": "MEUCIQDfixtureChallengeSignature",
+        "accessMode": "gate"
+      }
+    },
+    {
+      "name": "device_auth_exchange_result",
+      "version": 1,
+      "type": 19,
+      "streamId": 0,
+      "flags": 1,
+      "payload": {
+        "requestId": "req-auth-exch-01",
+        "ok": true,
+        "grantId": "grant_01JFX9R1B2C3D4E5F6G7H8JA",
+        "deviceToken": "tok_fixture_silent_auth_token",
+        "serverDeviceId": "pc-home-01"
       }
     },
     {

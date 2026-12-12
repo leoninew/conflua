@@ -59,8 +59,8 @@ func TestProxySecurityEdgesHeadersStrippingAndImagePolicy(t *testing.T) {
 	}
 	defer pcConn.CloseNow()
 	hello, _ := v1.EncodeJSONFrame(v1.FrameAuthHello, 0, v1.FlagFin, v1.AuthHelloPayload{
-		InstanceID:     "pc-home-01",
-		InstanceSecret: "sec_home",
+		ServerDeviceID: "pc-home-01",
+		DeviceSecret:   "sec_home",
 	})
 	_ = pcConn.Write(ctx, websocket.MessageBinary, hello)
 	_, _, _ = pcConn.Read(ctx) // auth_ok
@@ -118,17 +118,17 @@ func TestProxySecurityEdgesHeadersStrippingAndImagePolicy(t *testing.T) {
 		}
 	}()
 
-	// 1. Conflicting Header vs Query -> 400 invalid_instance_routing
-	conflictReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/room?instance=pc-other-02", nil)
-	conflictReq.Header.Set(v1.InstanceHeader, "pc-home-01")
+	// 1. Conflicting Header vs Query -> 400 invalid_device_routing
+	conflictReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/room?device=pc-other-02", nil)
+	conflictReq.Header.Set(v1.DeviceHeader, "pc-home-01")
 	conflictResp, _ := http.DefaultClient.Do(conflictReq)
 	conflictResp.Body.Close()
 	if conflictResp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 on conflicting instance header & query, got %d", conflictResp.StatusCode)
 	}
 
-	// 2. Path traversal smuggling -> 400 invalid_instance_routing
-	smuggleReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/%2e%2e/etc/passwd?instance=pc-home-01", nil)
+	// 2. Path traversal smuggling -> 400 invalid_device_routing
+	smuggleReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/%2e%2e/etc/passwd?device=pc-home-01", nil)
 	smuggleResp, _ := http.DefaultClient.Do(smuggleReq)
 	smuggleResp.Body.Close()
 	if smuggleResp.StatusCode != http.StatusBadRequest {
@@ -137,7 +137,7 @@ func TestProxySecurityEdgesHeadersStrippingAndImagePolicy(t *testing.T) {
 
 	// 3. Cross-origin POST -> 403 origin_forbidden
 	postBadOrigin, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/room", bytes.NewBufferString(`{}`))
-	postBadOrigin.Header.Set(v1.InstanceHeader, "pc-home-01")
+	postBadOrigin.Header.Set(v1.DeviceHeader, "pc-home-01")
 	postBadOrigin.Header.Set("Origin", "https://evil.com")
 	badOriginResp, _ := http.DefaultClient.Do(postBadOrigin)
 	badOriginResp.Body.Close()
@@ -146,7 +146,7 @@ func TestProxySecurityEdgesHeadersStrippingAndImagePolicy(t *testing.T) {
 	}
 
 	// 4. Valid POST passes generic headers, strips cookie/authorization/x-conflua-*, drops upstream Set-Cookie.
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/room?instance=pc-home-01&page=2", nil)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/room?device=pc-home-01&page=2", nil)
 	req.Header.Set("Cookie", "conflua_grant_pc-home-01=tok_real_grant; conflua_grant_pc-other=leak")
 	req.Header.Set("Authorization", "Bearer attacker")
 	req.Header.Set("X-Conflua-Session-Id", "spoofed-session")
@@ -167,7 +167,7 @@ func TestProxySecurityEdgesHeadersStrippingAndImagePolicy(t *testing.T) {
 	}
 
 	// 5. Image response enforces nosniff + Cache-Control: private, max-age=0, must-revalidate
-	imgReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/channel/c1/image/img1?instance=pc-home-01&page=2", nil)
+	imgReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/channel/c1/image/img1?device=pc-home-01&page=2", nil)
 	imgReq.Header.Set("Cookie", "conflua_grant_pc-home-01=tok_real_grant")
 	imgRes, err := http.DefaultClient.Do(imgReq)
 	if err != nil {
@@ -216,8 +216,8 @@ func startMockProxyServer(t *testing.T, upstreamTimeout time.Duration) (*httptes
 	}
 	pcConn.SetReadLimit(v1.MaxWSMessageSize)
 	hello, _ := v1.EncodeJSONFrame(v1.FrameAuthHello, 0, v1.FlagFin, v1.AuthHelloPayload{
-		InstanceID:     "pc-home-01",
-		InstanceSecret: "sec_home",
+		ServerDeviceID: "pc-home-01",
+		DeviceSecret:   "sec_home",
 	})
 	if err := pcConn.Write(ctx, websocket.MessageBinary, hello); err != nil {
 		cancel()
@@ -279,11 +279,11 @@ func TestLargeUploadPreservesGrantRevokedAndEarlyResponse(t *testing.T) {
 	// Payload strictly exceeds the 512KB initial stream window (1,050,952 bytes).
 	payload := bytes.Repeat([]byte("A"), 1050952)
 
-	// 1. Revoked grant on >512KB upload must return 401 grant_revoked (not 503 instance_offline).
+	// 1. Revoked grant on >512KB upload must return 401 grant_revoked (not 503 device_offline).
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/channel/c1/revoked-upload", bytes.NewReader(payload))
 	req.Header.Set("Origin", srv.URL)
 	req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
-	req.Header.Set(v1.InstanceHeader, "pc-home-01")
+	req.Header.Set(v1.DeviceHeader, "pc-home-01")
 	req.Header.Set("Cookie", "conflua_grant_pc-home-01=tok_revoked")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -306,7 +306,7 @@ func TestLargeUploadPreservesGrantRevokedAndEarlyResponse(t *testing.T) {
 	earlyReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/channel/c1/early-413", bytes.NewReader(payload))
 	earlyReq.Header.Set("Origin", srv.URL)
 	earlyReq.Header.Set("Content-Type", "multipart/form-data; boundary=test")
-	earlyReq.Header.Set(v1.InstanceHeader, "pc-home-01")
+	earlyReq.Header.Set(v1.DeviceHeader, "pc-home-01")
 	earlyReq.Header.Set("Cookie", "conflua_grant_pc-home-01=tok_ok")
 	earlyResp, err := http.DefaultClient.Do(earlyReq)
 	if err != nil {
@@ -360,7 +360,7 @@ func TestLargeUploadTimeoutSendsStreamResetToPC(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/channel/c1/stalled-upload", bytes.NewReader(payload))
 	req.Header.Set("Origin", srv.URL)
 	req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
-	req.Header.Set(v1.InstanceHeader, "pc-home-01")
+	req.Header.Set(v1.DeviceHeader, "pc-home-01")
 	req.Header.Set("Cookie", "conflua_grant_pc-home-01=tok_ok")
 
 	resp, err := http.DefaultClient.Do(req)
@@ -440,7 +440,7 @@ func TestLargeUploadClientCancelSendsStreamResetToPC(t *testing.T) {
 	req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, srv.URL+"/api/channel/c1/cancel-upload", bytes.NewReader(payload))
 	req.Header.Set("Origin", srv.URL)
 	req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
-	req.Header.Set(v1.InstanceHeader, "pc-home-01")
+	req.Header.Set(v1.DeviceHeader, "pc-home-01")
 	req.Header.Set("Cookie", "conflua_grant_pc-home-01=tok_ok")
 
 	doneCh := make(chan error, 1)

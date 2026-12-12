@@ -30,27 +30,31 @@ const (
 type FrameType uint8
 
 const (
-	FrameAuthHello       FrameType = 1
-	FrameAuthOK          FrameType = 2
-	FrameAuthError       FrameType = 3
-	FramePing            FrameType = 4
-	FramePong            FrameType = 5
-	FramePairRequest     FrameType = 10
-	FramePairDecision    FrameType = 11
-	FrameGrantRevoked    FrameType = 12
-	FrameGrantRevokedAck FrameType = 13
-	FrameAccessCheck     FrameType = 14
-	FrameAccessResult    FrameType = 15
-	FrameHTTPReqHead     FrameType = 20
-	FrameHTTPReqBody     FrameType = 21
-	FrameHTTPRespHead    FrameType = 22
-	FrameHTTPRespBody    FrameType = 23
-	FrameWSOpen          FrameType = 30
-	FrameWSOpened        FrameType = 31
-	FrameWSMsg           FrameType = 32
-	FrameWSClose         FrameType = 33
-	FrameStreamWindow    FrameType = 40
-	FrameStreamReset     FrameType = 41
+	FrameAuthHello                 FrameType = 1
+	FrameAuthOK                    FrameType = 2
+	FrameAuthError                 FrameType = 3
+	FramePing                      FrameType = 4
+	FramePong                      FrameType = 5
+	FramePairRequest               FrameType = 10
+	FramePairDecision              FrameType = 11
+	FrameGrantRevoked              FrameType = 12
+	FrameGrantRevokedAck           FrameType = 13
+	FrameAccessCheck               FrameType = 14
+	FrameAccessResult              FrameType = 15
+	FrameDeviceAuthChallenge       FrameType = 16
+	FrameDeviceAuthChallengeResult FrameType = 17
+	FrameDeviceAuthExchange        FrameType = 18
+	FrameDeviceAuthExchangeResult  FrameType = 19
+	FrameHTTPReqHead               FrameType = 20
+	FrameHTTPReqBody               FrameType = 21
+	FrameHTTPRespHead              FrameType = 22
+	FrameHTTPRespBody              FrameType = 23
+	FrameWSOpen                    FrameType = 30
+	FrameWSOpened                  FrameType = 31
+	FrameWSMsg                     FrameType = 32
+	FrameWSClose                   FrameType = 33
+	FrameStreamWindow              FrameType = 40
+	FrameStreamReset               FrameType = 41
 )
 
 func IsValidFrameType(ft FrameType) bool {
@@ -58,6 +62,8 @@ func IsValidFrameType(ft FrameType) bool {
 	case FrameAuthHello, FrameAuthOK, FrameAuthError, FramePing, FramePong,
 		FramePairRequest, FramePairDecision, FrameGrantRevoked, FrameGrantRevokedAck,
 		FrameAccessCheck, FrameAccessResult,
+		FrameDeviceAuthChallenge, FrameDeviceAuthChallengeResult,
+		FrameDeviceAuthExchange, FrameDeviceAuthExchangeResult,
 		FrameHTTPReqHead, FrameHTTPReqBody, FrameHTTPRespHead, FrameHTTPRespBody,
 		FrameWSOpen, FrameWSOpened, FrameWSMsg, FrameWSClose,
 		FrameStreamWindow, FrameStreamReset:
@@ -147,13 +153,13 @@ func DecodeJSONPayload[T any](frame Frame) (T, error) {
 }
 
 type AuthHelloPayload struct {
-	InstanceID     string `json:"instanceId"`
-	InstanceSecret string `json:"instanceSecret"`
+	ServerDeviceID string `json:"serverDeviceId"`
+	DeviceSecret   string `json:"deviceSecret"`
 }
 
 type AuthOKPayload struct {
-	InstanceID string `json:"instanceId"`
-	Generation uint64 `json:"generation"`
+	ServerDeviceID string `json:"serverDeviceId"`
+	Generation     uint64 `json:"generation"`
 }
 
 type AuthErrorPayload struct {
@@ -162,12 +168,17 @@ type AuthErrorPayload struct {
 }
 
 type PairRequestPayload struct {
-	RequestID   string `json:"requestId"`
-	InstanceID  string `json:"instanceId"`
-	DeviceLabel string `json:"deviceLabel"`
-	Fingerprint string `json:"fingerprint"`
-	ConfirmCode string `json:"confirmCode"`
-	ExpiresAt   string `json:"expiresAt"`
+	RequestID           string `json:"requestId"`
+	ServerDeviceID      string `json:"serverDeviceId"`
+	DeviceLabel         string `json:"deviceLabel"`
+	Fingerprint         string `json:"fingerprint"`
+	ConfirmCode         string `json:"confirmCode"`
+	ExpiresAt           string `json:"expiresAt"`
+	ClientDeviceID      string `json:"clientDeviceId,omitempty"`
+	ClientKeyAlgorithm  string `json:"clientKeyAlgorithm,omitempty"`
+	ClientPublicKey     string `json:"clientPublicKey,omitempty"`
+	ClientProof         string `json:"clientProof,omitempty"`
+	ClientProofIssuedAt string `json:"clientProofIssuedAt,omitempty"`
 }
 
 type PairDecisionPayload struct {
@@ -194,6 +205,39 @@ type AccessResultPayload struct {
 	RequestID  string `json:"requestId"`
 	Authorized bool   `json:"authorized"`
 	GrantID    string `json:"grantId,omitempty"`
+}
+
+type DeviceAuthChallengePayload struct {
+	RequestID      string `json:"requestId"`
+	ClientDeviceID string `json:"clientDeviceId"`
+	AccessMode     string `json:"accessMode"`
+}
+
+type DeviceAuthChallengeResultPayload struct {
+	RequestID      string `json:"requestId"`
+	OK             bool   `json:"ok"`
+	ErrorCode      string `json:"errorCode,omitempty"`
+	ChallengeID    string `json:"challengeId,omitempty"`
+	Nonce          string `json:"nonce,omitempty"`
+	ServerDeviceID string `json:"serverDeviceId,omitempty"`
+	ExpiresAt      string `json:"expiresAt,omitempty"`
+}
+
+type DeviceAuthExchangePayload struct {
+	RequestID      string `json:"requestId"`
+	ChallengeID    string `json:"challengeId"`
+	ClientDeviceID string `json:"clientDeviceId"`
+	Signature      string `json:"signature"`
+	AccessMode     string `json:"accessMode"`
+}
+
+type DeviceAuthExchangeResultPayload struct {
+	RequestID      string `json:"requestId"`
+	OK             bool   `json:"ok"`
+	ErrorCode      string `json:"errorCode,omitempty"`
+	GrantID        string `json:"grantId,omitempty"`
+	DeviceToken    string `json:"deviceToken,omitempty"`
+	ServerDeviceID string `json:"serverDeviceId,omitempty"`
 }
 
 type HTTPReqHeadPayload struct {

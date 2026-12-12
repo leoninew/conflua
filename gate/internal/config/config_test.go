@@ -141,10 +141,10 @@ func TestInstanceStoreLifecycleAndZeroPlaintextPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("add instance: %v", err)
 	}
-	if cfg1.InstanceID != "pc-home-01" || cfg1.GateURL != "https://gate.example.com" || cfg1.InstanceSecret == "" {
+	if cfg1.ServerDeviceID != "pc-home-01" || cfg1.GateURL != "https://gate.example.com" || cfg1.DeviceSecret == "" {
 		t.Fatalf("unexpected connect config: %+v", cfg1)
 	}
-	if !store.VerifySecret("pc-home-01", cfg1.InstanceSecret) {
+	if !store.VerifySecret("pc-home-01", cfg1.DeviceSecret) {
 		t.Fatal("expected issued secret to verify")
 	}
 	if store.VerifySecret("pc-home-01", "wrong-secret") {
@@ -156,7 +156,7 @@ func TestInstanceStoreLifecycleAndZeroPlaintextPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read instances file: %v", err)
 	}
-	if strings.Contains(string(rawDisk), cfg1.InstanceSecret) {
+	if strings.Contains(string(rawDisk), cfg1.DeviceSecret) {
 		t.Fatal("plaintext instance secret must never be persisted to disk")
 	}
 
@@ -170,13 +170,13 @@ func TestInstanceStoreLifecycleAndZeroPlaintextPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rotate instance: %v", err)
 	}
-	if cfg2.InstanceSecret == cfg1.InstanceSecret {
+	if cfg2.DeviceSecret == cfg1.DeviceSecret {
 		t.Fatal("expected rotated secret to differ")
 	}
-	if store.VerifySecret("pc-home-01", cfg1.InstanceSecret) {
+	if store.VerifySecret("pc-home-01", cfg1.DeviceSecret) {
 		t.Fatal("old secret must fail after rotate")
 	}
-	if !store.VerifySecret("pc-home-01", cfg2.InstanceSecret) {
+	if !store.VerifySecret("pc-home-01", cfg2.DeviceSecret) {
 		t.Fatal("new secret must verify after rotate")
 	}
 
@@ -185,7 +185,7 @@ func TestInstanceStoreLifecycleAndZeroPlaintextPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen instances file: %v", err)
 	}
-	if !reloaded.VerifySecret("pc-home-01", cfg2.InstanceSecret) {
+	if !reloaded.VerifySecret("pc-home-01", cfg2.DeviceSecret) {
 		t.Fatal("reloaded store failed to verify rotated secret")
 	}
 
@@ -196,7 +196,7 @@ func TestInstanceStoreLifecycleAndZeroPlaintextPersistence(t *testing.T) {
 	if reloaded.HasActiveInstance("pc-home-01") {
 		t.Fatal("revoked instance must not be active")
 	}
-	if reloaded.VerifySecret("pc-home-01", cfg2.InstanceSecret) {
+	if reloaded.VerifySecret("pc-home-01", cfg2.DeviceSecret) {
 		t.Fatal("revoked instance secret must be rejected")
 	}
 	list := reloaded.List()

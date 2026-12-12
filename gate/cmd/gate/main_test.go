@@ -30,7 +30,7 @@ func TestCLIInstanceAddListRotateRevoke(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &addCfg); err != nil {
 		t.Fatalf("unmarshal add output: %v (%s)", err, out.String())
 	}
-	if addCfg.GateURL != "https://gate.example.com" || addCfg.InstanceID != "pc-office-01" || addCfg.InstanceSecret == "" {
+	if addCfg.GateURL != "https://gate.example.com" || addCfg.ServerDeviceID != "pc-office-01" || addCfg.DeviceSecret == "" {
 		t.Fatalf("unexpected add output: %+v", addCfg)
 	}
 
@@ -39,7 +39,7 @@ func TestCLIInstanceAddListRotateRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(rawDisk), addCfg.InstanceSecret) {
+	if strings.Contains(string(rawDisk), addCfg.DeviceSecret) {
 		t.Fatal("plaintext secret leaked to disk")
 	}
 
@@ -54,7 +54,7 @@ func TestCLIInstanceAddListRotateRevoke(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("list failed (code=%d): %s", code, errBuf.String())
 	}
-	if strings.Contains(out.String(), addCfg.InstanceSecret) {
+	if strings.Contains(out.String(), addCfg.DeviceSecret) {
 		t.Fatal("list output leaked plaintext secret")
 	}
 	var list []config.InstanceSummary
@@ -78,7 +78,7 @@ func TestCLIInstanceAddListRotateRevoke(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &rotCfg); err != nil {
 		t.Fatalf("unmarshal rotate output: %v", err)
 	}
-	if rotCfg.InstanceSecret == "" || rotCfg.InstanceSecret == addCfg.InstanceSecret {
+	if rotCfg.DeviceSecret == "" || rotCfg.DeviceSecret == addCfg.DeviceSecret {
 		t.Fatalf("expected rotated secret to change: %+v", rotCfg)
 	}
 

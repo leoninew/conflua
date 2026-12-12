@@ -2,16 +2,16 @@
   "version": "v1",
   "contentType": "application/json",
   "requestIdHeader": "X-Request-Id",
-  "instanceHeader": "X-Conflua-Instance",
-  "instanceQueryParam": "instance",
-  "instanceIdPattern": "^[a-zA-Z0-9_-]{4,32}$",
+  "deviceHeader": "X-Conflua-Device",
+  "deviceQueryParam": "device",
+  "serverDeviceIdPattern": "^[a-zA-Z0-9_-]{4,32}$",
   "cookieNamePrefix": "conflua_grant_",
   "errors": [
     {
-      "code": "invalid_instance_routing",
+      "code": "invalid_device_routing",
       "httpStatus": 400,
       "body": {
-        "code": "invalid_instance_routing",
+        "code": "invalid_device_routing",
         "error": "Conflicting or invalid target instance identifier.",
         "requestId": "req-fixture-400"
       }
@@ -44,10 +44,10 @@
       }
     },
     {
-      "code": "instance_not_found",
+      "code": "device_not_found",
       "httpStatus": 404,
       "body": {
-        "code": "instance_not_found",
+        "code": "device_not_found",
         "error": "Target instance does not exist.",
         "requestId": "req-fixture-404"
       }
@@ -74,10 +74,10 @@
       }
     },
     {
-      "code": "instance_offline",
+      "code": "device_offline",
       "httpStatus": 503,
       "body": {
-        "code": "instance_offline",
+        "code": "device_offline",
         "error": "Target PC instance is currently offline.",
         "requestId": "req-fixture-503"
       }
@@ -89,6 +89,42 @@
         "code": "upstream_timeout",
         "error": "Target PC instance timed out before responding.",
         "requestId": "req-fixture-504"
+      }
+    },
+    {
+      "code": "device_not_trusted",
+      "httpStatus": 401,
+      "body": {
+        "code": "device_not_trusted",
+        "error": "Device is not trusted or has been revoked.",
+        "requestId": "req-fixture-401-untrusted"
+      }
+    },
+    {
+      "code": "invalid_device_signature",
+      "httpStatus": 401,
+      "body": {
+        "code": "invalid_device_signature",
+        "error": "Device authentication signature is invalid.",
+        "requestId": "req-fixture-401-bad-sig"
+      }
+    },
+    {
+      "code": "auth_challenge_expired",
+      "httpStatus": 410,
+      "body": {
+        "code": "auth_challenge_expired",
+        "error": "Device authentication challenge has expired or was already used.",
+        "requestId": "req-fixture-410-challenge"
+      }
+    },
+    {
+      "code": "invalid_device_auth",
+      "httpStatus": 400,
+      "body": {
+        "code": "invalid_device_auth",
+        "error": "Invalid device authentication request.",
+        "requestId": "req-fixture-400-device-auth"
       }
     }
   ]

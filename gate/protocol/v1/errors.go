@@ -10,26 +10,33 @@ import (
 )
 
 const (
-	RequestIDHeader    = "X-Request-Id"
-	InstanceHeader     = "X-Conflua-Instance"
-	InstanceQueryParam = "instance"
-	ContentTypeJSON    = "application/json; charset=utf-8"
+	RequestIDHeader  = "X-Request-Id"
+	DeviceHeader     = "X-Conflua-Device"
+	DeviceQueryParam = "device"
+	ContentTypeJSON  = "application/json; charset=utf-8"
 )
 
-var InstanceIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{4,32}$`)
+var (
+	ServerDeviceIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{4,32}$`)
+	ClientDeviceIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{4,64}$`)
+)
 
 type ErrorCode string
 
 const (
-	CodeInvalidInstanceRouting ErrorCode = "invalid_instance_routing"
+	CodeInvalidDeviceRouting   ErrorCode = "invalid_device_routing"
 	CodeGrantMissing           ErrorCode = "grant_missing"
 	CodeGrantRevoked           ErrorCode = "grant_revoked"
 	CodeOriginForbidden        ErrorCode = "origin_forbidden"
-	CodeInstanceNotFound       ErrorCode = "instance_not_found"
+	CodeDeviceNotFound         ErrorCode = "device_not_found"
 	CodePairingExpired         ErrorCode = "pairing_expired"
 	CodePairingRateLimited     ErrorCode = "pairing_rate_limited"
-	CodeInstanceOffline        ErrorCode = "instance_offline"
+	CodeDeviceOffline          ErrorCode = "device_offline"
 	CodeUpstreamTimeout        ErrorCode = "upstream_timeout"
+	CodeDeviceNotTrusted       ErrorCode = "device_not_trusted"
+	CodeInvalidDeviceSignature ErrorCode = "invalid_device_signature"
+	CodeAuthChallengeExpired   ErrorCode = "auth_challenge_expired"
+	CodeInvalidDeviceAuth      ErrorCode = "invalid_device_auth"
 )
 
 type ErrorSpec struct {
@@ -38,7 +45,7 @@ type ErrorSpec struct {
 }
 
 var errorSpecs = map[ErrorCode]ErrorSpec{
-	CodeInvalidInstanceRouting: {
+	CodeInvalidDeviceRouting: {
 		HTTPStatus:     http.StatusBadRequest,
 		DefaultMessage: "Conflicting or invalid target instance identifier.",
 	},
@@ -54,7 +61,7 @@ var errorSpecs = map[ErrorCode]ErrorSpec{
 		HTTPStatus:     http.StatusForbidden,
 		DefaultMessage: "Cross-origin request is not permitted.",
 	},
-	CodeInstanceNotFound: {
+	CodeDeviceNotFound: {
 		HTTPStatus:     http.StatusNotFound,
 		DefaultMessage: "Target instance does not exist.",
 	},
@@ -66,13 +73,29 @@ var errorSpecs = map[ErrorCode]ErrorSpec{
 		HTTPStatus:     http.StatusTooManyRequests,
 		DefaultMessage: "Too many pairing requests; retry later.",
 	},
-	CodeInstanceOffline: {
+	CodeDeviceOffline: {
 		HTTPStatus:     http.StatusServiceUnavailable,
 		DefaultMessage: "Target PC instance is currently offline.",
 	},
 	CodeUpstreamTimeout: {
 		HTTPStatus:     http.StatusGatewayTimeout,
 		DefaultMessage: "Target PC instance timed out before responding.",
+	},
+	CodeDeviceNotTrusted: {
+		HTTPStatus:     http.StatusUnauthorized,
+		DefaultMessage: "Device is not trusted or has been revoked.",
+	},
+	CodeInvalidDeviceSignature: {
+		HTTPStatus:     http.StatusUnauthorized,
+		DefaultMessage: "Device authentication signature is invalid.",
+	},
+	CodeAuthChallengeExpired: {
+		HTTPStatus:     http.StatusGone,
+		DefaultMessage: "Device authentication challenge has expired or was already used.",
+	},
+	CodeInvalidDeviceAuth: {
+		HTTPStatus:     http.StatusBadRequest,
+		DefaultMessage: "Invalid device authentication request.",
 	},
 }
 
@@ -87,8 +110,12 @@ func LookupErrorSpec(code ErrorCode) (ErrorSpec, bool) {
 	return spec, ok
 }
 
-func IsValidInstanceID(id string) bool {
-	return InstanceIDRegex.MatchString(id)
+func IsValidServerDeviceID(id string) bool {
+	return ServerDeviceIDRegex.MatchString(id)
+}
+
+func IsValidClientDeviceID(id string) bool {
+	return ClientDeviceIDRegex.MatchString(id)
 }
 
 func NewRequestID() string {

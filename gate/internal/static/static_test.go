@@ -31,7 +31,7 @@ func TestStaticServingSPARefresh404MissingAssetAndStrictCSP(t *testing.T) {
 	}
 
 	// SPA refresh routes and root serve index.html with strict CSP + CORP + frame-ancestors.
-	for _, route := range []string{"/", "/remote", "/remote/pair?instance=pc-home-01", "/channel/0SD123", "/static/", "/static"} {
+	for _, route := range []string{"/", "/remote", "/remote/pair?device=pc-home-01", "/channel/0SD123", "/static/", "/static"} {
 		req := httptest.NewRequest(http.MethodGet, route, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -116,7 +116,7 @@ func TestBuiltWebDistSmokeIfPresent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodGet, "/remote/pair?instance=pc-home-01", nil)
+	req := httptest.NewRequest(http.MethodGet, "/remote/pair?device=pc-home-01", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "/static/assets/") {

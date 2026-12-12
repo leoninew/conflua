@@ -34,16 +34,16 @@ var (
 )
 
 type InstanceRecord struct {
-	InstanceID string     `json:"instanceId"`
-	SecretHash string     `json:"secretHash"`
-	Revoked    bool       `json:"revoked,omitempty"`
-	CreatedAt  time.Time  `json:"createdAt"`
-	UpdatedAt  time.Time  `json:"updatedAt"`
-	RevokedAt  *time.Time `json:"revokedAt,omitempty"`
+	ServerDeviceID string     `json:"serverDeviceId"`
+	SecretHash     string     `json:"secretHash"`
+	Revoked        bool       `json:"revoked,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
+	RevokedAt      *time.Time `json:"revokedAt,omitempty"`
 }
 
 type InstanceSummary struct {
-	InstanceID       string     `json:"instanceId"`
+	ServerDeviceID   string     `json:"serverDeviceId"`
 	Status           string     `json:"status"`
 	CreatedAt        time.Time  `json:"createdAt"`
 	UpdatedAt        time.Time  `json:"updatedAt"`
@@ -53,8 +53,8 @@ type InstanceSummary struct {
 
 type ClientConnectConfig struct {
 	GateURL        string `json:"gateUrl"`
-	InstanceID     string `json:"instanceId"`
-	InstanceSecret string `json:"instanceSecret"`
+	ServerDeviceID string `json:"serverDeviceId"`
+	DeviceSecret   string `json:"deviceSecret"`
 }
 
 type persistedInstances struct {
@@ -74,17 +74,17 @@ func NewMemoryInstanceStore(initial map[string]string) (*InstanceStore, error) {
 	}
 	now := time.Now().UTC()
 	for id, secret := range initial {
-		if !v1.IsValidInstanceID(id) {
+		if !v1.IsValidServerDeviceID(id) {
 			return nil, fmt.Errorf("%w: %s", ErrInvalidInstance, id)
 		}
 		if strings.TrimSpace(secret) == "" {
 			return nil, fmt.Errorf("empty secret for instance %s", id)
 		}
 		store.instances[id] = InstanceRecord{
-			InstanceID: id,
-			SecretHash: HashSecret(secret),
-			CreatedAt:  now,
-			UpdatedAt:  now,
+			ServerDeviceID: id,
+			SecretHash:     HashSecret(secret),
+			CreatedAt:      now,
+			UpdatedAt:      now,
 		}
 	}
 	return store, nil
@@ -131,16 +131,16 @@ func (s *InstanceStore) Reload() error {
 	}
 	loaded := make(map[string]InstanceRecord, len(parsed.Instances))
 	for id, rec := range parsed.Instances {
-		if rec.InstanceID == "" {
-			rec.InstanceID = id
+		if rec.ServerDeviceID == "" {
+			rec.ServerDeviceID = id
 		}
-		if !v1.IsValidInstanceID(rec.InstanceID) {
-			return fmt.Errorf("%w: %s", ErrInvalidInstance, rec.InstanceID)
+		if !v1.IsValidServerDeviceID(rec.ServerDeviceID) {
+			return fmt.Errorf("%w: %s", ErrInvalidInstance, rec.ServerDeviceID)
 		}
 		if _, err := parseDigestHex(rec.SecretHash); err != nil {
-			return fmt.Errorf("invalid digest for instance %s: %w", rec.InstanceID, err)
+			return fmt.Errorf("invalid digest for instance %s: %w", rec.ServerDeviceID, err)
 		}
-		loaded[rec.InstanceID] = rec
+		loaded[rec.ServerDeviceID] = rec
 	}
 	s.mu.Lock()
 	s.instances = loaded
@@ -148,9 +148,9 @@ func (s *InstanceStore) Reload() error {
 	return nil
 }
 
-func (s *InstanceStore) Add(instanceID, gateURL string) (ClientConnectConfig, error) {
-	if !v1.IsValidInstanceID(instanceID) {
-		return ClientConnectConfig{}, fmt.Errorf("%w: %s", ErrInvalidInstance, instanceID)
+func (s *InstanceStore) Add(serverDeviceID, gateURL string) (ClientConnectConfig, error) {
+	if !v1.IsValidServerDeviceID(serverDeviceID) {
+		return ClientConnectConfig{}, fmt.Errorf("%w: %s", ErrInvalidInstance, serverDeviceID)
 	}
 	secret, err := GenerateSecret()
 	if err != nil {
@@ -158,33 +158,33 @@ func (s *InstanceStore) Add(instanceID, gateURL string) (ClientConnectConfig, er
 	}
 	now := time.Now().UTC()
 	rec := InstanceRecord{
-		InstanceID: instanceID,
-		SecretHash: HashSecret(secret),
-		Revoked:    false,
-		CreatedAt:  now,
-		UpdatedAt:  now,
+		ServerDeviceID: serverDeviceID,
+		SecretHash:     HashSecret(secret),
+		Revoked:        false,
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, exists := s.instances[instanceID]; exists {
-		return ClientConnectConfig{}, fmt.Errorf("%w: %s", ErrInstanceExists, instanceID)
+	if _, exists := s.instances[serverDeviceID]; exists {
+		return ClientConnectConfig{}, fmt.Errorf("%w: %s", ErrInstanceExists, serverDeviceID)
 	}
-	s.instances[instanceID] = rec
+	s.instances[serverDeviceID] = rec
 	if err := s.saveLocked(); err != nil {
-		delete(s.instances, instanceID)
+		delete(s.instances, serverDeviceID)
 		return ClientConnectConfig{}, err
 	}
 	return ClientConnectConfig{
 		GateURL:        strings.TrimRight(gateURL, "/"),
-		InstanceID:     instanceID,
-		InstanceSecret: secret,
+		ServerDeviceID: serverDeviceID,
+		DeviceSecret:   secret,
 	}, nil
 }
 
-func (s *InstanceStore) Rotate(instanceID, gateURL string) (ClientConnectConfig, error) {
-	if !v1.IsValidInstanceID(instanceID) {
-		return ClientConnectConfig{}, fmt.Errorf("%w: %s", ErrInvalidInstance, instanceID)
+func (s *InstanceStore) Rotate(serverDeviceID, gateURL string) (ClientConnectConfig, error) {
+	if !v1.IsValidServerDeviceID(serverDeviceID) {
+		return ClientConnectConfig{}, fmt.Errorf("%w: %s", ErrInvalidInstance, serverDeviceID)
 	}
 	secret, err := GenerateSecret()
 	if err != nil {
@@ -193,37 +193,37 @@ func (s *InstanceStore) Rotate(instanceID, gateURL string) (ClientConnectConfig,
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prev, exists := s.instances[instanceID]
+	prev, exists := s.instances[serverDeviceID]
 	if !exists {
-		return ClientConnectConfig{}, fmt.Errorf("%w: %s", ErrInstanceNotFound, instanceID)
+		return ClientConnectConfig{}, fmt.Errorf("%w: %s", ErrInstanceNotFound, serverDeviceID)
 	}
 	if prev.Revoked {
-		return ClientConnectConfig{}, fmt.Errorf("%w: %s", ErrInstanceRevoked, instanceID)
+		return ClientConnectConfig{}, fmt.Errorf("%w: %s", ErrInstanceRevoked, serverDeviceID)
 	}
 	next := prev
 	next.SecretHash = HashSecret(secret)
 	next.UpdatedAt = time.Now().UTC()
-	s.instances[instanceID] = next
+	s.instances[serverDeviceID] = next
 	if err := s.saveLocked(); err != nil {
-		s.instances[instanceID] = prev
+		s.instances[serverDeviceID] = prev
 		return ClientConnectConfig{}, err
 	}
 	return ClientConnectConfig{
 		GateURL:        strings.TrimRight(gateURL, "/"),
-		InstanceID:     instanceID,
-		InstanceSecret: secret,
+		ServerDeviceID: serverDeviceID,
+		DeviceSecret:   secret,
 	}, nil
 }
 
-func (s *InstanceStore) Revoke(instanceID string) error {
-	if !v1.IsValidInstanceID(instanceID) {
-		return fmt.Errorf("%w: %s", ErrInvalidInstance, instanceID)
+func (s *InstanceStore) Revoke(serverDeviceID string) error {
+	if !v1.IsValidServerDeviceID(serverDeviceID) {
+		return fmt.Errorf("%w: %s", ErrInvalidInstance, serverDeviceID)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prev, exists := s.instances[instanceID]
+	prev, exists := s.instances[serverDeviceID]
 	if !exists {
-		return fmt.Errorf("%w: %s", ErrInstanceNotFound, instanceID)
+		return fmt.Errorf("%w: %s", ErrInstanceNotFound, serverDeviceID)
 	}
 	if prev.Revoked {
 		return nil
@@ -233,9 +233,9 @@ func (s *InstanceStore) Revoke(instanceID string) error {
 	next.Revoked = true
 	next.UpdatedAt = now
 	next.RevokedAt = &now
-	s.instances[instanceID] = next
+	s.instances[serverDeviceID] = next
 	if err := s.saveLocked(); err != nil {
-		s.instances[instanceID] = prev
+		s.instances[serverDeviceID] = prev
 		return err
 	}
 	return nil
@@ -255,7 +255,7 @@ func (s *InstanceStore) List() []InstanceSummary {
 			hint = hint[:19] + "..."
 		}
 		out = append(out, InstanceSummary{
-			InstanceID:       rec.InstanceID,
+			ServerDeviceID:   rec.ServerDeviceID,
 			Status:           status,
 			CreatedAt:        rec.CreatedAt,
 			UpdatedAt:        rec.UpdatedAt,
@@ -264,28 +264,28 @@ func (s *InstanceStore) List() []InstanceSummary {
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].InstanceID < out[j].InstanceID
+		return out[i].ServerDeviceID < out[j].ServerDeviceID
 	})
 	return out
 }
 
-func (s *InstanceStore) HasActiveInstance(instanceID string) bool {
-	if !v1.IsValidInstanceID(instanceID) {
+func (s *InstanceStore) HasActiveInstance(serverDeviceID string) bool {
+	if !v1.IsValidServerDeviceID(serverDeviceID) {
 		return false
 	}
 	s.mu.RLock()
-	rec, ok := s.instances[instanceID]
+	rec, ok := s.instances[serverDeviceID]
 	s.mu.RUnlock()
 	return ok && !rec.Revoked
 }
 
-func (s *InstanceStore) VerifySecret(instanceID, secret string) bool {
-	if !v1.IsValidInstanceID(instanceID) || secret == "" {
+func (s *InstanceStore) VerifySecret(serverDeviceID, secret string) bool {
+	if !v1.IsValidServerDeviceID(serverDeviceID) || secret == "" {
 		return false
 	}
 	candidate := sha256.Sum256([]byte(secret))
 	s.mu.RLock()
-	rec, ok := s.instances[instanceID]
+	rec, ok := s.instances[serverDeviceID]
 	s.mu.RUnlock()
 	if !ok || rec.Revoked {
 		var dummy [sha256.Size]byte
@@ -305,32 +305,32 @@ const minAutoRegisterSecretLen = 16
 // autoRegister is enabled and the instance ID is unseen, registers its SHA-256
 // digest on first connect (TOFU). Revoked instances are never re-registered.
 func (s *InstanceStore) AuthenticateOrRegister(
-	instanceID, secret string,
+	serverDeviceID, secret string,
 	autoRegister bool,
 	maxInstances int,
 ) bool {
-	if !v1.IsValidInstanceID(instanceID) || secret == "" {
-		slog.Warn("tunnel auth rejected", "instanceId", instanceID, "reason", "invalid_request")
+	if !v1.IsValidServerDeviceID(serverDeviceID) || secret == "" {
+		slog.Warn("tunnel auth rejected", "serverDeviceId", serverDeviceID, "reason", "invalid_request")
 		return false
 	}
 	candidate := sha256.Sum256([]byte(secret))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if rec, ok := s.instances[instanceID]; ok {
+	if rec, ok := s.instances[serverDeviceID]; ok {
 		if rec.Revoked {
 			var dummy [sha256.Size]byte
 			_ = subtle.ConstantTimeCompare(candidate[:], dummy[:])
-			slog.Warn("tunnel auth rejected", "instanceId", instanceID, "reason", "instance_revoked")
+			slog.Warn("tunnel auth rejected", "serverDeviceId", serverDeviceID, "reason", "instance_revoked")
 			return false
 		}
 		expectedBytes, err := parseDigestHex(rec.SecretHash)
 		if err != nil {
-			slog.Error("tunnel auth rejected", "instanceId", instanceID, "reason", "corrupt_digest", "err", err)
+			slog.Error("tunnel auth rejected", "serverDeviceId", serverDeviceID, "reason", "corrupt_digest", "err", err)
 			return false
 		}
 		if subtle.ConstantTimeCompare(candidate[:], expectedBytes) != 1 {
-			slog.Warn("tunnel auth rejected", "instanceId", instanceID, "reason", "secret_mismatch")
+			slog.Warn("tunnel auth rejected", "serverDeviceId", serverDeviceID, "reason", "secret_mismatch")
 			return false
 		}
 		return true
@@ -339,13 +339,13 @@ func (s *InstanceStore) AuthenticateOrRegister(
 	if !autoRegister {
 		var dummy [sha256.Size]byte
 		_ = subtle.ConstantTimeCompare(candidate[:], dummy[:])
-		slog.Warn("tunnel auth rejected", "instanceId", instanceID, "reason", "auto_register_disabled")
+		slog.Warn("tunnel auth rejected", "serverDeviceId", serverDeviceID, "reason", "auto_register_disabled")
 		return false
 	}
 	if len(strings.TrimSpace(secret)) < minAutoRegisterSecretLen {
 		var dummy [sha256.Size]byte
 		_ = subtle.ConstantTimeCompare(candidate[:], dummy[:])
-		slog.Warn("tunnel auth rejected", "instanceId", instanceID, "reason", "secret_too_short")
+		slog.Warn("tunnel auth rejected", "serverDeviceId", serverDeviceID, "reason", "secret_too_short")
 		return false
 	}
 
@@ -357,24 +357,24 @@ func (s *InstanceStore) AuthenticateOrRegister(
 			}
 		}
 		if active >= maxInstances {
-			slog.Warn("tunnel auth rejected", "instanceId", instanceID, "reason", "max_instances_reached", "maxInstances", maxInstances)
+			slog.Warn("tunnel auth rejected", "serverDeviceId", serverDeviceID, "reason", "max_instances_reached", "maxInstances", maxInstances)
 			return false
 		}
 	}
 
 	now := time.Now().UTC()
-	s.instances[instanceID] = InstanceRecord{
-		InstanceID: instanceID,
-		SecretHash: HashSecret(secret),
-		CreatedAt:  now,
-		UpdatedAt:  now,
+	s.instances[serverDeviceID] = InstanceRecord{
+		ServerDeviceID: serverDeviceID,
+		SecretHash:     HashSecret(secret),
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 	if err := s.saveLocked(); err != nil {
-		delete(s.instances, instanceID)
-		slog.Error("tunnel auto-register persist failed", "instanceId", instanceID, "path", s.path, "err", err)
+		delete(s.instances, serverDeviceID)
+		slog.Error("tunnel auto-register persist failed", "serverDeviceId", serverDeviceID, "path", s.path, "err", err)
 		return false
 	}
-	slog.Info("tunnel instance auto-registered", "instanceId", instanceID, "path", s.path)
+	slog.Info("tunnel instance auto-registered", "serverDeviceId", serverDeviceID, "path", s.path)
 	return true
 }
 

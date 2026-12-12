@@ -19,12 +19,17 @@ const (
 )
 
 type AccessResponse struct {
-	State      AccessState `json:"state"`
-	InstanceID string      `json:"instanceId"`
+	State          AccessState `json:"state"`
+	ServerDeviceID string      `json:"serverDeviceId"`
 }
 
 type CreatePairingRequest struct {
-	DeviceLabel string `json:"deviceLabel"`
+	DeviceLabel         string `json:"deviceLabel"`
+	ClientDeviceID      string `json:"clientDeviceId,omitempty"`
+	ClientKeyAlgorithm  string `json:"clientKeyAlgorithm,omitempty"`
+	ClientPublicKey     string `json:"clientPublicKey,omitempty"`
+	ClientProof         string `json:"clientProof,omitempty"`
+	ClientProofIssuedAt string `json:"clientProofIssuedAt,omitempty"`
 }
 
 type PairingStatus string
@@ -38,15 +43,38 @@ const (
 )
 
 type PairingTicket struct {
-	RequestID   string        `json:"requestId"`
-	InstanceID  string        `json:"instanceId"`
-	ConfirmCode string        `json:"confirmCode"`
-	Status      PairingStatus `json:"status"`
-	ExpiresAt   string        `json:"expiresAt"`
+	RequestID      string        `json:"requestId"`
+	ServerDeviceID string        `json:"serverDeviceId"`
+	ConfirmCode    string        `json:"confirmCode"`
+	Status         PairingStatus `json:"status"`
+	ExpiresAt      string        `json:"expiresAt"`
 }
 
 type ClaimPairingResponse struct {
-	Status     string `json:"status"`
-	InstanceID string `json:"instanceId"`
-	GrantID    string `json:"grantId"`
+	Status         string `json:"status"`
+	ServerDeviceID string `json:"serverDeviceId"`
+	GrantID        string `json:"grantId"`
+}
+
+type DeviceAuthChallengeRequest struct {
+	ClientDeviceID string `json:"clientDeviceId"`
+}
+
+type DeviceAuthChallengeResponse struct {
+	ChallengeID    string `json:"challengeId"`
+	Nonce          string `json:"nonce"`
+	ServerDeviceID string `json:"serverDeviceId"`
+	ExpiresAt      string `json:"expiresAt"`
+}
+
+type DeviceAuthExchangeRequest struct {
+	ChallengeID    string `json:"challengeId"`
+	ClientDeviceID string `json:"clientDeviceId"`
+	Signature      string `json:"signature"`
+}
+
+type DeviceAuthExchangeResponse struct {
+	Status         string `json:"status"`
+	ServerDeviceID string `json:"serverDeviceId"`
+	GrantID        string `json:"grantId"`
 }
