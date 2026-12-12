@@ -2,13 +2,22 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-12
+
+- Added per-project persistence and restoration for room main tabs and refined Settings and menu interactions: remembered the last selected room main tab per project; suppressed card focus rings after clicking Settings side-navigation links; expanded agent model lists by default only when empty and kept them open while toggling selections until manually collapsed; fixed hover-then-click dismissal on the app menu and kept saved peer targets synced with the desktop switcher.
+- Fixed desktop bundle TLS verification and macOS CLI discovery: verified outbound relay, peer proxy, updater, and HTTPS client connections against the native OS trust store on macOS and Windows while excluding conflicting PostgreSQL binary drivers from the desktop bundle; hydrated `PATH` and user environment variables from the login shell on macOS desktop startup and added user-local executable fallbacks for ACP runtimes across Codex, Claude Code, Antigravity, and Grok Build.
+- Unified remote access terminology across Web, mobile, and documentation around “GATE” and “LAN”.
+
+Commits: `b00a2dd`, `95fa77e`, `4d264c4`, `e00b185`, `378521e`, `eb46daf`, `7e5e67b`, `e2fd690`, `b7725ac`, `7a21c8b`, `233ac22`.
+
 ## 2026-12-11
 
 - Unified cross-platform device connections and local Hub: flattened devices and network paths into clean rows per device and network type with search and async reachability probing while keeping the same pairing flow across LAN and relay; zero-device or unreachable mobile launches land directly in Connections with concise offline notices, and desktop connection management returns to Settings → Connection with the default relay enabled.
 - Added remote host directory browsing and same-directory member migration: mobile, Web, and remote-control views can browse host directories when creating or editing projects; active channels sharing a working directory support atomic member migration while preserving bound sessions across the API, CLI, MCP, and Web, alongside live channel directory broadcasts.
 - Isolated mobile client settings and unified About views: mobile settings persist local preferences across gateways without affecting controlled hosts; unified About views across desktop and mobile with updater network retry tolerance, alongside desktop navigation, settings controls, and documentation updates.
+- Kept desktop settings scoped to the local host while controlling a remote peer without disconnecting the active remote workspace; unified the mobile project menu and expanded a collapsed composer when selecting a member in the timeline.
 
-Commits: `62c56cf`, `93df62b`, `0bba743`, `cc4bc1a`, `311fa2b`, `0a3e73d`, `827d705`, `341e611`, `a18dae0`, `877e4cb`, `396d078`, `ebabf75`, `aa4c69d`, `31ad7a0`, `f47bde4`, `d32ea13`, `8693898`, `227c010`, `f0d2e22`.
+Commits: `62c56cf`, `93df62b`, `0bba743`, `cc4bc1a`, `311fa2b`, `0a3e73d`, `827d705`, `341e611`, `a18dae0`, `877e4cb`, `396d078`, `ebabf75`, `aa4c69d`, `31ad7a0`, `f47bde4`, `d32ea13`, `8693898`, `227c010`, `f0d2e22`, `83cee73`, `9d204a5`.
 
 ## 2026-12-10
 
