@@ -6,6 +6,7 @@ import {
   extractParentDirectoryPath,
   filterDirectoryEntries,
   formatDirectoryChipLabel,
+  formatDirectoryDisplayPath,
   normalizeDirectoryCompareKey,
   parseDirectoryBreadcrumbs,
 } from "@/domains/room/directoryPicker";
@@ -112,5 +113,12 @@ describe("directoryPicker helpers", () => {
     expect(formatDirectoryChipLabel("D:/SourceCodes/mywork")).toBe("mywork");
     expect(formatDirectoryChipLabel("D:/")).toBe("D:");
     expect(formatDirectoryChipLabel("/")).toBe("/");
+
+    expect(formatDirectoryDisplayPath("D:/SourceCodes/mywork")).toBe("D:\\SourceCodes\\mywork");
+    expect(formatDirectoryDisplayPath("D:/")).toBe("D:\\");
+    expect(formatDirectoryDisplayPath("D:\\SourceCodes\\mywork\\")).toBe("D:\\SourceCodes\\mywork");
+    expect(formatDirectoryDisplayPath("/Users/alice/app")).toBe("/Users/alice/app");
+    expect(formatDirectoryDisplayPath("/")).toBe("/");
+    expect(formatDirectoryDisplayPath("   ")).toBe("");
   });
 });

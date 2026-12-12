@@ -12,6 +12,7 @@ import { desktopPeer } from "../fixtures/desktopPeer";
 function listingFixture(overrides: Partial<DirectoryListing> = {}): DirectoryListing {
   return {
     currentPath: "D:/SourceCodes/mywork",
+    rawCurrentPath: "D:\\SourceCodes\\mywork",
     parentPath: "D:/SourceCodes",
     homePath: "C:/Users/leon",
     roots: [
@@ -106,6 +107,7 @@ describe("filesystemApi", () => {
     [],
     {},
     { ...listingFixture(), currentPath: "" },
+    { ...listingFixture(), rawCurrentPath: "" },
     { ...listingFixture(), parentPath: "" },
     { ...listingFixture(), homePath: "   " },
     { ...listingFixture(), roots: [{ name: "C:", path: "" }] },

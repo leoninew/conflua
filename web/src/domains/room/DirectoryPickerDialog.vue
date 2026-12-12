@@ -19,7 +19,7 @@
           type="button"
           class="directory-picker-chip"
           :class="{ 'is-active': isCurrentPath(listing.homePath) }"
-          :title="listing.homePath"
+          :title="formatDirectoryDisplayPath(listing.homePath)"
           :disabled="loading"
           @click="navigateTo(listing.homePath)"
         >
@@ -33,7 +33,7 @@
             type="button"
             class="directory-picker-chip"
             :class="{ 'is-active': isRootActive(root.path) }"
-            :title="root.path"
+            :title="formatDirectoryDisplayPath(root.path)"
             :disabled="loading"
             @click="navigateTo(root.path)"
           >
@@ -46,7 +46,7 @@
           type="button"
           class="directory-picker-chip"
           :class="{ 'is-active': isCurrentPath(quick.path) }"
-          :title="quick.path"
+          :title="formatDirectoryDisplayPath(quick.path)"
           :disabled="loading"
           @click="navigateTo(quick.path)"
         >
@@ -79,7 +79,7 @@
               :class="{ 'is-current': index === breadcrumbs.length - 1 }"
               :aria-current="index === breadcrumbs.length - 1 ? 'location' : undefined"
               :disabled="loading"
-              :title="crumb.path"
+              :title="formatDirectoryDisplayPath(crumb.path)"
               @click="navigateTo(crumb.path)"
             >
               {{ crumb.label }}
@@ -184,8 +184,8 @@
           <span class="directory-picker-current-label">{{
             t("directoryPicker.currentDirectory")
           }}</span>
-          <span class="directory-picker-current-path" :title="listing?.currentPath ?? ''">
-            {{ listing?.currentPath ?? "—" }}
+          <span class="directory-picker-current-path" :title="currentDisplayPath">
+            {{ currentDisplayPath || "—" }}
           </span>
         </div>
         <div class="directory-picker-actions">
@@ -213,6 +213,7 @@
   import AppLoading from "@/components/AppLoading.vue";
   import AppSheet from "@/components/AppSheet.vue";
   import {
+    formatDirectoryDisplayPath,
     normalizeDirectoryCompareKey,
     useDirectoryPicker,
     useDirectoryPickerViewport,
@@ -243,6 +244,7 @@
     breadcrumbs,
     filteredEntries,
     extraQuickPaths,
+    currentDisplayPath,
     canGoUp,
     canConfirm,
     isOccupied,

@@ -1,7 +1,7 @@
 import os
 import stat
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
@@ -61,6 +61,7 @@ def test_browse_lists_sorted_subdirectories_only_and_filters_hidden(tmp_path: Pa
 
     normalized_tmp = normalize_workspace_path(str(tmp_path))
     assert listing.current_path == normalized_tmp
+    assert listing.raw_current_path == str(PureWindowsPath(normalized_tmp))
     assert listing.parent_path == normalize_workspace_path(str(tmp_path.parent))
     assert listing.home_path == normalized_tmp
     assert listing.fallback_from is None
@@ -127,6 +128,7 @@ def test_browse_truncates_at_limit(tmp_path: Path) -> None:
     service = DirectoryBrowseService(home_provider=lambda: tmp_path, is_windows=False)
 
     truncated = service.browse(str(tmp_path), limit=2)
+    assert truncated.raw_current_path == truncated.current_path
     assert [entry.name for entry in truncated.entries] == ["dir-a", "dir-b"]
     assert truncated.truncated is True
     assert truncated.roots == [DirectoryRoot(name="/", path="/")]
@@ -153,6 +155,15 @@ def test_browse_falls_back_for_missing_file_blank_and_relative_paths(tmp_path: P
     missing = service.browse(str(existing / "missing" / "nested"))
     assert missing.current_path == normalize_workspace_path(str(existing))
     assert missing.fallback_from == normalize_workspace_path(str(existing / "missing" / "nested"))
+
+    missing_win = DirectoryBrowseService(home_provider=lambda: home, is_windows=True).browse(
+        str(existing / "missing" / "nested")
+    )
+    assert missing_win.current_path == normalize_workspace_path(str(existing))
+    assert missing_win.raw_current_path == str(PureWindowsPath(missing_win.current_path))
+    assert missing_win.fallback_from == str(
+        PureWindowsPath(normalize_workspace_path(str(existing / "missing" / "nested")))
+    )
 
     from_file = service.browse(str(regular_file))
     assert from_file.current_path == normalize_workspace_path(str(existing))
@@ -219,4 +230,8 @@ def test_browse_returns_null_parent_path_at_filesystem_root(tmp_path: Path) -> N
     )
     listing = service.browse(str(root_path), limit=5)
     assert listing.current_path == normalize_workspace_path(str(root_path))
+    expected_raw_root = (
+        str(PureWindowsPath(listing.current_path)) if os.name == "nt" else listing.current_path
+    )
+    assert listing.raw_current_path == expected_raw_root
     assert listing.parent_path is None

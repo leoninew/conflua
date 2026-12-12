@@ -177,6 +177,17 @@ export function deriveQuickParentPaths(
     .map((item) => item.path);
 }
 
+export function formatDirectoryDisplayPath(path: string): string {
+  const normalized = normalizeSlashes(path);
+  if (!normalized) {
+    return "";
+  }
+  if (WINDOWS_DRIVE_PREFIX.test(normalized)) {
+    return normalized.replaceAll("/", "\\");
+  }
+  return normalized;
+}
+
 export function formatDirectoryChipLabel(path: string): string {
   const normalized = normalizeSlashes(path);
   if (!normalized) {
@@ -317,11 +328,11 @@ export function useDirectoryPicker(options: UseDirectoryPickerOptions) {
   }
 
   function confirmSelection(): void {
-    const currentPath = listing.value?.currentPath;
-    if (!currentPath || loading.value) {
+    const selectedPath = listing.value?.rawCurrentPath;
+    if (!selectedPath || loading.value) {
       return;
     }
-    options.onSelect(currentPath);
+    options.onSelect(selectedPath);
   }
 
   function close(): void {
@@ -395,8 +406,9 @@ export function useDirectoryPicker(options: UseDirectoryPickerOptions) {
     return chips;
   });
 
+  const currentDisplayPath = computed(() => listing.value?.rawCurrentPath ?? "");
   const canGoUp = computed(() => Boolean(listing.value?.parentPath) && !loading.value);
-  const canConfirm = computed(() => Boolean(listing.value?.currentPath) && !loading.value);
+  const canConfirm = computed(() => Boolean(listing.value?.rawCurrentPath) && !loading.value);
 
   watch(
     options.open,
@@ -447,6 +459,7 @@ export function useDirectoryPicker(options: UseDirectoryPickerOptions) {
     breadcrumbs,
     filteredEntries,
     extraQuickPaths,
+    currentDisplayPath,
     canGoUp,
     canConfirm,
     isOccupied,

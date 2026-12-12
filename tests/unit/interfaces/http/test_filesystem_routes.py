@@ -1,4 +1,4 @@
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import Mock
 
 import pytest
@@ -49,6 +49,7 @@ def test_get_directories_returns_camel_case_contract_and_skips_transaction(
         expected_work = normalize_workspace_path(str(work))
         assert body == {
             "currentPath": expected_work,
+            "rawCurrentPath": str(PureWindowsPath(expected_work)),
             "parentPath": normalize_workspace_path(str(home)),
             "homePath": normalize_workspace_path(str(home)),
             "roots": [

@@ -14,6 +14,7 @@ class DirectoryEntry(RoomModel):
 
 class DirectoryListing(RoomModel):
     current_path: str
+    raw_current_path: str
     parent_path: str | None
     home_path: str
     roots: list[DirectoryRoot]

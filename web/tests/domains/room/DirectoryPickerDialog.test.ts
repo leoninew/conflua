@@ -23,8 +23,13 @@ function flushPromises(): Promise<void> {
 }
 
 function makeListing(overrides: Partial<DirectoryListing> = {}): DirectoryListing {
+  const currentPath = overrides.currentPath ?? "D:/SourceCodes/mywork";
+  const defaultRawCurrentPath = /^[a-zA-Z]:/.test(currentPath)
+    ? currentPath.replaceAll("/", "\\")
+    : currentPath;
   return {
-    currentPath: "D:/SourceCodes/mywork",
+    currentPath,
+    rawCurrentPath: defaultRawCurrentPath,
     parentPath: "D:/SourceCodes",
     homePath: "C:/Users/leon",
     roots: [
@@ -127,6 +132,7 @@ describe("DirectoryPickerDialog controller and viewport", () => {
       );
       expect(picker.listing.value?.fallbackFrom).toBe("D:/SourceCodes/missing");
       expect(picker.listing.value?.truncated).toBe(true);
+      expect(picker.currentDisplayPath.value).toBe("D:\\SourceCodes\\mywork");
       expect(picker.breadcrumbs.value).toEqual([
         { label: "D:", path: "D:/" },
         { label: "SourceCodes", path: "D:/SourceCodes" },
@@ -187,10 +193,11 @@ describe("DirectoryPickerDialog controller and viewport", () => {
       picker.goUp();
       await flushPromises();
       expect(picker.listing.value?.currentPath).toBe("D:/SourceCodes");
+      expect(picker.currentDisplayPath.value).toBe("D:\\SourceCodes");
 
-      // Confirm emits selected path
+      // Confirm emits raw host path
       picker.confirmSelection();
-      expect(onSelect).toHaveBeenCalledWith("D:/SourceCodes");
+      expect(onSelect).toHaveBeenCalledWith("D:\\SourceCodes");
     } finally {
       scope.stop();
     }

@@ -16,6 +16,7 @@ export type DirectoryEntry = {
 
 export type DirectoryListing = {
   currentPath: string;
+  rawCurrentPath: string;
   parentPath: string | null;
   homePath: string;
   roots: DirectoryRoot[];
@@ -63,6 +64,7 @@ function isDirectoryListing(value: unknown): value is DirectoryListing {
   }
   return (
     isNonEmptyString(value.currentPath) &&
+    isNonEmptyString(value.rawCurrentPath) &&
     (value.parentPath === null || isNonEmptyString(value.parentPath)) &&
     isNonEmptyString(value.homePath) &&
     Array.isArray(value.roots) &&

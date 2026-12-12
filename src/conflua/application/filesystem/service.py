@@ -2,7 +2,7 @@ import errno
 import os
 import stat
 from collections.abc import Callable, Sequence
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from conflua.application.dto.filesystem import (
     DirectoryEntry,
@@ -44,7 +44,7 @@ class DirectoryBrowseService:
 
         is_windows = self._is_windows()
         home_dir = self._resolve_home_dir()
-        target, fallback_from = self._resolve_target(path, home_dir)
+        target, fallback_from = self._resolve_target(path, home_dir, is_windows=is_windows)
         entries, truncated = self._scan_directory(
             target,
             include_hidden=include_hidden,
@@ -52,9 +52,11 @@ class DirectoryBrowseService:
             is_windows=is_windows,
         )
         current_path = self._normalize_host_path(target)
+        raw_current_path = self._format_raw_host_path(current_path, is_windows=is_windows)
         parent_path = None if target.parent == target else self._normalize_host_path(target.parent)
         return DirectoryListing(
             current_path=current_path,
+            raw_current_path=raw_current_path,
             parent_path=parent_path,
             home_path=self._normalize_host_path(home_dir),
             roots=self._list_roots(is_windows=is_windows),
@@ -82,7 +84,14 @@ class DirectoryBrowseService:
         except RoomInputError:
             return target.as_posix()
 
-    def _resolve_target(self, path: str | None, home_dir: Path) -> tuple[Path, str | None]:
+    def _format_raw_host_path(self, normalized: str, *, is_windows: bool) -> str:
+        if is_windows:
+            return str(PureWindowsPath(normalized))
+        return normalized
+
+    def _resolve_target(
+        self, path: str | None, home_dir: Path, *, is_windows: bool
+    ) -> tuple[Path, str | None]:
         if path is None:
             return home_dir, None
         if "\x00" in path:
@@ -109,9 +118,10 @@ class DirectoryBrowseService:
         except RoomInputError:
             return home_dir, raw
 
+        fallback_display = self._format_raw_host_path(normalized_input, is_windows=is_windows)
         candidate = Path(normalized_input)
         if not candidate.is_absolute():
-            return home_dir, normalized_input
+            return home_dir, fallback_display
 
         try:
             target_stat = os.stat(candidate)
@@ -122,10 +132,10 @@ class DirectoryBrowseService:
                 status_code=403,
             ) from exc
         except (FileNotFoundError, NotADirectoryError):
-            return self._fallback_to_existing_parent(candidate, home_dir), normalized_input
+            return self._fallback_to_existing_parent(candidate, home_dir), fallback_display
         except OSError as exc:
             if self._is_invalid_path_os_error(exc):
-                return self._fallback_to_existing_parent(candidate, home_dir), normalized_input
+                return self._fallback_to_existing_parent(candidate, home_dir), fallback_display
             raise DirectoryAccessError(
                 "Directory cannot be read",
                 code="directory_unreadable",
@@ -133,7 +143,7 @@ class DirectoryBrowseService:
             ) from exc
 
         if not stat.S_ISDIR(target_stat.st_mode):
-            return self._fallback_to_existing_parent(candidate, home_dir), normalized_input
+            return self._fallback_to_existing_parent(candidate, home_dir), fallback_display
         return candidate, None
 
     def _is_invalid_path_os_error(self, exc: OSError) -> bool:
