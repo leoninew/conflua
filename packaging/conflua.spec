@@ -17,6 +17,8 @@ target_arch = machine if is_darwin else None
 runtime_imports = [
     "uvicorn.loops.asyncio",
     "conflua.infrastructure.persistence.migration_sql",
+    "psycopg",
+    "psycopg_binary",
 ]
 resources = [
     (str(app_icon), "resources/assets"),
@@ -24,6 +26,7 @@ resources = [
     (str(root / "alembic.ini"), "resources"),
     (str(root / "LICENSE"), "resources"),
     (str(root / "migrations" / "sqlite"), "resources/migrations/sqlite"),
+    (str(root / "migrations" / "postgresql"), "resources/migrations/postgresql"),
     (str(root / "web" / "dist"), "resources/web/dist"),
     (str(root / "plugins" / "conflua"), "resources/plugins/conflua"),
     (str(root / ".agents" / "plugins" / "marketplace.json"), "resources/.agents/plugins"),
@@ -47,8 +50,6 @@ desktop = Analysis(
         "PyQt6",
         "PySide2",
         "PySide6",
-        "psycopg",
-        "psycopg_binary",
     ],
 )
 pyz = PYZ(desktop.pure)
