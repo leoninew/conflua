@@ -30,7 +30,7 @@
           type="button"
           class="settings-mobile-section-chip"
           :aria-current="activeSectionId === item.id ? 'location' : undefined"
-          @click="selectSection(activeGroup, item.id)"
+          @click="selectSection(activeGroup, item.id, $event.detail === 0)"
         >
           <span>{{ t(item.label) }}</span>
           <span v-if="item.badge" class="settings-mobile-tab-badge">{{ item.badge }}</span>
@@ -107,7 +107,11 @@
   import RemoteHostsSettingsCard from "@/domains/settings/RemoteHostsSettingsCard.vue";
   import RemoteLanAccessCard from "@/domains/settings/RemoteLanAccessCard.vue";
   import SettingsNav, { type SettingsNavGroup } from "@/domains/settings/SettingsNav.vue";
-  import { resolveSettingsHash, type SettingsGroupId } from "@/domains/settings/settingsNavigation";
+  import {
+    resolveSettingsHash,
+    scrollToSettingsSection,
+    type SettingsGroupId,
+  } from "@/domains/settings/settingsNavigation";
   import {
     findScrollContainer,
     resolveScrollActiveSection,
@@ -243,11 +247,9 @@
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  function focusSection(elementId: string): void {
+  function focusSection(elementId: string, options: { focus?: boolean } = {}): void {
     suppressScrollUntil = Date.now() + 200;
-    const section = document.getElementById(elementId);
-    section?.focus({ preventScroll: true });
-    section?.scrollIntoView({ block: "start" });
+    scrollToSettingsSection(document.getElementById(elementId), options);
   }
 
   async function selectGroup(group: SettingsGroupId): Promise<void> {
@@ -262,11 +264,15 @@
     syncActiveFromScroll();
   }
 
-  async function selectSection(group: SettingsGroupId, id: string): Promise<void> {
+  async function selectSection(
+    group: SettingsGroupId,
+    id: string,
+    keyboard = false,
+  ): Promise<void> {
     activeGroup.value = group;
     activeSections.value[group] = id;
     await nextTick();
-    focusSection(`settings-${id}`);
+    focusSection(`settings-${id}`, { focus: keyboard });
   }
 
   function syncActiveFromScroll(): void {
@@ -377,6 +383,9 @@
   .settings-content {
     min-width: 0;
     max-width: 920px;
+  }
+  .settings-content > div:focus {
+    outline: none;
   }
   .settings-content > div > :deep(.settings-section:first-of-type) {
     border-top: 0;

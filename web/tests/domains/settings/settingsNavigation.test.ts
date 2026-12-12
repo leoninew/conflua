@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { resolveSettingsHash } from "@/domains/settings/settingsNavigation";
+import {
+  resolveSettingsHash,
+  scrollToSettingsSection,
+  type FocusableSectionElement,
+} from "@/domains/settings/settingsNavigation";
 
 describe("resolveSettingsHash", () => {
   it("maps general and legacy system hashes to general group sections", () => {
@@ -119,5 +123,56 @@ describe("resolveSettingsHash", () => {
       elementId: "settings-claude",
     });
     expect(resolveSettingsHash("#unknown", true)).toBeNull();
+  });
+});
+
+describe("scrollToSettingsSection", () => {
+  it("scrolls without focusing on pointer navigation", () => {
+    const headingFocus = vi.fn();
+    const sectionFocus = vi.fn();
+    const scrollIntoView = vi.fn();
+    const section: FocusableSectionElement = {
+      focus: sectionFocus,
+      scrollIntoView,
+      querySelector: vi.fn(() => ({ focus: headingFocus })),
+    };
+
+    scrollToSettingsSection(section, { focus: false });
+
+    expect(headingFocus).not.toHaveBeenCalled();
+    expect(sectionFocus).not.toHaveBeenCalled();
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+  });
+
+  it("focuses the section heading instead of the outer section on keyboard navigation", () => {
+    const headingFocus = vi.fn();
+    const sectionFocus = vi.fn();
+    const scrollIntoView = vi.fn();
+    const section: FocusableSectionElement = {
+      focus: sectionFocus,
+      scrollIntoView,
+      querySelector: vi.fn(() => ({ focus: headingFocus })),
+    };
+
+    scrollToSettingsSection(section, { focus: true });
+
+    expect(headingFocus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(sectionFocus).not.toHaveBeenCalled();
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+  });
+
+  it("falls back to focusing the target element when no section heading exists", () => {
+    const sectionFocus = vi.fn();
+    const scrollIntoView = vi.fn();
+    const section: FocusableSectionElement = {
+      focus: sectionFocus,
+      scrollIntoView,
+      querySelector: vi.fn(() => null),
+    };
+
+    scrollToSettingsSection(section, { focus: true });
+
+    expect(sectionFocus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
   });
 });

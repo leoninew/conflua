@@ -1,8 +1,8 @@
 <template>
-  <section :id="sectionId" class="settings-section" :aria-labelledby="titleId" tabindex="-1">
+  <section :id="sectionId" class="settings-section" :aria-labelledby="titleId">
     <header class="settings-card-header">
       <div class="settings-card-heading">
-        <h2 :id="titleId">{{ title }}</h2>
+        <h2 :id="titleId" tabindex="-1">{{ title }}</h2>
         <slot name="titleSuffix" />
       </div>
       <slot name="actions" />
@@ -26,10 +26,6 @@
     border-top: 1px solid hsl(var(--border));
     scroll-margin-block-start: 16px;
   }
-  .settings-section:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 2px;
-  }
   .settings-card-header {
     display: flex;
     align-items: center;
@@ -49,6 +45,14 @@
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
     font-weight: 600;
+  }
+  .settings-card-header h2:focus {
+    outline: none;
+  }
+  .settings-card-header h2:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+    border-radius: 4px;
   }
   .settings-card-body {
     padding: 0 0 24px;

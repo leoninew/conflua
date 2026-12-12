@@ -10,7 +10,7 @@
             :aria-current="
               activeGroup === group.id && activeId === item.id ? 'location' : undefined
             "
-            @click.prevent="emit('select', group.id, item.id)"
+            @click.prevent="emit('select', group.id, item.id, $event.detail === 0)"
           >
             <AppIcon v-if="item.icon" :name="item.icon" />
             <span class="settings-index-link-label">{{ t(item.label) }}</span>
@@ -49,7 +49,7 @@
     activeGroup: SettingsGroupId;
     activeId: string;
   }>();
-  const emit = defineEmits<{ select: [group: SettingsGroupId, id: string] }>();
+  const emit = defineEmits<{ select: [group: SettingsGroupId, id: string, keyboard: boolean] }>();
   const { t } = useI18n();
 </script>
 
