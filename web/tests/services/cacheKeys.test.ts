@@ -65,7 +65,7 @@ describe("cacheKeys", () => {
     );
   });
 
-  it("namespaces app, room, and channel keys by instanceId in remote mode", () => {
+  it("namespaces app, room, and channel keys by serverDeviceId in remote mode", () => {
     enableRemoteMode("pc-home-01");
 
     expect(appCacheKey("panels")).toBe("conflua:i:pc-home-01:app:panels");

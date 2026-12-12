@@ -53,13 +53,13 @@ describe("useWebClientDevices", () => {
     const remote = useRemoteContext();
     const toasts = useToastsStore();
 
-    checkGateAccessMock.mockResolvedValue({ state: "offline", instanceId: "offline-02" });
+    checkGateAccessMock.mockResolvedValue({ state: "offline", serverDeviceId: "offline-02" });
 
     const client = useWebClientDevices({ standalone: ref(true) });
     await client.switchGateInstance("offline-02", "Office Mac");
 
     expect(pushMock).not.toHaveBeenCalled();
-    expect(remote.instanceId.value).toBe("healthy-01");
+    expect(remote.serverDeviceId.value).toBe("healthy-01");
     expect(remote.authState.value).toBe("authorized");
     expect(toasts.items).toHaveLength(1);
     expect(toasts.items[0].tone).toBe("error");
@@ -77,7 +77,7 @@ describe("useWebClientDevices", () => {
 
     checkGateAccessMock.mockRejectedValue(
       new ApiClientError("Not found", "http_error", {
-        code: "instance_not_found",
+        code: "device_not_found",
         status: 404,
       }),
     );
@@ -86,7 +86,7 @@ describe("useWebClientDevices", () => {
     await client.switchGateInstance("ghost-99", "Ghost");
 
     expect(pushMock).not.toHaveBeenCalled();
-    expect(remote.instanceId.value).toBe("healthy-01");
+    expect(remote.serverDeviceId.value).toBe("healthy-01");
     expect(remote.authState.value).toBe("authorized");
     expect(toasts.items[0].message).toEqual({
       key: "remote.unreachableToast",
@@ -100,23 +100,23 @@ describe("useWebClientDevices", () => {
     const remote = useRemoteContext();
     const client = useWebClientDevices({ standalone: ref(true) });
 
-    checkGateAccessMock.mockResolvedValueOnce({ state: "unpaired", instanceId: "new-03" });
+    checkGateAccessMock.mockResolvedValueOnce({ state: "unpaired", serverDeviceId: "new-03" });
     await client.switchGateInstance("new-03", "Lab PC");
-    expect(remote.instanceId.value).toBe("new-03");
+    expect(remote.serverDeviceId.value).toBe("new-03");
     expect(remote.authState.value).toBe("unpaired");
     expect(pushMock).toHaveBeenCalledWith({
       name: "remote-pair",
-      query: { instance: "new-03" },
+      query: { device: "new-03" },
     });
 
     pushMock.mockReset();
-    checkGateAccessMock.mockResolvedValueOnce({ state: "authorized", instanceId: "ready-04" });
+    checkGateAccessMock.mockResolvedValueOnce({ state: "authorized", serverDeviceId: "ready-04" });
     await client.switchGateInstance("ready-04", "Studio");
-    expect(remote.instanceId.value).toBe("ready-04");
+    expect(remote.serverDeviceId.value).toBe("ready-04");
     expect(remote.authState.value).toBe("authorized");
     expect(pushMock).toHaveBeenCalledWith({
       name: "room",
-      query: { instance: "ready-04" },
+      query: { device: "ready-04" },
     });
   });
 });

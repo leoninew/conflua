@@ -1,5 +1,5 @@
 export interface KnownInstanceLabel {
-  instanceId: string;
+  serverDeviceId: string;
   label?: string;
 }
 
@@ -8,26 +8,26 @@ export function resolveLanDeviceLabel(options: {
   lanLabel?: string;
   gatewayLabel?: string;
   hostname?: string;
-  instanceId?: string;
+  serverDeviceId?: string;
   fallback: string;
 }): string {
   return (
     options.lanLabel ||
     options.gatewayLabel ||
     options.hostname ||
-    options.instanceId ||
+    options.serverDeviceId ||
     options.fallback
   );
 }
 
-/** Resolves the display label for a Gate instance from saved labels, instance ID, or fallback text. */
+/** Resolves the display label for a Gate instance from saved labels, server device ID, or fallback text. */
 export function resolveGateDeviceLabel(options: {
   knownInstances: readonly KnownInstanceLabel[];
-  instanceId?: string;
+  serverDeviceId?: string;
   fallback?: string;
 }): string {
   const knownLabel = options.knownInstances.find(
-    (entry) => entry.instanceId === options.instanceId,
+    (entry) => entry.serverDeviceId === options.serverDeviceId,
   )?.label;
-  return knownLabel || options.instanceId || options.fallback || "";
+  return knownLabel || options.serverDeviceId || options.fallback || "";
 }

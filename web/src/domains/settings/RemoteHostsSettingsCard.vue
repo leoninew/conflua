@@ -187,8 +187,8 @@
   const androidDevices = useAndroidShellDevices({
     standalone: standaloneRef,
     enterSameOriginEndpoint: async (endpoint, device) => {
-      if (endpoint.mode === "gate" && endpoint.instanceId) {
-        await webClient.switchGateInstance(endpoint.instanceId, device?.label, device?.id);
+      if (endpoint.mode === "gate" && endpoint.serverDeviceId) {
+        await webClient.switchGateInstance(endpoint.serverDeviceId, device?.label, device?.id);
         return;
       }
       await webClient.enterCurrentLanDevice(device?.id ?? endpoint.id);
@@ -214,7 +214,7 @@
       [
         device.label,
         device.address,
-        device.instanceId,
+        device.serverDeviceId,
         device.isLocalSelf ? t("peers.localTag") : undefined,
         ...device.channels.flatMap((ch) => [t(`peers.channel.${ch.mode}`), ch.origin]),
       ]
@@ -289,8 +289,8 @@
       await localPeers.switchDevice(device);
     } else if (device.source === "android-device") {
       androidDevices.connectDevice(device);
-    } else if (device.source === "web-gate" && device.instanceId) {
-      await webClient.switchGateInstance(device.instanceId, device.label);
+    } else if (device.source === "web-gate" && device.serverDeviceId) {
+      await webClient.switchGateInstance(device.serverDeviceId, device.label);
     } else if (device.source === "web-lan" && props.standalone) {
       await webClient.enterCurrentLanDevice(device.id);
     }

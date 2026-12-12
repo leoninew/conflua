@@ -26,13 +26,13 @@ export function isWorkspaceRouteName(name: string | symbol | null | undefined): 
 export function resolveWorkspaceScopeKey(options: {
   activePeerId?: string;
   remoteMode: boolean;
-  instanceId?: string;
+  serverDeviceId?: string;
 }): string {
   if (options.activePeerId) {
     return `peer:${options.activePeerId}`;
   }
   if (options.remoteMode) {
-    return `remote:${options.instanceId ?? ""}`;
+    return `remote:${options.serverDeviceId ?? ""}`;
   }
   return "local";
 }
@@ -56,7 +56,7 @@ export function resolveSecondaryBackTarget(options: {
   remoteMode: boolean;
   canRunWorkspaceSession: boolean;
   accessMode: "local" | "gate" | "lan";
-  instanceId?: string;
+  serverDeviceId?: string;
 }): RouteLocationRaw {
   if (
     options.canRunWorkspaceSession &&
@@ -80,8 +80,8 @@ export function resolveSecondaryBackTarget(options: {
       }
       return { name: options.accessMode === "lan" ? "remote-pair" : "connections" };
     }
-    if (options.instanceId) {
-      return buildAuthorizedTarget(options.instanceId);
+    if (options.serverDeviceId) {
+      return buildAuthorizedTarget(options.serverDeviceId);
     }
     return { name: options.accessMode === "lan" ? "room" : "connections" };
   }

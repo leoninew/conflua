@@ -4,9 +4,9 @@ import { checkGateAccess } from "@/services/pairingApi";
 import type { RemoteInstanceRecord } from "@/services/remoteContext";
 
 export const SUPPORTED_CONNECTION_ERRORS = new Set([
-  "invalid_instance_routing",
-  "instance_offline",
-  "instance_not_found",
+  "invalid_device_routing",
+  "device_offline",
+  "device_not_found",
   "upstream_timeout",
   "network_error",
 ]);
@@ -26,7 +26,9 @@ export function resolveFailedGateDeviceLabel(
   if (!failedInstance) {
     return undefined;
   }
-  return knownInstances.find((item) => item.instanceId === failedInstance)?.label || failedInstance;
+  return (
+    knownInstances.find((item) => item.serverDeviceId === failedInstance)?.label || failedInstance
+  );
 }
 
 export function buildUnreachableToastMessage(deviceLabel?: string): MessageDescriptor {
@@ -42,14 +44,14 @@ export function formatConnectionErrorBannerText(
   code: string,
   deviceLabel?: string,
 ): string {
-  if (code === "invalid_instance_routing") {
-    return t("errors.invalid_instance_routing");
+  if (code === "invalid_device_routing") {
+    return t("errors.invalid_device_routing");
   }
   const cleanLabel =
     deviceLabel && !/^https?:\/\//i.test(deviceLabel.trim()) ? deviceLabel.trim() : "";
   if (
-    code === "instance_offline" ||
-    code === "instance_not_found" ||
+    code === "device_offline" ||
+    code === "device_not_found" ||
     code === "upstream_timeout" ||
     code === "network_error"
   ) {
@@ -63,11 +65,13 @@ export function formatConnectionErrorBannerText(
 export type GateRetryProbeOutcome =
   { outcome: "authorized" | "unpaired" | "revoked" } | { outcome: "failed"; errorCode: string };
 
-export async function probeGateConnectionRetry(instanceId: string): Promise<GateRetryProbeOutcome> {
+export async function probeGateConnectionRetry(
+  serverDeviceId: string,
+): Promise<GateRetryProbeOutcome> {
   try {
-    const result = await checkGateAccess(instanceId);
+    const result = await checkGateAccess(serverDeviceId);
     if (result.state === "offline") {
-      return { outcome: "failed", errorCode: "instance_offline" };
+      return { outcome: "failed", errorCode: "device_offline" };
     }
     return { outcome: result.state };
   } catch (caught) {
@@ -79,13 +83,13 @@ export async function probeGateConnectionRetry(instanceId: string): Promise<Gate
         return { outcome: "unpaired" };
       }
       if (
-        caught.code === "instance_not_found" ||
+        caught.code === "device_not_found" ||
         caught.code === "upstream_timeout" ||
-        caught.code === "instance_offline"
+        caught.code === "device_offline"
       ) {
         return { outcome: "failed", errorCode: caught.code };
       }
-      return { outcome: "failed", errorCode: "instance_offline" };
+      return { outcome: "failed", errorCode: "device_offline" };
     }
     if (caught instanceof ApiClientError && caught.kind === "network_error") {
       return { outcome: "failed", errorCode: "network_error" };

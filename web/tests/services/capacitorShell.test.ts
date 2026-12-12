@@ -11,6 +11,7 @@ import {
   connectAndroidDevice,
   connectAndroidDeviceEndpoint,
   getAndroidClientPreferences,
+  getAndroidDeviceIdentity,
   getAndroidShellInfo,
   isAndroidShell,
   notifyAndroidAppReady,
@@ -25,6 +26,8 @@ import {
   removeAndroidDevice,
   removeAndroidDeviceEndpoint,
   renameAndroidDevice,
+  signAndroidDeviceAuthChallenge,
+  signAndroidDevicePairingProof,
   syncAndroidAppearance,
   syncAndroidClientPreferences,
   syncAndroidDeviceEndpointState,
@@ -165,7 +168,7 @@ describe("Android shell bridge", () => {
       id: "ep-lan",
       mode: "lan" as const,
       origin: "http://192.168.1.20:9082",
-      instanceId: "pc-studio-01",
+      serverDeviceId: "pc-studio-01",
       lastUsedAt: 1700000001,
       authState: "authorized" as const,
     };
@@ -173,13 +176,13 @@ describe("Android shell bridge", () => {
       id: "ep-gate",
       mode: "gate" as const,
       origin: "https://conflua.preflite.cn",
-      instanceId: "pc-studio-01",
+      serverDeviceId: "pc-studio-01",
       lastUsedAt: 1700000000,
       authState: "unpaired" as const,
     };
     const device = {
       id: "dev-1",
-      instanceId: "pc-studio-01",
+      serverDeviceId: "pc-studio-01",
       label: "Studio PC",
       labelCustomized: true,
       lastUsedAt: 1700000001,
@@ -303,7 +306,7 @@ describe("Android shell bridge", () => {
           devices: [
             {
               id: "dev-1",
-              instanceId: "pc-01",
+              serverDeviceId: "pc-01",
               label: currentLabel,
               labelCustomized: true,
               lastUsedAt: 1,
@@ -312,7 +315,7 @@ describe("Android shell bridge", () => {
                   id: "ep-1",
                   mode: "gate",
                   origin: "https://conflua.preflite.cn",
-                  instanceId: "pc-01",
+                  serverDeviceId: "pc-01",
                   lastUsedAt: 1,
                   authState: "authorized",
                 },
@@ -364,7 +367,7 @@ describe("Android shell bridge", () => {
     });
     expect(canOpenAndroidLocalHub()).toBe(false);
     expect(openAndroidConnections()).toBe(false);
-    expect(openAndroidConnectionsWithNotice("pc-1", "instance_offline", "Offline")).toBe(false);
+    expect(openAndroidConnectionsWithNotice("pc-1", "device_offline", "Offline")).toBe(false);
     expect(openAndroidClientSettings()).toBe(false);
 
     const openConnections = vi.fn();
@@ -391,12 +394,8 @@ describe("Android shell bridge", () => {
     expect(canOpenAndroidLocalHub()).toBe(true);
     expect(openAndroidConnections()).toBe(true);
     expect(openConnections).toHaveBeenCalledTimes(1);
-    expect(openAndroidConnectionsWithNotice("pc-1", "instance_offline", "PC offline")).toBe(true);
-    expect(openConnectionsWithNotice).toHaveBeenCalledWith(
-      "pc-1",
-      "instance_offline",
-      "PC offline",
-    );
+    expect(openAndroidConnectionsWithNotice("pc-1", "device_offline", "PC offline")).toBe(true);
+    expect(openConnectionsWithNotice).toHaveBeenCalledWith("pc-1", "device_offline", "PC offline");
     expect(openAndroidClientSettings()).toBe(true);
     expect(openClientSettings).toHaveBeenCalledTimes(1);
 
@@ -436,5 +435,90 @@ describe("Android shell bridge", () => {
     });
     expect(canOpenAndroidLocalHub()).toBe(false);
     expect(openAndroidConnections()).toBe(false);
+  });
+
+  it("resolves device identity and signing methods on Android shell and handles missing or invalid hooks safely", () => {
+    const getDeviceIdentity = vi.fn(() =>
+      JSON.stringify({
+        deviceId: "and-1234abcd5678ef90",
+        keyAlgorithm: "ecdsa-p256",
+        publicKey: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtest",
+      }),
+    );
+    const signDevicePairingProof = vi.fn(() =>
+      JSON.stringify({
+        deviceId: "and-1234abcd5678ef90",
+        keyAlgorithm: "ecdsa-p256",
+        publicKey: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtest",
+        issuedAt: "2026-12-12T11:45:00Z",
+        signature: "MEUCIQDsig",
+      }),
+    );
+    const signDeviceAuthChallenge = vi.fn(() =>
+      JSON.stringify({
+        deviceId: "and-1234abcd5678ef90",
+        signature: "MEQCIAauthsig",
+      }),
+    );
+
+    // Pure H5 browser or shell without native identity hooks returns null
+    vi.stubGlobal("window", {});
+    expect(getAndroidDeviceIdentity()).toBeNull();
+    expect(signAndroidDevicePairingProof("pc-01", "gate", "2026-12-12T11:45:00Z")).toBeNull();
+    expect(signAndroidDeviceAuthChallenge("chl_1", "nonce_1", "pc-01", "gate")).toBeNull();
+
+    // Missing apiVersion in shellInfo defaults to current contract 6 (not legacy 4)
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ platform: "android", devices: [] }),
+        getDeviceIdentity,
+        signDevicePairingProof,
+        signDeviceAuthChallenge,
+      },
+    });
+    expect(getAndroidShellInfo()?.apiVersion).toBe(6);
+    expect(getAndroidDeviceIdentity()).toEqual({
+      deviceId: "and-1234abcd5678ef90",
+      keyAlgorithm: "ecdsa-p256",
+      publicKey: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtest",
+    });
+    expect(signAndroidDevicePairingProof("pc-01", "gate", "2026-12-12T11:45:00Z")).toEqual({
+      deviceId: "and-1234abcd5678ef90",
+      keyAlgorithm: "ecdsa-p256",
+      publicKey: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtest",
+      issuedAt: "2026-12-12T11:45:00Z",
+      signature: "MEUCIQDsig",
+    });
+    expect(signDevicePairingProof).toHaveBeenCalledWith("pc-01", "gate", "2026-12-12T11:45:00Z");
+    expect(signAndroidDeviceAuthChallenge("chl_1", "nonce_1", "pc-01", "lan")).toEqual({
+      deviceId: "and-1234abcd5678ef90",
+      signature: "MEQCIAauthsig",
+    });
+    expect(signDeviceAuthChallenge).toHaveBeenCalledWith("chl_1", "nonce_1", "pc-01", "lan");
+
+    // Malformed payloads or exceptions return null safely
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ apiVersion: 6, platform: "android", devices: [] }),
+        getDeviceIdentity: () => "{bad json",
+        signDevicePairingProof: () => {
+          throw new Error("keystore locked");
+        },
+        signDeviceAuthChallenge: () => JSON.stringify({ deviceId: "and-1", signature: "" }),
+      },
+    });
+    expect(getAndroidDeviceIdentity()).toBeNull();
+    expect(signAndroidDevicePairingProof("pc-01", "gate", "2026-12-12T11:45:00Z")).toBeNull();
+    expect(signAndroidDeviceAuthChallenge("chl_1", "nonce_1", "pc-01", "gate")).toBeNull();
+
+    // Desktop pywebview ignores Android identity hooks
+    vi.stubGlobal("window", {
+      pywebview: {},
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ apiVersion: 6, platform: "android", devices: [] }),
+        getDeviceIdentity,
+      },
+    });
+    expect(getAndroidDeviceIdentity()).toBeNull();
   });
 });

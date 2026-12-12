@@ -177,7 +177,7 @@ describe("message skill rendering", () => {
     expect(rendered.html).not.toContain("<img");
   });
 
-  it("appends ?instance= to rendered /api/ image src in remote mode without changing Markdown source", () => {
+  it("appends ?device= to rendered /api/ image src in remote mode without changing Markdown source", () => {
     const source =
       "截图 ![shot](/api/channel/01ABC23456789/image/img-0123456789abcdef0123456789abcdef) 与外链 ![ext](https://example.com/a.png)";
     expect(renderMessage(source).html).toContain(
@@ -188,10 +188,10 @@ describe("message skill rendering", () => {
       enableRemoteMode("pc-home-01");
       const remoteHtml = renderMessage(source).html;
       expect(remoteHtml).toContain(
-        'src="/api/channel/01ABC23456789/image/img-0123456789abcdef0123456789abcdef?instance=pc-home-01"',
+        'src="/api/channel/01ABC23456789/image/img-0123456789abcdef0123456789abcdef?device=pc-home-01"',
       );
       expect(remoteHtml).toContain('src="https://example.com/a.png"');
-      expect(source).not.toContain("instance=");
+      expect(source).not.toContain("device=");
     } finally {
       resetRemoteContextForTest();
     }

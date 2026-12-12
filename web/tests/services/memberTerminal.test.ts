@@ -342,13 +342,13 @@ describe("memberTerminal service", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("appends ?instance= in remote mode and closes on grant revocation", () => {
+  it("appends ?device= in remote mode and closes on grant revocation", () => {
     try {
       enableRemoteMode("pc-home-01");
       expect(
         buildMemberTerminalUrl("room-1", "ch-2", "member-2", "https://gate.example/rooms/1"),
       ).toBe(
-        "wss://gate.example/api/channel/ch-2/member/member-2/terminal/stream?instance=pc-home-01",
+        "wss://gate.example/api/channel/ch-2/member/member-2/terminal/stream?device=pc-home-01",
       );
 
       const sockets: FakeSocket[] = [];

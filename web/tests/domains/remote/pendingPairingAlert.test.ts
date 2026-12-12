@@ -12,7 +12,7 @@ function pairingFixture(
   return {
     accessMode: "gate",
     requestId,
-    instanceId: "pc-home-01",
+    serverDeviceId: "pc-home-01",
     deviceLabel,
     fingerprint: "fp-1234",
     confirmCode: "123456",

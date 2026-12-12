@@ -18,6 +18,7 @@ import {
   sanitizeRedirectTarget,
   shouldLandOnEmptyConnectionsForAndroid,
   syncCurrentEndpointToAndroid,
+  trySilentAndroidDeviceAuth,
   verifyRemoteAccess,
 } from "@/domains/remote/remoteNavigation";
 import RoomPage from "@/domains/room/RoomPage.vue";
@@ -30,12 +31,12 @@ import {
   openAndroidConnectionsWithNotice,
 } from "@/services/capacitorShell";
 import {
-  INSTANCE_QUERY_PARAM,
+  DEVICE_QUERY_PARAM,
   activePeerId,
-  getActiveInstanceId,
+  getActiveServerDeviceId,
   isDesktopShell,
   isRemotePath,
-  isValidInstanceId,
+  isValidServerDeviceId,
   onRemoteRevoked,
   useRemoteContext,
 } from "@/services/remoteContext";
@@ -90,22 +91,22 @@ function resolveAccessFailureErrorCode(
   lastErrorCode: string | undefined,
 ): string {
   if (access === "not_found") {
-    return "instance_not_found";
+    return "device_not_found";
   }
   if (access === "offline") {
     if (
-      lastErrorCode === "instance_offline" ||
+      lastErrorCode === "device_offline" ||
       lastErrorCode === "upstream_timeout" ||
       lastErrorCode === "network_error"
     ) {
       return lastErrorCode;
     }
-    return "instance_offline";
+    return "device_offline";
   }
   if (
-    lastErrorCode === "invalid_instance_routing" ||
-    lastErrorCode === "instance_offline" ||
-    lastErrorCode === "instance_not_found" ||
+    lastErrorCode === "invalid_device_routing" ||
+    lastErrorCode === "device_offline" ||
+    lastErrorCode === "device_not_found" ||
     lastErrorCode === "upstream_timeout" ||
     lastErrorCode === "network_error"
   ) {
@@ -116,7 +117,7 @@ function resolveAccessFailureErrorCode(
 
 function resolveConnectionErrorMessage(errorCode: string): string {
   const key = `errors.${errorCode}`;
-  return i18n.global.te(key) ? i18n.global.t(key) : i18n.global.t("errors.instance_offline");
+  return i18n.global.te(key) ? i18n.global.t(key) : i18n.global.t("errors.device_offline");
 }
 
 function fallbackToConnectionsOrAndroidHub(options: {
@@ -196,16 +197,16 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
       return fallbackToConnectionsOrAndroidHub({});
     }
 
-    const hasInstanceParam = INSTANCE_QUERY_PARAM in to.query;
-    const rawInstance = Array.isArray(to.query[INSTANCE_QUERY_PARAM])
-      ? to.query[INSTANCE_QUERY_PARAM][0]
-      : to.query[INSTANCE_QUERY_PARAM];
+    const hasInstanceParam = DEVICE_QUERY_PARAM in to.query;
+    const rawInstance = Array.isArray(to.query[DEVICE_QUERY_PARAM])
+      ? to.query[DEVICE_QUERY_PARAM][0]
+      : to.query[DEVICE_QUERY_PARAM];
 
     const isLan = remote.accessMode.value === "lan";
     if (isLan) {
       if (hasInstanceParam || to.name === "remote-picker") {
         const query = { ...to.query };
-        delete query[INSTANCE_QUERY_PARAM];
+        delete query[DEVICE_QUERY_PARAM];
         return {
           path: to.name === "remote-picker" ? "/remote/pair" : to.path,
           query,
@@ -214,11 +215,11 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
         };
       }
     } else if (hasInstanceParam) {
-      if (!isValidInstanceId(rawInstance)) {
-        remote.setErrorCode("invalid_instance_routing");
-        return fallbackToConnectionsOrAndroidHub({ errorCode: "invalid_instance_routing" });
+      if (!isValidServerDeviceId(rawInstance)) {
+        remote.setErrorCode("invalid_device_routing");
+        return fallbackToConnectionsOrAndroidHub({ errorCode: "invalid_device_routing" });
       }
-      if (remote.instanceId.value !== rawInstance) {
+      if (remote.serverDeviceId.value !== rawInstance) {
         remote.selectInstance(rawInstance);
       }
     } else {
@@ -231,7 +232,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
       if (to.name === "connections" || to.name === "client-settings") {
         return true;
       }
-      const activeId = remote.instanceId.value;
+      const activeId = remote.serverDeviceId.value;
       if (!activeId) {
         return fallbackToConnectionsOrAndroidHub({});
       }
@@ -243,13 +244,13 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
       }
       return {
         path: to.path,
-        query: { ...to.query, [INSTANCE_QUERY_PARAM]: activeId },
+        query: { ...to.query, [DEVICE_QUERY_PARAM]: activeId },
         hash: to.hash,
         replace: true,
       };
     }
 
-    const targetInstanceId = remote.instanceId.value!;
+    const targetServerDeviceId = remote.serverDeviceId.value!;
 
     if (to.name === "remote-picker") {
       const error = typeof to.query.error === "string" ? to.query.error : undefined;
@@ -264,7 +265,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
 
     if (to.name === "preferences") {
       return {
-        ...buildAuthorizedTarget(targetInstanceId),
+        ...buildAuthorizedTarget(targetServerDeviceId),
         replace: true,
       };
     }
@@ -272,26 +273,38 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     if (to.name === "remote-pair") {
       if (remote.authState.value === "authorized") {
         return {
-          ...buildAuthorizedTarget(targetInstanceId, to.query.redirect),
+          ...buildAuthorizedTarget(targetServerDeviceId, to.query.redirect),
           replace: true,
         };
       }
       if (remote.authState.value === "unpaired" || remote.authState.value === "revoked") {
+        if (await trySilentAndroidDeviceAuth(targetServerDeviceId)) {
+          return {
+            ...buildAuthorizedTarget(targetServerDeviceId, to.query.redirect),
+            replace: true,
+          };
+        }
         return true;
       }
-      const access = await verifyRemoteAccess(targetInstanceId);
+      const access = await verifyRemoteAccess(targetServerDeviceId);
       if (access === "authorized") {
         return {
-          ...buildAuthorizedTarget(targetInstanceId, to.query.redirect),
+          ...buildAuthorizedTarget(targetServerDeviceId, to.query.redirect),
           replace: true,
         };
       }
       if (access === "unpaired" || access === "revoked") {
+        if (await trySilentAndroidDeviceAuth(targetServerDeviceId)) {
+          return {
+            ...buildAuthorizedTarget(targetServerDeviceId, to.query.redirect),
+            replace: true,
+          };
+        }
         return true;
       }
       return fallbackToConnectionsOrAndroidHub({
         errorCode: resolveAccessFailureErrorCode(access, remote.lastErrorCode.value),
-        failedInstance: targetInstanceId,
+        failedInstance: targetServerDeviceId,
       });
     }
 
@@ -299,13 +312,16 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
       const access =
         isLan && (remote.authState.value === "unpaired" || remote.authState.value === "revoked")
           ? remote.authState.value
-          : await verifyRemoteAccess(targetInstanceId);
+          : await verifyRemoteAccess(targetServerDeviceId);
       if (access === "unpaired" || access === "revoked") {
+        if (await trySilentAndroidDeviceAuth(targetServerDeviceId)) {
+          return true;
+        }
         const redirect = sanitizeRedirectTarget(to.fullPath);
         return {
           name: "remote-pair",
           query: {
-            ...(isLan ? {} : { [INSTANCE_QUERY_PARAM]: targetInstanceId }),
+            ...(isLan ? {} : { [DEVICE_QUERY_PARAM]: targetServerDeviceId }),
             ...(redirect ? { redirect } : {}),
           },
           replace: true,
@@ -314,7 +330,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
       if (access !== "authorized") {
         return fallbackToConnectionsOrAndroidHub({
           errorCode: resolveAccessFailureErrorCode(access, remote.lastErrorCode.value),
-          failedInstance: targetInstanceId,
+          failedInstance: targetServerDeviceId,
         });
       }
     }
@@ -326,9 +342,9 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     if (activePeerId.value) {
       return;
     }
-    const activeId = getActiveInstanceId();
+    const activeId = getActiveServerDeviceId();
     syncCurrentEndpointToAndroid(code === "grant_missing" ? "unpaired" : "revoked", {
-      instanceId: activeId,
+      serverDeviceId: activeId,
     });
     const current = appRouter.currentRoute.value;
     if (
@@ -350,7 +366,7 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
     void appRouter.replace({
       name: "remote-pair",
       query: {
-        ...(remote.accessMode.value === "lan" ? {} : { [INSTANCE_QUERY_PARAM]: activeId }),
+        ...(remote.accessMode.value === "lan" ? {} : { [DEVICE_QUERY_PARAM]: activeId }),
         ...(redirect ? { redirect } : {}),
       },
     });

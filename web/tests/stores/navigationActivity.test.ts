@@ -273,7 +273,7 @@ it("isolates initialized baseline and unread dots across remote instances after 
   expect(activity.unread.get("shared-room")).toEqual(new Set(["default"]));
 });
 
-it("halts polling immediately on grant_revoked while keeping polling on instance_offline", async () => {
+it("halts polling immediately on grant_revoked while keeping polling on device_offline", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
   enableRemoteMode("pc-home-01");
@@ -285,7 +285,7 @@ it("halts polling immediately on grant_revoked while keeping polling on instance
   fetch
     .mockResolvedValueOnce(summary([head("room", 1)], true))
     .mockRejectedValueOnce(
-      new ApiClientError("Offline", "http_error", { status: 503, code: "instance_offline" }),
+      new ApiClientError("Offline", "http_error", { status: 503, code: "device_offline" }),
     )
     .mockRejectedValueOnce(
       new ApiClientError("Revoked", "http_error", { status: 401, code: "grant_revoked" }),

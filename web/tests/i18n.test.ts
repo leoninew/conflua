@@ -57,7 +57,7 @@ describe("translations", () => {
     expect(i18n.global.t("remoteAccess.source.lan")).toBe("LAN");
     expect(i18n.global.t("remoteAccess.source.gate")).toBe("GATE");
     expect(i18n.global.t("remoteAccess.authTitle")).toBe("Authorization");
-    expect(i18n.global.t("peers.missingInstanceId")).toContain("Settings → Connection");
+    expect(i18n.global.t("peers.missingServerDeviceId")).toContain("Settings → Connection");
     expect(i18n.global.t("remoteAccess.pendingNotice", { device: "iPhone" })).toBe(
       "Pairing request from iPhone",
     );
@@ -76,7 +76,7 @@ describe("translations", () => {
     expect(i18n.global.t("remoteAccess.source.lan")).toBe("局域网");
     expect(i18n.global.t("remoteAccess.source.gate")).toBe("网关");
     expect(i18n.global.t("remoteAccess.authTitle")).toBe("授权管理");
-    expect(i18n.global.t("peers.missingInstanceId")).toContain("「设置 → 连接」");
+    expect(i18n.global.t("peers.missingServerDeviceId")).toContain("「设置 → 连接」");
     expect(i18n.global.t("remoteAccess.pendingNotice", { device: "iPhone" })).toBe(
       "来自 iPhone 的配对请求",
     );

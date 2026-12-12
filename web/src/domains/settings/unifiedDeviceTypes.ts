@@ -38,7 +38,7 @@ export interface UnifiedDeviceRow {
   peer?: RemotePeerTargetView;
   androidDevice?: AndroidShellDeviceItem;
   androidEndpoint?: AndroidShellEndpointItem;
-  instanceId?: string;
+  serverDeviceId?: string;
 }
 
 export type RemovalRequest = { kind: "device"; device: UnifiedDeviceRow };
@@ -53,9 +53,9 @@ export function normalizeEndpointOrigin(raw: string): string {
 export function formatEndpointTitle(
   origin: string,
   mode: DeviceChannelMode,
-  instanceId: string,
+  serverDeviceId: string,
 ): string {
-  return mode === "gate" && instanceId ? `${origin} · ${instanceId}` : origin;
+  return mode === "gate" && serverDeviceId ? `${origin} · ${serverDeviceId}` : origin;
 }
 
 export function peerStatusTone(

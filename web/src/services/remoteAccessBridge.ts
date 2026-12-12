@@ -14,15 +14,15 @@ export type RemoteConnectionStatus =
 export interface RemoteAccessConfigView {
   enabled: boolean;
   gateUrl: string;
-  instanceId: string;
-  hasInstanceSecret: boolean;
+  serverDeviceId: string;
+  hasDeviceSecret: boolean;
   pairingUrl: string | null;
 }
 
 export interface PendingPairingItem {
   accessMode: Exclude<AccessMode, "local">;
   requestId: string;
-  instanceId: string;
+  serverDeviceId: string;
   deviceLabel: string;
   fingerprint: string;
   confirmCode: string;
@@ -33,9 +33,10 @@ export interface PendingPairingItem {
 export interface DeviceGrantItem {
   accessMode: Exclude<AccessMode, "local">;
   grantId: string;
-  instanceId: string;
+  serverDeviceId: string;
   deviceLabel: string;
   fingerprint: string;
+  clientDeviceId: string | null;
   createdAt: string;
   firstUsedAt: string | null;
   lastSeenAt: string | null;
@@ -89,8 +90,8 @@ export interface LanConfigInput {
 
 export interface RemoteAccessConfigInput {
   gateUrl: string;
-  instanceId?: string;
-  instanceSecret?: string;
+  serverDeviceId?: string;
+  deviceSecret?: string;
   enabled?: boolean;
 }
 
@@ -154,8 +155,8 @@ export function parseRemoteAccessSnapshot(value: unknown): RemoteAccessStateSnap
   const statuses = ["disabled", "disconnected", "connecting", "connected", "auth_error", "error"];
   if (
     typeof config.enabled !== "boolean" ||
-    typeof config.hasInstanceSecret !== "boolean" ||
-    !strings(config, ["gateUrl", "instanceId"]) ||
+    typeof config.hasDeviceSecret !== "boolean" ||
+    !strings(config, ["gateUrl", "serverDeviceId"]) ||
     !nullableStrings(config, ["pairingUrl"]) ||
     typeof state.connectionStatus !== "string" ||
     !statuses.includes(state.connectionStatus) ||
@@ -203,7 +204,7 @@ export function parseRemoteAccessSnapshot(value: unknown): RemoteAccessStateSnap
     if (
       !strings(pair, [
         "requestId",
-        "instanceId",
+        "serverDeviceId",
         "deviceLabel",
         "fingerprint",
         "confirmCode",
@@ -220,13 +221,21 @@ export function parseRemoteAccessSnapshot(value: unknown): RemoteAccessStateSnap
   const grants = state.grants.map((item) => {
     const grant = record(item);
     if (
-      !strings(grant, ["grantId", "instanceId", "deviceLabel", "fingerprint", "createdAt"]) ||
-      !nullableStrings(grant, ["firstUsedAt", "lastSeenAt", "revokedAt"]) ||
+      !strings(grant, ["grantId", "serverDeviceId", "deviceLabel", "fingerprint", "createdAt"]) ||
+      !nullableStrings(grant, ["firstUsedAt", "lastSeenAt", "revokedAt", "clientDeviceId"]) ||
       (grant.status !== "active" && grant.status !== "revoked")
     ) {
       throw new Error("Invalid device grant response.");
     }
-    return { ...grant, accessMode: parseAccessMode(grant.accessMode) };
+    const clientDeviceId =
+      typeof grant.clientDeviceId === "string" && grant.clientDeviceId.trim()
+        ? grant.clientDeviceId.trim()
+        : null;
+    return {
+      ...grant,
+      clientDeviceId,
+      accessMode: parseAccessMode(grant.accessMode),
+    };
   });
   return {
     ...state,

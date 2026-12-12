@@ -2,7 +2,7 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 
 import { ApiClientError, describeApiError } from "@/services/api";
-import { getActiveInstanceId } from "@/services/remoteContext";
+import { getActiveServerDeviceId } from "@/services/remoteContext";
 import { fetchMemberModels, updateMemberModel } from "@/services/roomApi";
 import type { SessionModelCatalog } from "@/services/roomApi";
 import { useToastsStore } from "@/stores/toasts";
@@ -25,10 +25,10 @@ export type SessionModelSubscriptionOptions = {
 };
 
 export function sessionModelScopeKey(target: SessionModelTarget): string {
-  const activeInstanceId = getActiveInstanceId();
-  return activeInstanceId
+  const activeServerDeviceId = getActiveServerDeviceId();
+  return activeServerDeviceId
     ? JSON.stringify([
-        activeInstanceId,
+        activeServerDeviceId,
         target.roomId,
         target.channelId,
         target.memberId,

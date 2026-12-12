@@ -4,9 +4,9 @@ const base = {
   config: {
     enabled: false,
     gateUrl: "http://localhost:9082",
-    instanceId: "pc-test",
-    hasInstanceSecret: true,
-    pairingUrl: "http://localhost:9082/remote?instance=pc-test",
+    serverDeviceId: "pc-test",
+    hasDeviceSecret: true,
+    pairingUrl: "http://localhost:9082/remote?device=pc-test",
   },
   connectionStatus: "disconnected",
   lastError: null,
@@ -46,6 +46,41 @@ describe("desktop remote access bridge", () => {
       { ...base, config: {} },
       { ...base, connectionStatus: "mystery" },
       { ...base, grants: [{}] },
+      {
+        ...base,
+        grants: [
+          {
+            accessMode: "gate",
+            grantId: "g-missing-device-id",
+            serverDeviceId: "pc-test",
+            deviceLabel: "phone",
+            fingerprint: "f",
+            createdAt: "2026-12-07T01:00:00Z",
+            firstUsedAt: null,
+            lastSeenAt: null,
+            revokedAt: null,
+            status: "active",
+          },
+        ],
+      },
+      {
+        ...base,
+        grants: [
+          {
+            accessMode: "gate",
+            grantId: "g1",
+            serverDeviceId: "pc-test",
+            deviceLabel: "phone",
+            fingerprint: "f",
+            clientDeviceId: 123,
+            createdAt: "2026-12-07T01:00:00Z",
+            firstUsedAt: null,
+            lastSeenAt: null,
+            revokedAt: null,
+            status: "active",
+          },
+        ],
+      },
       { ...base, lan: { ...lan, addresses: [{}] } },
       { ...base, lan: { ...lan, status: "connected" } },
       { ...base, gateways: "not-an-array" },
@@ -55,7 +90,7 @@ describe("desktop remote access bridge", () => {
         pendingPairings: [
           {
             requestId: "p",
-            instanceId: "pc-test",
+            serverDeviceId: "pc-test",
             deviceLabel: "phone",
             fingerprint: "f",
             confirmCode: "123",
@@ -71,7 +106,7 @@ describe("desktop remote access bridge", () => {
 
   it("preserves LAN addresses and distinguishes independent Gate and LAN grants for one device", async () => {
     const service = await import("@/services/remoteAccessBridge");
-    const device = { instanceId: "pc-test", deviceLabel: "phone", fingerprint: "f" };
+    const device = { serverDeviceId: "pc-test", deviceLabel: "phone", fingerprint: "f" };
     const pair = {
       ...device,
       requestId: "pair",
@@ -82,6 +117,7 @@ describe("desktop remote access bridge", () => {
     const grant = {
       ...device,
       grantId: "gate-id",
+      clientDeviceId: null,
       createdAt: pair.receivedAt,
       firstUsedAt: null,
       lastSeenAt: null,
@@ -99,6 +135,19 @@ describe("desktop remote access bridge", () => {
     expect(parsed.grants.map(({ grantId, accessMode }) => [grantId, accessMode])).toEqual([
       ["gate-id", "gate"],
       ["lan-id", "lan"],
+    ]);
+    expect(parsed.grants.map(({ clientDeviceId }) => clientDeviceId)).toEqual([null, null]);
+
+    const withDeviceId = service.parseRemoteAccessSnapshot({
+      ...base,
+      grants: [
+        { ...grant, clientDeviceId: " and-9f8e7d6c5b4a3210 " },
+        { ...grant, grantId: "lan-id", accessMode: "lan", clientDeviceId: "and-9f8e7d6c5b4a3210" },
+      ],
+    });
+    expect(withDeviceId.grants.map(({ clientDeviceId }) => clientDeviceId)).toEqual([
+      "and-9f8e7d6c5b4a3210",
+      "and-9f8e7d6c5b4a3210",
     ]);
   });
 
@@ -131,7 +180,7 @@ describe("desktop remote access bridge", () => {
     service.initRemoteAccessBridge();
     await vi.waitFor(() => expect(bridge.snapshot.value).toEqual(base));
     const oldRefresh = bridge.refresh();
-    const input = { gateUrl: "http://gate", instanceId: "pc-test", instanceSecret: "secret" };
+    const input = { gateUrl: "http://gate", serverDeviceId: "pc-test", deviceSecret: "secret" };
     await bridge.saveConfig(input);
     resolveOlder(base);
     await oldRefresh;

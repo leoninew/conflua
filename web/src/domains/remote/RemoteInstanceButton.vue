@@ -74,7 +74,7 @@
     const androidDevice = shellInfo.value?.devices?.find(
       (device) =>
         (shellInfo.value?.activeDeviceId && device.id === shellInfo.value.activeDeviceId) ||
-        (remote.instanceId.value && device.instanceId === remote.instanceId.value),
+        (remote.serverDeviceId.value && device.serverDeviceId === remote.serverDeviceId.value),
     );
     if (androidDevice?.label) {
       return androidDevice.label;
@@ -88,7 +88,7 @@
     }
     return resolveGateDeviceLabel({
       knownInstances: remote.knownInstances.value,
-      instanceId: remote.instanceId.value,
+      serverDeviceId: remote.serverDeviceId.value,
       fallback: t("remote.selectInstance"),
     });
   });
@@ -104,9 +104,9 @@
       return t("peers.connectionsTitle");
     }
     if (canSwitchDevice.value) {
-      return `${t("remote.currentInstance", { instanceId: displayLabel.value })} · ${t("peers.switcher")}`;
+      return `${t("remote.currentInstance", { serverDeviceId: displayLabel.value })} · ${t("peers.switcher")}`;
     }
-    return `${t("remote.currentInstance", { instanceId: displayLabel.value })} · ${t("peers.manageHosts")}`;
+    return `${t("remote.currentInstance", { serverDeviceId: displayLabel.value })} · ${t("peers.manageHosts")}`;
   });
 
   function handleAction(): void {

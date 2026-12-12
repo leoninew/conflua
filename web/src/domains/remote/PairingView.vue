@@ -110,6 +110,7 @@
   import AppSpinner from "@/components/AppSpinner.vue";
   import {
     buildAuthorizedTarget,
+    clearSilentAuthFailureCache,
     syncCurrentEndpointToAndroid,
     verifyRemoteAccess,
   } from "@/domains/remote/remoteNavigation";
@@ -123,7 +124,11 @@
     fetchPairingStatus,
     type PairingTicket,
   } from "@/services/pairingApi";
-  import { isValidInstanceId, markAuthorized, useRemoteContext } from "@/services/remoteContext";
+  import {
+    isValidServerDeviceId,
+    markAuthorized,
+    useRemoteContext,
+  } from "@/services/remoteContext";
   import { usePreferencesStore } from "@/stores/preferences";
 
   type PairingPhase =
@@ -146,16 +151,16 @@
   const preferences = usePreferencesStore();
   const isLan = computed(() => remote.accessMode.value === "lan");
 
-  const currentInstanceId = computed(() => {
+  const currentServerDeviceId = computed(() => {
     if (isLan.value) {
-      return remote.instanceId.value;
+      return remote.serverDeviceId.value;
     }
-    const fromQuery = typeof route.query.instance === "string" ? route.query.instance : undefined;
-    return isValidInstanceId(fromQuery) ? fromQuery : remote.instanceId.value;
+    const fromQuery = typeof route.query.device === "string" ? route.query.device : undefined;
+    return isValidServerDeviceId(fromQuery) ? fromQuery : remote.serverDeviceId.value;
   });
 
   const targetDeviceDisplay = computed(
-    () => (isLan.value && remote.lanLabel.value) || currentInstanceId.value || "-",
+    () => (isLan.value && remote.lanLabel.value) || currentServerDeviceId.value || "-",
   );
 
   const phase = ref<PairingPhase>("checking");
@@ -189,20 +194,20 @@
     if (errorNotice.value) {
       return errorNotice.value;
     }
-    const id = currentInstanceId.value ?? "";
+    const id = currentServerDeviceId.value ?? "";
     switch (phase.value) {
       case "revoked":
         return t("remote.revokedNotice");
       case "offline":
-        return t("remote.offlineNotice", { instanceId: id });
+        return t("remote.offlineNotice", { serverDeviceId: id });
       case "rejected":
         return t("remote.rejectedNotice");
       case "expired":
         return t("remote.expiredNotice");
       case "not_found":
-        return t("remote.instanceNotFoundNotice", { instanceId: id });
+        return t("remote.instanceNotFoundNotice", { serverDeviceId: id });
       case "ready":
-        return t("remote.unpairedNotice", { instanceId: id });
+        return t("remote.unpairedNotice", { serverDeviceId: id });
       default:
         return undefined;
     }
@@ -233,12 +238,12 @@
         errorNotice.value = undefined;
         return;
       }
-      if (caught.code === "instance_offline") {
+      if (caught.code === "device_offline") {
         phase.value = "offline";
         errorNotice.value = undefined;
         return;
       }
-      if (caught.code === "instance_not_found") {
+      if (caught.code === "device_not_found") {
         phase.value = "not_found";
         errorNotice.value = undefined;
         return;
@@ -257,8 +262,9 @@
       if (version !== lifecycleVersion || controller.signal.aborted) {
         return;
       }
+      clearSilentAuthFailureCache();
       markAuthorized(id);
-      syncCurrentEndpointToAndroid("authorized", { instanceId: id });
+      syncCurrentEndpointToAndroid("authorized", { serverDeviceId: id });
       await router.replace(buildAuthorizedTarget(id, route.query.redirect));
     } catch (caught) {
       if (version !== lifecycleVersion || controller.signal.aborted) {
@@ -318,8 +324,8 @@
         caught instanceof ApiClientError &&
         caught.kind === "http_error" &&
         (caught.code === "pairing_expired" ||
-          caught.code === "instance_offline" ||
-          caught.code === "instance_not_found")
+          caught.code === "device_offline" ||
+          caught.code === "device_not_found")
       ) {
         ticket.value = undefined;
         applyErrorNotice(caught, "errors.save");
@@ -334,7 +340,7 @@
   }
 
   async function refreshAccess(force = false): Promise<void> {
-    const id = currentInstanceId.value;
+    const id = currentServerDeviceId.value;
     if (!id) {
       await router.replace({ name: "connections" });
       return;
@@ -348,7 +354,7 @@
         phase.value = "revoked";
         return;
       }
-      if (remote.lastErrorCode.value === "instance_not_found") {
+      if (remote.lastErrorCode.value === "device_not_found") {
         phase.value = "not_found";
         return;
       }
@@ -375,7 +381,7 @@
       phase.value = "revoked";
       return;
     }
-    if (access === "not_found" || remote.lastErrorCode.value === "instance_not_found") {
+    if (access === "not_found" || remote.lastErrorCode.value === "device_not_found") {
       phase.value = "not_found";
       return;
     }
@@ -384,7 +390,7 @@
       if (
         access === "error" &&
         remote.lastErrorCode.value &&
-        remote.lastErrorCode.value !== "instance_offline"
+        remote.lastErrorCode.value !== "device_offline"
       ) {
         const key = `errors.${remote.lastErrorCode.value}`;
         const translated = t(key);
@@ -398,7 +404,7 @@
   }
 
   async function startPairing(): Promise<void> {
-    const id = currentInstanceId.value;
+    const id = currentServerDeviceId.value;
     if (!id || submitting.value) {
       return;
     }
@@ -469,7 +475,7 @@
   );
 
   watch(
-    currentInstanceId,
+    currentServerDeviceId,
     () => {
       syncDefaultDeviceLabel();
       void refreshAccess();

@@ -55,14 +55,14 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
     };
   }
 
-  async function probeGateRow(instanceId: string, signal?: AbortSignal): Promise<void> {
-    setLiveStatus(instanceId, "checking");
+  async function probeGateRow(serverDeviceId: string, signal?: AbortSignal): Promise<void> {
+    setLiveStatus(serverDeviceId, "checking");
     try {
-      const result = await checkGateAccess(instanceId, signal);
+      const result = await checkGateAccess(serverDeviceId, signal);
       if (signal?.aborted) {
         return;
       }
-      setLiveStatus(instanceId, result.state === "offline" ? "offline" : "online");
+      setLiveStatus(serverDeviceId, result.state === "offline" ? "offline" : "online");
     } catch (caught) {
       if (signal?.aborted) {
         return;
@@ -72,9 +72,9 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
         caught.kind === "http_error" &&
         (caught.code === "grant_revoked" || caught.code === "grant_missing")
       ) {
-        setLiveStatus(instanceId, "online");
+        setLiveStatus(serverDeviceId, "online");
       } else {
-        setLiveStatus(instanceId, "offline");
+        setLiveStatus(serverDeviceId, "offline");
       }
     }
   }
@@ -100,19 +100,19 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
     probeController = controller;
     if (remote.accessMode.value === "gate") {
       for (const item of remote.knownInstances.value) {
-        void probeGateRow(item.instanceId, controller.signal);
+        void probeGateRow(item.serverDeviceId, controller.signal);
       }
       return;
     }
     if (remote.accessMode.value === "lan") {
-      const lanRowId = remote.instanceId.value || "lan-current";
+      const lanRowId = remote.serverDeviceId.value || "lan-current";
       void probeLanRow(lanRowId, controller.signal);
     }
   }
 
   async function probeRow(device: UnifiedDeviceRow): Promise<void> {
-    if (device.source === "web-gate" && device.instanceId) {
-      await probeGateRow(device.instanceId);
+    if (device.source === "web-gate" && device.serverDeviceId) {
+      await probeGateRow(device.serverDeviceId);
     } else if (device.source === "web-lan") {
       await probeLanRow(device.id);
     }
@@ -122,16 +122,16 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
     const origin = typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
     if (remote.accessMode.value === "gate") {
       return remote.knownInstances.value.map((item) => {
-        const isCurrent = item.instanceId === remote.instanceId.value;
-        const address = origin ? `${origin} · ${item.instanceId}` : item.instanceId;
+        const isCurrent = item.serverDeviceId === remote.serverDeviceId.value;
+        const address = origin ? `${origin} · ${item.serverDeviceId}` : item.serverDeviceId;
         return {
-          id: item.instanceId,
-          label: item.label || item.instanceId,
+          id: item.serverDeviceId,
+          label: item.label || item.serverDeviceId,
           icon: "monitor-cloud",
           isLocalSelf: false,
           channels: [
             {
-              id: `gate:${item.instanceId}`,
+              id: `gate:${item.serverDeviceId}`,
               mode: "gate",
               origin: normalizeEndpointOrigin(origin),
               title: address,
@@ -146,9 +146,9 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
           canRename: true,
           canRemove: true,
           removeDisabled: isCurrent,
-          liveStatus: liveStatuses.value[item.instanceId],
+          liveStatus: liveStatuses.value[item.serverDeviceId],
           source: "web-gate",
-          instanceId: item.instanceId,
+          serverDeviceId: item.serverDeviceId,
         };
       });
     }
@@ -161,7 +161,7 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
 
     return [
       {
-        id: remote.instanceId.value || "lan-current",
+        id: remote.serverDeviceId.value || "lan-current",
         label: lanLabel,
         icon: "monitor-cloud",
         isLocalSelf: false,
@@ -182,24 +182,24 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
         canRename: true,
         canRemove: true,
         removeDisabled: true,
-        liveStatus: liveStatuses.value[remote.instanceId.value || "lan-current"],
+        liveStatus: liveStatuses.value[remote.serverDeviceId.value || "lan-current"],
         source: "web-lan",
       },
     ];
   });
 
   async function switchGateInstance(
-    instanceId: string,
+    serverDeviceId: string,
     label?: string,
-    rowId = instanceId,
+    rowId = serverDeviceId,
     switchOptions?: { fromAdd?: boolean },
   ): Promise<void> {
     switchingDeviceId.value = rowId;
-    const displayName = label?.trim() || instanceId;
+    const displayName = label?.trim() || serverDeviceId;
     try {
       let state: "authorized" | "unpaired" | "revoked" | "offline" | "not_found";
       try {
-        const result = await checkGateAccess(instanceId);
+        const result = await checkGateAccess(serverDeviceId);
         state = result.state;
       } catch (caught) {
         if (caught instanceof ApiClientError && caught.kind === "http_error") {
@@ -207,7 +207,7 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
             state = "revoked";
           } else if (caught.code === "grant_missing") {
             state = "unpaired";
-          } else if (caught.code === "instance_not_found") {
+          } else if (caught.code === "device_not_found") {
             state = "not_found";
           } else {
             state = "offline";
@@ -228,26 +228,26 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
       }
 
       setLiveStatus(rowId, "online");
-      remote.enableRemoteMode(instanceId);
-      remote.selectInstance(instanceId);
+      remote.enableRemoteMode(serverDeviceId);
+      remote.selectInstance(serverDeviceId);
       if (state === "authorized") {
-        markAuthorized(instanceId);
-        syncCurrentEndpointToAndroid("authorized", { mode: "gate", instanceId, label });
+        markAuthorized(serverDeviceId);
+        syncCurrentEndpointToAndroid("authorized", { mode: "gate", serverDeviceId, label });
         if (label) {
-          remote.rememberInstance(instanceId, label);
+          remote.rememberInstance(serverDeviceId, label);
         }
-        await router.push(buildAuthorizedTarget(instanceId));
+        await router.push(buildAuthorizedTarget(serverDeviceId));
       } else {
         if (state === "revoked") {
-          notifyRemoteRevoked("grant_revoked", { instanceId });
-          syncCurrentEndpointToAndroid("revoked", { mode: "gate", instanceId, label });
+          notifyRemoteRevoked("grant_revoked", { serverDeviceId });
+          syncCurrentEndpointToAndroid("revoked", { mode: "gate", serverDeviceId, label });
         } else {
           markUnpaired();
-          syncCurrentEndpointToAndroid("unpaired", { mode: "gate", instanceId, label });
+          syncCurrentEndpointToAndroid("unpaired", { mode: "gate", serverDeviceId, label });
         }
         await router.push({
           name: "remote-pair",
-          query: { instance: instanceId },
+          query: { device: serverDeviceId },
         });
       }
     } finally {
@@ -260,8 +260,8 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
   async function enterCurrentLanDevice(deviceId: string): Promise<void> {
     switchingDeviceId.value = deviceId;
     try {
-      const instanceId = remote.instanceId.value;
-      const access = instanceId ? await verifyRemoteAccess(instanceId) : "unpaired";
+      const serverDeviceId = remote.serverDeviceId.value;
+      const access = serverDeviceId ? await verifyRemoteAccess(serverDeviceId) : "unpaired";
       if (access === "authorized") {
         setLiveStatus(deviceId, "online");
         await router.push({ name: "room" });
@@ -306,8 +306,8 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
 
     if (parsed.mode === "gate") {
       if (remote.accessMode.value === "gate" && normalizedOrigin === currentOrigin) {
-        remote.rememberInstance(parsed.instanceId, label || undefined);
-        await switchGateInstance(parsed.instanceId, label || undefined, parsed.instanceId, {
+        remote.rememberInstance(parsed.serverDeviceId, label || undefined);
+        await switchGateInstance(parsed.serverDeviceId, label || undefined, parsed.serverDeviceId, {
           fromAdd: true,
         });
         return true;
@@ -346,16 +346,16 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
   }
 
   function renameDevice(device: UnifiedDeviceRow, nextLabel: string): void {
-    if (device.source === "web-gate" && device.instanceId) {
-      remote.rememberInstance(device.instanceId, nextLabel);
+    if (device.source === "web-gate" && device.serverDeviceId) {
+      remote.rememberInstance(device.serverDeviceId, nextLabel);
     } else if (device.source === "web-lan") {
       remote.renameLanLabel(nextLabel);
     }
   }
 
   function removeDevice(device: UnifiedDeviceRow): void {
-    if (device.source === "web-gate" && device.instanceId) {
-      remote.forgetInstance(device.instanceId);
+    if (device.source === "web-gate" && device.serverDeviceId) {
+      remote.forgetInstance(device.serverDeviceId);
     }
   }
 

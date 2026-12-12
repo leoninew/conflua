@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { isLanHostname, parseDeviceAddress } from "@/domains/remote/deviceDirectory";
 
 describe("deviceDirectory", () => {
-  it("parses LAN and Gate device addresses and flags bare HTTPS origins as missing_instance_id", () => {
+  it("parses LAN and Gate device addresses and flags bare HTTPS origins as missing_server_device_id", () => {
     expect(parseDeviceAddress("http://192.168.1.20:9082")).toEqual({
       ok: true,
       mode: "lan",
@@ -22,44 +22,44 @@ describe("deviceDirectory", () => {
       origin: "https://studio.local:8443",
       url: "https://studio.local:8443",
     });
-    expect(parseDeviceAddress("https://conflua.preflite.cn/?instance=pc-home-01")).toEqual({
+    expect(parseDeviceAddress("https://conflua.preflite.cn/?device=pc-home-01")).toEqual({
       ok: true,
       mode: "gate",
       origin: "https://conflua.preflite.cn",
-      instanceId: "pc-home-01",
-      url: "https://conflua.preflite.cn/remote/pair?instance=pc-home-01",
+      serverDeviceId: "pc-home-01",
+      url: "https://conflua.preflite.cn/remote/pair?device=pc-home-01",
     });
-    expect(
-      parseDeviceAddress("https://conflua.preflite.cn/remote/pair/?instance=studio_01"),
-    ).toEqual({
+    expect(parseDeviceAddress("https://conflua.preflite.cn/remote/pair/?device=studio_01")).toEqual(
+      {
+        ok: true,
+        mode: "gate",
+        origin: "https://conflua.preflite.cn",
+        serverDeviceId: "studio_01",
+        url: "https://conflua.preflite.cn/remote/pair?device=studio_01",
+      },
+    );
+    expect(parseDeviceAddress("https://conflua.preflite.cn/static/?device=studio_02")).toEqual({
       ok: true,
       mode: "gate",
       origin: "https://conflua.preflite.cn",
-      instanceId: "studio_01",
-      url: "https://conflua.preflite.cn/remote/pair?instance=studio_01",
-    });
-    expect(parseDeviceAddress("https://conflua.preflite.cn/static/?instance=studio_02")).toEqual({
-      ok: true,
-      mode: "gate",
-      origin: "https://conflua.preflite.cn",
-      instanceId: "studio_02",
-      url: "https://conflua.preflite.cn/remote/pair?instance=studio_02",
+      serverDeviceId: "studio_02",
+      url: "https://conflua.preflite.cn/remote/pair?device=studio_02",
     });
 
     expect(parseDeviceAddress("https://conflua.preflite.cn")).toEqual({
       ok: false,
-      reason: "missing_instance_id",
+      reason: "missing_server_device_id",
     });
     expect(parseDeviceAddress("https://conflua.preflite.cn/remote/pair")).toEqual({
       ok: false,
-      reason: "missing_instance_id",
+      reason: "missing_server_device_id",
     });
     expect(parseDeviceAddress("")).toEqual({ ok: false, reason: "empty" });
     expect(parseDeviceAddress("http://public.example.com:9082")).toEqual({
       ok: false,
       reason: "invalid",
     });
-    expect(parseDeviceAddress("http://conflua.preflite.cn/?instance=pc-home-01")).toEqual({
+    expect(parseDeviceAddress("http://conflua.preflite.cn/?device=pc-home-01")).toEqual({
       ok: false,
       reason: "invalid",
     });
@@ -95,7 +95,7 @@ describe("deviceDirectory", () => {
       reason: "invalid",
     });
     expect(
-      parseDeviceAddress("https://gate.example.com/remote/pair?instance=pc-home-01&extra=1"),
+      parseDeviceAddress("https://gate.example.com/remote/pair?device=pc-home-01&extra=1"),
     ).toEqual({
       ok: false,
       reason: "invalid",

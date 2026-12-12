@@ -46,9 +46,9 @@ describe("connectionsError", () => {
       zh.global.t(key, params ?? {});
 
     for (const code of [
-      "invalid_instance_routing",
-      "instance_offline",
-      "instance_not_found",
+      "invalid_device_routing",
+      "device_offline",
+      "device_not_found",
       "upstream_timeout",
       "network_error",
     ]) {
@@ -60,14 +60,14 @@ describe("connectionsError", () => {
     );
 
     const label = resolveFailedGateDeviceLabel("pc-home-01", [
-      { instanceId: "pc-home-01", label: "Studio Mac", lastUsedAt: "2026-12-11T00:00:00Z" },
+      { serverDeviceId: "pc-home-01", label: "Studio Mac", lastUsedAt: "2026-12-11T00:00:00Z" },
     ]);
     expect(label).toBe("Studio Mac");
 
-    expect(formatConnectionErrorBannerText(t, "instance_offline", label)).toBe(
+    expect(formatConnectionErrorBannerText(t, "device_offline", label)).toBe(
       "目标设备 Studio Mac 不可达，请检查网络或地址，",
     );
-    expect(formatConnectionErrorBannerText(t, "instance_not_found", label)).toBe(
+    expect(formatConnectionErrorBannerText(t, "device_not_found", label)).toBe(
       "目标设备 Studio Mac 不可达，请检查网络或地址，",
     );
     expect(formatConnectionErrorBannerText(t, "upstream_timeout", label)).toBe(
@@ -77,10 +77,10 @@ describe("connectionsError", () => {
       "目标设备 Studio Mac 不可达，请检查网络或地址，",
     );
     expect(
-      formatConnectionErrorBannerText(t, "instance_offline", "https://conflua.preflite.cn"),
+      formatConnectionErrorBannerText(t, "device_offline", "https://conflua.preflite.cn"),
     ).toBe("目标设备不可达，请检查网络或地址，");
-    expect(formatConnectionErrorBannerText(t, "invalid_instance_routing", label)).toBe(
-      zh.global.t("errors.invalid_instance_routing"),
+    expect(formatConnectionErrorBannerText(t, "invalid_device_routing", label)).toBe(
+      zh.global.t("errors.invalid_device_routing"),
     );
     expect(buildUnreachableToastMessage(label)).toEqual({
       key: "remote.unreachableToast",
@@ -93,20 +93,22 @@ describe("connectionsError", () => {
 
   it("probes Gate connection retry outcomes cleanly", async () => {
     adapterMock.mockResolvedValueOnce(
-      mockResponse({ state: "authorized", instanceId: "pc-home-01" }),
+      mockResponse({ state: "authorized", serverDeviceId: "pc-home-01" }),
     );
     await expect(probeGateConnectionRetry("pc-home-01")).resolves.toEqual({
       outcome: "authorized",
     });
 
-    adapterMock.mockResolvedValueOnce(mockResponse({ state: "offline", instanceId: "pc-home-01" }));
+    adapterMock.mockResolvedValueOnce(
+      mockResponse({ state: "offline", serverDeviceId: "pc-home-01" }),
+    );
     await expect(probeGateConnectionRetry("pc-home-01")).resolves.toEqual({
       outcome: "failed",
-      errorCode: "instance_offline",
+      errorCode: "device_offline",
     });
 
     const notFoundResp = mockResponse(
-      { code: "instance_not_found", error: "Missing", requestId: "req-404" },
+      { code: "device_not_found", error: "Missing", requestId: "req-404" },
       404,
     );
     adapterMock.mockRejectedValueOnce(
@@ -114,7 +116,7 @@ describe("connectionsError", () => {
     );
     await expect(probeGateConnectionRetry("pc-home-01")).resolves.toEqual({
       outcome: "failed",
-      errorCode: "instance_not_found",
+      errorCode: "device_not_found",
     });
 
     adapterMock.mockRejectedValueOnce(new axios.AxiosError("Network Error", "ERR_NETWORK"));

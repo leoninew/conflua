@@ -315,8 +315,8 @@
     return Boolean(config?.enabled && config.gateUrl === gw.url);
   }
 
-  function buildGateAccessUrl(baseUrl: string, instanceId: string): string {
-    return `${baseUrl.replace(/\/+$/, "")}/remote/pair?instance=${encodeURIComponent(instanceId)}`;
+  function buildGateAccessUrl(baseUrl: string, serverDeviceId: string): string {
+    return `${baseUrl.replace(/\/+$/, "")}/remote/pair?device=${encodeURIComponent(serverDeviceId)}`;
   }
 
   function pcGatewayAccessUrl(gw: RemoteGatewayItem): string | null {
@@ -328,7 +328,7 @@
     if (config.gateUrl.replace(/\/+$/, "") === base && config.pairingUrl) {
       return config.pairingUrl;
     }
-    return config.instanceId ? buildGateAccessUrl(base, config.instanceId) : null;
+    return config.serverDeviceId ? buildGateAccessUrl(base, config.serverDeviceId) : null;
   }
 
   const activeAccessUrl = computed<string | null>(() => {

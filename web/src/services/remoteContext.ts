@@ -5,19 +5,19 @@ import { removeDeviceCacheStorage } from "@/services/cacheStorage";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import type { RemotePeerTargetView } from "@/services/remotePeersApi";
 
-export const INSTANCE_HEADER = "X-Conflua-Instance";
-export const INSTANCE_QUERY_PARAM = "instance";
-export const INSTANCE_ID_PATTERN = /^[a-zA-Z0-9_-]{4,32}$/;
+export const DEVICE_HEADER = "X-Conflua-Device";
+export const DEVICE_QUERY_PARAM = "device";
+export const SERVER_DEVICE_ID_PATTERN = /^[a-zA-Z0-9_-]{4,32}$/;
 
 export const GATE_ERROR_CODES = new Set([
-  "invalid_instance_routing",
+  "invalid_device_routing",
   "grant_missing",
   "grant_revoked",
   "origin_forbidden",
-  "instance_not_found",
+  "device_not_found",
   "pairing_expired",
   "pairing_rate_limited",
-  "instance_offline",
+  "device_offline",
   "upstream_timeout",
 ]);
 
@@ -25,12 +25,12 @@ export type RemoteAuthState = "unknown" | "authorized" | "unpaired" | "revoked" 
 export type RemoteRevocationCode = "grant_revoked" | "grant_missing";
 export type RemoteRevocationTarget = {
   peerId?: string;
-  instanceId?: string;
+  serverDeviceId?: string;
   generation?: number;
 };
 
 export type RemoteInstanceRecord = {
-  instanceId: string;
+  serverDeviceId: string;
   label?: string;
   lastUsedAt: string;
 };
@@ -47,7 +47,7 @@ export const activePeer = readonly(desktopPeer);
 export const activePeerId = computed(() => desktopPeer.value?.targetId);
 const remoteMode = computed(() => accessMode.value !== "local");
 const lanLabel = ref<string>();
-const instanceId = ref<string | undefined>(undefined);
+const serverDeviceId = ref<string | undefined>(undefined);
 const authState = ref<RemoteAuthState>("unknown");
 const lastErrorCode = ref<string | undefined>(undefined);
 const knownInstances = ref<RemoteInstanceRecord[]>([]);
@@ -61,16 +61,16 @@ export function getRemoteSessionGeneration(): number {
   return sessionGeneration;
 }
 
-export function isValidInstanceId(value: unknown): value is string {
-  return typeof value === "string" && INSTANCE_ID_PATTERN.test(value);
+export function isValidServerDeviceId(value: unknown): value is string {
+  return typeof value === "string" && SERVER_DEVICE_ID_PATTERN.test(value);
 }
 
-export function normalizeInstanceId(value: unknown): string | undefined {
+export function normalizeServerDeviceId(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;
   }
   const trimmed = value.trim();
-  return INSTANCE_ID_PATTERN.test(trimmed) ? trimmed : undefined;
+  return SERVER_DEVICE_ID_PATTERN.test(trimmed) ? trimmed : undefined;
 }
 
 export function isDesktopShell(): boolean {
@@ -104,7 +104,7 @@ export function syncActiveDesktopPeer(target: RemotePeerTargetView): boolean {
     current.label === target.label &&
     current.mode === target.mode &&
     current.baseUrl === target.baseUrl &&
-    current.instanceId === target.instanceId &&
+    current.serverDeviceId === target.serverDeviceId &&
     current.grantId === target.grantId &&
     current.hasGrant === target.hasGrant &&
     current.status === target.status &&
@@ -125,7 +125,7 @@ export function syncActiveDesktopPeer(target: RemotePeerTargetView): boolean {
 export function captureRemoteTarget(): RemoteRevocationTarget {
   return {
     peerId: activePeerId.value,
-    instanceId: getActiveInstanceId(),
+    serverDeviceId: getActiveServerDeviceId(),
     generation: sessionGeneration,
   };
 }
@@ -168,7 +168,7 @@ export function isRemoteEntryLocation(
   }
   if (location.search) {
     const params = new URLSearchParams(location.search);
-    if (params.has(INSTANCE_QUERY_PARAM)) {
+    if (params.has(DEVICE_QUERY_PARAM)) {
       return true;
     }
   }
@@ -188,7 +188,7 @@ function normalizeKnownRecord(value: unknown): RemoteInstanceRecord | undefined 
     return undefined;
   }
   const raw = value as Record<string, unknown>;
-  const id = normalizeInstanceId(raw.instanceId);
+  const id = normalizeServerDeviceId(raw.serverDeviceId);
   if (!id) {
     return undefined;
   }
@@ -198,7 +198,7 @@ function normalizeKnownRecord(value: unknown): RemoteInstanceRecord | undefined 
       ? raw.lastUsedAt
       : new Date(0).toISOString();
   return {
-    instanceId: id,
+    serverDeviceId: id,
     ...(label ? { label } : {}),
     lastUsedAt,
   };
@@ -217,8 +217,8 @@ function readKnownInstancesFromStorage(): RemoteInstanceRecord[] {
     const deduped = new Map<string, RemoteInstanceRecord>();
     for (const entry of raw) {
       const normalized = normalizeKnownRecord(entry);
-      if (normalized && !deduped.has(normalized.instanceId)) {
-        deduped.set(normalized.instanceId, normalized);
+      if (normalized && !deduped.has(normalized.serverDeviceId)) {
+        deduped.set(normalized.serverDeviceId, normalized);
       }
     }
     return [...deduped.values()].slice(-MAX_KNOWN_INSTANCES);
@@ -245,7 +245,7 @@ function readCurrentInstanceFromStorage(): string | undefined {
     return undefined;
   }
   try {
-    return normalizeInstanceId(storage.getItem(remoteCacheKey("current-instance")));
+    return normalizeServerDeviceId(storage.getItem(remoteCacheKey("current-instance")));
   } catch {
     return undefined;
   }
@@ -293,15 +293,17 @@ function writeStoredLanLabel(label: string): void {
 }
 
 export function rememberInstance(id: string, label?: string): boolean {
-  const normalized = normalizeInstanceId(id);
+  const normalized = normalizeServerDeviceId(id);
   if (!normalized) {
     return false;
   }
-  const existingIndex = knownInstances.value.findIndex((entry) => entry.instanceId === normalized);
+  const existingIndex = knownInstances.value.findIndex(
+    (entry) => entry.serverDeviceId === normalized,
+  );
   const existing = existingIndex >= 0 ? knownInstances.value[existingIndex] : undefined;
   const trimmedLabel = label?.trim();
   const nextRecord: RemoteInstanceRecord = {
-    instanceId: normalized,
+    serverDeviceId: normalized,
     ...(trimmedLabel ? { label: trimmedLabel } : existing?.label ? { label: existing.label } : {}),
     lastUsedAt: new Date().toISOString(),
   };
@@ -315,15 +317,15 @@ export function rememberInstance(id: string, label?: string): boolean {
 }
 
 export function forgetInstance(id: string): void {
-  const normalized = normalizeInstanceId(id);
+  const normalized = normalizeServerDeviceId(id);
   if (!normalized) {
     return;
   }
-  const next = knownInstances.value.filter((entry) => entry.instanceId !== normalized);
+  const next = knownInstances.value.filter((entry) => entry.serverDeviceId !== normalized);
   knownInstances.value = next;
   writeKnownInstancesToStorage(next);
   removeDeviceCacheStorage({ kind: "instance", id: normalized });
-  if (instanceId.value === normalized) {
+  if (serverDeviceId.value === normalized) {
     selectInstance(undefined);
   }
 }
@@ -332,11 +334,11 @@ export function selectInstance(nextId: string | undefined): boolean {
   if (accessMode.value === "lan") {
     return false;
   }
-  if (nextId !== undefined && !isValidInstanceId(nextId)) {
+  if (nextId !== undefined && !isValidServerDeviceId(nextId)) {
     return false;
   }
-  const previous = instanceId.value;
-  instanceId.value = nextId;
+  const previous = serverDeviceId.value;
+  serverDeviceId.value = nextId;
   writeCurrentInstanceToStorage(nextId);
   if (previous !== nextId) {
     sessionGeneration++;
@@ -353,12 +355,12 @@ export function isRemoteMode(): boolean {
   return remoteMode.value && !isDesktopShell();
 }
 
-export function getActiveInstanceId(): string | undefined {
-  return isRemoteMode() ? instanceId.value : undefined;
+export function getActiveServerDeviceId(): string | undefined {
+  return isRemoteMode() ? serverDeviceId.value : undefined;
 }
 
-export function getGateInstanceId(): string | undefined {
-  return accessMode.value === "gate" ? getActiveInstanceId() : undefined;
+export function getGateServerDeviceId(): string | undefined {
+  return accessMode.value === "gate" ? getActiveServerDeviceId() : undefined;
 }
 
 export function enableLanMode(id: string, label?: string): void {
@@ -367,7 +369,7 @@ export function enableLanMode(id: string, label?: string): void {
   }
   selectDesktopPeer(undefined);
   accessMode.value = "lan";
-  instanceId.value = id;
+  serverDeviceId.value = id;
   lanLabel.value = readStoredLanLabel() || label;
   sessionGeneration++;
   authState.value = "unknown";
@@ -384,10 +386,10 @@ export function renameLanLabel(label: string): boolean {
 }
 
 export function isRemoteAuthorized(): boolean {
-  return isRemoteMode() && Boolean(instanceId.value) && authState.value === "authorized";
+  return isRemoteMode() && Boolean(serverDeviceId.value) && authState.value === "authorized";
 }
 
-export function enableRemoteMode(preferredInstanceId?: string): void {
+export function enableRemoteMode(preferredServerDeviceId?: string): void {
   if (isDesktopShell() || accessMode.value === "lan") {
     return;
   }
@@ -396,12 +398,12 @@ export function enableRemoteMode(preferredInstanceId?: string): void {
   }
   selectDesktopPeer(undefined);
   accessMode.value = "gate";
-  if (preferredInstanceId && isValidInstanceId(preferredInstanceId)) {
-    selectInstance(preferredInstanceId);
-  } else if (!instanceId.value) {
+  if (preferredServerDeviceId && isValidServerDeviceId(preferredServerDeviceId)) {
+    selectInstance(preferredServerDeviceId);
+  } else if (!serverDeviceId.value) {
     const stored = readCurrentInstanceFromStorage();
     if (stored) {
-      instanceId.value = stored;
+      serverDeviceId.value = stored;
       for (const listener of instanceChangeListeners) {
         listener(stored, undefined);
       }
@@ -421,12 +423,14 @@ export function setGateAvailable(available: boolean): void {
   }
 }
 
-export function markAuthorized(targetInstanceId?: string, label?: string): void {
+export function markAuthorized(targetServerDeviceId?: string, label?: string): void {
   if (accessMode.value !== "lan") {
     const resolvedId =
-      targetInstanceId && isValidInstanceId(targetInstanceId) ? targetInstanceId : instanceId.value;
+      targetServerDeviceId && isValidServerDeviceId(targetServerDeviceId)
+        ? targetServerDeviceId
+        : serverDeviceId.value;
     if (resolvedId) {
-      if (instanceId.value !== resolvedId) {
+      if (serverDeviceId.value !== resolvedId) {
         selectInstance(resolvedId);
       }
       rememberInstance(resolvedId, label);
@@ -441,7 +445,7 @@ export function markUnpaired(errorCode?: string): void {
   lastErrorCode.value = errorCode;
 }
 
-export function markOffline(errorCode = "instance_offline"): void {
+export function markOffline(errorCode = "device_offline"): void {
   authState.value = "offline";
   lastErrorCode.value = errorCode;
 }
@@ -468,7 +472,7 @@ export function notifyRemoteRevoked(
   if (!isRemoteMode()) {
     return false;
   }
-  if (target?.instanceId !== undefined && target.instanceId !== instanceId.value) {
+  if (target?.serverDeviceId !== undefined && target.serverDeviceId !== serverDeviceId.value) {
     return false;
   }
   if (target?.generation !== undefined && target.generation !== sessionGeneration) {
@@ -507,9 +511,9 @@ export function isRemoteRevocationError(
 }
 
 export function appendRemoteInstanceQuery(url: URL): URL {
-  const activeId = getGateInstanceId();
+  const activeId = getGateServerDeviceId();
   if (activeId) {
-    url.searchParams.set(INSTANCE_QUERY_PARAM, activeId);
+    url.searchParams.set(DEVICE_QUERY_PARAM, activeId);
   }
   return url;
 }
@@ -526,7 +530,7 @@ export function resolveTargetWsUrl(url: URL): URL {
 }
 
 export function resolveRemoteApiUrl(rawUrl: string): string {
-  const activeId = getGateInstanceId();
+  const activeId = getGateServerDeviceId();
   if ((!activeId && !activePeerId.value) || !rawUrl) {
     return rawUrl;
   }
@@ -561,7 +565,7 @@ export function initializeRemoteContextFromLocation(
 ): void {
   if (isDesktopShell()) {
     accessMode.value = "local";
-    instanceId.value = undefined;
+    serverDeviceId.value = undefined;
     authState.value = "unknown";
     lastErrorCode.value = undefined;
     knownInstances.value = [];
@@ -574,20 +578,20 @@ export function initializeRemoteContextFromLocation(
   }
   accessMode.value = "gate";
   const params = new URLSearchParams(location?.search ?? "");
-  const queryId = normalizeInstanceId(params.get(INSTANCE_QUERY_PARAM));
+  const queryId = normalizeServerDeviceId(params.get(DEVICE_QUERY_PARAM));
   if (queryId) {
     selectInstance(queryId);
     return;
   }
-  if (params.has(INSTANCE_QUERY_PARAM)) {
-    lastErrorCode.value = "invalid_instance_routing";
+  if (params.has(DEVICE_QUERY_PARAM)) {
+    lastErrorCode.value = "invalid_device_routing";
     return;
   }
   const stored = readCurrentInstanceFromStorage();
   if (stored && !isRemotePath(location?.pathname ?? "")) {
-    instanceId.value = stored;
+    serverDeviceId.value = stored;
   } else if (stored && location?.pathname?.includes("/remote/pair")) {
-    instanceId.value = stored;
+    serverDeviceId.value = stored;
   }
 }
 
@@ -595,7 +599,7 @@ export function resetRemoteContextForTest(): void {
   desktopPeer.value = undefined;
   accessMode.value = "local";
   lanLabel.value = undefined;
-  instanceId.value = undefined;
+  serverDeviceId.value = undefined;
   authState.value = "unknown";
   lastErrorCode.value = undefined;
   knownInstances.value = [];
@@ -610,7 +614,7 @@ export function useRemoteContext() {
     accessMode: readonly(accessMode),
     lanLabel: readonly(lanLabel),
     remoteMode: readonly(remoteMode),
-    instanceId: readonly(instanceId),
+    serverDeviceId: readonly(serverDeviceId),
     authState: readonly(authState),
     lastErrorCode: readonly(lastErrorCode),
     knownInstances: readonly(knownInstances),

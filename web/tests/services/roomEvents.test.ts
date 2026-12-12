@@ -41,7 +41,7 @@ class FakeWebSocket {
 }
 
 class FakeWindow extends EventTarget {
-  location = { href: "https://gate.example/channel/ch-1?instance=pc-home-01" };
+  location = { href: "https://gate.example/channel/ch-1?device=pc-home-01" };
   localStorage = {
     getItem: () => null,
     setItem: () => {},
@@ -76,7 +76,7 @@ describe("roomEvents remote mode & revocation", () => {
     vi.resetAllMocks();
   });
 
-  it("connects directly with the supplied cursor and only adds ?instance= in remote mode", async () => {
+  it("connects directly with the supplied cursor and only adds ?device= in remote mode", async () => {
     const stopLocal = subscribeRoomEvents("room-1", 5, async () => {}, undefined, "ch-1");
     await vi.advanceTimersByTimeAsync(0);
     expect(FakeWebSocket.instances[0].url.toString()).toBe(
@@ -88,7 +88,7 @@ describe("roomEvents remote mode & revocation", () => {
     const stopRemote = subscribeRoomEvents("room-1", 5, async () => {}, undefined, "ch-1");
     await vi.advanceTimersByTimeAsync(0);
     expect(FakeWebSocket.instances[1].url.toString()).toBe(
-      "wss://gate.example/api/channel/ch-1/event/stream?after_event_id=5&instance=pc-home-01",
+      "wss://gate.example/api/channel/ch-1/event/stream?after_event_id=5&device=pc-home-01",
     );
     expect(fetchRoomEvents).not.toHaveBeenCalled();
     stopRemote();
@@ -104,7 +104,7 @@ describe("roomEvents remote mode & revocation", () => {
     const fetch = vi
       .mocked(fetchRoomEvents)
       .mockRejectedValueOnce(
-        new ApiClientError("Offline", "http_error", { status: 503, code: "instance_offline" }),
+        new ApiClientError("Offline", "http_error", { status: 503, code: "device_offline" }),
       )
       .mockResolvedValueOnce(backfill)
       .mockResolvedValueOnce(lastPage);
@@ -126,7 +126,7 @@ describe("roomEvents remote mode & revocation", () => {
     expect(fetch.mock.calls.map(([, cursor]) => cursor)).toEqual([4, 4, 6]);
     expect(apply.mock.calls).toEqual([[firstPage], [backfill], [lastPage]]);
     expect(FakeWebSocket.instances[1].url.toString()).toBe(
-      "wss://gate.example/api/channel/ch-1/event/stream?after_event_id=8&instance=pc-home-01",
+      "wss://gate.example/api/channel/ch-1/event/stream?after_event_id=8&device=pc-home-01",
     );
     stop();
     unsubscribe();
@@ -189,7 +189,7 @@ describe("roomEvents remote mode & revocation", () => {
         );
         expect(activePeer.value?.status).toBe("revoked");
       }
-      expect(FakeWebSocket.instances[0].url.searchParams.has("instance")).toBe(mode === "gate");
+      expect(FakeWebSocket.instances[0].url.searchParams.has("device")).toBe(mode === "gate");
 
       expect(revokedCodes).toEqual(["grant_revoked"]);
       expect(statuses).not.toContain("reconnecting");

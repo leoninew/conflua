@@ -28,7 +28,7 @@ it("uses loopback management endpoints and projects only public target fields", 
   const target = { ...view, unexpectedPrivateField: "must not reach reactive state" };
   const ticket = {
     requestId: "id/1",
-    instanceId: "studio",
+    serverDeviceId: "studio",
     status: "pending",
     confirmCode: "000012",
     expiresAt: "2099-01-01",

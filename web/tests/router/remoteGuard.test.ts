@@ -143,10 +143,10 @@ describe("remote router guard", () => {
     "locks the LAN host on direct entry at %s and redirects without Gate routing",
     async (entry) => {
       initializeRemoteContextFromLocation({ pathname: entry, search: "" });
-      const gate = mockResponse({ instanceId: "pc-gate-01", state: "authorized" });
+      const gate = mockResponse({ serverDeviceId: "pc-gate-01", state: "authorized" });
       const lan = mockResponse({
         mode: "lan",
-        instanceId: "pc-home-01",
+        serverDeviceId: "pc-home-01",
         state: "unpaired",
         label: "Office",
       });
@@ -156,7 +156,7 @@ describe("remote router guard", () => {
       const appRouter = createAppRouter(createMemoryHistory());
       await appRouter.push(entry);
       expect(appRouter.currentRoute.value.name).toBe("remote-pair");
-      expect(appRouter.currentRoute.value.query.instance).toBeUndefined();
+      expect(appRouter.currentRoute.value.query.device).toBeUndefined();
       expect(useRemoteContext().accessMode.value).toBe("lan");
       expect(useRemoteContext().lanLabel.value).toBe("Office");
       expect(window.localStorage.length).toBe(0);
@@ -168,9 +168,9 @@ describe("remote router guard", () => {
       expect(appRouter.currentRoute.value.query).toEqual({
         redirect: "/channel/c1?tab=messages#unread",
       });
-      await appRouter.push("/remote?instance=other");
+      await appRouter.push("/remote?device=other");
       expect(appRouter.currentRoute.value.fullPath).toBe("/remote/pair");
-      expect(useRemoteContext().instanceId.value).toBe("pc-home-01");
+      expect(useRemoteContext().serverDeviceId.value).toBe("pc-home-01");
       expect(adapterMock).toHaveBeenCalledTimes(2);
     },
   );
@@ -186,7 +186,7 @@ describe("remote router guard", () => {
           });
         });
       }
-      return mockResponse({ mode: "lan", instanceId: "pc-home-01", state: "unpaired" });
+      return mockResponse({ mode: "lan", serverDeviceId: "pc-home-01", state: "unpaired" });
     });
     const appRouter = createAppRouter(createMemoryHistory());
     const navigation = appRouter.push("/");
@@ -197,41 +197,46 @@ describe("remote router guard", () => {
 
   it("auto-detects a Gate on a plain entry after the LAN probe misses", async () => {
     adapterMock
-      .mockResolvedValueOnce(mockResponse({ state: "authorized", instanceId: "pc-home-01" }))
+      .mockResolvedValueOnce(mockResponse({ state: "authorized", serverDeviceId: "pc-home-01" }))
       .mockResolvedValueOnce(mockResponse({}, 200));
     const appRouter = createAppRouter(createMemoryHistory());
     await appRouter.push("/room/r1");
-    expect(appRouter.currentRoute.value.fullPath).toBe("/room/r1?instance=pc-home-01");
+    expect(appRouter.currentRoute.value.fullPath).toBe("/room/r1?device=pc-home-01");
     expect(useRemoteContext().accessMode.value).toBe("gate");
   });
 
   it("redirects /preferences back to room in remote Gate and LAN modes", async () => {
-    // 1) Gate mode redirects /preferences to room with instance query
+    // 1) Gate mode redirects /preferences to room with device query
     adapterMock
-      .mockResolvedValueOnce(mockResponse({ state: "authorized", instanceId: "pc-home-01" }))
+      .mockResolvedValueOnce(mockResponse({ state: "authorized", serverDeviceId: "pc-home-01" }))
       .mockResolvedValueOnce(mockResponse({}, 200));
     const gateRouter = createAppRouter(createMemoryHistory());
-    await gateRouter.push("/preferences?instance=pc-home-01");
+    await gateRouter.push("/preferences?device=pc-home-01");
     expect(gateRouter.currentRoute.value.name).toBe("room");
-    expect(gateRouter.currentRoute.value.query.instance).toBe("pc-home-01");
+    expect(gateRouter.currentRoute.value.query.device).toBe("pc-home-01");
 
     await gateRouter.push("/preferences");
     expect(gateRouter.currentRoute.value.name).toBe("room");
-    expect(gateRouter.currentRoute.value.query.instance).toBe("pc-home-01");
+    expect(gateRouter.currentRoute.value.query.device).toBe("pc-home-01");
 
-    // 2) LAN mode redirects /preferences to room without instance query
+    // 2) LAN mode redirects /preferences to room without device query
     resetRemoteContextForTest();
     resetRemoteProbeForTest();
     adapterMock.mockReset();
     adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
       config.url === "/lan/access"
-        ? mockResponse({ mode: "lan", instanceId: "pc-lan-01", state: "authorized", label: "Desk" })
+        ? mockResponse({
+            mode: "lan",
+            serverDeviceId: "pc-lan-01",
+            state: "authorized",
+            label: "Desk",
+          })
         : mockResponse({}, 404),
     );
     const lanRouter = createAppRouter(createMemoryHistory());
     await lanRouter.push("/preferences");
     expect(lanRouter.currentRoute.value.name).toBe("room");
-    expect(lanRouter.currentRoute.value.query.instance).toBeUndefined();
+    expect(lanRouter.currentRoute.value.query.device).toBeUndefined();
   });
 
   it("blocks /preferences on mobile clients even in local web mode while allowing /client-settings", async () => {
@@ -272,63 +277,63 @@ describe("remote router guard", () => {
     expect(androidRouter.currentRoute.value.name).toBe("client-settings");
   });
 
-  it("checks /gate/access on deep links, routes unpaired to /remote/pair, and preserves ?instance=", async () => {
+  it("checks /gate/access on deep links, routes unpaired to /remote/pair, and preserves ?device=", async () => {
     adapterMock
-      .mockResolvedValueOnce(mockResponse({ state: "unpaired", instanceId: "pc-home-01" }))
-      .mockResolvedValueOnce(mockResponse({ state: "authorized", instanceId: "pc-home-01" }));
+      .mockResolvedValueOnce(mockResponse({ state: "unpaired", serverDeviceId: "pc-home-01" }))
+      .mockResolvedValueOnce(mockResponse({ state: "authorized", serverDeviceId: "pc-home-01" }));
 
     const appRouter = createAppRouter(createMemoryHistory());
-    await appRouter.push("/channel/0SD1234567890?instance=pc-home-01");
+    await appRouter.push("/channel/0SD1234567890?device=pc-home-01");
 
     expect(appRouter.currentRoute.value.name).toBe("remote-pair");
     expect(appRouter.currentRoute.value.query).toEqual({
-      instance: "pc-home-01",
-      redirect: "/channel/0SD1234567890?instance=pc-home-01",
+      device: "pc-home-01",
+      redirect: "/channel/0SD1234567890?device=pc-home-01",
     });
     expect(useRemoteContext().knownInstances.value).toEqual([]);
 
-    await appRouter.push("/room/r1?instance=pc-home-01");
+    await appRouter.push("/room/r1?device=pc-home-01");
     expect(appRouter.currentRoute.value.name).toBe("room-entry");
-    expect(appRouter.currentRoute.value.query.instance).toBe("pc-home-01");
-    expect(useRemoteContext().knownInstances.value.map((item) => item.instanceId)).toEqual([
+    expect(appRouter.currentRoute.value.query.device).toBe("pc-home-01");
+    expect(useRemoteContext().knownInstances.value.map((item) => item.serverDeviceId)).toEqual([
       "pc-home-01",
     ]);
 
-    // Subsequent internal navigation without explicit ?instance= keeps active instance in URL
+    // Subsequent internal navigation without explicit ?device= keeps active device in URL
     await appRouter.push("/channel/c2");
     expect(appRouter.currentRoute.value.name).toBe("channel");
-    expect(appRouter.currentRoute.value.query.instance).toBe("pc-home-01");
+    expect(appRouter.currentRoute.value.query.device).toBe("pc-home-01");
   });
 
-  it("rejects invalid instance query IDs to /connections and resets stores when switching instances", async () => {
+  it("rejects invalid device query IDs to /connections and resets stores when switching instances", async () => {
     const appRouter = createAppRouter(createMemoryHistory());
 
-    await appRouter.push("/?instance=bad!");
+    await appRouter.push("/?device=bad!");
     expect(appRouter.currentRoute.value.name).toBe("connections");
-    expect(appRouter.currentRoute.value.query.error).toBe("invalid_instance_routing");
+    expect(appRouter.currentRoute.value.query.error).toBe("invalid_device_routing");
 
     adapterMock
-      .mockResolvedValueOnce(mockResponse({ state: "authorized", instanceId: "pc-home-01" }))
-      .mockResolvedValueOnce(mockResponse({ state: "authorized", instanceId: "pc-work-02" }));
+      .mockResolvedValueOnce(mockResponse({ state: "authorized", serverDeviceId: "pc-home-01" }))
+      .mockResolvedValueOnce(mockResponse({ state: "authorized", serverDeviceId: "pc-work-02" }));
 
-    await appRouter.push("/?instance=pc-home-01");
+    await appRouter.push("/?device=pc-home-01");
     const rooms = useRoomsStore();
     rooms.rooms = [
       { id: "r-home", name: "Home", workspacePath: "/h", rawWorkspacePath: "/h", description: "" },
     ];
 
-    await appRouter.push("/?instance=pc-work-02");
-    expect(appRouter.currentRoute.value.query.instance).toBe("pc-work-02");
+    await appRouter.push("/?device=pc-work-02");
+    expect(appRouter.currentRoute.value.query.device).toBe("pc-work-02");
     expect(rooms.rooms).toEqual([]);
   });
 
   it("redirects active workbench back to /remote/pair when grant is revoked", async () => {
     enableRemoteMode("pc-home-01");
     adapterMock.mockResolvedValueOnce(
-      mockResponse({ state: "authorized", instanceId: "pc-home-01" }),
+      mockResponse({ state: "authorized", serverDeviceId: "pc-home-01" }),
     );
     const appRouter = createAppRouter(createMemoryHistory());
-    await appRouter.push("/channel/0SD1234567890?instance=pc-home-01");
+    await appRouter.push("/channel/0SD1234567890?device=pc-home-01");
     expect(appRouter.currentRoute.value.name).toBe("channel");
 
     notifyRemoteRevoked("grant_revoked");
@@ -336,9 +341,9 @@ describe("remote router guard", () => {
       expect(appRouter.currentRoute.value.name).toBe("remote-pair");
     });
 
-    expect(appRouter.currentRoute.value.query.instance).toBe("pc-home-01");
+    expect(appRouter.currentRoute.value.query.device).toBe("pc-home-01");
     expect(appRouter.currentRoute.value.query.redirect).toBe(
-      "/channel/0SD1234567890?instance=pc-home-01",
+      "/channel/0SD1234567890?device=pc-home-01",
     );
     expect(axios.AxiosHeaders).toBeDefined();
   });
@@ -346,7 +351,9 @@ describe("remote router guard", () => {
   it("allows /connections in unpaired Gate, empty-instance Gate, unpaired LAN, and stays on revocation", async () => {
     // 1) Unpaired Gate instance can still open /connections without being bounced to /remote/pair
     enableRemoteMode("pc-offline-01");
-    adapterMock.mockResolvedValue(mockResponse({ state: "offline", instanceId: "pc-offline-01" }));
+    adapterMock.mockResolvedValue(
+      mockResponse({ state: "offline", serverDeviceId: "pc-offline-01" }),
+    );
     const gateRouter = createAppRouter(createMemoryHistory());
     await gateRouter.push("/connections");
     expect(gateRouter.currentRoute.value.name).toBe("connections");
@@ -373,7 +380,12 @@ describe("remote router guard", () => {
     adapterMock.mockReset();
     adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
       config.url === "/lan/access"
-        ? mockResponse({ mode: "lan", instanceId: "pc-lan-01", state: "unpaired", label: "Desk" })
+        ? mockResponse({
+            mode: "lan",
+            serverDeviceId: "pc-lan-01",
+            state: "unpaired",
+            label: "Desk",
+          })
         : mockResponse({}, 404),
     );
     const lanRouter = createAppRouter(createMemoryHistory());
@@ -384,7 +396,9 @@ describe("remote router guard", () => {
   it("allows /client-settings in unpaired/empty/authorized Gate and LAN modes and stays on revocation", async () => {
     // 1) Unpaired Gate instance can open /client-settings and stay when revoked
     enableRemoteMode("pc-offline-01");
-    adapterMock.mockResolvedValue(mockResponse({ state: "offline", instanceId: "pc-offline-01" }));
+    adapterMock.mockResolvedValue(
+      mockResponse({ state: "offline", serverDeviceId: "pc-offline-01" }),
+    );
     const gateRouter = createAppRouter(createMemoryHistory());
     await gateRouter.push("/client-settings");
     expect(gateRouter.currentRoute.value.name).toBe("client-settings");
@@ -404,15 +418,15 @@ describe("remote router guard", () => {
     await emptyGateRouter.push("/client-settings");
     expect(emptyGateRouter.currentRoute.value.name).toBe("client-settings");
 
-    // 3) Authorized Gate with ?instance= can open /client-settings directly
+    // 3) Authorized Gate with ?device= can open /client-settings directly
     resetRemoteContextForTest();
     resetRemoteProbeForTest();
     adapterMock.mockReset();
     adapterMock
-      .mockResolvedValueOnce(mockResponse({ state: "authorized", instanceId: "pc-home-01" }))
+      .mockResolvedValueOnce(mockResponse({ state: "authorized", serverDeviceId: "pc-home-01" }))
       .mockResolvedValueOnce(mockResponse({}, 200));
     const authGateRouter = createAppRouter(createMemoryHistory());
-    await authGateRouter.push("/client-settings?instance=pc-home-01");
+    await authGateRouter.push("/client-settings?device=pc-home-01");
     expect(authGateRouter.currentRoute.value.name).toBe("client-settings");
 
     // 4) Unpaired LAN can open /client-settings directly
@@ -421,7 +435,12 @@ describe("remote router guard", () => {
     adapterMock.mockReset();
     adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
       config.url === "/lan/access"
-        ? mockResponse({ mode: "lan", instanceId: "pc-lan-01", state: "unpaired", label: "Desk" })
+        ? mockResponse({
+            mode: "lan",
+            serverDeviceId: "pc-lan-01",
+            state: "unpaired",
+            label: "Desk",
+          })
         : mockResponse({}, 404),
     );
     const lanRouter = createAppRouter(createMemoryHistory());
@@ -441,7 +460,7 @@ describe("remote router guard", () => {
     });
     adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
       config.url === "/gate/access"
-        ? mockResponse({ state: "authorized", instanceId: "pc-home-01" })
+        ? mockResponse({ state: "authorized", serverDeviceId: "pc-home-01" })
         : mockResponse({}, 200),
     );
 
@@ -455,7 +474,12 @@ describe("remote router guard", () => {
     resetRemoteProbeForTest();
     adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
       config.url === "/lan/access"
-        ? mockResponse({ mode: "lan", instanceId: "pc-lan-01", state: "authorized", label: "Desk" })
+        ? mockResponse({
+            mode: "lan",
+            serverDeviceId: "pc-lan-01",
+            state: "authorized",
+            label: "Desk",
+          })
         : mockResponse({}, 404),
     );
     const coldLanRouter = createAppRouter(createMemoryHistory());
@@ -473,7 +497,7 @@ describe("remote router guard", () => {
     });
     adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
       config.url === "/gate/access"
-        ? mockResponse({ state: "authorized", instanceId: "pc-home-01" })
+        ? mockResponse({ state: "authorized", serverDeviceId: "pc-home-01" })
         : mockResponse({}, 200),
     );
 
@@ -481,27 +505,27 @@ describe("remote router guard", () => {
     await appRouter.push("/");
     expect(appRouter.currentRoute.value.name).toBe("room");
 
-    // Explicit ?instance= deep link on a fresh mobile session is preserved
+    // Explicit ?device= deep link on a fresh mobile session is preserved
     const freshSession = memoryStorage();
     vi.stubGlobal("window", {
       localStorage: memoryStorage(),
       sessionStorage: freshSession,
-      location: { pathname: "/", search: "?instance=pc-home-01" },
+      location: { pathname: "/", search: "?device=pc-home-01" },
       matchMedia: (query: string) => ({ matches: query.includes("720px") }),
     });
     resetRemoteContextForTest();
     resetRemoteProbeForTest();
     const deepLinkRouter = createAppRouter(createMemoryHistory());
-    await deepLinkRouter.push("/?instance=pc-home-01");
+    await deepLinkRouter.push("/?device=pc-home-01");
     expect(deepLinkRouter.currentRoute.value.name).toBe("room");
-    expect(deepLinkRouter.currentRoute.value.query.instance).toBe("pc-home-01");
+    expect(deepLinkRouter.currentRoute.value.query.device).toBe("pc-home-01");
   });
 
   it("redirects empty-instance Gate entry and legacy /remote path to /connections", async () => {
     adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) => {
       if (config.url === "/gate/access") {
         const response = mockResponse(
-          { code: "invalid_instance_routing", error: "Missing instance", requestId: "req-1" },
+          { code: "invalid_device_routing", error: "Missing device", requestId: "req-1" },
           400,
         );
         throw new axios.AxiosError("Bad Request", undefined, config, undefined, {
@@ -515,11 +539,11 @@ describe("remote router guard", () => {
     await firstLaunchRouter.push("/");
     expect(firstLaunchRouter.currentRoute.value.name).toBe("connections");
 
-    await firstLaunchRouter.push("/remote?error=invalid_instance_routing");
+    await firstLaunchRouter.push("/remote?error=invalid_device_routing");
     expect(firstLaunchRouter.currentRoute.value.name).toBe("connections");
-    expect(firstLaunchRouter.currentRoute.value.query.error).toBe("invalid_instance_routing");
+    expect(firstLaunchRouter.currentRoute.value.query.error).toBe("invalid_device_routing");
 
-    await firstLaunchRouter.push("/remote?instance=pc-home-01");
+    await firstLaunchRouter.push("/remote?device=pc-home-01");
     expect(firstLaunchRouter.currentRoute.value.name).toBe("connections");
   });
 
@@ -553,14 +577,14 @@ describe("remote router guard", () => {
     });
     adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
       config.url === "/gate/access"
-        ? mockResponse({ state: "authorized", instanceId: "pc-home-01" })
+        ? mockResponse({ state: "authorized", serverDeviceId: "pc-home-01" })
         : mockResponse({}, 200),
     );
     const emptyV4Router = createAppRouter(createMemoryHistory());
     await emptyV4Router.push("/");
     expect(emptyV4Router.currentRoute.value.name).toBe("connections");
 
-    // 2) Explicit ?instance= on Android V4 enters workspace directly and syncs authState
+    // 2) Explicit ?device= on Android V4 enters workspace directly and syncs authState
     resetRemoteContextForTest();
     resetRemoteProbeForTest();
     syncDeviceEndpointState.mockClear();
@@ -570,7 +594,7 @@ describe("remote router guard", () => {
       location: {
         origin: "https://conflua.preflite.cn",
         pathname: "/",
-        search: "?instance=pc-home-01",
+        search: "?device=pc-home-01",
       },
       __confluaAndroidShell: {
         ...v4ShellBase,
@@ -581,7 +605,7 @@ describe("remote router guard", () => {
             devices: [
               {
                 id: "dev-1",
-                instanceId: "pc-home-01",
+                serverDeviceId: "pc-home-01",
                 label: "Home PC",
                 labelCustomized: true,
                 lastUsedAt: 1,
@@ -590,7 +614,7 @@ describe("remote router guard", () => {
                     id: "ep-1",
                     mode: "gate",
                     origin: "https://conflua.preflite.cn",
-                    instanceId: "pc-home-01",
+                    serverDeviceId: "pc-home-01",
                     lastUsedAt: 1,
                     authState: "unknown",
                   },
@@ -602,7 +626,7 @@ describe("remote router guard", () => {
       },
     });
     const directV4Router = createAppRouter(createMemoryHistory());
-    await directV4Router.push("/?instance=pc-home-01");
+    await directV4Router.push("/?device=pc-home-01");
     expect(directV4Router.currentRoute.value.name).toBe("room");
     expect(syncDeviceEndpointState).toHaveBeenCalledWith(
       "gate",
@@ -635,7 +659,11 @@ describe("remote router guard", () => {
     upgradingStorage.setItem(
       "conflua:remote:instances",
       JSON.stringify([
-        { instanceId: "pc-upgraded-01", label: "Upgraded PC", lastUsedAt: "2026-12-11T00:00:00Z" },
+        {
+          serverDeviceId: "pc-upgraded-01",
+          label: "Upgraded PC",
+          lastUsedAt: "2026-12-11T00:00:00Z",
+        },
       ]),
     );
     upgradingStorage.setItem("conflua:remote:current-instance", "pc-upgraded-01");
@@ -648,18 +676,25 @@ describe("remote router guard", () => {
         syncDeviceEndpointState: (
           mode: string,
           origin: string,
-          instanceId: string,
+          serverDeviceId: string,
           label: string,
           authState: string,
         ) => {
           migratedDevices.push({
-            id: `dev:${instanceId}`,
-            instanceId,
-            label: label || instanceId,
+            id: `dev:${serverDeviceId}`,
+            serverDeviceId,
+            label: label || serverDeviceId,
             labelCustomized: Boolean(label),
             lastUsedAt: 1,
             endpoints: [
-              { id: `ep:${instanceId}`, mode, origin, instanceId, lastUsedAt: 1, authState },
+              {
+                id: `ep:${serverDeviceId}`,
+                mode,
+                origin,
+                serverDeviceId,
+                lastUsedAt: 1,
+                authState,
+              },
             ],
           });
           return JSON.stringify({ ok: true });
@@ -677,7 +712,7 @@ describe("remote router guard", () => {
     useRemoteContext().rememberInstance("pc-upgraded-01", "Upgraded PC");
     adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) =>
       config.url === "/gate/access"
-        ? mockResponse({ state: "authorized", instanceId: "pc-upgraded-01" })
+        ? mockResponse({ state: "authorized", serverDeviceId: "pc-upgraded-01" })
         : mockResponse({}, 200),
     );
     const upgradingRouter = createAppRouter(createMemoryHistory());
@@ -703,7 +738,7 @@ describe("remote router guard", () => {
             devices: [
               {
                 id: "dev-1",
-                instanceId: "pc-home-01",
+                serverDeviceId: "pc-home-01",
                 label: "Home",
                 labelCustomized: false,
                 lastUsedAt: 1,
@@ -712,7 +747,7 @@ describe("remote router guard", () => {
                     id: "ep-1",
                     mode: "gate",
                     origin: "https://conflua.preflite.cn",
-                    instanceId: "pc-home-01",
+                    serverDeviceId: "pc-home-01",
                     lastUsedAt: 1,
                     authState: "authorized",
                   },
@@ -724,9 +759,11 @@ describe("remote router guard", () => {
       },
     });
     enableRemoteMode("pc-home-01");
-    adapterMock.mockResolvedValue(mockResponse({ state: "authorized", instanceId: "pc-home-01" }));
+    adapterMock.mockResolvedValue(
+      mockResponse({ state: "authorized", serverDeviceId: "pc-home-01" }),
+    );
     const revokeRouter = createAppRouter(createMemoryHistory());
-    await revokeRouter.push("/channel/c1?instance=pc-home-01");
+    await revokeRouter.push("/channel/c1?device=pc-home-01");
     expect(syncSpy).toHaveBeenCalledTimes(1);
     expect(syncSpy).toHaveBeenLastCalledWith(
       "gate",
@@ -748,44 +785,44 @@ describe("remote router guard", () => {
     );
   });
 
-  it("keeps offline, instance_not_found, and error out of /remote/pair on H5 and maps verifyRemoteAccess accurately", async () => {
-    // 1) verifyRemoteAccess maps instance_not_found -> not_found and instance_offline -> offline
+  it("keeps offline, device_not_found, and error out of /remote/pair on H5 and maps verifyRemoteAccess accurately", async () => {
+    // 1) verifyRemoteAccess maps device_not_found -> not_found and device_offline -> offline
     enableRemoteMode("pc-missing-01");
     const notFoundResp = mockResponse(
-      { code: "instance_not_found", error: "Missing", requestId: "req-404" },
+      { code: "device_not_found", error: "Missing", requestId: "req-404" },
       404,
     );
     adapterMock.mockRejectedValueOnce(
       new axios.AxiosError("Not Found", undefined, notFoundResp.config, undefined, notFoundResp),
     );
     await expect(verifyRemoteAccess("pc-missing-01")).resolves.toBe("not_found");
-    expect(useRemoteContext().lastErrorCode.value).toBe("instance_not_found");
+    expect(useRemoteContext().lastErrorCode.value).toBe("device_not_found");
 
     // 2) H5 workspace entry with offline instance redirects to /connections with error + failedInstance
     resetRemoteContextForTest();
     resetRemoteProbeForTest();
     adapterMock.mockResolvedValueOnce(
-      mockResponse({ state: "offline", instanceId: "pc-offline-01" }),
+      mockResponse({ state: "offline", serverDeviceId: "pc-offline-01" }),
     );
     const h5Router = createAppRouter(createMemoryHistory());
-    await h5Router.push("/channel/c1?instance=pc-offline-01");
+    await h5Router.push("/channel/c1?device=pc-offline-01");
     expect(h5Router.currentRoute.value.name).toBe("connections");
     expect(h5Router.currentRoute.value.query).toEqual({
-      error: "instance_offline",
+      error: "device_offline",
       failedInstance: "pc-offline-01",
     });
 
-    // 3) Direct /remote/pair with instance_not_found also falls back to /connections, never stays on pairing
+    // 3) Direct /remote/pair with device_not_found also falls back to /connections, never stays on pairing
     resetRemoteContextForTest();
     resetRemoteProbeForTest();
     adapterMock.mockRejectedValueOnce(
       new axios.AxiosError("Not Found", undefined, notFoundResp.config, undefined, notFoundResp),
     );
     const directPairRouter = createAppRouter(createMemoryHistory());
-    await directPairRouter.push("/remote/pair?instance=pc-missing-01");
+    await directPairRouter.push("/remote/pair?device=pc-missing-01");
     expect(directPairRouter.currentRoute.value.name).toBe("connections");
     expect(directPairRouter.currentRoute.value.query).toEqual({
-      error: "instance_not_found",
+      error: "device_not_found",
       failedInstance: "pc-missing-01",
     });
 
@@ -800,7 +837,7 @@ describe("remote router guard", () => {
       new axios.AxiosError("Timeout", undefined, timeoutResp.config, undefined, timeoutResp),
     );
     const timeoutPairRouter = createAppRouter(createMemoryHistory());
-    await timeoutPairRouter.push("/remote/pair?instance=pc-timeout-01");
+    await timeoutPairRouter.push("/remote/pair?device=pc-timeout-01");
     expect(timeoutPairRouter.currentRoute.value.name).toBe("connections");
     expect(timeoutPairRouter.currentRoute.value.query).toEqual({
       error: "upstream_timeout",
@@ -811,10 +848,10 @@ describe("remote router guard", () => {
     resetRemoteContextForTest();
     resetRemoteProbeForTest();
     adapterMock.mockResolvedValueOnce(
-      mockResponse({ state: "unpaired", instanceId: "pc-unpaired-01" }),
+      mockResponse({ state: "unpaired", serverDeviceId: "pc-unpaired-01" }),
     );
     const unpairedRouter = createAppRouter(createMemoryHistory());
-    await unpairedRouter.push("/remote/pair?instance=pc-unpaired-01");
+    await unpairedRouter.push("/remote/pair?device=pc-unpaired-01");
     expect(unpairedRouter.currentRoute.value.name).toBe("remote-pair");
   });
 
@@ -834,7 +871,7 @@ describe("remote router guard", () => {
             devices: [
               {
                 id: "dev-1",
-                instanceId: "pc-home-01",
+                serverDeviceId: "pc-home-01",
                 label: "Home PC",
                 labelCustomized: true,
                 lastUsedAt: 1,
@@ -850,10 +887,10 @@ describe("remote router guard", () => {
     });
 
     adapterMock.mockResolvedValueOnce(
-      mockResponse({ state: "authorized", instanceId: "pc-home-01" }),
+      mockResponse({ state: "authorized", serverDeviceId: "pc-home-01" }),
     );
     const v5Router = createAppRouter(createMemoryHistory());
-    await v5Router.push("/?instance=pc-home-01");
+    await v5Router.push("/?device=pc-home-01");
     expect(v5Router.currentRoute.value.name).toBe("room");
 
     // Navigating to /connections or /client-settings on V5 opens local hub and keeps room route
@@ -867,14 +904,221 @@ describe("remote router guard", () => {
 
     // Unreachable target on V5 calls openConnectionsWithNotice and never enters /remote/pair
     adapterMock.mockResolvedValueOnce(
-      mockResponse({ state: "offline", instanceId: "pc-offline-02" }),
+      mockResponse({ state: "offline", serverDeviceId: "pc-offline-02" }),
     );
-    await v5Router.push("/remote/pair?instance=pc-offline-02");
+    await v5Router.push("/remote/pair?device=pc-offline-02");
     expect(openConnectionsWithNotice).toHaveBeenCalledWith(
       "pc-offline-02",
-      "instance_offline",
+      "device_offline",
       expect.any(String),
     );
     expect(v5Router.currentRoute.value.name).toBe("room");
+  });
+
+  it("attempts silent device auth once on Android V6 before /remote/pair in Gate and LAN modes and falls back safely", async () => {
+    const syncDeviceEndpointState = vi.fn(() => JSON.stringify({ ok: true }));
+    const signDeviceAuthChallenge = vi.fn(
+      (challengeId: string, nonce: string, targetServerDeviceId: string, accessMode: string) =>
+        JSON.stringify({
+          deviceId: "and-9f8e7d6c5b4a3210",
+          signature: `sig:${challengeId}:${nonce}:${targetServerDeviceId}:${accessMode}`,
+        }),
+    );
+    const makeV6Shell = (devices: unknown[]) => ({
+      getShellInfo: () =>
+        JSON.stringify({
+          apiVersion: 6,
+          platform: "android",
+          devices,
+          deviceCount: devices.length,
+        }),
+      getDeviceIdentity: () =>
+        JSON.stringify({
+          deviceId: "and-9f8e7d6c5b4a3210",
+          keyAlgorithm: "ecdsa-p256",
+          publicKey: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEpub",
+        }),
+      signDeviceAuthChallenge,
+      syncDeviceEndpointState,
+    });
+
+    // 1) Gate mode unpaired -> silent auth succeeds -> authorized + syncs Android + enters channel directly
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: memoryStorage(),
+      location: {
+        origin: "https://conflua.preflite.cn",
+        pathname: "/channel/c1",
+        search: "?device=pc-home-01",
+      },
+      __confluaAndroidShell: makeV6Shell([
+        {
+          id: "dev-1",
+          serverDeviceId: "pc-home-01",
+          label: "Home PC",
+          labelCustomized: true,
+          lastUsedAt: 1,
+          endpoints: [],
+        },
+      ]),
+    });
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) => {
+      if (config.url === "/gate/access") {
+        return mockResponse({ state: "unpaired", serverDeviceId: "pc-home-01" });
+      }
+      if (config.url === "/gate/auth/challenge") {
+        return mockResponse({
+          challengeId: "chl_1",
+          nonce: "nonce_1",
+          serverDeviceId: "pc-home-01",
+          expiresAt: "2026-12-12T12:00:00Z",
+        });
+      }
+      if (config.url === "/gate/auth/exchange") {
+        return mockResponse({
+          status: "authorized",
+          serverDeviceId: "pc-home-01",
+          grantId: "grant-gate-1",
+        });
+      }
+      return mockResponse({}, 404);
+    });
+    const gateRouter = createAppRouter(createMemoryHistory());
+    await gateRouter.push("/channel/c1?device=pc-home-01");
+    expect(gateRouter.currentRoute.value.name).toBe("channel");
+    expect(gateRouter.currentRoute.value.query.device).toBe("pc-home-01");
+    expect(useRemoteContext().authState.value).toBe("authorized");
+    expect(syncDeviceEndpointState).toHaveBeenLastCalledWith(
+      "gate",
+      "https://conflua.preflite.cn",
+      "pc-home-01",
+      "",
+      "authorized",
+    );
+
+    // 2) LAN mode unpaired -> silent auth succeeds -> enters room directly
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    adapterMock.mockReset();
+    syncDeviceEndpointState.mockClear();
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: memoryStorage(),
+      location: { origin: "http://192.168.1.20:9082", pathname: "/", search: "" },
+      __confluaAndroidShell: makeV6Shell([]),
+    });
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) => {
+      if (config.url === "/lan/access") {
+        return mockResponse({
+          mode: "lan",
+          serverDeviceId: "pc-home-01",
+          state: "unpaired",
+          label: "Studio",
+        });
+      }
+      if (config.url === "/lan/auth/challenge") {
+        return mockResponse({
+          challengeId: "chl_lan_1",
+          nonce: "nonce_lan_1",
+          serverDeviceId: "pc-home-01",
+          expiresAt: "2026-12-12T12:00:00Z",
+        });
+      }
+      if (config.url === "/lan/auth/exchange") {
+        return mockResponse({
+          status: "authorized",
+          serverDeviceId: "pc-home-01",
+          grantId: "grant-lan-1",
+        });
+      }
+      return mockResponse({}, 404);
+    });
+    const lanRouter = createAppRouter(createMemoryHistory());
+    await lanRouter.push("/");
+    expect(lanRouter.currentRoute.value.name).toBe("room");
+    expect(useRemoteContext().authState.value).toBe("authorized");
+    expect(syncDeviceEndpointState).toHaveBeenLastCalledWith(
+      "lan",
+      "http://192.168.1.20:9082",
+      "pc-home-01",
+      "Studio",
+      "authorized",
+    );
+
+    // 3) Direct /remote/pair on Android V6 with revoked state -> silent auth succeeds -> redirects to room
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    adapterMock.mockReset();
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: memoryStorage(),
+      location: {
+        origin: "https://conflua.preflite.cn",
+        pathname: "/remote/pair",
+        search: "?device=pc-home-01",
+      },
+      __confluaAndroidShell: makeV6Shell([
+        {
+          id: "dev-1",
+          serverDeviceId: "pc-home-01",
+          label: "Home PC",
+          labelCustomized: true,
+          lastUsedAt: 1,
+          endpoints: [],
+        },
+      ]),
+    });
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) => {
+      if (config.url === "/gate/access") {
+        return mockResponse({ state: "revoked", serverDeviceId: "pc-home-01" });
+      }
+      if (config.url === "/gate/auth/challenge") {
+        return mockResponse({
+          challengeId: "chl_2",
+          nonce: "nonce_2",
+          serverDeviceId: "pc-home-01",
+          expiresAt: "2026-12-12T12:00:00Z",
+        });
+      }
+      if (config.url === "/gate/auth/exchange") {
+        return mockResponse({
+          status: "authorized",
+          serverDeviceId: "pc-home-01",
+          grantId: "grant-gate-2",
+        });
+      }
+      return mockResponse({}, 404);
+    });
+    const directPairRouter = createAppRouter(createMemoryHistory());
+    await directPairRouter.push("/remote/pair?device=pc-home-01&redirect=%2Froom%2Fr1");
+    expect(directPairRouter.currentRoute.value.name).toBe("room-entry");
+    expect(directPairRouter.currentRoute.value.query.device).toBe("pc-home-01");
+
+    // 4) Silent auth failure (401 device_not_trusted) enters /remote/pair without re-entering/looping
+    resetRemoteContextForTest();
+    resetRemoteProbeForTest();
+    adapterMock.mockReset();
+    let challengeCount = 0;
+    adapterMock.mockImplementation(async (config: InternalAxiosRequestConfig) => {
+      if (config.url === "/gate/access") {
+        return mockResponse({ state: "unpaired", serverDeviceId: "pc-home-01" });
+      }
+      if (config.url === "/gate/auth/challenge") {
+        challengeCount += 1;
+        const resp = mockResponse(
+          { code: "device_not_trusted", error: "Not trusted", requestId: "req-401" },
+          401,
+        );
+        throw new axios.AxiosError("Unauthorized", undefined, config, undefined, {
+          ...resp,
+          config,
+        });
+      }
+      return mockResponse({}, 404);
+    });
+    const fallbackRouter = createAppRouter(createMemoryHistory());
+    await fallbackRouter.push("/channel/c1?device=pc-home-01");
+    expect(fallbackRouter.currentRoute.value.name).toBe("remote-pair");
+    expect(challengeCount).toBe(1);
   });
 });

@@ -4,12 +4,12 @@ import type { MessageDescriptor } from "@/i18n";
 import type { Channel } from "@/services/channelApi";
 import type { ChangedMember } from "@/services/roomApi";
 import {
-  INSTANCE_HEADER,
+  DEVICE_HEADER,
   activePeerId,
   captureRemoteTarget,
   resolveTargetApiUrl,
-  getActiveInstanceId,
-  getGateInstanceId,
+  getActiveServerDeviceId,
+  getGateServerDeviceId,
   getRemoteSessionGeneration,
   isRemoteMode,
   isRemoteRevocationError,
@@ -185,7 +185,7 @@ apiClient.interceptors.request.use(
       businessGenerations.set(config, getRemoteSessionGeneration());
       if (activePeerId.value && !config.local) {
         config.url = resolveTargetApiUrl(config.url);
-        config.headers.delete(INSTANCE_HEADER);
+        config.headers.delete(DEVICE_HEADER);
         requestRemoteTargets.set(config, captureRemoteTarget());
         return config;
       }
@@ -194,20 +194,20 @@ apiClient.interceptors.request.use(
       return config;
     }
     const headers = axios.AxiosHeaders.from(config.headers);
-    const explicitHeader = headers.get(INSTANCE_HEADER);
-    const targetInstanceId =
+    const explicitHeader = headers.get(DEVICE_HEADER);
+    const targetServerDeviceId =
       typeof explicitHeader === "string" && explicitHeader.trim()
         ? explicitHeader.trim()
-        : getActiveInstanceId();
-    if (!targetInstanceId) {
+        : getActiveServerDeviceId();
+    if (!targetServerDeviceId) {
       return config;
     }
-    if (getGateInstanceId() && !headers.has(INSTANCE_HEADER)) {
-      headers.set(INSTANCE_HEADER, targetInstanceId);
+    if (getGateServerDeviceId() && !headers.has(DEVICE_HEADER)) {
+      headers.set(DEVICE_HEADER, targetServerDeviceId);
     }
     config.headers = headers;
     requestRemoteTargets.set(config, {
-      instanceId: targetInstanceId,
+      serverDeviceId: targetServerDeviceId,
       generation: getRemoteSessionGeneration(),
     });
     return config;

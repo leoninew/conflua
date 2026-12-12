@@ -200,7 +200,7 @@
   }
 
   function formatTargetAddress(target: RemotePeerTargetView): string {
-    return formatEndpointTitle(target.baseUrl, target.mode, target.instanceId);
+    return formatEndpointTitle(target.baseUrl, target.mode, target.serverDeviceId);
   }
 
   async function connect(target: RemotePeerTargetView) {

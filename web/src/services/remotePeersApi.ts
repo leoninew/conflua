@@ -6,7 +6,7 @@ export type RemotePeerTargetView = {
   label: string;
   mode: "lan" | "gate";
   baseUrl: string;
-  instanceId: string;
+  serverDeviceId: string;
   grantId: string | null;
   hasGrant: boolean;
   status: Exclude<GateAccessState, "offline">;
@@ -22,7 +22,7 @@ export type RemotePeerDirectory = {
 
 type NewPeer = Pick<RemotePeerTargetView, "mode" | "baseUrl"> & {
   label?: string;
-  instanceId?: string;
+  serverDeviceId?: string;
 };
 const collection = "/local/remote-peers";
 const peerPath = (id: string) => `${collection}/${encodeURIComponent(id)}`;
@@ -42,7 +42,7 @@ function targetView(value: unknown, expectedId?: string): RemotePeerTargetView {
     label,
     mode,
     baseUrl,
-    instanceId,
+    serverDeviceId,
     grantId,
     hasGrant,
     status,
@@ -57,7 +57,7 @@ function targetView(value: unknown, expectedId?: string): RemotePeerTargetView {
     typeof label !== "string" ||
     (mode !== "lan" && mode !== "gate") ||
     typeof baseUrl !== "string" ||
-    typeof instanceId !== "string" ||
+    typeof serverDeviceId !== "string" ||
     (typeof grantId !== "string" && grantId !== null) ||
     typeof hasGrant !== "boolean" ||
     (status !== "authorized" && status !== "unpaired" && status !== "revoked") ||
@@ -72,7 +72,7 @@ function targetView(value: unknown, expectedId?: string): RemotePeerTargetView {
     label,
     mode,
     baseUrl,
-    instanceId,
+    serverDeviceId,
     grantId,
     hasGrant,
     status,

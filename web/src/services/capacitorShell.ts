@@ -23,14 +23,14 @@ export interface AndroidShellEndpointItem {
   id: string;
   mode: "lan" | "gate";
   origin: string;
-  instanceId: string;
+  serverDeviceId: string;
   lastUsedAt: number;
   authState: AndroidEndpointAuthState;
 }
 
 export interface AndroidShellDeviceItem {
   id: string;
-  instanceId: string;
+  serverDeviceId: string;
   label: string;
   labelCustomized: boolean;
   lastUsedAt: number;
@@ -96,6 +96,25 @@ export interface AndroidDeviceActionResultDetail {
   shellInfo?: AndroidShellInfo | null;
 }
 
+export interface AndroidDeviceIdentity {
+  deviceId: string;
+  keyAlgorithm: string;
+  publicKey: string;
+}
+
+export interface AndroidDevicePairingProof {
+  deviceId: string;
+  keyAlgorithm: string;
+  publicKey: string;
+  issuedAt: string;
+  signature: string;
+}
+
+export interface AndroidDeviceAuthSignature {
+  deviceId: string;
+  signature: string;
+}
+
 interface AndroidShellBridge {
   getShellInfo?: () => string | AndroidShellInfo | null | undefined;
   addDeviceAddress?: (
@@ -117,7 +136,7 @@ interface AndroidShellBridge {
   syncDeviceEndpointState?: (
     mode: string,
     origin: string,
-    instanceId: string,
+    serverDeviceId: string,
     label: string,
     authState: string,
   ) => string | AndroidDeviceActionResult;
@@ -141,6 +160,18 @@ interface AndroidShellBridge {
   downloadAppUpdate?: () => string | AppUpdateSnapshot | null | undefined;
   cancelAppUpdateDownload?: () => string | AppUpdateSnapshot | null | undefined;
   installAppUpdate?: () => string | AppUpdateSnapshot | null | undefined;
+  getDeviceIdentity?: () => string | AndroidDeviceIdentity | null | undefined;
+  signDevicePairingProof?: (
+    targetServerDeviceId: string,
+    accessMode: "lan" | "gate",
+    issuedAt: string,
+  ) => string | AndroidDevicePairingProof | null | undefined;
+  signDeviceAuthChallenge?: (
+    challengeId: string,
+    nonce: string,
+    targetServerDeviceId: string,
+    accessMode: "lan" | "gate",
+  ) => string | AndroidDeviceAuthSignature | null | undefined;
 }
 
 declare global {
@@ -180,14 +211,14 @@ function parseDeviceEndpointItem(value: unknown): AndroidShellEndpointItem | nul
   if (!id || !mode || !origin) {
     return null;
   }
-  const instanceId = typeof raw.instanceId === "string" ? raw.instanceId.trim() : "";
+  const serverDeviceId = typeof raw.serverDeviceId === "string" ? raw.serverDeviceId.trim() : "";
   const lastUsedAt =
     typeof raw.lastUsedAt === "number" && Number.isFinite(raw.lastUsedAt) ? raw.lastUsedAt : 0;
   return {
     id,
     mode,
     origin,
-    instanceId,
+    serverDeviceId,
     lastUsedAt,
     authState: parseEndpointAuthState(raw.authState),
   };
@@ -202,19 +233,19 @@ function parseDeviceItem(value: unknown): AndroidShellDeviceItem | null {
   if (!id) {
     return null;
   }
-  const instanceId = typeof raw.instanceId === "string" ? raw.instanceId.trim() : "";
+  const serverDeviceId = typeof raw.serverDeviceId === "string" ? raw.serverDeviceId.trim() : "";
   const endpoints = Array.isArray(raw.endpoints)
     ? raw.endpoints
         .map(parseDeviceEndpointItem)
         .filter((item): item is AndroidShellEndpointItem => item !== null)
     : [];
   const label = typeof raw.label === "string" ? raw.label.trim() : "";
-  const fallbackLabel = instanceId || endpoints[0]?.origin || id;
+  const fallbackLabel = serverDeviceId || endpoints[0]?.origin || id;
   const lastUsedAt =
     typeof raw.lastUsedAt === "number" && Number.isFinite(raw.lastUsedAt) ? raw.lastUsedAt : 0;
   return {
     id,
-    instanceId,
+    serverDeviceId,
     label: label || fallbackLabel,
     labelCustomized: raw.labelCustomized === true,
     lastUsedAt,
@@ -260,7 +291,7 @@ function parseShellInfoValue(rawResult: unknown): AndroidShellInfo | null {
   if (body.platform !== "android") {
     return null;
   }
-  const apiVersion = typeof body.apiVersion === "number" ? body.apiVersion : 4;
+  const apiVersion = typeof body.apiVersion === "number" ? body.apiVersion : 6;
   const appVersion = typeof body.appVersion === "string" ? body.appVersion.trim() : "";
   const deviceLabel = typeof body.deviceLabel === "string" ? body.deviceLabel.trim() : "";
   const rawDefaultBootstrapOrigin =
@@ -667,7 +698,7 @@ export function removeAndroidDeviceEndpoint(
 export function syncAndroidDeviceEndpointState(
   mode: "lan" | "gate",
   origin: string,
-  instanceId: string,
+  serverDeviceId: string,
   label = "",
   authState: AndroidEndpointAuthState = "unknown",
 ): AndroidDeviceActionResult {
@@ -677,7 +708,7 @@ export function syncAndroidDeviceEndpointState(
       return { ok: false, error: "unavailable" };
     }
     const result = parseDeviceActionResult(
-      shell.syncDeviceEndpointState(mode, origin, instanceId, label, authState),
+      shell.syncDeviceEndpointState(mode, origin, serverDeviceId, label, authState),
     );
     if (result.ok || result.shellInfo !== undefined) {
       bumpAndroidShellRevision();
@@ -919,4 +950,109 @@ export function subscribeAndroidAppUpdateState(
   return () => {
     window.removeEventListener(APP_UPDATE_STATE_EVENT, handler);
   };
+}
+
+function parseBridgeJsonRecord(rawResult: unknown): Record<string, unknown> | null {
+  if (rawResult === null || rawResult === undefined) {
+    return null;
+  }
+  let parsed: unknown = rawResult;
+  if (typeof rawResult === "string") {
+    if (!rawResult.trim()) {
+      return null;
+    }
+    parsed = JSON.parse(rawResult) as unknown;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function nonEmptyTrimmedString(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function getAndroidDeviceIdentity(): AndroidDeviceIdentity | null {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.getDeviceIdentity !== "function") {
+      return null;
+    }
+    const body = parseBridgeJsonRecord(shell.getDeviceIdentity());
+    if (!body) {
+      return null;
+    }
+    const deviceId = nonEmptyTrimmedString(body.deviceId);
+    const keyAlgorithm = nonEmptyTrimmedString(body.keyAlgorithm);
+    const publicKey = nonEmptyTrimmedString(body.publicKey);
+    if (!deviceId || !keyAlgorithm || !publicKey) {
+      return null;
+    }
+    return { deviceId, keyAlgorithm, publicKey };
+  } catch {
+    return null;
+  }
+}
+
+export function signAndroidDevicePairingProof(
+  targetServerDeviceId: string,
+  accessMode: "lan" | "gate",
+  issuedAt: string,
+): AndroidDevicePairingProof | null {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.signDevicePairingProof !== "function") {
+      return null;
+    }
+    const body = parseBridgeJsonRecord(
+      shell.signDevicePairingProof(targetServerDeviceId, accessMode, issuedAt),
+    );
+    if (!body) {
+      return null;
+    }
+    const deviceId = nonEmptyTrimmedString(body.deviceId);
+    const keyAlgorithm = nonEmptyTrimmedString(body.keyAlgorithm);
+    const publicKey = nonEmptyTrimmedString(body.publicKey);
+    const proofIssuedAt = nonEmptyTrimmedString(body.issuedAt);
+    const signature = nonEmptyTrimmedString(body.signature);
+    if (!deviceId || !keyAlgorithm || !publicKey || !proofIssuedAt || !signature) {
+      return null;
+    }
+    return { deviceId, keyAlgorithm, publicKey, issuedAt: proofIssuedAt, signature };
+  } catch {
+    return null;
+  }
+}
+
+export function signAndroidDeviceAuthChallenge(
+  challengeId: string,
+  nonce: string,
+  targetServerDeviceId: string,
+  accessMode: "lan" | "gate",
+): AndroidDeviceAuthSignature | null {
+  try {
+    const shell = androidShell();
+    if (typeof shell?.signDeviceAuthChallenge !== "function") {
+      return null;
+    }
+    const body = parseBridgeJsonRecord(
+      shell.signDeviceAuthChallenge(challengeId, nonce, targetServerDeviceId, accessMode),
+    );
+    if (!body) {
+      return null;
+    }
+    const deviceId = nonEmptyTrimmedString(body.deviceId);
+    const signature = nonEmptyTrimmedString(body.signature);
+    if (!deviceId || !signature) {
+      return null;
+    }
+    return { deviceId, signature };
+  } catch {
+    return null;
+  }
 }

@@ -11,7 +11,7 @@ describe("normalizePcGatewayUrl", () => {
     expect(normalizePcGatewayUrl("https://gate.example.com:8443/prefix/")).toBe(
       "https://gate.example.com:8443/prefix",
     );
-    expect(normalizePcGatewayUrl("https://gate.example.com?instance=pc-01")).toBeNull();
+    expect(normalizePcGatewayUrl("https://gate.example.com?device=pc-01")).toBeNull();
     expect(normalizePcGatewayUrl("https://user:pass@gate.example.com")).toBeNull();
     expect(normalizePcGatewayUrl("https://gate.example.com#frag")).toBeNull();
     expect(normalizePcGatewayUrl("ftp://gate.example.com")).toBeNull();

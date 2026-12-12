@@ -53,7 +53,7 @@
         mode: parsed.mode,
         baseUrl: parsed.origin,
         label,
-        ...(parsed.mode === "gate" ? { instanceId: parsed.instanceId } : {}),
+        ...(parsed.mode === "gate" ? { serverDeviceId: parsed.serverDeviceId } : {}),
       });
       if (signal.aborted) {
         return;

@@ -128,8 +128,8 @@
     const parsed = parseDeviceAddress(address.value);
     if (!parsed.ok) {
       localError.value = t(
-        parsed.reason === "missing_instance_id"
-          ? "peers.missingInstanceId"
+        parsed.reason === "missing_server_device_id"
+          ? "peers.missingServerDeviceId"
           : "peers.clientAddInvalid",
       );
       return;

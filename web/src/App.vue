@@ -230,7 +230,7 @@
       !switching.value &&
       !peerBlocked.value &&
       (!remote.remoteMode.value ||
-        (Boolean(remote.instanceId.value) && remote.authState.value === "authorized")),
+        (Boolean(remote.serverDeviceId.value) && remote.authState.value === "authorized")),
   );
   const desktopPeersEnabled = computed(
     () => remoteReady.value && remote.accessMode.value === "local",
@@ -304,7 +304,7 @@
     resolveWorkspaceScopeKey({
       activePeerId: activePeerId.value,
       remoteMode: remote.remoteMode.value,
-      instanceId: remote.instanceId.value,
+      serverDeviceId: remote.serverDeviceId.value,
     }),
   );
   let lastWorkspaceReturn: ScopedWorkspaceLocation | null = null;
@@ -344,7 +344,7 @@
       remoteMode: remote.remoteMode.value,
       canRunWorkspaceSession: canRunWorkspaceSession.value,
       accessMode: remote.accessMode.value,
-      instanceId: remote.instanceId.value,
+      serverDeviceId: remote.serverDeviceId.value,
     });
     void router.push(target);
   }
@@ -364,7 +364,7 @@
     const instanceSuffix = activePeerId.value
       ? `:peer:${activePeerId.value}`
       : remote.remoteMode.value
-        ? `:${remote.instanceId.value ?? "none"}`
+        ? `:${remote.serverDeviceId.value ?? "none"}`
         : "";
     if (route.name === "remote-picker") {
       return "remote-picker";

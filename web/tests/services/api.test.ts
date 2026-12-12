@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppI18n } from "@/i18n";
 import { ApiClientError, HTTP_TIMEOUT_MS, apiClient, describeApiError } from "@/services/api";
 import {
-  INSTANCE_HEADER,
+  DEVICE_HEADER,
   activePeer,
   enableLanMode,
   enableRemoteMode,
@@ -92,11 +92,11 @@ describe("apiClient", () => {
       await expect(stale).rejects.toMatchObject({ code });
       expect(revoked).not.toHaveBeenCalled();
       await expect(
-        apiClient.get("/api/room?size=1", { headers: { [INSTANCE_HEADER]: "old" } }),
+        apiClient.get("/api/room?size=1", { headers: { [DEVICE_HEADER]: "old" } }),
       ).rejects.toMatchObject({ code });
       const config = adapterMock.mock.lastCall![0];
       expect(config.url).toBe("/local/remote-proxy/peer%20%2F2/api/room?size=1");
-      expect(config.headers.has(INSTANCE_HEADER)).toBe(false);
+      expect(config.headers.has(DEVICE_HEADER)).toBe(false);
       expect(revoked).toHaveBeenCalledOnce();
       expect(activePeer.value?.status).toBe(code === "grant_missing" ? "unpaired" : "revoked");
     },
@@ -149,7 +149,7 @@ describe("apiClient", () => {
     ["invalid_peer_label", "非空", "non-empty device name"],
     ["peer_not_found", "重新添加", "add it again"],
     ["peer_offline", "网络连接", "network connection"],
-    ["peer_instance_changed", "核对地址和实例 ID", "different instance ID"],
+    ["peer_device_changed", "核对地址和设备 ID", "different device ID"],
     ["peer_request_rejected", "拒绝了请求", "rejected the request"],
     ["invalid_peer_response", "服务器地址和版本", "server address and version"],
     ["peer_credentials_changed", "设备授权发生了变化", "device authorization changed"],
@@ -546,7 +546,7 @@ describe("apiClient", () => {
       adapterMock.mockResolvedValueOnce(mockResponse([{ id: "room-local" }]));
       await apiClient.get("/api/room");
       const localConfig = adapterMock.mock.calls[0][0] as InternalAxiosRequestConfig;
-      expect(axios.AxiosHeaders.from(localConfig.headers).has(INSTANCE_HEADER)).toBe(false);
+      expect(axios.AxiosHeaders.from(localConfig.headers).has(DEVICE_HEADER)).toBe(false);
 
       if (mode === "lan") {
         enableLanMode("pc-home-01");
@@ -557,7 +557,7 @@ describe("apiClient", () => {
       await apiClient.get("/api/room");
       const remoteConfig = adapterMock.mock.calls[1][0] as InternalAxiosRequestConfig;
       expect(remoteConfig.url).toBe("/api/room");
-      expect(axios.AxiosHeaders.from(remoteConfig.headers).get(INSTANCE_HEADER)).toBe(
+      expect(axios.AxiosHeaders.from(remoteConfig.headers).get(DEVICE_HEADER)).toBe(
         mode === "gate" ? "pc-home-01" : undefined,
       );
 
@@ -565,7 +565,7 @@ describe("apiClient", () => {
       const unsubscribe = onRemoteRevoked((code) => revoked.push(code));
 
       const offlineResponse = mockResponse(
-        { code: "instance_offline", error: "Offline", requestId: "req_off" },
+        { code: "device_offline", error: "Offline", requestId: "req_off" },
         503,
       );
       offlineResponse.config = { url: "/api/room" } as InternalAxiosRequestConfig;
@@ -578,7 +578,7 @@ describe("apiClient", () => {
           offlineResponse,
         ),
       );
-      await expect(apiClient.get("/api/room")).rejects.toMatchObject({ code: "instance_offline" });
+      await expect(apiClient.get("/api/room")).rejects.toMatchObject({ code: "device_offline" });
       expect(revoked).toEqual([]);
 
       for (const code of ["grant_revoked", "grant_missing"] as const) {

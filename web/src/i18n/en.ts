@@ -51,11 +51,11 @@ export default {
     cannotRemoveActive: "The active device cannot be removed. Switch to another device first.",
     clientAddInputLabel: "Device address",
     clientAddInputPlaceholder:
-      "https://gate.example.com/remote/pair?instance=... or http://192.168.1.10:9082",
+      "https://gate.example.com/remote/pair?device=... or http://192.168.1.10:9082",
     clientAddInvalid:
-      "Enter a valid device access URL (such as http://192.168.1.10:9082 or https://conflua.preflite.cn/remote/pair?instance=...).",
-    missingInstanceId:
-      "Paste the full access URL copied from Settings → Connection on the target device (including ?instance=...).",
+      "Enter a valid device access URL (such as http://192.168.1.10:9082 or https://conflua.preflite.cn/remote/pair?device=...).",
+    missingServerDeviceId:
+      "Paste the full access URL copied from Settings → Connection on the target device (including ?device=...).",
     addedOffline: "Device added while offline. Select it to connect once it is back online.",
     deviceOffline: "The target device is currently offline. Check that it is online and try again.",
     channel: {
@@ -121,6 +121,9 @@ export default {
     actions: "Actions",
     noDevices: "No devices.",
     revoke: "Revoke",
+    revokeDeviceAria: "Revoke authorization for {device}",
+    revokeAllChannelsHint:
+      "Revoke authorization for this device across all channels (LAN and GATE)",
     grantStatus: { active: "Active", revoked: "Revoked" },
   },
   tasks: {
@@ -752,25 +755,29 @@ export default {
     mcp_status_unknown: "MCP server status is unknown.",
     mcp_server_unavailable: "MCP server is unavailable.",
     mcp_tools_unavailable: "MCP tools are unavailable.",
-    invalid_instance_routing: "The target instance ID is invalid or does not match.",
-    grant_missing: "This browser is not authorized for the target instance yet.",
+    invalid_device_routing: "The target device ID is invalid or does not match.",
+    grant_missing: "This browser is not authorized for the target device yet.",
     grant_revoked: "Device authorization has been revoked. Pair again to continue.",
+    device_not_trusted: "This device is not trusted or its authorization was revoked. Pair again.",
+    invalid_device_signature: "Device signature verification failed. Pair again to continue.",
+    auth_challenge_expired: "Device authentication challenge expired. Try again.",
+    invalid_device_auth: "Invalid device authentication parameters. Pair again to continue.",
     origin_forbidden: "Cross-origin access is not permitted.",
-    instance_not_found: "Target instance was not found.",
+    device_not_found: "Target device was not found.",
     pairing_expired: "This pairing request has expired. Request a new code.",
     pairing_rate_limited: "Too many pairing requests. Wait a moment and try again.",
-    instance_offline: "Target device is currently offline.",
+    device_offline: "Target device is currently offline.",
     upstream_timeout: "Target device timed out before responding.",
     network_error: "Network connection failed. Check your connection and try again.",
     invalid_peer_origin:
       "Enter a private, loopback, or .local address for LAN, or an HTTPS origin for GATE. Omit paths, query parameters and credentials.",
     invalid_peer_instance:
-      "Enter an instance ID with 4–32 characters: A–Z, a–z, digits, hyphens, or underscores.",
+      "Enter a device ID with 4–32 characters: A–Z, a–z, digits, hyphens, or underscores.",
     invalid_peer_label: "Enter a non-empty device name.",
     peer_not_found: "This device is no longer saved. Refresh the device list or add it again.",
     peer_offline: "Could not reach the target device. Check its address and network connection.",
-    peer_instance_changed:
-      "The server reported a different instance ID. Check the saved address and instance ID.",
+    peer_device_changed:
+      "The server reported a different device ID. Check the saved address and device ID.",
     peer_request_rejected: "The target server rejected the request. Check its connection settings.",
     invalid_peer_response:
       "The target server sent an unexpected response. Check the server address and version.",
@@ -1057,7 +1064,7 @@ export default {
   remote: {
     switchAction: "Switch",
     selectInstance: "Select device",
-    currentInstance: "Current device: {instanceId}",
+    currentInstance: "Current device: {serverDeviceId}",
     pickerTitle: "Connect to a device",
     connectingInstance: "Checking access…",
     pairingTitle: "Pair this device",
@@ -1082,13 +1089,13 @@ export default {
     unreachableToastGeneric: "Target device is unreachable. Check your network or address.",
     requestAgain: "Request new code",
     revokedNotice: "Authorization for this device was revoked. Pair again to reconnect.",
-    unpairedNotice: "This browser is not paired with {instanceId} yet.",
+    unpairedNotice: "This browser is not paired with {serverDeviceId} yet.",
     offlineNotice:
-      "{instanceId} is currently offline. Confirm Conflua is running on the target device and retry.",
+      "{serverDeviceId} is currently offline. Confirm Conflua is running on the target device and retry.",
     rejectedNotice: "The pairing request was declined on the target device.",
     expiredNotice: "The pairing code expired before it was approved.",
     rateLimitedNotice: "Too many pairing attempts. Wait before trying again.",
     rateLimitedWithRetry: "Too many pairing attempts. Try again in {seconds}s.",
-    instanceNotFoundNotice: "Device {instanceId} was not found on this gateway.",
+    instanceNotFoundNotice: "Device {serverDeviceId} was not found on this gateway.",
   },
 };

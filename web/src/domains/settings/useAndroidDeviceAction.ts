@@ -29,8 +29,8 @@ export function mapAndroidDeviceErrorKey(code: string | undefined): string {
   if (code === "cannot_remove_active") {
     return "peers.cannotRemoveActive";
   }
-  if (code === "missing_instance_id") {
-    return "peers.missingInstanceId";
+  if (code === "missing_server_device_id") {
+    return "peers.missingServerDeviceId";
   }
   if (code === "invalid_device_address" || code === "invalid_gateway_address") {
     return "peers.clientAddInvalid";
@@ -38,7 +38,7 @@ export function mapAndroidDeviceErrorKey(code: string | undefined): string {
   if (code === "invalid_label") {
     return "errors.invalid_peer_label";
   }
-  if (code === "device_offline" || code === "instance_offline") {
+  if (code === "device_offline") {
     return "peers.deviceOffline";
   }
   if (code === "not_found") {

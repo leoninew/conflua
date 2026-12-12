@@ -49,7 +49,7 @@
   } from "@/domains/remote/remoteNavigation";
   import RemoteHostsSettingsCard from "@/domains/settings/RemoteHostsSettingsCard.vue";
   import {
-    isValidInstanceId,
+    isValidServerDeviceId,
     markAuthorized,
     markUnpaired,
     notifyRemoteRevoked,
@@ -91,7 +91,7 @@
       return resolveLanDeviceLabel({
         lanLabel: remote.lanLabel.value,
         hostname: typeof window !== "undefined" ? window.location.hostname : "",
-        instanceId: failedInstance.value ?? remote.instanceId.value,
+        serverDeviceId: failedInstance.value ?? remote.serverDeviceId.value,
         fallback: t("remoteAccess.lanTitle"),
       });
     }
@@ -104,13 +104,13 @@
       return undefined;
     }
     const label =
-      code !== "invalid_instance_routing" &&
+      code !== "invalid_device_routing" &&
       (failedInstance.value || remote.accessMode.value === "lan")
         ? failedDeviceLabel.value
         : undefined;
     const canRetry =
-      code !== "invalid_instance_routing" &&
-      (isValidInstanceId(failedInstance.value) || remote.accessMode.value === "lan");
+      code !== "invalid_device_routing" &&
+      (isValidServerDeviceId(failedInstance.value) || remote.accessMode.value === "lan");
     return {
       code,
       canRetry,
@@ -131,8 +131,8 @@
 
   function showRetryFailureToast(code: string, deviceLabel?: string): void {
     if (
-      code === "instance_offline" ||
-      code === "instance_not_found" ||
+      code === "device_offline" ||
+      code === "device_not_found" ||
       code === "upstream_timeout" ||
       code === "network_error"
     ) {
@@ -142,7 +142,7 @@
     toasts.error({ key: `errors.${code}` });
   }
 
-  async function updateBannerError(code: string, instanceId?: string): Promise<void> {
+  async function updateBannerError(code: string, serverDeviceId?: string): Promise<void> {
     remote.setErrorCode(code);
     dismissedSignature.value = null;
     await router.replace({
@@ -150,7 +150,7 @@
       query: {
         ...route.query,
         error: code,
-        ...(instanceId ? { failedInstance: instanceId } : {}),
+        ...(serverDeviceId ? { failedInstance: serverDeviceId } : {}),
       },
     });
   }
@@ -162,7 +162,7 @@
     retrying.value = true;
     try {
       if (remote.accessMode.value === "lan") {
-        const lanId = failedInstance.value || remote.instanceId.value || "";
+        const lanId = failedInstance.value || remote.serverDeviceId.value || "";
         const access = lanId ? await verifyRemoteAccess(lanId) : "unpaired";
         if (access === "authorized") {
           await router.push({ name: "room" });
@@ -174,18 +174,18 @@
         }
         const nextCode =
           access === "not_found"
-            ? "instance_not_found"
+            ? "device_not_found"
             : remote.lastErrorCode.value &&
                 SUPPORTED_CONNECTION_ERRORS.has(remote.lastErrorCode.value)
               ? remote.lastErrorCode.value
-              : "instance_offline";
+              : "device_offline";
         await updateBannerError(nextCode, lanId || undefined);
         showRetryFailureToast(nextCode, failedDeviceLabel.value);
         return;
       }
 
       const id = failedInstance.value;
-      if (!isValidInstanceId(id)) {
+      if (!isValidServerDeviceId(id)) {
         return;
       }
 
@@ -198,35 +198,37 @@
 
       remote.enableRemoteMode(id);
       remote.selectInstance(id);
-      const knownLabel = remote.knownInstances.value.find((item) => item.instanceId === id)?.label;
+      const knownLabel = remote.knownInstances.value.find(
+        (item) => item.serverDeviceId === id,
+      )?.label;
       if (probe.outcome === "authorized") {
         markAuthorized(id);
         syncCurrentEndpointToAndroid("authorized", {
           mode: "gate",
-          instanceId: id,
+          serverDeviceId: id,
           label: knownLabel,
         });
         await router.push(buildAuthorizedTarget(id));
         return;
       }
       if (probe.outcome === "revoked") {
-        notifyRemoteRevoked("grant_revoked", { instanceId: id });
+        notifyRemoteRevoked("grant_revoked", { serverDeviceId: id });
         syncCurrentEndpointToAndroid("revoked", {
           mode: "gate",
-          instanceId: id,
+          serverDeviceId: id,
           label: knownLabel,
         });
       } else {
         markUnpaired();
         syncCurrentEndpointToAndroid("unpaired", {
           mode: "gate",
-          instanceId: id,
+          serverDeviceId: id,
           label: knownLabel,
         });
       }
       await router.push({
         name: "remote-pair",
-        query: { instance: id },
+        query: { device: id },
       });
     } finally {
       retrying.value = false;

@@ -48,7 +48,7 @@
       </ul>
 
       <div id="settings-remote-devices" class="remote-devices-block" tabindex="-1">
-        <p v-if="!bridge.snapshot.value.grants.length" class="remote-empty-text">
+        <p v-if="!aggregatedGrants.length" class="remote-empty-text">
           {{ t("remoteAccess.noDevices") }}
         </p>
         <table v-else class="remote-devices-table" :aria-label="t('remoteAccess.devices')">
@@ -64,31 +64,39 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="grant in bridge.snapshot.value.grants" :key="grant.grantId">
-              <td :title="grant.fingerprint">
-                <span class="remote-device-label">{{ grant.deviceLabel }}</span>
-                <span v-if="grant.status !== 'active'" class="remote-device-revoked">
-                  {{ t(`remoteAccess.grantStatus.${grant.status}`) }}
+            <tr v-for="device in aggregatedGrants" :key="device.key">
+              <td :title="deviceTitle(device)">
+                <span class="remote-device-label">{{ device.deviceLabel }}</span>
+                <span v-if="device.status !== 'active'" class="remote-device-revoked">
+                  {{ t(`remoteAccess.grantStatus.${device.status}`) }}
                 </span>
               </td>
               <td>
-                <span class="remote-mode-badge">{{
-                  t(`remoteAccess.source.${grant.accessMode}`)
-                }}</span>
+                <div class="remote-mode-badges">
+                  <span v-for="mode in device.accessModes" :key="mode" class="remote-mode-badge">
+                    {{ t(`remoteAccess.source.${mode}`) }}
+                  </span>
+                </div>
               </td>
               <td :data-label="t('remoteAccess.authorizedAt')">
-                {{ formatTimestamp(grant.createdAt) }}
+                {{ formatTimestamp(device.createdAt) }}
               </td>
               <td :data-label="t('remoteAccess.lastUsedColumn')">
-                {{ formatTimestamp(grant.lastSeenAt ?? grant.firstUsedAt) }}
+                {{ formatTimestamp(device.lastSeenAt) }}
               </td>
               <td class="remote-devices-actions">
                 <button
-                  v-if="grant.status === 'active'"
+                  v-if="device.status === 'active'"
                   type="button"
                   class="remote-text-link remote-text-link-danger"
                   :disabled="busy"
-                  @click="run(() => bridge.revoke(grant.grantId))"
+                  :aria-label="t('remoteAccess.revokeDeviceAria', { device: device.deviceLabel })"
+                  :title="
+                    device.accessModes.length > 1
+                      ? t('remoteAccess.revokeAllChannelsHint')
+                      : undefined
+                  "
+                  @click="run(() => bridge.revoke(device.revokeGrantId))"
                 >
                   {{ t("remoteAccess.revoke") }}
                 </button>
@@ -103,17 +111,24 @@
 </template>
 
 <script setup lang="ts">
-  import { onBeforeUnmount, onMounted, ref } from "vue";
+  import { computed, onBeforeUnmount, onMounted, ref } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
+  import {
+    aggregateDeviceGrants,
+    type AggregatedDeviceGrant,
+  } from "@/domains/settings/remoteAuthGrants";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import { formatDateTime } from "@/utils/time";
 
   defineProps<{ sectionId: string }>();
   const { t } = useI18n();
   const bridge = useRemoteAccessBridge();
+  const aggregatedGrants = computed(() =>
+    aggregateDeviceGrants(bridge.snapshot.value?.grants ?? []),
+  );
   const busy = ref(false);
   const actionError = ref("");
   const now = ref(Date.now());
@@ -148,6 +163,13 @@
 
   function pendingDeviceTitle(pair: { deviceLabel: string; fingerprint: string }): string {
     return pair.fingerprint ? `${pair.deviceLabel} · ${pair.fingerprint}` : pair.deviceLabel;
+  }
+
+  function deviceTitle(device: AggregatedDeviceGrant): string {
+    const parts = [device.fingerprint, device.clientDeviceId].filter(
+      (part): part is string => typeof part === "string" && part.length > 0,
+    );
+    return parts.join(" · ");
   }
 
   function formatTimestamp(value: string | null): string {
@@ -324,6 +346,12 @@
   }
   .remote-device-label {
     font-weight: 500;
+  }
+  .remote-mode-badges {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
   }
   .remote-device-revoked {
     margin-left: 6px;

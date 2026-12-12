@@ -126,7 +126,7 @@ export function useAndroidShellDevices(options: {
           info.activeDeviceId === device.id &&
           info.activeEndpointId === endpoint.id,
         );
-        const title = formatEndpointTitle(endpoint.origin, endpoint.mode, endpoint.instanceId);
+        const title = formatEndpointTitle(endpoint.origin, endpoint.mode, endpoint.serverDeviceId);
         flatRows.push({
           id: `${device.id}:${endpoint.id}`,
           label: device.label,
@@ -154,7 +154,7 @@ export function useAndroidShellDevices(options: {
           source: "android-device",
           androidDevice: device,
           androidEndpoint: endpoint,
-          instanceId: endpoint.instanceId || device.instanceId || undefined,
+          serverDeviceId: endpoint.serverDeviceId || device.serverDeviceId || undefined,
         });
       }
     }
@@ -256,8 +256,8 @@ export function useAndroidShellDevices(options: {
       return { key: mapAndroidDeviceErrorKey(result.error) };
     }
     refreshShellInfo(result.shellInfo);
-    if (device.instanceId && remote.accessMode.value === "gate") {
-      remote.rememberInstance(device.instanceId, nextLabel);
+    if (device.serverDeviceId && remote.accessMode.value === "gate") {
+      remote.rememberInstance(device.serverDeviceId, nextLabel);
     } else if (device.isCurrent && remote.accessMode.value === "lan") {
       remote.renameLanLabel(nextLabel);
     }
@@ -277,8 +277,8 @@ export function useAndroidShellDevices(options: {
       return result.message || t(mapAndroidDeviceErrorKey(result.error));
     }
     refreshShellInfo(result.shellInfo);
-    if (!useEndpointRemoval && device.instanceId) {
-      remote.forgetInstance(device.instanceId);
+    if (!useEndpointRemoval && device.serverDeviceId) {
+      remote.forgetInstance(device.serverDeviceId);
     }
     return null;
   }

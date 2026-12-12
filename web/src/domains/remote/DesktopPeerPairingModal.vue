@@ -100,7 +100,10 @@
         } else if (next.status === "rejected") {
           error.value = { key: "remote.rejectedNotice" };
         } else if (next.status === "offline") {
-          error.value = { key: "remote.offlineNotice", params: { instanceId: props.target.label } };
+          error.value = {
+            key: "remote.offlineNotice",
+            params: { serverDeviceId: props.target.label },
+          };
         } else if (next.status === "expired" || Date.parse(next.expiresAt) <= Date.now()) {
           error.value = { key: "remote.expiredNotice" };
         } else {

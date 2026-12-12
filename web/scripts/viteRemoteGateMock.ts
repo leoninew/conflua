@@ -16,9 +16,9 @@ const protocol = JSON.parse(
 ) as {
   contentType: string;
   requestIdHeader: string;
-  instanceHeader: string;
-  instanceQueryParam: string;
-  instanceIdPattern: string;
+  deviceHeader: string;
+  deviceQueryParam: string;
+  serverDeviceIdPattern: string;
   errors: ErrorFixture[];
 };
 const { cookiePolicy } = JSON.parse(
@@ -36,8 +36,8 @@ const { cookiePolicy } = JSON.parse(
     claimMemoryTtlSeconds: number;
   };
 };
-const instancePattern = new RegExp(protocol.instanceIdPattern);
-const instanceHeader = protocol.instanceHeader.toLowerCase();
+const serverDeviceIdPattern = new RegExp(protocol.serverDeviceIdPattern);
+const deviceHeader = protocol.deviceHeader.toLowerCase();
 const errors = new Map(protocol.errors.map((entry) => [entry.body.code, entry]));
 const pairingWindowMs = 60_000;
 const pairingsPerIp = 10;
@@ -49,7 +49,7 @@ type PairingStatus = "pending" | Decision | "offline";
 
 type Pairing = {
   requestId: string;
-  instanceId: string;
+  serverDeviceId: string;
   confirmCode: string;
   expiresAt: number;
   claimSecret: string;
@@ -135,18 +135,18 @@ function parseTarget(request: IncomingMessage) {
   const queryStart = path.indexOf("?");
   const pathname = queryStart < 0 ? path : path.slice(0, queryStart);
   const search = queryStart < 0 ? "" : path.slice(queryStart + 1);
-  const queryIds = new URLSearchParams(search).getAll(protocol.instanceQueryParam);
-  const header = request.headers[instanceHeader];
-  const instanceId = header ?? queryIds[0];
+  const queryIds = new URLSearchParams(search).getAll(protocol.deviceQueryParam);
+  const header = request.headers[deviceHeader];
+  const serverDeviceId = header ?? queryIds[0];
   const invalid =
     queryIds.length > 1 ||
     (header !== undefined && queryIds.length > 0 && header !== queryIds[0]) ||
-    (instanceId !== undefined &&
-      (typeof instanceId !== "string" || !instancePattern.test(instanceId)));
+    (serverDeviceId !== undefined &&
+      (typeof serverDeviceId !== "string" || !serverDeviceIdPattern.test(serverDeviceId)));
   return {
     pathname,
     search,
-    instanceId: typeof instanceId === "string" ? instanceId : undefined,
+    serverDeviceId: typeof serverDeviceId === "string" ? serverDeviceId : undefined,
     invalid,
   };
 }
@@ -158,7 +158,7 @@ function isApi(pathname: string) {
 function stripRemoteRouting(request: IncomingMessage, target: ReturnType<typeof parseTarget>) {
   const query = target.search
     .split("&")
-    .filter((part) => !new URLSearchParams(part).has(protocol.instanceQueryParam))
+    .filter((part) => !new URLSearchParams(part).has(protocol.deviceQueryParam))
     .join("&");
   request.url = query ? `${target.pathname}?${query}` : target.pathname;
   for (const name of Object.keys(request.headers)) {
@@ -195,7 +195,7 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
 }
 
 export function createViteRemoteGateMock(
-  instanceIds = "",
+  serverDeviceIds = "",
   now = Date.now,
   options: { autoDetect?: boolean } = {},
 ): Plugin {
@@ -203,14 +203,14 @@ export function createViteRemoteGateMock(
   const ids = new Set([
     "pc-a",
     "pc-b",
-    ...instanceIds
+    ...serverDeviceIds
       .split(",")
       .map((id) => id.trim())
       .filter(Boolean),
   ]);
   const instances = new Map<string, Instance>();
   for (const id of ids) {
-    if (!instancePattern.test(id)) {
+    if (!serverDeviceIdPattern.test(id)) {
       throw new Error(`Invalid VITE_REMOTE_GATE_INSTANCES entry: ${id}`);
     }
     instances.set(id, { online: true, grants: new Map(), sockets: new Set() });
@@ -219,8 +219,8 @@ export function createViteRemoteGateMock(
   const startsByIp = new Map<string, number[]>();
   const remoteRequests = new WeakSet<IncomingMessage>();
 
-  function grantState(request: IncomingMessage, instanceId: string, instance: Instance) {
-    const token = readCookie(request, cookiePolicy.grantPrefix + instanceId);
+  function grantState(request: IncomingMessage, serverDeviceId: string, instance: Instance) {
+    const token = readCookie(request, cookiePolicy.grantPrefix + serverDeviceId);
     if (token === undefined) {
       return "unpaired";
     }
@@ -238,13 +238,13 @@ export function createViteRemoteGateMock(
     ws = false,
   ) {
     if (target.invalid) {
-      return "invalid_instance_routing";
+      return "invalid_device_routing";
     }
-    if (!target.instanceId) {
+    if (!target.serverDeviceId) {
       return;
     }
     if (/(?:%2f|%5c|%00|\\)|(?:^|\/)(?:\.|%2e){2}(?:\/|$)/i.test(target.pathname)) {
-      return "invalid_instance_routing";
+      return "invalid_device_routing";
     }
     if (
       (ws || !["GET", "HEAD", "OPTIONS"].includes(request.method ?? "")) &&
@@ -252,11 +252,11 @@ export function createViteRemoteGateMock(
     ) {
       return "origin_forbidden";
     }
-    const instance = instances.get(target.instanceId);
+    const instance = instances.get(target.serverDeviceId);
     if (!instance) {
-      return "instance_not_found";
+      return "device_not_found";
     }
-    const state = grantState(request, target.instanceId, instance);
+    const state = grantState(request, target.serverDeviceId, instance);
     if (state === "unpaired") {
       return "grant_missing";
     }
@@ -264,7 +264,7 @@ export function createViteRemoteGateMock(
       return "grant_revoked";
     }
     if (!instance.online) {
-      return "instance_offline";
+      return "device_offline";
     }
     remoteRequests.add(request);
     stripRemoteRouting(request, target);
@@ -274,7 +274,7 @@ export function createViteRemoteGateMock(
     if (pair.expiresAt <= now() || (pair.status === "approved" && pair.claimExpiresAt <= now())) {
       return "expired";
     }
-    if (!instances.get(pair.instanceId)?.online && pair.status !== "expired") {
+    if (!instances.get(pair.serverDeviceId)?.online && pair.status !== "expired") {
       return "offline";
     }
     return pair.status;
@@ -283,14 +283,14 @@ export function createViteRemoteGateMock(
   function pairingResponse(pair: Pairing) {
     return {
       requestId: pair.requestId,
-      instanceId: pair.instanceId,
+      serverDeviceId: pair.serverDeviceId,
       confirmCode: pair.confirmCode,
       status: pairingStatus(pair),
       expiresAt: new Date(pair.expiresAt).toISOString(),
     };
   }
 
-  function retryAfter(request: IncomingMessage, instanceId: string) {
+  function retryAfter(request: IncomingMessage, serverDeviceId: string) {
     const time = now();
     const ip = request.socket.remoteAddress ?? "unknown";
     for (const [key, starts] of startsByIp) {
@@ -306,7 +306,7 @@ export function createViteRemoteGateMock(
     for (const [id, pair] of pairings) {
       if (pair.expiresAt + pairingWindowMs <= time) {
         pairings.delete(id);
-      } else if (pair.instanceId === instanceId && pairingStatus(pair) === "pending") {
+      } else if (pair.serverDeviceId === serverDeviceId && pairingStatus(pair) === "pending") {
         pending.push(pair.expiresAt);
       }
     }
@@ -317,7 +317,7 @@ export function createViteRemoteGateMock(
   }
 
   async function handleGate(request: IncomingMessage, response: ServerResponse) {
-    const { pathname, instanceId, invalid } = parseTarget(request);
+    const { pathname, serverDeviceId, invalid } = parseTarget(request);
     const method = request.method;
     const isDevControl = pathname.startsWith("/gate/__dev/");
     if (
@@ -328,45 +328,45 @@ export function createViteRemoteGateMock(
       return sendError(response, "origin_forbidden");
     }
     if (invalid) {
-      return sendError(response, "invalid_instance_routing");
+      return sendError(response, "invalid_device_routing");
     }
 
     if (pathname === "/gate/access" || pathname === "/gate/pairing") {
-      if (!instanceId) {
+      if (!serverDeviceId) {
         if (method === "GET" && pathname === "/gate/access" && !autoDetect) {
           response.writeHead(404, { "Content-Type": "text/plain" }).end("Not Found");
           return;
         }
-        return sendError(response, "invalid_instance_routing");
+        return sendError(response, "invalid_device_routing");
       }
-      const instance = instances.get(instanceId);
+      const instance = instances.get(serverDeviceId);
       if (!instance) {
-        return sendError(response, "instance_not_found");
+        return sendError(response, "device_not_found");
       }
       if (method === "GET" && pathname === "/gate/access") {
-        const state = grantState(request, instanceId, instance);
-        const clear = cookieHeader(request, cookiePolicy.grantPrefix + instanceId, "", 0);
+        const state = grantState(request, serverDeviceId, instance);
+        const clear = cookieHeader(request, cookiePolicy.grantPrefix + serverDeviceId, "", 0);
         return sendJson(
           response,
-          { state: instance.online ? state : "offline", instanceId },
+          { state: instance.online ? state : "offline", serverDeviceId },
           state === "revoked" ? clear : undefined,
         );
       }
       if (method === "POST" && pathname === "/gate/pairing") {
         const body = await readJson(request);
         if (!body || (body.deviceLabel !== undefined && typeof body.deviceLabel !== "string")) {
-          return sendError(response, "invalid_instance_routing");
+          return sendError(response, "invalid_device_routing");
         }
         if (!instance.online) {
-          return sendError(response, "instance_offline");
+          return sendError(response, "device_offline");
         }
-        const retry = retryAfter(request, instanceId);
+        const retry = retryAfter(request, serverDeviceId);
         if (retry !== undefined) {
           return sendError(response, "pairing_rate_limited", { "Retry-After": String(retry) });
         }
         const pair: Pairing = {
           requestId: `pair_${randomUUID()}`,
-          instanceId,
+          serverDeviceId,
           confirmCode: String(randomInt(1_000_000)).padStart(6, "0"),
           expiresAt: now() + cookiePolicy.pairingTtlSeconds * 1000,
           claimSecret: randomBytes(32).toString("hex"),
@@ -390,16 +390,16 @@ export function createViteRemoteGateMock(
       if (!pair || pair.claimSecret !== readCookie(request, cookiePolicy.claimCookie)) {
         return sendError(response, "pairing_expired");
       }
-      if (instanceId && instanceId !== pair.instanceId) {
-        return sendError(response, "invalid_instance_routing");
+      if (serverDeviceId && serverDeviceId !== pair.serverDeviceId) {
+        return sendError(response, "invalid_device_routing");
       }
       if (method === "GET") {
         return sendJson(response, pairingResponse(pair));
       }
       const status = pairingStatus(pair);
-      const instance = instances.get(pair.instanceId);
+      const instance = instances.get(pair.serverDeviceId);
       if (status === "offline") {
-        return sendError(response, "instance_offline");
+        return sendError(response, "device_offline");
       }
       if (status !== "approved" || !instance) {
         return sendError(response, "pairing_expired");
@@ -409,13 +409,17 @@ export function createViteRemoteGateMock(
       pairings.delete(pair.requestId);
       const cookie = cookieHeader(
         request,
-        cookiePolicy.grantPrefix + pair.instanceId,
+        cookiePolicy.grantPrefix + pair.serverDeviceId,
         token,
         cookiePolicy.grantMaxAgeSeconds,
       );
       return sendJson(
         response,
-        { status: "claimed", instanceId: pair.instanceId, grantId: `grant_${randomUUID()}` },
+        {
+          status: "claimed",
+          serverDeviceId: pair.serverDeviceId,
+          grantId: `grant_${randomUUID()}`,
+        },
         cookie,
       );
     }
@@ -425,7 +429,7 @@ export function createViteRemoteGateMock(
       const body = await readJson(request);
       const status = body?.status;
       if (status !== "approved" && status !== "rejected" && status !== "expired") {
-        return sendError(response, "invalid_instance_routing");
+        return sendError(response, "invalid_device_routing");
       }
       const pair = pairings.get(decision[1]);
       if (!pair || pairingStatus(pair) !== "pending") {
@@ -441,12 +445,12 @@ export function createViteRemoteGateMock(
       const id = stateControl[1];
       const instance = instances.get(id);
       if (!instance) {
-        return sendError(response, "instance_not_found");
+        return sendError(response, "device_not_found");
       }
       const body = await readJson(request);
       const state = body?.state;
       if (state !== "online" && state !== "offline" && state !== "revoke-all") {
-        return sendError(response, "invalid_instance_routing");
+        return sendError(response, "invalid_device_routing");
       }
       if (state === "revoke-all") {
         instance.grants.clear();
@@ -458,9 +462,9 @@ export function createViteRemoteGateMock(
           socket.destroy();
         }
       }
-      return sendJson(response, { instanceId: id, state });
+      return sendJson(response, { serverDeviceId: id, state });
     }
-    sendError(response, "invalid_instance_routing");
+    sendError(response, "invalid_device_routing");
   }
 
   function endUpgrade(socket: Duplex, code: string) {
@@ -545,7 +549,7 @@ export function createViteRemoteGateMock(
           endUpgrade(socket, error);
           return;
         }
-        const instance = target.instanceId && instances.get(target.instanceId);
+        const instance = target.serverDeviceId && instances.get(target.serverDeviceId);
         if (instance) {
           instance.sockets.add(socket);
           socket.once("close", () => instance.sockets.delete(socket));

@@ -1,4 +1,4 @@
-import { activePeerId, getGateInstanceId } from "@/services/remoteContext";
+import { activePeerId, getGateServerDeviceId } from "@/services/remoteContext";
 
 export type ClientResource = "theme" | "language" | "device-label" | "auto-read-aloud";
 export type RemoteResource = "instances" | "current-instance" | "lan-label";
@@ -53,8 +53,10 @@ export function deviceCachePrefix(scope?: DeviceCacheScope): string {
   if (activePeerId.value) {
     return `conflua:p:${encodeURIComponent(activePeerId.value)}:`;
   }
-  const activeInstanceId = getGateInstanceId();
-  return activeInstanceId ? `conflua:i:${encodeURIComponent(activeInstanceId)}:` : "conflua:";
+  const activeServerDeviceId = getGateServerDeviceId();
+  return activeServerDeviceId
+    ? `conflua:i:${encodeURIComponent(activeServerDeviceId)}:`
+    : "conflua:";
 }
 
 export function appCacheKey(resource: AppResource, scope?: DeviceCacheScope): string {

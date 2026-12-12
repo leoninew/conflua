@@ -38,7 +38,9 @@ describe("useAndroidDeviceAction", () => {
 
   it("maps Android V4 device action error codes to localized i18n keys", () => {
     expect(mapAndroidDeviceErrorKey("cannot_remove_active")).toBe("peers.cannotRemoveActive");
-    expect(mapAndroidDeviceErrorKey("missing_instance_id")).toBe("peers.missingInstanceId");
+    expect(mapAndroidDeviceErrorKey("missing_server_device_id")).toBe(
+      "peers.missingServerDeviceId",
+    );
     expect(mapAndroidDeviceErrorKey("invalid_device_address")).toBe("peers.clientAddInvalid");
     expect(mapAndroidDeviceErrorKey("invalid_gateway_address")).toBe("peers.clientAddInvalid");
     expect(mapAndroidDeviceErrorKey("invalid_label")).toBe("errors.invalid_peer_label");
@@ -77,7 +79,7 @@ describe("useAndroidDeviceAction", () => {
       reachable: false,
       device: {
         id: "dev-1",
-        instanceId: "",
+        serverDeviceId: "",
         label: "http://192.168.1.20:9082",
         labelCustomized: false,
         lastUsedAt: 100,
@@ -86,7 +88,7 @@ describe("useAndroidDeviceAction", () => {
             id: "ep-1",
             mode: "lan",
             origin: "http://192.168.1.20:9082",
-            instanceId: "",
+            serverDeviceId: "",
             lastUsedAt: 100,
             authState: "unknown",
           },

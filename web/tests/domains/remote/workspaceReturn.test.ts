@@ -28,7 +28,7 @@ describe("workspaceReturn", () => {
     expect(resolveWorkspaceScopeKey({ activePeerId: "peer-1", remoteMode: false })).toBe(
       "peer:peer-1",
     );
-    expect(resolveWorkspaceScopeKey({ remoteMode: true, instanceId: "pc-home-01" })).toBe(
+    expect(resolveWorkspaceScopeKey({ remoteMode: true, serverDeviceId: "pc-home-01" })).toBe(
       "remote:pc-home-01",
     );
   });
@@ -36,7 +36,7 @@ describe("workspaceReturn", () => {
   it("returns exact recorded workspace route when scope matches and session is active", () => {
     const location = snapshotWorkspaceLocation({
       path: "/channel/c1",
-      query: { instance: "pc-home-01", tab: "messages" },
+      query: { device: "pc-home-01", tab: "messages" },
       hash: "#unread",
     });
 
@@ -47,11 +47,11 @@ describe("workspaceReturn", () => {
         remoteMode: true,
         canRunWorkspaceSession: true,
         accessMode: "gate",
-        instanceId: "pc-home-01",
+        serverDeviceId: "pc-home-01",
       }),
     ).toEqual({
       path: "/channel/c1",
-      query: { instance: "pc-home-01", tab: "messages" },
+      query: { device: "pc-home-01", tab: "messages" },
       hash: "#unread",
     });
   });
@@ -60,7 +60,7 @@ describe("workspaceReturn", () => {
     enableRemoteMode("pc-work-02");
     const staleLocation = snapshotWorkspaceLocation({
       path: "/channel/old",
-      query: { instance: "pc-home-01" },
+      query: { device: "pc-home-01" },
       hash: "",
     });
 
@@ -71,11 +71,11 @@ describe("workspaceReturn", () => {
         remoteMode: true,
         canRunWorkspaceSession: true,
         accessMode: "gate",
-        instanceId: "pc-work-02",
+        serverDeviceId: "pc-work-02",
       }),
     ).toEqual({
       name: "room",
-      query: { instance: "pc-work-02" },
+      query: { device: "pc-work-02" },
     });
 
     resetRemoteContextForTest();
@@ -87,7 +87,7 @@ describe("workspaceReturn", () => {
         remoteMode: true,
         canRunWorkspaceSession: true,
         accessMode: "lan",
-        instanceId: "pc-lan-01",
+        serverDeviceId: "pc-lan-01",
       }),
     ).toEqual({ name: "room", query: {} });
 
@@ -118,18 +118,18 @@ describe("workspaceReturn", () => {
         recorded: null,
         fallbackLocation: snapshotWorkspaceLocation({
           path: "/remote/pair",
-          query: { instance: "pc-01" },
+          query: { device: "pc-01" },
           hash: "",
         }),
         currentScope: "remote:pc-01",
         remoteMode: true,
         canRunWorkspaceSession: false,
         accessMode: "gate",
-        instanceId: "pc-01",
+        serverDeviceId: "pc-01",
       }),
     ).toEqual({
       path: "/remote/pair",
-      query: { instance: "pc-01" },
+      query: { device: "pc-01" },
       hash: "",
     });
   });

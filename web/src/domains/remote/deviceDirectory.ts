@@ -1,11 +1,11 @@
-import { isValidInstanceId } from "@/services/remoteContext";
+import { isValidServerDeviceId } from "@/services/remoteContext";
 
 export type DeviceChannelMode = "lan" | "gate";
 
 export type ParsedDeviceAddress =
   | { ok: true; mode: "lan"; origin: string; url: string }
-  | { ok: true; mode: "gate"; origin: string; instanceId: string; url: string }
-  | { ok: false; reason: "empty" | "missing_instance_id" | "invalid" };
+  | { ok: true; mode: "gate"; origin: string; serverDeviceId: string; url: string }
+  | { ok: false; reason: "empty" | "missing_server_device_id" | "invalid" };
 
 function isPrivateOrLoopbackIpv4(host: string): boolean {
   const parts = host.split(".");
@@ -99,17 +99,17 @@ export function parseDeviceAddress(raw: string): ParsedDeviceAddress {
     if (
       url.protocol === "https:" &&
       params.length === 1 &&
-      params[0][0] === "instance" &&
+      params[0][0] === "device" &&
       (cleanPath === "" || cleanPath === "/static" || cleanPath === "/remote/pair")
     ) {
-      const instanceId = params[0][1].trim();
-      if (isValidInstanceId(instanceId)) {
+      const serverDeviceId = params[0][1].trim();
+      if (isValidServerDeviceId(serverDeviceId)) {
         return {
           ok: true,
           mode: "gate",
           origin: url.origin,
-          instanceId,
-          url: `${url.origin}/remote/pair?instance=${encodeURIComponent(instanceId)}`,
+          serverDeviceId,
+          url: `${url.origin}/remote/pair?device=${encodeURIComponent(serverDeviceId)}`,
         };
       }
     }
@@ -129,7 +129,7 @@ export function parseDeviceAddress(raw: string): ParsedDeviceAddress {
     url.protocol === "https:" &&
     (cleanPath === "" || cleanPath === "/static" || cleanPath === "/remote/pair")
   ) {
-    return { ok: false, reason: "missing_instance_id" };
+    return { ok: false, reason: "missing_server_device_id" };
   }
 
   return { ok: false, reason: "invalid" };

@@ -6,7 +6,7 @@ export function desktopPeer(fields: Partial<RemotePeerTargetView> = {}): RemoteP
     label: "Studio PC",
     mode: "lan",
     baseUrl: "http://studio.local:8100",
-    instanceId: "studio",
+    serverDeviceId: "studio",
     grantId: "grant-1",
     hasGrant: true,
     status: "authorized",

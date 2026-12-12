@@ -50,7 +50,7 @@ describe("remote instance store isolation & reset", () => {
     vi.stubGlobal("window", {
       localStorage: local,
       sessionStorage: memoryStorage(),
-      location: { pathname: "/", search: "?instance=pc-home-01" },
+      location: { pathname: "/", search: "?device=pc-home-01" },
     });
     const pinia = createPinia();
     setActivePinia(pinia);

@@ -7,11 +7,11 @@ import {
   enableLanMode,
   enableRemoteMode,
   forgetInstance,
-  getActiveInstanceId,
+  getActiveServerDeviceId,
   initializeRemoteContextFromLocation,
   isRemoteAuthorized,
   isRemoteMode,
-  isValidInstanceId,
+  isValidServerDeviceId,
   markAuthorized,
   markOffline,
   notifyRemoteRevoked,
@@ -50,15 +50,15 @@ describe("remoteContext", () => {
     vi.unstubAllGlobals();
   });
 
-  it("matches the frozen instanceIdPattern contract", () => {
-    const fixturePattern = new RegExp(errorsFixture.instanceIdPattern);
+  it("matches the frozen serverDeviceIdPattern contract", () => {
+    const fixturePattern = new RegExp(errorsFixture.serverDeviceIdPattern);
     for (const id of ["pc-home-01", "work_PC_2", "abcd", "a".repeat(32)]) {
       expect(fixturePattern.test(id)).toBe(true);
-      expect(isValidInstanceId(id)).toBe(true);
+      expect(isValidServerDeviceId(id)).toBe(true);
     }
     for (const bad of ["", "abc", "a".repeat(33), "pc home", "pc/1", "pc.1", "../etc"]) {
       expect(fixturePattern.test(bad)).toBe(false);
-      expect(isValidInstanceId(bad)).toBe(false);
+      expect(isValidServerDeviceId(bad)).toBe(false);
     }
   });
 
@@ -66,28 +66,28 @@ describe("remoteContext", () => {
     vi.stubGlobal("window", {
       pywebview: { api: {} },
       localStorage: memoryStorage(),
-      location: { pathname: "/remote", search: "?instance=pc-home-01" },
+      location: { pathname: "/remote", search: "?device=pc-home-01" },
     });
 
     initializeRemoteContextFromLocation();
     enableRemoteMode("pc-home-01");
 
     expect(isRemoteMode()).toBe(false);
-    expect(getActiveInstanceId()).toBeUndefined();
+    expect(getActiveServerDeviceId()).toBeUndefined();
   });
 
-  it("activates remote mode from /remote or ?instance= and only persists known instances after authorization", () => {
+  it("activates remote mode from /remote or ?device= and only persists known instances after authorization", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-10T10:00:00.000Z"));
     const local = memoryStorage();
     vi.stubGlobal("window", {
       localStorage: local,
-      location: { pathname: "/channel/01ABC", search: "?instance=pc-home-01" },
+      location: { pathname: "/channel/01ABC", search: "?device=pc-home-01" },
     });
 
     initializeRemoteContextFromLocation();
     expect(isRemoteMode()).toBe(true);
-    expect(getActiveInstanceId()).toBe("pc-home-01");
+    expect(getActiveServerDeviceId()).toBe("pc-home-01");
 
     const remote = useRemoteContext();
     expect(remote.knownInstances.value).toEqual([]);
@@ -96,11 +96,11 @@ describe("remoteContext", () => {
     expect(remote.knownInstances.value).toEqual([]);
 
     markAuthorized("pc-home-01");
-    expect(remote.knownInstances.value.map((item) => item.instanceId)).toEqual(["pc-home-01"]);
+    expect(remote.knownInstances.value.map((item) => item.serverDeviceId)).toEqual(["pc-home-01"]);
 
     vi.advanceTimersByTime(1000);
     rememberInstance("pc-work-02", "Office Desktop");
-    expect(remote.knownInstances.value.map((item) => item.instanceId)).toEqual([
+    expect(remote.knownInstances.value.map((item) => item.serverDeviceId)).toEqual([
       "pc-home-01",
       "pc-work-02",
     ]);
@@ -110,7 +110,7 @@ describe("remoteContext", () => {
     markAuthorized("pc-home-01");
     vi.advanceTimersByTime(1000);
     rememberInstance("pc-work-02", "Office Desktop");
-    expect(remote.knownInstances.value.map((item) => item.instanceId)).toEqual([
+    expect(remote.knownInstances.value.map((item) => item.serverDeviceId)).toEqual([
       "pc-home-01",
       "pc-work-02",
     ]);
@@ -123,7 +123,7 @@ describe("remoteContext", () => {
     initializeRemoteContextFromLocation();
 
     expect(isRemoteMode()).toBe(true);
-    expect(useRemoteContext().knownInstances.value.map((item) => item.instanceId)).toEqual([
+    expect(useRemoteContext().knownInstances.value.map((item) => item.serverDeviceId)).toEqual([
       "pc-home-01",
       "pc-work-02",
     ]);
@@ -137,21 +137,21 @@ describe("remoteContext", () => {
     });
     initializeRemoteContextFromLocation();
     enableRemoteMode();
-    expect(getActiveInstanceId()).toBe("pc-home-01");
-    expect(useRemoteContext().knownInstances.value.map((item) => item.instanceId)).toEqual([
+    expect(getActiveServerDeviceId()).toBe("pc-home-01");
+    expect(useRemoteContext().knownInstances.value.map((item) => item.serverDeviceId)).toEqual([
       "pc-home-01",
       "pc-work-02",
     ]);
 
     enableRemoteMode("pc-unpaired-04");
-    expect(getActiveInstanceId()).toBe("pc-unpaired-04");
-    expect(useRemoteContext().knownInstances.value.map((item) => item.instanceId)).toEqual([
+    expect(getActiveServerDeviceId()).toBe("pc-unpaired-04");
+    expect(useRemoteContext().knownInstances.value.map((item) => item.serverDeviceId)).toEqual([
       "pc-home-01",
       "pc-work-02",
     ]);
 
     forgetInstance("pc-work-02");
-    expect(useRemoteContext().knownInstances.value.map((item) => item.instanceId)).toEqual([
+    expect(useRemoteContext().knownInstances.value.map((item) => item.serverDeviceId)).toEqual([
       "pc-home-01",
     ]);
   });
@@ -173,7 +173,7 @@ describe("remoteContext", () => {
     markAuthorized("pc-home-01");
     expect(isRemoteAuthorized()).toBe(true);
 
-    markOffline("instance_offline");
+    markOffline("device_offline");
     expect(useRemoteContext().authState.value).toBe("offline");
     expect(revocations).toEqual([]);
 
@@ -192,20 +192,20 @@ describe("remoteContext", () => {
     offRevoke();
   });
 
-  it("appends ?instance= to /api/* and WS URLs only in remote mode", () => {
+  it("appends ?device= to /api/* and WS URLs only in remote mode", () => {
     expect(resolveRemoteApiUrl("/api/channel/c1/image/img-1")).toBe("/api/channel/c1/image/img-1");
 
     vi.stubGlobal("window", {
       localStorage: memoryStorage(),
-      location: { origin: "https://gate.example", pathname: "/", search: "?instance=pc-home-01" },
+      location: { origin: "https://gate.example", pathname: "/", search: "?device=pc-home-01" },
     });
     initializeRemoteContextFromLocation();
 
     expect(resolveRemoteApiUrl("/api/channel/c1/image/img-1")).toBe(
-      "/api/channel/c1/image/img-1?instance=pc-home-01",
+      "/api/channel/c1/image/img-1?device=pc-home-01",
     );
     expect(resolveRemoteApiUrl("https://gate.example/api/channel/c1/image/img-1")).toBe(
-      "https://gate.example/api/channel/c1/image/img-1?instance=pc-home-01",
+      "https://gate.example/api/channel/c1/image/img-1?device=pc-home-01",
     );
     expect(resolveRemoteApiUrl("https://cdn.example/api/image.png")).toBe(
       "https://cdn.example/api/image.png",
@@ -216,7 +216,7 @@ describe("remoteContext", () => {
       new URL("wss://gate.example/api/channel/c1/event/stream?after_event_id=5"),
     );
     expect(wsUrl.toString()).toBe(
-      "wss://gate.example/api/channel/c1/event/stream?after_event_id=5&instance=pc-home-01",
+      "wss://gate.example/api/channel/c1/event/stream?after_event_id=5&device=pc-home-01",
     );
   });
 

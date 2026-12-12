@@ -44,7 +44,7 @@ export function useLocalPeerDevices(options: {
   const rows = computed<UnifiedDeviceRow[]>(() => {
     const peerRows: UnifiedDeviceRow[] = targets.value.map((endpoint) => {
       const isCurrent = endpoint.targetId === activePeer.value?.targetId;
-      const address = formatEndpointTitle(endpoint.baseUrl, endpoint.mode, endpoint.instanceId);
+      const address = formatEndpointTitle(endpoint.baseUrl, endpoint.mode, endpoint.serverDeviceId);
       return {
         id: endpoint.targetId,
         label: endpoint.label,
@@ -72,7 +72,7 @@ export function useLocalPeerDevices(options: {
         liveStatus: liveStatuses.value[endpoint.targetId],
         source: "local-peer",
         peer: endpoint,
-        instanceId: endpoint.instanceId || undefined,
+        serverDeviceId: endpoint.serverDeviceId || undefined,
       };
     });
     if (!options.standalone.value && !activePeer.value) {
@@ -233,12 +233,12 @@ export function useLocalPeerDevices(options: {
       return;
     }
     const updated = await renamePeer(device.peer.targetId, nextLabel);
-    const targetInstanceId = updated.instanceId.trim();
+    const targetServerDeviceId = updated.serverDeviceId.trim();
     targets.value = targets.value.map((item) => {
       if (item.targetId === updated.targetId) {
         return updated;
       }
-      if (targetInstanceId && item.instanceId.trim() === targetInstanceId) {
+      if (targetServerDeviceId && item.serverDeviceId.trim() === targetServerDeviceId) {
         return { ...item, label: updated.label };
       }
       return item;

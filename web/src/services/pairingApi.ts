@@ -1,14 +1,19 @@
 import { ApiClientError, apiClient } from "@/services/api";
-import { getAndroidShellInfo } from "@/services/capacitorShell";
+import {
+  getAndroidDeviceIdentity,
+  getAndroidShellInfo,
+  signAndroidDeviceAuthChallenge,
+  signAndroidDevicePairingProof,
+} from "@/services/capacitorShell";
 import {
   CLIENT_DEVICE_LABEL_STORAGE_KEY,
   readClientDeviceLabelPreference,
   writeClientDeviceLabelPreference,
 } from "@/services/clientPreferences";
 import {
+  DEVICE_HEADER,
   GATE_ERROR_CODES,
-  INSTANCE_HEADER,
-  isValidInstanceId,
+  isValidServerDeviceId,
   useRemoteContext,
 } from "@/services/remoteContext";
 
@@ -16,7 +21,7 @@ export type GateAccessState = "authorized" | "unpaired" | "revoked" | "offline";
 
 export type GateAccessResponse = {
   state: GateAccessState;
-  instanceId: string;
+  serverDeviceId: string;
 };
 
 export type PairingStatus = "pending" | "approved" | "rejected" | "expired" | "offline";
@@ -25,7 +30,7 @@ type LanAccessResponse = GateAccessResponse & { mode: "lan"; label?: string };
 
 export type PairingTicket = {
   requestId: string;
-  instanceId: string;
+  serverDeviceId: string;
   confirmCode: string;
   status: PairingStatus;
   expiresAt: string;
@@ -37,7 +42,7 @@ export type CreatePairingRequest = {
 
 export type ClaimPairingResponse = {
   status: "claimed";
-  instanceId: string;
+  serverDeviceId: string;
   grantId: string;
 };
 
@@ -53,10 +58,10 @@ const PAIRING_STATUSES = new Set<PairingStatus>([
   "offline",
 ]);
 
-function assertValidInstanceId(instanceId: string): void {
-  if (!isValidInstanceId(instanceId)) {
-    throw new ApiClientError("Conflicting or invalid target instance identifier.", "http_error", {
-      code: "invalid_instance_routing",
+function assertValidServerDeviceId(serverDeviceId: string): void {
+  if (!isValidServerDeviceId(serverDeviceId)) {
+    throw new ApiClientError("Conflicting or invalid target device identifier.", "http_error", {
+      code: "invalid_device_routing",
       status: 400,
     });
   }
@@ -124,8 +129,8 @@ function isGateAccessResponse(value: unknown): value is GateAccessResponse {
   return (
     typeof body.state === "string" &&
     ACCESS_STATES.has(body.state as GateAccessState) &&
-    typeof body.instanceId === "string" &&
-    body.instanceId.length > 0
+    typeof body.serverDeviceId === "string" &&
+    body.serverDeviceId.length > 0
   );
 }
 
@@ -137,8 +142,8 @@ export function isPairingTicket(value: unknown): value is PairingTicket {
   return (
     typeof body.requestId === "string" &&
     body.requestId.length > 0 &&
-    typeof body.instanceId === "string" &&
-    body.instanceId.length > 0 &&
+    typeof body.serverDeviceId === "string" &&
+    body.serverDeviceId.length > 0 &&
     typeof body.confirmCode === "string" &&
     /^\d{6}$/.test(body.confirmCode) &&
     typeof body.status === "string" &&
@@ -155,20 +160,20 @@ function isClaimPairingResponse(value: unknown): value is ClaimPairingResponse {
   const body = value as Record<string, unknown>;
   return (
     body.status === "claimed" &&
-    typeof body.instanceId === "string" &&
-    body.instanceId.length > 0 &&
+    typeof body.serverDeviceId === "string" &&
+    body.serverDeviceId.length > 0 &&
     typeof body.grantId === "string" &&
     body.grantId.length > 0
   );
 }
 
 export async function checkGateAccess(
-  instanceId: string,
+  serverDeviceId: string,
   signal?: AbortSignal,
 ): Promise<GateAccessResponse> {
-  assertValidInstanceId(instanceId);
+  assertValidServerDeviceId(serverDeviceId);
   const { data } = await apiClient.get<unknown>("/gate/access", {
-    headers: { [INSTANCE_HEADER]: instanceId },
+    headers: { [DEVICE_HEADER]: serverDeviceId },
     signal,
   });
   if (!isGateAccessResponse(data)) {
@@ -191,20 +196,22 @@ export async function checkLanAccess(signal?: AbortSignal): Promise<LanAccessRes
   return data as LanAccessResponse;
 }
 
-function pairingEndpoint(instanceId: string) {
+function pairingEndpoint(serverDeviceId: string) {
   if (useRemoteContext().accessMode.value === "lan") {
     return { path: "/lan/pairing", headers: undefined };
   }
-  assertValidInstanceId(instanceId);
-  return { path: "/gate/pairing", headers: { [INSTANCE_HEADER]: instanceId } };
+  assertValidServerDeviceId(serverDeviceId);
+  return { path: "/gate/pairing", headers: { [DEVICE_HEADER]: serverDeviceId } };
 }
 
 export async function probeGateAccess(
-  instanceId?: string,
+  serverDeviceId?: string,
   signal?: AbortSignal,
 ): Promise<GateProbeResult> {
   const headers =
-    instanceId && isValidInstanceId(instanceId) ? { [INSTANCE_HEADER]: instanceId } : undefined;
+    serverDeviceId && isValidServerDeviceId(serverDeviceId)
+      ? { [DEVICE_HEADER]: serverDeviceId }
+      : undefined;
   try {
     const { data } = await apiClient.get<unknown>("/gate/access", {
       headers,
@@ -228,21 +235,139 @@ export async function probeGateAccess(
   }
 }
 
+function authBaseEndpoint(serverDeviceId: string): {
+  accessMode: "lan" | "gate";
+  basePath: string;
+  headers: Record<string, string> | undefined;
+} | null {
+  if (useRemoteContext().accessMode.value === "lan") {
+    return { accessMode: "lan", basePath: "/lan/auth", headers: undefined };
+  }
+  if (!isValidServerDeviceId(serverDeviceId)) {
+    return null;
+  }
+  return {
+    accessMode: "gate",
+    basePath: "/gate/auth",
+    headers: { [DEVICE_HEADER]: serverDeviceId },
+  };
+}
+
+function parseDeviceAuthChallengeResponse(
+  value: unknown,
+): { challengeId: string; nonce: string; serverDeviceId: string } | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const body = value as Record<string, unknown>;
+  const challengeId = typeof body.challengeId === "string" ? body.challengeId.trim() : "";
+  const nonce = typeof body.nonce === "string" ? body.nonce.trim() : "";
+  const serverDeviceId = typeof body.serverDeviceId === "string" ? body.serverDeviceId.trim() : "";
+  if (!challengeId || !nonce || !serverDeviceId) {
+    return null;
+  }
+  return { challengeId, nonce, serverDeviceId };
+}
+
+function isDeviceAuthExchangeResponse(value: unknown, expectedServerDeviceId: string): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const body = value as Record<string, unknown>;
+  const serverDeviceId = typeof body.serverDeviceId === "string" ? body.serverDeviceId.trim() : "";
+  const grantId = typeof body.grantId === "string" ? body.grantId.trim() : "";
+  if (body.status !== "authorized" || !serverDeviceId || !grantId) {
+    return false;
+  }
+  if (expectedServerDeviceId && serverDeviceId !== expectedServerDeviceId) {
+    return false;
+  }
+  return true;
+}
+
+export async function attemptSilentDeviceAuth(
+  serverDeviceId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const identity = getAndroidDeviceIdentity();
+  if (!identity) {
+    return false;
+  }
+  const trimmedServerDeviceId = serverDeviceId.trim();
+  const endpoint = authBaseEndpoint(trimmedServerDeviceId);
+  if (!endpoint) {
+    return false;
+  }
+  try {
+    const { data: challengeData } = await apiClient.post<unknown>(
+      `${endpoint.basePath}/challenge`,
+      { clientDeviceId: identity.deviceId },
+      {
+        headers: endpoint.headers,
+        signal,
+        timeout: 5_000,
+      },
+    );
+    const challenge = parseDeviceAuthChallengeResponse(challengeData);
+    if (
+      !challenge ||
+      (trimmedServerDeviceId && challenge.serverDeviceId !== trimmedServerDeviceId)
+    ) {
+      return false;
+    }
+    const signed = signAndroidDeviceAuthChallenge(
+      challenge.challengeId,
+      challenge.nonce,
+      challenge.serverDeviceId,
+      endpoint.accessMode,
+    );
+    if (!signed || signed.deviceId !== identity.deviceId) {
+      return false;
+    }
+    const { data: exchangeData } = await apiClient.post<unknown>(
+      `${endpoint.basePath}/exchange`,
+      {
+        challengeId: challenge.challengeId,
+        clientDeviceId: signed.deviceId,
+        signature: signed.signature,
+      },
+      {
+        headers: endpoint.headers,
+        signal,
+        timeout: 5_000,
+      },
+    );
+    return isDeviceAuthExchangeResponse(exchangeData, challenge.serverDeviceId);
+  } catch {
+    return false;
+  }
+}
+
 export async function createPairing(
-  instanceId: string,
+  serverDeviceId: string,
   request: CreatePairingRequest = {},
   signal?: AbortSignal,
 ): Promise<PairingTicket> {
-  const { path, headers } = pairingEndpoint(instanceId);
+  const { path, headers } = pairingEndpoint(serverDeviceId);
   const label = request.deviceLabel?.trim() || defaultDeviceLabel();
-  const { data } = await apiClient.post<unknown>(
-    path,
-    { deviceLabel: label },
-    {
-      headers,
-      signal,
-    },
-  );
+  const body: Record<string, unknown> = { deviceLabel: label };
+  if (getAndroidDeviceIdentity()) {
+    const accessMode: "lan" | "gate" =
+      useRemoteContext().accessMode.value === "lan" ? "lan" : "gate";
+    const issuedAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    const proof = signAndroidDevicePairingProof(serverDeviceId.trim(), accessMode, issuedAt);
+    if (proof) {
+      body.clientDeviceId = proof.deviceId;
+      body.clientKeyAlgorithm = proof.keyAlgorithm;
+      body.clientPublicKey = proof.publicKey;
+      body.clientProof = proof.signature;
+      body.clientProofIssuedAt = proof.issuedAt;
+    }
+  }
+  const { data } = await apiClient.post<unknown>(path, body, {
+    headers,
+    signal,
+  });
   if (!isPairingTicket(data)) {
     throw new ApiClientError("Invalid pairing creation response.", "contract_mismatch");
   }
@@ -250,11 +375,11 @@ export async function createPairing(
 }
 
 export async function fetchPairingStatus(
-  instanceId: string,
+  serverDeviceId: string,
   requestId: string,
   signal?: AbortSignal,
 ): Promise<PairingTicket> {
-  const { path, headers } = pairingEndpoint(instanceId);
+  const { path, headers } = pairingEndpoint(serverDeviceId);
   const { data } = await apiClient.get<unknown>(`${path}/${encodeURIComponent(requestId)}`, {
     headers,
     signal,
@@ -266,11 +391,11 @@ export async function fetchPairingStatus(
 }
 
 export async function claimPairing(
-  instanceId: string,
+  serverDeviceId: string,
   requestId: string,
   signal?: AbortSignal,
 ): Promise<ClaimPairingResponse> {
-  const { path, headers } = pairingEndpoint(instanceId);
+  const { path, headers } = pairingEndpoint(serverDeviceId);
   const { data } = await apiClient.post<unknown>(
     `${path}/${encodeURIComponent(requestId)}/claim`,
     undefined,
