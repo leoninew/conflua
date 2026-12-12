@@ -102,7 +102,7 @@ public class ServerProfilesTest {
         );
         assertTrue(profiles.hasDevices());
         assertTrue(profiles.hasActiveEndpoint());
-        assertEquals("https://gate.example/?instance=desk_01", profiles.activeEntryUrl());
+        assertEquals("https://gate.example/?device=desk_01", profiles.activeEntryUrl());
         ServerProfiles.DeviceSelection lan = profiles.addOrMergeDeviceEndpoint(
             "lan", "http://192.168.1.20:9082", "", "", false, false
         );
@@ -125,13 +125,14 @@ public class ServerProfilesTest {
         assertEquals("cannot_remove_active", reloaded.removeDevice(reloadedDeviceId));
 
         String json = reloaded.buildShellInfoJson("0.136.0", DeviceLabelResolver.formatDeviceLabel("Leon 的手机"));
-        assertTrue(json.contains("\"apiVersion\":5"));
+        assertTrue(json.contains("\"apiVersion\":6"));
         assertTrue(json.contains("\"platform\":\"android\""));
         assertTrue(json.contains("\"deviceLabel\":\"Conflua Android from Leon 的手机\""));
         assertTrue(json.contains("\"defaultBootstrapOrigin\":\"https://conflua.preflite.cn\""));
         assertTrue(json.contains("\"activeDeviceId\":"));
         assertTrue(json.contains("\"activeEndpointId\":"));
         assertTrue(json.contains("\"devices\":[{"));
+        assertTrue(json.contains("\"serverDeviceId\":\"desk_01\""));
         assertTrue(json.contains("\"deviceCount\":1"));
         assertTrue(json.contains("\"canScanQr\":false"));
         assertTrue(json.contains("\"clientPreferences\":"));
@@ -209,7 +210,7 @@ public class ServerProfilesTest {
     }
 
     @Test
-    public void findsDeviceByIdOrInstanceWithActiveFallback() {
+    public void findsDeviceByIdOrServerDeviceIdWithActiveFallback() {
         MemoryStore store = new MemoryStore();
         ServerProfiles profiles = new ServerProfiles(store);
         ServerProfiles.DeviceSelection dev1 = profiles.addOrMergeDeviceEndpoint(
@@ -219,11 +220,11 @@ public class ServerProfilesTest {
             "gate", "https://conflua.preflite.cn", "home-02", "Home PC", true, false
         );
 
-        assertEquals(dev2.device.id, profiles.findDeviceByIdOrInstance(dev2.device.id).id);
-        assertEquals(dev2.device.id, profiles.findDeviceByIdOrInstance("home-02").id);
-        assertEquals(dev1.device.id, profiles.findDeviceByIdOrInstance("unknown-id").id);
-        assertEquals(dev1.device.id, profiles.findDeviceByIdOrInstance("").id);
-        assertEquals(dev1.device.id, profiles.findDeviceByIdOrInstance(null).id);
+        assertEquals(dev2.device.id, profiles.findDeviceByIdOrServerDeviceId(dev2.device.id).id);
+        assertEquals(dev2.device.id, profiles.findDeviceByIdOrServerDeviceId("home-02").id);
+        assertEquals(dev1.device.id, profiles.findDeviceByIdOrServerDeviceId("unknown-id").id);
+        assertEquals(dev1.device.id, profiles.findDeviceByIdOrServerDeviceId("").id);
+        assertEquals(dev1.device.id, profiles.findDeviceByIdOrServerDeviceId(null).id);
     }
 
     @Test
@@ -252,7 +253,7 @@ public class ServerProfilesTest {
         );
         assertEquals(4, profiles.deviceCount());
 
-        // Re-adding the same LAN URL with resolved instanceId must merge and remove the unmerged LAN device.
+        // Re-adding the same LAN URL with resolved serverDeviceId must merge and remove the unmerged LAN device.
         ServerProfiles.DeviceSelection merged = profiles.addOrMergeDeviceEndpoint(
             "lan", officeLan.endpoint.origin, "office-pc-01", "", false, false
         );

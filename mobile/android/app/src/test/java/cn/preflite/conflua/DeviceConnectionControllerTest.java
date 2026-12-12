@@ -251,7 +251,7 @@ public final class DeviceConnectionControllerTest {
             Thread.sleep(50);
 
             assertEquals(1, host.activations.size());
-            assertEquals("pc-2", host.activations.get(0).device.instanceId);
+            assertEquals("pc-2", host.activations.get(0).device.serverDeviceId);
             assertEquals(dev2.device.id, profiles.activeDeviceId());
         } finally {
             controller.shutdown();
@@ -309,7 +309,7 @@ public final class DeviceConnectionControllerTest {
         );
         try {
             assertTrue(controller.addDeviceAddress("https://gate.example", "", true, false)
-                .contains("\"error\":\"missing_instance_id\""));
+                .contains("\"error\":\"missing_server_device_id\""));
             String addReply = controller.addDeviceAddress("http://192.168.1.88:9082", "Garage PC", true, false);
             assertTrue(addReply.contains("\"pending\":true"));
             assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));

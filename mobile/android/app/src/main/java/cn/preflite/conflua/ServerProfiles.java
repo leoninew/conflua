@@ -21,7 +21,7 @@ final class ServerProfiles {
         final String id;
         final String mode;
         final String origin;
-        final String instanceId;
+        final String serverDeviceId;
         final long lastUsedAt;
         final String authState;
 
@@ -29,27 +29,27 @@ final class ServerProfiles {
             String id,
             String mode,
             String origin,
-            String instanceId,
+            String serverDeviceId,
             long lastUsedAt,
             String authState
         ) {
             this.id = id;
             this.mode = mode;
             this.origin = origin;
-            this.instanceId = instanceId;
+            this.serverDeviceId = serverDeviceId;
             this.lastUsedAt = lastUsedAt;
             this.authState = normalizeAuthState(authState);
         }
 
         String entryUrl() {
-            return "gate".equals(mode) ? origin + "/?instance=" + instanceId : origin;
+            return "gate".equals(mode) ? origin + "/?device=" + serverDeviceId : origin;
         }
 
         String toJson() {
             return "{\"id\":" + SimpleJson.quote(id)
                 + ",\"mode\":" + SimpleJson.quote(mode)
                 + ",\"origin\":" + SimpleJson.quote(origin)
-                + ",\"instanceId\":" + SimpleJson.quote(instanceId)
+                + ",\"serverDeviceId\":" + SimpleJson.quote(serverDeviceId)
                 + ",\"lastUsedAt\":" + lastUsedAt
                 + ",\"authState\":" + SimpleJson.quote(authState) + "}";
         }
@@ -57,7 +57,7 @@ final class ServerProfiles {
 
     static final class DeviceRecord {
         final String id;
-        final String instanceId;
+        final String serverDeviceId;
         final String label;
         final boolean labelCustomized;
         final long lastUsedAt;
@@ -65,14 +65,14 @@ final class ServerProfiles {
 
         DeviceRecord(
             String id,
-            String instanceId,
+            String serverDeviceId,
             String label,
             boolean labelCustomized,
             long lastUsedAt,
             List<EndpointRecord> endpoints
         ) {
             this.id = id;
-            this.instanceId = instanceId;
+            this.serverDeviceId = serverDeviceId;
             this.label = label;
             this.labelCustomized = labelCustomized;
             this.lastUsedAt = lastUsedAt;
@@ -90,7 +90,7 @@ final class ServerProfiles {
 
         String toJson() {
             StringBuilder json = new StringBuilder("{\"id\":").append(SimpleJson.quote(id))
-                .append(",\"instanceId\":").append(SimpleJson.quote(instanceId))
+                .append(",\"serverDeviceId\":").append(SimpleJson.quote(serverDeviceId))
                 .append(",\"label\":").append(SimpleJson.quote(label))
                 .append(",\"labelCustomized\":").append(labelCustomized)
                 .append(",\"lastUsedAt\":").append(lastUsedAt)
@@ -285,17 +285,17 @@ final class ServerProfiles {
         return deviceId == null ? null : devices.get(deviceId);
     }
 
-    synchronized DeviceRecord findDeviceByIdOrInstance(String idOrInstance) {
-        if (idOrInstance == null || idOrInstance.trim().isEmpty()) {
+    synchronized DeviceRecord findDeviceByIdOrServerDeviceId(String idOrServerDeviceId) {
+        if (idOrServerDeviceId == null || idOrServerDeviceId.trim().isEmpty()) {
             return activeDevice();
         }
-        String trimmed = idOrInstance.trim();
+        String trimmed = idOrServerDeviceId.trim();
         DeviceRecord byId = getDevice(trimmed);
         if (byId != null) {
             return byId;
         }
-        DeviceRecord byInstance = findDeviceByInstance(trimmed);
-        return byInstance != null ? byInstance : activeDevice();
+        DeviceRecord byServerDeviceId = findDeviceByServerDeviceId(trimmed);
+        return byServerDeviceId != null ? byServerDeviceId : activeDevice();
     }
 
     synchronized List<DeviceRecord> listDevices() {
@@ -317,7 +317,7 @@ final class ServerProfiles {
     synchronized DeviceSelection addOrMergeDeviceEndpoint(
         String mode,
         String rawOrigin,
-        String instanceId,
+        String serverDeviceId,
         String rawLabel,
         boolean explicitLabel,
         boolean activate
@@ -325,13 +325,13 @@ final class ServerProfiles {
         String origin = GateUrlPolicy.normalizeGatewayInput(rawOrigin);
         if (origin == null
             || (!"lan".equals(mode) && !"gate".equals(mode))
-            || ("gate".equals(mode) && !GateUrlPolicy.isValidInstanceId(instanceId))) {
+            || ("gate".equals(mode) && !GateUrlPolicy.isValidServerDeviceId(serverDeviceId))) {
             return null;
         }
         String previousOrigin = activeOrigin();
-        String resolvedInstance = "gate".equals(mode) ? instanceId : validInstanceOrEmpty(instanceId);
-        String endpointId = endpointIdOf(mode, origin, resolvedInstance);
-        DeviceRecord target = findDeviceByInstance(resolvedInstance);
+        String resolvedServerDeviceId = "gate".equals(mode) ? serverDeviceId : validServerDeviceIdOrEmpty(serverDeviceId);
+        String endpointId = endpointIdOf(mode, origin, resolvedServerDeviceId);
+        DeviceRecord target = findDeviceByServerDeviceId(resolvedServerDeviceId);
         DeviceRecord endpointOwner = findDeviceByEndpoint(endpointId);
         if (target == null) {
             target = endpointOwner;
@@ -364,12 +364,12 @@ final class ServerProfiles {
         String previousAuthState = "unknown";
         if (target == null) {
             String defaultLabel = "gate".equals(mode)
-                ? resolvedInstance
+                ? resolvedServerDeviceId
                 : GateUrlPolicy.defaultLabelForOrigin(origin);
             label = !label.isEmpty() ? label : defaultLabel;
             target = new DeviceRecord(
-                !resolvedInstance.isEmpty() ? uuidOf("instance:" + resolvedInstance) : endpointId,
-                resolvedInstance,
+                !resolvedServerDeviceId.isEmpty() ? uuidOf("device:" + resolvedServerDeviceId) : endpointId,
+                resolvedServerDeviceId,
                 label,
                 customized,
                 timestamp,
@@ -380,9 +380,9 @@ final class ServerProfiles {
             if (existingEndpoint != null) {
                 previousAuthState = existingEndpoint.authState;
             }
-            if (customized && !resolvedInstance.isEmpty()) {
+            if (customized && !resolvedServerDeviceId.isEmpty()) {
                 for (DeviceRecord other : listDevices()) {
-                    if (resolvedInstance.equals(other.instanceId)) {
+                    if (resolvedServerDeviceId.equals(other.serverDeviceId)) {
                         devices.put(other.id, withLabel(other, label, true));
                     }
                 }
@@ -390,14 +390,14 @@ final class ServerProfiles {
             }
             label = customized ? label : target.label;
             customized |= target.labelCustomized;
-            if (!resolvedInstance.isEmpty() && !resolvedInstance.equals(target.instanceId)) {
+            if (!resolvedServerDeviceId.isEmpty() && !resolvedServerDeviceId.equals(target.serverDeviceId)) {
                 target = new DeviceRecord(
-                    target.id, resolvedInstance, label, customized, target.lastUsedAt, target.endpoints
+                    target.id, resolvedServerDeviceId, label, customized, target.lastUsedAt, target.endpoints
                 );
             }
         }
         EndpointRecord endpoint = new EndpointRecord(
-            endpointId, mode, origin, resolvedInstance, timestamp, previousAuthState
+            endpointId, mode, origin, resolvedServerDeviceId, timestamp, previousAuthState
         );
         target = withEndpoint(target, endpoint, label, customized, activate ? timestamp : target.lastUsedAt);
         devices.put(target.id, target);
@@ -414,7 +414,7 @@ final class ServerProfiles {
     synchronized DeviceSelection syncEndpointState(
         String mode,
         String rawOrigin,
-        String instanceId,
+        String serverDeviceId,
         String remoteLabel,
         String authState
     ) {
@@ -422,15 +422,15 @@ final class ServerProfiles {
         if (origin == null || (!"lan".equals(mode) && !"gate".equals(mode))) {
             return null;
         }
-        String resolvedInstance = validInstanceOrEmpty(instanceId);
-        if ("gate".equals(mode) && resolvedInstance.isEmpty()) {
+        String resolvedServerDeviceId = validServerDeviceIdOrEmpty(serverDeviceId);
+        if ("gate".equals(mode) && resolvedServerDeviceId.isEmpty()) {
             return null;
         }
-        String endpointId = endpointIdOf(mode, origin, resolvedInstance);
+        String endpointId = endpointIdOf(mode, origin, resolvedServerDeviceId);
         DeviceRecord target = findDeviceByEndpoint(endpointId);
         if (target == null) {
             DeviceSelection created = addOrMergeDeviceEndpoint(
-                mode, origin, resolvedInstance, remoteLabel, false, false
+                mode, origin, resolvedServerDeviceId, remoteLabel, false, false
             );
             if (created == null) {
                 return null;
@@ -452,15 +452,15 @@ final class ServerProfiles {
             endpointId,
             mode,
             origin,
-            !resolvedInstance.isEmpty() ? resolvedInstance : previous.instanceId,
+            !resolvedServerDeviceId.isEmpty() ? resolvedServerDeviceId : previous.serverDeviceId,
             previous.lastUsedAt,
             nextAuthState
         );
         target = withEndpoint(target, updated, target.label, target.labelCustomized, target.lastUsedAt);
         devices.put(target.id, target);
-        if (!updated.instanceId.isEmpty()) {
+        if (!updated.serverDeviceId.isEmpty()) {
             target = new DeviceRecord(
-                target.id, updated.instanceId, target.label, target.labelCustomized, target.lastUsedAt, target.endpoints
+                target.id, updated.serverDeviceId, target.label, target.labelCustomized, target.lastUsedAt, target.endpoints
             );
             devices.put(target.id, target);
             mergeMatchingDevices(target);
@@ -486,7 +486,7 @@ final class ServerProfiles {
         String previousOrigin = activeOrigin();
         long timestamp = System.currentTimeMillis();
         EndpointRecord touched = new EndpointRecord(
-            endpoint.id, endpoint.mode, endpoint.origin, endpoint.instanceId, timestamp, endpoint.authState
+            endpoint.id, endpoint.mode, endpoint.origin, endpoint.serverDeviceId, timestamp, endpoint.authState
         );
         device = withEndpoint(device, touched, device.label, device.labelCustomized, timestamp);
         devices.put(device.id, device);
@@ -533,7 +533,7 @@ final class ServerProfiles {
             devices.remove(device.id);
         } else {
             devices.put(device.id, new DeviceRecord(
-                device.id, device.instanceId, device.label, device.labelCustomized, device.lastUsedAt, remaining
+                device.id, device.serverDeviceId, device.label, device.labelCustomized, device.lastUsedAt, remaining
             ));
         }
         persist();
@@ -541,7 +541,7 @@ final class ServerProfiles {
     }
 
     private void mergeStoredDevice(DeviceRecord incoming) {
-        DeviceRecord existing = findDeviceByInstance(incoming.instanceId);
+        DeviceRecord existing = findDeviceByServerDeviceId(incoming.serverDeviceId);
         if (existing == null) {
             existing = findDeviceByEndpoint(incoming.endpoints.get(0).id);
         }
@@ -556,9 +556,9 @@ final class ServerProfiles {
         if (incoming.labelCustomized && !merged.labelCustomized) {
             merged = withLabel(merged, incoming.label, true);
         }
-        if (merged.instanceId.isEmpty() && !incoming.instanceId.isEmpty()) {
+        if (merged.serverDeviceId.isEmpty() && !incoming.serverDeviceId.isEmpty()) {
             merged = new DeviceRecord(
-                merged.id, incoming.instanceId, merged.label, merged.labelCustomized, merged.lastUsedAt, merged.endpoints
+                merged.id, incoming.serverDeviceId, merged.label, merged.labelCustomized, merged.lastUsedAt, merged.endpoints
             );
         }
         devices.put(merged.id, merged);
@@ -566,12 +566,12 @@ final class ServerProfiles {
     }
 
     private void mergeMatchingDevices(DeviceRecord target) {
-        if (target.instanceId.isEmpty()) {
+        if (target.serverDeviceId.isEmpty()) {
             return;
         }
-        String canonicalId = uuidOf("instance:" + target.instanceId);
+        String canonicalId = uuidOf("device:" + target.serverDeviceId);
         for (DeviceRecord other : listDevices()) {
-            if (other.id.equals(target.id) || !target.instanceId.equals(other.instanceId)) {
+            if (other.id.equals(target.id) || !target.serverDeviceId.equals(other.serverDeviceId)) {
                 continue;
             }
             boolean custom = target.labelCustomized || other.labelCustomized;
@@ -596,18 +596,18 @@ final class ServerProfiles {
                 activeDeviceId = canonicalId;
             }
             target = new DeviceRecord(
-                canonicalId, target.instanceId, target.label, target.labelCustomized, target.lastUsedAt, target.endpoints
+                canonicalId, target.serverDeviceId, target.label, target.labelCustomized, target.lastUsedAt, target.endpoints
             );
             devices.put(canonicalId, target);
         }
     }
 
-    private DeviceRecord findDeviceByInstance(String instanceId) {
-        if (instanceId == null || instanceId.isEmpty()) {
+    private DeviceRecord findDeviceByServerDeviceId(String serverDeviceId) {
+        if (serverDeviceId == null || serverDeviceId.isEmpty()) {
             return null;
         }
         for (DeviceRecord device : devices.values()) {
-            if (instanceId.equals(device.instanceId)) {
+            if (serverDeviceId.equals(device.serverDeviceId)) {
                 return device;
             }
         }
@@ -624,7 +624,7 @@ final class ServerProfiles {
     }
 
     private static DeviceRecord withLabel(DeviceRecord device, String label, boolean customized) {
-        return new DeviceRecord(device.id, device.instanceId, label, customized, device.lastUsedAt, device.endpoints);
+        return new DeviceRecord(device.id, device.serverDeviceId, label, customized, device.lastUsedAt, device.endpoints);
     }
 
     private static DeviceRecord withEndpoint(
@@ -647,22 +647,22 @@ final class ServerProfiles {
         if (!replaced) {
             endpoints.add(endpoint);
         }
-        return new DeviceRecord(device.id, device.instanceId, label, customized, lastUsedAt, endpoints);
+        return new DeviceRecord(device.id, device.serverDeviceId, label, customized, lastUsedAt, endpoints);
     }
 
     private static EndpointRecord mergeEndpointRecords(EndpointRecord previous, EndpointRecord incoming) {
         String authState = ("unknown".equals(incoming.authState) && !"unknown".equals(previous.authState))
             ? previous.authState
             : incoming.authState;
-        String instanceId = !incoming.instanceId.isEmpty() ? incoming.instanceId : previous.instanceId;
+        String serverDeviceId = !incoming.serverDeviceId.isEmpty() ? incoming.serverDeviceId : previous.serverDeviceId;
         long lastUsedAt = Math.max(previous.lastUsedAt, incoming.lastUsedAt);
         return new EndpointRecord(
-            incoming.id, incoming.mode, incoming.origin, instanceId, lastUsedAt, authState
+            incoming.id, incoming.mode, incoming.origin, serverDeviceId, lastUsedAt, authState
         );
     }
 
     private DeviceRecord decodeDevice(Map<String, Object> raw) {
-        String instanceId = validInstanceOrEmpty(asString(raw.get("instanceId")));
+        String serverDeviceId = validServerDeviceIdOrEmpty(asString(raw.get("serverDeviceId")));
         List<EndpointRecord> endpoints = new ArrayList<>();
         if (raw.get("endpoints") instanceof List<?> values) {
             for (Object value : values) {
@@ -671,20 +671,20 @@ final class ServerProfiles {
                 }
                 String mode = asString(fields.get("mode"));
                 String origin = GateUrlPolicy.normalizeGatewayInput(asString(fields.get("origin")));
-                String endpointInstance = validInstanceOrEmpty(asString(fields.get("instanceId")));
+                String endpointServerDeviceId = validServerDeviceIdOrEmpty(asString(fields.get("serverDeviceId")));
                 if (origin == null
                     || (!"lan".equals(mode) && !"gate".equals(mode))
-                    || ("gate".equals(mode) && endpointInstance.isEmpty())) {
+                    || ("gate".equals(mode) && endpointServerDeviceId.isEmpty())) {
                     continue;
                 }
-                if (instanceId.isEmpty()) {
-                    instanceId = endpointInstance;
+                if (serverDeviceId.isEmpty()) {
+                    serverDeviceId = endpointServerDeviceId;
                 }
                 endpoints.add(new EndpointRecord(
-                    endpointIdOf(mode, origin, endpointInstance),
+                    endpointIdOf(mode, origin, endpointServerDeviceId),
                     mode,
                     origin,
-                    endpointInstance,
+                    endpointServerDeviceId,
                     asLong(fields.get("lastUsedAt")),
                     asString(fields.get("authState"))
                 ));
@@ -696,12 +696,12 @@ final class ServerProfiles {
         boolean customized = Boolean.TRUE.equals(raw.get("labelCustomized"));
         String label = sanitizeLabel(asString(raw.get("label")));
         if (label.isEmpty()) {
-            label = "gate".equals(endpoints.get(0).mode) && !instanceId.isEmpty()
-                ? instanceId
+            label = "gate".equals(endpoints.get(0).mode) && !serverDeviceId.isEmpty()
+                ? serverDeviceId
                 : GateUrlPolicy.defaultLabelForOrigin(endpoints.get(0).origin);
         }
-        String id = !instanceId.isEmpty() ? uuidOf("instance:" + instanceId) : endpoints.get(0).id;
-        return new DeviceRecord(id, instanceId, label, customized, asLong(raw.get("lastUsedAt")), endpoints);
+        String id = !serverDeviceId.isEmpty() ? uuidOf("device:" + serverDeviceId) : endpoints.get(0).id;
+        return new DeviceRecord(id, serverDeviceId, label, customized, asLong(raw.get("lastUsedAt")), endpoints);
     }
 
     private static String normalizeBootstrapOrigin(String raw) {
@@ -709,8 +709,8 @@ final class ServerProfiles {
         return normalized != null && normalized.startsWith("https://") ? normalized : null;
     }
 
-    private static String validInstanceOrEmpty(String value) {
-        return GateUrlPolicy.isValidInstanceId(value) ? value : "";
+    private static String validServerDeviceIdOrEmpty(String value) {
+        return GateUrlPolicy.isValidServerDeviceId(value) ? value : "";
     }
 
     static String normalizeAuthState(String value) {
@@ -811,7 +811,7 @@ final class ServerProfiles {
         DeviceRecord device = activeDevice();
         EndpointRecord endpoint = activeEndpoint();
         return "{"
-            + "\"apiVersion\":5,"
+            + "\"apiVersion\":6,"
             + "\"platform\":\"android\","
             + "\"appVersion\":" + SimpleJson.quote(appVersion) + ","
             + "\"deviceLabel\":" + SimpleJson.quote(deviceLabel) + ","
@@ -874,9 +874,9 @@ final class ServerProfiles {
         store.save(values, LEGACY_KEYS);
     }
 
-    static String endpointIdOf(String mode, String origin, String instanceId) {
+    static String endpointIdOf(String mode, String origin, String serverDeviceId) {
         if ("gate".equals(mode)) {
-            return uuidOf("gate:" + origin + ":" + instanceId);
+            return uuidOf("gate:" + origin + ":" + serverDeviceId);
         }
         return uuidOf("lan:" + origin);
     }

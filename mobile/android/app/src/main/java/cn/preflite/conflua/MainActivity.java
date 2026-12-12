@@ -12,6 +12,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -39,7 +40,9 @@ import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
 
+    private static final String TAG = "ConfluaMainActivity";
     private static final String PREFERENCES = "conflua_android";
+    private static final String IDENTITY_PREFERENCES = "conflua_device_identity";
     private static final String EXTRA_SKIP_STARTUP_PROBE = "cn.preflite.conflua.EXTRA_SKIP_STARTUP_PROBE";
     private static final long EXIT_WINDOW_MS = 2000;
     private static final String HANDLE_BACK =
@@ -64,6 +67,7 @@ public class MainActivity extends BridgeActivity {
     );
 
     private ServerProfiles profiles;
+    private DeviceIdentityStore deviceIdentityStore;
     private DeviceConnectionController connectionController;
     private CookieManager profileCookies;
     private boolean networkReady;
@@ -144,6 +148,9 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void load() {
         profiles = new ServerProfiles(getSharedPreferences(PREFERENCES, MODE_PRIVATE));
+        deviceIdentityStore = new DeviceIdentityStore(
+            getSharedPreferences(IDENTITY_PREFERENCES, MODE_PRIVATE)
+        );
         connectionController = new DeviceConnectionController(
             profiles,
             new ControllerHost(),
@@ -452,6 +459,71 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public String getDeviceIdentity() {
+            try {
+                DeviceIdentityStore store = ensureDeviceIdentityStore();
+                if (store == null) {
+                    Log.w(TAG, "getDeviceIdentity rejected: store unavailable");
+                    return "";
+                }
+                return store.getIdentityJsonSafe(message -> Log.w(TAG, message));
+            } catch (RuntimeException error) {
+                Log.w(TAG, "getDeviceIdentity failed: " + error.getClass().getSimpleName());
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public String signDevicePairingProof(
+            String targetServerDeviceId,
+            String accessMode,
+            String issuedAt
+        ) {
+            try {
+                DeviceIdentityStore store = ensureDeviceIdentityStore();
+                if (store == null) {
+                    Log.w(TAG, "signDevicePairingProof rejected: store unavailable");
+                    return "";
+                }
+                return store.signPairingProofJsonSafe(
+                    targetServerDeviceId,
+                    accessMode,
+                    issuedAt,
+                    message -> Log.w(TAG, message)
+                );
+            } catch (RuntimeException error) {
+                Log.w(TAG, "signDevicePairingProof failed: " + error.getClass().getSimpleName());
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public String signDeviceAuthChallenge(
+            String challengeId,
+            String nonce,
+            String targetServerDeviceId,
+            String accessMode
+        ) {
+            try {
+                DeviceIdentityStore store = ensureDeviceIdentityStore();
+                if (store == null) {
+                    Log.w(TAG, "signDeviceAuthChallenge rejected: store unavailable");
+                    return "";
+                }
+                return store.signAuthChallengeJsonSafe(
+                    challengeId,
+                    nonce,
+                    targetServerDeviceId,
+                    accessMode,
+                    message -> Log.w(TAG, message)
+                );
+            } catch (RuntimeException error) {
+                Log.w(TAG, "signDeviceAuthChallenge failed: " + error.getClass().getSimpleName());
+                return "";
+            }
+        }
+
+        @JavascriptInterface
         public String addDeviceAddress(String rawAddress, String label, boolean connectNow) {
             return connectionController.addDeviceAddress(rawAddress, label, connectNow, false);
         }
@@ -504,10 +576,10 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public String syncDeviceEndpointState(
-            String mode, String origin, String instanceId, String label, String authState
+            String mode, String origin, String serverDeviceId, String label, String authState
         ) {
             ServerProfiles.DeviceSelection result = profiles.syncEndpointState(
-                mode, origin, instanceId, label, authState
+                mode, origin, serverDeviceId, label, authState
             );
             if (result == null) {
                 return DeviceConnectionController.errorJson("invalid_device_address");
@@ -615,7 +687,7 @@ public class MainActivity extends BridgeActivity {
                     return;
                 }
                 sessionLoaded = false;
-                ServerProfiles.DeviceRecord matched = profiles.findDeviceByIdOrInstance(deviceId);
+                ServerProfiles.DeviceRecord matched = profiles.findDeviceByIdOrServerDeviceId(deviceId);
                 String resolvedDeviceId = matched != null ? matched.id : (deviceId != null ? deviceId : "");
                 String resolvedLabel = matched != null ? matched.label : "";
                 String resolvedOrigin = "";
@@ -667,6 +739,18 @@ public class MainActivity extends BridgeActivity {
                 localHub.applyClientPreferences(profiles);
             }
         });
+    }
+
+    private synchronized DeviceIdentityStore ensureDeviceIdentityStore() {
+        if (isFinishing() || isDestroyed()) {
+            return null;
+        }
+        if (deviceIdentityStore == null) {
+            deviceIdentityStore = new DeviceIdentityStore(
+                getSharedPreferences(IDENTITY_PREFERENCES, MODE_PRIVATE)
+            );
+        }
+        return deviceIdentityStore;
     }
 
     private synchronized AndroidSpeechBridge ensureSpeechBridge() {
@@ -1050,7 +1134,7 @@ public class MainActivity extends BridgeActivity {
             : (notice != null && notice.deviceId != null && !notice.deviceId.isEmpty()
                 ? notice.deviceId
                 : profiles.activeDeviceId());
-        ServerProfiles.DeviceRecord target = profiles.findDeviceByIdOrInstance(candidateId);
+        ServerProfiles.DeviceRecord target = profiles.findDeviceByIdOrServerDeviceId(candidateId);
         if (target == null) {
             return;
         }
@@ -1125,7 +1209,7 @@ public class MainActivity extends BridgeActivity {
                 );
                 Map<String, Object> result = SimpleJson.parseObject(response);
                 if (result != null && Boolean.FALSE.equals(result.get("ok"))) {
-                    localHub.showInvalidDeviceAddress("missing_instance_id".equals(result.get("error")));
+                    localHub.showInvalidDeviceAddress("missing_server_device_id".equals(result.get("error")));
                 }
             }
             case "/connect-device" -> connectionController.connectDevice(

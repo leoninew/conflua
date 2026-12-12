@@ -863,17 +863,6 @@
         gap: 6px 8px;
       }
 
-      .update-pill {
-        display: inline-flex;
-        align-items: center;
-        padding: 1px 7px;
-        border-radius: 999px;
-        background: var(--primary-soft);
-        color: var(--primary);
-        font-size: 11px;
-        font-weight: 400;
-      }
-
       .about-link-btn {
         display: inline-flex;
         align-items: center;
@@ -1303,7 +1292,6 @@
               <dt id="about-version-label">版本</dt>
               <dd class="about-version-val">
                 <span id="about-version-value">-</span>
-                <span id="about-update-pill" class="update-pill hidden">发现新版本</span>
               </dd>
             </div>
             <div class="about-row">
@@ -1349,7 +1337,7 @@
             autocomplete="off"
             autocapitalize="none"
             spellcheck="false"
-            placeholder="http://192.168.1.10:9082 或 https://…?instance=…"
+            placeholder="http://192.168.1.10:9082 或 https://…?device=…"
           />
           <p id="origin-hint" class="field-hint">
             粘贴目标设备「设置 → 连接」中的完整地址，离线设备也会保留。
@@ -1443,7 +1431,7 @@
             delete: "移除设备",
             activeCannotDelete: "当前正在连接的设备不能移除，请先切换到其他设备。",
             labelOrigin: "设备地址",
-            originPlaceholder: "http://192.168.1.10:9082 或 https://…?instance=…",
+            originPlaceholder: "http://192.168.1.10:9082 或 https://…?device=…",
             originHint: "粘贴目标设备「设置 → 连接」中的完整地址，离线设备也会保留。",
             labelName: "设备名称（选填）",
             namePlaceholder: "留空默认使用域名或地址",
@@ -1463,7 +1451,7 @@
             previewPublic: "识别为网关设备通道",
             previewLan: "识别为局域网设备通道",
             errInvalid: "请输入有效的设备完整地址。",
-            errPairingLink: "请粘贴目标设备「设置 → 连接」复制的完整访问地址（需包含 ?instance=…）。",
+            errPairingLink: "请粘贴目标设备「设置 → 连接」复制的完整访问地址（需包含 ?device=…）。",
             errRequiredName: "请输入设备名称。",
             errOffline: "目标设备当前离线，请确认设备在线后重试。",
             errPermissionDenied: "缺少局域网访问权限，请在系统设置中允许访问本地网络后重试。",
@@ -1552,7 +1540,7 @@
             delete: "Remove device",
             activeCannotDelete: "The active device cannot be removed. Switch to another device first.",
             labelOrigin: "Device address",
-            originPlaceholder: "http://192.168.1.10:9082 or https://…?instance=…",
+            originPlaceholder: "http://192.168.1.10:9082 or https://…?device=…",
             originHint: "Paste the complete address from the target device's Settings → Connection. Offline devices are kept.",
             labelName: "Device name (optional)",
             namePlaceholder: "Defaults to hostname or address",
@@ -1572,13 +1560,13 @@
             previewPublic: "GATE device channel",
             previewLan: "LAN device channel",
             errInvalid: "Enter a valid complete device address.",
-            errPairingLink: "Paste the full access URL copied from Settings → Connection on the target device (including ?instance=…).",
+            errPairingLink: "Paste the full access URL copied from Settings → Connection on the target device (including ?device=…).",
             errRequiredName: "Enter a device name.",
             errOffline: "The target device is currently offline. Check that it is online and try again.",
             errPermissionDenied: "Local network permission was denied. Allow local network access in system settings and try again.",
             errTimeout: "Connection timed out. Check your network and try again.",
             errSsl: "HTTPS certificate verification failed. Check the target TLS configuration.",
-            errNotFound: "Target instance was not found. Check the saved device address.",
+            errNotFound: "Target device was not found. Check the saved device address.",
             errUnreachable: "Unable to reach the target device. Check your network and try again.",
             addedOffline: "Device added while offline. Select it to connect once it is back online.",
             addedPermissionDenied: "Saved to your device list, but local network permission is required to connect.",
@@ -1882,25 +1870,26 @@
             cleanPath === "" || cleanPath === "/static" || cleanPath === "/remote/pair";
           if (!allowedHttpsPath) return { kind: "invalid" };
           const keys = Array.from(parsed.searchParams.keys());
-          const instanceId = (parsed.searchParams.get("instance") || "").trim();
+          const serverDeviceId = (parsed.searchParams.get("device") || "").trim();
           if (keys.length === 0 && !trimmed.includes("?")) {
             if ((cleanPath === "" || cleanPath === "/static") && isPrivateLanHost(parsed.hostname)) {
               return { kind: "lan", origin: parsed.origin };
             }
-            return { kind: "missing_instance_id" };
+            return { kind: "missing_server_device_id" };
           }
-          if (keys.length !== 1 || keys[0] !== "instance" || !/^[a-zA-Z0-9_-]{4,32}$/.test(instanceId)) {
+          if (keys.length !== 1 || keys[0] !== "device" || !/^[a-zA-Z0-9_-]{4,32}$/.test(serverDeviceId)) {
             return { kind: "invalid" };
           }
-          return { kind: "public", origin: parsed.origin, instanceId };
+          return { kind: "public", origin: parsed.origin, serverDeviceId };
         }
 
         function mapDeviceActionErrorMessage(code, fallbackMessage) {
           if (fallbackMessage) return fallbackMessage;
           const normalized = typeof code === "string" ? code : "";
-          if (normalized === "missing_instance_id") return t("errPairingLink");
+          if (normalized === "missing_server_device_id") return t("errPairingLink");
           if (
             normalized === "invalid_device_address" ||
+            normalized === "invalid_device_routing" ||
             (normalized.startsWith("invalid_") && normalized.endsWith("_address"))
           ) {
             return t("errInvalid");
@@ -1908,10 +1897,9 @@
           if (normalized === "local_network_permission_denied") return t("errPermissionDenied");
           if (normalized === "timeout" || normalized.endsWith("_timeout")) return t("errTimeout");
           if (normalized === "ssl_error" || normalized.endsWith("_ssl_error")) return t("errSsl");
-          if (normalized === "instance_not_found" || normalized === "not_found") return t("errNotFound");
+          if (normalized === "device_not_found" || normalized === "not_found") return t("errNotFound");
           if (
             normalized === "device_offline" ||
-            normalized === "instance_offline" ||
             normalized === "offline"
           ) {
             return t("errOffline");
@@ -2047,7 +2035,6 @@
 
           $("settings-about-title").textContent = t("aboutTitle");
           $("about-version-label").textContent = t("versionLabel");
-          $("about-update-pill").textContent = t("updateBadgeHint");
           $("btn-open-github").setAttribute("aria-label", t("githubRepoLabel"));
         }
 
@@ -2223,7 +2210,7 @@
             ? rows.filter(({ device, endpoint }) => {
                 const cleanOrigin = (endpoint.origin || "").replace(/[?#].*$/, "").replace(/\/+$/, "");
                 const modeText = endpoint.mode === "lan" ? t("lanTag") : t("publicTag");
-                return [device.label, cleanOrigin, modeText, endpoint.instanceId]
+                return [device.label, cleanOrigin, modeText, endpoint.serverDeviceId]
                   .filter(Boolean)
                   .some((part) => String(part).toLowerCase().includes(query));
               })
@@ -2258,8 +2245,8 @@
             select.className = "device-select";
             select.disabled = busyAny;
             select.title =
-              endpoint.mode === "gate" && endpoint.instanceId
-                ? endpoint.origin + " · " + endpoint.instanceId
+              endpoint.mode === "gate" && endpoint.serverDeviceId
+                ? endpoint.origin + " · " + endpoint.serverDeviceId
                 : endpoint.origin;
             if (active) select.setAttribute("aria-current", "true");
             select.addEventListener("click", () => {
@@ -2385,7 +2372,6 @@
 
           const ver = formatAppVersion(state.appVersion || (snap && snap.currentVersion) || "");
           $("about-version-value").textContent = ver || t("versionUnavailable");
-          $("about-update-pill").classList.toggle("hidden", !hasActionableUpdate(snap));
 
           delete card.dataset.tone;
           trackEl.classList.add("hidden");
@@ -2407,12 +2393,7 @@
           }
           if (status === "available") {
             statusEl.textContent = t("updateAvailable").replace("{version}", latestVer || "");
-            if (snap && snap.releaseNotes) {
-              subEl.textContent = snap.releaseNotes;
-              subEl.classList.remove("hidden");
-            }
             actionsEl.appendChild(makeActionBtn(t("updateDownloadBtn"), "primary", () => sendAction("/update-download")));
-            actionsEl.appendChild(makeActionBtn(t("updateCheckBtn"), "secondary", () => sendAction("/update-check")));
             return;
           }
           if (status === "downloading") {
@@ -2514,12 +2495,12 @@
             box.dataset.state = "ok";
             $("origin-preview-title").textContent = result.kind === "lan" ? t("previewLan") : t("previewPublic");
             $("origin-preview-code").textContent =
-              result.kind === "public" && result.instanceId
-                ? result.origin + " · " + result.instanceId
+              result.kind === "public" && result.serverDeviceId
+                ? result.origin + " · " + result.serverDeviceId
                 : result.origin;
           } else {
             box.dataset.state = "error";
-            $("origin-preview-title").textContent = result.kind === "missing_instance_id" ? t("errPairingLink") : t("errInvalid");
+            $("origin-preview-title").textContent = result.kind === "missing_server_device_id" ? t("errPairingLink") : t("errInvalid");
             $("origin-preview-code").textContent = "";
           }
         }
@@ -2558,7 +2539,7 @@
           const rawOrigin = $("input-origin").value.trim();
           const preview = previewDeviceInput(rawOrigin);
           if (preview.kind !== "public" && preview.kind !== "lan") {
-            window.showInvalidDeviceAddress(preview.kind === "missing_instance_id");
+            window.showInvalidDeviceAddress(preview.kind === "missing_server_device_id");
             return;
           }
           const label = $("input-label").value.trim();
@@ -2981,7 +2962,7 @@
           renderDeviceList();
         };
 
-        window.showInvalidDeviceAddress = function (missingInstanceId) {
+        window.showInvalidDeviceAddress = function (missingServerDeviceId) {
           if (state.view !== "connections") {
             state.view = "connections";
             state.enteredSettingsFromConnections = false;
@@ -2993,7 +2974,7 @@
           const box = $("origin-preview");
           box.classList.remove("hidden");
           box.dataset.state = "error";
-          $("origin-preview-title").textContent = missingInstanceId
+          $("origin-preview-title").textContent = missingServerDeviceId
             ? t("errPairingLink")
             : t("errInvalid");
           $("origin-preview-code").textContent = "";

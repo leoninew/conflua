@@ -14,7 +14,7 @@ final class GateUrlPolicy {
     private static final Pattern NUMERIC_HOST_END = Pattern.compile("(?:^|\\.)(?:[0-9]+|0x[0-9a-f]*)\\.?$", Pattern.CASE_INSENSITIVE);
     private static final Pattern IPV4 = Pattern.compile("(?:0|[1-9][0-9]{0,2})(?:\\.(?:0|[1-9][0-9]{0,2})){3}");
     private static final Pattern AUTHORITY = Pattern.compile("(\\[[a-fA-F0-9:.]+\\]|[^:@%\\[\\]\\\\]+)(?::([0-9]{1,5}))?");
-    private static final Pattern INSTANCE_ID = Pattern.compile("[a-zA-Z0-9_-]{4,32}");
+    private static final Pattern SERVER_DEVICE_ID = Pattern.compile("[a-zA-Z0-9_-]{4,32}");
 
     enum Navigation {
         GATE,
@@ -25,12 +25,12 @@ final class GateUrlPolicy {
     static final class ParsedDeviceAddress {
         final String mode;
         final String origin;
-        final String instanceId;
+        final String serverDeviceId;
 
-        ParsedDeviceAddress(String mode, String origin, String instanceId) {
+        ParsedDeviceAddress(String mode, String origin, String serverDeviceId) {
             this.mode = mode;
             this.origin = origin;
-            this.instanceId = instanceId;
+            this.serverDeviceId = serverDeviceId;
         }
     }
 
@@ -57,14 +57,14 @@ final class GateUrlPolicy {
             return null;
         }
         String query = url.getRawQuery();
-        if (query == null || !query.startsWith("instance=")) {
+        if (query == null || !query.startsWith("device=")) {
             return null;
         }
-        String instanceId = query.substring("instance=".length());
-        if (!INSTANCE_ID.matcher(instanceId).matches()) {
+        String serverDeviceId = query.substring("device=".length());
+        if (!SERVER_DEVICE_ID.matcher(serverDeviceId).matches()) {
             return null;
         }
-        return new ParsedDeviceAddress("gate", origin, instanceId);
+        return new ParsedDeviceAddress("gate", origin, serverDeviceId);
     }
 
     static boolean isPureHttpsOrigin(String raw) {
@@ -78,8 +78,8 @@ final class GateUrlPolicy {
             && (isAllowedGatewayPath(path) || "/remote/pair".equals(path) || "/remote/pair/".equals(path));
     }
 
-    static boolean isValidInstanceId(String value) {
-        return value != null && INSTANCE_ID.matcher(value).matches();
+    static boolean isValidServerDeviceId(String value) {
+        return value != null && SERVER_DEVICE_ID.matcher(value).matches();
     }
 
     static String normalize(String value) {

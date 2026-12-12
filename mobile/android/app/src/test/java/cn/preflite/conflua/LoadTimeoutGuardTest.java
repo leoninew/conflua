@@ -53,9 +53,9 @@ public final class LoadTimeoutGuardTest {
         List<String> timedOut = new ArrayList<>();
         LoadTimeoutGuard guard = new LoadTimeoutGuard(scheduler, 10_000L, timedOut::add);
 
-        guard.start("https://conflua.preflite.cn/?instance=work01");
-        guard.onPageStarted("https://conflua.preflite.cn/?instance=work01");
-        guard.onPageFinished("https://conflua.preflite.cn/rooms/r1/channels/c1?instance=work01");
+        guard.start("https://conflua.preflite.cn/?device=work01");
+        guard.onPageStarted("https://conflua.preflite.cn/?device=work01");
+        guard.onPageFinished("https://conflua.preflite.cn/rooms/r1/channels/c1?device=work01");
 
         assertFalse(guard.isArmed());
         assertEquals(1, scheduler.cancelled.size());
@@ -69,17 +69,17 @@ public final class LoadTimeoutGuardTest {
         List<String> timedOut = new ArrayList<>();
         LoadTimeoutGuard guard = new LoadTimeoutGuard(scheduler, 10_000L, timedOut::add);
 
-        guard.start("https://conflua.preflite.cn/?instance=hostB");
+        guard.start("https://conflua.preflite.cn/?device=hostB");
         guard.onPageFinished("about:blank");
         assertTrue(guard.isArmed());
 
         // Aborted previous host emits a stale onPageFinished before new onPageStarted.
-        guard.onPageFinished("https://conflua.preflite.cn/?instance=hostA");
+        guard.onPageFinished("https://conflua.preflite.cn/?device=hostA");
         assertTrue(guard.isArmed());
 
-        guard.onPageStarted("https://conflua.preflite.cn/?instance=hostB");
+        guard.onPageStarted("https://conflua.preflite.cn/?device=hostB");
         scheduler.latest().run();
-        assertEquals(List.of("https://conflua.preflite.cn/?instance=hostB"), timedOut);
+        assertEquals(List.of("https://conflua.preflite.cn/?device=hostB"), timedOut);
     }
 
     @Test
@@ -108,7 +108,7 @@ public final class LoadTimeoutGuardTest {
         guard.start("http://192.168.1.20:9082");
         Runnable firstTask = scheduler.latest();
 
-        guard.start("https://conflua.preflite.cn/?instance=host2");
+        guard.start("https://conflua.preflite.cn/?device=host2");
         Runnable secondTask = scheduler.latest();
         assertEquals(1, scheduler.cancelled.size());
 
@@ -133,11 +133,11 @@ public final class LoadTimeoutGuardTest {
         guard.onPageStarted("about:blank");
         assertFalse(guard.isArmed());
 
-        guard.onPageStarted("https://conflua.preflite.cn/?instance=direct");
+        guard.onPageStarted("https://conflua.preflite.cn/?device=direct");
         assertTrue(guard.isArmed());
         assertEquals(1, scheduler.scheduled.size());
 
-        guard.onPageFinished("https://conflua.preflite.cn/?instance=direct");
+        guard.onPageFinished("https://conflua.preflite.cn/?device=direct");
         assertFalse(guard.isArmed());
     }
 }

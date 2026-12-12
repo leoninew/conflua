@@ -122,7 +122,7 @@ final class DeviceConnectionController {
             host,
             endpoint -> "lan".equals(endpoint.mode)
                 ? reachabilityProbe.probeLanAccess(endpoint.origin)
-                : reachabilityProbe.probeGateAccess(endpoint.origin, endpoint.instanceId),
+                : reachabilityProbe.probeGateAccess(endpoint.origin, endpoint.serverDeviceId),
             Executors.newCachedThreadPool(task -> {
                 Thread thread = new Thread(task, "conflua-device-probe");
                 thread.setDaemon(true);
@@ -147,13 +147,13 @@ final class DeviceConnectionController {
         GateUrlPolicy.ParsedDeviceAddress address = GateUrlPolicy.parseDeviceAddress(rawAddress);
         if (address == null) {
             return errorJson(GateUrlPolicy.isPureHttpsOrigin(rawAddress)
-                ? "missing_instance_id"
+                ? "missing_server_device_id"
                 : "invalid_device_address");
         }
         ServerProfiles.DeviceSelection saved = profiles.addOrMergeDeviceEndpoint(
             address.mode,
             address.origin,
-            address.instanceId,
+            address.serverDeviceId,
             label,
             label != null && !label.trim().isEmpty(),
             false
@@ -269,7 +269,7 @@ final class DeviceConnectionController {
         if (!host.isUiAlive() || probeExecutor.isShutdown()) {
             return;
         }
-        ServerProfiles.DeviceRecord device = profiles.findDeviceByIdOrInstance(deviceId);
+        ServerProfiles.DeviceRecord device = profiles.findDeviceByIdOrServerDeviceId(deviceId);
         if (device == null || device.endpoints.isEmpty()) {
             return;
         }
@@ -311,7 +311,7 @@ final class DeviceConnectionController {
                 boolean reachable = result != null && result.reachable;
                 if (reachable) {
                     profiles.syncEndpointState(
-                        endpoint.mode, endpoint.origin, result.instanceId, result.label, null
+                        endpoint.mode, endpoint.origin, result.serverDeviceId, result.label, null
                     );
                 }
                 String status = reachable ? "online" : "offline";
@@ -504,7 +504,7 @@ final class DeviceConnectionController {
             results.put(endpoint.id, result);
             if (result.reachable) {
                 profiles.syncEndpointState(
-                    endpoint.mode, endpoint.origin, result.instanceId, result.label, null
+                    endpoint.mode, endpoint.origin, result.serverDeviceId, result.label, null
                 );
             }
         }

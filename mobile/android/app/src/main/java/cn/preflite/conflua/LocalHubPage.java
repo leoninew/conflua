@@ -169,11 +169,11 @@ final class LocalHubPage extends WebView {
         evaluateJavascript("window.setDeviceActionPending(" + SimpleJson.quote(deviceId) + ")", null);
     }
 
-    void showInvalidDeviceAddress(boolean missingInstanceId) {
+    void showInvalidDeviceAddress(boolean missingServerDeviceId) {
         if (!pageReady) {
             return;
         }
-        evaluateJavascript("window.showInvalidDeviceAddress(" + missingInstanceId + ")", null);
+        evaluateJavascript("window.showInvalidDeviceAddress(" + missingServerDeviceId + ")", null);
     }
 
     void applyClientPreferences(ServerProfiles profiles) {

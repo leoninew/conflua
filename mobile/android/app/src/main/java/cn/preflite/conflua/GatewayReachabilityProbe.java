@@ -35,7 +35,7 @@ final class GatewayReachabilityProbe {
         final String errorCode;
         final int statusCode;
         final String detail;
-        final String instanceId;
+        final String serverDeviceId;
         final String label;
         final String authState;
         final boolean gateReachable;
@@ -50,7 +50,7 @@ final class GatewayReachabilityProbe {
             String errorCode,
             int statusCode,
             String detail,
-            String instanceId,
+            String serverDeviceId,
             String label,
             String authState,
             boolean gateReachable,
@@ -60,7 +60,7 @@ final class GatewayReachabilityProbe {
             this.errorCode = errorCode;
             this.statusCode = statusCode;
             this.detail = detail;
-            this.instanceId = instanceId;
+            this.serverDeviceId = serverDeviceId;
             this.label = label;
             this.authState = authState;
             this.gateReachable = gateReachable;
@@ -145,15 +145,15 @@ final class GatewayReachabilityProbe {
         return probeAccess(origin + "/lan/access", LAN_ACCESS_TIMEOUT_MS, null, true);
     }
 
-    Result probeGateAccess(String rawOrigin, String instanceId) {
+    Result probeGateAccess(String rawOrigin, String serverDeviceId) {
         String origin = GateUrlPolicy.normalizeGatewayInput(rawOrigin);
-        if (origin == null || !origin.startsWith("https://") || !GateUrlPolicy.isValidInstanceId(instanceId)) {
+        if (origin == null || !origin.startsWith("https://") || !GateUrlPolicy.isValidServerDeviceId(serverDeviceId)) {
             return Result.failure(ERROR_INVALID_ADDRESS, 0, "Invalid gate address");
         }
-        return probeAccess(origin + "/gate/access", GATE_ACCESS_TIMEOUT_MS, instanceId, false);
+        return probeAccess(origin + "/gate/access", GATE_ACCESS_TIMEOUT_MS, serverDeviceId, false);
     }
 
-    private Result probeAccess(String target, int timeoutMs, String instanceId, boolean lan) {
+    private Result probeAccess(String target, int timeoutMs, String serverDeviceId, boolean lan) {
         HttpURLConnection connection = null;
         try {
             URL url = new URL(target);
@@ -165,8 +165,8 @@ final class GatewayReachabilityProbe {
             connection.setRequestMethod("GET");
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Connection", "close");
-            if (instanceId != null) {
-                connection.setRequestProperty("X-Conflua-Instance", instanceId);
+            if (serverDeviceId != null) {
+                connection.setRequestProperty("X-Conflua-Device", serverDeviceId);
             }
             int status = connection.getResponseCode();
             if (status != HttpURLConnection.HTTP_OK) {
@@ -177,14 +177,14 @@ final class GatewayReachabilityProbe {
                 return Result.accessFailure(ERROR_UNREACHABLE, status, "Invalid access response", !lan);
             }
             String state = stringValue(payload.get("state"));
-            String resolvedInstance = stringValue(payload.get("instanceId"));
+            String resolvedServerDeviceId = stringValue(payload.get("serverDeviceId"));
             if (!isKnownAccessState(state)) {
                 return Result.accessFailure(ERROR_UNREACHABLE, status, "Invalid access state", !lan);
             }
-            if (lan && (!"lan".equals(payload.get("mode")) || !GateUrlPolicy.isValidInstanceId(resolvedInstance))) {
+            if (lan && (!"lan".equals(payload.get("mode")) || !GateUrlPolicy.isValidServerDeviceId(resolvedServerDeviceId))) {
                 return Result.accessFailure(ERROR_UNREACHABLE, status, "Invalid LAN identity", false);
             }
-            if (!lan && !instanceId.equals(resolvedInstance)) {
+            if (!lan && !serverDeviceId.equals(resolvedServerDeviceId)) {
                 return Result.accessFailure(ERROR_UNREACHABLE, status, "Invalid gate identity", true);
             }
             boolean online = !"offline".equals(state);
@@ -193,7 +193,7 @@ final class GatewayReachabilityProbe {
                 online ? null : ERROR_UNREACHABLE,
                 status,
                 online ? null : "Device offline",
-                resolvedInstance,
+                resolvedServerDeviceId,
                 ServerProfiles.sanitizeLabel(stringValue(payload.get("label"))),
                 ServerProfiles.normalizeAuthState(state),
                 true,

@@ -17,25 +17,26 @@ public class GateUrlPolicyTest {
         GateUrlPolicy.ParsedDeviceAddress lan = GateUrlPolicy.parseDeviceAddress("http://192.168.1.20:9082/static/");
         assertEquals("lan", lan.mode);
         assertEquals("http://192.168.1.20:9082", lan.origin);
-        assertEquals("", lan.instanceId);
+        assertEquals("", lan.serverDeviceId);
         GateUrlPolicy.ParsedDeviceAddress gate = GateUrlPolicy.parseDeviceAddress(
-            "https://gate.example:8443/remote/pair/?instance=Work_01"
+            "https://gate.example:8443/remote/pair/?device=Work_01"
         );
         assertEquals("gate", gate.mode);
         assertEquals("https://gate.example:8443", gate.origin);
-        assertEquals("Work_01", gate.instanceId);
+        assertEquals("Work_01", gate.serverDeviceId);
         assertTrue(GateUrlPolicy.isPureHttpsOrigin("https://gate.example/"));
         assertTrue(GateUrlPolicy.isPureHttpsOrigin("https://gate.example/static/"));
         assertFalse(GateUrlPolicy.isPureHttpsOrigin("https://gate.example/?other=1"));
         for (String invalid : new String[] {
-            "http://example.com", "http://192.168.1.20/?instance=abcd",
-            "https://gate.example/?instance=abc", "https://gate.example/?instance=abcd&other=1",
-            "https://gate.example/remote?instance=abcd", "https://gate.example/?instance=abcd#fragment",
-            "https://user:pass@gate.example/?instance=abcd"
+            "http://example.com", "http://192.168.1.20/?device=abcd",
+            "https://gate.example/?device=abc", "https://gate.example/?device=abcd&other=1",
+            "https://gate.example/remote?device=abcd", "https://gate.example/?device=abcd#fragment",
+            "https://user:pass@gate.example/?device=abcd",
+            "https://gate.example/?other=Work_01"
         }) {
             assertNull(invalid, GateUrlPolicy.parseDeviceAddress(invalid));
         }
-        assertNull(GateUrlPolicy.normalizeGatewayInput("https://gate.example/?instance=abcd"));
+        assertNull(GateUrlPolicy.normalizeGatewayInput("https://gate.example/?device=abcd"));
     }
 
     @Test
@@ -163,22 +164,22 @@ public class GateUrlPolicyTest {
     }
 
     @Test
-    public void rejectsPairingLinksInstancesAndUnsafeGatewayInputs() {
+    public void rejectsPairingLinksDevicesAndUnsafeGatewayInputs() {
         String[] invalid = {
             null,
             "",
             "   ",
             "pc_office_01",
-            "https://conflua.preflite.cn/remote/pair?instance=inst_9f2a8c",
-            "https://conflua.preflite.cn/?instance=Host-01",
-            "http://conflua.preflite.cn/remote/pair?instance=inst_9f2a8c",
+            "https://conflua.preflite.cn/remote/pair?device=dev_9f2a8c",
+            "https://conflua.preflite.cn/?device=Host-01",
+            "http://conflua.preflite.cn/remote/pair?device=dev_9f2a8c",
             "http://example.com:9082",
             "https://user:pass@conflua.preflite.cn",
             "https://conflua.preflite.cn/remote",
             "https://conflua.preflite.cn/unknown/path",
             "https://conflua.preflite.cn/#frag",
             "http://192.168.1.20:9082/api",
-            "http://192.168.1.20:9082/?instance=abcd",
+            "http://192.168.1.20:9082/?device=abcd",
             "javascript:alert(1)",
             "file:///etc/hosts"
         };

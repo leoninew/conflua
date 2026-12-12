@@ -75,7 +75,7 @@ public final class LocalHubPageTest {
             dev.device.id,
             "Workstation",
             "https://conflua.preflite.cn",
-            "instance_offline",
+            "device_offline",
             "Target device is offline.",
             false,
             true
@@ -109,7 +109,7 @@ public final class LocalHubPageTest {
         assertEquals(dev.device.id, parsedNotice.get("deviceId"));
         assertEquals("Workstation", parsedNotice.get("deviceLabel"));
         assertEquals("https://conflua.preflite.cn", parsedNotice.get("origin"));
-        assertEquals("instance_offline", parsedNotice.get("errorCode"));
+        assertEquals("device_offline", parsedNotice.get("errorCode"));
         assertEquals("Target device is offline.", parsedNotice.get("message"));
         assertEquals(Boolean.FALSE, parsedNotice.get("permissionDenied"));
         assertEquals(Boolean.TRUE, parsedNotice.get("retryable"));
