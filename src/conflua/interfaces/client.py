@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import Request, build_opener
+from urllib.request import HTTPSHandler, Request, build_opener
 
 from pydantic import Field
 
@@ -114,6 +114,20 @@ def _default_desktop_exited() -> bool:
     return is_desktop_exited(user_data_root())
 
 
+def _build_default_opener(base_url: str) -> RequestOpener:
+    if urlsplit(base_url).scheme == "https":
+        from conflua.infrastructure.tls import create_client_ssl_context
+
+        return cast(
+            RequestOpener,
+            build_opener(
+                HTTPSHandler(context=create_client_ssl_context()),
+                NoRedirectHandler(),
+            ).open,
+        )
+    return cast(RequestOpener, build_opener(NoRedirectHandler()).open)
+
+
 class ConfluaClient:
     def __init__(
         self,
@@ -132,7 +146,7 @@ class ConfluaClient:
         self.timeout = timeout
         self.session_id = session_id
         self.channel_id = channel_id
-        self.opener = opener or cast(RequestOpener, build_opener(NoRedirectHandler()).open)
+        self.opener = opener or _build_default_opener(self.base_url)
         if desktop_exited is not None:
             self._desktop_exited = desktop_exited
         elif opener is None:

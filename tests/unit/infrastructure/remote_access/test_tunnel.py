@@ -549,3 +549,33 @@ async def test_default_connect_skips_proxy_probe_when_no_proxy_configured(
         assert ws is direct_socket
 
     assert proxy_calls == [None]
+
+
+def test_websocket_ssl_kwargs_uses_client_ssl_context_for_wss_and_https_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ssl
+
+    import conflua.infrastructure.remote_access.tunnel as tunnel_mod
+
+    contexts: list[ssl.SSLContext] = []
+
+    def fake_ssl_context() -> ssl.SSLContext:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        contexts.append(ctx)
+        return ctx
+
+    monkeypatch.setattr(tunnel_mod, "create_client_ssl_context", fake_ssl_context)
+    monkeypatch.setattr(tunnel_mod, "get_proxy", lambda _uri: "https://proxy.example:8443")
+
+    assert tunnel_mod.websocket_ssl_kwargs("ws://127.0.0.1:8787/tunnel/v1", proxy=None) == {}
+
+    direct_kwargs = tunnel_mod.websocket_ssl_kwargs("wss://gate.example/tunnel/v1", proxy=None)
+    assert direct_kwargs == {"ssl": contexts[0]}
+
+    proxied_kwargs = tunnel_mod.websocket_ssl_kwargs("wss://gate.example/tunnel/v1", proxy=True)
+    assert proxied_kwargs == {"ssl": contexts[1], "proxy_ssl": contexts[2]}
+
+    monkeypatch.setattr(tunnel_mod, "get_proxy", lambda _uri: "http://127.0.0.1:7890")
+    http_proxy_kwargs = tunnel_mod.websocket_ssl_kwargs("wss://gate.example/tunnel/v1", proxy=True)
+    assert http_proxy_kwargs == {"ssl": contexts[3]}

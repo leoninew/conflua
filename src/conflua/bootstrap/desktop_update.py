@@ -541,11 +541,9 @@ UrlOpener = Callable[[urllib.request.Request, float], Any]
 
 
 def _build_ssl_context() -> ssl.SSLContext:
-    context = ssl.create_default_context()
-    ignore_eof = getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0)
-    if ignore_eof:
-        context.options |= ignore_eof
-    return context
+    from conflua.infrastructure.tls import create_client_ssl_context
+
+    return create_client_ssl_context(ignore_unexpected_eof=True)
 
 
 def _is_timeout_error(exc: BaseException) -> bool:

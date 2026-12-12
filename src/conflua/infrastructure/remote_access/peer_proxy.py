@@ -16,7 +16,10 @@ from websockets.typing import Origin
 
 from conflua.application.dto.remote_peers import PeerError, RemotePeerTarget, normalize_peer_origin
 from conflua.application.remote_access.peer_service import RemotePeerService
-from conflua.infrastructure.remote_access.tunnel import connect_with_fallback
+from conflua.infrastructure.remote_access.tunnel import (
+    connect_with_fallback,
+    websocket_ssl_kwargs,
+)
 
 _ERROR_LIMIT = 16384
 _STREAM_PATH = re.compile(r"channel/[^/]+/(?:event/stream|member/[^/]+/terminal/stream)")
@@ -244,6 +247,7 @@ class RemotePeerProxy:
                 max_size=16 * 1024 * 1024,
                 open_timeout=10,
                 close_timeout=2,
+                **websocket_ssl_kwargs(url, proxy=proxy),
             )
 
         async with connect_with_fallback(

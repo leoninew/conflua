@@ -41,7 +41,15 @@ desktop = Analysis(
         "webview.platforms.cocoa" if is_darwin else "webview.platforms.edgechromium",
         *runtime_imports,
     ],
-    excludes=["tkinter", "PyQt5", "PyQt6", "PySide2", "PySide6"],
+    excludes=[
+        "tkinter",
+        "PyQt5",
+        "PyQt6",
+        "PySide2",
+        "PySide6",
+        "psycopg",
+        "psycopg_binary",
+    ],
 )
 pyz = PYZ(desktop.pure)
 executable = EXE(

@@ -328,6 +328,7 @@ def test_gate_socket_routes_and_retries_direct(
             "Cookie": "conflua_grant_upstream=test-grant",
             "X-Conflua-Instance": "upstream",
         }
+        assert "ssl" in options
         if proxy:
             raise ConnectionRefusedError
         yield object()
