@@ -634,7 +634,10 @@
   import { useMemberResume } from "@/domains/room/useMemberResume";
   import {
     createdChannelMainTab,
+    createRoomMainTabStorage,
+    defaultMainTabForViewport,
     normalizeMainTabForViewport,
+    resolveRoomMainTab,
     useRoomPanel,
   } from "@/domains/room/useRoomPanel";
   import { useRoomCapabilities } from "@/domains/room/useRoomCapabilities";
@@ -792,9 +795,21 @@
     const id = currentChannelId.value;
     return active.value && (!props.channelId || props.channelId === id) ? id : undefined;
   });
+  const mainTabStorage = createRoomMainTabStorage();
+  let suspendMainTabPersist = false;
+  function withoutMainTabPersist(fn: () => void): void {
+    const previous = suspendMainTabPersist;
+    suspendMainTabPersist = true;
+    try {
+      fn();
+    } finally {
+      suspendMainTabPersist = previous;
+    }
+  }
   const roomPanel = useRoomPanel(
     () => visibleMessages.value,
     () => taskChannelId.value,
+    defaultMainTabForViewport(mobile.value),
   );
   const {
     selectedMemberId,
@@ -976,10 +991,23 @@
     (isMobile) => {
       const normalized = normalizeMainTabForViewport(activeMainTab.value, isMobile);
       if (normalized !== activeMainTab.value) {
-        activeMainTab.value = normalized;
+        withoutMainTabPersist(() => {
+          activeMainTab.value = normalized;
+        });
       }
     },
     { immediate: true },
+  );
+
+  watch(
+    activeMainTab,
+    (tab) => {
+      if (suspendMainTabPersist || !currentRoomId.value) {
+        return;
+      }
+      mainTabStorage.save(currentRoomId.value, tab);
+    },
+    { flush: "sync" },
   );
 
   watch(activeMainTab, (tab, previous) => {
@@ -1647,7 +1675,10 @@
     loading.value = true;
     loadError.value = null;
     resetSearch();
-    roomPanel.reset();
+    const nextMainTab = resolveRoomMainTab(mainTabStorage.load(roomId), mobile.value);
+    withoutMainTabPersist(() => {
+      roomPanel.reset(nextMainTab);
+    });
     currentRoomId.value = roomId;
     currentChannelId.value = undefined;
     roomsStore.rememberRoom(roomId);
@@ -2411,7 +2442,9 @@
       if (!isCurrent || currentChannelId.value !== targetChannelId) {
         return;
       }
-      roomPanel.reset();
+      withoutMainTabPersist(() => {
+        roomPanel.reset(activeMainTab.value);
+      });
       queueCursor.reset();
       messageQueue.reset();
       cancelReply();
@@ -2877,7 +2910,9 @@
     if (!roomId && !channelId) {
       cancelQueries();
       messageQueue.reset();
-      roomPanel.reset();
+      withoutMainTabPersist(() => {
+        roomPanel.reset(defaultMainTabForViewport(mobile.value));
+      });
       sessionsVersion++;
       currentRoomId.value = undefined;
       currentChannelId.value = undefined;
@@ -2913,7 +2948,9 @@
     if (!channelsStore.resolveChannelId(roomId, channelId)) {
       cancelQueries();
       messageQueue.reset();
-      roomPanel.reset();
+      withoutMainTabPersist(() => {
+        roomPanel.reset(defaultMainTabForViewport(mobile.value));
+      });
       currentChannelId.value = undefined;
       loadError.value = { key: "errors.channel_not_found" };
       loading.value = false;

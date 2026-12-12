@@ -1,17 +1,45 @@
 import { ref } from "vue";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createdChannelMainTab,
+  createRoomMainTabStorage,
+  defaultMainTabForViewport,
   isMobileOnlyMainTab,
+  isRoomMainTab,
   normalizeMainTabForViewport,
+  resolveRoomMainTab,
   useRoomPanel,
 } from "@/domains/room/useRoomPanel";
+import { roomCacheKey } from "@/services/cacheKeys";
+import { removeDeviceCacheStorage, removeRoomCacheStorage } from "@/services/cacheStorage";
+import {
+  enableRemoteMode,
+  resetRemoteContextForTest,
+  selectDesktopPeer,
+  selectInstance,
+} from "@/services/remoteContext";
 import type { RoomMessage } from "@/services/roomApi";
+import type { JSONStorage } from "@/services/storage";
 
+import { desktopPeer } from "../../fixtures/desktopPeer";
 import { roomFixture } from "../../fixtures/room";
 import { taskFixture } from "../../fixtures/task";
+
+function memoryStorage(): Storage {
+  const values = new Map<string, string>();
+  return {
+    get length() {
+      return values.size;
+    },
+    key: (index) => [...values.keys()][index] ?? null,
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => void values.set(key, value),
+    removeItem: (key) => void values.delete(key),
+    clear: () => values.clear(),
+  };
+}
 
 describe("room panel", () => {
   it("selects a default task and falls back when the current task is removed", () => {
@@ -457,5 +485,173 @@ describe("room panel", () => {
       expect(createdChannelMainTab(tab, true)).toBe("members");
       expect(createdChannelMainTab(tab, false)).toBe(tab);
     }
+  });
+
+  it("supports an optional initial mainTab and reset target tab", () => {
+    const panel = useRoomPanel(
+      () => roomFixture().messages,
+      () => undefined,
+      "channels",
+    );
+    expect(panel.mainTab.value).toBe("channels");
+
+    panel.mainTab.value = "tasks";
+    panel.reset("members");
+    expect(panel.mainTab.value).toBe("members");
+
+    panel.reset();
+    expect(panel.mainTab.value).toBe("chat");
+  });
+
+  it("validates main tab names and resolves viewport defaults and normalization", () => {
+    for (const tab of ["channels", "members", "chat", "tasks"] as const) {
+      expect(isRoomMainTab(tab)).toBe(true);
+    }
+    for (const invalid of ["", "unknown", "details", 123, null, undefined, {}, ["chat"]]) {
+      expect(isRoomMainTab(invalid)).toBe(false);
+    }
+
+    expect(defaultMainTabForViewport(true)).toBe("channels");
+    expect(defaultMainTabForViewport(false)).toBe("chat");
+
+    // Missing or dirty values fall back to viewport defaults
+    expect(resolveRoomMainTab(undefined, true)).toBe("channels");
+    expect(resolveRoomMainTab(undefined, false)).toBe("chat");
+    expect(resolveRoomMainTab("invalid", true)).toBe("channels");
+    expect(resolveRoomMainTab(123, false)).toBe("chat");
+
+    // Mobile-only tabs stay intact on mobile and normalize to chat on desktop
+    expect(resolveRoomMainTab("channels", true)).toBe("channels");
+    expect(resolveRoomMainTab("members", true)).toBe("members");
+    expect(resolveRoomMainTab("channels", false)).toBe("chat");
+    expect(resolveRoomMainTab("members", false)).toBe("chat");
+
+    // Shared tabs restore identically on both viewports
+    expect(resolveRoomMainTab("chat", true)).toBe("chat");
+    expect(resolveRoomMainTab("chat", false)).toBe("chat");
+    expect(resolveRoomMainTab("tasks", true)).toBe("tasks");
+    expect(resolveRoomMainTab("tasks", false)).toBe("tasks");
+  });
+});
+
+describe("room main tab storage", () => {
+  let local: Storage;
+
+  beforeEach(() => {
+    resetRemoteContextForTest();
+    local = memoryStorage();
+    vi.stubGlobal("window", {
+      localStorage: local,
+      sessionStorage: memoryStorage(),
+    });
+  });
+
+  afterEach(() => {
+    resetRemoteContextForTest();
+    vi.unstubAllGlobals();
+  });
+
+  it("persists and restores main tabs independently per room", () => {
+    const storage = createRoomMainTabStorage();
+    storage.save("room-a", "tasks");
+    storage.save("room-b", "members");
+
+    expect(storage.load("room-a")).toBe("tasks");
+    expect(storage.load("room-b")).toBe("members");
+    expect(storage.load("room-c")).toBeUndefined();
+
+    // Desktop resolves mobile-only cached tabs to chat without overwriting stored value
+    expect(resolveRoomMainTab(storage.load("room-b"), false)).toBe("chat");
+    expect(storage.load("room-b")).toBe("members");
+
+    storage.remove("room-a");
+    expect(storage.load("room-a")).toBeUndefined();
+    expect(storage.load("room-b")).toBe("members");
+  });
+
+  it("cleans up corrupt or invalid cached values and tolerates storage failures", () => {
+    const storage = createRoomMainTabStorage();
+    const keyA = roomCacheKey("room-a", "main-tab");
+    const keyB = roomCacheKey("room-b", "main-tab");
+    const keyC = roomCacheKey("room-c", "main-tab");
+    const keyD = roomCacheKey("room-d", "main-tab");
+
+    local.setItem(keyA, JSON.stringify("invalid-tab"));
+    local.setItem(keyB, "{not-valid-json");
+    local.setItem(keyC, JSON.stringify(42));
+    local.setItem(keyD, "");
+
+    expect(storage.load("room-a")).toBeUndefined();
+    expect(local.getItem(keyA)).toBeNull();
+
+    expect(storage.load("room-b")).toBeUndefined();
+    expect(local.getItem(keyB)).toBeNull();
+
+    expect(storage.load("room-c")).toBeUndefined();
+    expect(local.getItem(keyC)).toBeNull();
+
+    expect(storage.load("room-d")).toBeUndefined();
+    expect(local.getItem(keyD)).toBeNull();
+
+    const failingStorage: JSONStorage = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("quota");
+      },
+      removeItem: () => {
+        throw new Error("denied");
+      },
+    };
+    const safe = createRoomMainTabStorage(failingStorage);
+    expect(() => safe.save("room-a", "tasks")).not.toThrow();
+    expect(safe.load("room-a")).toBeUndefined();
+    expect(() => safe.remove("room-a")).not.toThrow();
+
+    const missing = createRoomMainTabStorage(null);
+    expect(missing.load("room-a")).toBeUndefined();
+    expect(() => missing.save("room-a", "chat")).not.toThrow();
+    expect(() => missing.remove("room-a")).not.toThrow();
+  });
+
+  it("isolates main-tab cache across devices and cleans up on room or device removal", () => {
+    const storage = createRoomMainTabStorage();
+
+    // Local device
+    storage.save("shared-room", "tasks");
+    expect(storage.load("shared-room")).toBe("tasks");
+
+    // Desktop peer A
+    selectDesktopPeer(desktopPeer({ targetId: "peer-a" }));
+    expect(storage.load("shared-room")).toBeUndefined();
+    storage.save("shared-room", "members");
+
+    // Back to local -> still tasks
+    selectDesktopPeer(undefined);
+    expect(storage.load("shared-room")).toBe("tasks");
+
+    // Remote Gate instances
+    enableRemoteMode("pc-home-01");
+    storage.save("shared-room", "chat");
+    selectInstance("pc-work-02");
+    expect(storage.load("shared-room")).toBeUndefined();
+    storage.save("shared-room", "channels");
+
+    // Removing room in pc-home-01 leaves pc-work-02 intact
+    selectInstance("pc-home-01");
+    removeRoomCacheStorage("shared-room");
+    expect(storage.load("shared-room")).toBeUndefined();
+    selectInstance("pc-work-02");
+    expect(storage.load("shared-room")).toBe("channels");
+
+    // Removing device scope cleans its cached main-tab
+    removeDeviceCacheStorage({ kind: "instance", id: "pc-work-02" });
+    expect(storage.load("shared-room")).toBeUndefined();
+    resetRemoteContextForTest();
+    selectDesktopPeer(desktopPeer({ targetId: "peer-a" }));
+    expect(storage.load("shared-room")).toBe("members");
+    removeDeviceCacheStorage({ kind: "peer", id: "peer-a" });
+    expect(storage.load("shared-room")).toBeUndefined();
   });
 });

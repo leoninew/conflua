@@ -78,12 +78,14 @@ describe("cacheStorage", () => {
 
     const peerSelectedRoom = appCacheKey("selected-room", peerScope);
     const peerChannel = roomCacheKey("r1", "selected-channel", peerScope);
+    const peerMainTab = roomCacheKey("r1", "main-tab", peerScope);
     const peerDraft = channelCacheKey("r1", "c1", "draft", peerScope);
     const otherPeerRoom = appCacheKey("selected-room", otherPeerScope);
     const clientLang = clientCacheKey("language");
 
     local.setItem(peerSelectedRoom, JSON.stringify("r1"));
     local.setItem(peerChannel, JSON.stringify("c1"));
+    local.setItem(peerMainTab, JSON.stringify("channels"));
     session.setItem(peerDraft, "peer draft");
     local.setItem(otherPeerRoom, JSON.stringify("r2"));
     local.setItem(clientLang, JSON.stringify("en"));
@@ -95,6 +97,7 @@ describe("cacheStorage", () => {
 
     expect(local.getItem(peerSelectedRoom)).toBeNull();
     expect(local.getItem(peerChannel)).toBeNull();
+    expect(local.getItem(peerMainTab)).toBeNull();
     expect(session.getItem(peerDraft)).toBeNull();
     expect(local.getItem(otherPeerRoom)).toBe(JSON.stringify("r2"));
     expect(local.getItem(clientLang)).toBe(JSON.stringify("en"));

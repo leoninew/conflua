@@ -56,6 +56,7 @@ describe("cacheKeys", () => {
   it("preserves legacy conflua:* keys in desktop/local mode", () => {
     expect(appCacheKey("panels")).toBe("conflua:app:panels");
     expect(roomCacheKey("room-1", "channels")).toBe("conflua:room:room-1:channels");
+    expect(roomCacheKey("room-1", "main-tab")).toBe("conflua:room:room-1:main-tab");
     expect(channelCacheKey("room-1", "ch-1", "draft")).toBe(
       "conflua:room:room-1:channel:ch-1:draft",
     );
@@ -74,6 +75,7 @@ describe("cacheKeys", () => {
     expect(roomCacheKey("room-1", "selected-channel")).toBe(
       "conflua:i:pc-home-01:room:room-1:selected-channel",
     );
+    expect(roomCacheKey("room-1", "main-tab")).toBe("conflua:i:pc-home-01:room:room-1:main-tab");
     expect(channelCacheKey("room-1", "ch-1", "draft")).toBe(
       "conflua:i:pc-home-01:room:room-1:channel:ch-1:draft",
     );
@@ -82,25 +84,32 @@ describe("cacheKeys", () => {
   it("isolates identical room and channel IDs across multiple instances", () => {
     enableRemoteMode("pc-home-01");
     const homeOrderKey = roomCacheKey("shared-room", "channels-order");
+    const homeMainTabKey = roomCacheKey("shared-room", "main-tab");
     const homeDraftKey = channelCacheKey("shared-room", "shared-channel", "draft");
     local.setItem(homeOrderKey, '["a"]');
+    local.setItem(homeMainTabKey, '"tasks"');
     session.setItem(homeDraftKey, "home draft");
 
     selectInstance("pc-work-02");
     const workOrderKey = roomCacheKey("shared-room", "channels-order");
+    const workMainTabKey = roomCacheKey("shared-room", "main-tab");
     const workDraftKey = channelCacheKey("shared-room", "shared-channel", "draft");
     local.setItem(workOrderKey, '["b"]');
+    local.setItem(workMainTabKey, '"channels"');
     session.setItem(workDraftKey, "work draft");
 
     expect(homeOrderKey).not.toBe(workOrderKey);
+    expect(homeMainTabKey).not.toBe(workMainTabKey);
     expect(homeDraftKey).not.toBe(workDraftKey);
 
     selectInstance("pc-home-01");
     removeRoomCacheStorage("shared-room");
 
     expect(local.getItem(homeOrderKey)).toBeNull();
+    expect(local.getItem(homeMainTabKey)).toBeNull();
     expect(session.getItem(homeDraftKey)).toBeNull();
     expect(local.getItem(workOrderKey)).toBe('["b"]');
+    expect(local.getItem(workMainTabKey)).toBe('"channels"');
     expect(session.getItem(workDraftKey)).toBe("work draft");
   });
 

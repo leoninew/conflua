@@ -1,9 +1,16 @@
 import { computed, ref, watch } from "vue";
 
+import { roomCacheKey } from "@/services/cacheKeys";
 import type { MemberGroup, MessageQueueScope, RoomMessage } from "@/services/roomApi";
+import type { JSONStorage } from "@/services/storage";
+import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import type { Task } from "@/services/taskApi";
 
 export type RoomMainTab = "channels" | "members" | "chat" | "tasks";
+
+export function isRoomMainTab(value: unknown): value is RoomMainTab {
+  return value === "channels" || value === "members" || value === "chat" || value === "tasks";
+}
 
 export function isMobileOnlyMainTab(tab: RoomMainTab): boolean {
   return tab === "channels" || tab === "members";
@@ -14,6 +21,71 @@ export function normalizeMainTabForViewport(tab: RoomMainTab, mobile: boolean): 
     return "chat";
   }
   return tab;
+}
+
+export function defaultMainTabForViewport(mobile: boolean): RoomMainTab {
+  return mobile ? "channels" : "chat";
+}
+
+export function resolveRoomMainTab(stored: unknown, mobile: boolean): RoomMainTab {
+  if (isRoomMainTab(stored)) {
+    return normalizeMainTabForViewport(stored, mobile);
+  }
+  return defaultMainTabForViewport(mobile);
+}
+
+export function createRoomMainTabStorage(storage?: JSONStorage | null) {
+  function resolveStorage(): JSONStorage | null {
+    try {
+      return storage === undefined ? browserStorage() : storage;
+    } catch {
+      return null;
+    }
+  }
+
+  return {
+    load(roomId: string): RoomMainTab | undefined {
+      const target = resolveStorage();
+      if (!target || !roomId) {
+        return undefined;
+      }
+      const key = roomCacheKey(roomId, "main-tab");
+      try {
+        const saved = readJSON<unknown>(target, key, undefined);
+        if (isRoomMainTab(saved)) {
+          return saved;
+        }
+        if (saved !== undefined || target.getItem(key) !== null) {
+          target.removeItem(key);
+        }
+        return undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    save(roomId: string, tab: RoomMainTab): void {
+      const target = resolveStorage();
+      if (!target || !roomId || !isRoomMainTab(tab)) {
+        return;
+      }
+      try {
+        writeJSON(target, roomCacheKey(roomId, "main-tab"), tab);
+      } catch {
+        // Keep the current session usable when browser storage is unavailable.
+      }
+    },
+    remove(roomId: string): void {
+      const target = resolveStorage();
+      if (!target || !roomId) {
+        return;
+      }
+      try {
+        target.removeItem(roomCacheKey(roomId, "main-tab"));
+      } catch {
+        // Keep the current session usable when browser storage is unavailable.
+      }
+    },
+  };
 }
 
 export function createdChannelMainTab(current: RoomMainTab, mobile: boolean): RoomMainTab {
@@ -30,6 +102,7 @@ type PanelTarget =
 export function useRoomPanel(
   messages: () => RoomMessage[],
   taskChannelId: () => string | undefined = () => undefined,
+  initialMainTab: RoomMainTab = "chat",
 ) {
   const selectedMemberId = ref<string>();
   const target = ref<PanelTarget>();
@@ -38,7 +111,7 @@ export function useRoomPanel(
     target.value?.kind === "group" ? target.value.id : undefined,
   );
   const drawerOpen = ref(false);
-  const mainTab = ref<RoomMainTab>("chat");
+  const mainTab = ref<RoomMainTab>(initialMainTab);
   const detailsTab = ref<"details" | "queue">("details");
   const queueScope = computed<MessageQueueScope>(() => {
     const selected = target.value;
@@ -157,11 +230,11 @@ export function useRoomPanel(
     }
   }
 
-  function reset(): void {
+  function reset(initialTab: RoomMainTab = "chat"): void {
     selectedMemberId.value = undefined;
     target.value = undefined;
     drawerOpen.value = false;
-    mainTab.value = "chat";
+    mainTab.value = initialTab;
     detailsTab.value = "details";
   }
 
