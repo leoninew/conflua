@@ -39,7 +39,7 @@ export function resolveAppMenuVisibility(options: {
       appearanceMobileOnly: options.sessionReady,
       showSettingsItem: canOpenClientSettings,
       settingsTarget: canOpenClientSettings ? "client-settings" : null,
-      showHelpItem: false,
+      showHelpItem: true,
       showAboutItem: true,
     };
   }

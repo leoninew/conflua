@@ -23,7 +23,7 @@ describe("resolveAppMenuVisibility", () => {
     });
   });
 
-  it("restricts desktop remote peer control to appearance + about without PC or client settings", () => {
+  it("restricts desktop remote peer control to appearance, help, and about without PC or client settings", () => {
     expect(
       resolveAppMenuVisibility({
         isRemoteControlled: true,
@@ -38,12 +38,12 @@ describe("resolveAppMenuVisibility", () => {
       appearanceMobileOnly: true,
       showSettingsItem: false,
       settingsTarget: null,
-      showHelpItem: false,
+      showHelpItem: true,
       showAboutItem: true,
     });
   });
 
-  it("exposes client settings in remote desktop browsers and hides PC settings", () => {
+  it("exposes client settings, help, and about in remote desktop browsers and hides PC settings", () => {
     expect(
       resolveAppMenuVisibility({
         isRemoteControlled: true,
@@ -58,7 +58,7 @@ describe("resolveAppMenuVisibility", () => {
       appearanceMobileOnly: true,
       showSettingsItem: true,
       settingsTarget: "client-settings",
-      showHelpItem: false,
+      showHelpItem: true,
       showAboutItem: true,
     });
 
@@ -76,7 +76,7 @@ describe("resolveAppMenuVisibility", () => {
       appearanceMobileOnly: false,
       showSettingsItem: true,
       settingsTarget: "client-settings",
-      showHelpItem: false,
+      showHelpItem: true,
       showAboutItem: true,
     });
   });
