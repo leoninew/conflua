@@ -58,6 +58,10 @@ export function filterAgentModelItems(
   );
 }
 
+export function initialAgentModelsExpanded(selectedCount: number): boolean {
+  return selectedCount === 0;
+}
+
 export function shouldShowAgentModelSearch(
   items: readonly AgentModelListItem[],
   options: {

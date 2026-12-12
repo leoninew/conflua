@@ -221,6 +221,7 @@
   import {
     buildAgentModelItems,
     filterAgentModelItems,
+    initialAgentModelsExpanded,
     resolveAgentModelDisplay,
     shouldShowAgentModelSearch,
     toggleAgentModelSelection,
@@ -295,7 +296,8 @@
   const modelsLoading = ref(false);
   const modelsError = ref<MessageDescriptor | null>(null);
   const modelSearch = ref("");
-  const unselectedExpanded = ref(false);
+  const unselectedExpanded = ref(initialAgentModelsExpanded(selectedModels.value.length));
+  let manualExpansionSet = false;
   let modelsAbort: AbortController | null = null;
   let modelsRequestId = 0;
 
@@ -350,6 +352,7 @@
   );
 
   function toggleUnselectedExpanded(): void {
+    manualExpansionSet = true;
     unselectedExpanded.value = !unselectedExpanded.value;
     if (!unselectedExpanded.value) {
       modelSearch.value = "";
@@ -357,10 +360,28 @@
   }
 
   watch(
+    () => props.runtime,
+    () => {
+      manualExpansionSet = false;
+      unselectedExpanded.value = initialAgentModelsExpanded(selectedModels.value.length);
+    },
+  );
+
+  watch(
+    () => preferences.loading,
+    (loading) => {
+      if (!loading && !manualExpansionSet) {
+        unselectedExpanded.value = initialAgentModelsExpanded(selectedModels.value.length);
+      }
+    },
+    { immediate: true },
+  );
+
+  watch(
     () => selectedModels.value.length,
     (count) => {
       if (count === 0) {
-        unselectedExpanded.value = false;
+        unselectedExpanded.value = true;
       }
     },
   );
@@ -534,6 +555,7 @@
     if (controlsDisabled.value) {
       return;
     }
+    manualExpansionSet = true;
     const nextModels = toggleAgentModelSelection(
       selectedModels.value,
       allModels.value,
