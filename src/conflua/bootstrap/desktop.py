@@ -50,6 +50,7 @@ from conflua.bootstrap.remote_access import (
     mount_remote_peers,
 )
 from conflua.bootstrap.settings import Settings
+from conflua.bootstrap.shell_env import hydrate_macos_shell_environment
 from conflua.infrastructure.persistence.dependencies import create_repository_scope
 from conflua.infrastructure.persistence.orm.database import Database
 from conflua.infrastructure.preferences.store import FilePreferencesStore
@@ -645,6 +646,8 @@ def run_desktop(
     active_user_root = (user_root or user_data_root()).resolve()
     active_resources = (resources or resource_root()).resolve()
     configure_logging(active_user_root)
+    if sys.platform == "darwin" and getattr(sys, "frozen", False):
+        hydrate_macos_shell_environment()
     configured = settings or load_app_settings(
         user_root=active_user_root,
         resources=active_resources,

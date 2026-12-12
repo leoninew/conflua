@@ -41,10 +41,12 @@ def test_desktop_starts_plugin_sync_only_when_frozen(
     )
     preferences = Mock()
     start_sync = Mock()
+    hydrate_env = Mock()
     api_server = MagicMock()
     api_server.return_value.__enter__.return_value.url = "http://127.0.0.1:9081"
     monkeypatch.setattr(sys, "frozen", frozen, raising=False)
     monkeypatch.setattr(desktop, "configure_logging", Mock())
+    monkeypatch.setattr(desktop, "hydrate_macos_shell_environment", hydrate_env)
     monkeypatch.setattr(desktop, "create_preferences_service", Mock(return_value=preferences))
     monkeypatch.setattr(desktop, "LocalApiServer", api_server)
     monkeypatch.setattr(desktop, "start_plugin_sync", start_sync)
@@ -56,6 +58,10 @@ def test_desktop_starts_plugin_sync_only_when_frozen(
     assert not (tmp_path / "runtime.json").exists()
 
     if frozen:
+        if sys.platform == "darwin":
+            hydrate_env.assert_called_once_with()
+        else:
+            hydrate_env.assert_not_called()
         start_sync.assert_called_once_with(
             preferences,
             tmp_path,
@@ -64,6 +70,7 @@ def test_desktop_starts_plugin_sync_only_when_frozen(
             command_timeout=8.0,
         )
     else:
+        hydrate_env.assert_not_called()
         start_sync.assert_not_called()
 
 

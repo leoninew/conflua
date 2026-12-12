@@ -183,6 +183,7 @@ class AntigravityDialect:
         launch = resolve_acp_command([command[0], "models"], runtime_label=self.display_name)
         completed = subprocess.run(
             launch,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",

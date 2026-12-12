@@ -107,6 +107,31 @@ def test_resolve_acp_command_uses_runtime_label_for_errors() -> None:
         resolve_acp_command(["demo.ps1"], runtime_label="DemoACP")
 
 
+def test_resolve_acp_command_falls_back_to_user_local_install_paths(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+    import sys
+    from pathlib import Path
+
+    grok_bin = Path(tmp_path) / ".grok" / "bin" / "grok"
+    agy_bin = Path(tmp_path) / ".gemini" / "antigravity" / "bin" / "agy"
+    monkeypatch.setattr(Path, "home", lambda: Path(tmp_path))
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    def fake_which(target: str) -> str | None:
+        if target == str(grok_bin):
+            return str(grok_bin)
+        if target == str(agy_bin):
+            return str(agy_bin)
+        return None
+
+    monkeypatch.setattr(shutil, "which", fake_which)
+
+    assert resolve_acp_command(["grok", "agent", "--acp"]) == [str(grok_bin), "agent", "--acp"]
+    assert resolve_acp_command(["agy", "acp", "--stdio"]) == [str(agy_bin), "acp", "--stdio"]
+
+
 def _patch_acp_pipe_process(
     monkeypatch: pytest.MonkeyPatch,
     handler: Callable[[TextIO, TextIO], None],

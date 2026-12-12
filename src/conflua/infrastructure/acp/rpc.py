@@ -4,6 +4,7 @@ import json
 import logging
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -25,10 +26,31 @@ type NotificationHandler = Callable[[str, dict[str, Any]], None]
 type ServerRequestHandler = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
+def _fallback_acp_executable(command_name: str) -> str | None:
+    home = Path.home()
+    candidates: tuple[Path, ...] = ()
+    if command_name == "grok":
+        candidates = (home / ".grok" / "bin" / "grok",)
+    elif command_name == "agy":
+        candidates = (
+            (
+                home / ".gemini" / "antigravity" / "bin" / "agy",
+                home / "Library" / "Application Support" / "Antigravity" / "bin" / "agy",
+            )
+            if sys.platform == "darwin"
+            else (home / ".gemini" / "antigravity" / "bin" / "agy",)
+        )
+    for candidate in candidates:
+        resolved = shutil.which(str(candidate))
+        if resolved is not None:
+            return resolved
+    return None
+
+
 def resolve_acp_command(command: Sequence[str], *, runtime_label: str = "ACP") -> list[str]:
     if not command or not command[0].strip():
         raise AcpConfigurationError(f"{runtime_label} ACP command cannot be blank")
-    executable = shutil.which(command[0]) or command[0]
+    executable = shutil.which(command[0]) or _fallback_acp_executable(command[0]) or command[0]
     path = Path(executable)
     if path.suffix.lower() in {".ps1"}:
         raise AcpConfigurationError(
