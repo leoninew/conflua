@@ -129,7 +129,7 @@ def write_runtime_endpoint(user_root: Path, url: str, *, pid: int | None = None)
             delete=False,
         ) as handle:
             temp_path = Path(handle.name)
-            json.dump(payload, handle, ensure_ascii=False)
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
             handle.write("\n")
         os.replace(temp_path, target)
     except BaseException:

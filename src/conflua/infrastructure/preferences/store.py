@@ -104,7 +104,9 @@ class FilePreferencesStore:
                     preferences.model_dump(by_alias=True, exclude_none=True),
                     handle,
                     ensure_ascii=False,
+                    indent=2,
                 )
+                handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temporary, self.path)
