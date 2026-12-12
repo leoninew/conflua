@@ -116,26 +116,3 @@ export function resolveSettingsHash(
   }
   return null;
 }
-
-export interface FocusableElement {
-  focus(options?: FocusOptions): void;
-}
-
-export interface FocusableSectionElement extends FocusableElement {
-  scrollIntoView(options?: ScrollIntoViewOptions): void;
-  querySelector(selectors: string): FocusableElement | null;
-}
-
-export function scrollToSettingsSection(
-  section: FocusableSectionElement | null,
-  options: { focus?: boolean } = {},
-): void {
-  if (!section) {
-    return;
-  }
-  if (options.focus) {
-    const heading = section.querySelector(":scope > .settings-card-header h2[tabindex='-1']");
-    (heading ?? section).focus({ preventScroll: true });
-  }
-  section.scrollIntoView({ block: "start" });
-}

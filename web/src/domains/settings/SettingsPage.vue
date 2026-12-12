@@ -107,11 +107,7 @@
   import RemoteHostsSettingsCard from "@/domains/settings/RemoteHostsSettingsCard.vue";
   import RemoteLanAccessCard from "@/domains/settings/RemoteLanAccessCard.vue";
   import SettingsNav, { type SettingsNavGroup } from "@/domains/settings/SettingsNav.vue";
-  import {
-    resolveSettingsHash,
-    scrollToSettingsSection,
-    type SettingsGroupId,
-  } from "@/domains/settings/settingsNavigation";
+  import { resolveSettingsHash, type SettingsGroupId } from "@/domains/settings/settingsNavigation";
   import {
     findScrollContainer,
     resolveScrollActiveSection,
@@ -249,7 +245,17 @@
 
   function focusSection(elementId: string, options: { focus?: boolean } = {}): void {
     suppressScrollUntil = Date.now() + 200;
-    scrollToSettingsSection(document.getElementById(elementId), options);
+    const section = document.getElementById(elementId);
+    if (!section) {
+      return;
+    }
+    if (options.focus) {
+      const heading = section.querySelector<HTMLElement>(
+        ":scope > .settings-card-header h2[tabindex='-1']",
+      );
+      (heading ?? section).focus({ preventScroll: true });
+    }
+    section.scrollIntoView({ block: "start" });
   }
 
   async function selectGroup(group: SettingsGroupId): Promise<void> {
