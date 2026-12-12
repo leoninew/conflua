@@ -1340,7 +1340,7 @@
             placeholder="http://192.168.1.10:9082 或 https://…?device=…"
           />
           <p id="origin-hint" class="field-hint">
-            粘贴目标设备「设置 → 连接」中的完整地址，离线设备也会保留。
+            粘贴目标设备「设置 → 连接」中的完整地址，验证连通并完成配对后保存。
           </p>
         </div>
 
@@ -1432,7 +1432,7 @@
             activeCannotDelete: "当前正在连接的设备不能移除，请先切换到其他设备。",
             labelOrigin: "设备地址",
             originPlaceholder: "http://192.168.1.10:9082 或 https://…?device=…",
-            originHint: "粘贴目标设备「设置 → 连接」中的完整地址，离线设备也会保留。",
+            originHint: "粘贴目标设备「设置 → 连接」中的完整地址，验证连通并完成配对后保存。",
             labelName: "设备名称（选填）",
             namePlaceholder: "留空默认使用域名或地址",
             cancel: "取消",
@@ -1459,8 +1459,6 @@
             errSsl: "HTTPS 证书校验失败，请检查目标证书配置。",
             errNotFound: "未找到目标实例，请核对设备地址。",
             errUnreachable: "暂时无法连接目标设备，请检查网络后重试。",
-            addedOffline: "已添加设备，当前离线。目标上线后点击即可连接。",
-            addedPermissionDenied: "已添加到设备列表，但缺少局域网访问权限，请授权后点击重试。",
             appearanceTitle: "外观",
             themeSystem: "跟随系统",
             themeLight: "明亮",
@@ -1541,7 +1539,7 @@
             activeCannotDelete: "The active device cannot be removed. Switch to another device first.",
             labelOrigin: "Device address",
             originPlaceholder: "http://192.168.1.10:9082 or https://…?device=…",
-            originHint: "Paste the complete address from the target device's Settings → Connection. Offline devices are kept.",
+            originHint: "Paste the complete address from the target device's Settings → Connection. Saved after reachability check and pairing.",
             labelName: "Device name (optional)",
             namePlaceholder: "Defaults to hostname or address",
             cancel: "Cancel",
@@ -1568,8 +1566,6 @@
             errSsl: "HTTPS certificate verification failed. Check the target TLS configuration.",
             errNotFound: "Target device was not found. Check the saved device address.",
             errUnreachable: "Unable to reach the target device. Check your network and try again.",
-            addedOffline: "Device added while offline. Select it to connect once it is back online.",
-            addedPermissionDenied: "Saved to your device list, but local network permission is required to connect.",
             appearanceTitle: "Appearance",
             themeSystem: "System",
             themeLight: "Light",
@@ -1658,6 +1654,7 @@
           openMenuId: null,
           switchingId: null,
           switchingEndpointId: null,
+          addingDevice: false,
           switchError: null,
           renamingId: null,
           deletingId: null,
@@ -2004,7 +2001,7 @@
           $("origin-hint").textContent = t("originHint");
           $("label-name").textContent = t("labelName");
           $("input-label").placeholder = t("namePlaceholder");
-          $("btn-add-save").textContent = t("save");
+          $("btn-add-save").textContent = state.addingDevice ? t("connecting") : t("save");
           $("btn-add-cancel").textContent = t("cancel");
           $("rename-title").textContent = t("renameTitle");
           $("rename-field-label").textContent = t("renameField");
@@ -2521,9 +2518,19 @@
           }
         }
 
+        function setAddModalBusy(busy) {
+          state.addingDevice = Boolean(busy);
+          $("input-origin").disabled = state.addingDevice;
+          $("input-label").disabled = state.addingDevice;
+          $("btn-add-cancel").disabled = state.addingDevice;
+          $("btn-add-save").disabled = state.addingDevice;
+          $("btn-add-save").textContent = state.addingDevice ? t("connecting") : t("save");
+        }
+
         function openAddModal() {
           state.openMenuId = null;
           renderDeviceList();
+          setAddModalBusy(false);
           $("input-origin").value = "";
           $("input-label").value = "";
           $("origin-preview").classList.add("hidden");
@@ -2531,11 +2538,14 @@
           setTimeout(() => $("input-origin").focus(), 40);
         }
 
-        function closeAddModal() {
+        function closeAddModal(force) {
+          if (state.addingDevice && !force) return;
+          setAddModalBusy(false);
           $("modal-add").classList.add("hidden");
         }
 
         function submitAdd() {
+          if (state.addingDevice) return;
           const rawOrigin = $("input-origin").value.trim();
           const preview = previewDeviceInput(rawOrigin);
           if (preview.kind !== "public" && preview.kind !== "lan") {
@@ -2543,7 +2553,7 @@
             return;
           }
           const label = $("input-label").value.trim();
-          closeAddModal();
+          setAddModalBusy(true);
           state.switchError = null;
           renderSwitchErrorBanner();
           sendAction("/add-device", {
@@ -2670,9 +2680,9 @@
           openAddModal();
         });
 
-        $("btn-add-cancel").addEventListener("click", closeAddModal);
+        $("btn-add-cancel").addEventListener("click", () => closeAddModal(false));
         $("modal-add").addEventListener("click", (e) => {
-          if (e.target === $("modal-add")) closeAddModal();
+          if (e.target === $("modal-add")) closeAddModal(false);
         });
         $("modal-rename").addEventListener("click", (e) => {
           if (e.target === $("modal-rename")) closeRenameModal();
@@ -2845,7 +2855,7 @@
           state.switchingEndpointId = null;
           state.switchError = null;
           state.deviceLabelFeedback = null;
-          closeAddModal();
+          closeAddModal(true);
           closeRenameModal();
           closeDeleteModal();
 
@@ -2902,6 +2912,30 @@
           }
           state.switchingId = null;
           state.switchingEndpointId = null;
+          if (detail && detail.action === "add") {
+            setAddModalBusy(false);
+            if (!detail.ok) {
+              const nextMessage = mapDeviceActionErrorMessage(detail.error, detail.message);
+              if ($("modal-add").classList.contains("hidden")) {
+                $("modal-add").classList.remove("hidden");
+              }
+              const box = $("origin-preview");
+              box.classList.remove("hidden");
+              box.dataset.state = "error";
+              $("origin-preview-title").textContent = nextMessage;
+              $("origin-preview-code").textContent = "";
+              state.switchError = null;
+              renderDeviceList();
+              renderSwitchErrorBanner();
+              $("input-origin").focus();
+              return;
+            }
+            closeAddModal(true);
+            state.switchError = null;
+            state.notice = null;
+            renderAll();
+            return;
+          }
           if (detail && !detail.ok) {
             const nextMessage = mapDeviceActionErrorMessage(detail.error, detail.message);
             const detailDeviceId = detail.device && typeof detail.device.id === "string" ? detail.device.id : "";
@@ -2936,15 +2970,6 @@
                 origin: "",
               };
             }
-          } else if (detail && detail.reachable === false) {
-            state.switchError = {
-              tone: "info",
-              message:
-                detail.error === "local_network_permission_denied"
-                  ? t("addedPermissionDenied")
-                  : t("addedOffline"),
-              origin: detail.endpoint?.origin || "",
-            };
           } else {
             state.switchError = null;
             state.notice = null;
@@ -2963,6 +2988,7 @@
         };
 
         window.showInvalidDeviceAddress = function (missingServerDeviceId) {
+          setAddModalBusy(false);
           if (state.view !== "connections") {
             state.view = "connections";
             state.enteredSettingsFromConnections = false;
@@ -2997,7 +3023,9 @@
             return true;
           }
           if (!$("modal-add").classList.contains("hidden")) {
-            closeAddModal();
+            if (!state.addingDevice) {
+              closeAddModal(false);
+            }
             return true;
           }
           if (state.openMenuId !== null) {

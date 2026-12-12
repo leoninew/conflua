@@ -69,6 +69,10 @@ public final class DeviceConnectionControllerTest {
         boolean permissionNeeded = false;
         int permissionRequests = 0;
         final List<ServerProfiles.DeviceSelection> activations = new CopyOnWriteArrayList<>();
+        final List<DeviceConnectionController.ProvisionalEndpoint> provisionalActivations =
+            new CopyOnWriteArrayList<>();
+        final List<DeviceConnectionController.ProvisionalEndpoint> provisionalPendings =
+            new CopyOnWriteArrayList<>();
         final List<String> dispatchedDetails = new CopyOnWriteArrayList<>();
         final List<StartupFailure> startupFailures = new CopyOnWriteArrayList<>();
         final CountDownLatch resultLatch;
@@ -118,6 +122,17 @@ public final class DeviceConnectionControllerTest {
         public void applyActivation(ServerProfiles.DeviceSelection selection) {
             activations.add(selection);
             resultLatch.countDown();
+        }
+
+        @Override
+        public void applyProvisionalActivation(DeviceConnectionController.ProvisionalEndpoint provisional) {
+            provisionalActivations.add(provisional);
+            resultLatch.countDown();
+        }
+
+        @Override
+        public void recordProvisionalPending(DeviceConnectionController.ProvisionalEndpoint provisional) {
+            provisionalPendings.add(provisional);
         }
 
         @Override
@@ -296,7 +311,7 @@ public final class DeviceConnectionControllerTest {
     }
 
     @Test
-    public void preservesOfflineSavedDeviceAndEmitsPureV4OfflinePanelInitPayload() throws Exception {
+    public void rejectsUnreachableAddWithoutPersistingAndEmitsPureV4HubPayload() throws Exception {
         ServerProfiles profiles = new ServerProfiles(new MemoryStore());
         FakeHost host = new FakeHost(profiles, 1);
         DeviceConnectionController controller = new DeviceConnectionController(
@@ -312,24 +327,30 @@ public final class DeviceConnectionControllerTest {
                 .contains("\"error\":\"missing_server_device_id\""));
             String addReply = controller.addDeviceAddress("http://192.168.1.88:9082", "Garage PC", true, false);
             assertTrue(addReply.contains("\"pending\":true"));
+            assertTrue(addReply.contains("\"device\":null"));
+            assertTrue(addReply.contains("\"endpoint\":null"));
             assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));
 
-            assertEquals(1, profiles.deviceCount());
+            assertEquals(0, profiles.deviceCount());
+            assertEquals(0, host.activations.size());
+            assertEquals(0, host.provisionalActivations.size());
             assertEquals(1, host.dispatchedDetails.size());
             String detail = host.dispatchedDetails.get(0);
             assertTrue(detail.contains("\"action\":\"add\""));
-            assertTrue(detail.contains("\"ok\":true"));
+            assertTrue(detail.contains("\"ok\":false"));
             assertTrue(detail.contains("\"reachable\":false"));
             assertTrue(detail.contains("\"error\":\"device_offline\""));
+            assertTrue(detail.contains("\"device\":null"));
+            assertTrue(detail.contains("\"endpoint\":null"));
 
             String payload = LocalHubPage.buildShowHubPayload(
                 profiles,
                 "connections",
                 false,
                 new LocalHubPage.Notice(
-                    profiles.activeDeviceId(),
-                    profiles.activeLabel(),
-                    profiles.activeOrigin(),
+                    "",
+                    "",
+                    "http://192.168.1.88:9082",
                     "device_offline",
                     "Offline",
                     false,
@@ -349,6 +370,166 @@ public final class DeviceConnectionControllerTest {
             assertFalse(payload.contains("\"gateways\""));
             assertFalse(payload.contains("\"activeGatewayId\""));
             assertFalse(payload.contains("\"defaultGatewayOrigin\""));
+        } finally {
+            controller.shutdown();
+        }
+    }
+
+    @Test
+    public void addDevicePermissionDeniedDoesNotPersist() throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        FakeHost host = new FakeHost(profiles, 1);
+        host.permissionNeeded = true;
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> {
+                throw new AssertionError("Should not probe when permission denied");
+            },
+            Executors.newCachedThreadPool()
+        );
+        try {
+            String reply = controller.addDeviceAddress("http://192.168.1.88:9082", "LAN PC", true, true);
+            assertTrue(reply.contains("\"pending\":true"));
+            assertEquals(1, host.permissionRequests);
+            assertTrue(controller.onLocalNetworkPermissionResult(false));
+            assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));
+
+            assertEquals(0, profiles.deviceCount());
+            assertEquals(1, host.dispatchedDetails.size());
+            String detail = host.dispatchedDetails.get(0);
+            assertTrue(detail.contains("\"action\":\"add\""));
+            assertTrue(detail.contains("\"ok\":false"));
+            assertTrue(detail.contains("\"reachable\":false"));
+            assertTrue(detail.contains("\"error\":\"local_network_permission_denied\""));
+            assertTrue(detail.contains("\"device\":null"));
+            assertTrue(detail.contains("\"endpoint\":null"));
+        } finally {
+            controller.shutdown();
+        }
+    }
+
+    @Test
+    public void reachableUnpairedAddUsesProvisionalActivationWithoutPersistingAndPreservesExplicitLabel()
+        throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        FakeHost host = new FakeHost(profiles, 1);
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> new GatewayReachabilityProbe.Result(
+                true, null, 200, null, "desk_99", "Remote Host", "unpaired", true, true
+            ),
+            Executors.newCachedThreadPool()
+        );
+        try {
+            controller.addDeviceAddress("http://192.168.1.88:9082", "My Custom Desk", true, true);
+            assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));
+
+            assertEquals(0, profiles.deviceCount());
+            assertEquals(0, host.activations.size());
+            assertEquals(1, host.provisionalActivations.size());
+            DeviceConnectionController.ProvisionalEndpoint provisional = host.provisionalActivations.get(0);
+            assertEquals("lan", provisional.mode);
+            assertEquals("http://192.168.1.88:9082", provisional.origin);
+            assertEquals("desk_99", provisional.serverDeviceId);
+            assertEquals("My Custom Desk", provisional.label);
+            assertTrue(provisional.explicitLabel);
+            assertEquals("http://192.168.1.88:9082", provisional.entryUrl());
+            assertTrue(provisional.matches("lan", "http://192.168.1.88:9082", "desk_99"));
+
+            // Simulates ShellActions.syncDeviceEndpointState persisting upon "authorized".
+            ServerProfiles.DeviceSelection saved = profiles.addOrMergeDeviceEndpoint(
+                provisional.mode,
+                provisional.origin,
+                provisional.serverDeviceId,
+                provisional.label,
+                provisional.explicitLabel,
+                true
+            );
+            profiles.syncEndpointState(
+                provisional.mode,
+                provisional.origin,
+                provisional.serverDeviceId,
+                provisional.label,
+                "authorized"
+            );
+            assertNotNull(saved);
+            assertEquals(1, profiles.deviceCount());
+            assertEquals("My Custom Desk", profiles.activeLabel());
+            assertTrue(profiles.activeDevice().labelCustomized);
+            assertEquals("authorized", profiles.activeEndpoint().authState);
+        } finally {
+            controller.shutdown();
+        }
+    }
+
+    @Test
+    public void sameOriginGateProvisionalAddDispatchesSameOriginWithoutPersisting() throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://conflua.preflite.cn", "pc-1", "First PC", true, true
+        );
+        FakeHost host = new FakeHost(profiles, 1);
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> new GatewayReachabilityProbe.Result(
+                true, null, 200, null, "pc-2", "Remote PC 2", "unpaired", true, true
+            ),
+            Executors.newCachedThreadPool()
+        );
+        try {
+            controller.addDeviceAddress(
+                "https://conflua.preflite.cn/?device=pc-2", "Second PC", true, false
+            );
+            assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));
+
+            assertEquals(1, profiles.deviceCount());
+            assertEquals(0, host.activations.size());
+            assertEquals(0, host.provisionalActivations.size());
+            assertEquals(1, host.provisionalPendings.size());
+            assertEquals("pc-2", host.provisionalPendings.get(0).serverDeviceId);
+            assertEquals("Second PC", host.provisionalPendings.get(0).label);
+            assertTrue(host.provisionalPendings.get(0).explicitLabel);
+
+            assertEquals(1, host.dispatchedDetails.size());
+            String detail = host.dispatchedDetails.get(0);
+            assertTrue(detail.contains("\"action\":\"add\""));
+            assertTrue(detail.contains("\"ok\":true"));
+            assertTrue(detail.contains("\"reachable\":true"));
+            assertTrue(detail.contains("\"sameOrigin\":true"));
+            assertTrue(detail.contains("\"serverDeviceId\":\"pc-2\""));
+        } finally {
+            controller.shutdown();
+        }
+    }
+
+    @Test
+    public void reachableAlreadyAuthorizedEndpointUpdatesLabelAndActivatesDirectly() throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        ServerProfiles.DeviceSelection existing = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.20:9082", "desk-01", "Old Desk", true, false
+        );
+        profiles.syncEndpointState("lan", existing.endpoint.origin, "desk-01", "Old Desk", "authorized");
+        FakeHost host = new FakeHost(profiles, 1);
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> new GatewayReachabilityProbe.Result(
+                true, null, 200, null, "desk-01", "Host Name", "unpaired", true, true
+            ),
+            Executors.newCachedThreadPool()
+        );
+        try {
+            controller.addDeviceAddress("http://192.168.1.20:9082", "Renamed Desk", true, true);
+            assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));
+
+            assertEquals(1, profiles.deviceCount());
+            assertEquals(0, host.provisionalActivations.size());
+            assertEquals(1, host.activations.size());
+            assertEquals("Renamed Desk", profiles.activeLabel());
+            assertEquals("authorized", profiles.activeEndpoint().authState);
         } finally {
             controller.shutdown();
         }

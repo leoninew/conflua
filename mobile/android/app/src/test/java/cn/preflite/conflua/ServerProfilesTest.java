@@ -329,4 +329,47 @@ public class ServerProfilesTest {
         assertNull(reloaded.activeDeviceId());
         assertEquals(GateUrlPolicy.DEFAULT_ORIGIN + "/connections", reloaded.activeEntryUrl());
     }
+
+    @Test
+    public void syncEndpointStateIgnoresUnsavedNonAuthorizedAndPersistsOnlyOnAuthorized() {
+        MemoryStore store = new MemoryStore();
+        ServerProfiles profiles = new ServerProfiles(store);
+
+        assertNull(profiles.syncEndpointState(
+            "lan", "http://192.168.1.50:9082", "pc-50", "Desk 50", "unpaired"
+        ));
+        assertNull(profiles.syncEndpointState(
+            "lan", "http://192.168.1.50:9082", "pc-50", "Desk 50", "revoked"
+        ));
+        assertNull(profiles.syncEndpointState(
+            "lan", "http://192.168.1.50:9082", "pc-50", "Desk 50", "unknown"
+        ));
+        assertNull(profiles.syncEndpointState(
+            "gate", "https://gate.example", "pc-50", "Desk 50", null
+        ));
+        assertEquals(0, profiles.deviceCount());
+
+        ServerProfiles.DeviceSelection persisted = profiles.syncEndpointState(
+            "lan", "http://192.168.1.50:9082", "pc-50", "Desk 50", "authorized"
+        );
+        assertNotNull(persisted);
+        assertEquals(1, profiles.deviceCount());
+        assertEquals("Desk 50", persisted.device.label);
+        assertEquals("authorized", persisted.endpoint.authState);
+
+        // Once saved, status updates such as revoked still sync cleanly.
+        ServerProfiles.DeviceSelection revoked = profiles.syncEndpointState(
+            "lan", "http://192.168.1.50:9082", "pc-50", "Desk 50", "revoked"
+        );
+        assertNotNull(revoked);
+        assertEquals("revoked", revoked.endpoint.authState);
+
+        ServerProfiles reloaded = new ServerProfiles(store);
+        assertEquals(1, reloaded.deviceCount());
+        assertEquals("revoked", reloaded.listDevices().get(0).endpoints.get(0).authState);
+        assertEquals(
+            ServerProfiles.uuidOf("http://192.168.1.50:9082"),
+            ServerProfiles.webViewProfileForOrigin("http://192.168.1.50:9082")
+        );
+    }
 }

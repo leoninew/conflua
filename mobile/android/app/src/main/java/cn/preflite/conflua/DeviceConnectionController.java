@@ -41,6 +41,10 @@ final class DeviceConnectionController {
 
         void applyActivation(ServerProfiles.DeviceSelection selection);
 
+        void applyProvisionalActivation(ProvisionalEndpoint provisional);
+
+        default void recordProvisionalPending(ProvisionalEndpoint provisional) {}
+
         void dispatchActionResult(String detailJson);
 
         void onStartupProbeFailed(
@@ -65,6 +69,127 @@ final class DeviceConnectionController {
         String timeoutErrorMessage();
 
         String httpErrorMessage(int statusCode);
+    }
+
+    static final class ProvisionalEndpoint {
+        final String mode;
+        final String origin;
+        final String serverDeviceId;
+        final String label;
+        final boolean explicitLabel;
+        final boolean connectNow;
+
+        ProvisionalEndpoint(
+            String mode,
+            String origin,
+            String serverDeviceId,
+            String label,
+            boolean explicitLabel,
+            boolean connectNow
+        ) {
+            this.mode = mode;
+            this.origin = origin;
+            this.serverDeviceId = serverDeviceId != null ? serverDeviceId : "";
+            this.label = label != null ? label : "";
+            this.explicitLabel = explicitLabel;
+            this.connectNow = connectNow;
+        }
+
+        String endpointId() {
+            return ServerProfiles.endpointIdOf(mode, origin, serverDeviceId);
+        }
+
+        String entryUrl() {
+            return "gate".equals(mode) ? origin + "/?device=" + serverDeviceId : origin;
+        }
+
+        boolean matches(String candidateMode, String candidateOrigin, String candidateServerDeviceId) {
+            if (!mode.equals(candidateMode) || !origin.equals(candidateOrigin)) {
+                return false;
+            }
+            if ("gate".equals(mode)) {
+                return serverDeviceId.equals(candidateServerDeviceId);
+            }
+            return serverDeviceId.isEmpty()
+                || candidateServerDeviceId == null
+                || candidateServerDeviceId.isEmpty()
+                || serverDeviceId.equals(candidateServerDeviceId);
+        }
+
+        ServerProfiles.EndpointRecord toEphemeralEndpoint(String authState) {
+            return new ServerProfiles.EndpointRecord(
+                endpointId(),
+                mode,
+                origin,
+                serverDeviceId,
+                System.currentTimeMillis(),
+                authState
+            );
+        }
+
+        ServerProfiles.DeviceRecord toEphemeralDevice(ServerProfiles.EndpointRecord endpoint) {
+            String resolvedLabel = !label.isEmpty()
+                ? label
+                : ("gate".equals(mode) && !serverDeviceId.isEmpty()
+                    ? serverDeviceId
+                    : GateUrlPolicy.defaultLabelForOrigin(origin));
+            String deviceId = !serverDeviceId.isEmpty()
+                ? ServerProfiles.uuidOf("device:" + serverDeviceId)
+                : endpoint.id;
+            return new ServerProfiles.DeviceRecord(
+                deviceId,
+                serverDeviceId,
+                resolvedLabel,
+                explicitLabel && !label.isEmpty(),
+                endpoint.lastUsedAt,
+                Collections.singletonList(endpoint)
+            );
+        }
+    }
+
+    static final class PendingAdd {
+        final long generation;
+        final String requestId;
+        final String mode;
+        final String origin;
+        final String serverDeviceId;
+        final String label;
+        final boolean explicitLabel;
+        final boolean connectNow;
+        final boolean fromPanel;
+
+        PendingAdd(
+            long generation,
+            String requestId,
+            String mode,
+            String origin,
+            String serverDeviceId,
+            String label,
+            boolean explicitLabel,
+            boolean connectNow,
+            boolean fromPanel
+        ) {
+            this.generation = generation;
+            this.requestId = requestId;
+            this.mode = mode;
+            this.origin = origin;
+            this.serverDeviceId = serverDeviceId != null ? serverDeviceId : "";
+            this.label = label != null ? label : "";
+            this.explicitLabel = explicitLabel;
+            this.connectNow = connectNow;
+            this.fromPanel = fromPanel;
+        }
+
+        ServerProfiles.EndpointRecord toProbeEndpoint() {
+            return new ServerProfiles.EndpointRecord(
+                ServerProfiles.endpointIdOf(mode, origin, serverDeviceId),
+                mode,
+                origin,
+                serverDeviceId,
+                0L,
+                "unknown"
+            );
+        }
     }
 
     static final class DeviceRequest {
@@ -111,6 +236,7 @@ final class DeviceConnectionController {
     private final AtomicLong requestGeneration = new AtomicLong(0);
     private final AtomicLong statusProbeGeneration = new AtomicLong(0);
     private DeviceRequest pendingPermissionRequest;
+    private PendingAdd pendingPermissionAdd;
 
     DeviceConnectionController(
         ServerProfiles profiles,
@@ -150,31 +276,36 @@ final class DeviceConnectionController {
                 ? "missing_server_device_id"
                 : "invalid_device_address");
         }
-        ServerProfiles.DeviceSelection saved = profiles.addOrMergeDeviceEndpoint(
+        String sanitizedLabel = ServerProfiles.sanitizeLabel(label);
+        boolean explicitLabel = !sanitizedLabel.isEmpty();
+        long generation = requestGeneration.incrementAndGet();
+        String requestId = "device-" + generation;
+        PendingAdd pendingAdd = new PendingAdd(
+            generation,
+            requestId,
             address.mode,
             address.origin,
             address.serverDeviceId,
-            label,
-            label != null && !label.trim().isEmpty(),
-            false
+            sanitizedLabel,
+            explicitLabel,
+            connectNow,
+            fromPanel
         );
-        if (saved == null) {
-            return errorJson("invalid_device_address");
-        }
-        host.refreshOfflineProfiles();
-        if (!connectNow) {
-            return deviceResponse(saved, null, null, null);
-        }
-        if (!fromPanel
-            && "gate".equals(address.mode)
-            && address.origin.equals(profiles.activeOrigin())
-            && !host.hasFailedPage()) {
-            ServerProfiles.DeviceSelection activated = profiles.selectEndpoint(
-                saved.device.id, saved.endpoint.id
-            );
-            return deviceResponse(activated, null, null, true);
-        }
-        return enqueueDeviceRequest("add", saved.device.id, saved.endpoint.id, true, fromPanel);
+        host.runOnUiThread(() -> {
+            if (!host.isUiAlive() || generation != requestGeneration.get()) {
+                return;
+            }
+            if (host.needsLocalNetworkPermission(pendingAdd.origin)) {
+                pendingPermissionRequest = null;
+                pendingPermissionAdd = pendingAdd;
+                host.requestLocalNetworkPermission();
+            } else {
+                runAddProbe(pendingAdd);
+            }
+        });
+        return "{\"ok\":true,\"pending\":true,\"requestId\":" + SimpleJson.quote(requestId)
+            + ",\"device\":null,\"endpoint\":null"
+            + ",\"shellInfo\":" + host.shellInfoJson() + "}";
     }
 
     String connectDevice(String deviceId, String endpointId, boolean fromPanel) {
@@ -214,6 +345,23 @@ final class DeviceConnectionController {
     }
 
     boolean onLocalNetworkPermissionResult(boolean granted) {
+        PendingAdd pendingAdd = pendingPermissionAdd;
+        pendingPermissionAdd = null;
+        if (pendingAdd != null) {
+            if (!host.isUiAlive() || pendingAdd.generation != requestGeneration.get()) {
+                return true;
+            }
+            if (granted) {
+                runAddProbe(pendingAdd);
+            } else {
+                deliverAddFailure(
+                    pendingAdd,
+                    GatewayReachabilityProbe.ERROR_PERMISSION_DENIED,
+                    host.permissionRequiredMessage()
+                );
+            }
+            return true;
+        }
         DeviceRequest request = pendingPermissionRequest;
         pendingPermissionRequest = null;
         if (request == null) {
@@ -245,6 +393,9 @@ final class DeviceConnectionController {
         requestGeneration.incrementAndGet();
         if (pendingPermissionRequest != null && pendingPermissionRequest.fromPanel) {
             pendingPermissionRequest = null;
+        }
+        if (pendingPermissionAdd != null && pendingPermissionAdd.fromPanel) {
+            pendingPermissionAdd = null;
         }
     }
 
@@ -333,6 +484,7 @@ final class DeviceConnectionController {
         requestGeneration.incrementAndGet();
         statusProbeGeneration.incrementAndGet();
         pendingPermissionRequest = null;
+        pendingPermissionAdd = null;
         probeExecutor.shutdownNow();
     }
 
@@ -375,6 +527,7 @@ final class DeviceConnectionController {
                 .filter(endpoint -> endpointId == null || endpoint.id.equals(endpointId))
                 .anyMatch(endpoint -> host.needsLocalNetworkPermission(endpoint.origin));
             if (needsPermission) {
+                pendingPermissionAdd = null;
                 pendingPermissionRequest = request;
                 host.requestLocalNetworkPermission();
             } else {
@@ -389,6 +542,186 @@ final class DeviceConnectionController {
             + ",\"device\":" + (device != null ? device.toJson() : "null")
             + ",\"endpoint\":" + (endpoint != null ? endpoint.toJson() : "null")
             + ",\"shellInfo\":" + host.shellInfoJson() + "}";
+    }
+
+    private void runAddProbe(PendingAdd pendingAdd) {
+        if (!host.isUiAlive() || probeExecutor.isShutdown()) {
+            return;
+        }
+        ServerProfiles.EndpointRecord probeEndpoint = pendingAdd.toProbeEndpoint();
+        try {
+            probeExecutor.execute(() -> {
+                if (!host.isUiAlive() || pendingAdd.generation != requestGeneration.get()) {
+                    return;
+                }
+                GatewayReachabilityProbe.Result result;
+                try {
+                    result = probeRunner.probe(probeEndpoint);
+                } catch (RuntimeException error) {
+                    result = GatewayReachabilityProbe.Result.accessFailure(
+                        GatewayReachabilityProbe.ERROR_UNREACHABLE,
+                        0,
+                        error.getMessage(),
+                        false
+                    );
+                }
+                GatewayReachabilityProbe.Result finalResult = result != null
+                    ? result
+                    : GatewayReachabilityProbe.Result.accessFailure(
+                        GatewayReachabilityProbe.ERROR_UNREACHABLE, 0, "Probe failed", false
+                    );
+                host.runOnUiThread(() -> finishAddProbe(pendingAdd, probeEndpoint, finalResult));
+            });
+        } catch (RejectedExecutionException ignored) {
+            // Controller shutting down.
+        }
+    }
+
+    private void finishAddProbe(
+        PendingAdd pendingAdd,
+        ServerProfiles.EndpointRecord probedEndpoint,
+        GatewayReachabilityProbe.Result result
+    ) {
+        if (!host.isUiAlive() || pendingAdd.generation != requestGeneration.get()) {
+            return;
+        }
+        List<ServerProfiles.EndpointRecord> candidates = Collections.singletonList(probedEndpoint);
+        Map<String, GatewayReachabilityProbe.Result> results = Collections.singletonMap(
+            probedEndpoint.id, result
+        );
+        if (!result.reachable) {
+            String failureError = resolveDeviceFailureError(candidates, results);
+            String failureMessage = resolveDeviceFailureMessage(failureError, candidates, results);
+            deliverAddFailure(pendingAdd, failureError, failureMessage);
+            return;
+        }
+        String resolvedServerDeviceId = GateUrlPolicy.isValidServerDeviceId(result.serverDeviceId)
+            ? result.serverDeviceId
+            : pendingAdd.serverDeviceId;
+        String preferredLabel = pendingAdd.explicitLabel
+            ? pendingAdd.label
+            : ServerProfiles.sanitizeLabel(result.label);
+        String endpointId = ServerProfiles.endpointIdOf(
+            pendingAdd.mode, pendingAdd.origin, resolvedServerDeviceId
+        );
+        ServerProfiles.DeviceRecord existingDevice = profiles.findDeviceByEndpointId(endpointId);
+        ServerProfiles.EndpointRecord existingEndpoint = existingDevice != null
+            ? existingDevice.endpoint(endpointId)
+            : null;
+        if (existingEndpoint != null && "authorized".equals(existingEndpoint.authState)) {
+            ServerProfiles.DeviceSelection updated = pendingAdd.explicitLabel
+                ? profiles.addOrMergeDeviceEndpoint(
+                    pendingAdd.mode,
+                    pendingAdd.origin,
+                    resolvedServerDeviceId,
+                    pendingAdd.label,
+                    true,
+                    false
+                )
+                : profiles.syncEndpointState(
+                    pendingAdd.mode,
+                    pendingAdd.origin,
+                    resolvedServerDeviceId,
+                    result.label,
+                    null
+                );
+            if (updated == null) {
+                deliverAddFailure(pendingAdd, "invalid_device_address", host.deviceOfflineMessage());
+                return;
+            }
+            host.refreshOfflineProfiles();
+            if (!pendingAdd.connectNow) {
+                String detail = buildDeviceResultDetailJson(
+                    pendingAdd.requestId,
+                    "add",
+                    true,
+                    true,
+                    null,
+                    null,
+                    null,
+                    updated.device,
+                    updated.endpoint,
+                    host.shellInfoJson()
+                );
+                host.dispatchActionResult(detail);
+                return;
+            }
+            ServerProfiles.DeviceSelection selected = profiles.selectEndpoint(
+                updated.device.id, updated.endpoint.id
+            );
+            if (!pendingAdd.fromPanel
+                && !selected.originChanged
+                && !host.hasFailedPage()
+                && host.isNetworkReady()) {
+                String detail = buildDeviceResultDetailJson(
+                    pendingAdd.requestId,
+                    "add",
+                    true,
+                    true,
+                    true,
+                    null,
+                    null,
+                    selected.device,
+                    selected.endpoint,
+                    host.shellInfoJson()
+                );
+                host.dispatchActionResult(detail);
+                return;
+            }
+            host.applyActivation(selected);
+            return;
+        }
+
+        ProvisionalEndpoint provisional = new ProvisionalEndpoint(
+            pendingAdd.mode,
+            pendingAdd.origin,
+            resolvedServerDeviceId,
+            preferredLabel,
+            pendingAdd.explicitLabel,
+            pendingAdd.connectNow
+        );
+        if (!pendingAdd.fromPanel
+            && "gate".equals(pendingAdd.mode)
+            && pendingAdd.origin.equals(profiles.activeOrigin())
+            && !host.hasFailedPage()) {
+            host.recordProvisionalPending(provisional);
+            ServerProfiles.EndpointRecord ephemeralEndpoint = provisional.toEphemeralEndpoint(result.authState);
+            ServerProfiles.DeviceRecord ephemeralDevice = provisional.toEphemeralDevice(ephemeralEndpoint);
+            String detail = buildDeviceResultDetailJson(
+                pendingAdd.requestId,
+                "add",
+                true,
+                true,
+                true,
+                null,
+                null,
+                ephemeralDevice,
+                ephemeralEndpoint,
+                host.shellInfoJson()
+            );
+            host.dispatchActionResult(detail);
+            return;
+        }
+        host.applyProvisionalActivation(provisional);
+    }
+
+    private void deliverAddFailure(PendingAdd pendingAdd, String error, String message) {
+        if (!host.isUiAlive() || pendingAdd.generation != requestGeneration.get()) {
+            return;
+        }
+        String detail = buildDeviceResultDetailJson(
+            pendingAdd.requestId,
+            "add",
+            false,
+            false,
+            null,
+            error,
+            message,
+            null,
+            null,
+            host.shellInfoJson()
+        );
+        host.dispatchActionResult(detail);
     }
 
     private void runDeviceRequest(DeviceRequest request) {
@@ -613,7 +946,7 @@ final class DeviceConnectionController {
         String detail = buildDeviceResultDetailJson(
             request.requestId,
             request.action,
-            "add".equals(request.action),
+            false,
             reachable,
             null,
             error,

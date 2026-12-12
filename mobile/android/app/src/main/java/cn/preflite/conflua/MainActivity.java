@@ -44,6 +44,15 @@ public class MainActivity extends BridgeActivity {
     private static final String PREFERENCES = "conflua_android";
     private static final String IDENTITY_PREFERENCES = "conflua_device_identity";
     private static final String EXTRA_SKIP_STARTUP_PROBE = "cn.preflite.conflua.EXTRA_SKIP_STARTUP_PROBE";
+    private static final String EXTRA_PROVISIONAL_MODE = "cn.preflite.conflua.EXTRA_PROVISIONAL_MODE";
+    private static final String EXTRA_PROVISIONAL_ORIGIN = "cn.preflite.conflua.EXTRA_PROVISIONAL_ORIGIN";
+    private static final String EXTRA_PROVISIONAL_SERVER_DEVICE_ID =
+        "cn.preflite.conflua.EXTRA_PROVISIONAL_SERVER_DEVICE_ID";
+    private static final String EXTRA_PROVISIONAL_LABEL = "cn.preflite.conflua.EXTRA_PROVISIONAL_LABEL";
+    private static final String EXTRA_PROVISIONAL_EXPLICIT_LABEL =
+        "cn.preflite.conflua.EXTRA_PROVISIONAL_EXPLICIT_LABEL";
+    private static final String EXTRA_PROVISIONAL_CONNECT_NOW =
+        "cn.preflite.conflua.EXTRA_PROVISIONAL_CONNECT_NOW";
     private static final long EXIT_WINDOW_MS = 2000;
     private static final String HANDLE_BACK =
         "typeof window.__confluaHandleBack === 'function' ? window.__confluaHandleBack() : false";
@@ -74,6 +83,7 @@ public class MainActivity extends BridgeActivity {
     private boolean sessionLoaded;
     private boolean pageLoadFailed;
     private String gateOrigin;
+    private volatile DeviceConnectionController.ProvisionalEndpoint activeProvisionalAdd;
     private LocalHubPage localHub;
     private volatile String failedUrl;
     private boolean localNetworkPermissionDenied;
@@ -109,7 +119,7 @@ public class MainActivity extends BridgeActivity {
             } else {
                 localNetworkPermissionDenied = true;
                 showLocalHubWithError(
-                    profiles.activeOrigin(),
+                    gateOrigin != null ? gateOrigin : profiles.activeOrigin(),
                     GatewayReachabilityProbe.ERROR_PERMISSION_DENIED,
                     getString(R.string.local_network_permission_required),
                     true
@@ -156,11 +166,12 @@ public class MainActivity extends BridgeActivity {
             new ControllerHost(),
             new GatewayReachabilityProbe()
         );
-        gateOrigin = profiles.activeOrigin();
+        activeProvisionalAdd = consumeProvisionalExtras();
+        gateOrigin = activeProvisionalAdd != null ? activeProvisionalAdd.origin : profiles.activeOrigin();
         applySystemBarAppearance(profiles.theme());
 
         ServerWebView webView = findViewById(com.getcapacitor.android.R.id.webview);
-        String profile = profiles.webViewProfile();
+        String profile = ServerProfiles.webViewProfileForOrigin(gateOrigin);
         boolean multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
         if (profile != null && multiProfile) {
             WebViewCompat.setProfile(webView, profile);
@@ -205,22 +216,24 @@ public class MainActivity extends BridgeActivity {
         );
 
         boolean skipStartupProbe = consumeSkipStartupProbe();
-        if (!profiles.hasDevices() || profiles.activeDevice() == null) {
+        boolean hasProvisionalTarget = activeProvisionalAdd != null;
+        if (!hasProvisionalTarget && (!profiles.hasDevices() || profiles.activeDevice() == null)) {
             showLocalHub("connections", false, null);
             return;
         }
         if ((profile != null && !multiProfile)
             || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
             || !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            activeProvisionalAdd = null;
             showLocalHubWithError(
-                profiles.activeOrigin(),
+                gateOrigin,
                 "webview_update_required",
                 getString(R.string.webview_update_required),
                 false
             );
             return;
         }
-        if (skipStartupProbe) {
+        if (hasProvisionalTarget || skipStartupProbe) {
             if (needsLocalNetworkPermission(gateOrigin)) {
                 localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK);
             } else {
@@ -229,6 +242,65 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         connectionController.connectDeviceForStartup(profiles.activeDeviceId());
+    }
+
+    private void writeProvisionalExtras(DeviceConnectionController.ProvisionalEndpoint provisional) {
+        Intent intent = getIntent();
+        if (intent == null || provisional == null) {
+            return;
+        }
+        intent.putExtra(EXTRA_PROVISIONAL_MODE, provisional.mode);
+        intent.putExtra(EXTRA_PROVISIONAL_ORIGIN, provisional.origin);
+        intent.putExtra(EXTRA_PROVISIONAL_SERVER_DEVICE_ID, provisional.serverDeviceId);
+        intent.putExtra(EXTRA_PROVISIONAL_LABEL, provisional.label);
+        intent.putExtra(EXTRA_PROVISIONAL_EXPLICIT_LABEL, provisional.explicitLabel);
+        intent.putExtra(EXTRA_PROVISIONAL_CONNECT_NOW, provisional.connectNow);
+    }
+
+    private void clearProvisionalExtras() {
+        Intent intent = getIntent();
+        if (intent == null) {
+            return;
+        }
+        intent.removeExtra(EXTRA_PROVISIONAL_MODE);
+        intent.removeExtra(EXTRA_PROVISIONAL_ORIGIN);
+        intent.removeExtra(EXTRA_PROVISIONAL_SERVER_DEVICE_ID);
+        intent.removeExtra(EXTRA_PROVISIONAL_LABEL);
+        intent.removeExtra(EXTRA_PROVISIONAL_EXPLICIT_LABEL);
+        intent.removeExtra(EXTRA_PROVISIONAL_CONNECT_NOW);
+    }
+
+    private DeviceConnectionController.ProvisionalEndpoint consumeProvisionalExtras() {
+        Intent intent = getIntent();
+        if (intent == null || !intent.hasExtra(EXTRA_PROVISIONAL_ORIGIN)) {
+            return null;
+        }
+        String mode = intent.getStringExtra(EXTRA_PROVISIONAL_MODE);
+        String origin = GateUrlPolicy.normalizeGatewayInput(intent.getStringExtra(EXTRA_PROVISIONAL_ORIGIN));
+        String serverDeviceId = intent.getStringExtra(EXTRA_PROVISIONAL_SERVER_DEVICE_ID);
+        String label = intent.getStringExtra(EXTRA_PROVISIONAL_LABEL);
+        boolean explicitLabel = intent.getBooleanExtra(EXTRA_PROVISIONAL_EXPLICIT_LABEL, false);
+        boolean connectNow = intent.getBooleanExtra(EXTRA_PROVISIONAL_CONNECT_NOW, true);
+        clearProvisionalExtras();
+        if (origin == null || (!"lan".equals(mode) && !"gate".equals(mode))) {
+            return null;
+        }
+        if ("gate".equals(mode) && !GateUrlPolicy.isValidServerDeviceId(serverDeviceId)) {
+            return null;
+        }
+        return new DeviceConnectionController.ProvisionalEndpoint(
+            mode,
+            origin,
+            serverDeviceId != null ? serverDeviceId : "",
+            label != null ? label : "",
+            explicitLabel,
+            connectNow
+        );
+    }
+
+    private String currentTargetEntryUrl() {
+        DeviceConnectionController.ProvisionalEndpoint provisional = activeProvisionalAdd;
+        return provisional != null ? provisional.entryUrl() : profiles.activeEntryUrl();
     }
 
     private boolean consumeSkipStartupProbe() {
@@ -255,7 +327,7 @@ public class MainActivity extends BridgeActivity {
 
     private void startServer() {
         ServerWebView webView = (ServerWebView) bridge.getWebView();
-        String origin = profiles.activeOrigin();
+        String origin = gateOrigin != null ? gateOrigin : profiles.activeOrigin();
         pageLoadFailed = false;
         failedUrl = null;
         try {
@@ -264,11 +336,12 @@ public class MainActivity extends BridgeActivity {
                     return;
                 }
                 networkReady = true;
-                String entryUrl = profiles.activeEntryUrl();
+                String entryUrl = currentTargetEntryUrl();
                 loadTimeout.start(entryUrl);
                 webView.start(gateOrigin, entryUrl);
             });
         } catch (IOException | IllegalArgumentException failure) {
+            activeProvisionalAdd = null;
             showLocalHubWithError(
                 origin,
                 "webview_policy_failed",
@@ -351,6 +424,16 @@ public class MainActivity extends BridgeActivity {
         @Override
         public void applyActivation(ServerProfiles.DeviceSelection selection) {
             applyDeviceActivation(selection);
+        }
+
+        @Override
+        public void applyProvisionalActivation(DeviceConnectionController.ProvisionalEndpoint provisional) {
+            MainActivity.this.applyProvisionalActivation(provisional);
+        }
+
+        @Override
+        public void recordProvisionalPending(DeviceConnectionController.ProvisionalEndpoint provisional) {
+            activeProvisionalAdd = provisional;
         }
 
         @Override
@@ -578,13 +661,47 @@ public class MainActivity extends BridgeActivity {
         public String syncDeviceEndpointState(
             String mode, String origin, String serverDeviceId, String label, String authState
         ) {
-            ServerProfiles.DeviceSelection result = profiles.syncEndpointState(
-                mode, origin, serverDeviceId, label, authState
-            );
-            if (result == null) {
+            String normalizedOrigin = GateUrlPolicy.normalizeGatewayInput(origin);
+            if (normalizedOrigin == null || (!"lan".equals(mode) && !"gate".equals(mode))) {
                 return DeviceConnectionController.errorJson("invalid_device_address");
             }
-            refreshOfflineProfilesOnUiThread();
+            String normalizedAuthState = ServerProfiles.normalizeAuthState(authState);
+            DeviceConnectionController.ProvisionalEndpoint provisional = activeProvisionalAdd;
+            if ("authorized".equals(normalizedAuthState)
+                && provisional != null
+                && provisional.matches(mode, normalizedOrigin, serverDeviceId)) {
+                String resolvedServerDeviceId = GateUrlPolicy.isValidServerDeviceId(serverDeviceId)
+                    ? serverDeviceId
+                    : provisional.serverDeviceId;
+                if ("gate".equals(mode) && !GateUrlPolicy.isValidServerDeviceId(resolvedServerDeviceId)) {
+                    return DeviceConnectionController.errorJson("invalid_device_address");
+                }
+                String finalLabel = provisional.explicitLabel ? provisional.label : label;
+                ServerProfiles.DeviceSelection saved = profiles.addOrMergeDeviceEndpoint(
+                    mode,
+                    normalizedOrigin,
+                    resolvedServerDeviceId,
+                    finalLabel,
+                    provisional.explicitLabel,
+                    true
+                );
+                if (saved == null) {
+                    return DeviceConnectionController.errorJson("invalid_device_address");
+                }
+                profiles.syncEndpointState(
+                    mode, normalizedOrigin, resolvedServerDeviceId, finalLabel, "authorized"
+                );
+                activeProvisionalAdd = null;
+                runOnUiThread(MainActivity.this::clearProvisionalExtras);
+                refreshOfflineProfilesOnUiThread();
+                return "{\"ok\":true,\"shellInfo\":" + shellInfoJson() + "}";
+            }
+            ServerProfiles.DeviceSelection result = profiles.syncEndpointState(
+                mode, normalizedOrigin, serverDeviceId, label, authState
+            );
+            if (result != null) {
+                refreshOfflineProfilesOnUiThread();
+            }
             return "{\"ok\":true,\"shellInfo\":" + shellInfoJson() + "}";
         }
 
@@ -675,7 +792,13 @@ public class MainActivity extends BridgeActivity {
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
-                boolean canReturn = sessionLoaded && failedUrl == null;
+                boolean wasProvisional = activeProvisionalAdd != null;
+                activeProvisionalAdd = null;
+                clearProvisionalExtras();
+                boolean originMatchesActive = profiles.hasActiveEndpoint()
+                    && gateOrigin != null
+                    && gateOrigin.equals(profiles.activeOrigin());
+                boolean canReturn = !wasProvisional && originMatchesActive && sessionLoaded && failedUrl == null;
                 showLocalHub("connections", canReturn, null);
             });
         }
@@ -686,6 +809,8 @@ public class MainActivity extends BridgeActivity {
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
+                activeProvisionalAdd = null;
+                clearProvisionalExtras();
                 sessionLoaded = false;
                 ServerProfiles.DeviceRecord matched = profiles.findDeviceByIdOrServerDeviceId(deviceId);
                 String resolvedDeviceId = matched != null ? matched.id : (deviceId != null ? deviceId : "");
@@ -726,7 +851,13 @@ public class MainActivity extends BridgeActivity {
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
-                boolean canReturn = sessionLoaded && failedUrl == null;
+                boolean originMatchesActive = profiles.hasActiveEndpoint()
+                    && gateOrigin != null
+                    && gateOrigin.equals(profiles.activeOrigin());
+                boolean canReturn = activeProvisionalAdd == null
+                    && originMatchesActive
+                    && sessionLoaded
+                    && failedUrl == null;
                 showLocalHub("settings", canReturn, null);
             });
         }
@@ -867,6 +998,8 @@ public class MainActivity extends BridgeActivity {
             || bridge.getWebView() == null) {
             return;
         }
+        activeProvisionalAdd = null;
+        clearProvisionalExtras();
         loadTimeout.cancel();
         if (selection.endpoint != null) {
             endpointLiveStatuses.put(selection.endpoint.id, "online");
@@ -888,6 +1021,44 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         String entryUrl = profiles.activeEntryUrl();
+        loadTimeout.start(entryUrl);
+        WebView webView = bridge.getWebView();
+        if (entryUrl.equals(webView.getUrl())) {
+            webView.reload();
+        } else {
+            webView.loadUrl(entryUrl);
+        }
+    }
+
+    private void applyProvisionalActivation(DeviceConnectionController.ProvisionalEndpoint provisional) {
+        if (provisional == null
+            || isFinishing()
+            || isDestroyed()
+            || bridge == null
+            || bridge.getWebView() == null) {
+            return;
+        }
+        loadTimeout.cancel();
+        boolean sameOrigin = provisional.origin.equals(gateOrigin);
+        if (!sameOrigin) {
+            flushCookies();
+            dismissLocalHub();
+            writeProvisionalExtras(provisional);
+            markSkipStartupProbe();
+            recreate();
+            return;
+        }
+        activeProvisionalAdd = provisional;
+        clearProvisionalExtras();
+        dismissLocalHub();
+        lastRootBackAt = -1;
+        pageLoadFailed = false;
+        sessionLoaded = false;
+        if (!networkReady) {
+            startServer();
+            return;
+        }
+        String entryUrl = provisional.entryUrl();
         loadTimeout.start(entryUrl);
         WebView webView = bridge.getWebView();
         if (entryUrl.equals(webView.getUrl())) {
@@ -1030,6 +1201,8 @@ public class MainActivity extends BridgeActivity {
         boolean permissionDenied
     ) {
         loadTimeout.cancel();
+        activeProvisionalAdd = null;
+        clearProvisionalExtras();
         if (isFinishing() || isDestroyed()) {
             return;
         }

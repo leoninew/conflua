@@ -429,14 +429,14 @@ final class ServerProfiles {
         String endpointId = endpointIdOf(mode, origin, resolvedServerDeviceId);
         DeviceRecord target = findDeviceByEndpoint(endpointId);
         if (target == null) {
+            if (!"authorized".equals(normalizeAuthState(authState))) {
+                return null;
+            }
             DeviceSelection created = addOrMergeDeviceEndpoint(
                 mode, origin, resolvedServerDeviceId, remoteLabel, false, false
             );
             if (created == null) {
                 return null;
-            }
-            if (authState == null || authState.isEmpty() || "unknown".equals(normalizeAuthState(authState))) {
-                return created;
             }
             target = created.device;
         }
@@ -758,8 +758,12 @@ final class ServerProfiles {
         return clientPrefsSynced;
     }
 
+    static String webViewProfileForOrigin(String origin) {
+        return uuidOf(origin != null ? origin : "");
+    }
+
     synchronized String webViewProfile() {
-        return uuidOf(activeOrigin());
+        return webViewProfileForOrigin(activeOrigin());
     }
 
     synchronized boolean syncAppearance(String rawTheme, String rawLocale) {
