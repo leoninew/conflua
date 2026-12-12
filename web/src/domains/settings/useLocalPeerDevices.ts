@@ -110,6 +110,7 @@ export function useLocalPeerDevices(options: {
       const directory = await listPeerDirectory(controller.signal);
       if (!controller.signal.aborted) {
         targets.value = directory.targets;
+        peerSwitcher.targets.value = directory.targets;
         peerSwitcher.localLabel.value = directory.localLabel;
         const active = directory.targets.find(
           (item) => item.targetId === activePeer.value?.targetId,

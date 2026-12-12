@@ -49,7 +49,14 @@ describe("translations", () => {
     expect(i18n.global.t("member.session", { name: "Frontend session" })).toBe("Frontend session");
     expect(i18n.global.t("remote.pickerTitle")).toBe("Connect to a device");
     expect(i18n.global.t("settings.appearanceTitle")).toBe("Appearance");
-    expect(i18n.global.t("gateways.relayTitle")).toBe("Public relay");
+    expect(i18n.global.t("gateways.relayTitle")).toBe("GATE");
+    expect(i18n.global.t("peers.localTag")).toBe("LOCAL");
+    expect(i18n.global.t("peers.channel.lan")).toBe("LAN");
+    expect(i18n.global.t("peers.channel.gate")).toBe("GATE");
+    expect(i18n.global.t("remoteAccess.lanTitle")).toBe("LAN");
+    expect(i18n.global.t("remoteAccess.source.lan")).toBe("LAN");
+    expect(i18n.global.t("remoteAccess.source.gate")).toBe("GATE");
+    expect(i18n.global.t("remoteAccess.authTitle")).toBe("Authorization");
     expect(i18n.global.t("peers.missingInstanceId")).toContain("Settings → Connection");
     expect(i18n.global.t("remoteAccess.pendingNotice", { device: "iPhone" })).toBe(
       "Pairing request from iPhone",
@@ -61,7 +68,14 @@ describe("translations", () => {
     expect(i18n.global.t("member.session", { name: "前端会话" })).toBe("前端会话");
     expect(i18n.global.t("remote.pickerTitle")).toBe("连接到设备");
     expect(i18n.global.t("settings.appearanceTitle")).toBe("外观");
-    expect(i18n.global.t("gateways.relayTitle")).toBe("公网中继");
+    expect(i18n.global.t("gateways.relayTitle")).toBe("网关");
+    expect(i18n.global.t("peers.localTag")).toBe("本机");
+    expect(i18n.global.t("peers.channel.lan")).toBe("局域网");
+    expect(i18n.global.t("peers.channel.gate")).toBe("网关");
+    expect(i18n.global.t("remoteAccess.lanTitle")).toBe("局域网");
+    expect(i18n.global.t("remoteAccess.source.lan")).toBe("局域网");
+    expect(i18n.global.t("remoteAccess.source.gate")).toBe("网关");
+    expect(i18n.global.t("remoteAccess.authTitle")).toBe("授权管理");
     expect(i18n.global.t("peers.missingInstanceId")).toContain("「设置 → 连接」");
     expect(i18n.global.t("remoteAccess.pendingNotice", { device: "iPhone" })).toBe(
       "来自 iPhone 的配对请求",

@@ -23,7 +23,7 @@
       >
         <AppIcon :name="themeIcons[preferences.theme]" />
       </button>
-      <DropdownMenuRoot v-model:open="menuOpen" :modal="false">
+      <DropdownMenuRoot :open="menuOpen" :modal="false" @update:open="handleMenuOpenChange">
         <DropdownMenuTrigger as-child>
           <button
             type="button"
@@ -185,6 +185,8 @@
   const aboutInfoRef = ref<InstanceType<typeof AboutInfoContent> | null>(null);
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
   let openedByPointer = false;
+  let openedByHover = false;
+  let ignoreNextToggleClose = false;
   let suppressCloseAutoFocus = false;
   const themeIcons = { system: "monitor", light: "sun", dark: "moon" } as const;
   const nextTheme = computed(() => nextThemePreference(preferences.theme));
@@ -214,19 +216,38 @@
     closeTimer = undefined;
   }
 
+  function handleMenuOpenChange(nextOpen: boolean): void {
+    if (!nextOpen && ignoreNextToggleClose) {
+      ignoreNextToggleClose = false;
+      openedByHover = false;
+      return;
+    }
+    ignoreNextToggleClose = false;
+    if (!nextOpen) {
+      openedByHover = false;
+    }
+    menuOpen.value = nextOpen;
+  }
+
   function closeMenu(): void {
     cancelClose();
+    openedByHover = false;
+    ignoreNextToggleClose = false;
     menuOpen.value = false;
   }
 
   function handleTriggerKeydown(): void {
     openedByPointer = false;
+    openedByHover = false;
+    ignoreNextToggleClose = false;
     suppressCloseAutoFocus = false;
   }
 
-  function handleTriggerPointerDown(): void {
+  function handleTriggerPointerDown(event: PointerEvent): void {
     openedByPointer = true;
     suppressCloseAutoFocus = true;
+    ignoreNextToggleClose =
+      event.pointerType !== "touch" && event.button === 0 && menuOpen.value && openedByHover;
   }
 
   function handleTriggerPointerEnter(event: PointerEvent): void {
@@ -236,6 +257,7 @@
     cancelClose();
     if (!menuOpen.value) {
       openedByPointer = true;
+      openedByHover = true;
       suppressCloseAutoFocus = true;
     }
     menuOpen.value = true;
@@ -245,9 +267,11 @@
     if (event.pointerType === "touch") {
       return;
     }
+    ignoreNextToggleClose = false;
     cancelClose();
     closeTimer = setTimeout(() => {
       suppressCloseAutoFocus = true;
+      openedByHover = false;
       menuOpen.value = false;
       closeTimer = undefined;
     }, 160);

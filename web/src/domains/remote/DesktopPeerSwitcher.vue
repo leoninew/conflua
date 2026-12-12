@@ -10,25 +10,19 @@
       <AppIcon :name="activePeer ? 'monitor-cloud' : 'monitor'" />
     </button>
   </AppTooltip>
-  <MenubarRoot
-    v-else
-    class="desktop-peer-menubar"
-    :class="{ 'is-rail': rail }"
-    :aria-label="t('peers.switcher')"
-    @update:model-value="refreshMenu"
-  >
-    <MenubarMenu value="peers">
+  <div v-else class="desktop-peer-menubar" :class="{ 'is-rail': rail }">
+    <DropdownMenuRoot :modal="false" @update:open="refreshMenu">
       <AppTooltip v-if="rail" :text="triggerTitle">
-        <MenubarTrigger
+        <DropdownMenuTrigger
           class="icon-button room-panel-restore desktop-peer-rail-trigger"
           :class="{ 'is-remote': Boolean(activePeer) }"
           :disabled="connecting"
           :aria-label="`${t('peers.switcher')} · ${activeDisplayName}`"
         >
           <AppIcon :name="activePeer ? 'monitor-cloud' : 'monitor'" />
-        </MenubarTrigger>
+        </DropdownMenuTrigger>
       </AppTooltip>
-      <MenubarTrigger
+      <DropdownMenuTrigger
         v-else
         class="remote-instance-button"
         :class="{ 'is-remote': Boolean(activePeer) }"
@@ -48,9 +42,9 @@
           <span class="remote-instance-action-label">{{ t("peers.switcher") }}</span>
           <ArrowLeftRight :size="14" :stroke-width="1.8" aria-hidden="true" />
         </span>
-      </MenubarTrigger>
-      <MenubarPortal :disabled="inDrawer">
-        <MenubarContent
+      </DropdownMenuTrigger>
+      <DropdownMenuPortal :disabled="inDrawer">
+        <DropdownMenuContent
           class="room-switcher-menu desktop-peer-menu"
           :side="rail ? 'right' : 'top'"
           :align="rail ? 'end' : 'start'"
@@ -58,7 +52,7 @@
           :collision-padding="12"
           :aria-label="t('peers.switcher')"
         >
-          <MenubarItem
+          <DropdownMenuItem
             class="room-menu-action peer-menu-choice"
             :aria-current="!activePeer || undefined"
             :title="localDisplayName"
@@ -70,8 +64,8 @@
             <span class="peer-menu-check" aria-hidden="true">
               <AppIcon v-if="!activePeer" name="check" />
             </span>
-          </MenubarItem>
-          <MenubarItem
+          </DropdownMenuItem>
+          <DropdownMenuItem
             v-for="target in targets"
             :key="target.targetId"
             class="room-menu-action peer-menu-choice"
@@ -89,30 +83,29 @@
             <span class="peer-menu-check" aria-hidden="true">
               <AppIcon v-if="activePeer?.targetId === target.targetId" name="check" />
             </span>
-          </MenubarItem>
-          <MenubarSeparator class="peer-menu-separator" />
-          <MenubarItem class="room-menu-action" @select="add">
+          </DropdownMenuItem>
+          <DropdownMenuSeparator class="peer-menu-separator" />
+          <DropdownMenuItem class="room-menu-action" @select="add">
             <AppIcon name="plus" />{{ t("peers.add") }}
-          </MenubarItem>
-          <MenubarItem class="room-menu-action" @select="manageHosts">
+          </DropdownMenuItem>
+          <DropdownMenuItem class="room-menu-action" @select="manageHosts">
             <AppIcon name="settings" />{{ t("peers.manageHosts") }}
-          </MenubarItem>
-        </MenubarContent>
-      </MenubarPortal>
-    </MenubarMenu>
-  </MenubarRoot>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenuPortal>
+    </DropdownMenuRoot>
+  </div>
 </template>
 
 <script setup lang="ts">
   import { ArrowLeftRight } from "@lucide/vue";
   import {
-    MenubarContent,
-    MenubarItem,
-    MenubarMenu,
-    MenubarPortal,
-    MenubarRoot,
-    MenubarSeparator,
-    MenubarTrigger,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal,
+    DropdownMenuRoot,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
   } from "reka-ui";
   import { computed, onScopeDispose, ref } from "vue";
   import { useI18n } from "vue-i18n";
@@ -136,9 +129,8 @@
   const emit = defineEmits<{ select: [] }>();
   const { t } = useI18n();
   const router = useRouter();
-  const { localLabel, managing, openPairing, select } = useDesktopPeerSwitcher();
+  const { localLabel, targets, managing, openPairing, select } = useDesktopPeerSwitcher();
   const toasts = useToastsStore();
-  const targets = ref<RemotePeerTargetView[]>([]);
   const connecting = ref(false);
   const localDisplayName = computed(() => localLabel.value || t("peers.local"));
   const activeDisplayName = computed(() => activePeer.value?.label ?? localDisplayName.value);
@@ -258,7 +250,7 @@
   :global(.room-switcher-menu.desktop-peer-menu) {
     min-width: min(300px, calc(100vw - 24px));
     max-width: min(420px, calc(100vw - 24px));
-    max-height: var(--reka-menubar-content-available-height);
+    max-height: var(--reka-dropdown-menu-content-available-height);
   }
   :global(.desktop-peer-menu svg) {
     flex-shrink: 0;

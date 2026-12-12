@@ -59,11 +59,39 @@ describe("provideDesktopPeerSwitcher", () => {
     await flushPromises();
     expect(get).toHaveBeenCalledWith("/local/remote-peers", expect.any(Object));
     expect(state.localLabel.value).toBe("WORK-PC");
+    expect(state.targets.value).toEqual([view]);
 
     enabled.value = false;
     await nextTick();
     expect(state.available.value).toBe(false);
     expect(state.localLabel.value).toBe("");
+    expect(state.targets.value).toEqual([]);
+    unmount();
+  });
+
+  it("refreshes cached peer targets when notifyPeersChanged is called", async () => {
+    const initial = desktopPeer({ targetId: "peer-1", label: "Office Mac" });
+    const updated = desktopPeer({ targetId: "peer-2", label: "Home PC" });
+    const get = vi
+      .spyOn(apiClient, "get")
+      .mockResolvedValueOnce({ data: { targets: [initial], localLabel: "WORK-PC" } })
+      .mockResolvedValueOnce({ data: { targets: [initial, updated], localLabel: "WORK-PC-2" } });
+    const enabled = ref(true);
+    const desktopShell = ref(false);
+    const { state, unmount } = mountSwitcherHost(enabled, desktopShell);
+
+    await flushPromises();
+    expect(state.available.value).toBe(true);
+    expect(state.targets.value).toEqual([initial]);
+
+    state.notifyPeersChanged();
+    await nextTick();
+    expect(state.available.value).toBe(true);
+    await flushPromises();
+
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(state.localLabel.value).toBe("WORK-PC-2");
+    expect(state.targets.value).toEqual([initial, updated]);
     unmount();
   });
 
