@@ -735,32 +735,32 @@
       reorder: (order: typeof treeOrder.value) => {
         treeOrder.value = order;
       },
-      "move-member-group": mutations.moveMemberToGroup,
-      "move-group": mutations.moveGroupToParent,
+      moveMemberGroup: mutations.moveMemberToGroup,
+      moveGroup: mutations.moveGroupToParent,
       interrupt: interruptMember,
       resume: resumeMember,
-      "open-terminal": closeAfter(openMemberTerminal),
-      "view-member-details": viewMemberDetails,
-      "edit-member": mutations.editMember,
-      "delete-member": (node: Member) => mutations.openDelete({ kind: "member", node }),
-      "edit-group": (group: MemberGroup) => mutations.openMemberGroup(group),
-      "delete-group": (node: MemberGroup) => mutations.openDelete({ kind: "group", node }),
+      openTerminal: closeAfter(openMemberTerminal),
+      viewMemberDetails: viewMemberDetails,
+      editMember: mutations.editMember,
+      deleteMember: (node: Member) => mutations.openDelete({ kind: "member", node }),
+      editGroup: (group: MemberGroup) => mutations.openMemberGroup(group),
+      deleteGroup: (node: MemberGroup) => mutations.openDelete({ kind: "group", node }),
       select: closeAfter(selectMember),
-      "select-group": closeAfter(selectGroup),
-      "add-member": wrapBefore(closeNavigation, () =>
+      selectGroup: closeAfter(selectGroup),
+      addMember: wrapBefore(closeNavigation, () =>
         mutations.openMemberSetup(selectedDirectoryId.value),
       ),
-      "create-group": wrapBefore(closeNavigation, () =>
+      createGroup: wrapBefore(closeNavigation, () =>
         mutations.openMemberGroup(undefined, selectedDirectoryId.value ?? null),
       ),
-      "add-member-to-group": wrapBefore(closeNavigation, (group?: MemberGroup) =>
+      addMemberToGroup: wrapBefore(closeNavigation, (group?: MemberGroup) =>
         mutations.openMemberSetup(group?.id),
       ),
       ...(closeNavigation
         ? {}
         : {
-            "message-member": (member: Member) => void messageMemberFromMobile(member),
-            "message-group": (group: MemberGroup) => void messageGroupFromMobile(group),
+            messageMember: (member: Member) => void messageMemberFromMobile(member),
+            messageGroup: (group: MemberGroup) => void messageGroupFromMobile(group),
           }),
     };
   }
