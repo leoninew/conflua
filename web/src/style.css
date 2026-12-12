@@ -871,7 +871,10 @@
     background-color 120ms ease;
 }
 .entity-card:hover {
-  border-color: hsl(var(--muted-foreground) / 0.4);
+  border-color: hsl(var(--foreground) / 0.22);
+}
+.entity-card:has(.entity-card-select:not(.is-static)):not(.is-active):hover {
+  background: hsl(var(--muted) / 0.35);
 }
 .entity-card.is-active {
   border-color: hsl(var(--primary) / 0.6);
@@ -932,6 +935,27 @@
 }
 .entity-card.is-active .entity-card-name {
   color: hsl(var(--primary));
+}
+.entity-card-subtitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-caption);
+  line-height: 1.35;
+  font-weight: 400;
+  color: hsl(var(--muted-foreground));
+}
+.device-live-status {
+  flex: none;
+  font-size: var(--font-size-caption);
+  line-height: 1.35;
+  font-weight: 400;
+  white-space: nowrap;
+  color: hsl(var(--muted-foreground));
+}
+.device-live-status[data-status="online"] {
+  color: hsl(var(--success));
 }
 .entity-card-actions {
   display: inline-flex;

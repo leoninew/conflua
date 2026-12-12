@@ -1,5 +1,11 @@
 import { inject, provide, ref, watch, type InjectionKey, type Ref } from "vue";
-import { listPeerDirectory, type RemotePeerTargetView } from "@/services/remotePeersApi";
+import type { DeviceLiveStatus } from "@/domains/settings/unifiedDeviceTypes";
+import { activePeer, syncActiveDesktopPeer } from "@/services/remoteContext";
+import {
+  checkPeerAccess,
+  listPeerDirectory,
+  type RemotePeerTargetView,
+} from "@/services/remotePeersApi";
 
 export interface DesktopPeerNavigationOptions {
   navigateOnSuccess?: boolean;
@@ -9,6 +15,7 @@ interface DesktopPeerSwitcherState {
   available: Ref<boolean>;
   localLabel: Ref<string>;
   targets: Ref<RemotePeerTargetView[]>;
+  liveStatuses: Ref<Record<string, DeviceLiveStatus>>;
   peersRevision: Ref<number>;
   managing: Ref<boolean>;
   addNavigateOnSuccess: Ref<boolean>;
@@ -16,6 +23,12 @@ interface DesktopPeerSwitcherState {
   pairing: Ref<RemotePeerTargetView | undefined>;
   pairingAutoStart: Ref<boolean>;
   pairingNavigateOnSuccess: Ref<boolean>;
+  setLiveStatus: (targetId: string, status: DeviceLiveStatus) => void;
+  pruneLiveStatuses: (validTargetIds: Iterable<string>) => void;
+  probeTargetStatus: (
+    targetId: string,
+    signal?: AbortSignal,
+  ) => Promise<RemotePeerTargetView | null>;
   notifyPeersChanged: () => void;
   openAddDialog: (options?: DesktopPeerNavigationOptions) => void;
   openPairing: (
@@ -37,6 +50,7 @@ export function provideDesktopPeerSwitcher(
   const available = ref(false);
   const localLabel = ref("");
   const targets = ref<RemotePeerTargetView[]>([]);
+  const liveStatuses = ref<Record<string, DeviceLiveStatus>>({});
   const peersRevision = ref(0);
   const managing = ref(false);
   const addNavigateOnSuccess = ref(true);
@@ -44,6 +58,68 @@ export function provideDesktopPeerSwitcher(
   const pairing = ref<RemotePeerTargetView>();
   const pairingAutoStart = ref(false);
   const pairingNavigateOnSuccess = ref(true);
+  function setLiveStatus(targetId: string, status: DeviceLiveStatus) {
+    liveStatuses.value = {
+      ...liveStatuses.value,
+      [targetId]: status,
+    };
+  }
+  function restoreIfStillChecking(targetId: string, previous: DeviceLiveStatus | undefined) {
+    if (liveStatuses.value[targetId] !== "checking") {
+      return;
+    }
+    if (previous && previous !== "checking") {
+      setLiveStatus(targetId, previous);
+      return;
+    }
+    const next = { ...liveStatuses.value };
+    delete next[targetId];
+    liveStatuses.value = next;
+  }
+  function pruneLiveStatuses(validTargetIds: Iterable<string>) {
+    const valid = new Set(validTargetIds);
+    const current = liveStatuses.value;
+    const keys = Object.keys(current);
+    if (keys.every((id) => valid.has(id))) {
+      return;
+    }
+    const next: Record<string, DeviceLiveStatus> = {};
+    for (const id of keys) {
+      if (valid.has(id)) {
+        next[id] = current[id];
+      }
+    }
+    liveStatuses.value = next;
+  }
+  async function probeTargetStatus(
+    targetId: string,
+    signal?: AbortSignal,
+  ): Promise<RemotePeerTargetView | null> {
+    const previous = liveStatuses.value[targetId];
+    setLiveStatus(targetId, "checking");
+    try {
+      const { state: accessState, target } = await checkPeerAccess(targetId, signal);
+      if (signal?.aborted) {
+        restoreIfStillChecking(targetId, previous);
+        return null;
+      }
+      targets.value = targets.value.map((item) =>
+        item.targetId === target.targetId ? target : item,
+      );
+      if (target.targetId === activePeer.value?.targetId) {
+        syncActiveDesktopPeer(target);
+      }
+      setLiveStatus(targetId, accessState === "offline" ? "offline" : "online");
+      return target;
+    } catch {
+      if (signal?.aborted) {
+        restoreIfStillChecking(targetId, previous);
+        return null;
+      }
+      setLiveStatus(targetId, "offline");
+      return null;
+    }
+  }
   function notifyPeersChanged() {
     peersRevision.value += 1;
   }
@@ -54,6 +130,7 @@ export function provideDesktopPeerSwitcher(
       if (!local) {
         localLabel.value = "";
         targets.value = [];
+        liveStatuses.value = {};
         return;
       }
       const controller = new AbortController();
@@ -63,12 +140,14 @@ export function provideDesktopPeerSwitcher(
         if (!controller.signal.aborted) {
           localLabel.value = directory.localLabel;
           targets.value = directory.targets;
+          pruneLiveStatuses(directory.targets.map((item) => item.targetId));
           available.value = true;
         }
       } catch {
         if (!controller.signal.aborted && !desktop) {
           localLabel.value = "";
           targets.value = [];
+          liveStatuses.value = {};
         }
         return;
       }
@@ -86,6 +165,7 @@ export function provideDesktopPeerSwitcher(
       if (!controller.signal.aborted) {
         localLabel.value = directory.localLabel;
         targets.value = directory.targets;
+        pruneLiveStatuses(directory.targets.map((item) => item.targetId));
       }
     } catch {
       return;
@@ -95,6 +175,7 @@ export function provideDesktopPeerSwitcher(
     available,
     localLabel,
     targets,
+    liveStatuses,
     peersRevision,
     managing,
     addNavigateOnSuccess,
@@ -102,6 +183,9 @@ export function provideDesktopPeerSwitcher(
     pairing,
     pairingAutoStart,
     pairingNavigateOnSuccess,
+    setLiveStatus,
+    pruneLiveStatuses,
+    probeTargetStatus,
     notifyPeersChanged,
     openAddDialog(options) {
       removing.value = undefined;

@@ -141,10 +141,14 @@
   import { useToastsStore } from "@/stores/toasts";
   import { nextThemePreference } from "@/theme";
 
-  const props = withDefaults(defineProps<{ sessionReady?: boolean; mobile?: boolean }>(), {
-    sessionReady: true,
-    mobile: false,
-  });
+  const props = withDefaults(
+    defineProps<{ sessionReady?: boolean; mobile?: boolean; desktopShell?: boolean }>(),
+    {
+      sessionReady: true,
+      mobile: false,
+      desktopShell: undefined,
+    },
+  );
 
   const { t } = useI18n();
   const route = useRoute();
@@ -163,14 +167,17 @@
       ? `${t("settings.title")} (${t("appUpdate.badgeHint")})`
       : t("settings.title"),
   );
-  const desktopShell = computed(() => isDesktopShell());
+  const detectedDesktopShell = ref(isDesktopShell());
+  const desktopShell = computed(() => props.desktopShell ?? detectedDesktopShell.value);
   const mobileClient = computed(() => !desktopShell.value && (isAndroidShell() || props.mobile));
+  const isPeerControlled = computed(() => Boolean(activePeer.value));
   const isRemoteControlled = computed(
-    () => Boolean(activePeer.value) || remote.accessMode.value !== "local",
+    () => isPeerControlled.value || remote.accessMode.value !== "local",
   );
   const menuVisibility = computed(() =>
     resolveAppMenuVisibility({
       isRemoteControlled: isRemoteControlled.value,
+      isPeerControlled: isPeerControlled.value,
       sessionReady: props.sessionReady,
       isMobileClient: mobileClient.value,
       isDesktopShell: desktopShell.value,
@@ -197,7 +204,15 @@
     }),
   );
 
+  function syncDesktopShell(): void {
+    if (!detectedDesktopShell.value && isDesktopShell()) {
+      detectedDesktopShell.value = true;
+    }
+  }
+
   onMounted(() => {
+    window.addEventListener("pywebviewready", syncDesktopShell);
+    syncDesktopShell();
     void loadAppVersion();
   });
 
@@ -291,7 +306,10 @@
     suppressCloseAutoFocus = false;
   }
 
-  onBeforeUnmount(cancelClose);
+  onBeforeUnmount(() => {
+    cancelClose();
+    window.removeEventListener("pywebviewready", syncDesktopShell);
+  });
 
   function openSettings(): void {
     closeMenu();

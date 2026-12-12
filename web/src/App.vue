@@ -29,7 +29,12 @@
             header-icon
             :session-ready="canRunWorkspaceSession"
           />
-          <AppMenu v-if="showAppMenu" :session-ready="canRunWorkspaceSession" :mobile="mobile" />
+          <AppMenu
+            v-if="showAppMenu"
+            :session-ready="canRunWorkspaceSession"
+            :mobile="mobile"
+            :desktop-shell="desktopShell"
+          />
         </template>
       </template>
       <template v-else>
@@ -59,7 +64,12 @@
             :session-ready="canRunWorkspaceSession"
           />
         </template>
-        <AppMenu v-if="showAppMenu" :session-ready="canRunWorkspaceSession" :mobile="mobile" />
+        <AppMenu
+          v-if="showAppMenu"
+          :session-ready="canRunWorkspaceSession"
+          :mobile="mobile"
+          :desktop-shell="desktopShell"
+        />
       </template>
     </header>
     <div v-if="visiblePendingPairing && !mobileClient" class="pairing-alert" role="status">

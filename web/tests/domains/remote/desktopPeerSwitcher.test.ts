@@ -144,4 +144,50 @@ describe("provideDesktopPeerSwitcher", () => {
     expect(state.pairingNavigateOnSuccess.value).toBe(true);
     unmount();
   });
+
+  it("probes shared peer liveStatuses, restores prior status on abort, and prunes removed targets", async () => {
+    const peerA = desktopPeer({ targetId: "peer-a", label: "Office PC" });
+    const peerB = desktopPeer({ targetId: "peer-b", label: "Home PC" });
+    const get = vi
+      .spyOn(apiClient, "get")
+      .mockResolvedValueOnce({ data: { targets: [peerA, peerB], localLabel: "HOST" } })
+      .mockResolvedValueOnce({ data: { state: "authorized", target: peerA } })
+      .mockResolvedValueOnce({ data: { state: "offline", target: peerB } });
+
+    const enabled = ref(true);
+    const desktopShell = ref(true);
+    const { state, unmount } = mountSwitcherHost(enabled, desktopShell);
+    await flushPromises();
+
+    await state.probeTargetStatus("peer-a");
+    expect(state.liveStatuses.value["peer-a"]).toBe("online");
+
+    await state.probeTargetStatus("peer-b");
+    expect(state.liveStatuses.value["peer-b"]).toBe("offline");
+
+    // Aborted re-probe restores the previous known status instead of getting stuck in "checking".
+    const abortController = new AbortController();
+    get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          abortController.signal.addEventListener("abort", () => {
+            resolve({ data: { state: "offline", target: peerA } });
+          });
+        }),
+    );
+    const inflight = state.probeTargetStatus("peer-a", abortController.signal);
+    expect(state.liveStatuses.value["peer-a"]).toBe("checking");
+    abortController.abort();
+    await inflight;
+    expect(state.liveStatuses.value["peer-a"]).toBe("online");
+
+    // Pruning removes stale peer statuses; disabling clears all liveStatuses.
+    state.pruneLiveStatuses(["peer-a"]);
+    expect(state.liveStatuses.value).toEqual({ "peer-a": "online" });
+
+    enabled.value = false;
+    await nextTick();
+    expect(state.liveStatuses.value).toEqual({});
+    unmount();
+  });
 });

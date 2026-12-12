@@ -17,7 +17,7 @@
         <span class="entity-card-name-row">
           <span class="entity-card-name" :title="device.label">{{ device.label }}</span>
           <span
-            v-if="device.statusBadge"
+            v-if="device.statusBadge && device.statusBadge !== 'authorized'"
             class="status-badge"
             :data-tone="peerStatusTone(device.statusBadge)"
           >
@@ -138,29 +138,8 @@
 </script>
 
 <style scoped>
-  .entity-card-subtitle {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 400;
-    color: hsl(var(--muted-foreground));
-  }
   .entity-card-spinner {
     width: 14px;
     height: 14px;
-  }
-  .device-live-status {
-    flex: none;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 400;
-    white-space: nowrap;
-    color: hsl(var(--muted-foreground));
-  }
-  .device-live-status[data-status="online"] {
-    color: hsl(var(--success));
   }
 </style>

@@ -14,7 +14,8 @@
   padding: 0 10px;
   border: 1px solid hsl(var(--border));
   border-radius: var(--radius-md);
-  background: hsl(var(--background) / 0.65);
+  background: hsl(var(--card));
+  box-shadow: var(--shadow-sm);
   color: hsl(var(--foreground));
   font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
@@ -29,7 +30,7 @@
 .remote-instance-button:hover:not(:disabled),
 .remote-instance-button[data-state="open"] {
   border-color: hsl(var(--foreground) / 0.22);
-  background: hsl(var(--muted) / 0.7);
+  background: hsl(var(--muted) / 0.5);
 }
 
 .remote-instance-button:active:not(:disabled) {
@@ -38,14 +39,18 @@
 }
 
 .remote-instance-button.is-remote {
-  border-color: hsl(var(--primary) / 0.35);
-  background: hsl(var(--primary) / 0.05);
+  border-color: hsl(var(--primary) / 0.48);
+  background: var(--selection-background);
+}
+
+.remote-instance-button.is-remote .remote-instance-id {
+  color: hsl(var(--primary));
 }
 
 .remote-instance-button.is-remote:hover:not(:disabled),
 .remote-instance-button.is-remote[data-state="open"] {
-  border-color: hsl(var(--primary) / 0.55);
-  background: hsl(var(--primary) / 0.1);
+  border-color: hsl(var(--primary) / 0.65);
+  background: color-mix(in srgb, hsl(var(--primary)) 16%, hsl(var(--card)));
 }
 
 .remote-instance-button.is-remote:active:not(:disabled) {

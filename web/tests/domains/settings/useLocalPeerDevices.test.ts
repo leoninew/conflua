@@ -19,11 +19,37 @@ vi.mock("vue-i18n", async () => {
   };
 });
 
+const liveStatusesRef = ref<Record<string, "checking" | "online" | "offline">>({});
+const setLiveStatusMock = vi.fn((targetId: string, status: "checking" | "online" | "offline") => {
+  liveStatusesRef.value = { ...liveStatusesRef.value, [targetId]: status };
+});
+const pruneLiveStatusesMock = vi.fn();
+const probeTargetStatusMock = vi.fn(async (targetId: string, signal?: AbortSignal) => {
+  setLiveStatusMock(targetId, "checking");
+  try {
+    const { state, target } = (await checkPeerAccessMock(targetId, signal)) as {
+      state: string;
+      target: ReturnType<typeof desktopPeer>;
+    };
+    if (signal?.aborted) {
+      return null;
+    }
+    setLiveStatusMock(targetId, state === "offline" ? "offline" : "online");
+    return target;
+  } catch {
+    if (!signal?.aborted) {
+      setLiveStatusMock(targetId, "offline");
+    }
+    return null;
+  }
+});
+
 vi.mock("@/domains/remote/desktopPeerSwitcher", () => ({
   useDesktopPeerSwitcher: () => ({
     available: ref(true),
     localLabel: ref("LOCAL-PC"),
     targets: ref([]),
+    liveStatuses: liveStatusesRef,
     peersRevision: ref(0),
     managing: ref(false),
     addNavigateOnSuccess: ref(true),
@@ -31,6 +57,9 @@ vi.mock("@/domains/remote/desktopPeerSwitcher", () => ({
     pairing: ref(undefined),
     pairingAutoStart: ref(false),
     pairingNavigateOnSuccess: ref(true),
+    setLiveStatus: setLiveStatusMock,
+    pruneLiveStatuses: pruneLiveStatusesMock,
+    probeTargetStatus: probeTargetStatusMock,
     notifyPeersChanged: notifyPeersChangedMock,
     openAddDialog: openAddDialogMock,
     openPairing: openPairingMock,
@@ -58,6 +87,10 @@ describe("useLocalPeerDevices", () => {
     listPeerDirectoryMock.mockReset();
     listPeerDirectoryMock.mockResolvedValue({ targets: [], localLabel: "LOCAL-PC" });
     checkPeerAccessMock.mockReset();
+    liveStatusesRef.value = {};
+    setLiveStatusMock.mockClear();
+    pruneLiveStatusesMock.mockClear();
+    probeTargetStatusMock.mockClear();
     openAddDialogMock.mockReset();
     openPairingMock.mockReset();
     selectMock.mockReset();

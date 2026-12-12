@@ -26,6 +26,15 @@ def test_hydrate_macos_shell_environment_replaces_minimal_path_and_filters_vars(
 
     captured_calls: list[tuple[list[str], dict[str, str], str | None]] = []
 
+    shell_path = os.pathsep.join(
+        [
+            "/Users/test/.vfox/sdks/nodejs/bin",
+            "/opt/homebrew/bin",
+            "/usr/bin",
+            "/bin",
+        ]
+    )
+
     def fake_run(
         cmd: list[str],
         *,
@@ -38,7 +47,7 @@ def test_hydrate_macos_shell_environment_replaces_minimal_path_and_filters_vars(
             returncode=0,
             stdout=_marked_output(
                 [
-                    "PATH=/Users/test/.vfox/sdks/nodejs/bin:/opt/homebrew/bin:/usr/bin:/bin",
+                    f"PATH={shell_path}",
                     "LANG=en_US.UTF-8",
                     "CODEX_HOME=/Users/test/.codex",
                     "HTTP_PROXY=http://from-shell:7890",
@@ -59,7 +68,7 @@ def test_hydrate_macos_shell_environment_replaces_minimal_path_and_filters_vars(
     monkeypatch.setattr(subprocess, "run", fake_run)
 
     env: dict[str, str] = {
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "PATH": os.pathsep.join(["/usr/bin", "/bin", "/usr/sbin", "/sbin"]),
         "HTTP_PROXY": "http://existing:8080",
         "PYTHONHOME": "/bundled/python",
         "DYLD_FALLBACK_LIBRARY_PATH": "/bundled/lib",
@@ -102,11 +111,11 @@ def test_hydrate_macos_shell_environment_preserves_custom_path_precedence(
     monkeypatch.setattr(
         shell_env,
         "_probe_login_shell_env",
-        lambda *_args, **_kwargs: {"PATH": "/opt/homebrew/bin:/usr/bin"},
+        lambda *_args, **_kwargs: {"PATH": os.pathsep.join(["/opt/homebrew/bin", "/usr/bin"])},
     )
     monkeypatch.setattr(shell_env, "_fallback_path_entries", lambda _home: ())
 
-    env = {"PATH": "/custom/bin:/usr/bin"}
+    env = {"PATH": os.pathsep.join(["/custom/bin", "/usr/bin"])}
     assert shell_env.hydrate_macos_shell_environment(env, home=tmp_path) is True
     assert env["PATH"] == os.pathsep.join(["/custom/bin", "/usr/bin", "/opt/homebrew/bin"])
 
@@ -126,12 +135,14 @@ def test_hydrate_macos_shell_environment_falls_back_from_interactive_to_login_sh
             raise subprocess.TimeoutExpired(cmd=cmd, timeout=5.0)
         return SimpleNamespace(
             returncode=0,
-            stdout=_marked_output(["PATH=/Users/test/.vfox/sdks/nodejs/bin:/usr/bin"]),
+            stdout=_marked_output(
+                [f"PATH={os.pathsep.join(['/Users/test/.vfox/sdks/nodejs/bin', '/usr/bin'])}"]
+            ),
         )
 
     monkeypatch.setattr(subprocess, "run", fake_run)
 
-    env = {"PATH": "/usr/bin:/bin"}
+    env = {"PATH": os.pathsep.join(["/usr/bin", "/bin"])}
     assert shell_env.hydrate_macos_shell_environment(env, home=tmp_path) is True
     assert flags == ["-lic", "-lc"]
     assert env["PATH"].startswith("/Users/test/.vfox/sdks/nodejs/bin")
@@ -152,7 +163,7 @@ def test_hydrate_macos_shell_environment_applies_fallbacks_when_shell_probe_fail
 
     monkeypatch.setattr(subprocess, "run", failing_run)
 
-    env = {"PATH": "/usr/bin:/bin"}
+    env = {"PATH": os.pathsep.join(["/usr/bin", "/bin"])}
     assert shell_env.hydrate_macos_shell_environment(env, home=tmp_path) is True
     entries = env["PATH"].split(os.pathsep)
     assert str(local_bin) in entries
@@ -163,6 +174,6 @@ def test_hydrate_macos_shell_environment_is_noop_outside_darwin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
-    env = {"PATH": "/usr/bin:/bin"}
+    env = {"PATH": os.pathsep.join(["/usr/bin", "/bin"])}
     assert shell_env.hydrate_macos_shell_environment(env) is False
-    assert env == {"PATH": "/usr/bin:/bin"}
+    assert env == {"PATH": os.pathsep.join(["/usr/bin", "/bin"])}

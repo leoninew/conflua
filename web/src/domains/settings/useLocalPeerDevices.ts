@@ -31,7 +31,6 @@ export function useLocalPeerDevices(options: {
   const toasts = useToastsStore();
 
   const targets = ref<RemotePeerTargetView[]>([]);
-  const liveStatuses = ref<Record<string, DeviceLiveStatus>>({});
   const loading = ref(false);
   const loadError = ref<MessageDescriptor | null>(null);
   const switchingDeviceId = ref<string | null>(null);
@@ -69,7 +68,7 @@ export function useLocalPeerDevices(options: {
         canRemove: true,
         removeDisabled: isCurrent,
         statusBadge: endpoint.status,
-        liveStatus: liveStatuses.value[endpoint.targetId],
+        liveStatus: peerSwitcher.liveStatuses.value[endpoint.targetId],
         source: "local-peer",
         peer: endpoint,
         serverDeviceId: endpoint.serverDeviceId || undefined,
@@ -112,6 +111,7 @@ export function useLocalPeerDevices(options: {
         targets.value = directory.targets;
         peerSwitcher.targets.value = directory.targets;
         peerSwitcher.localLabel.value = directory.localLabel;
+        peerSwitcher.pruneLiveStatuses(directory.targets.map((item) => item.targetId));
         const active = directory.targets.find(
           (item) => item.targetId === activePeer.value?.targetId,
         );
@@ -140,30 +140,15 @@ export function useLocalPeerDevices(options: {
   }
 
   function setPeerLiveStatus(targetId: string, status: DeviceLiveStatus): void {
-    liveStatuses.value = {
-      ...liveStatuses.value,
-      [targetId]: status,
-    };
+    peerSwitcher.setLiveStatus(targetId, status);
   }
 
   async function probeSinglePeer(targetId: string, signal?: AbortSignal): Promise<void> {
-    setPeerLiveStatus(targetId, "checking");
-    try {
-      const { state, target } = await checkPeerAccess(targetId, signal);
-      if (signal?.aborted) {
-        return;
-      }
+    const updated = await peerSwitcher.probeTargetStatus(targetId, signal);
+    if (updated && !signal?.aborted) {
       targets.value = targets.value.map((item) =>
-        item.targetId === target.targetId ? target : item,
+        item.targetId === updated.targetId ? updated : item,
       );
-      if (target.targetId === activePeer.value?.targetId) {
-        syncActiveDesktopPeer(target);
-      }
-      setPeerLiveStatus(targetId, state === "offline" ? "offline" : "online");
-    } catch {
-      if (!signal?.aborted) {
-        setPeerLiveStatus(targetId, "offline");
-      }
     }
   }
 
@@ -260,6 +245,7 @@ export function useLocalPeerDevices(options: {
     await deletePeer(targetId, { scope: "endpoint" });
     removeDeviceCacheStorage({ kind: "peer", id: targetId });
     targets.value = targets.value.filter((item) => item.targetId !== targetId);
+    peerSwitcher.pruneLiveStatuses(targets.value.map((item) => item.targetId));
     peerSwitcher.notifyPeersChanged();
   }
 

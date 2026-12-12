@@ -24,29 +24,33 @@ describe("resolveAppMenuVisibility", () => {
   });
 
   it("restricts desktop remote peer control to appearance, help, and about without PC or client settings", () => {
-    expect(
-      resolveAppMenuVisibility({
-        isRemoteControlled: true,
-        sessionReady: true,
-        isMobileClient: false,
-        isDesktopShell: true,
-      }),
-    ).toEqual({
-      directClientSettings: false,
-      showQuickThemeButton: true,
-      showAppearanceItem: true,
-      appearanceMobileOnly: true,
-      showSettingsItem: false,
-      settingsTarget: null,
-      showHelpItem: true,
-      showAboutItem: true,
-    });
+    for (const isDesktopShell of [true, false]) {
+      expect(
+        resolveAppMenuVisibility({
+          isRemoteControlled: true,
+          isPeerControlled: true,
+          sessionReady: true,
+          isMobileClient: false,
+          isDesktopShell,
+        }),
+      ).toEqual({
+        directClientSettings: false,
+        showQuickThemeButton: true,
+        showAppearanceItem: true,
+        appearanceMobileOnly: true,
+        showSettingsItem: false,
+        settingsTarget: null,
+        showHelpItem: true,
+        showAboutItem: true,
+      });
+    }
   });
 
   it("exposes client settings, help, and about in remote desktop browsers and hides PC settings", () => {
     expect(
       resolveAppMenuVisibility({
         isRemoteControlled: true,
+        isPeerControlled: false,
         sessionReady: true,
         isMobileClient: false,
         isDesktopShell: false,
@@ -65,6 +69,7 @@ describe("resolveAppMenuVisibility", () => {
     expect(
       resolveAppMenuVisibility({
         isRemoteControlled: true,
+        isPeerControlled: false,
         sessionReady: false,
         isMobileClient: false,
         isDesktopShell: false,

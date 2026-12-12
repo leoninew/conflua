@@ -13,11 +13,13 @@ export interface AppMenuVisibility {
 
 export function resolveAppMenuVisibility(options: {
   isRemoteControlled: boolean;
+  isPeerControlled?: boolean;
   sessionReady: boolean;
   isMobileClient?: boolean;
   isDesktopShell?: boolean;
 }): AppMenuVisibility {
   const isDesktop = options.isDesktopShell === true;
+  const isPeerControlled = options.isPeerControlled === true;
   if (options.isMobileClient && !isDesktop) {
     return {
       directClientSettings: true,
@@ -30,8 +32,8 @@ export function resolveAppMenuVisibility(options: {
       showAboutItem: false,
     };
   }
-  if (options.isRemoteControlled) {
-    const canOpenClientSettings = !isDesktop;
+  if (options.isRemoteControlled || isPeerControlled) {
+    const canOpenClientSettings = !isDesktop && !isPeerControlled;
     return {
       directClientSettings: false,
       showQuickThemeButton: options.sessionReady,
