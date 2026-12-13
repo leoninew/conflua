@@ -5,6 +5,25 @@ import (
 	"strings"
 )
 
+func RawRequestPath(r *http.Request) string {
+	if r == nil {
+		return "/"
+	}
+	if r.RequestURI != "" {
+		raw, _, _ := strings.Cut(r.RequestURI, "?")
+		if raw != "" {
+			return raw
+		}
+	}
+	if r.URL != nil {
+		if esc := r.URL.EscapedPath(); esc != "" {
+			return esc
+		}
+		return r.URL.Path
+	}
+	return "/"
+}
+
 func ResolveTargetDevice(r *http.Request) (string, ErrorCode, bool) {
 	if r == nil {
 		return "", CodeInvalidDeviceRouting, false

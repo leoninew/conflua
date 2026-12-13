@@ -196,7 +196,6 @@ func startMockProxyServer(t *testing.T, upstreamTimeout time.Duration) (*httptes
 	reg := registry.NewRegistry(store, registry.RegistryConfig{
 		HeartbeatInterval: 10 * time.Second,
 		HeartbeatTimeout:  2 * time.Second,
-		UpstreamTimeout:   upstreamTimeout,
 	}, nil)
 
 	handler := proxy.NewHandler(&cfg, reg)

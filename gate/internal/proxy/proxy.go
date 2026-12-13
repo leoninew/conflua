@@ -79,7 +79,7 @@ func IsWebSocketUpgrade(r *http.Request) bool {
 }
 
 func HasUnsafePath(r *http.Request) bool {
-	rawPath := rawRequestPath(r)
+	rawPath := v1.RawRequestPath(r)
 	lowerRaw := strings.ToLower(rawPath)
 	if strings.Contains(lowerRaw, "%2f") ||
 		strings.Contains(lowerRaw, "%5c") ||
@@ -101,22 +101,6 @@ func HasUnsafePath(r *http.Request) bool {
 		}
 	}
 	return false
-}
-
-func rawRequestPath(r *http.Request) string {
-	if r.RequestURI != "" {
-		raw, _, _ := strings.Cut(r.RequestURI, "?")
-		if raw != "" {
-			return raw
-		}
-	}
-	if r.URL != nil {
-		if esc := r.URL.EscapedPath(); esc != "" {
-			return esc
-		}
-		return r.URL.Path
-	}
-	return "/"
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -160,7 +144,7 @@ func (h *Handler) prepareProxy(r *http.Request, isWS bool) (*registry.TunnelSess
 }
 
 func extractProxyDetails(r *http.Request, isWS bool) (path, query string, headers [][]string) {
-	path = rawRequestPath(r)
+	path = v1.RawRequestPath(r)
 	if r.URL != nil && r.URL.RawQuery != "" {
 		parts := strings.Split(r.URL.RawQuery, "&")
 		kept := make([]string, 0, len(parts))

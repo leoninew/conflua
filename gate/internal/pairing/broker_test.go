@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -560,15 +561,152 @@ func TestDeviceAuthChallengeAndExchangeHandlers(t *testing.T) {
 		t.Fatalf("expected 504 upstream_timeout, got %d %s", resp.StatusCode, string(raw))
 	}
 
-	// 4. Rate limit kicks in at 9th auth attempt (limit = 8; 6 attempts already made above).
-	for range 2 {
+	// 4. Challenge and exchange rate-limit buckets are tracked independently (limit = 8 each).
+	// Above we made 3 challenge attempts and 3 exchange attempts; 5 more challenges must succeed, 9th hits 429.
+	for range 5 {
 		r, _ := postJSON("/gate/auth/challenge", srv.URL, "pc-auth-01", `{"clientDeviceId":"and-trusted01"}`)
 		if r.StatusCode != http.StatusOK {
-			t.Fatalf("expected 200 before rate limit, got %d", r.StatusCode)
+			t.Fatalf("expected 200 before challenge rate limit, got %d", r.StatusCode)
 		}
 	}
 	resp, raw = postJSON("/gate/auth/challenge", srv.URL, "pc-auth-01", `{"clientDeviceId":"and-trusted01"}`)
 	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
-		t.Fatalf("expected 429 with Retry-After, got %d headers=%v body=%s", resp.StatusCode, resp.Header, string(raw))
+		t.Fatalf("expected 429 with Retry-After on 9th challenge, got %d headers=%v body=%s", resp.StatusCode, resp.Header, string(raw))
+	}
+
+	// Exhausting challenge bucket must not block exchange bucket (3 used above -> 5 more succeed, 9th hits 429).
+	for range 5 {
+		r, body := postJSON("/gate/auth/exchange", srv.URL, "pc-auth-01", `{"challengeId":"chl_abc123","clientDeviceId":"and-trusted01","signature":"sig-valid"}`)
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 before exchange rate limit, got %d %s", r.StatusCode, string(body))
+		}
+	}
+	resp, raw = postJSON("/gate/auth/exchange", srv.URL, "pc-auth-01", `{"challengeId":"chl_abc123","clientDeviceId":"and-trusted01","signature":"sig-valid"}`)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("expected 429 with Retry-After on 9th exchange, got %d headers=%v body=%s", resp.StatusCode, resp.Header, string(raw))
+	}
+}
+
+func TestCreatePairingTruncatesMultibyteUTF8DeviceLabelByRunes(t *testing.T) {
+	store, err := config.NewMemoryInstanceStore(map[string]string{
+		"pc-utf8-01": "sec_utf8_1",
+	})
+	if err != nil {
+		t.Fatalf("init store: %v", err)
+	}
+	cfg := config.Default()
+	cfg.AllowInsecureHTTP = true
+	cfg.HeartbeatInterval = 10 * time.Second
+	cfg.HeartbeatTimeout = 2 * time.Second
+	cfg.UpstreamTimeout = 2 * time.Second
+	cfg.PairRateLimitPerMinute = 20
+	cfg.PairMaxPendingPerInstance = 20
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate cfg: %v", err)
+	}
+
+	reg := registry.NewRegistry(store, registry.RegistryConfig{
+		HeartbeatInterval: cfg.HeartbeatInterval,
+		HeartbeatTimeout:  cfg.HeartbeatTimeout,
+	}, nil)
+	defer reg.CloseAll()
+
+	broker := pairing.NewBroker(&cfg, reg)
+	defer broker.Close()
+	reg.SetPairDecisionHandler(broker.HandlePairDecision)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/tunnel/v1", reg.HandleTunnel)
+	mux.HandleFunc("/gate/pairing", broker.HandleCreatePairing)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/tunnel/v1"
+	pcConn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial pc: %v", err)
+	}
+	defer pcConn.CloseNow()
+	hello, _ := v1.EncodeJSONFrame(v1.FrameAuthHello, 0, v1.FlagFin, v1.AuthHelloPayload{
+		ServerDeviceID: "pc-utf8-01",
+		DeviceSecret:   "sec_utf8_1",
+	})
+	_ = pcConn.Write(ctx, websocket.MessageBinary, hello)
+	_, _, _ = pcConn.Read(ctx) // auth_ok
+
+	cases := []struct {
+		name      string
+		input     string
+		wantLabel string
+		wantRunes int
+	}{
+		{
+			name:      "50 Chinese chars over 128 bytes preserved intact",
+			input:     strings.Repeat("测", 50),
+			wantLabel: strings.Repeat("测", 50),
+			wantRunes: 50,
+		},
+		{
+			name:      "140 Chinese chars truncated to 128 runes",
+			input:     strings.Repeat("中", 140),
+			wantLabel: strings.Repeat("中", 128),
+			wantRunes: 128,
+		},
+		{
+			name:      "135 emoji truncated to 128 runes",
+			input:     strings.Repeat("🚀", 135),
+			wantLabel: strings.Repeat("🚀", 128),
+			wantRunes: 128,
+		},
+		{
+			name:      "mixed ASCII CJK emoji straddling byte 128",
+			input:     strings.Repeat("a", 127) + "你🚀好",
+			wantLabel: strings.Repeat("a", 127) + "你",
+			wantRunes: 128,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]string{"deviceLabel": tc.input})
+			if err != nil {
+				t.Fatalf("marshal body: %v", err)
+			}
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/gate/pairing", bytes.NewReader(body))
+			req.Header.Set("Origin", srv.URL)
+			req.Header.Set(v1.DeviceHeader, "pc-utf8-01")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("create pairing: %v", err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("expected 200, got %d", resp.StatusCode)
+			}
+
+			_, raw, err := pcConn.Read(ctx)
+			if err != nil {
+				t.Fatalf("read pair request: %v", err)
+			}
+			frame, err := v1.DecodeFrame(raw)
+			if err != nil {
+				t.Fatalf("decode frame: %v", err)
+			}
+			payload, err := v1.DecodeJSONPayload[v1.PairRequestPayload](frame)
+			if err != nil {
+				t.Fatalf("decode payload: %v", err)
+			}
+			if !utf8.ValidString(payload.DeviceLabel) {
+				t.Fatalf("deviceLabel is not valid UTF-8: %x", payload.DeviceLabel)
+			}
+			if gotRunes := utf8.RuneCountInString(payload.DeviceLabel); gotRunes != tc.wantRunes {
+				t.Fatalf("expected %d runes, got %d", tc.wantRunes, gotRunes)
+			}
+			if payload.DeviceLabel != tc.wantLabel {
+				t.Fatalf("unexpected truncated label: got %q, want %q", payload.DeviceLabel, tc.wantLabel)
+			}
+		})
 	}
 }

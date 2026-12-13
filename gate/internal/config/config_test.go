@@ -144,10 +144,10 @@ func TestInstanceStoreLifecycleAndZeroPlaintextPersistence(t *testing.T) {
 	if cfg1.ServerDeviceID != "pc-home-01" || cfg1.GateURL != "https://gate.example.com" || cfg1.DeviceSecret == "" {
 		t.Fatalf("unexpected connect config: %+v", cfg1)
 	}
-	if !store.VerifySecret("pc-home-01", cfg1.DeviceSecret) {
+	if !store.AuthenticateOrRegister("pc-home-01", cfg1.DeviceSecret, false, 0) {
 		t.Fatal("expected issued secret to verify")
 	}
-	if store.VerifySecret("pc-home-01", "wrong-secret") {
+	if store.AuthenticateOrRegister("pc-home-01", "wrong-secret", false, 0) {
 		t.Fatal("expected wrong secret to fail")
 	}
 
@@ -173,10 +173,10 @@ func TestInstanceStoreLifecycleAndZeroPlaintextPersistence(t *testing.T) {
 	if cfg2.DeviceSecret == cfg1.DeviceSecret {
 		t.Fatal("expected rotated secret to differ")
 	}
-	if store.VerifySecret("pc-home-01", cfg1.DeviceSecret) {
+	if store.AuthenticateOrRegister("pc-home-01", cfg1.DeviceSecret, false, 0) {
 		t.Fatal("old secret must fail after rotate")
 	}
-	if !store.VerifySecret("pc-home-01", cfg2.DeviceSecret) {
+	if !store.AuthenticateOrRegister("pc-home-01", cfg2.DeviceSecret, false, 0) {
 		t.Fatal("new secret must verify after rotate")
 	}
 
@@ -185,7 +185,7 @@ func TestInstanceStoreLifecycleAndZeroPlaintextPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen instances file: %v", err)
 	}
-	if !reloaded.VerifySecret("pc-home-01", cfg2.DeviceSecret) {
+	if !reloaded.AuthenticateOrRegister("pc-home-01", cfg2.DeviceSecret, false, 0) {
 		t.Fatal("reloaded store failed to verify rotated secret")
 	}
 
@@ -196,7 +196,7 @@ func TestInstanceStoreLifecycleAndZeroPlaintextPersistence(t *testing.T) {
 	if reloaded.HasActiveInstance("pc-home-01") {
 		t.Fatal("revoked instance must not be active")
 	}
-	if reloaded.VerifySecret("pc-home-01", cfg2.DeviceSecret) {
+	if reloaded.AuthenticateOrRegister("pc-home-01", cfg2.DeviceSecret, false, 0) {
 		t.Fatal("revoked instance secret must be rejected")
 	}
 	list := reloaded.List()

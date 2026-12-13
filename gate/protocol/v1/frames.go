@@ -87,16 +87,8 @@ type Frame struct {
 	Payload  []byte
 }
 
-func (f Frame) IsControl() bool {
-	return f.StreamID == 0
-}
-
 func (f Frame) IsFin() bool {
 	return (f.Flags & FlagFin) != 0
-}
-
-func (f Frame) IsBinary() bool {
-	return (f.Flags & FlagBinary) != 0
 }
 
 func EncodeFrame(frameType FrameType, streamID uint32, flags uint16, payload []byte) ([]byte, error) {

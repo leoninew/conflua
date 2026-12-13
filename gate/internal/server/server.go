@@ -45,17 +45,15 @@ func New(cfg config.Config, store *config.InstanceStore) (*Gate, error) {
 		registry.RegistryConfig{
 			HeartbeatInterval:      cfg.HeartbeatInterval,
 			HeartbeatTimeout:       cfg.HeartbeatTimeout,
-			UpstreamTimeout:        cfg.UpstreamTimeout,
 			MaxConcurrentStreams:   cfg.MaxConcurrentStreams,
 			StreamWindowBytes:      cfg.StreamWindowBytes,
 			AutoRegister:           cfg.AutoRegister,
 			MaxRegisteredInstances: cfg.MaxRegisteredInstances,
 		},
-		func(serverDeviceID string, decision v1.PairDecisionPayload) {
-			g.broker.HandlePairDecision(serverDeviceID, decision)
-		},
+		nil,
 	)
 	g.broker = pairing.NewBroker(&g.cfg, g.registry)
+	g.registry.SetPairDecisionHandler(g.broker.HandlePairDecision)
 	g.proxy = proxy.NewHandler(&g.cfg, g.registry)
 	g.handler = http.HandlerFunc(g.route)
 	return g, nil
@@ -114,13 +112,7 @@ func (g *Gate) ListenAndServe(ctx context.Context) error {
 }
 
 func (g *Gate) route(w http.ResponseWriter, r *http.Request) {
-	rawPath := r.URL.Path
-	if r.RequestURI != "" {
-		rawURIPath, _, _ := strings.Cut(r.RequestURI, "?")
-		if rawURIPath != "" {
-			rawPath = rawURIPath
-		}
-	}
+	rawPath := v1.RawRequestPath(r)
 
 	switch {
 	case rawPath == "/tunnel/v1":

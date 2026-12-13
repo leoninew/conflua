@@ -279,26 +279,6 @@ func (s *InstanceStore) HasActiveInstance(serverDeviceID string) bool {
 	return ok && !rec.Revoked
 }
 
-func (s *InstanceStore) VerifySecret(serverDeviceID, secret string) bool {
-	if !v1.IsValidServerDeviceID(serverDeviceID) || secret == "" {
-		return false
-	}
-	candidate := sha256.Sum256([]byte(secret))
-	s.mu.RLock()
-	rec, ok := s.instances[serverDeviceID]
-	s.mu.RUnlock()
-	if !ok || rec.Revoked {
-		var dummy [sha256.Size]byte
-		_ = subtle.ConstantTimeCompare(candidate[:], dummy[:])
-		return false
-	}
-	expectedBytes, err := parseDigestHex(rec.SecretHash)
-	if err != nil {
-		return false
-	}
-	return subtle.ConstantTimeCompare(candidate[:], expectedBytes) == 1
-}
-
 const minAutoRegisterSecretLen = 16
 
 // AuthenticateOrRegister verifies credentials for an existing instance or, when
