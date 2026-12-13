@@ -27,21 +27,34 @@ uv run --locked --no-sync python scripts/version-calc.py --version 0.106.0 --no-
 
 ## GitHub Release 与持续构建
 
+### Draft 发布门禁（避免半成品 Release）
+
+`Build desktop` 与 `Build Android` 两条工作流在推送 `v*` tag 后并行构建，但**都不会自动将 GitHub Release 转为公开状态**：
+
+- 先完成的构建 job 会为对应 tag 创建 **Draft** 状态的 GitHub Release 并上传该端产物与 `.sha256` 校验文件；
+- 后完成的构建 job（或后续重跑）检测到同 tag Release 已存在后，仅通过 `--clobber` 追加或覆盖资产，不改变发布状态；
+- 桌面端与 Android 应用内更新检查会自动忽略 `draft: true` 的草稿版本，因此任一端构建失败都不会产生面向用户的半成品 Release；
+- 确认四端 8 个资产（Windows x64、macOS amd64/arm64、Android APK 及各自 `.sha256`）齐备后，补齐中英双语说明（控制在 2000 字符内以免应用内更新截断）并手动发布：
+
+```bash
+gh release edit vX.Y.Z --notes-file release-notes.md --draft=false
+```
+
 ### 桌面端（Windows / macOS）
 
 [Build desktop](../../.github/workflows/build-desktop.yml) 支持三类触发：
 
-- `develop` 分支 `push`：在 Windows x64、macOS Intel（`macos-15-intel`）和 macOS Apple Silicon（`macos-15`）runner 上检出当前提交，依次执行 `make deps`、版本一致性校验、`make check`、`make test`、`make binary`、`scripts/binary.py --smoke`（CLI 与 stdio MCP 冒烟检查）及平台产物核验，但不上传 Actions Artifacts、也不发布 GitHub Release（同一分支并发推送自动取消旧运行）。
-- `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全部三平台构建与验证后，将三个已验证 ZIP 上传为 Actions Artifacts，并由同一发布 job 生成对应的 `.sha256` 校验文件（`conflua-<version>-windows-x64.zip.sha256`、`conflua-<version>-macos-amd64.zip.sha256`、`conflua-<version>-macos-arm64.zip.sha256`），与 ZIP 一并挂到 GitHub Release 的 **Assets**（供桌面应用内更新校验）。
+- `develop` 分支 `push`：在 Windows x64、macOS Intel（`macos-15-intel`）和 macOS Apple Silicon（`macos-15`）runner 上检出当前提交，依次执行 `make deps`、版本一致性校验、`make check`、`make test`、`make binary`、`scripts/binary.py --smoke`（CLI 与 stdio MCP 冒烟检查）及平台产物核验，但不上传 Actions Artifacts、也不创建 GitHub Release（同一分支并发推送自动取消旧运行）。
+- `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全部三平台构建与验证后，将三个已验证 ZIP 上传为 Actions Artifacts，并由同一上传 job 生成对应的 `.sha256` 校验文件（`conflua-<version>-windows-x64.zip.sha256`、`conflua-<version>-macos-amd64.zip.sha256`、`conflua-<version>-macos-arm64.zip.sha256`），与 ZIP 一并挂到对应 GitHub Release（首次创建为 **Draft**，已存在则覆盖同名资产，不自动公开）。
 
-tag 必须等于 `src/conflua/__init__.py` 的 `__version__` 前加 `v`。首次创建 Release，重跑时复用该 Release 并覆盖同名资产。
+tag 必须等于 `src/conflua/__init__.py` 的 `__version__` 前加 `v`。
 
 ### Android APK
 
 [Build Android](../../.github/workflows/build-android.yml) 同样支持 `develop` 分支 `push`、`v*` tag `push` 与手动 `workflow_dispatch`（`tag` 为可选输入）：
 
-- `develop` 分支 `push` 或不填 `tag` 的 `workflow_dispatch`：在 `ubuntu-latest` 上安装 mobile 依赖并执行 `cap:sync`、`./gradlew testDebugUnitTest`、构建并核验 Debug APK（`conflua-<short_sha>-android-debug.apk`，包名 `cn.preflite.conflua.debug`、应用名 `Conflua Debug`，可与正式版同机并存调试）；当 4 个 Keystore Secrets 均已配置时同步构建并校验签名 Release APK（`conflua-<short_sha>-android-release.apk`，包名 `cn.preflite.conflua`、应用名 `Conflua`），仅上传 Actions Artifacts，不发布 GitHub Release。
-- `v*` tag `push` 或填写 `tag` 的 `workflow_dispatch`：按 tag 检出并校验 `vMAJOR.MINOR.PATCH`，由 tag 计算 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE`（`max(1, major*1000000 + minor*1000 + patch)`），上传 Debug APK Artifact（`conflua-<version>-android-debug.apk`，`cn.preflite.conflua.debug` / `Conflua Debug` / `<version>-debug`）；当 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 均已配置时，构建并通过 `apksigner` 校验签名 Release APK（`conflua-<version>-android.apk`，`cn.preflite.conflua` / `Conflua`），生成 `conflua-<version>-android.apk.sha256`，将 APK 与 `.sha256` 一并上传至对应 GitHub Release 的 **Assets**（供 Android 应用内更新校验）。若缺少任一 Keystore Secret，则仅产出 Debug APK Artifact 并在 Job Summary 中提示跳过 Release 上传。
+- `develop` 分支 `push` 或不填 `tag` 的 `workflow_dispatch`：在 `ubuntu-latest` 上安装 mobile 依赖并执行 `cap:sync`、`./gradlew testDebugUnitTest`、构建并核验 Debug APK（`conflua-<short_sha>-android-debug.apk`，包名 `cn.preflite.conflua.debug`、应用名 `Conflua Debug`，可与正式版同机并存调试）；当 4 个 Keystore Secrets 均已配置时同步构建并校验签名 Release APK（`conflua-<short_sha>-android-release.apk`，包名 `cn.preflite.conflua`、应用名 `Conflua`），仅上传 Actions Artifacts，不创建 GitHub Release。
+- `v*` tag `push` 或填写 `tag` 的 `workflow_dispatch`：按 tag 检出并校验 `vMAJOR.MINOR.PATCH`，由 tag 计算 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE`（`max(1, major*1000000 + minor*1000 + patch)`），上传 Debug APK Artifact（`conflua-<version>-android-debug.apk`，`cn.preflite.conflua.debug` / `Conflua Debug` / `<version>-debug`）；当 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 均已配置时，构建并通过 `apksigner` 校验签名 Release APK（`conflua-<version>-android.apk`，`cn.preflite.conflua` / `Conflua`），生成 `conflua-<version>-android.apk.sha256`，将 APK 与 `.sha256` 一并上传至对应 GitHub Release（首次创建为 **Draft**，已存在则覆盖同名资产，不自动公开）。若缺少任一 Keystore Secret，则仅产出 Debug APK Artifact 并在 Job Summary 中提示跳过 Release 上传。
 
 Keystore 生成与 GitHub Secrets 配置见 [Android 外壳文档](../../mobile/README.md#6-github-actions-自动打包与-keystore-secrets-配置)。各平台压缩包、APK 与 `.sha256` 校验文件在仓库页的 **Releases** 下载，**Packages** 用于独立的包仓库。
 
