@@ -9,7 +9,7 @@
       :aria-label="buttonAriaLabel"
       @click="handleAction"
     >
-      <AppIcon name="monitor-cloud" />
+      <AppIcon :name="activeIcon" />
     </button>
   </AppTooltip>
   <button
@@ -20,9 +20,8 @@
     :title="buttonTitle"
     @click="handleAction"
   >
-    <AppIcon name="monitor-cloud" class="remote-instance-icon" />
+    <AppIcon :name="activeIcon" class="remote-instance-icon" />
     <span class="remote-instance-id">{{ displayLabel }}</span>
-    <span class="remote-mode-badge">{{ modeTag }}</span>
     <span class="remote-instance-action">
       <span class="remote-instance-action-label">{{ actionLabel }}</span>
       <ArrowLeftRight v-if="canSwitchDevice" :size="14" :stroke-width="1.8" aria-hidden="true" />
@@ -39,6 +38,7 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
+  import { peerModeIcon } from "@/domains/remote/peerMenuGroups";
   import {
     resolveGateDeviceLabel,
     resolveLanDeviceLabel,
@@ -69,6 +69,7 @@
   const effectiveMode = computed<"lan" | "gate">(() =>
     remote.accessMode.value === "lan" ? "lan" : "gate",
   );
+  const activeIcon = computed(() => peerModeIcon(effectiveMode.value));
   const modeTag = computed(() => t(`remoteAccess.source.${effectiveMode.value}`));
   const displayLabel = computed(() => {
     const androidDevice = shellInfo.value?.devices?.find(

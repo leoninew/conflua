@@ -41,7 +41,11 @@ export interface UnifiedDeviceRow {
   serverDeviceId?: string;
 }
 
-export type RemovalRequest = { kind: "device"; device: UnifiedDeviceRow };
+export type RemovalRequest = {
+  kind: "device";
+  device: UnifiedDeviceRow;
+  endpointSummary?: string;
+};
 
 export function normalizeEndpointOrigin(raw: string): string {
   return raw

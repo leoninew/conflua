@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildPeerMenuGroups,
+  formatCompactPeerAddress,
+  peerModeIcon,
+} from "@/domains/remote/peerMenuGroups";
+import { desktopPeer } from "../../fixtures/desktopPeer";
+
+describe("peerMenuGroups", () => {
+  it("maps local, lan, and gate modes to distinct icons", () => {
+    expect(peerModeIcon()).toBe("monitor");
+    expect(peerModeIcon(null)).toBe("monitor");
+    expect(peerModeIcon("lan")).toBe("network");
+    expect(peerModeIcon("gate")).toBe("globe");
+  });
+
+  it("formats compact endpoint addresses without protocol or trailing slash", () => {
+    expect(formatCompactPeerAddress("http://10.126.126.2:9082/")).toBe("10.126.126.2:9082");
+    expect(formatCompactPeerAddress("https://conflua.preflite.cn/remote?device=abc")).toBe(
+      "conflua.preflite.cn/remote",
+    );
+  });
+
+  it("groups endpoints by serverDeviceId, orders LAN before Gate, and tracks active & status", () => {
+    const singleLan = desktopPeer({
+      targetId: "peer-lan-only",
+      label: "Office Box",
+      mode: "lan",
+      baseUrl: "http://10.126.126.4:9082",
+      serverDeviceId: "office-box-1",
+    });
+    const multiGate = desktopPeer({
+      targetId: "peer-multi-gate",
+      label: "Workstation",
+      mode: "gate",
+      baseUrl: "https://conflua.preflite.cn",
+      serverDeviceId: "workstation-1",
+      status: "revoked",
+    });
+    const multiLan = desktopPeer({
+      targetId: "peer-multi-lan",
+      label: "Workstation",
+      mode: "lan",
+      baseUrl: "http://10.126.126.2:9082",
+      serverDeviceId: "workstation-1",
+    });
+
+    const groups = buildPeerMenuGroups([singleLan, multiGate, multiLan], "peer-multi-gate", {
+      "peer-lan-only": "offline",
+      "peer-multi-lan": "online",
+      "peer-multi-gate": "checking",
+    });
+
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toMatchObject({
+      id: "device:office-box-1",
+      label: "Office Box",
+      hasActiveEndpoint: false,
+    });
+    expect(groups[0].endpoints).toHaveLength(1);
+    expect(groups[0].endpoints[0]).toMatchObject({
+      id: "peer-lan-only",
+      icon: "network",
+      address: "10.126.126.4:9082",
+      isActive: false,
+      liveStatus: "offline",
+      statusBadge: undefined,
+    });
+
+    expect(groups[1]).toMatchObject({
+      id: "device:workstation-1",
+      label: "Workstation",
+      hasActiveEndpoint: true,
+    });
+    expect(groups[1].endpoints.map((ep) => ep.id)).toEqual(["peer-multi-lan", "peer-multi-gate"]);
+    expect(groups[1].endpoints[0]).toMatchObject({
+      icon: "network",
+      address: "10.126.126.2:9082",
+      isActive: false,
+      liveStatus: "online",
+      statusBadge: undefined,
+    });
+    expect(groups[1].endpoints[1]).toMatchObject({
+      icon: "globe",
+      address: "conflua.preflite.cn",
+      isActive: true,
+      liveStatus: "checking",
+      statusBadge: "revoked",
+    });
+  });
+
+  it("keeps targets without serverDeviceId as separate groups", () => {
+    const a = desktopPeer({
+      targetId: "t-1",
+      label: "Host A",
+      mode: "lan",
+      baseUrl: "http://192.168.1.10:9082",
+      serverDeviceId: "",
+    });
+    const b = desktopPeer({
+      targetId: "t-2",
+      label: "Host B",
+      mode: "lan",
+      baseUrl: "http://192.168.1.11:9082",
+      serverDeviceId: "   ",
+    });
+
+    const groups = buildPeerMenuGroups([a, b], undefined, {});
+    expect(groups.map((g) => g.id)).toEqual(["target:t-1", "target:t-2"]);
+  });
+});

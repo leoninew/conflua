@@ -798,39 +798,16 @@
 .secondary-button:hover:not(:disabled) {
   background: hsl(var(--muted));
 }
-.remote-mode-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  min-width: 34px;
-  padding: 1px 6px;
-  border-radius: var(--radius-xs);
-  background: hsl(var(--primary) / 0.1);
-  color: hsl(var(--primary));
-  font-size: var(--font-size-micro);
-  line-height: var(--line-height-micro);
-  font-weight: 400;
-  white-space: nowrap;
-}
-.remote-mode-badge.is-local {
-  background: hsl(var(--muted));
-  color: hsl(var(--muted-foreground));
-}
-.remote-mode-badge.is-active-channel {
-  background: hsl(var(--primary) / 0.18);
-  color: hsl(var(--primary));
-}
 .status-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 1px 6px;
+  padding: 1px 7px;
   border-radius: var(--radius-xs);
   background: hsl(var(--muted));
   color: hsl(var(--muted-foreground));
-  font-size: var(--font-size-micro);
-  line-height: var(--line-height-micro);
+  font-size: var(--font-size-caption);
+  line-height: 1.35;
   font-weight: 400;
   white-space: nowrap;
 }
@@ -903,8 +880,8 @@
 }
 .entity-card-icon {
   flex: none;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   color: hsl(var(--muted-foreground));
 }
 .entity-card.is-active .entity-card-icon {
@@ -935,6 +912,7 @@
 }
 .entity-card.is-active .entity-card-name {
   color: hsl(var(--primary));
+  font-weight: 500;
 }
 .entity-card-subtitle {
   min-width: 0;
@@ -946,17 +924,6 @@
   font-weight: 400;
   color: hsl(var(--muted-foreground));
 }
-.device-live-status {
-  flex: none;
-  font-size: var(--font-size-caption);
-  line-height: 1.35;
-  font-weight: 400;
-  white-space: nowrap;
-  color: hsl(var(--muted-foreground));
-}
-.device-live-status[data-status="online"] {
-  color: hsl(var(--success));
-}
 .entity-card-actions {
   display: inline-flex;
   align-items: center;
@@ -966,13 +933,13 @@
   flex: none;
 }
 .entity-card-more {
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   color: hsl(var(--muted-foreground));
 }
 .entity-card-more svg {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
 }
 .segmented-options {
   display: inline-flex;

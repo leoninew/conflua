@@ -20,17 +20,16 @@
         {{ t("peers.noSavedHosts") }}
       </p>
       <ul v-else class="entity-card-list" :aria-label="t('peers.hostsTitle')">
-        <DeviceRowCard
-          v-for="device in unifiedDevices"
-          :key="device.id"
-          :device="device"
+        <SettingsDeviceGroupCard
+          v-for="group in groupedEmbeddedDevices"
+          :key="group.id"
+          :group="group"
           :busy="isSwitchingBusy"
-          :switching="activeSwitchingId === device.id"
-          :menu-disabled="
-            activeSwitchingId === device.id || Boolean(androidDevices.pendingAction.value)
-          "
+          :active-switching-id="activeSwitchingId"
+          :menu-blocked="Boolean(androidDevices.pendingAction.value)"
           @select="handleDeviceRowClick"
           @refresh="handleRefreshDevice"
+          @refresh-group="handleRefreshDeviceGroup"
           @rename="startRename"
           @remove-device="startRemoveDevice"
         />
@@ -68,17 +67,16 @@
           {{ t("peers.noMatchingHosts") }}
         </p>
         <ul v-else class="entity-card-list" :aria-label="t('peers.hostsTitle')">
-          <DeviceRowCard
-            v-for="device in filteredDevices"
-            :key="device.id"
-            :device="device"
+          <SettingsDeviceGroupCard
+            v-for="group in groupedFilteredDevices"
+            :key="group.id"
+            :group="group"
             :busy="isSwitchingBusy"
-            :switching="activeSwitchingId === device.id"
-            :menu-disabled="
-              activeSwitchingId === device.id || Boolean(androidDevices.pendingAction.value)
-            "
+            :active-switching-id="activeSwitchingId"
+            :menu-blocked="Boolean(androidDevices.pendingAction.value)"
             @select="handleDeviceRowClick"
             @refresh="handleRefreshDevice"
+            @refresh-group="handleRefreshDeviceGroup"
             @rename="startRename"
             @remove-device="startRemoveDevice"
           />
@@ -139,8 +137,9 @@
     type ValidDeviceAddress,
   } from "@/domains/remote/DeviceAddressDialog.vue";
   import DeviceManageDialogs from "@/domains/settings/DeviceManageDialogs.vue";
-  import DeviceRowCard from "@/domains/settings/DeviceRowCard.vue";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
+  import SettingsDeviceGroupCard from "@/domains/settings/SettingsDeviceGroupCard.vue";
+  import { buildSettingsDeviceGroups } from "@/domains/settings/settingsDeviceGroups";
   import type { RemovalRequest, UnifiedDeviceRow } from "@/domains/settings/unifiedDeviceTypes";
   import { useAndroidShellDevices } from "@/domains/settings/useAndroidShellDevices";
   import { useLocalPeerDevices } from "@/domains/settings/useLocalPeerDevices";
@@ -205,6 +204,8 @@
     return androidV4.value ? androidDevices.rows.value : webClient.rows.value;
   });
 
+  const groupedEmbeddedDevices = computed(() => buildSettingsDeviceGroups(unifiedDevices.value));
+
   const filteredDevices = computed<UnifiedDeviceRow[]>(() => {
     const query = searchQuery.value.trim().toLowerCase();
     if (!query) {
@@ -222,6 +223,8 @@
         .some((part) => part.toLowerCase().includes(query)),
     );
   });
+
+  const groupedFilteredDevices = computed(() => buildSettingsDeviceGroups(filteredDevices.value));
 
   const loading = computed(() => isLocalHostManager.value && localPeers.loading.value);
   const loadError = computed(() => (isLocalHostManager.value ? localPeers.loadError.value : null));
@@ -323,6 +326,13 @@
     }
   }
 
+  async function handleRefreshDeviceGroup(devices: UnifiedDeviceRow[]): Promise<void> {
+    if (isSwitchingBusy.value) {
+      return;
+    }
+    await Promise.all(devices.map((device) => handleRefreshDevice(device)));
+  }
+
   function startRename(device: UnifiedDeviceRow): void {
     renamingDevice.value = device;
     renameError.value = null;
@@ -371,9 +381,9 @@
     }
   }
 
-  function startRemoveDevice(device: UnifiedDeviceRow): void {
+  function startRemoveDevice(device: UnifiedDeviceRow, endpointSummary?: string): void {
     if (!device.removeDisabled) {
-      removalRequest.value = { kind: "device", device };
+      removalRequest.value = { kind: "device", device, endpointSummary };
       removeError.value = null;
     }
   }

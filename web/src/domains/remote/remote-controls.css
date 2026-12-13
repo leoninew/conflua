@@ -17,8 +17,8 @@
   background: hsl(var(--card));
   box-shadow: var(--shadow-sm);
   color: hsl(var(--foreground));
-  font-size: var(--font-size-caption);
-  line-height: var(--line-height-caption);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
   text-align: left;
   cursor: pointer;
   transition:

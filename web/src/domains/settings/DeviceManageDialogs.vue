@@ -100,21 +100,21 @@
     },
   );
 
-  const removalDialogTitle = computed(() => {
+  const removalTargetName = computed(() => {
     const req = props.removalRequest;
     if (!req) {
       return "";
     }
-    return t("peers.remove", { name: req.device.label });
+    return req.endpointSummary ? `${req.device.label} (${req.endpointSummary})` : req.device.label;
   });
 
-  const removalDialogPrompt = computed(() => {
-    const req = props.removalRequest;
-    if (!req) {
-      return "";
-    }
-    return t("peers.deleteConfirm", { name: req.device.label });
-  });
+  const removalDialogTitle = computed(() =>
+    removalTargetName.value ? t("peers.remove", { name: removalTargetName.value }) : "",
+  );
+
+  const removalDialogPrompt = computed(() =>
+    removalTargetName.value ? t("peers.deleteConfirm", { name: removalTargetName.value }) : "",
+  );
 
   function submitRename(): void {
     emit("submitRename", renameDraft.value.trim());

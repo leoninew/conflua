@@ -7,7 +7,7 @@
       :aria-label="t('peers.connectionsTitle')"
       @click="openConnectionsPage"
     >
-      <AppIcon :name="activePeer ? 'monitor-cloud' : 'monitor'" />
+      <AppIcon :name="activeIcon" />
     </button>
   </AppTooltip>
   <div v-else class="desktop-peer-menubar" :class="{ 'is-rail': rail }">
@@ -19,7 +19,7 @@
           :disabled="connecting"
           :aria-label="`${t('peers.switcher')} · ${activeDisplayName}`"
         >
-          <AppIcon :name="activePeer ? 'monitor-cloud' : 'monitor'" />
+          <AppIcon :name="activeIcon" />
         </DropdownMenuTrigger>
       </AppTooltip>
       <DropdownMenuTrigger
@@ -30,14 +30,8 @@
         :title="triggerTitle"
         :aria-label="`${t('peers.switcher')} · ${activeDisplayName}`"
       >
-        <AppIcon :name="activePeer ? 'monitor-cloud' : 'monitor'" class="remote-instance-icon" />
+        <AppIcon :name="activeIcon" class="remote-instance-icon" />
         <span class="remote-instance-id">{{ activeDisplayName }}</span>
-        <span
-          v-if="activePeer || localLabel"
-          class="remote-mode-badge"
-          :class="{ 'is-local': !activePeer }"
-          >{{ activeModeTag }}</span
-        >
         <span class="remote-instance-action">
           <span class="remote-instance-action-label">{{ t("peers.switcher") }}</span>
           <ArrowLeftRight :size="14" :stroke-width="1.8" aria-hidden="true" />
@@ -52,42 +46,115 @@
           :collision-padding="12"
           :aria-label="t('peers.switcher')"
         >
-          <div class="peer-menu-list">
-            <DropdownMenuItem
-              v-for="row in menuRows"
-              :key="row.id"
-              class="entity-card peer-menu-card"
-              :class="{ 'is-active': row.isActive }"
-              :aria-current="row.isActive || undefined"
-              :title="row.title"
-              @select="row.onSelect"
-            >
-              <AppIcon :name="row.icon" class="entity-card-icon" />
-              <span class="entity-card-meta">
-                <span class="entity-card-name-row">
-                  <span class="entity-card-name">{{ row.label }}</span>
-                  <span
-                    v-if="row.statusBadge"
-                    class="status-badge"
-                    :data-tone="peerStatusTone(row.statusBadge)"
-                  >
-                    {{ t(`peers.${row.statusBadge}`) }}
+          <DropdownMenuItem
+            class="peer-menu-item peer-menu-local"
+            :class="{ 'is-active': !activePeer }"
+            :aria-current="!activePeer ? 'true' : undefined"
+            :title="`${localDisplayName} · ${t('peers.localTag')}`"
+            @select="chooseLocal"
+          >
+            <AppIcon name="monitor" class="peer-menu-icon" />
+            <span class="peer-menu-label">{{ localDisplayName }}</span>
+          </DropdownMenuItem>
+          <template v-if="deviceGroups.length > 0">
+            <DropdownMenuSeparator class="peer-menu-separator" />
+            <div class="peer-menu-list">
+              <template v-for="group in deviceGroups" :key="group.id">
+                <DropdownMenuItem
+                  v-if="group.endpoints.length === 1"
+                  class="peer-menu-item peer-menu-single"
+                  :class="{
+                    'is-active': group.endpoints[0].isActive,
+                    'is-offline':
+                      !group.endpoints[0].isActive && group.endpoints[0].liveStatus === 'offline',
+                  }"
+                  :aria-current="group.endpoints[0].isActive ? 'true' : undefined"
+                  :aria-label="formatEndpointAriaLabel(group.label, group.endpoints[0])"
+                  :title="formatEndpointTooltip(group.endpoints[0])"
+                  @select="connect(group.endpoints[0].target)"
+                >
+                  <AppIcon :name="group.endpoints[0].icon" class="peer-menu-icon" />
+                  <span class="peer-menu-content">
+                    <span class="peer-menu-name-row">
+                      <span class="peer-menu-label">{{ group.label }}</span>
+                      <span
+                        v-if="group.endpoints[0].statusBadge"
+                        class="status-badge"
+                        :data-tone="peerStatusTone(group.endpoints[0].statusBadge)"
+                      >
+                        {{ t(`peers.${group.endpoints[0].statusBadge}`) }}
+                      </span>
+                    </span>
+                    <span v-if="group.endpoints[0].address" class="peer-menu-address">
+                      {{ group.endpoints[0].address }}
+                    </span>
                   </span>
-                </span>
-                <span class="entity-card-subtitle">{{ row.subtitle }}</span>
-              </span>
-              <span v-if="row.liveStatus" class="device-live-status" :data-status="row.liveStatus">
-                {{ t(`peers.liveStatus.${row.liveStatus}`) }}
-              </span>
+                  <span
+                    v-if="group.endpoints[0].liveStatus"
+                    class="peer-status-dot"
+                    :data-status="group.endpoints[0].liveStatus"
+                    :title="t(`peers.liveStatus.${group.endpoints[0].liveStatus}`)"
+                    aria-hidden="true"
+                  />
+                </DropdownMenuItem>
+                <DropdownMenuGroup v-else class="peer-device-group">
+                  <DropdownMenuLabel class="peer-device-group-header" :title="group.label">
+                    <AppIcon name="monitor-cloud" class="peer-menu-icon" />
+                    <span class="peer-menu-label">{{ group.label }}</span>
+                  </DropdownMenuLabel>
+                  <div class="peer-device-endpoints">
+                    <DropdownMenuItem
+                      v-for="ep in group.endpoints"
+                      :key="ep.id"
+                      class="peer-menu-item peer-menu-endpoint"
+                      :class="{
+                        'is-active': ep.isActive,
+                        'is-offline': !ep.isActive && ep.liveStatus === 'offline',
+                      }"
+                      :aria-current="ep.isActive ? 'true' : undefined"
+                      :aria-label="formatEndpointAriaLabel(group.label, ep)"
+                      :title="formatEndpointTooltip(ep)"
+                      @select="connect(ep.target)"
+                    >
+                      <AppIcon :name="ep.icon" class="peer-menu-icon is-endpoint" />
+                      <span class="peer-menu-endpoint-main">
+                        <span class="peer-menu-endpoint-address">{{ ep.address }}</span>
+                        <span
+                          v-if="ep.statusBadge"
+                          class="status-badge"
+                          :data-tone="peerStatusTone(ep.statusBadge)"
+                        >
+                          {{ t(`peers.${ep.statusBadge}`) }}
+                        </span>
+                      </span>
+                      <span
+                        v-if="ep.liveStatus"
+                        class="peer-status-dot"
+                        :data-status="ep.liveStatus"
+                        :title="t(`peers.liveStatus.${ep.liveStatus}`)"
+                        aria-hidden="true"
+                      />
+                    </DropdownMenuItem>
+                  </div>
+                </DropdownMenuGroup>
+              </template>
+            </div>
+          </template>
+          <DropdownMenuSeparator class="peer-menu-separator" />
+          <div class="peer-menu-footer">
+            <DropdownMenuItem class="room-menu-action peer-menu-footer-action" @select="add">
+              <AppIcon name="plus" />
+              <span>{{ t("peers.add") }}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              class="room-menu-action peer-menu-footer-manage"
+              :title="t('peers.manageHosts')"
+              @select="openConnectionsPage"
+            >
+              <AppIcon name="settings" />
+              <span>{{ t("peers.manageHostsShort") }}</span>
             </DropdownMenuItem>
           </div>
-          <DropdownMenuSeparator class="peer-menu-separator" />
-          <DropdownMenuItem as-child @select="add">
-            <AppButton variant="primary" class="peer-menu-add-btn">
-              <template #icon><AppIcon name="plus" /></template>
-              {{ t("peers.add") }}
-            </AppButton>
-          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenuPortal>
     </DropdownMenuRoot>
@@ -98,7 +165,9 @@
   import { ArrowLeftRight } from "@lucide/vue";
   import {
     DropdownMenuContent,
+    DropdownMenuGroup,
     DropdownMenuItem,
+    DropdownMenuLabel,
     DropdownMenuPortal,
     DropdownMenuRoot,
     DropdownMenuSeparator,
@@ -108,16 +177,15 @@
   import { useI18n } from "vue-i18n";
   import { useRouter } from "vue-router";
 
-  import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import { buildUnreachableToastMessage } from "@/domains/remote/connectionsError";
   import {
-    formatEndpointTitle,
-    normalizeEndpointOrigin,
-    peerStatusTone,
-    type DeviceLiveStatus,
-  } from "@/domains/settings/unifiedDeviceTypes";
+    buildPeerMenuGroups,
+    peerModeIcon,
+    type PeerMenuEndpoint,
+  } from "@/domains/remote/peerMenuGroups";
+  import { formatEndpointTitle, peerStatusTone } from "@/domains/settings/unifiedDeviceTypes";
   import { describeApiError } from "@/services/api";
   import { activePeer, syncActiveDesktopPeer } from "@/services/remoteContext";
   import {
@@ -147,9 +215,7 @@
   const connecting = ref(false);
   const localDisplayName = computed(() => localLabel.value || t("peers.local"));
   const activeDisplayName = computed(() => activePeer.value?.label ?? localDisplayName.value);
-  const activeModeTag = computed(() =>
-    activePeer.value ? t(`peers.channel.${activePeer.value.mode}`) : t("peers.localTag"),
-  );
+  const activeIcon = computed(() => peerModeIcon(activePeer.value?.mode));
   const triggerTitle = computed(() => {
     if (activePeer.value) {
       return `${t("peers.switcher")} · ${activePeer.value.label} (${t(`peers.channel.${activePeer.value.mode}`)})`;
@@ -159,45 +225,9 @@
       : t("peers.switcher");
   });
 
-  interface PeerMenuRow {
-    id: string;
-    label: string;
-    subtitle: string;
-    icon: "monitor" | "monitor-cloud";
-    isActive: boolean;
-    title: string;
-    liveStatus?: DeviceLiveStatus;
-    statusBadge?: RemotePeerTargetView["status"];
-    onSelect: () => void;
-  }
-
-  const menuRows = computed<PeerMenuRow[]>(() => {
-    const localRow: PeerMenuRow = {
-      id: "__local__",
-      label: localDisplayName.value,
-      subtitle: t("peers.localTag"),
-      icon: "monitor",
-      isActive: !activePeer.value,
-      title: localDisplayName.value,
-      onSelect: chooseLocal,
-    };
-    const remoteRows: PeerMenuRow[] = targets.value.map((target) => {
-      const modeLabel = t(`peers.channel.${target.mode}`);
-      const origin = normalizeEndpointOrigin(target.baseUrl);
-      return {
-        id: target.targetId,
-        label: target.label,
-        subtitle: origin ? `${modeLabel} ${origin}` : modeLabel,
-        icon: "monitor-cloud",
-        isActive: activePeer.value?.targetId === target.targetId,
-        title: formatTargetAddress(target),
-        liveStatus: liveStatuses.value[target.targetId],
-        statusBadge: target.status !== "authorized" ? target.status : undefined,
-        onSelect: () => void connect(target),
-      };
-    });
-    return [localRow, ...remoteRows];
-  });
+  const deviceGroups = computed(() =>
+    buildPeerMenuGroups(targets.value, activePeer.value?.targetId, liveStatuses.value),
+  );
   const controller = new AbortController();
   let listRequest: AbortController | undefined;
   let probeRequest: AbortController | undefined;
@@ -256,8 +286,25 @@
     void router.push({ name: "preferences", hash: "#settings-remote-hosts" });
   }
 
-  function formatTargetAddress(target: RemotePeerTargetView): string {
-    return formatEndpointTitle(target.baseUrl, target.mode, target.serverDeviceId);
+  function formatEndpointTooltip(endpoint: PeerMenuEndpoint): string {
+    const modeLabel = t(`peers.channel.${endpoint.target.mode}`);
+    const address = formatEndpointTitle(
+      endpoint.target.baseUrl,
+      endpoint.target.mode,
+      endpoint.target.serverDeviceId,
+    );
+    const statusText = endpoint.liveStatus
+      ? ` · ${t(`peers.liveStatus.${endpoint.liveStatus}`)}`
+      : "";
+    return `${modeLabel} · ${address}${statusText}`;
+  }
+
+  function formatEndpointAriaLabel(label: string, endpoint: PeerMenuEndpoint): string {
+    const parts = [label, t(`peers.channel.${endpoint.target.mode}`), endpoint.address];
+    if (endpoint.liveStatus) {
+      parts.push(t(`peers.liveStatus.${endpoint.liveStatus}`));
+    }
+    return parts.filter(Boolean).join(" · ");
   }
 
   async function connect(target: RemotePeerTargetView) {
@@ -308,11 +355,11 @@
     color: hsl(var(--primary));
   }
   :global(.room-switcher-menu.desktop-peer-menu) {
-    width: min(312px, calc(100vw - 24px));
-    min-width: min(280px, calc(100vw - 24px));
-    max-width: min(352px, calc(100vw - 24px));
+    width: clamp(244px, calc(var(--reka-dropdown-menu-trigger-width, 218px) + 42px), 288px);
+    min-width: min(244px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
     max-height: var(--reka-dropdown-menu-content-available-height);
-    padding: 8px;
+    padding: 6px;
     border-radius: var(--radius-md);
   }
   :global(.desktop-peer-menu svg) {
@@ -320,91 +367,228 @@
   }
   :global(.desktop-peer-menu .peer-menu-list) {
     display: grid;
-    gap: 0;
-    max-height: min(280px, 46vh);
+    gap: 2px;
+    max-height: min(260px, 44vh);
     overflow-y: auto;
   }
-  :global(.room-switcher-menu.desktop-peer-menu .peer-menu-card) {
-    position: relative;
+  :global(.desktop-peer-menu .peer-menu-item) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     width: 100%;
     min-width: 0;
-    padding: 8px 10px;
-    gap: 10px;
     border: 0;
     border-radius: var(--radius-sm);
     background: transparent;
-    box-shadow: none;
+    color: hsl(var(--foreground));
     cursor: pointer;
     outline: none;
     text-align: left;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease,
+      opacity 120ms ease;
   }
-  :global(.desktop-peer-menu .peer-menu-card + .peer-menu-card::before) {
-    content: "";
-    position: absolute;
-    top: 0;
-    left: 10px;
-    right: 10px;
-    height: 1px;
-    background: hsl(var(--border) / 0.65);
-    pointer-events: none;
-    transition: opacity 120ms ease;
+  :global(.desktop-peer-menu .peer-menu-local) {
+    min-height: 34px;
+    padding: 6px 8px;
   }
-  :global(.desktop-peer-menu .peer-menu-card.is-active::before),
-  :global(.desktop-peer-menu .peer-menu-card:hover::before),
-  :global(.desktop-peer-menu .peer-menu-card[data-highlighted]::before),
-  :global(.desktop-peer-menu .peer-menu-card.is-active + .peer-menu-card::before),
-  :global(.desktop-peer-menu .peer-menu-card:hover + .peer-menu-card::before),
-  :global(.desktop-peer-menu .peer-menu-card[data-highlighted] + .peer-menu-card::before) {
-    opacity: 0;
+  :global(.desktop-peer-menu .peer-menu-single) {
+    padding: 6px 8px;
   }
-  :global(.desktop-peer-menu .peer-menu-card .entity-card-icon) {
-    width: 16px;
-    height: 16px;
+  :global(.desktop-peer-menu .peer-menu-endpoint) {
+    min-height: 28px;
+    padding: 4px 8px;
+    gap: 7px;
   }
-  :global(.desktop-peer-menu .peer-menu-card .entity-card-meta) {
-    gap: 2px;
+  :global(.desktop-peer-menu .peer-menu-item:hover:not(.is-active)),
+  :global(.desktop-peer-menu .peer-menu-item[data-highlighted]:not(.is-active)) {
+    background: hsl(var(--muted) / 0.78);
   }
-  :global(.desktop-peer-menu .peer-menu-card .entity-card-name) {
+  :global(.desktop-peer-menu .peer-menu-item.is-active) {
+    background: var(--selection-background);
+    color: hsl(var(--primary));
+    font-weight: 500;
+  }
+  :global(.desktop-peer-menu .peer-menu-item.is-active:hover),
+  :global(.desktop-peer-menu .peer-menu-item[data-highlighted].is-active) {
+    background: color-mix(in srgb, hsl(var(--primary)) 16%, hsl(var(--card)));
+  }
+  :global(.desktop-peer-menu .peer-menu-item.is-offline) {
+    opacity: 0.62;
+  }
+  :global(.desktop-peer-menu .peer-menu-item.is-offline:hover),
+  :global(.desktop-peer-menu .peer-menu-item.is-offline[data-highlighted]) {
+    opacity: 0.92;
+  }
+  :global(.desktop-peer-menu .peer-menu-icon) {
+    width: 15px;
+    height: 15px;
+    color: hsl(var(--muted-foreground));
+    transition: color 120ms ease;
+  }
+  :global(.desktop-peer-menu .peer-menu-icon.is-endpoint) {
+    width: 14px;
+    height: 14px;
+  }
+  :global(.desktop-peer-menu .peer-menu-item:hover:not(.is-active) .peer-menu-icon),
+  :global(.desktop-peer-menu .peer-menu-item[data-highlighted]:not(.is-active) .peer-menu-icon) {
+    color: hsl(var(--foreground));
+  }
+  :global(.desktop-peer-menu .peer-menu-item.is-active .peer-menu-icon) {
+    color: hsl(var(--primary));
+  }
+  :global(.desktop-peer-menu .peer-menu-content) {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: grid;
+    gap: 1px;
+  }
+  :global(.desktop-peer-menu .peer-menu-name-row) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  :global(.desktop-peer-menu .peer-menu-label) {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: var(--font-size-body);
     line-height: 1.35;
   }
-  :global(.desktop-peer-menu .peer-menu-card .entity-card-subtitle),
-  :global(.desktop-peer-menu .peer-menu-card .device-live-status) {
+  :global(.desktop-peer-menu .peer-menu-address) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-caption);
+    line-height: 1.3;
+    font-weight: 400;
+    color: hsl(var(--muted-foreground));
+  }
+  :global(.desktop-peer-menu .peer-menu-item.is-active .peer-menu-address) {
+    color: hsl(var(--primary) / 0.78);
+  }
+  :global(.desktop-peer-menu .peer-device-group) {
+    display: grid;
+    gap: 2px;
+    margin-top: 2px;
+  }
+  :global(.desktop-peer-menu .peer-device-group:first-child) {
+    margin-top: 0;
+  }
+  :global(.desktop-peer-menu .peer-device-group-header) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 4px 8px 2px;
+    color: hsl(var(--foreground));
+    user-select: none;
+  }
+  :global(.desktop-peer-menu .peer-device-endpoints) {
+    display: grid;
+    gap: 2px;
+    margin-left: 15px;
+    padding-left: 8px;
+    border-left: 1px solid hsl(var(--border) / 0.75);
+  }
+  :global(.desktop-peer-menu .peer-menu-endpoint-main) {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  :global(.desktop-peer-menu .peer-menu-endpoint-address) {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-caption);
+    line-height: 1.35;
+  }
+  :global(.desktop-peer-menu .status-badge) {
     font-size: var(--font-size-caption);
     line-height: 1.3;
   }
-  :global(.desktop-peer-menu .peer-menu-card:hover:not(.is-active)),
-  :global(.desktop-peer-menu .peer-menu-card[data-highlighted]:not(.is-active)) {
-    background: hsl(var(--muted) / 0.75);
+  :global(.desktop-peer-menu .peer-status-dot) {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    margin-left: auto;
+    border-radius: 999px;
   }
-  :global(.desktop-peer-menu .peer-menu-card.is-active) {
-    background: var(--selection-background);
+  :global(.desktop-peer-menu .peer-status-dot[data-status="online"]) {
+    background: hsl(var(--success));
+    box-shadow: 0 0 0 2px hsl(var(--success) / 0.18);
   }
-  :global(.desktop-peer-menu .peer-menu-card.is-active:hover),
-  :global(.desktop-peer-menu .peer-menu-card[data-highlighted].is-active) {
-    background: color-mix(in srgb, hsl(var(--primary)) 16%, hsl(var(--card)));
+  :global(.desktop-peer-menu .peer-status-dot[data-status="offline"]) {
+    border: 1.5px solid hsl(var(--muted-foreground) / 0.55);
+    background: transparent;
+  }
+  :global(.desktop-peer-menu .peer-status-dot[data-status="checking"]) {
+    background: hsl(var(--muted-foreground) / 0.45);
+    animation: peer-status-pulse 1.1s ease-in-out infinite;
+  }
+  @keyframes peer-status-pulse {
+    0%,
+    100% {
+      opacity: 0.35;
+    }
+    50% {
+      opacity: 1;
+    }
   }
   :global(.desktop-peer-menu .peer-menu-separator) {
     height: 1px;
-    margin: 8px 2px;
+    margin: 5px 2px;
     background: hsl(var(--border) / 0.7);
   }
-  :global(.desktop-peer-menu .peer-menu-add-btn) {
-    width: 100%;
-    min-height: 36px;
-    padding: 7px 12px;
-    outline: none;
+  :global(.desktop-peer-menu .peer-menu-footer) {
+    display: flex;
+    align-items: center;
+    gap: 4px;
   }
-  :global(.desktop-peer-menu .peer-menu-add-btn[data-highlighted]) {
-    filter: brightness(0.94);
+  :global(.desktop-peer-menu .peer-menu-footer-action),
+  :global(.desktop-peer-menu .peer-menu-footer-manage) {
+    min-height: 32px;
+    padding: 4px 8px;
+    gap: 6px;
+    border-radius: var(--radius-sm);
+    font-size: var(--font-size-body);
+    line-height: 1.35;
+  }
+  :global(.desktop-peer-menu .peer-menu-footer-action) {
+    flex: 1 1 auto;
+  }
+  :global(.desktop-peer-menu .peer-menu-footer-manage) {
+    flex: none;
+    color: hsl(var(--muted-foreground));
+  }
+  :global(.desktop-peer-menu .peer-menu-footer-manage:hover),
+  :global(.desktop-peer-menu .peer-menu-footer-manage[data-highlighted]) {
+    color: hsl(var(--foreground));
+  }
+  :global(.desktop-peer-menu .peer-menu-footer svg) {
+    width: 15px;
+    height: 15px;
   }
   @media (hover: none), (pointer: coarse) {
-    :global(.desktop-peer-menu .peer-menu-card) {
-      min-height: 48px;
-      padding: 8px 10px;
+    :global(.desktop-peer-menu .peer-menu-local),
+    :global(.desktop-peer-menu .peer-menu-single) {
+      min-height: 44px;
     }
-    :global(.desktop-peer-menu .peer-menu-add-btn) {
-      min-height: 40px;
+    :global(.desktop-peer-menu .peer-menu-endpoint) {
+      min-height: 38px;
+    }
+    :global(.desktop-peer-menu .peer-menu-footer-action),
+    :global(.desktop-peer-menu .peer-menu-footer-manage) {
+      min-height: 36px;
     }
   }
 </style>
