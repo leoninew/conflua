@@ -38,7 +38,12 @@ import type {
   PreferencesUpdate,
   ThemePreference,
 } from "@/services/preferencesApi";
-import { isClientRoutePath, isDesktopShell, isLocalTarget } from "@/services/remoteContext";
+import {
+  activePeerId,
+  isClientRoutePath,
+  isDesktopShell,
+  isLocalTarget,
+} from "@/services/remoteContext";
 import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import { useSessionModelsStore } from "@/stores/sessionModels";
@@ -55,8 +60,12 @@ function isClientOnlyRouteLocation(): boolean {
   return isClientRoutePath(window.location?.pathname ?? "");
 }
 
+function isDesktopPeerControl(): boolean {
+  return Boolean(activePeerId.value) && !isMobileClient();
+}
+
 function usesClientLocalAppearance(): boolean {
-  if (isDesktopShell()) {
+  if (isDesktopShell() || isDesktopPeerControl()) {
     return false;
   }
   return !isLocalTarget() || isMobileClient() || isClientOnlyRouteLocation();
@@ -76,13 +85,13 @@ function readCachedAppearance(restoreLastInstance = false): {
     if (!storage) {
       return { theme: "system", language: "system", resolvedLanguage: defaultLanguage };
     }
-    const desktopRemotePeer = isDesktopShell() && !isLocalTarget();
+    const desktopRemotePeer = isDesktopPeerControl();
     const cached = readJSON<CachedAppearance | null>(
       storage,
       desktopRemotePeer ? appCacheKey("appearance", { kind: "local" }) : appCacheKey("appearance"),
       null,
     );
-    const useClientPrefs = desktopRemotePeer || (restoreLastInstance && !isDesktopShell());
+    const useClientPrefs = !desktopRemotePeer && restoreLastInstance && !isDesktopShell();
     const clientTheme = useClientPrefs ? readClientThemePreference() : null;
     const clientLanguage = useClientPrefs ? readClientLanguagePreference() : null;
     const resolvedLanguage = clientLanguage
@@ -179,20 +188,12 @@ export const usePreferencesStore = defineStore("preferences", () => {
   );
   let generation = 0;
 
-  function apply(preferences: Preferences, localBackend = false): void {
+  function apply(preferences: Preferences, localBackend = false, appearanceOnly = false): void {
     if (localBackend) {
       language.value = preferences.language;
       resolvedLanguage.value = preferences.resolvedLanguage;
       theme.value = preferences.theme;
       writeCachedAppearance(preferences.theme, preferences.resolvedLanguage, true);
-      if (!isLocalTarget()) {
-        if (readClientLanguagePreference()) {
-          writeClientLanguagePreference(preferences.language);
-        }
-        if (readClientThemePreference()) {
-          writeClientThemePreference(preferences.theme);
-        }
-      }
       syncAndroidAppearance(preferences.theme, preferences.resolvedLanguage);
     } else if (usesClientLocalAppearance()) {
       const local = readClientAppearance();
@@ -201,15 +202,6 @@ export const usePreferencesStore = defineStore("preferences", () => {
       theme.value = local.theme;
       syncCurrentClientPreferencesToAndroid();
     } else if (!isLocalTarget()) {
-      const clientLanguage = readClientLanguagePreference();
-      const clientTheme = readClientThemePreference();
-      if (clientLanguage) {
-        language.value = clientLanguage;
-        resolvedLanguage.value = resolveLanguagePreference(clientLanguage);
-      }
-      if (clientTheme) {
-        theme.value = clientTheme;
-      }
       syncAndroidAppearance(theme.value, resolvedLanguage.value);
     } else {
       language.value = preferences.language;
@@ -217,6 +209,9 @@ export const usePreferencesStore = defineStore("preferences", () => {
       theme.value = preferences.theme;
       writeCachedAppearance(preferences.theme, preferences.resolvedLanguage);
       syncAndroidAppearance(preferences.theme, preferences.resolvedLanguage);
+    }
+    if (appearanceOnly) {
+      return;
     }
     userName.value = preferences.userName ?? "";
     if (preferences.agents) {
@@ -274,12 +269,13 @@ export const usePreferencesStore = defineStore("preferences", () => {
 
   async function saveUpdate(
     update: PreferencesUpdate,
-    options?: { local?: boolean },
+    options?: { local?: boolean; appearanceOnly?: boolean },
   ): Promise<boolean> {
     if (saving.value) {
       return false;
     }
     const local = Boolean(options?.local);
+    const appearanceOnly = Boolean(options?.appearanceOnly);
     const version = ++generation;
     loading.value = false;
     saving.value = true;
@@ -291,7 +287,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
       if (version !== generation) {
         return false;
       }
-      apply(preferences, local);
+      apply(preferences, local, appearanceOnly);
       return true;
     } catch (caught) {
       if (version !== generation) {
@@ -305,7 +301,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
           if (version !== generation) {
             return false;
           }
-          apply(confirmed, local);
+          apply(confirmed, local, appearanceOnly);
           if (
             (update.language === undefined || confirmed.language === update.language) &&
             (update.theme === undefined || confirmed.theme === update.theme) &&
@@ -339,6 +335,9 @@ export const usePreferencesStore = defineStore("preferences", () => {
     if (options?.local) {
       return saveUpdate({ language: next }, { local: true });
     }
+    if (isDesktopPeerControl() && !options?.localOnly) {
+      return saveUpdate({ language: next }, { local: true, appearanceOnly: true });
+    }
     if (options?.localOnly || usesClientLocalAppearance()) {
       const nextResolved = writeClientLanguagePreference(next);
       language.value = next;
@@ -355,6 +354,9 @@ export const usePreferencesStore = defineStore("preferences", () => {
   ): Promise<boolean> {
     if (options?.local) {
       return saveUpdate({ theme: next }, { local: true });
+    }
+    if (isDesktopPeerControl() && !options?.localOnly) {
+      return saveUpdate({ theme: next }, { local: true, appearanceOnly: true });
     }
     if (options?.localOnly || usesClientLocalAppearance()) {
       theme.value = next;
@@ -422,10 +424,12 @@ export const usePreferencesStore = defineStore("preferences", () => {
 
   function reset(): void {
     generation++;
-    const cached = readCachedAppearance();
-    language.value = cached.language;
-    resolvedLanguage.value = cached.resolvedLanguage;
-    theme.value = cached.theme;
+    if (!isDesktopPeerControl()) {
+      const cached = readCachedAppearance();
+      language.value = cached.language;
+      resolvedLanguage.value = cached.resolvedLanguage;
+      theme.value = cached.theme;
+    }
     userName.value = "";
     agents.value = cloneDefaultAgents();
     loading.value = false;

@@ -1054,4 +1054,82 @@ describe("preferences", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each([false, true])(
+    "preserves local PC language and theme across peer switches and saves theme locally (desktopShell=%s)",
+    async (desktopShell) => {
+      const entries = new Map<string, string>([
+        ["conflua:app:appearance", JSON.stringify({ theme: "light", resolvedLanguage: "zh-CN" })],
+        ["conflua:client:theme", JSON.stringify("dark")],
+        ["conflua:client:language", JSON.stringify("en")],
+      ]);
+      vi.stubGlobal("window", {
+        ...(desktopShell ? { pywebview: { api: {} } } : {}),
+        localStorage: {
+          getItem: (key: string) => entries.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            entries.set(key, value);
+          },
+          removeItem: (key: string) => {
+            entries.delete(key);
+          },
+        },
+        matchMedia: () => ({ matches: false }),
+        navigator: { language: "en-US", languages: ["en-US", "en"] },
+      });
+      try {
+        const store = usePreferencesStore();
+        vi.mocked(fetchPreferences).mockResolvedValueOnce({
+          language: "zh-CN",
+          resolvedLanguage: "zh-CN",
+          theme: "light",
+          userName: "Local Host",
+        });
+        expect(await store.load()).toBe(true);
+        expect(store.language).toBe("zh-CN");
+        expect(store.resolvedLanguage).toBe("zh-CN");
+        expect(store.theme).toBe("light");
+
+        // Switching to a remote peer resets remote workspace fields but keeps local PC language & theme
+        selectDesktopPeer(desktopPeer({ targetId: "peer-1", status: "authorized" }));
+        store.reset();
+        expect(store.language).toBe("zh-CN");
+        expect(store.resolvedLanguage).toBe("zh-CN");
+        expect(store.theme).toBe("light");
+
+        // Loading the remote peer's preferences updates remote userName only, never our language/theme
+        vi.mocked(fetchPreferences).mockResolvedValueOnce({
+          language: "en",
+          resolvedLanguage: "en",
+          theme: "dark",
+          userName: "Remote Host",
+        });
+        expect(await store.load()).toBe(true);
+        expect(store.language).toBe("zh-CN");
+        expect(store.resolvedLanguage).toBe("zh-CN");
+        expect(store.theme).toBe("light");
+        expect(store.userName).toBe("Remote Host");
+
+        // Toggling theme from the app menu saves to our local PC backend without touching remote userName
+        vi.mocked(updatePreferences).mockResolvedValueOnce({
+          language: "zh-CN",
+          resolvedLanguage: "zh-CN",
+          theme: "dark",
+          userName: "Local Host",
+        });
+        expect(await store.saveTheme("dark")).toBe(true);
+        expect(updatePreferences).toHaveBeenCalledWith({ theme: "dark" }, { local: true });
+        expect(store.theme).toBe("dark");
+        expect(store.resolvedLanguage).toBe("zh-CN");
+        expect(store.userName).toBe("Remote Host");
+        expect(JSON.parse(entries.get("conflua:app:appearance") ?? "{}")).toEqual({
+          theme: "dark",
+          resolvedLanguage: "zh-CN",
+        });
+      } finally {
+        resetRemoteContextForTest();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 });

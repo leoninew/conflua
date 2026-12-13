@@ -68,6 +68,10 @@ describe("remote instance store isolation & reset", () => {
     "resets all instance-scoped Pinia stores when switching %s targets",
     async (mode) => {
       if (mode === "peer") {
+        local.setItem(
+          appCacheKey("appearance", { kind: "local" }),
+          JSON.stringify({ theme: "dark", resolvedLanguage: "zh-CN" }),
+        );
         selectDesktopPeer(desktopPeer());
       } else {
         enableRemoteMode("pc-home-01");
@@ -116,11 +120,12 @@ describe("remote instance store isolation & reset", () => {
 
       expect(activity.unread.size).toBe(1);
       expect(panels.taskView).toBe("dag");
-      expect(prefs.theme).toBe("light");
+      expect(prefs.theme).toBe(mode === "peer" ? "dark" : "light");
+      expect(prefs.resolvedLanguage).toBe(mode === "peer" ? "zh-CN" : "en");
       expect(prefs.userName).toBe("Remote Host User");
       expect(models.entries[modelKey]?.catalog?.currentModel).toBe("gpt-5.4");
 
-      // Switch to pc-work-02 -> lifecycle hook must wipe all in-memory state and reload new instance cache
+      // Switch to pc-work-02 -> lifecycle hook must wipe all in-memory state and preserve local/client appearance
       if (mode === "peer") {
         selectDesktopPeer(undefined);
       } else {
@@ -134,8 +139,8 @@ describe("remote instance store isolation & reset", () => {
       expect(panels.collapsed).toEqual({ navigation: false, details: false });
       expect(panels.taskView).toBe("list");
       expect(prefs.userName).toBe("");
-      expect(prefs.theme).toBe(mode === "peer" ? "system" : "light");
-      expect(prefs.resolvedLanguage).toBe("en");
+      expect(prefs.theme).toBe(mode === "peer" ? "dark" : "light");
+      expect(prefs.resolvedLanguage).toBe(mode === "peer" ? "zh-CN" : "en");
       expect(models.entries).toEqual({});
     },
   );

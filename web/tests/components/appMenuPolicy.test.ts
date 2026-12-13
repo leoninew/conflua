@@ -16,6 +16,7 @@ describe("resolveAppMenuVisibility", () => {
       showQuickThemeButton: true,
       showAppearanceItem: true,
       appearanceMobileOnly: true,
+      showBackLocalItem: false,
       showSettingsItem: true,
       settingsTarget: "preferences",
       showHelpItem: true,
@@ -23,7 +24,7 @@ describe("resolveAppMenuVisibility", () => {
     });
   });
 
-  it("restricts desktop remote peer control to appearance, help, and about without PC or client settings", () => {
+  it("exposes back-to-local alongside appearance, help, and about during desktop remote peer control", () => {
     for (const isDesktopShell of [true, false]) {
       expect(
         resolveAppMenuVisibility({
@@ -38,6 +39,7 @@ describe("resolveAppMenuVisibility", () => {
         showQuickThemeButton: true,
         showAppearanceItem: true,
         appearanceMobileOnly: true,
+        showBackLocalItem: true,
         showSettingsItem: false,
         settingsTarget: null,
         showHelpItem: true,
@@ -60,6 +62,7 @@ describe("resolveAppMenuVisibility", () => {
       showQuickThemeButton: true,
       showAppearanceItem: true,
       appearanceMobileOnly: true,
+      showBackLocalItem: false,
       showSettingsItem: true,
       settingsTarget: "client-settings",
       showHelpItem: true,
@@ -79,6 +82,7 @@ describe("resolveAppMenuVisibility", () => {
       showQuickThemeButton: false,
       showAppearanceItem: true,
       appearanceMobileOnly: false,
+      showBackLocalItem: false,
       showSettingsItem: true,
       settingsTarget: "client-settings",
       showHelpItem: true,
@@ -100,6 +104,7 @@ describe("resolveAppMenuVisibility", () => {
         showQuickThemeButton: false,
         showAppearanceItem: false,
         appearanceMobileOnly: false,
+        showBackLocalItem: false,
         showSettingsItem: false,
         settingsTarget: "client-settings",
         showHelpItem: false,

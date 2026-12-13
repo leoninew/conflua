@@ -5,6 +5,7 @@ export interface AppMenuVisibility {
   showQuickThemeButton: boolean;
   showAppearanceItem: boolean;
   appearanceMobileOnly: boolean;
+  showBackLocalItem: boolean;
   showSettingsItem: boolean;
   settingsTarget: AppMenuSettingsTarget;
   showHelpItem: boolean;
@@ -26,6 +27,7 @@ export function resolveAppMenuVisibility(options: {
       showQuickThemeButton: false,
       showAppearanceItem: false,
       appearanceMobileOnly: false,
+      showBackLocalItem: false,
       showSettingsItem: false,
       settingsTarget: "client-settings",
       showHelpItem: false,
@@ -39,6 +41,7 @@ export function resolveAppMenuVisibility(options: {
       showQuickThemeButton: options.sessionReady,
       showAppearanceItem: true,
       appearanceMobileOnly: options.sessionReady,
+      showBackLocalItem: isPeerControlled,
       showSettingsItem: canOpenClientSettings,
       settingsTarget: canOpenClientSettings ? "client-settings" : null,
       showHelpItem: true,
@@ -50,6 +53,7 @@ export function resolveAppMenuVisibility(options: {
     showQuickThemeButton: options.sessionReady,
     showAppearanceItem: options.sessionReady,
     appearanceMobileOnly: true,
+    showBackLocalItem: false,
     showSettingsItem: options.sessionReady,
     settingsTarget: options.sessionReady ? "preferences" : null,
     showHelpItem: true,

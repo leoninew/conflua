@@ -63,6 +63,14 @@
               <AppIcon :name="themeIcons[preferences.theme]" />{{ t("settings.appearance") }}
             </DropdownMenuItem>
             <DropdownMenuItem
+              v-if="menuVisibility.showBackLocalItem"
+              class="room-menu-action"
+              :title="t('peers.backLocal')"
+              @select="returnToLocal"
+            >
+              <AppIcon name="arrow-left" />{{ t("settings.back") }}
+            </DropdownMenuItem>
+            <DropdownMenuItem
               v-if="menuVisibility.showSettingsItem"
               class="room-menu-action"
               :disabled="settingsDisabled"
@@ -129,6 +137,7 @@
   import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import { resolveAppMenuVisibility } from "@/components/appMenuPolicy";
+  import { useOptionalDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import { BRAND_ICON_URL, loadAppVersion } from "@/services/appMeta";
   import { useAppUpdate } from "@/services/appUpdate";
   import {
@@ -157,6 +166,7 @@
   const toasts = useToastsStore();
   const remote = useRemoteContext();
   const appUpdate = useAppUpdate();
+  const peerSwitcher = useOptionalDesktopPeerSwitcher();
   const menuTriggerLabel = computed(() =>
     appUpdate.hasUpdate.value
       ? `${t("appMenu.title")} (${t("appUpdate.badgeHint")})`
@@ -310,6 +320,11 @@
     cancelClose();
     window.removeEventListener("pywebviewready", syncDesktopShell);
   });
+
+  function returnToLocal(): void {
+    closeMenu();
+    peerSwitcher?.select();
+  }
 
   function openSettings(): void {
     closeMenu();
