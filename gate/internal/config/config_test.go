@@ -209,6 +209,9 @@ func TestConfigEnvOverridesAndSmartTrustedProxyDefault(t *testing.T) {
 	t.Setenv("CONFLUA_GATE_PUBLIC_ORIGIN", "https://conflua.example.com/")
 	t.Setenv("CONFLUA_GATE_ALLOW_HTTP", "false")
 	t.Setenv("CONFLUA_GATE_AUTO_REGISTER", "false")
+	t.Setenv("CONFLUA_GATE_MAX_INSTANCES", "256")
+	t.Setenv("CONFLUA_GATE_PORTAL_DIR", "/srv/conflua/portal")
+	t.Setenv("CONFLUA_GATE_DOCS_DIR", "/srv/conflua/docs")
 
 	cfg := config.Default()
 	if err := cfg.ApplyEnv(); err != nil {
@@ -226,6 +229,20 @@ func TestConfigEnvOverridesAndSmartTrustedProxyDefault(t *testing.T) {
 	if cfg.AutoRegister {
 		t.Fatal("expected CONFLUA_GATE_AUTO_REGISTER=false to disable auto-register")
 	}
+	if cfg.PortalDir != "/srv/conflua/portal" || cfg.DocsDir != "/srv/conflua/docs" {
+		t.Fatalf("unexpected portal/docs dir overrides: portal=%q docs=%q", cfg.PortalDir, cfg.DocsDir)
+	}
+	if cfg.MaxRegisteredInstances != 256 {
+		t.Fatalf("expected CONFLUA_GATE_MAX_INSTANCES=256, got %d", cfg.MaxRegisteredInstances)
+	}
+
+	// Invalid CONFLUA_GATE_MAX_INSTANCES must fail.
+	t.Setenv("CONFLUA_GATE_MAX_INSTANCES", "0")
+	badMaxCfg := config.Default()
+	if err := badMaxCfg.ApplyEnv(); err == nil {
+		t.Fatal("expected ApplyEnv to reject CONFLUA_GATE_MAX_INSTANCES=0")
+	}
+	t.Setenv("CONFLUA_GATE_MAX_INSTANCES", "")
 
 	// HTTP toggle mode requires no PUBLIC_ORIGIN or TLS certs.
 	t.Setenv("CONFLUA_GATE_PUBLIC_ORIGIN", "")

@@ -26,6 +26,8 @@ type Config struct {
 	ListenAddr                string        `json:"listenAddr"`
 	PublicOrigin              string        `json:"publicOrigin"`
 	StaticDir                 string        `json:"staticDir"`
+	PortalDir                 string        `json:"portalDir"`
+	DocsDir                   string        `json:"docsDir"`
 	InstancesFile             string        `json:"instancesFile"`
 	TLS                       TLSConfig     `json:"tls"`
 	TrustedProxy              bool          `json:"trustedProxy"`
@@ -54,7 +56,7 @@ func Default() Config {
 		StaticDir:                 "../web/dist",
 		InstancesFile:             "./gate-instances.json",
 		AutoRegister:              true,
-		MaxRegisteredInstances:    16,
+		MaxRegisteredInstances:    128,
 		HeartbeatInterval:         v1.HeartbeatInterval,
 		HeartbeatTimeout:          v1.HeartbeatTimeout,
 		UpstreamTimeout:           30 * time.Second,
@@ -159,11 +161,24 @@ func (c *Config) ApplyEnv() error {
 		}
 		c.AutoRegister = val
 	}
+	if raw, ok := os.LookupEnv("CONFLUA_GATE_MAX_INSTANCES"); ok && strings.TrimSpace(raw) != "" {
+		val, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || val <= 0 {
+			return fmt.Errorf("invalid CONFLUA_GATE_MAX_INSTANCES value %q: must be a positive integer", raw)
+		}
+		c.MaxRegisteredInstances = val
+	}
 	if raw, ok := os.LookupEnv("CONFLUA_GATE_TLS_CERT"); ok && strings.TrimSpace(raw) != "" {
 		c.TLS.CertFile = strings.TrimSpace(raw)
 	}
 	if raw, ok := os.LookupEnv("CONFLUA_GATE_TLS_KEY"); ok && strings.TrimSpace(raw) != "" {
 		c.TLS.KeyFile = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("CONFLUA_GATE_PORTAL_DIR"); ok && strings.TrimSpace(raw) != "" {
+		c.PortalDir = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("CONFLUA_GATE_DOCS_DIR"); ok && strings.TrimSpace(raw) != "" {
+		c.DocsDir = strings.TrimSpace(raw)
 	}
 	return nil
 }

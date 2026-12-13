@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Conflua — 多 PC 互联、全端覆盖的 Agent Team 工作台</title>
+    <meta
+      name="description"
+      content="把跑在单台或多台电脑上的 Codex、Antigravity、Grok Build 和 Claude Code 拉进同一个工作台协作。支持 Windows、macOS、Android 与手机浏览器远程接管。"
+    />
+    <meta name="theme-color" content="#f5f7fb" />
+    <link rel="canonical" href="https://conflua.preflite.cn/" />
+    <link rel="alternate" hreflang="zh-CN" href="https://conflua.preflite.cn/" />
+    <link rel="alternate" hreflang="en" href="https://conflua.preflite.cn/en/" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/static/favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Conflua — 多 PC 互联的 Agent Team 工作台" />
+    <meta
+      property="og:description"
+      content="在桌面端、Android App 或浏览器里统一调度多台电脑上的 Codex、Antigravity、Grok Build 与 Claude Code。"
+    />
+    <meta property="og:url" content="https://conflua.preflite.cn/" />
+    <meta property="og:image" content="https://conflua.preflite.cn/portal/images/portal-hero-zh.png" />
+    <script>
+      (() => {
+        try {
+          const saved = window.localStorage.getItem("conflua:portal:theme");
+          const dark =
+            saved === "dark" ||
+            (saved !== "light" &&
+              typeof window.matchMedia === "function" &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          const root = document.documentElement;
+          root.classList.toggle("dark", dark);
+          root.dataset.theme = dark ? "dark" : "light";
+          root.style.colorScheme = dark ? "dark" : "light";
+          const meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", dark ? "#0f1217" : "#f5f7fb");
+        } catch {}
+      })();
+    </script>
+    <link rel="stylesheet" href="/portal/portal.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">跳到正文</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="/">
+          <img class="brand-mark" src="/portal/images/conflua.png" alt="" width="28" height="28" />
+          <span>Conflua</span>
+        </a>
+
+        <nav class="header-nav" aria-label="主导航">
+          <a href="#capabilities">核心能力</a>
+          <a href="#architecture">架构与安全</a>
+          <a href="#quickstart">快速开始</a>
+          <a href="/docs/">使用手册</a>
+          <a href="https://github.com/leoninew/conflua" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+
+        <div class="header-actions">
+          <a class="utility-btn" href="/en/" lang="en" aria-label="Switch to English">EN</a>
+          <button
+            id="theme-toggle"
+            type="button"
+            class="utility-btn icon-btn"
+            aria-label="切换浅色或深色外观"
+            title="切换外观"
+          >
+            <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+            <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2" />
+              <path d="M12 20v2" />
+              <path d="m4.93 4.93 1.41 1.41" />
+              <path d="m17.66 17.66 1.41 1.41" />
+              <path d="M2 12h2" />
+              <path d="M20 12h2" />
+              <path d="m6.34 17.66-1.41 1.41" />
+              <path d="m19.07 4.93-1.41 1.41" />
+            </svg>
+          </button>
+          <a class="btn btn-primary btn-sm" href="/connections">打开控制台</a>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <div class="container">
+          <div class="hero-copy">
+            <h1>把多台电脑上的智能体，拉进同一个工作台协作</h1>
+            <p class="hero-lead">
+              Conflua 将 Codex、Antigravity、Grok Build 和 Claude Code 汇聚在同一频道里分工协作。代码和会话始终留在你自己的开发机本地，你可以通过 Windows、macOS、Android App 或手机浏览器随时切机器、分任务、看终端、接管进度。
+            </p>
+            <div class="hero-actions">
+              <a class="btn btn-primary" href="/connections">打开 Web 控制台</a>
+              <a
+                class="btn btn-secondary"
+                href="https://github.com/leoninew/conflua/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+              >下载桌面端与 Android</a>
+              <a class="btn btn-ghost" href="/docs/">阅读使用手册</a>
+            </div>
+            <p class="hero-meta">开源软件（Apache-2.0），支持 Windows、macOS、Android 与自建 Go Gate 公网中继。</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="stage-section" aria-label="真实界面展示">
+        <div class="container">
+          <div class="stage-shell" data-tab-group>
+            <div class="stage-bar">
+              <div class="stage-tabs" role="tablist" aria-label="界面视图切换">
+                <button
+                  id="tab-workspace"
+                  type="button"
+                  class="stage-tab"
+                  role="tab"
+                  aria-selected="true"
+                  aria-controls="panel-workspace"
+                  tabindex="0"
+                >多智能体频道</button>
+                <button
+                  id="tab-dag"
+                  type="button"
+                  class="stage-tab"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="panel-dag"
+                  tabindex="-1"
+                >任务依赖图</button>
+              </div>
+              <span class="stage-hint">点击截图可放大查看</span>
+            </div>
+
+            <div class="stage-viewport">
+              <div id="panel-workspace" class="stage-panel" role="tabpanel" aria-labelledby="tab-workspace">
+                <figure class="stage-figure">
+                  <button
+                    type="button"
+                    class="zoom-trigger zoom-trigger--hero"
+                    data-caption="多智能体频道：Codex、Antigravity、Grok Build 与 Claude Code 同频道分工，右侧同步查看消息详情与投递回执，手机端通过 Gate 实时审批与回复。"
+                  >
+                    <img
+                      src="/portal/images/portal-hero-zh.png"
+                      alt="Conflua 多智能体协作频道、消息详情与手机端联动总览"
+                    />
+                  </button>
+                  <figcaption class="stage-caption">
+                    <span>多类智能体同频道分工交接、实时查看投递回执，并与多 PC 及手机端无缝联动。</span>
+                    <a href="/docs/collaboration/messages-terminal.html">了解频道协作与队列</a>
+                  </figcaption>
+                </figure>
+              </div>
+
+              <div id="panel-dag" class="stage-panel" role="tabpanel" aria-labelledby="tab-dag" hidden>
+                <figure class="stage-figure">
+                  <button
+                    type="button"
+                    class="zoom-trigger zoom-trigger--hero"
+                    data-caption="频道任务与依赖图：把复杂需求拆成有序子任务，同时支持分组 DAG 视图、任务列表耗时统计与右侧任务详情面板。"
+                  >
+                    <img
+                      src="/portal/images/portal-dag-zh.png"
+                      alt="Conflua 频道任务依赖图、任务列表与任务详情总览"
+                      decoding="async"
+                    />
+                  </button>
+                  <figcaption class="stage-caption">
+                    <span>用内置任务板和 DAG 依赖图拆解需求，搭配 /lead 和 /specflow 让成员有序推进。</span>
+                    <a href="/docs/collaboration/tasks.html">了解频道任务</a>
+                  </figcaption>
+                </figure>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="capabilities" class="section">
+        <div class="container">
+          <div class="section-header">
+            <h2>不是再开几个终端窗口，而是给智能体建一间协作室</h2>
+            <p>每个设计都围绕真实开发现场：多模型混编、多仓库隔离、跨机器调度与手机随时接管。</p>
+          </div>
+
+          <div class="editorial-list">
+            <article class="editorial-row">
+              <h3>四类智能体同频道协作</h3>
+              <div class="editorial-row-body">
+                <p>
+                  在同一频道按职责配置多个成员，支持按成员或分组定向投递、排队防冲突、独立 Worktree 隔离改动以及消息自动朗读。用 <code>/lead</code> 或 <code>/specflow</code> 可以让主责成员自动拆任务、派工并汇总审查。
+                </p>
+                <div class="runtime-tags" aria-label="支持的智能体">
+                  <span class="runtime-tag">Codex</span>
+                  <span class="runtime-tag">Antigravity</span>
+                  <span class="runtime-tag">Grok Build</span>
+                  <span class="runtime-tag">Claude Code</span>
+                </div>
+                <a class="inline-link" href="/docs/collaboration/skills-workflows.html">查看团队统筹用法</a>
+              </div>
+            </article>
+
+            <article class="editorial-row">
+              <h3>多台电脑互联，代码不离开本机</h3>
+              <div class="editorial-row-body">
+                <p>
+                  每台电脑各自运行自己的 Conflua 实例、仓库与 CLI 会话。通过局域网直连或公网 Go Gate 反向隧道互联后，你可以在任意一台已授权的桌面端顶部菜单直接切换目标开发机，像操作本机一样指挥远端团队。
+                </p>
+                <a class="inline-link" href="/docs/multi-device/multi-pc.html">阅读多 PC 互联指南</a>
+              </div>
+            </article>
+
+            <article class="editorial-row">
+              <h3>手机端与 Web 浏览器随时接管</h3>
+              <div class="editorial-row-body">
+                <p>
+                  提供 Android 原生客户端与可直接添加到主屏的 PWA 网页版。无论在家连局域网，还是外出走 <code>conflua.preflite.cn</code> 或自建网关，打开就能看到所有开发机的最新回复，发图、批示、中断卡住的轮次都在手机上完成。
+                </p>
+                <a class="inline-link" href="/docs/multi-device/mobile.html">查看 Android 与 PWA 指南</a>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="architecture" class="section">
+        <div class="container">
+          <div class="arch-grid">
+            <div>
+              <div class="section-header">
+                <h2>零端口暴露的反向隧道与显式配对</h2>
+                <p>
+                  公网中继只做加密转发，不存你的源码、聊天记录和模型密钥。任何新设备都必须在目标电脑上当面核对确认码后才能接入。
+                </p>
+              </div>
+
+              <ul class="arch-points">
+                <li>
+                  <strong>PC 主动外连，无需公网 IP</strong>
+                  开发机通过出站 WebSocket（<code>/tunnel/v1</code>）连向 Go Gate，公司内网与家庭宽带都无需做端口映射。
+                </li>
+                <li>
+                  <strong>6 位确认码显式批准</strong>
+                  手机或另一台电脑扫码申请接入时，目标开发机会弹出配对请求，随时可一键撤销单个设备的访问授权。
+                </li>
+                <li>
+                  <strong>既可直连本中继，也可自建私有 Gate</strong>
+                  Go Gate 编译为单一静态二进制并附带 Docker 镜像，几分钟就能部署到自己的云主机。
+                </li>
+              </ul>
+
+              <a class="inline-link" href="/docs/multi-device/self-host-gate.html">查看自建 Go Gate 手册</a>
+            </div>
+
+            <div class="arch-card" data-tab-group>
+              <div class="arch-tabs" role="tablist" aria-label="架构图示切换">
+                <button
+                  id="tab-arch-overview"
+                  type="button"
+                  class="stage-tab"
+                  role="tab"
+                  aria-selected="true"
+                  aria-controls="panel-arch-overview"
+                  tabindex="0"
+                >全景架构</button>
+                <button
+                  id="tab-arch-pairing"
+                  type="button"
+                  class="stage-tab"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="panel-arch-pairing"
+                  tabindex="-1"
+                >设备配对流程</button>
+              </div>
+
+              <div id="panel-arch-overview" class="arch-panel" role="tabpanel" aria-labelledby="tab-arch-overview">
+                <button
+                  type="button"
+                  class="zoom-trigger"
+                  data-caption="Conflua 全景架构：多台开发机本地运行智能体，通过局域网或 Go Gate 中继连接桌面端、Android App 与浏览器。"
+                >
+                  <img
+                    src="/portal/images/conflua-architecture.png"
+                    alt="Conflua 全景架构图"
+                    decoding="async"
+                  />
+                </button>
+              </div>
+
+              <div id="panel-arch-pairing" class="arch-panel" role="tabpanel" aria-labelledby="tab-arch-pairing" hidden>
+                <button
+                  type="button"
+                  class="zoom-trigger"
+                  data-caption="安全配对流程：远端浏览器或手机发起请求，目标电脑核对 6 位确认码批准后才签发按设备隔离的授权凭证。"
+                >
+                  <img
+                    src="/portal/images/conflua-pairing-flow-zh.png"
+                    alt="Conflua 远端设备安全配对流程图"
+                    decoding="async"
+                  />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="quickstart" class="section">
+        <div class="container">
+          <div class="section-header">
+            <h2>三步跑通你的第一个 Agent Team</h2>
+            <p>先在一台电脑上建好团队，需要外出或连多台主机时再打开远端接入。</p>
+          </div>
+
+          <div class="steps-grid">
+            <div class="step-item">
+              <span class="step-num">01</span>
+              <h3>安装桌面端或 Android App</h3>
+              <p>从 GitHub Releases 下载 Windows / macOS 桌面包或 Android APK；桌面端启动会自动同步 Conflua CLI 与智能体插件。</p>
+              <div class="step-links">
+                <a href="https://github.com/leoninew/conflua/releases/latest" target="_blank" rel="noopener noreferrer">前往下载页</a>
+                <a href="/docs/getting-started/install.html">安装说明</a>
+              </div>
+            </div>
+
+            <div class="step-item">
+              <span class="step-num">02</span>
+              <h3>建项目、拉成员、下发协作目标</h3>
+              <p>选择代码目录创建项目，把已登录的 Codex、Antigravity、Grok Build 或 Claude Code 拉进频道，输入目标即可协作。</p>
+              <div class="step-links">
+                <a href="/docs/guide/quickstart.html">5 分钟快速上手</a>
+              </div>
+            </div>
+
+            <div class="step-item">
+              <span class="step-num">03</span>
+              <h3>配对手机或其他电脑</h3>
+              <p>在桌面端「设置 → 远端接入」开启公网中继或局域网访问，扫码或打开本站点控制台即可管理已授权主机。</p>
+              <div class="step-links">
+                <a href="/connections">进入 Web 控制台</a>
+                <a href="/docs/multi-device/networking-security.html">组网与安全</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div>
+          <a class="brand" href="/">
+            <img class="brand-mark" src="/portal/images/conflua.png" alt="" width="24" height="24" />
+            <span>Conflua</span>
+          </a>
+        </div>
+
+        <nav class="footer-links" aria-label="页脚链接">
+          <a href="/connections">Web 控制台</a>
+          <a href="/docs/">中文手册</a>
+          <a href="/docs/en/">English Docs</a>
+          <a href="/en/">English Portal</a>
+          <a href="https://github.com/leoninew/conflua/releases/latest" target="_blank" rel="noopener noreferrer">下载客户端</a>
+          <a href="https://github.com/leoninew/conflua" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+      </div>
+    </footer>
+
+    <div id="portal-lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="图片放大预览" hidden>
+      <div class="lightbox-inner">
+        <button id="lightbox-close" type="button" class="lightbox-close">关闭 (Esc)</button>
+        <img id="lightbox-img" class="lightbox-img" src="" alt="" />
+        <p id="lightbox-caption" class="lightbox-caption"></p>
+      </div>
+    </div>
+
+    <script src="/portal/portal.js" defer></script>
+  </body>
+</html>

@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /gate/
+Disallow: /tunnel/
+Disallow: /remote
+Disallow: /connections
+Disallow: /client-settings
+
+Sitemap: https://conflua.preflite.cn/sitemap.xml

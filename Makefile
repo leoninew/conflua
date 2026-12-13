@@ -13,7 +13,7 @@ RUFF_FORMAT_ARGS := $(if $(filter 1,$(fix)),.,--check .)
 WEB_LINT_SCRIPT := $(if $(filter 1,$(fix)),lint:fix,lint)
 WEB_FORMAT_SCRIPT := $(if $(filter 1,$(fix)),format:write,format)
 
-.PHONY: help deps install skill check test web doc desktop binary migrate webapi gate-test gate-build android-deps android-sync android-test android-build android-install
+.PHONY: help deps install skill check test web doc desktop binary migrate webapi gate-test gate-build portal-build android-deps android-sync android-test android-build android-install
 
 help:
 	@printf "Available targets:\n"
@@ -30,6 +30,7 @@ help:
 	@printf "  make webapi           Start the FastAPI development server on port 9081\n"
 	@printf "  make gate-test        Run Go race tests and go vet for the public Gate proxy\n"
 	@printf "  make gate-build       Build the standalone Gate binary into build/\n"
+	@printf "  make portal-build     Build the bilingual static Gate portal into portal/dist/\n"
 	@printf "  make android-deps     Install locked Capacitor Android dependencies\n"
 	@printf "  make android-sync     Sync mobile assets and Capacitor Android plugins\n"
 	@printf "  make android-test     Run Android unit tests\n"
@@ -96,6 +97,9 @@ gate-test:
 gate-build:
 	mkdir -p build
 	cd gate && go build -o ../build/gate$(GATE_BIN_EXT) ./cmd/gate
+
+portal-build:
+	node portal/scripts/build.mjs
 
 ifeq ($(OS),Windows_NT)
   ifeq ($(origin ANDROID_JAVA_HOME),undefined)

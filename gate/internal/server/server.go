@@ -29,7 +29,11 @@ func New(cfg config.Config, store *config.InstanceStore) (*Gate, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	staticHandler, err := static.NewHandler(cfg.StaticDir)
+	staticHandler, err := static.NewHandlerWithOptions(static.Options{
+		StaticDir: cfg.StaticDir,
+		PortalDir: cfg.PortalDir,
+		DocsDir:   cfg.DocsDir,
+	})
 	if err != nil {
 		return nil, err
 	}

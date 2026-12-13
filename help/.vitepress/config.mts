@@ -92,8 +92,17 @@ const enSidebar = [
   },
 ]
 
+function resolveVitePressBase(): string {
+  const raw = (process.env.VITEPRESS_BASE || '/conflua/').trim()
+  if (!raw || raw === '/') {
+    return '/'
+  }
+  const withLeading = raw.startsWith('/') ? raw : `/${raw}`
+  return withLeading.endsWith('/') ? withLeading : `${withLeading}/`
+}
+
 export default defineConfig({
-  base: '/conflua/',
+  base: resolveVitePressBase(),
   srcDir: 'content',
   cleanUrls: false,
   ignoreDeadLinks: false,

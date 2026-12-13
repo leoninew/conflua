@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Conflua — Multi-PC, Cross-Platform Agent Team Workspace</title>
+    <meta
+      name="description"
+      content="Coordinate Codex, Antigravity, Grok Build, and Claude Code across one or many PCs from a unified workspace. Control every machine from Windows, macOS, Android, or mobile browsers."
+    />
+    <meta name="theme-color" content="#f5f7fb" />
+    <link rel="canonical" href="https://conflua.preflite.cn/en/" />
+    <link rel="alternate" hreflang="en" href="https://conflua.preflite.cn/en/" />
+    <link rel="alternate" hreflang="zh-CN" href="https://conflua.preflite.cn/" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/static/favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Conflua — Multi-PC Agent Team Workspace" />
+    <meta
+      property="og:description"
+      content="Bring Codex, Antigravity, Grok Build, and Claude Code on one or more computers into a shared workspace with desktop, Android, and browser control."
+    />
+    <meta property="og:url" content="https://conflua.preflite.cn/en/" />
+    <meta property="og:image" content="https://conflua.preflite.cn/portal/images/portal-hero-en.png" />
+    <script>
+      (() => {
+        try {
+          const saved = window.localStorage.getItem("conflua:portal:theme");
+          const dark =
+            saved === "dark" ||
+            (saved !== "light" &&
+              typeof window.matchMedia === "function" &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          const root = document.documentElement;
+          root.classList.toggle("dark", dark);
+          root.dataset.theme = dark ? "dark" : "light";
+          root.style.colorScheme = dark ? "dark" : "light";
+          const meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", dark ? "#0f1217" : "#f5f7fb");
+        } catch {}
+      })();
+    </script>
+    <link rel="stylesheet" href="/portal/portal.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="/en/">
+          <img class="brand-mark" src="/portal/images/conflua.png" alt="" width="28" height="28" />
+          <span>Conflua</span>
+        </a>
+
+        <nav class="header-nav" aria-label="Primary navigation">
+          <a href="#capabilities">Capabilities</a>
+          <a href="#architecture">Architecture</a>
+          <a href="#quickstart">Quick Start</a>
+          <a href="/docs/en/">Docs</a>
+          <a href="https://github.com/leoninew/conflua" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+
+        <div class="header-actions">
+          <a class="utility-btn" href="/" lang="zh-CN" aria-label="切换到简体中文">中文</a>
+          <button
+            id="theme-toggle"
+            type="button"
+            class="utility-btn icon-btn"
+            aria-label="Toggle light or dark theme"
+            title="Toggle theme"
+          >
+            <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+            <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2" />
+              <path d="M12 20v2" />
+              <path d="m4.93 4.93 1.41 1.41" />
+              <path d="m17.66 17.66 1.41 1.41" />
+              <path d="M2 12h2" />
+              <path d="M20 12h2" />
+              <path d="m6.34 17.66-1.41 1.41" />
+              <path d="m19.07 4.93-1.41 1.41" />
+            </svg>
+          </button>
+          <a class="btn btn-primary btn-sm" href="/connections">Open Console</a>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <div class="container">
+          <div class="hero-copy">
+            <h1>Run coding agents across multiple PCs from one workspace</h1>
+            <p class="hero-lead">
+              Conflua brings Codex, Antigravity, Grok Build, and Claude Code into shared project channels. Each machine keeps its own repositories and sessions locally while you switch hosts, assign tasks, watch live terminals, and steer progress from Windows, macOS, Android, or any mobile browser.
+            </p>
+            <div class="hero-actions">
+              <a class="btn btn-primary" href="/connections">Open Web Console</a>
+              <a
+                class="btn btn-secondary"
+                href="https://github.com/leoninew/conflua/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+              >Download Desktop &amp; Android</a>
+              <a class="btn btn-ghost" href="/docs/en/">Read the Docs</a>
+            </div>
+            <p class="hero-meta">Open source under Apache-2.0. Runs on Windows, macOS, Android, and self-hosted Go Gate.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="stage-section" aria-label="Product screenshots">
+        <div class="container">
+          <div class="stage-shell" data-tab-group>
+            <div class="stage-bar">
+              <div class="stage-tabs" role="tablist" aria-label="Workspace views">
+                <button
+                  id="tab-workspace"
+                  type="button"
+                  class="stage-tab"
+                  role="tab"
+                  aria-selected="true"
+                  aria-controls="panel-workspace"
+                  tabindex="0"
+                >Agent Team Channel</button>
+                <button
+                  id="tab-dag"
+                  type="button"
+                  class="stage-tab"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="panel-dag"
+                  tabindex="-1"
+                >Task DAG</button>
+              </div>
+              <span class="stage-hint">Click any screenshot to inspect full size</span>
+            </div>
+
+            <div class="stage-viewport">
+              <div id="panel-workspace" class="stage-panel" role="tabpanel" aria-labelledby="tab-workspace">
+                <figure class="stage-figure">
+                  <button
+                    type="button"
+                    class="zoom-trigger zoom-trigger--hero"
+                    data-caption="Agent Team channel: Codex, Antigravity, Grok Build, and Claude Code collaborate in one channel with message details, delivery receipts, and a synced Android companion over Go Gate."
+                  >
+                    <img
+                      src="/portal/images/portal-hero-en.png"
+                      alt="Conflua multi-agent channel workspace with message details and synced mobile companion"
+                    />
+                  </button>
+                  <figcaption class="stage-caption">
+                    <span>Coordinate mixed agent runtimes in one channel with delivery receipts, multi-PC switching, and live mobile sync.</span>
+                    <a href="/docs/en/collaboration/messages-terminal.html">Messages &amp; Queue guide</a>
+                  </figcaption>
+                </figure>
+              </div>
+
+              <div id="panel-dag" class="stage-panel" role="tabpanel" aria-labelledby="tab-dag" hidden>
+                <figure class="stage-figure">
+                  <button
+                    type="button"
+                    class="zoom-trigger zoom-trigger--hero"
+                    data-caption="Channel tasks & DAG: combine grouped dependency graphs, structured task lists with elapsed time, and right-side task details."
+                  >
+                    <img
+                      src="/portal/images/portal-dag-en.png"
+                      alt="Conflua channel task DAG, task list, and task details workspace"
+                      decoding="async"
+                    />
+                  </button>
+                  <figcaption class="stage-caption">
+                    <span>Break work into structured task dependencies and let /lead or /specflow keep handoffs organized.</span>
+                    <a href="/docs/en/collaboration/tasks.html">Channel Tasks guide</a>
+                  </figcaption>
+                </figure>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="capabilities" class="section">
+        <div class="container">
+          <div class="section-header">
+            <h2>One collaboration room instead of scattered terminal tabs</h2>
+            <p>Built for real multi-agent development: mixed runtimes, worktree isolation, multi-host control, and mobile follow-ups.</p>
+          </div>
+
+          <div class="editorial-list">
+            <article class="editorial-row">
+              <h3>Four agent runtimes in one channel</h3>
+              <div class="editorial-row-body">
+                <p>
+                  Assign distinct roles inside a shared channel with explicit mentions, ordered delivery queues, isolated Git worktrees, and optional read-aloud updates. Use <code>/lead</code> or <code>/specflow</code> to have one member break down work, delegate, and verify diffs.
+                </p>
+                <div class="runtime-tags" aria-label="Supported agent runtimes">
+                  <span class="runtime-tag">Codex</span>
+                  <span class="runtime-tag">Antigravity</span>
+                  <span class="runtime-tag">Grok Build</span>
+                  <span class="runtime-tag">Claude Code</span>
+                </div>
+                <a class="inline-link" href="/docs/en/collaboration/skills-workflows.html">Orchestrating with /lead &amp; /specflow</a>
+              </div>
+            </article>
+
+            <article class="editorial-row">
+              <h3>Connect multiple PCs while code stays local</h3>
+              <div class="editorial-row-body">
+                <p>
+                  Every computer runs its own Conflua instance, repositories, and CLI credentials. Pair workstations over LAN or a Go Gate relay, then switch between local and remote hosts from the top bar without syncing source trees to the cloud.
+                </p>
+                <a class="inline-link" href="/docs/en/multi-device/multi-pc.html">Multi-PC Interconnection guide</a>
+              </div>
+            </article>
+
+            <article class="editorial-row">
+              <h3>Take over from Android or any browser</h3>
+              <div class="editorial-row-body">
+                <p>
+                  Use the native Android app or install the web client as a PWA. Whether you connect directly on Wi-Fi or remotely through <code>conflua.preflite.cn</code> or your own relay, every paired host stays one tap away.
+                </p>
+                <a class="inline-link" href="/docs/en/multi-device/mobile.html">Android &amp; PWA guide</a>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="architecture" class="section">
+        <div class="container">
+          <div class="arch-grid">
+            <div>
+              <div class="section-header">
+                <h2>Outbound tunnels and explicit device pairing</h2>
+                <p>
+                  Go Gate forwards traffic only after explicit approval. Your source code, room database, and model keys remain on your own machines.
+                </p>
+              </div>
+
+              <ul class="arch-points">
+                <li>
+                  <strong>Zero open inbound ports</strong>
+                  Each PC dials out over WebSocket (<code>/tunnel/v1</code>) to Go Gate, working behind office NAT and home routers without port forwarding.
+                </li>
+                <li>
+                  <strong>Six-digit confirmation on the host</strong>
+                  New browsers, phones, or peer PCs must be approved with a matching confirmation code on the target computer, and grants can be revoked individually at any time.
+                </li>
+                <li>
+                  <strong>Use this relay or self-host your own</strong>
+                  Go Gate compiles to a single static binary with a ready-to-run Docker image when you want your own private domain.
+                </li>
+              </ul>
+
+              <a class="inline-link" href="/docs/en/multi-device/self-host-gate.html">Self-Hosting Go Gate guide</a>
+            </div>
+
+            <div class="arch-card" data-tab-group>
+              <div class="arch-tabs" role="tablist" aria-label="Architecture diagrams">
+                <button
+                  id="tab-arch-overview"
+                  type="button"
+                  class="stage-tab"
+                  role="tab"
+                  aria-selected="true"
+                  aria-controls="panel-arch-overview"
+                  tabindex="0"
+                >Panorama Architecture</button>
+                <button
+                  id="tab-arch-pairing"
+                  type="button"
+                  class="stage-tab"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="panel-arch-pairing"
+                  tabindex="-1"
+                >Device Pairing Flow</button>
+              </div>
+
+              <div id="panel-arch-overview" class="arch-panel" role="tabpanel" aria-labelledby="tab-arch-overview">
+                <button
+                  type="button"
+                  class="zoom-trigger"
+                  data-caption="Conflua architecture: local PCs run agents and connect via LAN or Go Gate relay to desktop clients, Android, and browsers."
+                >
+                  <img
+                    src="/portal/images/conflua-architecture-en.png"
+                    alt="Conflua panorama architecture diagram"
+                    decoding="async"
+                  />
+                </button>
+              </div>
+
+              <div id="panel-arch-pairing" class="arch-panel" role="tabpanel" aria-labelledby="tab-arch-pairing" hidden>
+                <button
+                  type="button"
+                  class="zoom-trigger"
+                  data-caption="Device pairing flow: a remote client requests access and receives a per-device grant only after the host confirms the six-digit code."
+                >
+                  <img
+                    src="/portal/images/conflua-pairing-flow-en.png"
+                    alt="Conflua remote device pairing security flow"
+                    decoding="async"
+                  />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="quickstart" class="section">
+        <div class="container">
+          <div class="section-header">
+            <h2>Start your first Agent Team in three steps</h2>
+            <p>Begin on one machine, then link extra PCs or your phone whenever you need remote access.</p>
+          </div>
+
+          <div class="steps-grid">
+            <div class="step-item">
+              <span class="step-num">01</span>
+              <h3>Install desktop or Android</h3>
+              <p>Download the Windows or macOS desktop archive and Android APK from GitHub Releases. First launch syncs the Conflua CLI and agent plugin automatically.</p>
+              <div class="step-links">
+                <a href="https://github.com/leoninew/conflua/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
+                <a href="/docs/en/getting-started/install.html">Install guide</a>
+              </div>
+            </div>
+
+            <div class="step-item">
+              <span class="step-num">02</span>
+              <h3>Create a project and add agents</h3>
+              <p>Point Conflua at a repository, add your signed-in Codex, Antigravity, Grok Build, or Claude Code members, and describe the goal.</p>
+              <div class="step-links">
+                <a href="/docs/en/guide/quickstart.html">5-Minute Quick Start</a>
+              </div>
+            </div>
+
+            <div class="step-item">
+              <span class="step-num">03</span>
+              <h3>Pair your phone or peer PCs</h3>
+              <p>Enable LAN or Gate access under Settings, scan the QR code, or open the Web Console here to manage paired machines.</p>
+              <div class="step-links">
+                <a href="/connections">Open Web Console</a>
+                <a href="/docs/en/multi-device/networking-security.html">Networking &amp; Security</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div>
+          <a class="brand" href="/en/">
+            <img class="brand-mark" src="/portal/images/conflua.png" alt="" width="24" height="24" />
+            <span>Conflua</span>
+          </a>
+        </div>
+
+        <nav class="footer-links" aria-label="Footer navigation">
+          <a href="/connections">Web Console</a>
+          <a href="/docs/en/">English Docs</a>
+          <a href="/docs/">中文手册</a>
+          <a href="/">中文门户</a>
+          <a href="https://github.com/leoninew/conflua/releases/latest" target="_blank" rel="noopener noreferrer">Downloads</a>
+          <a href="https://github.com/leoninew/conflua" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+      </div>
+    </footer>
+
+    <div id="portal-lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Image preview" hidden>
+      <div class="lightbox-inner">
+        <button id="lightbox-close" type="button" class="lightbox-close">Close (Esc)</button>
+        <img id="lightbox-img" class="lightbox-img" src="" alt="" />
+        <p id="lightbox-caption" class="lightbox-caption"></p>
+      </div>
+    </div>
+
+    <script src="/portal/portal.js" defer></script>
+  </body>
+</html>

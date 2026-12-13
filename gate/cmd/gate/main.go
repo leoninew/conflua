@@ -55,12 +55,15 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	listenAddr := fs.String("listen", "", "Listen address (e.g. :8443)")
 	publicOrigin := fs.String("public-origin", "", "Public origin (e.g. https://conflua.example.com)")
 	staticDir := fs.String("static-dir", "", "Path to built web/dist directory")
+	portalDir := fs.String("portal-dir", "", "Optional path to built portal/dist directory")
+	docsDir := fs.String("docs-dir", "", "Optional path to built help/.vitepress/dist directory served under /docs/")
 	instancesFile := fs.String("instances-file", "", "Path to hashed instances JSON store")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file path")
 	tlsKey := fs.String("tls-key", "", "TLS private key file path")
 	trustedProxy := fs.Bool("trusted-proxy", false, "Run behind a TLS-terminating trusted reverse proxy")
 	allowInsecureHTTP := fs.Bool("allow-insecure-http", false, "Allow plain HTTP for local testing")
 	autoRegister := fs.Bool("auto-register", true, "Auto-register new PC instances on first connect (TOFU)")
+	maxInstances := fs.Int("max-instances", 0, "Maximum registered PC instances (default 128)")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -88,6 +91,10 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 			cfg.PublicOrigin = *publicOrigin
 		case "static-dir":
 			cfg.StaticDir = *staticDir
+		case "portal-dir":
+			cfg.PortalDir = *portalDir
+		case "docs-dir":
+			cfg.DocsDir = *docsDir
 		case "instances-file":
 			cfg.InstancesFile = *instancesFile
 		case "tls-cert":
@@ -100,6 +107,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 			cfg.AllowInsecureHTTP = *allowInsecureHTTP
 		case "auto-register":
 			cfg.AutoRegister = *autoRegister
+		case "max-instances":
+			cfg.MaxRegisteredInstances = *maxInstances
 		}
 	})
 
@@ -141,6 +150,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		"instancesCount", len(store.List()),
 		"instancesFile", cfg.InstancesFile,
 		"staticDir", cfg.StaticDir,
+		"portalDir", cfg.PortalDir,
+		"docsDir", cfg.DocsDir,
 	)
 	if err := g.ListenAndServe(ctx); err != nil {
 		slog.Error("conflua gate stopped with error", "err", err)
