@@ -6,10 +6,13 @@ from conflua.application.dto.messages import CreateMessage, MessagePage, Message
 from conflua.domain.rooms.models import Message
 from conflua.domain.rooms.text import NulFreeText
 from conflua.interfaces.http.message_output import MessageOutputDependency
-from conflua.interfaces.http.persistence import RequestRoomIdDependency
+from conflua.interfaces.http.persistence import (
+    RequestManagementRoomIdDependency,
+    RequestRoomIdDependency,
+)
 from conflua.interfaces.http.rooms.dependencies import (
+    ManagementRoomQueriesDependency,
     MessageServiceDependency,
-    RoomQueriesDependency,
 )
 
 router = APIRouter(prefix="/channel/{channel_id}", tags=["message"])
@@ -17,8 +20,8 @@ router = APIRouter(prefix="/channel/{channel_id}", tags=["message"])
 
 @router.get("/message")
 def list_messages(
-    room_id: RequestRoomIdDependency,
-    queries: RoomQueriesDependency,
+    room_id: RequestManagementRoomIdDependency,
+    queries: ManagementRoomQueriesDependency,
     output: MessageOutputDependency,
     member_id: Annotated[str | None, Query()] = None,
     keyword: Annotated[NulFreeText | None, Query(max_length=200)] = None,
@@ -48,8 +51,8 @@ def create_message(
 @router.post("/message/updates")
 def get_message_updates(
     request: MessageUpdatesQuery,
-    room_id: RequestRoomIdDependency,
-    queries: RoomQueriesDependency,
+    room_id: RequestManagementRoomIdDependency,
+    queries: ManagementRoomQueriesDependency,
     output: MessageOutputDependency,
 ) -> list[Message]:
     return [
@@ -60,8 +63,8 @@ def get_message_updates(
 @router.get("/message/by-seq/{seq}")
 def get_message_by_seq(
     seq: Annotated[int, Path(ge=1)],
-    room_id: RequestRoomIdDependency,
-    queries: RoomQueriesDependency,
+    room_id: RequestManagementRoomIdDependency,
+    queries: ManagementRoomQueriesDependency,
     output: MessageOutputDependency,
 ) -> Message:
     return output.message(room_id, queries.message_by_seq(room_id, seq))
@@ -70,8 +73,8 @@ def get_message_by_seq(
 @router.get("/message/{message_id}")
 def get_message(
     message_id: str,
-    room_id: RequestRoomIdDependency,
-    queries: RoomQueriesDependency,
+    room_id: RequestManagementRoomIdDependency,
+    queries: ManagementRoomQueriesDependency,
     output: MessageOutputDependency,
 ) -> Message:
     return output.message(room_id, queries.message(room_id, message_id))

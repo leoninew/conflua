@@ -24,7 +24,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 
 ## 添加频道或 Worktree 开启新任务（必读）
 
-管理类工具（`member_add`、`member_tree`、`member_sessions`、成员/分组管理、`channel_skills`、`member_mcp`）支持跨频道调用，无需先加入目标频道；协作类工具（`message_publish`、`member_context`、`member_catalog`、`task_*` 等）仍要求调用者已加入目标频道。
+管理类工具（`member_add`、`member_tree`、`member_sessions`、成员/分组管理、`channel_skills`、`member_mcp`）以及只读消息查询（`message_list`、`message_get`、`conflua message list/get/updates`）支持跨频道调用，无需先加入目标频道；写操作及依赖调用者成员身份的协作工具（`message_publish`、`member_context`、`member_catalog`、`task_*` 等）仍要求调用者已加入目标频道。
 
 收到“添加频道”或“添加 Worktree 开启新任务”的需求时，按 `use_worktree` 严格区分两种走法：
 

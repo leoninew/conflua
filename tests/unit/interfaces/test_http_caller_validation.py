@@ -3,15 +3,18 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 from fastapi import FastAPI, Request
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 
 from conflua.application.channels.ports import ChannelRepository
 from conflua.application.members.ports import GroupRepository, MemberRepository
+from conflua.application.messages.ports import MessageRepository
 from conflua.application.persistence import Repositories
 from conflua.application.rooms.ports import RoomRepository
 from conflua.application.transactions import OperationGuard, RepositoryScope
+from conflua.domain.rooms.errors import RoomNotFoundError
 from conflua.domain.rooms.models import Channel, Member, Room, Session
 from conflua.interfaces.http.capabilities.routes import router as capability_router
 from conflua.interfaces.http.dto import HttpDependencies
@@ -115,12 +118,15 @@ def _build_request(
     )
     groups = Mock(spec=GroupRepository)
     groups.list_groups.return_value = []
+    messages = Mock(spec=MessageRepository)
+    messages.select_window.return_value = ([], False, False)
 
     repos = Mock(spec=Repositories)
     repos.rooms = rooms
     repos.channels = channels
     repos.members = members
     repos.groups = groups
+    repos.messages = messages
     scope = _StaticScope(repos)
 
     app = FastAPI()
@@ -158,7 +164,18 @@ def test_management_dependencies_allow_unjoined_session_headers() -> None:
 
     tree = get_management_room_queries(request_scope, "ch-new").member_tree("room-1")
     assert [member.id for member in tree.members] == ["user-1"]
+    page = get_management_room_queries(request_scope, "ch-new").page("room-1")
+    assert page.messages == []
     assert not hasattr(request.state, "caller_member_id")
+
+
+def test_collaboration_dependencies_reject_unjoined_session_headers() -> None:
+    request = _build_request(session_id="session-in-another-channel", channel_id="ch-new")
+
+    with pytest.raises(RoomNotFoundError) as exc_info:
+        get_request_scope(request)
+
+    assert exc_info.value.code == "session_not_joined"
 
 
 def test_collaboration_dependencies_resolve_joined_caller_member_id() -> None:
@@ -203,6 +220,10 @@ def test_management_and_collaboration_routes_wire_expected_caller_scopes() -> No
         "unbind_member",
         "list_skills",
         "list_mcp_servers",
+        "list_messages",
+        "get_message_updates",
+        "get_message_by_seq",
+        "get_message",
     }
     for name in management_routes:
         calls = _dependency_calls(routes_by_name[name].dependant)
