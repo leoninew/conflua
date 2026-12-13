@@ -2,6 +2,18 @@ import type { DeviceGrantItem } from "@/services/remoteAccessBridge";
 import type { AccessMode } from "@/services/remoteContext";
 
 export type RemoteAccessChannel = Exclude<AccessMode, "local">;
+export type GrantDeviceIcon = "monitor" | "smartphone" | "monitor-cloud";
+
+export function resolveGrantDeviceIcon(deviceLabel: string): GrantDeviceIcon {
+  const normalized = deviceLabel.trim().toLowerCase();
+  if (/\b(android|iphone|ipad|ios|mobile|phone)\b/.test(normalized)) {
+    return "smartphone";
+  }
+  if (/\b(desktop|windows|macos|linux|macbook|pc)\b/.test(normalized)) {
+    return "monitor";
+  }
+  return "monitor-cloud";
+}
 
 export interface AggregatedDeviceGrant {
   key: string;

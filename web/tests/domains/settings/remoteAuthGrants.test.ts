@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { aggregateDeviceGrants } from "@/domains/settings/remoteAuthGrants";
+import { aggregateDeviceGrants, resolveGrantDeviceIcon } from "@/domains/settings/remoteAuthGrants";
 import type { DeviceGrantItem } from "@/services/remoteAccessBridge";
 
 function makeGrant(overrides: Partial<DeviceGrantItem> = {}): DeviceGrantItem {
@@ -149,5 +149,12 @@ describe("aggregateDeviceGrants", () => {
       accessModes: ["lan", "gate"],
       revokeGrantId: "new-active-lan",
     });
+  });
+
+  it("maps device labels to smartphone, desktop monitor, or fallback cloud icon", () => {
+    expect(resolveGrantDeviceIcon("Conflua Android from V2507A")).toBe("smartphone");
+    expect(resolveGrantDeviceIcon("My iPhone 16")).toBe("smartphone");
+    expect(resolveGrantDeviceIcon("Conflua Desktop from wh-zl-wangm25")).toBe("monitor");
+    expect(resolveGrantDeviceIcon("Chrome Browser")).toBe("monitor-cloud");
   });
 });

@@ -24,6 +24,19 @@ export function formatDateTime(value: string): string {
   });
 }
 
+export function formatCompactDateTime(value: string, now: Date = new Date()): string {
+  const date = new Date(value);
+  const sameYear = date.getFullYear() === now.getFullYear();
+  return format(value, {
+    ...(sameYear ? {} : { year: "numeric" }),
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
 export function sameLocalDay(first: string, second: string): boolean {
   const left = new Date(first);
   const right = new Date(second);
