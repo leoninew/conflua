@@ -7,18 +7,19 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "cap:sync": "cap sync android",
-    "cap:copy": "cap copy android",
+    "build:hub": "node scripts/build-hub.mjs",
+    "typecheck:hub": "tsc -p hub/tsconfig.json --noEmit",
+    "cap:sync": "pnpm run build:hub && cap sync android",
+    "cap:copy": "pnpm run build:hub && cap copy android",
     "cap:doctor": "cap doctor android"
   },
   "dependencies": {
     "@capacitor/android": "^9.1.0",
-    "@capacitor/app": "^9.0.2",
-    "@capacitor/browser": "^9.0.2",
     "@capacitor/core": "^9.1.0"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.1.0",
+    "esbuild": "^0.25.0",
     "typescript": "^5.7.0"
   }
 }

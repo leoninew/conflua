@@ -135,10 +135,6 @@ final class LocalHubPage extends WebView {
         return currentNotice;
     }
 
-    boolean isPageReady() {
-        return pageReady;
-    }
-
     void showHub(String view, boolean canReturn, Notice notice) {
         showHub(view, canReturn, notice, null);
     }
@@ -263,27 +259,6 @@ final class LocalHubPage extends WebView {
 
     static String normalizeView(String view) {
         return "settings".equals(view) ? "settings" : "connections";
-    }
-
-    static String buildShowHubPayload(
-        ServerProfiles profiles,
-        String view,
-        boolean canReturn,
-        Notice notice,
-        String appVersion,
-        String defaultDeviceLabel,
-        String appUpdateJson
-    ) {
-        return buildShowHubPayload(
-            profiles,
-            view,
-            canReturn,
-            notice,
-            appVersion,
-            defaultDeviceLabel,
-            appUpdateJson,
-            Collections.emptyMap()
-        );
     }
 
     static String buildShowHubPayload(

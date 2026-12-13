@@ -1,0 +1,98 @@
+:root {
+  --bg: hsl(216 33% 97%);
+  --surface: hsl(210 40% 96.1%);
+  --card: hsl(0 0% 100%);
+  --fg: hsl(222 47% 11%);
+  --muted: hsl(215.4 16.3% 46.9%);
+  --border: hsl(214 25% 89%);
+  --border-strong: hsl(214 25% 85%);
+  --primary: hsl(221.2 83.2% 53.3%);
+  --primary-hover: hsl(221.2 83.2% 48%);
+  --primary-fg: hsl(210 40% 98%);
+  --primary-soft: hsl(221.2 83.2% 53.3% / 0.1);
+  --selection-bg: hsl(221.2 83.2% 53.3% / 0.09);
+  --danger: hsl(0 72.2% 50.6%);
+  --danger-soft: hsl(0 72.2% 50.6% / 0.1);
+  --danger-border: hsl(0 72.2% 50.6% / 0.34);
+  --warn: hsl(32 90% 36%);
+  --warn-soft: hsl(32 90% 36% / 0.12);
+  --warn-border: hsl(32 90% 36% / 0.34);
+  --ok: hsl(158 35% 30%);
+  --ok-soft: hsl(158 35% 30% / 0.1);
+  --dot-red: hsl(0 84% 58%);
+  --radius: 8px;
+  --radius-sm: 6px;
+  --radius-xs: 4px;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.18);
+  color-scheme: light;
+}
+
+html[data-resolved-theme="dark"] {
+  --bg: hsl(220 18% 7%);
+  --surface: hsl(220 14% 17%);
+  --card: hsl(220 17% 11%);
+  --fg: hsl(210 40% 96%);
+  --muted: hsl(215 18% 68%);
+  --border: hsl(220 13% 22%);
+  --border-strong: hsl(220 13% 28%);
+  --primary: hsl(217.2 91.2% 59.8%);
+  --primary-hover: hsl(217.2 91.2% 54%);
+  --primary-fg: hsl(222.2 47.4% 11.2%);
+  --primary-soft: hsl(217.2 91.2% 59.8% / 0.16);
+  --selection-bg: hsl(217.2 91.2% 59.8% / 0.16);
+  --danger: hsl(0 62.8% 54%);
+  --danger-soft: hsl(0 62.8% 50% / 0.16);
+  --danger-border: hsl(0 62.8% 50% / 0.38);
+  --warn: hsl(43 96% 56%);
+  --warn-soft: hsl(43 96% 56% / 0.14);
+  --warn-border: hsl(43 96% 56% / 0.38);
+  --ok: hsl(158 45% 62%);
+  --ok-soft: hsl(158 45% 62% / 0.14);
+  --dot-red: hsl(0 84% 62%);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.42);
+  --shadow-lg: 0 16px 36px rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.hidden {
+  display: none !important;
+}

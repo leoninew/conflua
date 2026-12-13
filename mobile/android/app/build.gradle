@@ -76,6 +76,15 @@ dependencies {
 
 apply from: 'capacitor.build.gradle'
 
+tasks.register('syncLocalHubAssets', Copy) {
+    from(rootProject.file('../www'))
+    into(file('src/main/assets/public'))
+}
+
+tasks.named('preBuild') {
+    dependsOn('syncLocalHubAssets')
+}
+
 try {
     def servicesJSON = file('google-services.json')
     if (servicesJSON.text) {

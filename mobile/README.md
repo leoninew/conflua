@@ -65,8 +65,10 @@ corepack pnpm run cap:sync
 
 常用维护命令：
 
-- `corepack pnpm run cap:copy`：仅复制 `mobile/www/` 与 `capacitor.config.ts` 到 `android/`
-- `corepack pnpm run cap:sync`：同步 Web 资源与原生插件依赖
+- `corepack pnpm run typecheck:hub`：对 `mobile/hub/` 本地 Hub TypeScript 源码执行类型检查
+- `corepack pnpm run build:hub`：使用 `esbuild` 将 `mobile/hub/` 源码与样式打包生成单文件 `mobile/www/index.html`
+- `corepack pnpm run cap:copy`：先执行 `build:hub`，再复制 `mobile/www/` 与 `capacitor.config.ts` 到 `android/`
+- `corepack pnpm run cap:sync`：先执行 `build:hub`，再同步 Web 资源与原生插件依赖
 - `corepack pnpm run cap:doctor`：检查 Capacitor Android 环境状态
 
 ## 3. 构建 Debug APK（含本地代理）

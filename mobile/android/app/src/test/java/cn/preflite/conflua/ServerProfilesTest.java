@@ -54,7 +54,7 @@ public class ServerProfilesTest {
         assertEquals("https://team.example:8443/connections", profiles.activeEntryUrl());
         assertEquals("team.example:8443", profiles.activeLabel());
 
-        List<ServerProfiles.DeviceRecord> migratedDevices = profiles.listDevices();
+        List<DeviceRecords.DeviceRecord> migratedDevices = profiles.listDevices();
         assertEquals("Desk", migratedDevices.get(0).label);
         assertTrue(migratedDevices.get(0).labelCustomized);
         assertEquals("10.12.34.56:9082", migratedDevices.get(1).label);
@@ -97,19 +97,19 @@ public class ServerProfilesTest {
         assertFalse(profiles.hasDevices());
         assertFalse(profiles.hasActiveEndpoint());
         assertEquals(GateUrlPolicy.DEFAULT_ORIGIN + "/connections", profiles.activeEntryUrl());
-        ServerProfiles.DeviceSelection gate = profiles.addOrMergeDeviceEndpoint(
+        DeviceRecords.DeviceSelection gate = profiles.addOrMergeDeviceEndpoint(
             "gate", "https://gate.example", "desk_01", "My Desk", true, true
         );
         assertTrue(profiles.hasDevices());
         assertTrue(profiles.hasActiveEndpoint());
         assertEquals("https://gate.example/?device=desk_01", profiles.activeEntryUrl());
-        ServerProfiles.DeviceSelection lan = profiles.addOrMergeDeviceEndpoint(
+        DeviceRecords.DeviceSelection lan = profiles.addOrMergeDeviceEndpoint(
             "lan", "http://192.168.1.20:9082", "", "", false, false
         );
         assertEquals(2, profiles.deviceCount());
         profiles.syncEndpointState("lan", lan.endpoint.origin, "desk_01", "Detected Desk", "authorized");
         assertEquals(1, profiles.deviceCount());
-        ServerProfiles.DeviceRecord merged = profiles.getDevice(profiles.activeDeviceId());
+        DeviceRecords.DeviceRecord merged = profiles.getDevice(profiles.activeDeviceId());
         assertEquals(2, merged.endpoints.size());
         assertEquals("My Desk", merged.label);
         assertEquals(gate.endpoint.id, profiles.activeEndpointId());
@@ -144,16 +144,12 @@ public class ServerProfilesTest {
     }
 
     @Test
-    public void syncsAppearanceAndClientPreferencesAcrossReloads() {
+    public void syncsClientPreferencesAcrossReloads() {
         MemoryStore store = new MemoryStore();
         ServerProfiles profiles = new ServerProfiles(store);
 
-        assertTrue(profiles.syncAppearance("dark", "en-US"));
-        assertEquals("dark", profiles.theme());
-        assertEquals("en", profiles.locale());
-        assertFalse(profiles.syncAppearance("dark", "en"));
-
         assertFalse(profiles.clientPrefsSynced());
+        assertEquals("system", profiles.theme());
         assertEquals("system", profiles.language());
         assertFalse(profiles.autoReadAloud());
         assertEquals("", profiles.clientDeviceLabel());
@@ -213,10 +209,10 @@ public class ServerProfilesTest {
     public void findsDeviceByIdOrServerDeviceIdWithActiveFallback() {
         MemoryStore store = new MemoryStore();
         ServerProfiles profiles = new ServerProfiles(store);
-        ServerProfiles.DeviceSelection dev1 = profiles.addOrMergeDeviceEndpoint(
+        DeviceRecords.DeviceSelection dev1 = profiles.addOrMergeDeviceEndpoint(
             "gate", "https://conflua.preflite.cn", "office-01", "Office PC", true, true
         );
-        ServerProfiles.DeviceSelection dev2 = profiles.addOrMergeDeviceEndpoint(
+        DeviceRecords.DeviceSelection dev2 = profiles.addOrMergeDeviceEndpoint(
             "gate", "https://conflua.preflite.cn", "home-02", "Home PC", true, false
         );
 
@@ -232,10 +228,10 @@ public class ServerProfilesTest {
         MemoryStore store = new MemoryStore();
         ServerProfiles profiles = new ServerProfiles(store);
 
-        ServerProfiles.DeviceSelection pc1 = profiles.addOrMergeDeviceEndpoint(
+        DeviceRecords.DeviceSelection pc1 = profiles.addOrMergeDeviceEndpoint(
             "gate", "https://conflua.preflite.cn", "office-pc-01", "", false, true
         );
-        ServerProfiles.DeviceSelection pc2 = profiles.addOrMergeDeviceEndpoint(
+        DeviceRecords.DeviceSelection pc2 = profiles.addOrMergeDeviceEndpoint(
             "gate", "https://conflua.preflite.cn", "home-pc-02", "Home PC", true, false
         );
         assertNotNull(pc1);
@@ -245,16 +241,16 @@ public class ServerProfilesTest {
         assertEquals("Home PC", pc2.device.label);
         assertFalse(pc1.endpoint.id.equals(pc2.endpoint.id));
 
-        ServerProfiles.DeviceSelection unrelatedLan = profiles.addOrMergeDeviceEndpoint(
+        DeviceRecords.DeviceSelection unrelatedLan = profiles.addOrMergeDeviceEndpoint(
             "lan", "http://192.168.1.99:9082", "", "Unrelated LAN", true, false
         );
-        ServerProfiles.DeviceSelection officeLan = profiles.addOrMergeDeviceEndpoint(
+        DeviceRecords.DeviceSelection officeLan = profiles.addOrMergeDeviceEndpoint(
             "lan", "http://192.168.1.20:9082", "", "Saved LAN", true, false
         );
         assertEquals(4, profiles.deviceCount());
 
         // Re-adding the same LAN URL with resolved serverDeviceId must merge and remove the unmerged LAN device.
-        ServerProfiles.DeviceSelection merged = profiles.addOrMergeDeviceEndpoint(
+        DeviceRecords.DeviceSelection merged = profiles.addOrMergeDeviceEndpoint(
             "lan", officeLan.endpoint.origin, "office-pc-01", "", false, false
         );
         assertNotNull(merged);
@@ -276,19 +272,19 @@ public class ServerProfilesTest {
         MemoryStore store = new MemoryStore();
         ServerProfiles profiles = new ServerProfiles(store);
 
-        ServerProfiles.DeviceSelection gate = profiles.addOrMergeDeviceEndpoint(
+        DeviceRecords.DeviceSelection gate = profiles.addOrMergeDeviceEndpoint(
             "gate", "https://conflua.preflite.cn", "desk-01", "Desk", true, true
         );
         profiles.syncEndpointState("gate", gate.endpoint.origin, "desk-01", "", "authorized");
-        ServerProfiles.DeviceSelection lan = profiles.addOrMergeDeviceEndpoint(
+        DeviceRecords.DeviceSelection lan = profiles.addOrMergeDeviceEndpoint(
             "lan", "http://192.168.1.20:9082", "desk-01", "", false, false
         );
         assertNotNull(lan);
 
         profiles.syncEndpointState("gate", gate.endpoint.origin, "desk-01", "", null);
-        ServerProfiles.DeviceRecord merged = profiles.getDevice(gate.device.id);
-        ServerProfiles.EndpointRecord gateEp = merged.endpoint(gate.endpoint.id);
-        ServerProfiles.EndpointRecord lanEp = merged.endpoint(lan.endpoint.id);
+        DeviceRecords.DeviceRecord merged = profiles.getDevice(gate.device.id);
+        DeviceRecords.EndpointRecord gateEp = merged.endpoint(gate.endpoint.id);
+        DeviceRecords.EndpointRecord lanEp = merged.endpoint(lan.endpoint.id);
         assertEquals("authorized", gateEp.authState);
         assertEquals("unknown", lanEp.authState);
 
@@ -301,15 +297,15 @@ public class ServerProfilesTest {
             gateEp.id,
             new GatewayReachabilityProbe.Result(true, null, 200, null, "desk-01", "", "unpaired", true, true)
         );
-        ServerProfiles.EndpointRecord chosen = DeviceConnectionController.chooseEndpoint(
+        DeviceRecords.EndpointRecord chosen = DeviceConnectionController.chooseEndpoint(
             Arrays.asList(lanEp, gateEp), probeResults
         );
         assertNotNull(chosen);
         assertEquals(gateEp.id, chosen.id);
 
         profiles.syncEndpointState("lan", lan.endpoint.origin, "desk-01", "Desk", "authorized");
-        ServerProfiles.DeviceRecord bothAuth = profiles.getDevice(gate.device.id);
-        ServerProfiles.EndpointRecord chosenBoth = DeviceConnectionController.chooseEndpoint(
+        DeviceRecords.DeviceRecord bothAuth = profiles.getDevice(gate.device.id);
+        DeviceRecords.EndpointRecord chosenBoth = DeviceConnectionController.chooseEndpoint(
             Arrays.asList(bothAuth.endpoint(gateEp.id), bothAuth.endpoint(lanEp.id)),
             probeResults
         );
@@ -349,7 +345,7 @@ public class ServerProfilesTest {
         ));
         assertEquals(0, profiles.deviceCount());
 
-        ServerProfiles.DeviceSelection persisted = profiles.syncEndpointState(
+        DeviceRecords.DeviceSelection persisted = profiles.syncEndpointState(
             "lan", "http://192.168.1.50:9082", "pc-50", "Desk 50", "authorized"
         );
         assertNotNull(persisted);
@@ -358,7 +354,7 @@ public class ServerProfilesTest {
         assertEquals("authorized", persisted.endpoint.authState);
 
         // Once saved, status updates such as revoked still sync cleanly.
-        ServerProfiles.DeviceSelection revoked = profiles.syncEndpointState(
+        DeviceRecords.DeviceSelection revoked = profiles.syncEndpointState(
             "lan", "http://192.168.1.50:9082", "pc-50", "Desk 50", "revoked"
         );
         assertNotNull(revoked);

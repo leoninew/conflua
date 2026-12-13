@@ -18,6 +18,18 @@ public class GateUrlPolicyTest {
         assertEquals("lan", lan.mode);
         assertEquals("http://192.168.1.20:9082", lan.origin);
         assertEquals("", lan.serverDeviceId);
+        GateUrlPolicy.ParsedDeviceAddress lanHttps = GateUrlPolicy.parseDeviceAddress("https://studio.local:8443/static");
+        assertEquals("lan", lanHttps.mode);
+        assertEquals("https://studio.local:8443", lanHttps.origin);
+        assertEquals("", lanHttps.serverDeviceId);
+        GateUrlPolicy.ParsedDeviceAddress lanHttpsIp = GateUrlPolicy.parseDeviceAddress("https://192.168.1.20:8443/");
+        assertEquals("lan", lanHttpsIp.mode);
+        assertEquals("https://192.168.1.20:8443", lanHttpsIp.origin);
+        assertEquals("", lanHttpsIp.serverDeviceId);
+        assertNull(GateUrlPolicy.parseDeviceAddress("https://192.168.1.20:8443/remote/pair"));
+        assertTrue(GateUrlPolicy.isPureHttpsOrigin("https://192.168.1.20:8443/remote/pair"));
+        assertNull(GateUrlPolicy.parseDeviceAddress("https://192.168.1.20:8443/?"));
+        assertNull(GateUrlPolicy.parseDeviceAddress("http://192.168.1.20:9082/?"));
         GateUrlPolicy.ParsedDeviceAddress gate = GateUrlPolicy.parseDeviceAddress(
             "https://gate.example:8443/remote/pair/?device=Work_01"
         );

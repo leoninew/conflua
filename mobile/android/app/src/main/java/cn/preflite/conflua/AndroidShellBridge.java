@@ -1,0 +1,248 @@
+package cn.preflite.conflua;
+
+import android.webkit.JavascriptInterface;
+
+public final class AndroidShellBridge {
+
+    interface Host {
+        String shellInfoJson();
+
+        ServerProfiles profiles();
+
+        DeviceIdentityStore ensureDeviceIdentityStore();
+
+        AndroidSpeechBridge ensureSpeechBridge();
+
+        AndroidSpeechBridge currentSpeechBridge();
+
+        AppUpdateManager ensureUpdateManager();
+
+        DeviceConnectionController.ProvisionalEndpoint activeProvisionalAdd();
+
+        void clearProvisionalAdd();
+
+        void refreshOfflineProfiles();
+
+        void applyAppearanceToShellViews();
+
+        void notifyAppReady();
+
+        void openConnections();
+
+        void openConnectionsWithNotice(String deviceId, String errorCode, String message);
+
+        void openClientSettings();
+
+        void logWarning(String message);
+    }
+
+    private final Host host;
+
+    AndroidShellBridge(Host host) {
+        this.host = host;
+    }
+
+    @JavascriptInterface
+    public String getShellInfo() {
+        return host.shellInfoJson();
+    }
+
+    @JavascriptInterface
+    public String getDeviceIdentity() {
+        try {
+            DeviceIdentityStore store = host.ensureDeviceIdentityStore();
+            if (store == null) {
+                host.logWarning("getDeviceIdentity rejected: store unavailable");
+                return "";
+            }
+            return store.getIdentityJsonSafe(host::logWarning);
+        } catch (RuntimeException error) {
+            host.logWarning("getDeviceIdentity failed: " + error.getClass().getSimpleName());
+            return "";
+        }
+    }
+
+    @JavascriptInterface
+    public String signDevicePairingProof(
+        String targetServerDeviceId,
+        String accessMode,
+        String issuedAt
+    ) {
+        try {
+            DeviceIdentityStore store = host.ensureDeviceIdentityStore();
+            if (store == null) {
+                host.logWarning("signDevicePairingProof rejected: store unavailable");
+                return "";
+            }
+            return store.signPairingProofJsonSafe(
+                targetServerDeviceId,
+                accessMode,
+                issuedAt,
+                host::logWarning
+            );
+        } catch (RuntimeException error) {
+            host.logWarning("signDevicePairingProof failed: " + error.getClass().getSimpleName());
+            return "";
+        }
+    }
+
+    @JavascriptInterface
+    public String signDeviceAuthChallenge(
+        String challengeId,
+        String nonce,
+        String targetServerDeviceId,
+        String accessMode
+    ) {
+        try {
+            DeviceIdentityStore store = host.ensureDeviceIdentityStore();
+            if (store == null) {
+                host.logWarning("signDeviceAuthChallenge rejected: store unavailable");
+                return "";
+            }
+            return store.signAuthChallengeJsonSafe(
+                challengeId,
+                nonce,
+                targetServerDeviceId,
+                accessMode,
+                host::logWarning
+            );
+        } catch (RuntimeException error) {
+            host.logWarning("signDeviceAuthChallenge failed: " + error.getClass().getSimpleName());
+            return "";
+        }
+    }
+
+    @JavascriptInterface
+    public String syncDeviceEndpointState(
+        String mode, String origin, String serverDeviceId, String label, String authState
+    ) {
+        String normalizedOrigin = GateUrlPolicy.normalizeGatewayInput(origin);
+        if (normalizedOrigin == null || (!"lan".equals(mode) && !"gate".equals(mode))) {
+            return DeviceConnectionController.errorJson("invalid_device_address");
+        }
+        String normalizedAuthState = DeviceRecords.normalizeAuthState(authState);
+        DeviceConnectionController.ProvisionalEndpoint provisional = host.activeProvisionalAdd();
+        ServerProfiles profiles = host.profiles();
+        if ("authorized".equals(normalizedAuthState)
+            && provisional != null
+            && provisional.matches(mode, normalizedOrigin, serverDeviceId)) {
+            String resolvedServerDeviceId = GateUrlPolicy.isValidServerDeviceId(serverDeviceId)
+                ? serverDeviceId
+                : provisional.serverDeviceId;
+            if ("gate".equals(mode) && !GateUrlPolicy.isValidServerDeviceId(resolvedServerDeviceId)) {
+                return DeviceConnectionController.errorJson("invalid_device_address");
+            }
+            String finalLabel = provisional.explicitLabel ? provisional.label : label;
+            DeviceRecords.DeviceSelection saved = profiles.addOrMergeDeviceEndpoint(
+                mode,
+                normalizedOrigin,
+                resolvedServerDeviceId,
+                finalLabel,
+                provisional.explicitLabel,
+                true
+            );
+            if (saved == null) {
+                return DeviceConnectionController.errorJson("invalid_device_address");
+            }
+            profiles.syncEndpointState(
+                mode, normalizedOrigin, resolvedServerDeviceId, finalLabel, "authorized"
+            );
+            host.clearProvisionalAdd();
+            host.refreshOfflineProfiles();
+            return "{\"ok\":true,\"shellInfo\":" + host.shellInfoJson() + "}";
+        }
+        DeviceRecords.DeviceSelection result = profiles.syncEndpointState(
+            mode, normalizedOrigin, serverDeviceId, label, authState
+        );
+        if (result != null) {
+            host.refreshOfflineProfiles();
+        }
+        return "{\"ok\":true,\"shellInfo\":" + host.shellInfoJson() + "}";
+    }
+
+    @JavascriptInterface
+    public void syncClientPreferences(
+        String theme,
+        String language,
+        String locale,
+        boolean autoReadAloud,
+        String deviceLabel
+    ) {
+        host.profiles().syncClientPreferences(theme, language, locale, autoReadAloud, deviceLabel);
+        host.applyAppearanceToShellViews();
+    }
+
+    @JavascriptInterface
+    public void notifyAppReady() {
+        host.notifyAppReady();
+    }
+
+    @JavascriptInterface
+    public boolean speakText(String utteranceId, String text, String lang) {
+        AndroidSpeechBridge tts = host.ensureSpeechBridge();
+        return tts != null && tts.speak(utteranceId, text, lang);
+    }
+
+    @JavascriptInterface
+    public void stopSpeaking() {
+        AndroidSpeechBridge tts = host.currentSpeechBridge();
+        if (tts != null) {
+            tts.stop();
+        }
+    }
+
+    @JavascriptInterface
+    public String getAppUpdateState() {
+        AppUpdateManager manager = host.ensureUpdateManager();
+        return manager != null
+            ? manager.getStateJson()
+            : DeviceConnectionController.errorJson("unavailable");
+    }
+
+    @JavascriptInterface
+    public String checkForAppUpdate(boolean manual) {
+        AppUpdateManager manager = host.ensureUpdateManager();
+        return manager != null
+            ? manager.checkForUpdate(manual)
+            : DeviceConnectionController.errorJson("unavailable");
+    }
+
+    @JavascriptInterface
+    public String downloadAppUpdate() {
+        AppUpdateManager manager = host.ensureUpdateManager();
+        return manager != null
+            ? manager.downloadUpdate()
+            : DeviceConnectionController.errorJson("unavailable");
+    }
+
+    @JavascriptInterface
+    public String cancelAppUpdateDownload() {
+        AppUpdateManager manager = host.ensureUpdateManager();
+        return manager != null
+            ? manager.cancelDownload()
+            : DeviceConnectionController.errorJson("unavailable");
+    }
+
+    @JavascriptInterface
+    public String installAppUpdate() {
+        AppUpdateManager manager = host.ensureUpdateManager();
+        return manager != null
+            ? manager.installUpdate()
+            : DeviceConnectionController.errorJson("unavailable");
+    }
+
+    @JavascriptInterface
+    public void openConnections() {
+        host.openConnections();
+    }
+
+    @JavascriptInterface
+    public void openConnectionsWithNotice(String deviceId, String errorCode, String message) {
+        host.openConnectionsWithNotice(deviceId, errorCode, message);
+    }
+
+    @JavascriptInterface
+    public void openClientSettings() {
+        host.openClientSettings();
+    }
+}

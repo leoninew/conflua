@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,7 +41,8 @@ public final class LocalHubPageTest {
             null,
             "0.140.0",
             "Conflua Android from Pixel 9",
-            "{\"platform\":\"android\",\"status\":\"idle\",\"currentVersion\":\"0.140.0\"}"
+            "{\"platform\":\"android\",\"status\":\"idle\",\"currentVersion\":\"0.140.0\"}",
+            Collections.emptyMap()
         );
         Map<String, Object> payload = SimpleJson.parseObject(json);
         assertNotNull(payload);
@@ -68,7 +70,7 @@ public final class LocalHubPageTest {
     public void buildsSettingsPayloadWithNoticeAndPreferences() {
         ServerProfiles profiles = new ServerProfiles(new MemoryStore());
         profiles.syncClientPreferences("dark", "en", "en", true, "My Pixel");
-        ServerProfiles.DeviceSelection dev = profiles.addOrMergeDeviceEndpoint(
+        DeviceRecords.DeviceSelection dev = profiles.addOrMergeDeviceEndpoint(
             "gate", "https://conflua.preflite.cn", "desk_01", "Workstation", true, true
         );
         LocalHubPage.Notice notice = new LocalHubPage.Notice(
@@ -88,7 +90,8 @@ public final class LocalHubPageTest {
             notice,
             "0.140.0",
             "Conflua Android",
-            null
+            null,
+            Collections.emptyMap()
         );
         Map<String, Object> payload = SimpleJson.parseObject(json);
         assertNotNull(payload);

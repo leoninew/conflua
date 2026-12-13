@@ -37,7 +37,8 @@ final class GateUrlPolicy {
     private GateUrlPolicy() {}
 
     static ParsedDeviceAddress parseDeviceAddress(String raw) {
-        URI url = parseWebUrl(raw == null ? null : raw.trim());
+        String trimmed = raw == null ? null : raw.trim();
+        URI url = parseWebUrl(trimmed);
         if (url == null || url.getRawFragment() != null) {
             return null;
         }
@@ -48,7 +49,7 @@ final class GateUrlPolicy {
         String path = url.getRawPath() == null ? "" : url.getRawPath();
         boolean tls = origin.startsWith("https://");
         if (!tls) {
-            if (!isAllowedGatewayPath(path) || url.getRawQuery() != null) {
+            if (!isAllowedGatewayPath(path) || url.getRawQuery() != null || trimmed.contains("?")) {
                 return null;
             }
             return new ParsedDeviceAddress("lan", origin, "");
@@ -57,7 +58,16 @@ final class GateUrlPolicy {
             return null;
         }
         String query = url.getRawQuery();
-        if (query == null || !query.startsWith("device=")) {
+        if (query == null) {
+            if (trimmed.contains("?")) {
+                return null;
+            }
+            if (isAllowedGatewayPath(path) && isLocalNetworkOrigin(origin)) {
+                return new ParsedDeviceAddress("lan", origin, "");
+            }
+            return null;
+        }
+        if (!query.startsWith("device=")) {
             return null;
         }
         String serverDeviceId = query.substring("device=".length());
