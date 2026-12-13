@@ -1,14 +1,20 @@
+import logging
 import os
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from pytest import MonkeyPatch
+import pytest
+from pytest import LogCaptureFixture, MonkeyPatch
 
+from conflua.application.dto.remote_peers import CreatePeerRequest
 from conflua.application.remote_access.service import hash_token
 from conflua.infrastructure.remote_access import store as store_module
 from conflua.infrastructure.remote_access.device_identity import DeviceIdentityStore
-from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
+from conflua.infrastructure.remote_access.store import (
+    REMOTE_ACCESS_SCHEMA_VERSION,
+    SqliteRemoteAccessStore,
+)
 
 
 def test_store_reads_identity_from_device_json_and_isolates_access_modes(tmp_path: Path) -> None:
@@ -183,3 +189,303 @@ def test_store_never_persists_plaintext_device_token_and_handles_throttled_verif
         )
     finally:
         store.close()
+
+
+def _read_schema_state(db_path: Path) -> tuple[int, set[str], set[str]]:
+    conn = sqlite3.connect(str(db_path))
+    try:
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        tables = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        indexes = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'ix_%'"
+            ).fetchall()
+        }
+        return version, tables, indexes
+    finally:
+        conn.close()
+
+
+def test_fresh_db_initializes_latest_schema_version_and_reopens_idempotently(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "remote_access.db"
+    for _ in range(2):
+        store = SqliteRemoteAccessStore(db_path)
+        store.close()
+
+    version, tables, indexes = _read_schema_state(db_path)
+    assert version == REMOTE_ACCESS_SCHEMA_VERSION
+    assert {"remote_peer_targets", "remote_device_grants", "remote_trusted_devices"} <= tables
+    assert indexes == {
+        "ix_remote_device_grants_token_hash",
+        "ix_remote_device_grants_server_device_created",
+        "ix_remote_device_grants_client_device",
+        "ix_remote_trusted_devices_server_device",
+    }
+
+
+def test_migrates_earliest_legacy_db_missing_access_mode_and_tables(
+    tmp_path: Path, caplog: LogCaptureFixture
+) -> None:
+    db_path = tmp_path / "remote_access.db"
+    raw = sqlite3.connect(str(db_path))
+    try:
+        raw.execute(
+            """
+            CREATE TABLE remote_device_grants (
+                grant_id TEXT PRIMARY KEY,
+                instance_id TEXT NOT NULL,
+                device_label TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                token_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                first_used_at TEXT,
+                last_seen_at TEXT,
+                revoked_at TEXT
+            )
+            """
+        )
+        raw.execute(
+            """
+            CREATE UNIQUE INDEX ix_remote_device_grants_token_hash
+            ON remote_device_grants (instance_id, token_hash)
+            """
+        )
+        raw.execute(
+            """
+            CREATE INDEX ix_remote_device_grants_instance_created
+            ON remote_device_grants (instance_id, created_at DESC)
+            """
+        )
+        raw.execute(
+            """
+            INSERT INTO remote_device_grants
+            (grant_id, instance_id, device_label, fingerprint, token_hash, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "grant_legacy_1",
+                "pc-old-01",
+                "Old iPhone",
+                "fp-old",
+                "hash-old-1",
+                "2026-12-01T10:00:00+00:00",
+            ),
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    with caplog.at_level(logging.INFO, logger=store_module.__name__):
+        store = SqliteRemoteAccessStore(db_path)
+    try:
+        grants = store.list_grants("pc-old-01")
+        assert len(grants) == 1
+        assert grants[0].grant_id == "grant_legacy_1"
+        assert grants[0].server_device_id == "pc-old-01"
+        assert grants[0].access_mode == "gate"
+        assert grants[0].client_device_id is None
+        assert store.list_peers() == []
+        assert store.list_trusted_devices() == []
+    finally:
+        store.close()
+
+    version, tables, indexes = _read_schema_state(db_path)
+    assert version == REMOTE_ACCESS_SCHEMA_VERSION
+    assert {"remote_peer_targets", "remote_device_grants", "remote_trusted_devices"} <= tables
+    assert "ix_remote_device_grants_instance_created" not in indexes
+    assert "ix_remote_device_grants_server_device_created" in indexes
+    assert any("Migrating remote_access.db schema from v0 to v2" in m for m in caplog.messages)
+
+
+def test_migrates_v0163_legacy_instance_id_schema_and_indexes_losslessly(tmp_path: Path) -> None:
+    db_path = tmp_path / "remote_access.db"
+    raw = sqlite3.connect(str(db_path))
+    try:
+        raw.execute(
+            """
+            CREATE TABLE remote_peer_targets (
+                target_id TEXT PRIMARY KEY, label TEXT NOT NULL,
+                mode TEXT NOT NULL CHECK(mode IN ('lan', 'gate')), base_url TEXT NOT NULL,
+                instance_id TEXT NOT NULL DEFAULT '', grant_id TEXT, grant_token TEXT,
+                status TEXT NOT NULL DEFAULT 'unpaired'
+                    CHECK(status IN ('unpaired', 'authorized', 'revoked')),
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_used_at TEXT
+            )
+            """
+        )
+        raw.execute(
+            """
+            CREATE TABLE remote_device_grants (
+                grant_id TEXT PRIMARY KEY,
+                instance_id TEXT NOT NULL,
+                access_mode TEXT NOT NULL DEFAULT 'gate'
+                    CHECK(access_mode IN ('gate','lan')),
+                device_label TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                token_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                first_used_at TEXT,
+                last_seen_at TEXT,
+                revoked_at TEXT
+            )
+            """
+        )
+        raw.execute(
+            """
+            CREATE UNIQUE INDEX ix_remote_device_grants_token_hash
+            ON remote_device_grants (instance_id, token_hash)
+            """
+        )
+        raw.execute(
+            """
+            CREATE INDEX ix_remote_device_grants_instance_created
+            ON remote_device_grants (instance_id, created_at DESC)
+            """
+        )
+        raw.execute(
+            """
+            INSERT INTO remote_peer_targets
+            (target_id, label, mode, base_url, instance_id, grant_id, grant_token, status,
+             created_at, updated_at, last_used_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "peer_legacy_1",
+                "Workstation",
+                "lan",
+                "http://192.168.1.20:9082",
+                "workstation-01",
+                "grant_peer_1",
+                "tok_peer_1",
+                "authorized",
+                "2026-12-08T10:00:00+00:00",
+                "2026-12-09T10:00:00+00:00",
+                "2026-12-09T10:00:00+00:00",
+            ),
+        )
+        raw.execute(
+            """
+            INSERT INTO remote_device_grants
+            (grant_id, instance_id, access_mode, device_label, fingerprint, token_hash, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "grant_lan_1",
+                "pc-local-01",
+                "lan",
+                "Android Phone",
+                "fp-and",
+                "hash-lan-1",
+                "2026-12-09T11:00:00+00:00",
+            ),
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    store = SqliteRemoteAccessStore(db_path)
+    try:
+        peers = store.list_peers()
+        assert len(peers) == 1
+        assert peers[0].target_id == "peer_legacy_1"
+        assert peers[0].server_device_id == "workstation-01"
+        assert peers[0].status == "authorized"
+
+        created_peer = store.create_peer(
+            CreatePeerRequest(
+                label="Gate Host",
+                mode="gate",
+                base_url="https://gate.example",
+                server_device_id="gate-host-02",
+            )
+        )
+        assert created_peer.server_device_id == "gate-host-02"
+
+        verified = store.verify_grant_token(
+            server_device_id="pc-local-01",
+            token_hash="hash-lan-1",
+            access_mode="lan",
+            now=datetime(2026, 12, 13, 12, 0, tzinfo=UTC),
+            last_seen_throttle_seconds=60.0,
+        )
+        assert verified is not None
+        assert verified.grant_id == "grant_lan_1"
+        assert verified.client_device_id is None
+    finally:
+        store.close()
+
+    version, _, indexes = _read_schema_state(db_path)
+    assert version == REMOTE_ACCESS_SCHEMA_VERSION
+    assert indexes == {
+        "ix_remote_device_grants_token_hash",
+        "ix_remote_device_grants_server_device_created",
+        "ix_remote_device_grants_client_device",
+        "ix_remote_trusted_devices_server_device",
+    }
+
+
+def test_rejects_future_schema_version_and_closes_connection(tmp_path: Path) -> None:
+    db_path = tmp_path / "remote_access.db"
+    raw = sqlite3.connect(str(db_path))
+    try:
+        raw.execute("PRAGMA user_version = 99")
+        raw.commit()
+    finally:
+        raw.close()
+
+    with pytest.raises(RuntimeError, match="Unsupported remote_access.db schema version 99"):
+        SqliteRemoteAccessStore(db_path)
+
+    version, _, _ = _read_schema_state(db_path)
+    assert version == 99
+    # Verify the failed store closed its handle so the file can be removed cleanly on Windows
+    db_path.unlink()
+    assert not db_path.exists()
+
+
+def test_migration_failure_rolls_back_atomically(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    db_path = tmp_path / "remote_access.db"
+    raw = sqlite3.connect(str(db_path))
+    try:
+        raw.execute(
+            """
+            CREATE TABLE remote_peer_targets (
+                target_id TEXT PRIMARY KEY, label TEXT NOT NULL,
+                mode TEXT NOT NULL, base_url TEXT NOT NULL,
+                instance_id TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            )
+            """
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    def failing_migration(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "ALTER TABLE remote_peer_targets RENAME COLUMN instance_id TO server_device_id"
+        )
+        raise RuntimeError("simulated migration crash")
+
+    monkeypatch.setattr(store_module, "_MIGRATIONS", ((2, failing_migration),))
+
+    with pytest.raises(RuntimeError, match="simulated migration crash"):
+        SqliteRemoteAccessStore(db_path)
+
+    version, _, _ = _read_schema_state(db_path)
+    assert version == 0
+    check = sqlite3.connect(str(db_path))
+    try:
+        cols = {str(row[1]) for row in check.execute("PRAGMA table_info(remote_peer_targets)")}
+        assert "instance_id" in cols
+        assert "server_device_id" not in cols
+    finally:
+        check.close()
