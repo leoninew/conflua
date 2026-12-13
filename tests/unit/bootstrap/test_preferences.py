@@ -5,8 +5,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from pydantic import ValidationError
 
-from conflua.application.dto.preferences import StoredPreferences, UpdatePreferences
+from conflua.application.dto.preferences import (
+    StoredPreferences,
+    UpdateClaudeAgentPreferences,
+    UpdateGrokAgentPreferences,
+    UpdatePreferences,
+)
 from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
 from conflua.application.preferences.service import PreferencesService
 from conflua.bootstrap.config import load_settings
@@ -98,12 +104,84 @@ def test_update_preferences_user_name_alias_and_normalization() -> None:
     assert UpdatePreferences.model_validate({"user_name": " "}).user_name == ""
 
 
-@pytest.mark.parametrize("raw", ["{", '{"language":"fr"}', '{"language":"en","extra":1}', "[]"])
+@pytest.mark.parametrize("raw", ["{", '{"language":"fr"}', "[]"])
 def test_invalid_file_is_not_overwritten(tmp_path: Path, raw: str) -> None:
     path = tmp_path / "preferences.json"
     path.write_text(raw, encoding="utf-8")
     assert FilePreferencesStore(path).load() == StoredPreferences()
     assert path.read_text(encoding="utf-8") == raw
+
+
+def test_stored_preferences_ignores_unknown_and_legacy_fields(tmp_path: Path) -> None:
+    path = tmp_path / "preferences.json"
+    path.write_text(
+        json.dumps(
+            {
+                "language": "zh-CN",
+                "theme": "dark",
+                "deviceId": "legacy-top-level-device-id",
+                "futureTopLevelFlag": True,
+                "agents": {
+                    "codex": {"path": "custom-codex", "legacyOption": "old"},
+                    "futureRuntime": {"path": "future-cli"},
+                },
+                "remoteAccess": {
+                    "enabled": True,
+                    "gateUrl": "https://gate.example",
+                    "deviceId": "legacy-device-id",
+                    "instanceId": "legacy-instance-id",
+                    "instanceSecret": "legacy-secret",
+                    "serverDeviceId": "legacy-server-device-id",
+                    "deviceSecret": "legacy-device-secret",
+                    "lanEnabled": True,
+                    "lanPort": 9082,
+                    "lanHost": "192.168.1.10",
+                    "gateways": [
+                        {
+                            "id": "gw-1",
+                            "label": "Gate",
+                            "url": "https://gate.example",
+                            "deprecatedField": 123,
+                        }
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    store = FilePreferencesStore(path)
+    loaded = store.load()
+    assert loaded.language == "zh-CN"
+    assert loaded.theme == "dark"
+    assert loaded.agents is not None
+    assert loaded.agents.codex is not None
+    assert loaded.agents.codex.path == "custom-codex"
+    assert loaded.remote_access is not None
+    assert loaded.remote_access.enabled is True
+    assert loaded.remote_access.gate_url == "https://gate.example"
+    assert loaded.remote_access.lan_enabled is True
+    assert loaded.remote_access.lan_host == "192.168.1.10"
+    assert len(loaded.remote_access.gateways) == 1
+    assert loaded.remote_access.gateways[0].url == "https://gate.example"
+
+    # Subsequent writes preserve known fields and drop unknown legacy keys cleanly
+    store.update(theme="light")
+    persisted = json.loads(path.read_text(encoding="utf-8"))
+    assert persisted["language"] == "zh-CN"
+    assert persisted["theme"] == "light"
+    assert persisted["remoteAccess"]["gateUrl"] == "https://gate.example"
+    assert "deviceId" not in persisted
+    assert "instanceId" not in persisted["remoteAccess"]
+    assert "deviceId" not in persisted["remoteAccess"]
+
+    # HTTP PATCH update DTOs still reject unknown fields strictly
+    with pytest.raises(ValidationError):
+        UpdatePreferences.model_validate({"language": "en", "extra": 1})
+    with pytest.raises(ValidationError):
+        UpdateGrokAgentPreferences.model_validate({"path": "grok", "extra": 1})
+    with pytest.raises(ValidationError):
+        UpdateClaudeAgentPreferences.model_validate({"path": "claude", "extra": 1})
 
 
 def test_read_failure_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

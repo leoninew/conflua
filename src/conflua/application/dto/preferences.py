@@ -163,7 +163,7 @@ class Preferences(BaseModel):
 
 
 class StoredCodexAgentPreferences(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     path: str | None = None
     permission: CodexPermission | None = None
@@ -177,7 +177,7 @@ class StoredCodexAgentPreferences(BaseModel):
 
 
 class StoredAntigravityAgentPreferences(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     path: str | None = None
     permission: AntigravityPermission | None = None
@@ -191,7 +191,7 @@ class StoredAntigravityAgentPreferences(BaseModel):
 
 
 class StoredGrokAgentPreferences(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     path: str | None = None
     permission: GrokPermission | None = None
@@ -205,7 +205,7 @@ class StoredGrokAgentPreferences(BaseModel):
 
 
 class StoredClaudeAgentPreferences(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     path: Annotated[str, AfterValidator(_validate_agent_path)] | None = None
     permission: ClaudePermission | None = None
@@ -214,7 +214,7 @@ class StoredClaudeAgentPreferences(BaseModel):
 
 
 class StoredAgentPreferences(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     codex: StoredCodexAgentPreferences | None = None
     antigravity: StoredAntigravityAgentPreferences | None = None
@@ -223,7 +223,7 @@ class StoredAgentPreferences(BaseModel):
 
 
 class StoredRemoteGateway(BaseModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     id: str
     label: str
@@ -231,7 +231,7 @@ class StoredRemoteGateway(BaseModel):
 
 
 class StoredRemoteAccessPreferences(BaseModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     enabled: bool | None = None
     gate_url: str | None = Field(default=None, alias="gateUrl")
@@ -242,7 +242,7 @@ class StoredRemoteAccessPreferences(BaseModel):
 
 
 class StoredPreferences(BaseModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     language: LanguagePreference | None = None
     theme: ThemePreference | None = None
@@ -296,6 +296,8 @@ class UpdateAntigravityAgentPreferences(BaseModel):
 
 
 class UpdateGrokAgentPreferences(StoredGrokAgentPreferences):
+    model_config = ConfigDict(extra="forbid")
+
     @model_validator(mode="after")
     def require_update(self) -> Self:
         if any(getattr(self, field) is None for field in self.model_fields_set):
@@ -306,6 +308,8 @@ class UpdateGrokAgentPreferences(StoredGrokAgentPreferences):
 
 
 class UpdateClaudeAgentPreferences(StoredClaudeAgentPreferences):
+    model_config = ConfigDict(extra="forbid")
+
     @model_validator(mode="after")
     def require_update(self) -> Self:
         if not self.model_fields_set or any(
