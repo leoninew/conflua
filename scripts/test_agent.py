@@ -206,6 +206,8 @@ def test_cli_help_exits_zero_without_side_effects(arguments: tuple[str, ...]) ->
         [sys.executable, str(SCRIPT), *arguments],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
@@ -913,7 +915,7 @@ def test_agy_plugin_validate_staged_copy_idempotency_and_link_migration(
     (cache_path / ".mcp.json").write_text("legacy", encoding="utf-8")
     (cache_path / "plugin.json").write_text("legacy", encoding="utf-8")
     monkeypatch.setattr(sync.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(sync.os, "name", "nt")
+    monkeypatch.setattr(sync, "_is_windows", lambda: True)
 
     def locked_change(_target: Any, args: tuple[str, ...]) -> str:
         if args[:2] == ("plugin", "install"):

@@ -131,7 +131,18 @@ STALE_MARKETPLACE_PATTERNS = (
 )
 
 
+def _configure_stdio_utf8() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def configure_logging() -> None:
+    _configure_stdio_utf8()
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
@@ -1140,6 +1151,10 @@ def _retry_on_permission_error(operation: Callable[[], Any], description: str) -
             time.sleep(0.15 * (attempt + 1))
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def _normalize_reported_path(value: object) -> Path | None:
     if not isinstance(value, str) or not value.strip():
         return None
@@ -1900,7 +1915,7 @@ def _install_agy_with_staging(
                 return
             except SyncError as error:
                 detail = str(error).lower()
-                is_transient_lock = os.name == "nt" and (
+                is_transient_lock = _is_windows() and (
                     "access is denied" in detail or "being used by another process" in detail
                 )
                 if not is_transient_lock:
