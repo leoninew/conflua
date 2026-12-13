@@ -19,7 +19,6 @@ interface DesktopPeerSwitcherState {
   peersRevision: Ref<number>;
   managing: Ref<boolean>;
   addNavigateOnSuccess: Ref<boolean>;
-  removing: Ref<RemotePeerTargetView | undefined>;
   pairing: Ref<RemotePeerTargetView | undefined>;
   pairingAutoStart: Ref<boolean>;
   pairingNavigateOnSuccess: Ref<boolean>;
@@ -54,7 +53,6 @@ export function provideDesktopPeerSwitcher(
   const peersRevision = ref(0);
   const managing = ref(false);
   const addNavigateOnSuccess = ref(true);
-  const removing = ref<RemotePeerTargetView>();
   const pairing = ref<RemotePeerTargetView>();
   const pairingAutoStart = ref(false);
   const pairingNavigateOnSuccess = ref(true);
@@ -179,7 +177,6 @@ export function provideDesktopPeerSwitcher(
     peersRevision,
     managing,
     addNavigateOnSuccess,
-    removing,
     pairing,
     pairingAutoStart,
     pairingNavigateOnSuccess,
@@ -188,7 +185,6 @@ export function provideDesktopPeerSwitcher(
     probeTargetStatus,
     notifyPeersChanged,
     openAddDialog(options) {
-      removing.value = undefined;
       pairing.value = undefined;
       pairingAutoStart.value = false;
       pairingNavigateOnSuccess.value = true;
@@ -197,7 +193,6 @@ export function provideDesktopPeerSwitcher(
     },
     openPairing(target, autoStart = false, options) {
       managing.value = false;
-      removing.value = undefined;
       pairing.value = target;
       pairingAutoStart.value = autoStart;
       pairingNavigateOnSuccess.value = options?.navigateOnSuccess ?? true;
@@ -212,7 +207,6 @@ export function provideDesktopPeerSwitcher(
     select(target) {
       managing.value = false;
       addNavigateOnSuccess.value = true;
-      removing.value = undefined;
       pairing.value = undefined;
       pairingAutoStart.value = false;
       pairingNavigateOnSuccess.value = true;

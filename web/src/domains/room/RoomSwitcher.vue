@@ -49,7 +49,7 @@
                 :aria-label="tabAriaLabel(room)"
                 :title="projectDisplayPath(room) || room.name"
                 aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
-                @click="selectRoom(room)"
+                @click="handleSelectRoom(room)"
                 @keydown.alt.left.prevent.stop="moveRoom(room.id, -1)"
                 @keydown.alt.right.prevent.stop="moveRoom(room.id, 1)"
               >
@@ -125,160 +125,17 @@
     </div>
   </div>
 
-  <AppDialog
-    :open="overviewOpen"
-    :title="t('navigation.projects')"
-    :busy="false"
-    content-class="project-overview-dialog"
-    initial-focus="#project-overview-search-input"
-    @update:open="overviewOpen = $event"
-    @close="overviewOpen = false"
-  >
-    <div v-if="overviewOpen" class="project-overview-body">
-      <div class="project-overview-search">
-        <AppInput
-          id="project-overview-search-input"
-          v-model="searchQuery"
-          :placeholder="t('navigation.searchProjectsPlaceholder')"
-          :aria-label="t('navigation.searchProjects')"
-          :clear-label="t('navigation.clearProjectSearch')"
-          autocomplete="off"
-          @keydown.enter.prevent="selectFirstFilteredRoom"
-        />
-      </div>
-
-      <div v-if="filteredRooms.length" class="project-overview-list-wrap">
-        <VueDraggable
-          v-if="canDragReorder"
-          v-model="rooms"
-          tag="ul"
-          class="project-overview-list"
-          draggable=".project-overview-item"
-          handle=".project-overview-grip"
-          ghost-class="project-overview-drag-ghost"
-          chosen-class="project-overview-drag-chosen"
-          :animation="150"
-        >
-          <li
-            v-for="room in rooms"
-            :key="room.id"
-            class="project-overview-item"
-            :class="{ 'is-current': activeRoomId === room.id }"
-          >
-            <button
-              type="button"
-              class="project-overview-grip"
-              :aria-label="t('navigation.reorderRoom', { name: room.name })"
-              :title="t('navigation.reorderRoom', { name: room.name })"
-              aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-              @keydown.alt.up.prevent.stop="moveRoom(room.id, -1)"
-              @keydown.alt.down.prevent.stop="moveRoom(room.id, 1)"
-            >
-              <AppIcon name="grip" />
-            </button>
-            <button
-              type="button"
-              class="project-overview-choice"
-              :aria-current="activeRoomId === room.id ? 'page' : undefined"
-              :title="projectDisplayPath(room)"
-              aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-              @click="selectRoom(room)"
-              @keydown.alt.up.prevent.stop="moveRoom(room.id, -1)"
-              @keydown.alt.down.prevent.stop="moveRoom(room.id, 1)"
-            >
-              <span class="project-overview-item-main">
-                <span class="project-overview-item-name">{{ room.name }}</span>
-                <span v-if="projectDisplayPath(room)" class="project-overview-item-path">{{
-                  formatProjectPathSummary(projectDisplayPath(room))
-                }}</span>
-              </span>
-              <span class="project-overview-status" aria-hidden="true">
-                <AppIcon v-if="activeRoomId === room.id" name="check" />
-                <span v-else-if="roomHasActivity(room.id)" class="navigation-message-dot" />
-              </span>
-            </button>
-            <div class="project-overview-row-actions">
-              <button
-                type="button"
-                class="icon-button project-overview-row-btn"
-                :aria-label="`${t('navigation.edit')} ${room.name}`"
-                :title="t('navigation.edit')"
-                @click.stop="openEditFromOverview(room)"
-              >
-                <AppIcon name="edit" />
-              </button>
-              <button
-                type="button"
-                class="icon-button project-overview-row-btn is-danger"
-                :aria-label="`${t('common.delete')} ${room.name}`"
-                :title="t('common.delete')"
-                @click.stop="openDeleteFromOverview(room)"
-              >
-                <AppIcon name="trash" />
-              </button>
-            </div>
-          </li>
-        </VueDraggable>
-        <ul v-else class="project-overview-list">
-          <li
-            v-for="room in filteredRooms"
-            :key="room.id"
-            class="project-overview-item"
-            :class="{ 'is-current': activeRoomId === room.id }"
-          >
-            <button
-              type="button"
-              class="project-overview-choice"
-              :aria-current="activeRoomId === room.id ? 'page' : undefined"
-              :title="projectDisplayPath(room)"
-              @click="selectRoom(room)"
-            >
-              <span class="project-overview-item-main">
-                <span class="project-overview-item-name">{{ room.name }}</span>
-                <span v-if="projectDisplayPath(room)" class="project-overview-item-path">{{
-                  formatProjectPathSummary(projectDisplayPath(room))
-                }}</span>
-              </span>
-              <span class="project-overview-status" aria-hidden="true">
-                <AppIcon v-if="activeRoomId === room.id" name="check" />
-                <span v-else-if="roomHasActivity(room.id)" class="navigation-message-dot" />
-              </span>
-            </button>
-            <div class="project-overview-row-actions">
-              <button
-                type="button"
-                class="icon-button project-overview-row-btn"
-                :aria-label="`${t('navigation.edit')} ${room.name}`"
-                :title="t('navigation.edit')"
-                @click.stop="openEditFromOverview(room)"
-              >
-                <AppIcon name="edit" />
-              </button>
-              <button
-                type="button"
-                class="icon-button project-overview-row-btn is-danger"
-                :aria-label="`${t('common.delete')} ${room.name}`"
-                :title="t('common.delete')"
-                @click.stop="openDeleteFromOverview(room)"
-              >
-                <AppIcon name="trash" />
-              </button>
-            </div>
-          </li>
-        </ul>
-      </div>
-      <p v-else class="project-overview-empty" role="status">
-        {{ t("navigation.noMatchingProjects") }}
-      </p>
-
-      <footer class="project-overview-footer">
-        <button type="button" class="project-overview-create-btn" @click="openCreateFromOverview">
-          <AppIcon name="plus" />
-          <span>{{ t("navigation.createProject") }}</span>
-        </button>
-      </footer>
-    </div>
-  </AppDialog>
+  <RoomOverviewDialog
+    v-model:open="overviewOpen"
+    v-model:rooms="rooms"
+    :active-room-id="activeRoomId"
+    :has-activity="roomHasActivity"
+    @select="handleSelectRoom"
+    @create="startCreate"
+    @edit="startEdit"
+    @delete="startDelete"
+    @move="moveRoom"
+  />
 
   <RoomSetupDialog
     :mode="roomDialogMode"
@@ -309,47 +166,42 @@
     DropdownMenuTrigger,
   } from "reka-ui";
   import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-  import { useRoute, useRouter } from "vue-router";
+  import { useRoute } from "vue-router";
   import { VueDraggable } from "vue-draggable-plus";
   import { useI18n } from "vue-i18n";
-  import type { MessageDescriptor } from "@/i18n";
 
-  import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
-  import AppInput from "@/components/AppInput.vue";
-  import { useStoredOrder } from "@/composables/useStoredOrder";
   import MobileRoomPicker from "@/domains/room/MobileRoomPicker.vue";
-  import {
-    filterProjects,
-    formatProjectPathSummary,
-    projectDisplayPath,
-  } from "@/domains/room/projectDisplay";
+  import { projectDisplayPath } from "@/domains/room/projectDisplay";
   import RoomDeleteDialog from "@/domains/room/RoomDeleteDialog.vue";
-  import { useRoomDeletion } from "@/domains/room/roomDeleteDialog";
+  import RoomOverviewDialog from "@/domains/room/RoomOverviewDialog.vue";
   import RoomSetupDialog from "@/domains/room/RoomSetupDialog.vue";
   import {
     applyHorizontalTabWheel,
     scrollActiveRoomTabIntoView,
   } from "@/domains/room/roomTabNavigation";
-  import { describeApiError } from "@/services/api";
-  import { appCacheKey } from "@/services/cacheKeys";
-  import type { CreateRoom, Room, UpdateRoom } from "@/services/roomApi";
-  import { useChannelsStore } from "@/stores/channels";
+  import { useRoomCrud } from "@/domains/room/useRoomCrud";
+  import type { Room } from "@/services/roomApi";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useRoomsStore } from "@/stores/rooms";
-  import { useToastsStore } from "@/stores/toasts";
 
   const { t } = useI18n();
   const route = useRoute();
-  const router = useRouter();
+  const roomsStore = useRoomsStore();
+  const activity = useNavigationActivity();
+
   const roomNavigation = ref<HTMLElement>();
   const tabsScroller = ref<HTMLElement>();
   const mobilePicker = ref<InstanceType<typeof MobileRoomPicker>>();
+  const overviewOpen = ref(false);
+  const openMenuRoomId = ref<string>();
+
   const mobileQuery =
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(max-width: 720px)")
       : undefined;
   const mobile = ref(mobileQuery?.matches ?? false);
+
   function syncViewport(): void {
     mobile.value = mobileQuery?.matches ?? false;
     if (mobile.value) {
@@ -357,8 +209,7 @@
       openMenuRoomId.value = undefined;
     }
   }
-  const roomsStore = useRoomsStore();
-  const activity = useNavigationActivity();
+
   const activeRoomId = computed(() =>
     route.params.roomId
       ? String(route.params.roomId)
@@ -368,58 +219,31 @@
   );
   const roomHasActivity = (roomId: string) =>
     roomId !== activeRoomId.value && activity.unread.has(roomId);
-  const channelsStore = useChannelsStore();
-  const { orderedItems: rooms, moveItem: moveRoom } = useStoredOrder(
-    () => appCacheKey("rooms-order"),
-    () => roomsStore.rooms,
-  );
-  const toasts = useToastsStore();
-  const loading = ref(false);
-  const saving = ref(false);
-  const overviewOpen = ref(false);
-  const openMenuRoomId = ref<string>();
-  const searchQuery = ref("");
-  const loadFailed = computed(() => roomsStore.loadFailed && roomsStore.rooms.length === 0);
-  const filteredRooms = computed(() => filterProjects(rooms.value, searchQuery.value));
-  const canDragReorder = computed(
-    () => searchQuery.value.trim().length === 0 && rooms.value.length > 1,
-  );
 
-  const createError = ref<MessageDescriptor | null>(null);
-  const editingRoom = ref<Room>();
-  const renameError = ref<MessageDescriptor | null>(null);
   const {
-    target: roomToDelete,
+    rooms,
+    moveRoom,
+    loading,
+    saving,
+    loadFailed,
+    editingRoom,
+    roomDialogMode,
+    roomDialogError,
+    roomToDelete,
     deleting,
-    error: deleteError,
-    partial: roomDeletionPartial,
-    open: openDeleteDialog,
-    close: closeDeleteDialog,
-    confirm: deleteRoom,
-  } = useRoomDeletion({
-    removeRoom: (roomId, options) => roomsStore.remove(roomId, options),
-    isActiveRoom: (roomId) => activeRoomId.value === roomId,
-    onAfterActiveRoomDeleted: async () => {
-      const nextRoom = rooms.value[0];
-      await router.replace(
-        nextRoom
-          ? {
-              name: "room-entry",
-              params: { roomId: nextRoom.id },
-            }
-          : { name: "room" },
-      );
-    },
-    onRoomDeleted: () => {
-      toasts.success({ key: "notice.roomDeleted" });
-    },
-  });
-  const roomDialogMode = computed(() =>
-    roomsStore.createOpen || editingRoom.value ? "room" : undefined,
-  );
-  const roomDialogError = computed(() =>
-    editingRoom.value ? renameError.value : createError.value,
-  );
+    deleteError,
+    roomDeletionPartial,
+    closeDeleteDialog,
+    deleteRoom,
+    load,
+    selectRoom,
+    startCreate,
+    saveRoom,
+    startEdit,
+    renameRoom,
+    closeRoomDialog,
+    startDelete,
+  } = useRoomCrud({ activeRoomId });
 
   function tabAriaLabel(room: Room): string {
     return roomHasActivity(room.id) ? `${room.name} · ${t("navigation.newMessages")}` : room.name;
@@ -437,11 +261,10 @@
     applyHorizontalTabWheel(tabsScroller.value, event);
   }
 
-  watch(overviewOpen, (open) => {
-    if (open) {
-      searchQuery.value = "";
-    }
-  });
+  function handleSelectRoom(room: Room): void {
+    overviewOpen.value = false;
+    selectRoom(room);
+  }
 
   watch(
     [activeRoomId, mobile, loading, loadFailed, () => rooms.value.length],
@@ -477,114 +300,6 @@
     }
   }
 
-  async function load(): Promise<void> {
-    loading.value = true;
-    try {
-      await roomsStore.load();
-    } catch {
-      // RoomPage surfaces the central reload prompt when initial room loading fails.
-    } finally {
-      loading.value = false;
-    }
-  }
-
-  function selectRoom(room: Room): void {
-    overviewOpen.value = false;
-    void router.push({
-      name: "room-entry",
-      params: { roomId: room.id },
-    });
-  }
-
-  function selectFirstFilteredRoom(): void {
-    const first = filteredRooms.value[0];
-    if (first) {
-      selectRoom(first);
-    }
-  }
-
-  function openCreateFromOverview(): void {
-    overviewOpen.value = false;
-    void startCreate();
-  }
-
-  function openEditFromOverview(room: Room): void {
-    overviewOpen.value = false;
-    startEdit(room);
-  }
-
-  function openDeleteFromOverview(room: Room): void {
-    overviewOpen.value = false;
-    void startDelete(room);
-  }
-
-  async function startCreate(): Promise<void> {
-    editingRoom.value = undefined;
-    renameError.value = null;
-    await nextTick();
-    roomsStore.createOpen = true;
-  }
-
-  async function saveRoom(request: CreateRoom): Promise<void> {
-    if (saving.value) {
-      return;
-    }
-    saving.value = true;
-    createError.value = null;
-    try {
-      const room = await roomsStore.create(request);
-      roomsStore.createOpen = false;
-      toasts.success({ key: "notice.roomCreated" });
-      await router.push({
-        name: "room-entry",
-        params: { roomId: room.id },
-      });
-    } catch (caught) {
-      createError.value = describeApiError(caught, "errors.create");
-      toasts.error(createError.value);
-    } finally {
-      saving.value = false;
-    }
-  }
-
-  function startEdit(room: Room): void {
-    renameError.value = null;
-    editingRoom.value = room;
-  }
-
-  async function renameRoom(request: UpdateRoom): Promise<void> {
-    const room = editingRoom.value;
-    if (!room || saving.value) {
-      return;
-    }
-    saving.value = true;
-    renameError.value = null;
-    try {
-      const updated = await roomsStore.update(room.id, request);
-      if (updated.workspacePath !== room.workspacePath) {
-        await channelsStore.load(room.id, true);
-      }
-      editingRoom.value = undefined;
-      toasts.success({ key: "notice.roomRenamed" });
-    } catch (caught) {
-      renameError.value = describeApiError(caught, "errors.save");
-      toasts.error(renameError.value);
-    } finally {
-      saving.value = false;
-    }
-  }
-
-  function closeRoomDialog(): void {
-    roomsStore.createOpen = false;
-    editingRoom.value = undefined;
-    renameError.value = null;
-  }
-
-  async function startDelete(room: Room): Promise<void> {
-    await nextTick();
-    openDeleteDialog(room);
-  }
-
   onMounted(() => {
     mobileQuery?.addEventListener("change", syncViewport);
     window.addEventListener("keydown", handleGlobalKeydown);
@@ -594,14 +309,6 @@
     mobileQuery?.removeEventListener("change", syncViewport);
     window.removeEventListener("keydown", handleGlobalKeydown);
   });
-  watch(
-    () => roomsStore.createOpen,
-    (open) => {
-      if (open) {
-        createError.value = null;
-      }
-    },
-  );
 </script>
 
 <style scoped>
@@ -763,202 +470,5 @@
   .project-switcher-add:hover {
     background: hsl(var(--muted));
     color: hsl(var(--foreground));
-  }
-</style>
-
-<style>
-  .app-dialog.project-overview-dialog {
-    width: min(460px, calc(100vw - 24px));
-  }
-  .project-overview-body {
-    display: flex;
-    flex-direction: column;
-    max-height: min(440px, calc(100dvh - 140px));
-  }
-  .project-overview-search {
-    flex-shrink: 0;
-    margin-bottom: 8px;
-  }
-  .project-overview-list-wrap {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-  }
-  .project-overview-list {
-    display: grid;
-    gap: 2px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .project-overview-item {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
-    padding: 2px 4px;
-    border-radius: 6px;
-  }
-  .project-overview-item:hover {
-    background: hsl(var(--muted) / 0.7);
-  }
-  .project-overview-item.is-current {
-    background: var(--selection-background);
-  }
-  .project-overview-grip {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    width: 20px;
-    height: 32px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: hsl(var(--muted-foreground));
-    cursor: grab;
-    opacity: 0.45;
-  }
-  .project-overview-item:hover .project-overview-grip,
-  .project-overview-grip:focus-visible {
-    opacity: 1;
-  }
-  .project-overview-grip svg {
-    width: 14px;
-    height: 14px;
-  }
-  .project-overview-choice {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: 1 1 auto;
-    min-width: 0;
-    min-height: 36px;
-    padding: 4px 6px;
-    border: 0;
-    border-radius: var(--radius-xs);
-    background: transparent;
-    color: hsl(var(--foreground));
-    text-align: left;
-  }
-  .project-overview-item-main {
-    display: grid;
-    gap: 1px;
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-  .project-overview-item-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    font-weight: 500;
-  }
-  .project-overview-item.is-current .project-overview-item-name {
-    color: hsl(var(--primary));
-  }
-  .project-overview-item-path {
-    display: none;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-  }
-  .project-overview-item:hover .project-overview-item-path,
-  .project-overview-item:focus-within .project-overview-item-path {
-    display: block;
-  }
-  .project-overview-status {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    width: 16px;
-    height: 16px;
-    color: hsl(var(--primary));
-  }
-  .project-overview-status svg {
-    width: 15px;
-    height: 15px;
-  }
-  .project-overview-row-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    flex: none;
-    opacity: 0;
-    transition: opacity 120ms ease;
-  }
-  .project-overview-item:hover .project-overview-row-actions,
-  .project-overview-item:focus-within .project-overview-row-actions {
-    opacity: 1;
-  }
-  @media (hover: none), (pointer: coarse) {
-    .project-overview-item-path {
-      display: block;
-    }
-    .project-overview-row-actions {
-      opacity: 1;
-    }
-  }
-  .project-overview-row-btn {
-    width: 28px;
-    height: 28px;
-  }
-  .project-overview-row-btn svg {
-    width: 14px;
-    height: 14px;
-  }
-  .project-overview-row-btn.is-danger:hover {
-    color: hsl(var(--destructive));
-    background: hsl(var(--destructive) / 0.1);
-  }
-  .project-overview-drag-ghost {
-    opacity: 0.35;
-    background: hsl(var(--primary) / 0.1);
-  }
-  .project-overview-drag-chosen .project-overview-grip {
-    cursor: grabbing;
-  }
-  .project-overview-empty {
-    margin: 16px 8px;
-    text-align: center;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-  }
-  .project-overview-footer {
-    flex-shrink: 0;
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px solid hsl(var(--border));
-  }
-  .project-overview-create-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    width: 100%;
-    min-height: 36px;
-    padding: 6px 10px;
-    border: 1px dashed hsl(var(--border));
-    border-radius: 6px;
-    background: transparent;
-    color: hsl(var(--foreground));
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    font-weight: 500;
-  }
-  .project-overview-create-btn:hover {
-    border-color: hsl(var(--primary) / 0.5);
-    background: hsl(var(--primary) / 0.06);
-    color: hsl(var(--primary));
-  }
-  .project-overview-create-btn svg {
-    width: 15px;
-    height: 15px;
   }
 </style>

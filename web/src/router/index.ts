@@ -16,7 +16,6 @@ import {
   ensureRemoteModeDetected,
   isMobileClient,
   sanitizeRedirectTarget,
-  shouldLandOnEmptyConnectionsForAndroid,
   syncCurrentEndpointToAndroid,
   trySilentAndroidDeviceAuth,
   verifyRemoteAccess,
@@ -191,10 +190,6 @@ export function attachRemoteRouterGuard(appRouter: Router): () => void {
         return { name: "room", replace: true };
       }
       return true;
-    }
-
-    if (shouldLandOnEmptyConnectionsForAndroid(to)) {
-      return fallbackToConnectionsOrAndroidHub({});
     }
 
     const hasInstanceParam = DEVICE_QUERY_PARAM in to.query;

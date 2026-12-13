@@ -75,19 +75,26 @@
   import AppSelect from "@/components/AppSelect.vue";
   import { accessStatusTone } from "@/domains/settings/accessStatusTone";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
+  import { useAsyncCardAction, useTimedCopy } from "@/domains/settings/useSettingsCardHelpers";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
-  import { copyText } from "@/utils/clipboard";
 
   const NO_HOST = "__none__";
 
   const { t } = useI18n();
   const bridge = useRemoteAccessBridge();
 
-  const busy = ref(false);
   const refreshingAdapters = ref(false);
-  const copied = ref("");
   const portError = ref("");
-  const actionError = ref("");
+  let portSaveTimer: ReturnType<typeof setTimeout> | undefined;
+  let portSavePending = false;
+  const { busy, actionError, run } = useAsyncCardAction({
+    onFinally: () => {
+      if (portSavePending) {
+        flushPortSave();
+      }
+    },
+  });
+  const { copiedValue: copied, copy: copyTimedValue } = useTimedCopy();
 
   const lan = computed(() => bridge.snapshot.value?.lan);
   const lanPort = ref("");
@@ -117,18 +124,11 @@
     return lan.value.pairingUrl.replace(/\/+$/, "");
   });
 
-  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
-  let portSaveTimer: ReturnType<typeof setTimeout> | undefined;
-  let portSavePending = false;
-
   onBeforeUnmount(() => {
     if (portSavePending) {
       flushPortSave();
     }
     clearTimeout(portSaveTimer);
-    if (copiedTimer) {
-      clearTimeout(copiedTimer);
-    }
   });
 
   async function refreshAdapters(): Promise<void> {
@@ -140,24 +140,6 @@
       await bridge.refresh(true);
     } finally {
       refreshingAdapters.value = false;
-    }
-  }
-
-  async function run(action: () => Promise<void>): Promise<void> {
-    if (busy.value) {
-      return;
-    }
-    busy.value = true;
-    actionError.value = "";
-    try {
-      await action();
-    } catch (caught) {
-      actionError.value = caught instanceof Error ? caught.message : String(caught);
-    } finally {
-      busy.value = false;
-      if (portSavePending) {
-        flushPortSave();
-      }
     }
   }
 
@@ -208,17 +190,10 @@
   function copyLink(url: string): void {
     void run(async () => {
       try {
-        await copyText(url);
+        await copyTimedValue(url);
       } catch {
         throw new Error(t("remoteAccess.copyFailed"));
       }
-      copied.value = url;
-      if (copiedTimer) {
-        clearTimeout(copiedTimer);
-      }
-      copiedTimer = setTimeout(() => {
-        copied.value = "";
-      }, 1500);
     });
   }
 </script>
@@ -246,42 +221,6 @@
   }
   .remote-section .field-error {
     margin: 0;
-  }
-  .remote-text-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 6px;
-    margin-inline: -6px;
-    border: 0;
-    border-radius: var(--radius-xs);
-    background: transparent;
-    color: hsl(var(--primary));
-    font: inherit;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 400;
-    text-decoration: none;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .remote-text-link:hover:not(:disabled) {
-    background: hsl(var(--primary) / 0.1);
-  }
-  .remote-text-link:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 1px;
-  }
-  .remote-text-link:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-  @media (hover: none), (pointer: coarse) {
-    .remote-text-link {
-      min-height: 38px;
-      padding: 6px 8px;
-      margin-inline: -8px;
-    }
   }
   @media (max-width: 640px) {
     .lan-controls-row {

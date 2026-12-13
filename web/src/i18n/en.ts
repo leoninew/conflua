@@ -18,10 +18,6 @@ export default {
     renameTitle: "Rename {name}",
     deleteTitle: "Delete {name}",
     timeout: "Connecting to this gateway timed out. Check the address and network, then try again.",
-    sslError:
-      "HTTPS certificate verification failed for this gateway. Check its TLS configuration.",
-    localNetworkPermissionDenied:
-      "Local network permission was denied. Allow local network access in system settings and try again.",
     unreachable: "Unable to reach this gateway. Check the address and network, then try again.",
   },
   peers: {
@@ -48,7 +44,6 @@ export default {
     renameShort: "Rename",
     removeShort: "Remove",
     renamed: "Device name updated",
-    cannotRemoveActive: "The active device cannot be removed. Switch to another device first.",
     clientAddInputLabel: "Device address",
     clientAddInputPlaceholder:
       "https://gate.example.com/remote/pair?device=... or http://192.168.1.10:9082",
@@ -56,7 +51,6 @@ export default {
       "Enter a valid device access URL (such as http://192.168.1.10:9082 or https://conflua.preflite.cn/remote/pair?device=...).",
     missingServerDeviceId:
       "Paste the full access URL copied from Settings → Connection on the target device (including ?device=...).",
-    deviceOffline: "The target device is currently offline. Check that it is online and try again.",
     channel: {
       lan: "LAN",
       gate: "GATE",
@@ -114,10 +108,8 @@ export default {
     approve: "Approve",
     reject: "Reject",
     devices: "Authorization",
-    deviceColumn: "Device",
     authorizedAt: "Authorized",
     lastUsedColumn: "Last used",
-    actions: "Actions",
     noDevices: "No devices.",
     revoke: "Revoke",
     revokeDeviceAria: "Revoke authorization for {device}",
@@ -1064,7 +1056,6 @@ export default {
     switchAction: "Switch",
     selectInstance: "Select device",
     currentInstance: "Current device: {serverDeviceId}",
-    pickerTitle: "Connect to a device",
     connectingInstance: "Checking access…",
     pairingTitle: "Pair this device",
     pairingSubtitle: "Approve this access request on the target device in Conflua.",

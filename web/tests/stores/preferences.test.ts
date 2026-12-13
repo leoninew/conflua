@@ -610,7 +610,7 @@ describe("preferences", () => {
         JSON.stringify({ theme: "dark", resolvedLanguage: "en" }),
       ],
     ]);
-    const syncAppearance = vi.fn();
+    const syncClientPreferences = vi.fn();
     vi.stubGlobal("window", {
       localStorage: {
         getItem: (key: string) => entries.get(key) ?? null,
@@ -625,7 +625,7 @@ describe("preferences", () => {
       matchMedia: (query: string) => ({ matches: query.includes("720px") }),
       __confluaAndroidShell: {
         getShellInfo: () => JSON.stringify({ platform: "android" }),
-        syncAppearance,
+        syncClientPreferences,
       },
     });
     try {
@@ -647,7 +647,13 @@ describe("preferences", () => {
       expect(store.language).toBe("system");
       expect(store.resolvedLanguage).toBe("zh-CN");
       expect(store.userName).toBe("PC Host");
-      expect(syncAppearance).toHaveBeenLastCalledWith("system", "zh-CN");
+      expect(syncClientPreferences).toHaveBeenLastCalledWith(
+        "system",
+        "system",
+        "zh-CN",
+        false,
+        "",
+      );
 
       // Saving on mobile never sends PATCH to PC even when accessMode is local
       expect(await store.saveTheme("light")).toBe(true);
@@ -656,7 +662,7 @@ describe("preferences", () => {
       expect(store.theme).toBe("light");
       expect(store.language).toBe("en");
       expect(store.resolvedLanguage).toBe("en");
-      expect(syncAppearance).toHaveBeenLastCalledWith("light", "en");
+      expect(syncClientPreferences).toHaveBeenLastCalledWith("light", "en", "en", false, "");
     } finally {
       resetRemoteContextForTest();
       vi.unstubAllGlobals();
@@ -687,7 +693,7 @@ describe("preferences", () => {
 
   it("saves theme locally without calling remote PATCH in remote mode and preserves client theme and language across remote loads", async () => {
     const entries = new Map<string, string>();
-    const syncAppearance = vi.fn();
+    const syncClientPreferences = vi.fn();
     vi.stubGlobal("window", {
       localStorage: {
         getItem: (key: string) => entries.get(key) ?? null,
@@ -701,7 +707,7 @@ describe("preferences", () => {
       navigator: { language: "zh-CN", languages: ["zh-CN"] },
       __confluaAndroidShell: {
         getShellInfo: () => JSON.stringify({ platform: "android" }),
-        syncAppearance,
+        syncClientPreferences,
       },
     });
     try {
@@ -711,7 +717,7 @@ describe("preferences", () => {
       expect(updatePreferences).not.toHaveBeenCalled();
       expect(store.theme).toBe("dark");
       expect(JSON.parse(entries.get("conflua:client:theme") ?? "null")).toBe("dark");
-      expect(syncAppearance).toHaveBeenCalledWith("dark", "zh-CN");
+      expect(syncClientPreferences).toHaveBeenCalledWith("dark", "system", "zh-CN", false, "");
 
       // Subsequent remote load must not overwrite either the client's theme or the client's system language
       vi.mocked(fetchPreferences).mockResolvedValue({
@@ -725,7 +731,7 @@ describe("preferences", () => {
       expect(store.language).toBe("system");
       expect(store.resolvedLanguage).toBe("zh-CN");
       expect(store.userName).toBe("Remote PC");
-      expect(syncAppearance).toHaveBeenLastCalledWith("dark", "zh-CN");
+      expect(syncClientPreferences).toHaveBeenLastCalledWith("dark", "system", "zh-CN", false, "");
 
       // Controlling a desktop peer also keeps theme changes local without PATCH
       resetRemoteContextForTest();
@@ -766,7 +772,7 @@ describe("preferences", () => {
 
   it("isolates client local language, supports localOnly without remote PATCH, and hydrates on cold start", async () => {
     const entries = new Map<string, string>();
-    const syncAppearance = vi.fn();
+    const syncClientPreferences = vi.fn();
     vi.stubGlobal("window", {
       localStorage: {
         getItem: (key: string) => entries.get(key) ?? null,
@@ -780,7 +786,7 @@ describe("preferences", () => {
       navigator: { language: "zh-CN", languages: ["zh-CN"] },
       __confluaAndroidShell: {
         getShellInfo: () => JSON.stringify({ platform: "android" }),
-        syncAppearance,
+        syncClientPreferences,
       },
     });
     try {
@@ -793,7 +799,7 @@ describe("preferences", () => {
       expect(store.resolvedLanguage).toBe("en");
       expect(store.theme).toBe("dark");
       expect(JSON.parse(entries.get("conflua:client:language") ?? "null")).toBe("en");
-      expect(syncAppearance).toHaveBeenLastCalledWith("dark", "en");
+      expect(syncClientPreferences).toHaveBeenLastCalledWith("dark", "en", "en", false, "");
 
       // Cold start on mobile/remote restores saved client language and theme without reverting to system
       setActivePinia(createPinia());
@@ -814,14 +820,14 @@ describe("preferences", () => {
       expect(hydrated.language).toBe("en");
       expect(hydrated.resolvedLanguage).toBe("en");
       expect(hydrated.theme).toBe("dark");
-      expect(syncAppearance).toHaveBeenLastCalledWith("dark", "en");
+      expect(syncClientPreferences).toHaveBeenLastCalledWith("dark", "en", "en", false, "");
 
       // Remote save("system") updates local client language without PATCH and resolves from navigator
       expect(await hydrated.save("system")).toBe(true);
       expect(updatePreferences).not.toHaveBeenCalled();
       expect(hydrated.language).toBe("system");
       expect(hydrated.resolvedLanguage).toBe("zh-CN");
-      expect(syncAppearance).toHaveBeenLastCalledWith("dark", "zh-CN");
+      expect(syncClientPreferences).toHaveBeenLastCalledWith("dark", "system", "zh-CN", false, "");
 
       // reset() in remote mode preserves client local theme and language
       expect(await hydrated.save("en")).toBe(true);

@@ -1,5 +1,5 @@
+import { classifyGateAccessError } from "@/domains/remote/remoteNavigation";
 import type { MessageDescriptor } from "@/i18n";
-import { ApiClientError } from "@/services/api";
 import { checkGateAccess } from "@/services/pairingApi";
 import type { RemoteInstanceRecord } from "@/services/remoteContext";
 
@@ -75,25 +75,13 @@ export async function probeGateConnectionRetry(
     }
     return { outcome: result.state };
   } catch (caught) {
-    if (caught instanceof ApiClientError && caught.kind === "http_error") {
-      if (caught.code === "grant_revoked") {
-        return { outcome: "revoked" };
-      }
-      if (caught.code === "grant_missing") {
-        return { outcome: "unpaired" };
-      }
-      if (
-        caught.code === "device_not_found" ||
-        caught.code === "upstream_timeout" ||
-        caught.code === "device_offline"
-      ) {
-        return { outcome: "failed", errorCode: caught.code };
-      }
-      return { outcome: "failed", errorCode: "device_offline" };
+    const classified = classifyGateAccessError(caught);
+    if (classified.state === "revoked" || classified.state === "unpaired") {
+      return { outcome: classified.state };
     }
-    if (caught instanceof ApiClientError && caught.kind === "network_error") {
-      return { outcome: "failed", errorCode: "network_error" };
+    if (classified.state === "not_found" || classified.state === "offline") {
+      return { outcome: "failed", errorCode: classified.errorCode };
     }
-    return { outcome: "failed", errorCode: "upstream_timeout" };
+    return { outcome: "failed", errorCode: "device_offline" };
   }
 }

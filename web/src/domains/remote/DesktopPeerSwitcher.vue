@@ -91,7 +91,7 @@
                   </span>
                   <span
                     v-if="group.endpoints[0].liveStatus"
-                    class="peer-status-dot"
+                    class="device-status-dot peer-status-dot"
                     :data-status="group.endpoints[0].liveStatus"
                     :title="t(`peers.liveStatus.${group.endpoints[0].liveStatus}`)"
                     aria-hidden="true"
@@ -129,7 +129,7 @@
                       </span>
                       <span
                         v-if="ep.liveStatus"
-                        class="peer-status-dot"
+                        class="device-status-dot peer-status-dot"
                         :data-status="ep.liveStatus"
                         :title="t(`peers.liveStatus.${ep.liveStatus}`)"
                         aria-hidden="true"
@@ -517,32 +517,7 @@
     line-height: 1.3;
   }
   :global(.desktop-peer-menu .peer-status-dot) {
-    flex: none;
-    width: 7px;
-    height: 7px;
     margin-left: auto;
-    border-radius: 999px;
-  }
-  :global(.desktop-peer-menu .peer-status-dot[data-status="online"]) {
-    background: hsl(var(--success));
-    box-shadow: 0 0 0 2px hsl(var(--success) / 0.18);
-  }
-  :global(.desktop-peer-menu .peer-status-dot[data-status="offline"]) {
-    border: 1.5px solid hsl(var(--muted-foreground) / 0.55);
-    background: transparent;
-  }
-  :global(.desktop-peer-menu .peer-status-dot[data-status="checking"]) {
-    background: hsl(var(--muted-foreground) / 0.45);
-    animation: peer-status-pulse 1.1s ease-in-out infinite;
-  }
-  @keyframes peer-status-pulse {
-    0%,
-    100% {
-      opacity: 0.35;
-    }
-    50% {
-      opacity: 1;
-    }
   }
   :global(.desktop-peer-menu .peer-menu-separator) {
     height: 1px;

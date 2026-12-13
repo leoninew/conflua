@@ -1,5 +1,6 @@
 import {
   formatCompactPeerAddress,
+  groupEndpointsByDevice,
   peerModeIcon,
   type PeerEndpointIcon,
 } from "@/domains/remote/peerMenuGroups";
@@ -45,78 +46,67 @@ function resolveEndpointAddress(device: UnifiedDeviceRow): string {
   return formatCompactPeerAddress(origin);
 }
 
-function channelOrder(mode: "lan" | "gate"): number {
-  return mode === "lan" ? 0 : 1;
-}
-
 export function buildSettingsDeviceGroups(
   devices: readonly UnifiedDeviceRow[],
 ): SettingsDeviceGroup[] {
-  interface MutableRemoteGroup {
-    id: string;
-    label: string;
-    endpoints: SettingsDeviceEndpoint[];
-  }
+  const remoteDevices = devices.filter((device) => !device.isLocalSelf);
+  const groupedRemote = groupEndpointsByDevice<UnifiedDeviceRow, SettingsDeviceEndpoint>(
+    remoteDevices,
+    {
+      getServerDeviceId: (device) => device.serverDeviceId,
+      getFallbackKey: (device) => `row:${device.id}`,
+      getLabel: (device) => device.label,
+      toEndpoint: (device) => {
+        const mode = resolveEndpointMode(device);
+        return {
+          id: device.id,
+          device,
+          icon: peerModeIcon(mode) === "network" ? "network" : "globe",
+          mode,
+          address: resolveEndpointAddress(device),
+        };
+      },
+      getFallbackLabel: (endpoint) => endpoint.address,
+      getMode: (endpoint) => endpoint.mode,
+    },
+  );
 
-  const orderedEntries: Array<
-    | { kind: "local"; id: string; device: UnifiedDeviceRow }
-    | { kind: "remote"; group: MutableRemoteGroup }
-  > = [];
-  const remoteByKey = new Map<string, MutableRemoteGroup>();
+  const remoteByKey = new Map(groupedRemote.map((group) => [group.id, group]));
+  const emittedRemoteKeys = new Set<string>();
+  const result: SettingsDeviceGroup[] = [];
 
   for (const device of devices) {
     if (device.isLocalSelf) {
-      orderedEntries.push({ kind: "local", id: device.id, device });
+      result.push({ kind: "local", id: device.id, device });
       continue;
     }
-    const mode = resolveEndpointMode(device);
-    const icon = peerModeIcon(mode) === "network" ? "network" : "globe";
-    const endpoint: SettingsDeviceEndpoint = {
-      id: device.id,
-      device,
-      icon,
-      mode,
-      address: resolveEndpointAddress(device),
-    };
     const serverDeviceId = device.serverDeviceId?.trim() ?? "";
     const key = serverDeviceId ? `device:${serverDeviceId}` : `row:${device.id}`;
-    const existing = remoteByKey.get(key);
-    if (existing) {
-      existing.endpoints.push(endpoint);
-      if (!existing.label && device.label.trim()) {
-        existing.label = device.label.trim();
-      }
-    } else {
-      const group: MutableRemoteGroup = {
-        id: key,
-        label: device.label.trim() || endpoint.address,
-        endpoints: [endpoint],
-      };
-      remoteByKey.set(key, group);
-      orderedEntries.push({ kind: "remote", group });
+    if (emittedRemoteKeys.has(key)) {
+      continue;
     }
-  }
-
-  return orderedEntries.map((entry) => {
-    if (entry.kind === "local") {
-      return entry;
+    emittedRemoteKeys.add(key);
+    const group = remoteByKey.get(key);
+    if (!group) {
+      continue;
     }
-    const { group } = entry;
     if (group.endpoints.length === 1) {
-      return {
+      result.push({
         kind: "single",
         id: group.id,
         label: group.label,
         endpoint: group.endpoints[0],
-      };
+      });
+    } else {
+      result.push({
+        kind: "multi",
+        id: group.id,
+        label: group.label,
+        primaryDevice: group.endpoints[0].device,
+        endpoints: group.endpoints,
+      });
     }
-    group.endpoints.sort((left, right) => channelOrder(left.mode) - channelOrder(right.mode));
-    return {
-      kind: "multi",
-      id: group.id,
-      label: group.label,
-      primaryDevice: group.endpoints[0].device,
-      endpoints: group.endpoints,
-    };
-  });
+  }
+
+  return result;
 }

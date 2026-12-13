@@ -1,4 +1,4 @@
-import { isValidServerDeviceId } from "@/services/remoteContext";
+import { isValidServerDeviceId } from "./deviceIdentityPolicy";
 
 export type DeviceChannelMode = "lan" | "gate";
 

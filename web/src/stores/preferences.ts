@@ -6,10 +6,7 @@ import { normalizeUserName, validateUserName } from "@/domains/settings/userName
 import type { MessageDescriptor, ResolvedLanguage } from "@/i18n";
 import { ApiClientError } from "@/services/api";
 import { appCacheKey } from "@/services/cacheKeys";
-import {
-  syncAndroidAppearance,
-  type AndroidClientPreferencesChangedDetail,
-} from "@/services/capacitorShell";
+import type { AndroidClientPreferencesChangedDetail } from "@/services/capacitorShell";
 import {
   applyAndroidClientPreferencesSnapshot,
   detectDefaultLanguage,
@@ -194,21 +191,17 @@ export const usePreferencesStore = defineStore("preferences", () => {
       resolvedLanguage.value = preferences.resolvedLanguage;
       theme.value = preferences.theme;
       writeCachedAppearance(preferences.theme, preferences.resolvedLanguage, true);
-      syncAndroidAppearance(preferences.theme, preferences.resolvedLanguage);
     } else if (usesClientLocalAppearance()) {
       const local = readClientAppearance();
       language.value = local.language;
       resolvedLanguage.value = local.resolvedLanguage;
       theme.value = local.theme;
       syncCurrentClientPreferencesToAndroid();
-    } else if (!isLocalTarget()) {
-      syncAndroidAppearance(theme.value, resolvedLanguage.value);
-    } else {
+    } else if (isLocalTarget()) {
       language.value = preferences.language;
       resolvedLanguage.value = preferences.resolvedLanguage;
       theme.value = preferences.theme;
       writeCachedAppearance(preferences.theme, preferences.resolvedLanguage);
-      syncAndroidAppearance(preferences.theme, preferences.resolvedLanguage);
     }
     if (appearanceOnly) {
       return;

@@ -1,5 +1,9 @@
 import { computed, readonly, ref } from "vue";
 
+import {
+  SERVER_DEVICE_ID_PATTERN,
+  isValidServerDeviceId,
+} from "@/domains/remote/deviceIdentityPolicy";
 import { remoteCacheKey } from "@/services/cacheKeys";
 import { removeDeviceCacheStorage } from "@/services/cacheStorage";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
@@ -7,7 +11,7 @@ import type { RemotePeerTargetView } from "@/services/remotePeersApi";
 
 export const DEVICE_HEADER = "X-Conflua-Device";
 export const DEVICE_QUERY_PARAM = "device";
-export const SERVER_DEVICE_ID_PATTERN = /^[a-zA-Z0-9_-]{4,32}$/;
+export { SERVER_DEVICE_ID_PATTERN, isValidServerDeviceId };
 
 export const GATE_ERROR_CODES = new Set([
   "invalid_device_routing",
@@ -60,10 +64,6 @@ const pendingDeviceLabels = new Map<string, string>();
 
 export function getRemoteSessionGeneration(): number {
   return sessionGeneration;
-}
-
-export function isValidServerDeviceId(value: unknown): value is string {
-  return typeof value === "string" && SERVER_DEVICE_ID_PATTERN.test(value);
 }
 
 export function normalizeServerDeviceId(value: unknown): string | undefined {

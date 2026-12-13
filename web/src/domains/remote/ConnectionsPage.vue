@@ -43,18 +43,12 @@
   } from "@/domains/remote/connectionsError";
   import { resolveLanDeviceLabel } from "@/domains/remote/remoteDeviceLabel";
   import {
+    applyAccessState,
     buildAuthorizedTarget,
-    syncCurrentEndpointToAndroid,
     verifyRemoteAccess,
   } from "@/domains/remote/remoteNavigation";
   import RemoteHostsSettingsCard from "@/domains/settings/RemoteHostsSettingsCard.vue";
-  import {
-    isValidServerDeviceId,
-    markAuthorized,
-    markUnpaired,
-    notifyRemoteRevoked,
-    useRemoteContext,
-  } from "@/services/remoteContext";
+  import { isValidServerDeviceId, useRemoteContext } from "@/services/remoteContext";
   import { useToastsStore } from "@/stores/toasts";
 
   const { t } = useI18n();
@@ -201,30 +195,10 @@
       const knownLabel = remote.knownInstances.value.find(
         (item) => item.serverDeviceId === id,
       )?.label;
+      applyAccessState(probe.outcome, { serverDeviceId: id }, { mode: "gate", label: knownLabel });
       if (probe.outcome === "authorized") {
-        markAuthorized(id);
-        syncCurrentEndpointToAndroid("authorized", {
-          mode: "gate",
-          serverDeviceId: id,
-          label: knownLabel,
-        });
         await router.push(buildAuthorizedTarget(id));
         return;
-      }
-      if (probe.outcome === "revoked") {
-        notifyRemoteRevoked("grant_revoked", { serverDeviceId: id });
-        syncCurrentEndpointToAndroid("revoked", {
-          mode: "gate",
-          serverDeviceId: id,
-          label: knownLabel,
-        });
-      } else {
-        markUnpaired();
-        syncCurrentEndpointToAndroid("unpaired", {
-          mode: "gate",
-          serverDeviceId: id,
-          label: knownLabel,
-        });
       }
       await router.push({
         name: "remote-pair",
@@ -296,12 +270,6 @@
   .connections-alert-close :deep(svg) {
     width: 14px;
     height: 14px;
-  }
-  .connections-page > :deep(.settings-section:first-of-type) {
-    border-top: 0;
-  }
-  .connections-page > :deep(.settings-section:first-of-type .settings-card-header) {
-    padding-top: 4px;
   }
   @media (max-width: 720px) {
     .connections-page {

@@ -18,8 +18,6 @@ export default {
     renameTitle: "重命名 {name}",
     deleteTitle: "删除 {name}",
     timeout: "连接该网关超时，请检查地址与网络后重试。",
-    sslError: "该网关的 HTTPS 证书校验失败，请检查证书配置。",
-    localNetworkPermissionDenied: "缺少局域网访问权限，请在系统设置中允许访问本地网络后重试。",
     unreachable: "无法连接到该网关，请检查地址与网络后重试。",
   },
   peers: {
@@ -46,7 +44,6 @@ export default {
     renameShort: "重命名",
     removeShort: "移除",
     renamed: "设备名称已更新",
-    cannotRemoveActive: "当前正在连接的设备不能移除，请先切换到其他设备。",
     clientAddInputLabel: "设备地址",
     clientAddInputPlaceholder:
       "https://gate.example.com/remote/pair?device=... 或 http://192.168.1.10:9082",
@@ -54,7 +51,6 @@ export default {
       "请输入有效的设备访问地址（如 http://192.168.1.10:9082 或 https://conflua.preflite.cn/remote/pair?device=...）。",
     missingServerDeviceId:
       "请粘贴目标设备「设置 → 连接」复制的完整访问地址（需包含 ?device=...）。",
-    deviceOffline: "目标设备当前离线，请确认设备在线后重试。",
     channel: {
       lan: "局域网",
       gate: "网关",
@@ -111,10 +107,8 @@ export default {
     approve: "批准",
     reject: "拒绝",
     devices: "授权管理",
-    deviceColumn: "设备",
     authorizedAt: "授权日期",
     lastUsedColumn: "最近使用",
-    actions: "操作",
     noDevices: "暂无设备。",
     revoke: "撤销",
     revokeDeviceAria: "撤销 {device} 的授权",
@@ -993,7 +987,6 @@ export default {
     switchAction: "切换",
     selectInstance: "选择设备",
     currentInstance: "当前设备：{serverDeviceId}",
-    pickerTitle: "连接到设备",
     connectingInstance: "正在检查授权…",
     pairingTitle: "配对此设备",
     pairingSubtitle: "请在目标设备的 Conflua 中批准本次访问。",

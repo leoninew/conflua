@@ -51,14 +51,10 @@
   } from "@/services/capacitorShell";
   import { useRemoteContext } from "@/services/remoteContext";
 
-  const props = withDefaults(
-    defineProps<{ rail?: boolean; headerIcon?: boolean; sessionReady?: boolean }>(),
-    {
-      rail: false,
-      headerIcon: false,
-      sessionReady: true,
-    },
-  );
+  const props = withDefaults(defineProps<{ rail?: boolean; headerIcon?: boolean }>(), {
+    rail: false,
+    headerIcon: false,
+  });
   const emit = defineEmits<{ select: [] }>();
   const { t } = useI18n();
   const router = useRouter();

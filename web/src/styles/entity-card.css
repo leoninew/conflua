@@ -1,0 +1,104 @@
+.entity-card-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.entity-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius-md);
+  background: hsl(var(--card));
+  box-shadow: var(--shadow-sm);
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+.entity-card:hover {
+  border-color: hsl(var(--foreground) / 0.22);
+}
+.entity-card:has(.entity-card-select:not(.is-static)):not(.is-active):hover {
+  background: hsl(var(--muted) / 0.35);
+}
+.entity-card.is-active {
+  border-color: hsl(var(--primary) / 0.6);
+  background: var(--selection-background);
+}
+.entity-card-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.entity-card-select.is-static {
+  cursor: default;
+}
+.entity-card-select:focus-visible {
+  outline: 2px solid hsl(var(--primary));
+  outline-offset: 1px;
+}
+.entity-card-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: hsl(var(--muted-foreground));
+}
+.entity-card.is-active .entity-card-icon {
+  color: hsl(var(--primary));
+}
+.entity-card-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.entity-card-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.entity-card-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+  font-weight: 400;
+  color: hsl(var(--foreground));
+}
+.entity-card.is-active .entity-card-name {
+  color: hsl(var(--primary));
+  font-weight: 500;
+}
+.entity-card-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
+}
+.entity-card-more {
+  width: 30px;
+  height: 30px;
+  color: hsl(var(--muted-foreground));
+}
+.entity-card-more svg {
+  width: 16px;
+  height: 16px;
+}

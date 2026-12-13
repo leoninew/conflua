@@ -53,7 +53,6 @@ vi.mock("@/domains/remote/desktopPeerSwitcher", () => ({
     peersRevision: ref(0),
     managing: ref(false),
     addNavigateOnSuccess: ref(true),
-    removing: ref(undefined),
     pairing: ref(undefined),
     pairingAutoStart: ref(false),
     pairingNavigateOnSuccess: ref(true),

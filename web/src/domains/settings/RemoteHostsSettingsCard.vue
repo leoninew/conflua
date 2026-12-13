@@ -26,7 +26,6 @@
           :group="group"
           :busy="isSwitchingBusy"
           :active-switching-id="activeSwitchingId"
-          :menu-blocked="Boolean(androidDevices.pendingAction.value)"
           @select="handleDeviceRowClick"
           @refresh="handleRefreshDevice"
           @refresh-group="handleRefreshDeviceGroup"
@@ -73,7 +72,6 @@
             :group="group"
             :busy="isSwitchingBusy"
             :active-switching-id="activeSwitchingId"
-            :menu-blocked="Boolean(androidDevices.pendingAction.value)"
             @select="handleDeviceRowClick"
             @refresh="handleRefreshDevice"
             @refresh-group="handleRefreshDeviceGroup"
@@ -141,12 +139,10 @@
   import SettingsDeviceGroupCard from "@/domains/settings/SettingsDeviceGroupCard.vue";
   import { buildSettingsDeviceGroups } from "@/domains/settings/settingsDeviceGroups";
   import type { RemovalRequest, UnifiedDeviceRow } from "@/domains/settings/unifiedDeviceTypes";
-  import { useAndroidShellDevices } from "@/domains/settings/useAndroidShellDevices";
   import { useLocalPeerDevices } from "@/domains/settings/useLocalPeerDevices";
   import { useWebClientDevices } from "@/domains/settings/useWebClientDevices";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import { describeApiError } from "@/services/api";
-  import { canManageAndroidDevices } from "@/services/capacitorShell";
   import { useToastsStore } from "@/stores/toasts";
 
   const props = withDefaults(
@@ -166,8 +162,7 @@
   const standaloneRef = toRef(props, "standalone");
 
   const isLocalHostManager = computed(() => peerSwitcher.available.value);
-  const androidV4 = computed(() => !isLocalHostManager.value && canManageAndroidDevices());
-  const showH5CrossOriginHint = computed(() => !isLocalHostManager.value && !androidV4.value);
+  const showH5CrossOriginHint = computed(() => !isLocalHostManager.value);
 
   const clientAddOpen = ref(false);
   const searchQuery = ref("");
@@ -183,26 +178,10 @@
     standalone: standaloneRef,
   });
   const webClient = useWebClientDevices({ standalone: standaloneRef });
-  const androidDevices = useAndroidShellDevices({
-    standalone: standaloneRef,
-    enterSameOriginEndpoint: async (endpoint, device) => {
-      if (endpoint.mode === "gate" && endpoint.serverDeviceId) {
-        await webClient.switchGateInstance(endpoint.serverDeviceId, device?.label, device?.id);
-        return;
-      }
-      await webClient.enterCurrentLanDevice(device?.id ?? endpoint.id);
-    },
-    onAddDialogClose: () => {
-      clientAddOpen.value = false;
-    },
-  });
 
-  const unifiedDevices = computed<UnifiedDeviceRow[]>(() => {
-    if (isLocalHostManager.value) {
-      return localPeers.rows.value;
-    }
-    return androidV4.value ? androidDevices.rows.value : webClient.rows.value;
-  });
+  const unifiedDevices = computed<UnifiedDeviceRow[]>(() =>
+    isLocalHostManager.value ? localPeers.rows.value : webClient.rows.value,
+  );
 
   const groupedEmbeddedDevices = computed(() => buildSettingsDeviceGroups(unifiedDevices.value));
 
@@ -229,21 +208,12 @@
   const loading = computed(() => isLocalHostManager.value && localPeers.loading.value);
   const loadError = computed(() => (isLocalHostManager.value ? localPeers.loadError.value : null));
   const activeSwitchingId = computed(
-    () =>
-      localPeers.switchingDeviceId.value ||
-      androidDevices.switchingDeviceId.value ||
-      webClient.switchingDeviceId.value,
+    () => localPeers.switchingDeviceId.value || webClient.switchingDeviceId.value,
   );
-  const isSwitchingBusy = computed(() =>
-    Boolean(activeSwitchingId.value || androidDevices.pendingAction.value),
-  );
-  const deviceActionError = computed(
-    () => localPeers.actionError.value || androidDevices.actionError.value,
-  );
-  const clientAddBusy = computed(() => androidDevices.addBusy.value || webClient.addBusy.value);
-  const clientAddError = computed(() =>
-    androidV4.value ? androidDevices.addError.value : webClient.addError.value,
-  );
+  const isSwitchingBusy = computed(() => Boolean(activeSwitchingId.value));
+  const deviceActionError = computed(() => localPeers.actionError.value);
+  const clientAddBusy = computed(() => webClient.addBusy.value);
+  const clientAddError = computed(() => webClient.addError.value);
 
   function openAddDevice(): void {
     if (isLocalHostManager.value) {
@@ -255,7 +225,6 @@
   }
 
   function clearClientAddError(): void {
-    androidDevices.addError.value = null;
     webClient.addError.value = null;
   }
 
@@ -268,11 +237,7 @@
   }
 
   async function submitClientAdd(parsed: ValidDeviceAddress, label: string): Promise<void> {
-    if (clientAddBusy.value || androidDevices.pendingAction.value) {
-      return;
-    }
-    if (androidV4.value) {
-      androidDevices.submitAdd(parsed.url, label);
+    if (clientAddBusy.value) {
       return;
     }
     if (await webClient.submitAdd(parsed, label)) {
@@ -285,13 +250,10 @@
       return;
     }
     localPeers.actionError.value = null;
-    androidDevices.actionError.value = null;
     if (device.source === "local-self") {
       localPeers.selectLocalSelf();
     } else if (device.source === "local-peer") {
       await localPeers.switchDevice(device);
-    } else if (device.source === "android-device") {
-      androidDevices.connectDevice(device);
     } else if (device.source === "web-gate" && device.serverDeviceId) {
       await webClient.switchGateInstance(device.serverDeviceId, device.label);
     } else if (device.source === "web-lan" && props.standalone) {
@@ -304,15 +266,6 @@
       return;
     }
     localPeers.actionError.value = null;
-    androidDevices.actionError.value = null;
-    if (device.source === "android-device") {
-      if (device.isCurrent) {
-        androidDevices.refreshActiveDevice();
-      } else {
-        androidDevices.connectDevice(device);
-      }
-      return;
-    }
     if (device.source === "local-peer") {
       await localPeers.refreshDevice(device);
       return;
@@ -363,12 +316,6 @@
     try {
       if (target.source === "local-peer") {
         await localPeers.renameDevice(target, nextLabel);
-      } else if (target.source === "android-device") {
-        const err = androidDevices.renameDevice(target, nextLabel);
-        if (err) {
-          renameError.value = err;
-          return;
-        }
       } else {
         webClient.renameDevice(target, nextLabel);
       }
@@ -405,12 +352,6 @@
     try {
       if (req.device.source === "local-peer") {
         await localPeers.removeDevice(req.device);
-      } else if (req.device.source === "android-device") {
-        const err = androidDevices.removeDevice(req.device);
-        if (err) {
-          removeError.value = err;
-          return;
-        }
       } else {
         webClient.removeDevice(req.device);
       }
@@ -423,7 +364,7 @@
   }
 
   onMounted(() => {
-    if (!isLocalHostManager.value && !androidV4.value) {
+    if (!isLocalHostManager.value) {
       webClient.probeAll();
     }
   });
@@ -432,8 +373,6 @@
     searchQuery.value = "";
     if (isLocalHostManager.value) {
       void localPeers.loadPeers();
-    } else if (androidV4.value) {
-      androidDevices.refreshShellInfo();
     } else {
       webClient.probeAll();
     }
@@ -504,44 +443,5 @@
   }
   .remote-hosts-error .field-error {
     margin: 0;
-  }
-  .remote-text-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 6px;
-    margin-inline: -6px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: hsl(var(--primary));
-    font: inherit;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .remote-text-link :deep(svg) {
-    width: 14px;
-    height: 14px;
-    flex: none;
-  }
-  .remote-text-link:hover:not(:disabled) {
-    background: hsl(var(--primary) / 0.1);
-  }
-  .remote-text-link:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 1px;
-  }
-  .remote-text-link:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-  @media (hover: none), (pointer: coarse) {
-    .remote-text-link {
-      min-height: 38px;
-      padding: 6px 8px;
-      margin-inline: -8px;
-    }
   }
 </style>

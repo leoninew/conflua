@@ -24,11 +24,7 @@
           <span>{{ t("settings.back") }}</span>
         </button>
         <template v-else>
-          <RemoteInstanceButton
-            v-if="isPairingRoute && showRemoteHostButton"
-            header-icon
-            :session-ready="canRunWorkspaceSession"
-          />
+          <RemoteInstanceButton v-if="isPairingRoute && showRemoteHostButton" header-icon />
           <AppMenu
             v-if="showAppMenu"
             :session-ready="canRunWorkspaceSession"
@@ -58,11 +54,7 @@
         <div v-else class="app-navigation-spacer" />
         <template v-if="showHeaderDeviceSwitcher">
           <DesktopPeerSwitcher v-if="peerSwitcher.available.value" header-icon />
-          <RemoteInstanceButton
-            v-else-if="showRemoteHostButton"
-            header-icon
-            :session-ready="canRunWorkspaceSession"
-          />
+          <RemoteInstanceButton v-else-if="showRemoteHostButton" header-icon />
         </template>
         <AppMenu
           v-if="showAppMenu"
@@ -163,10 +155,7 @@
   import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
   import { provideDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import { usePendingPairingAlert } from "@/domains/remote/pendingPairingAlert";
-  import {
-    claimMobileWebColdSplash,
-    migrateLegacyKnownInstancesToAndroid,
-  } from "@/domains/remote/remoteNavigation";
+  import { claimMobileWebColdSplash } from "@/domains/remote/remoteNavigation";
   import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
   import {
     isWorkspaceRouteName,
@@ -438,7 +427,6 @@
     updateDesktopShell();
     initAppUpdate();
     syncCurrentClientPreferencesToAndroid();
-    migrateLegacyKnownInstancesToAndroid();
     stopAndroidPreferencesListener = onAndroidClientPreferencesChanged((detail) => {
       preferences.applyAndroidClientPreferences(detail);
     });

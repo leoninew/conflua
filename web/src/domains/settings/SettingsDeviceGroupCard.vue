@@ -60,7 +60,7 @@
       <AppSpinner v-if="activeSwitchingId === group.endpoint.id" class="entity-card-spinner" />
       <span
         v-else-if="group.endpoint.device.liveStatus"
-        class="settings-device-status-dot"
+        class="device-status-dot"
         :data-status="group.endpoint.device.liveStatus"
         :title="t(`peers.liveStatus.${group.endpoint.device.liveStatus}`)"
         :aria-label="t(`peers.liveStatus.${group.endpoint.device.liveStatus}`)"
@@ -201,7 +201,7 @@
           <AppSpinner v-if="activeSwitchingId === ep.id" class="entity-card-spinner" />
           <span
             v-else-if="ep.device.liveStatus"
-            class="settings-device-status-dot"
+            class="device-status-dot"
             :data-status="ep.device.liveStatus"
             :title="t(`peers.liveStatus.${ep.device.liveStatus}`)"
             :aria-label="t(`peers.liveStatus.${ep.device.liveStatus}`)"
@@ -278,7 +278,6 @@
     group: SettingsDeviceGroup;
     busy: boolean;
     activeSwitchingId: string | null;
-    menuBlocked: boolean;
   }>();
 
   const emit = defineEmits<{
@@ -292,7 +291,7 @@
   const { t } = useI18n();
 
   function isEndpointMenuDisabled(endpointId: string): boolean {
-    return props.menuBlocked || props.activeSwitchingId === endpointId;
+    return props.activeSwitchingId === endpointId;
   }
 
   function hasGroupHeaderMenu(group: Extract<SettingsDeviceGroup, { kind: "multi" }>): boolean {
@@ -302,7 +301,7 @@
   function isGroupHeaderMenuDisabled(
     group: Extract<SettingsDeviceGroup, { kind: "multi" }>,
   ): boolean {
-    return props.menuBlocked || group.endpoints.some((ep) => props.activeSwitchingId === ep.id);
+    return group.endpoints.some((ep) => props.activeSwitchingId === ep.id);
   }
 
   function formatEndpointSummary(endpoint: SettingsDeviceEndpoint): string {
@@ -501,33 +500,6 @@
     align-items: center;
     gap: 6px;
     flex: none;
-  }
-  .settings-device-status-dot {
-    flex: none;
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-  }
-  .settings-device-status-dot[data-status="online"] {
-    background: hsl(var(--success));
-    box-shadow: 0 0 0 2px hsl(var(--success) / 0.18);
-  }
-  .settings-device-status-dot[data-status="offline"] {
-    border: 1.5px solid hsl(var(--muted-foreground) / 0.55);
-    background: transparent;
-  }
-  .settings-device-status-dot[data-status="checking"] {
-    background: hsl(var(--muted-foreground) / 0.45);
-    animation: settings-device-status-pulse 1.1s ease-in-out infinite;
-  }
-  @keyframes settings-device-status-pulse {
-    0%,
-    100% {
-      opacity: 0.35;
-    }
-    50% {
-      opacity: 1;
-    }
   }
   .entity-card-spinner {
     width: 14px;

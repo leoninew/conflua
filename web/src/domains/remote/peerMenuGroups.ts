@@ -1,7 +1,5 @@
-import {
-  normalizeEndpointOrigin,
-  type DeviceLiveStatus,
-} from "@/domains/settings/unifiedDeviceTypes";
+import { formatCompactPeerAddress } from "@/domains/remote/deviceIdentityPolicy";
+import { type DeviceLiveStatus } from "@/domains/settings/unifiedDeviceTypes";
 import type { RemotePeerTargetView } from "@/services/remotePeersApi";
 
 export type PeerEndpointIcon = "network" | "globe";
@@ -34,49 +32,48 @@ export function peerModeIcon(mode?: RemotePeerTargetView["mode"] | null): PeerDe
   return "monitor";
 }
 
-export function formatCompactPeerAddress(rawUrl: string): string {
-  return normalizeEndpointOrigin(rawUrl).replace(/^https?:\/\//i, "");
-}
+export { formatCompactPeerAddress };
 
-function channelOrder(mode: RemotePeerTargetView["mode"]): number {
+export function channelModeOrder(mode: RemotePeerTargetView["mode"]): number {
   return mode === "lan" ? 0 : 1;
 }
 
-export function buildPeerMenuGroups(
-  targets: readonly RemotePeerTargetView[],
-  activeTargetId: string | undefined,
-  liveStatuses: Readonly<Record<string, DeviceLiveStatus>>,
-): PeerMenuDeviceGroup[] {
-  const groups: PeerMenuDeviceGroup[] = [];
-  const byKey = new Map<string, PeerMenuDeviceGroup>();
+export interface GroupedRemoteDevice<TEndpoint> {
+  id: string;
+  label: string;
+  endpoints: TEndpoint[];
+}
 
-  for (const target of targets) {
-    const serverDeviceId = target.serverDeviceId.trim();
-    const key = serverDeviceId ? `device:${serverDeviceId}` : `target:${target.targetId}`;
-    const endpoint: PeerMenuEndpoint = {
-      id: target.targetId,
-      target,
-      icon: target.mode === "lan" ? "network" : "globe",
-      address: formatCompactPeerAddress(target.baseUrl),
-      isActive: activeTargetId === target.targetId,
-      liveStatus: liveStatuses[target.targetId],
-      statusBadge: target.status !== "authorized" ? target.status : undefined,
-    };
+export function groupEndpointsByDevice<TItem, TEndpoint>(
+  items: readonly TItem[],
+  options: {
+    getServerDeviceId: (item: TItem) => string | undefined;
+    getFallbackKey: (item: TItem) => string;
+    getLabel: (item: TItem) => string;
+    toEndpoint: (item: TItem) => TEndpoint;
+    getFallbackLabel: (endpoint: TEndpoint) => string;
+    getMode: (endpoint: TEndpoint) => RemotePeerTargetView["mode"];
+  },
+): GroupedRemoteDevice<TEndpoint>[] {
+  const groups: GroupedRemoteDevice<TEndpoint>[] = [];
+  const byKey = new Map<string, GroupedRemoteDevice<TEndpoint>>();
+
+  for (const item of items) {
+    const serverDeviceId = options.getServerDeviceId(item)?.trim() ?? "";
+    const key = serverDeviceId ? `device:${serverDeviceId}` : options.getFallbackKey(item);
+    const endpoint = options.toEndpoint(item);
+    const trimmedLabel = options.getLabel(item).trim();
 
     const existing = byKey.get(key);
     if (existing) {
       existing.endpoints.push(endpoint);
-      if (endpoint.isActive) {
-        existing.hasActiveEndpoint = true;
-      }
-      if (!existing.label && target.label.trim()) {
-        existing.label = target.label.trim();
+      if (!existing.label && trimmedLabel) {
+        existing.label = trimmedLabel;
       }
     } else {
-      const group: PeerMenuDeviceGroup = {
+      const group: GroupedRemoteDevice<TEndpoint> = {
         id: key,
-        label: target.label.trim() || endpoint.address,
-        hasActiveEndpoint: endpoint.isActive,
+        label: trimmedLabel || options.getFallbackLabel(endpoint),
         endpoints: [endpoint],
       };
       byKey.set(key, group);
@@ -87,10 +84,37 @@ export function buildPeerMenuGroups(
   for (const group of groups) {
     if (group.endpoints.length > 1) {
       group.endpoints.sort(
-        (left, right) => channelOrder(left.target.mode) - channelOrder(right.target.mode),
+        (left, right) =>
+          channelModeOrder(options.getMode(left)) - channelModeOrder(options.getMode(right)),
       );
     }
   }
 
   return groups;
+}
+
+export function buildPeerMenuGroups(
+  targets: readonly RemotePeerTargetView[],
+  activeTargetId: string | undefined,
+  liveStatuses: Readonly<Record<string, DeviceLiveStatus>>,
+): PeerMenuDeviceGroup[] {
+  return groupEndpointsByDevice<RemotePeerTargetView, PeerMenuEndpoint>(targets, {
+    getServerDeviceId: (target) => target.serverDeviceId,
+    getFallbackKey: (target) => `target:${target.targetId}`,
+    getLabel: (target) => target.label,
+    toEndpoint: (target) => ({
+      id: target.targetId,
+      target,
+      icon: target.mode === "lan" ? "network" : "globe",
+      address: formatCompactPeerAddress(target.baseUrl),
+      isActive: activeTargetId === target.targetId,
+      liveStatus: liveStatuses[target.targetId],
+      statusBadge: target.status !== "authorized" ? target.status : undefined,
+    }),
+    getFallbackLabel: (endpoint) => endpoint.address,
+    getMode: (endpoint) => endpoint.target.mode,
+  }).map((group) => ({
+    ...group,
+    hasActiveEndpoint: group.endpoints.some((endpoint) => endpoint.isActive),
+  }));
 }

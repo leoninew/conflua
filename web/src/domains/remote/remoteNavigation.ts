@@ -1,10 +1,9 @@
 import type { LocationQueryRaw } from "vue-router";
 
+import { normalizeEndpointOrigin } from "@/domains/settings/unifiedDeviceTypes";
 import {
-  canManageAndroidDevices,
   canSyncAndroidDeviceEndpointState,
   getAndroidDeviceIdentity,
-  getAndroidShellInfo,
   isAndroidShell,
   syncAndroidDeviceEndpointState,
   type AndroidEndpointAuthState,
@@ -76,7 +75,6 @@ export function buildAuthorizedTarget(
 }
 
 let probePromise: Promise<void> | undefined;
-let legacyMigrationDone = false;
 let lastSyncedAndroidEndpointKey: string | undefined;
 let silentAuthAttempt: { key: string; promise: Promise<boolean> } | undefined;
 let lastFailedSilentAuthKey: string | undefined;
@@ -90,7 +88,7 @@ export function syncCurrentEndpointToAndroid(
   }
   const remote = useRemoteContext();
   const mode = options?.mode ?? (remote.accessMode.value === "lan" ? "lan" : "gate");
-  const origin = (window.location?.origin ?? "").replace(/\/+$/, "");
+  const origin = normalizeEndpointOrigin(window.location?.origin ?? "");
   if (!origin) {
     return;
   }
@@ -122,58 +120,7 @@ export function syncCurrentEndpointToAndroid(
   }
 }
 
-export function migrateLegacyKnownInstancesToAndroid(): number {
-  if (
-    legacyMigrationDone ||
-    typeof window === "undefined" ||
-    isDesktopShell() ||
-    !canManageAndroidDevices()
-  ) {
-    return 0;
-  }
-  const remote = useRemoteContext();
-  if (remote.accessMode.value === "lan") {
-    return 0;
-  }
-  const origin = (window.location?.origin ?? "").replace(/\/+$/, "");
-  if (!origin) {
-    return 0;
-  }
-  const info = getAndroidShellInfo();
-  const existingKeys = new Set<string>();
-  for (const device of info?.devices ?? []) {
-    for (const endpoint of device.endpoints) {
-      if (endpoint.mode === "gate" && endpoint.serverDeviceId) {
-        existingKeys.add(
-          `${endpoint.origin.replace(/\/+$/, "").toLowerCase()}|${endpoint.serverDeviceId}`,
-        );
-      }
-    }
-  }
-  legacyMigrationDone = true;
-  let migrated = 0;
-  const normalizedOrigin = origin.toLowerCase();
-  for (const record of remote.knownInstances.value) {
-    const key = `${normalizedOrigin}|${record.serverDeviceId}`;
-    if (existingKeys.has(key)) {
-      continue;
-    }
-    const result = syncAndroidDeviceEndpointState(
-      "gate",
-      origin,
-      record.serverDeviceId,
-      record.label ?? "",
-      "unknown",
-    );
-    if (result.ok) {
-      migrated++;
-      existingKeys.add(key);
-    }
-  }
-  return migrated;
-}
-
-function applyAccessState(
+export function applyAccessState(
   state: GateAccessState,
   target: RemoteRevocationTarget,
   options?: { mode?: "lan" | "gate"; label?: string },
@@ -181,7 +128,7 @@ function applyAccessState(
   switch (state) {
     case "authorized":
       lastFailedSilentAuthKey = undefined;
-      markAuthorized(target.serverDeviceId);
+      markAuthorized(target.serverDeviceId, options?.label);
       syncCurrentEndpointToAndroid("authorized", {
         mode: options?.mode,
         serverDeviceId: target.serverDeviceId,
@@ -207,6 +154,39 @@ function applyAccessState(
         label: options?.label,
       });
   }
+}
+
+export type GateAccessErrorClassification =
+  | { state: "revoked"; errorCode: "grant_revoked" }
+  | { state: "unpaired"; errorCode: "grant_missing" }
+  | { state: "not_found"; errorCode: "device_not_found" }
+  | { state: "offline"; errorCode: "device_offline" | "upstream_timeout" | "network_error" }
+  | { state: "error"; errorCode: string | undefined };
+
+export function classifyGateAccessError(caught: unknown): GateAccessErrorClassification {
+  if (caught instanceof ApiClientError && caught.kind === "http_error") {
+    if (caught.code === "grant_revoked") {
+      return { state: "revoked", errorCode: "grant_revoked" };
+    }
+    if (caught.code === "grant_missing") {
+      return { state: "unpaired", errorCode: "grant_missing" };
+    }
+    if (caught.code === "device_offline") {
+      return { state: "offline", errorCode: "device_offline" };
+    }
+    if (caught.code === "device_not_found") {
+      return { state: "not_found", errorCode: "device_not_found" };
+    }
+    if (caught.code === "upstream_timeout") {
+      return { state: "offline", errorCode: "upstream_timeout" };
+    }
+    return { state: "error", errorCode: caught.code };
+  }
+  const errorCode =
+    caught instanceof ApiClientError && caught.kind === "network_error"
+      ? "network_error"
+      : "upstream_timeout";
+  return { state: "offline", errorCode };
 }
 
 async function detectAccessMode(): Promise<void> {
@@ -278,9 +258,9 @@ export async function ensureRemoteModeDetected(to: {
   return isRemoteMode();
 }
 
-export const MOBILE_VIEWPORT_MEDIA_QUERY = "(max-width: 720px)";
+const MOBILE_VIEWPORT_MEDIA_QUERY = "(max-width: 720px)";
 
-export function isMobileViewport(): boolean {
+function isMobileViewport(): boolean {
   return (
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
@@ -290,28 +270,6 @@ export function isMobileViewport(): boolean {
 
 export function isMobileClient(mobileViewport = isMobileViewport()): boolean {
   return !isDesktopShell() && (isAndroidShell() || mobileViewport);
-}
-
-export function shouldLandOnEmptyConnectionsForAndroid(to: {
-  name?: unknown;
-  query?: Record<string, unknown>;
-}): boolean {
-  if (isDesktopShell() || !canManageAndroidDevices()) {
-    return false;
-  }
-  if (to.name === "connections" || to.name === "client-settings") {
-    return false;
-  }
-  const remote = useRemoteContext();
-  if (remote.accessMode.value === "lan") {
-    return false;
-  }
-  if (to.query && DEVICE_QUERY_PARAM in to.query) {
-    return false;
-  }
-  migrateLegacyKnownInstancesToAndroid();
-  const info = getAndroidShellInfo();
-  return Boolean(info && info.devices.length === 0);
 }
 
 export function claimMobileWebColdSplash(): boolean {
@@ -392,7 +350,6 @@ export async function trySilentAndroidDeviceAuth(
 
 export function resetRemoteProbeForTest(): void {
   probePromise = undefined;
-  legacyMigrationDone = false;
   lastSyncedAndroidEndpointKey = undefined;
   silentAuthAttempt = undefined;
   lastFailedSilentAuthKey = undefined;
@@ -429,37 +386,26 @@ export async function verifyRemoteAccess(
     if (!isCurrent()) {
       return "error";
     }
-    if (caught instanceof ApiClientError && caught.kind === "http_error") {
-      if (caught.code === "grant_revoked") {
-        notifyRemoteRevoked("grant_revoked", target);
-        syncCurrentEndpointToAndroid("revoked", { serverDeviceId });
-        return "revoked";
-      }
-      if (caught.code === "grant_missing") {
-        markUnpaired("grant_missing");
-        syncCurrentEndpointToAndroid("unpaired", { serverDeviceId });
-        return "unpaired";
-      }
-      if (caught.code === "device_offline") {
-        markOffline("device_offline");
-        return "offline";
-      }
-      if (caught.code === "device_not_found") {
-        markOffline("device_not_found");
-        return "not_found";
-      }
-      if (caught.code === "upstream_timeout") {
-        markOffline("upstream_timeout");
-        return "offline";
-      }
-      remote.setErrorCode(caught.code);
-      return "error";
+    const classified = classifyGateAccessError(caught);
+    if (classified.state === "revoked") {
+      notifyRemoteRevoked("grant_revoked", target);
+      syncCurrentEndpointToAndroid("revoked", { serverDeviceId });
+      return "revoked";
     }
-    const errorCode =
-      caught instanceof ApiClientError && caught.kind === "network_error"
-        ? "network_error"
-        : "upstream_timeout";
-    markOffline(errorCode);
-    return "offline";
+    if (classified.state === "unpaired") {
+      markUnpaired("grant_missing");
+      syncCurrentEndpointToAndroid("unpaired", { serverDeviceId });
+      return "unpaired";
+    }
+    if (classified.state === "not_found") {
+      markOffline(classified.errorCode);
+      return "not_found";
+    }
+    if (classified.state === "offline") {
+      markOffline(classified.errorCode);
+      return "offline";
+    }
+    remote.setErrorCode(classified.errorCode);
+    return "error";
   }
 }

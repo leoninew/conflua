@@ -47,7 +47,6 @@ describe("translations", () => {
     expect(i18n.global.t("member.you")).toBe("User");
     expect(i18n.global.t("sidebar.allMembers")).toBe("All");
     expect(i18n.global.t("member.session", { name: "Frontend session" })).toBe("Frontend session");
-    expect(i18n.global.t("remote.pickerTitle")).toBe("Connect to a device");
     expect(i18n.global.t("settings.appearanceTitle")).toBe("Appearance");
     expect(i18n.global.t("gateways.relayTitle")).toBe("GATE");
     expect(i18n.global.t("peers.localTag")).toBe("LOCAL");
@@ -66,7 +65,6 @@ describe("translations", () => {
     expect(i18n.global.t("member.you")).toBe("用户");
     expect(i18n.global.t("sidebar.allMembers")).toBe("全部");
     expect(i18n.global.t("member.session", { name: "前端会话" })).toBe("前端会话");
-    expect(i18n.global.t("remote.pickerTitle")).toBe("连接到设备");
     expect(i18n.global.t("settings.appearanceTitle")).toBe("外观");
     expect(i18n.global.t("gateways.relayTitle")).toBe("网关");
     expect(i18n.global.t("peers.localTag")).toBe("本机");

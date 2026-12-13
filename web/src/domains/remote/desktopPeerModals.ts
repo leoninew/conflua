@@ -5,7 +5,7 @@ import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
 import type { MessageDescriptor } from "@/i18n";
 import { describeApiError } from "@/services/api";
 import type { PairingTicket } from "@/services/pairingApi";
-import { activePeer, activePeerId, onRemoteRevoked } from "@/services/remoteContext";
+import { activePeer, onRemoteRevoked } from "@/services/remoteContext";
 import {
   claimPeerPairing,
   deletePeer,
@@ -166,7 +166,6 @@ export function useDesktopPeerModalsController() {
   const {
     managing,
     addNavigateOnSuccess,
-    removing,
     pairing,
     pairingAutoStart,
     pairingNavigateOnSuccess,
@@ -205,17 +204,9 @@ export function useDesktopPeerModalsController() {
     toasts.success({ key: "peers.saved" });
   }
 
-  function handleDeleted(targetId: string): void {
-    removing.value = undefined;
-    notifyPeersChanged();
-    if (activePeerId.value === targetId) {
-      select(undefined);
-    }
-  }
-
   onScopeDispose(
     onRemoteRevoked(() => {
-      if (activePeer.value && !pairing.value && !removing.value) {
+      if (activePeer.value && !pairing.value) {
         openPairing(activePeer.value, false, { navigateOnSuccess: true });
       }
     }),
@@ -223,7 +214,6 @@ export function useDesktopPeerModalsController() {
 
   return {
     managing,
-    removing,
     pairing,
     pairingAutoStart,
     closePairing,
@@ -231,6 +221,5 @@ export function useDesktopPeerModalsController() {
     handleAddPair,
     handleAddConnected,
     handlePairingSelected,
-    handleDeleted,
   };
 }

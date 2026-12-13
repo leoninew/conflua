@@ -6,8 +6,9 @@ import { buildUnreachableToastMessage } from "@/domains/remote/connectionsError"
 import type { ValidDeviceAddress } from "@/domains/remote/DeviceAddressDialog.vue";
 import { resolveLanDeviceLabel } from "@/domains/remote/remoteDeviceLabel";
 import {
+  applyAccessState,
   buildAuthorizedTarget,
-  syncCurrentEndpointToAndroid,
+  classifyGateAccessError,
   trySilentAndroidDeviceAuth,
   verifyRemoteAccess,
 } from "@/domains/remote/remoteNavigation";
@@ -21,15 +22,8 @@ import {
   type DeviceLiveStatus,
   type UnifiedDeviceRow,
 } from "@/domains/settings/unifiedDeviceTypes";
-import { ApiClientError } from "@/services/api";
 import { checkGateAccess, checkLanAccess } from "@/services/pairingApi";
-import {
-  markAuthorized,
-  markUnpaired,
-  notifyRemoteRevoked,
-  setPendingDeviceLabel,
-  useRemoteContext,
-} from "@/services/remoteContext";
+import { setPendingDeviceLabel, useRemoteContext } from "@/services/remoteContext";
 import { useToastsStore } from "@/stores/toasts";
 
 export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
@@ -69,15 +63,11 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
       if (signal?.aborted) {
         return;
       }
-      if (
-        caught instanceof ApiClientError &&
-        caught.kind === "http_error" &&
-        (caught.code === "grant_revoked" || caught.code === "grant_missing")
-      ) {
-        setLiveStatus(serverDeviceId, "online");
-      } else {
-        setLiveStatus(serverDeviceId, "offline");
-      }
+      const classified = classifyGateAccessError(caught);
+      setLiveStatus(
+        serverDeviceId,
+        classified.state === "revoked" || classified.state === "unpaired" ? "online" : "offline",
+      );
     }
   }
 
@@ -121,7 +111,8 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
   }
 
   const rows = computed<UnifiedDeviceRow[]>(() => {
-    const origin = typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
+    const origin =
+      typeof window !== "undefined" ? normalizeEndpointOrigin(window.location.origin) : "";
     if (remote.accessMode.value === "gate") {
       return remote.knownInstances.value.map((item) => {
         const isCurrent = item.serverDeviceId === remote.serverDeviceId.value;
@@ -197,17 +188,13 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
       const result = await checkGateAccess(serverDeviceId);
       return result.state;
     } catch (caught) {
-      if (caught instanceof ApiClientError && caught.kind === "http_error") {
-        if (caught.code === "grant_revoked") {
-          return "revoked";
-        }
-        if (caught.code === "grant_missing") {
-          return "unpaired";
-        }
-        if (caught.code === "device_not_found") {
-          return "not_found";
-        }
-        return "offline";
+      const classified = classifyGateAccessError(caught);
+      if (
+        classified.state === "revoked" ||
+        classified.state === "unpaired" ||
+        classified.state === "not_found"
+      ) {
+        return classified.state;
       }
       return "offline";
     }
@@ -232,21 +219,10 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
       setLiveStatus(rowId, "online");
       remote.enableRemoteMode(serverDeviceId);
       remote.selectInstance(serverDeviceId);
+      applyAccessState(state, { serverDeviceId }, { mode: "gate", label });
       if (state === "authorized") {
-        markAuthorized(serverDeviceId);
-        syncCurrentEndpointToAndroid("authorized", { mode: "gate", serverDeviceId, label });
-        if (label) {
-          remote.rememberInstance(serverDeviceId, label);
-        }
         await router.push(buildAuthorizedTarget(serverDeviceId));
       } else {
-        if (state === "revoked") {
-          notifyRemoteRevoked("grant_revoked", { serverDeviceId });
-          syncCurrentEndpointToAndroid("revoked", { mode: "gate", serverDeviceId, label });
-        } else {
-          markUnpaired();
-          syncCurrentEndpointToAndroid("unpaired", { mode: "gate", serverDeviceId, label });
-        }
         await router.push({
           name: "remote-pair",
           query: { device: serverDeviceId },
@@ -303,8 +279,8 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
   async function submitAdd(parsed: ValidDeviceAddress, label: string): Promise<boolean> {
     addError.value = null;
     const currentOrigin =
-      typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
-    const normalizedOrigin = parsed.origin.replace(/\/+$/, "");
+      typeof window !== "undefined" ? normalizeEndpointOrigin(window.location.origin) : "";
+    const normalizedOrigin = normalizeEndpointOrigin(parsed.origin);
 
     if (parsed.mode === "gate") {
       if (remote.accessMode.value === "gate" && normalizedOrigin === currentOrigin) {
@@ -324,18 +300,17 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
           const trimmedLabel = label.trim() || undefined;
           setLiveStatus(parsed.serverDeviceId, "online");
           if (state === "authorized") {
-            remote.rememberInstance(parsed.serverDeviceId, trimmedLabel);
             if (options.standalone.value) {
               remote.enableRemoteMode(parsed.serverDeviceId);
               remote.selectInstance(parsed.serverDeviceId);
-              markAuthorized(parsed.serverDeviceId, trimmedLabel);
-              syncCurrentEndpointToAndroid("authorized", {
-                mode: "gate",
-                serverDeviceId: parsed.serverDeviceId,
-                label: trimmedLabel,
-              });
+              applyAccessState(
+                "authorized",
+                { serverDeviceId: parsed.serverDeviceId },
+                { mode: "gate", label: trimmedLabel },
+              );
               await router.push(buildAuthorizedTarget(parsed.serverDeviceId));
             } else {
+              remote.rememberInstance(parsed.serverDeviceId, trimmedLabel);
               toasts.success({ key: "peers.saved" });
             }
             return true;
@@ -353,21 +328,11 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
             }
             return true;
           }
-          if (state === "revoked") {
-            notifyRemoteRevoked("grant_revoked", { serverDeviceId: parsed.serverDeviceId });
-            syncCurrentEndpointToAndroid("revoked", {
-              mode: "gate",
-              serverDeviceId: parsed.serverDeviceId,
-              label: trimmedLabel,
-            });
-          } else {
-            markUnpaired();
-            syncCurrentEndpointToAndroid("unpaired", {
-              mode: "gate",
-              serverDeviceId: parsed.serverDeviceId,
-              label: trimmedLabel,
-            });
-          }
+          applyAccessState(
+            state,
+            { serverDeviceId: parsed.serverDeviceId },
+            { mode: "gate", label: trimmedLabel },
+          );
           await router.push({
             name: "remote-pair",
             query: { device: parsed.serverDeviceId },

@@ -250,7 +250,7 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, onBeforeUnmount, ref } from "vue";
+  import { computed, ref } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
@@ -265,9 +265,10 @@
   } from "@/domains/settings/gatewayPreflight";
   import { normalizePcGatewayUrl } from "@/domains/settings/relayOrigin";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
+  import { normalizeEndpointOrigin } from "@/domains/settings/unifiedDeviceTypes";
+  import { useAsyncCardAction, useTimedCopy } from "@/domains/settings/useSettingsCardHelpers";
   import { useRemoteAccessBridge, type RemoteGatewayItem } from "@/services/remoteAccessBridge";
   import { useToastsStore } from "@/stores/toasts";
-  import { copyText } from "@/utils/clipboard";
 
   interface RelayTargetRef {
     id: string;
@@ -288,8 +289,8 @@
 
   const isPcLocal = computed(() => bridge.available.value);
 
-  const busy = ref(false);
-  const actionError = ref("");
+  const { busy, actionError, run } = useAsyncCardAction();
+  const { copiedValue: copiedUrl, copy: copyTimedValue } = useTimedCopy();
 
   const pcGateways = computed<readonly RemoteGatewayItem[]>(
     () => bridge.snapshot.value?.gateways ?? [],
@@ -316,7 +317,7 @@
   }
 
   function buildGateAccessUrl(baseUrl: string, serverDeviceId: string): string {
-    return `${baseUrl.replace(/\/+$/, "")}/remote/pair?device=${encodeURIComponent(serverDeviceId)}`;
+    return `${normalizeEndpointOrigin(baseUrl)}/remote/pair?device=${encodeURIComponent(serverDeviceId)}`;
   }
 
   function pcGatewayAccessUrl(gw: RemoteGatewayItem): string | null {
@@ -324,8 +325,8 @@
     if (!config) {
       return null;
     }
-    const base = gw.url.replace(/\/+$/, "");
-    if (config.gateUrl.replace(/\/+$/, "") === base && config.pairingUrl) {
+    const base = normalizeEndpointOrigin(gw.url);
+    if (normalizeEndpointOrigin(config.gateUrl) === base && config.pairingUrl) {
       return config.pairingUrl;
     }
     return config.serverDeviceId ? buildGateAccessUrl(base, config.serverDeviceId) : null;
@@ -339,46 +340,15 @@
     return active ? pcGatewayAccessUrl(active) : null;
   });
 
-  const copiedUrl = ref("");
-  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
-
-  onBeforeUnmount(() => {
-    if (copiedTimer) {
-      clearTimeout(copiedTimer);
-    }
-  });
-
   async function copyAccessUrl(url: string | null): Promise<void> {
     if (!url) {
       return;
     }
     try {
-      await copyText(url);
-      copiedUrl.value = url;
-      if (copiedTimer) {
-        clearTimeout(copiedTimer);
-      }
-      copiedTimer = setTimeout(() => {
-        copiedUrl.value = "";
-      }, 1500);
+      await copyTimedValue(url);
       toasts.success({ key: "remoteAccess.copied" });
     } catch {
       toasts.error({ key: "remoteAccess.copyFailed" });
-    }
-  }
-
-  async function run(action: () => Promise<void>): Promise<void> {
-    if (busy.value) {
-      return;
-    }
-    busy.value = true;
-    actionError.value = "";
-    try {
-      await action();
-    } catch (caught) {
-      actionError.value = caught instanceof Error ? caught.message : String(caught);
-    } finally {
-      busy.value = false;
     }
   }
 
@@ -534,46 +504,5 @@
     display: inline-flex;
     align-items: center;
     gap: 16px;
-  }
-  .remote-text-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 6px;
-    margin-inline: -6px;
-    border: 0;
-    border-radius: var(--radius-xs);
-    background: transparent;
-    color: hsl(var(--primary));
-    font: inherit;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 400;
-    text-decoration: none;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .remote-text-link :deep(svg) {
-    width: 14px;
-    height: 14px;
-    flex: none;
-  }
-  .remote-text-link:hover:not(:disabled) {
-    background: hsl(var(--primary) / 0.1);
-  }
-  .remote-text-link:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 1px;
-  }
-  .remote-text-link:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-  @media (hover: none), (pointer: coarse) {
-    .remote-text-link {
-      min-height: 38px;
-      padding: 6px 8px;
-      margin-inline: -8px;
-    }
   }
 </style>
