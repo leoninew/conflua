@@ -39,15 +39,28 @@ adb version
 
 ### 2.2 Android 11+ 无线调试
 
-手机与电脑接入同一局域网后，在手机「开发者选项 → 无线调试」操作：
+手机与电脑接入同一局域网后，在手机「开发者选项 → 无线调试」开启开关，可按场景选择以下连接方式：
 
-```bash
-# 1. 进入「使用配对码配对设备」，使用页面显示的 IP、配对端口与 6 位配对码
-adb pair <phone-ip>:<pair-port>
+1. **已通过 USB 授权过本机（最省事，免配对码）**：开启「无线调试」后，直接用 mDNS 发现手机的连接端口并直连：
+   ```bash
+   # 自动发现局域网内已开启无线调试的设备（查找 _adb-tls-connect._tcp 条目）
+   adb mdns services
 
-# 2. 返回「无线调试」主页面，使用页面显示的连接端口（与配对端口不同）
-adb connect <phone-ip>:<connect-port>
-```
+   # 使用输出的 <phone-ip>:<connect-port> 直接连接
+   adb connect <phone-ip>:<connect-port>
+   adb devices -l
+   ```
+2. **首次无线配对（未插线授权过本机）**：在手机进入「无线调试 → 使用配对码配对设备」，使用页面显示的配对端口与 6 位配对码完成一次配对，再连接「无线调试」主页面显示的连接端口（或通过 `adb mdns services` 查看）：
+   ```bash
+   # 1. 首次配对（使用「使用配对码配对设备」页面显示的 IP、配对端口与 6 位配对码）
+   adb pair <phone-ip>:<pair-port>
+
+   # 2. 连接无线调试端口（与配对端口不同；可用 adb mdns services 自动查询）
+   adb connect <phone-ip>:<connect-port>
+   adb devices -l
+   ```
+3. **重连与端口变化**：手机切换 Wi-Fi、息屏休眠或重新开关「无线调试」后，连接端口通常会变化。无需重新配对，在电脑执行 `adb mdns services` 获取新的 `<phone-ip>:<connect-port>` 后重新 `adb connect` 即可。
+4. **备选（插线临时切无线）**：数据线已连接时，也可执行 `adb tcpip 5555`，拔线后 `adb connect <phone-ip>:5555`（手机重启后会恢复为有线模式，日常建议优先使用 Android 11+ 原生无线调试）。
 
 ### 2.3 本机模拟器（如 BlueStacks）
 
@@ -91,39 +104,58 @@ adb devices -l
 
 > **多设备必读**：当 `adb devices -l` 中同时存在多台设备（例如真机 + 模拟器）时，直接运行不带目标参数的 `adb` 或 `make android-install` 会因 `more than one device/emulator` 失败，必须显式指定序列号。
 
+Conflua Android 区分两套独立包名，支持在**同一台设备并存安装、数据与 Keystore 身份完全隔离**：
+
+| 构建变体 | 包名（`applicationId`） | 桌面显示名 | 用途 |
+| --- | --- | --- | --- |
+| `debug`（默认） | `cn.preflite.conflua.debug` | `Conflua Debug` | 日常 `adb` 开发调试，可随时覆盖安装且不影响正式版 |
+| `release` | `cn.preflite.conflua` | `Conflua` | 正式签名包与 GitHub Release 应用内覆盖升级测试 |
+
 ### 3.1 编译并安装（推荐）
 
 在仓库根目录执行 `Makefile` 目标（默认 `variant=debug`，会自动先同步 Capacitor 资源并编译 APK）：
 
 ```bash
-# 仅连接一台设备时
+# 仅连接一台设备时（安装 Conflua Debug）
 make android-install
 
 # 多台设备在线时，通过 serial=<serial> 指定目标设备
 make android-install serial=<serial>
 
-# 安装 Release APK（需先完成签名配置）
+# 安装 Release APK（安装 Conflua，需先完成签名配置，与 Debug 版并存）
 make android-install variant=release serial=<serial>
 ```
 
 ### 3.2 直接安装已有 APK（不重新编译）
 
-若本地 APK 已是最新，可跳过编译直接覆盖安装（`-r` 保留应用数据与已保存网关配置）：
+若本地 APK 已是最新，可跳过编译直接覆盖安装（`-r` 保留同包名应用数据、Keystore 身份与已保存设备列表）：
 
 ```bash
-# Debug APK
+# Debug APK（cn.preflite.conflua.debug / Conflua Debug）
 adb -s <serial> install -r mobile/android/app/build/outputs/apk/debug/app-debug.apk
 
-# Release APK
+# Release APK（cn.preflite.conflua / Conflua）
 adb -s <serial> install -r mobile/android/app/build/outputs/apk/release/app-release.apk
 ```
 
-仅有一台设备在线时可省略 `-s <serial>`。若切换 Debug 与 Release 签名导致 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，需先卸载旧包再安装（**注意：卸载会清空应用内的登录 Cookie 与已保存网关列表**）：
+仅有一台设备在线时可省略 `-s <serial>`。Debug 与 Release 已分包共存，互相安装不会再冲突；仅在同一包名更换签名密钥（例如换了一台开发机的 debug keystore 或替换 release keystore）导致 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` 时，才需要先卸载对应包再安装（**注意：卸载会清空该包内的登录 Cookie、Keystore 身份与已保存设备列表**）：
 
 ```bash
-adb -s <serial> uninstall cn.preflite.conflua
+# 仅按需卸载冲突的包（Debug 为 cn.preflite.conflua.debug，Release 为 cn.preflite.conflua）
+adb -s <serial> uninstall cn.preflite.conflua.debug
 adb -s <serial> install mobile/android/app/build/outputs/apk/debug/app-debug.apk
 ```
+
+### 3.3 测试 GitHub Release 应用内覆盖升级
+
+Android 覆盖升级要求**同包名 + 同签名证书 + 更高 `versionCode`**，因此无法用 Debug 签名包（`cn.preflite.conflua.debug`）原地升级为 GitHub Release 正式包。可在保留手机上 `Conflua Debug` 的同时，为正式包 `cn.preflite.conflua` 注入较低版本号编译并安装签名 Release APK：
+
+```bash
+CONFLUA_ANDROID_VERSION_NAME=0.1.0 CONFLUA_ANDROID_VERSION_CODE=1000 \
+  make android-install variant=release serial=<serial>
+```
+
+安装后打开桌面上的 **Conflua**（正式版）进入「客户端设置 → 关于」，即可端到端验证检查更新、下载、SHA-256 / 包名 / `versionCode` 校验与系统安装器覆盖升级。
 
 ## 4. 端口转发与常用调试命令
 
@@ -151,11 +183,11 @@ adb -s <serial> reverse --remove-all
 # 查看 Capacitor 与 WebView 日志
 adb -s <serial> logcat -s Capacitor Chromium
 
-# 强行停止应用（用于验证冷启动与持久化恢复）
-adb -s <serial> shell am force-stop cn.preflite.conflua
+# 强行停止应用（用于验证冷启动与持久化恢复；Release 正式版包名为 cn.preflite.conflua）
+adb -s <serial> shell am force-stop cn.preflite.conflua.debug
 ```
 
-WebView 页面与网络排查可在电脑 Chrome 打开 `chrome://inspect/#devices`，在目标设备下找到 `cn.preflite.conflua` 后点击 **inspect**。
+WebView 页面与网络排查可在电脑 Chrome 打开 `chrome://inspect/#devices`，在目标设备下找到 `cn.preflite.conflua.debug`（Release 正式版为 `cn.preflite.conflua`）后点击 **inspect**。
 
 ### 4.3 手机截屏
 

@@ -9,18 +9,23 @@ final class DeviceLabelResolver {
 
     private static final String DEVICE_LABEL_PREFIX = "Conflua Android";
     private static final String DEVICE_LABEL_FROM = DEVICE_LABEL_PREFIX + " from ";
+    private static final String DEBUG_LABEL_SUFFIX = " (Debug)";
     private static final int MAX_DEVICE_LABEL_LENGTH = 64;
 
     private DeviceLabelResolver() {}
 
     static String resolveDefaultDeviceLabel(ContentResolver resolver) {
+        return resolveDefaultDeviceLabel(resolver, false);
+    }
+
+    static String resolveDefaultDeviceLabel(ContentResolver resolver, boolean debugBuild) {
         String deviceName = resolveDeviceName(
             readSettingSafely(() -> resolver != null ? Settings.Global.getString(resolver, Settings.Global.DEVICE_NAME) : null),
             readSettingSafely(() -> resolver != null ? Settings.Secure.getString(resolver, "bluetooth_name") : null),
             readSettingSafely(() -> resolver != null ? Settings.System.getString(resolver, "device_name") : null),
             Build.MODEL
         );
-        return formatDeviceLabel(deviceName);
+        return formatDeviceLabel(deviceName, debugBuild);
     }
 
     static String resolveDeviceName(String... candidates) {
@@ -37,16 +42,21 @@ final class DeviceLabelResolver {
     }
 
     static String formatDeviceLabel(String deviceName) {
+        return formatDeviceLabel(deviceName, false);
+    }
+
+    static String formatDeviceLabel(String deviceName, boolean debugBuild) {
+        String suffix = debugBuild ? DEBUG_LABEL_SUFFIX : "";
         String cleaned = sanitizeDeviceName(deviceName);
         if (cleaned.isEmpty() || "unknown".equalsIgnoreCase(cleaned)) {
-            return DEVICE_LABEL_PREFIX;
+            return DEVICE_LABEL_PREFIX + suffix;
         }
-        int maxNameLength = MAX_DEVICE_LABEL_LENGTH - DEVICE_LABEL_FROM.length();
+        int maxNameLength = MAX_DEVICE_LABEL_LENGTH - DEVICE_LABEL_FROM.length() - suffix.length();
         String truncated = truncateSafely(cleaned, maxNameLength).trim();
         if (truncated.isEmpty()) {
-            return DEVICE_LABEL_PREFIX;
+            return DEVICE_LABEL_PREFIX + suffix;
         }
-        return DEVICE_LABEL_FROM + truncated;
+        return DEVICE_LABEL_FROM + truncated + suffix;
     }
 
     private static String sanitizeDeviceName(String raw) {

@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Conflua Debug</string>
+    <string name="title_activity_main">Conflua Debug</string>
+    <string name="package_name">cn.preflite.conflua.debug</string>
+    <string name="custom_url_scheme">cn.preflite.conflua.debug</string>
+    <string name="press_back_to_exit">再按一次退出 Conflua Debug</string>
+</resources>

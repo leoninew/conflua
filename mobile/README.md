@@ -2,12 +2,14 @@
 
 `mobile/` 是独立的 Capacitor 9 Android 外壳工程，与 `web/` 依赖解耦：
 
-- 应用标识：`cn.preflite.conflua`（显示名称 `Conflua`）
+- 应用标识（支持正式版与调试版同机并存，SharedPreferences、WebView Profile 与 Android Keystore 身份完全隔离）：
+  - **Release 正式版**：包名 `cn.preflite.conflua`，显示名称 `Conflua`（GitHub Release 分发与应用内覆盖升级目标）；
+  - **Debug 调试版**：包名 `cn.preflite.conflua.debug`，显示名称 `Conflua Debug`，版本号自动附加 `-debug` 后缀（由 `buildTypes.debug` 与 `src/debug/res/values*/strings.xml` 注入，专供日常 `adb` 安装调试，不与正式版冲突）。
 - 双模接入支持公网 HTTPS Gate 和局域网 HTTP 直连，面向用户统一抽象为**设备 + 多通道**模型；Android 本地壳内置**唯一「连接管理 + 客户端设置」本地 Hub**（`mobile/www/index.html` / `LocalHubPage`），零设备与离线场景零网络依赖 0ms 打开，远端 WebView 仅加载已确认在线目标设备的聊天室与在线配对页。
 - 前端适配钩子：
   - `web/src/services/pwa.ts` 通过 `isCapacitorNative()` 识别原生壳并跳过浏览器 `/sw.js` 注册；
   - `window.__confluaAndroidShell`（V5 统一设备、本地 Hub 与多通道契约，向后兼容 V4 方法，启动时保留一次性旧 SharedPreferences 迁移）提供以下桥接能力：
-    - `getShellInfo()`：返回 JSON 字符串，包含 `apiVersion: 5`、`platform: "android"`、`appVersion`、`deviceLabel`（默认 `Conflua Android from <设备名>`）、`defaultBootstrapOrigin`（默认 `https://conflua.preflite.cn`）、`activeDeviceId`、`activeEndpointId`、`devices`（按 `instanceId` 聚合的多通道设备列表，每台设备含 `endpoints[]` 与持久化 `authState`）、`deviceCount`、`clientPreferences`（跨源本地偏好同步快照）与 `canScanQr: false`；
+    - `getShellInfo()`：返回 JSON 字符串，包含 `apiVersion: 5`、`platform: "android"`、`appVersion`、`deviceLabel`（正式版默认 `Conflua Android from <设备名>`，Debug 调试版默认 `Conflua Android from <设备名> (Debug)`）、`defaultBootstrapOrigin`（默认 `https://conflua.preflite.cn`）、`activeDeviceId`、`activeEndpointId`、`devices`（按 `instanceId` 聚合的多通道设备列表，每台设备含 `endpoints[]` 与持久化 `authState`）、`deviceCount`、`clientPreferences`（跨源本地偏好同步快照）与 `canScanQr: false`；
     - 本地 Hub 唤起与偏好回推：`openConnections()`（在聊天室之上叠起唯一本地「连接管理」，返回秒回不重载）、`openConnectionsWithNotice(deviceId, errorCode, message)`（将离线/不存在/超时等无法配对状态统一落回本地「连接管理」并展示顶部错误条与重试）、`openClientSettings()`（叠起本地「客户端设置」）；用户在本地 Hub 修改主题、语言、自动朗读或默认设备名后，原生立即刷新系统栏并通过 `conflua-client-preferences-changed` 事件实时同步底层 WebView；
     - 统一设备管理与智能选路（由独立 `DeviceConnectionController` 承载）：`addDeviceAddress(rawAddress, label, connectNow)`、`connectDevice(deviceId)`、`connectDeviceEndpoint(deviceId, endpointId)`、`renameDevice(deviceId, label)`、`removeDevice(deviceId)`、`removeDeviceEndpoint(deviceId, endpointId)`、`syncDeviceEndpointState(mode, origin, instanceId, remoteLabel, authState)`、`reloadActiveDevice()`。输入地址自动识别 LAN（`http://<私网 IP/主机>[:端口][/static]`）或 Gate（`https://<域名>[:端口][/(remote/pair|static)]?instance=<id>`，纯 HTTPS 无 `instance` 返回 `missing_instance_id`）；添加后立即持久化设备（即使当前离线或未配对也不丢失），并行探测各通道后按 `LAN(已授权) > Gate(已授权) > LAN(在线) > Gate(在线)` 选路，并通过 `conflua-device-action-result` 事件异步回传结果（含 `requestId`、`action`、`ok`、`reachable`、`sameOrigin`、`error`、`message`、`device`、`endpoint` 与最新 `shellInfo`）；
     - 客户端偏好与生命周期同步：`syncAppearance(theme, locale)`、`syncClientPreferences(theme, language, locale, autoReadAloud, deviceLabel)`（跨源持久化客户端主题、语言、自动朗读与默认设备名，同步到原生离线页及系统状态栏/导航栏）与 `notifyAppReady()`（通知原生壳首屏就绪并收起冷启动开屏页）；
@@ -101,7 +103,7 @@ cd mobile/android
 
 产出路径：`mobile/android/app/build/outputs/apk/debug/app-debug.apk`。
 
-使用 `aapt2` 核验 APK 包名、应用名与 SDK 版本：
+使用 `aapt2` 核验 APK 包名、应用名与 SDK 版本（Debug 产出应显示 `cn.preflite.conflua.debug`、`Conflua Debug` 与 `<version>-debug`）：
 
 ```powershell
 & "$env:ANDROID_HOME\build-tools\37.0.0\aapt2.exe" dump badging mobile\android\app\build\outputs\apk\debug\app-debug.apk | Select-String "package:|application-label:|sdkVersion:|targetSdkVersion:"
@@ -138,7 +140,25 @@ keyAlias=<key-alias>
 keyPassword=<key-password>
 ```
 
-产出路径：`mobile/android/app/build/outputs/apk/release/app-release.apk`。
+产出路径：`mobile/android/app/build/outputs/apk/release/app-release.apk`（包名 `cn.preflite.conflua`，显示名称 `Conflua`）。
+
+### 测试 GitHub Release 应用内覆盖升级
+
+Android 覆盖升级要求**同包名 + 同签名密钥 + 更高 `versionCode`**，因此 Debug 签名包（`cn.preflite.conflua.debug`）只能验证版本发现与下载校验，无法原地升级为 GitHub Release 正式包。端到端验证应用内升级时，可在保留手机上 `Conflua Debug` 的同时，使用正式 Keystore 注入一个低于最新 Release 的版本号构建并安装旧版 `Conflua`：
+
+```powershell
+. D:\ProgramFiles\Android\use-android-env.ps1
+
+$env:CONFLUA_ANDROID_VERSION_NAME = "0.1.0"
+$env:CONFLUA_ANDROID_VERSION_CODE = "1000"
+# 并配置上方 Release Keystore 环境变量或 keystore.properties
+
+cd mobile\android
+.\gradlew.bat assembleRelease
+adb install -r app\build\outputs\apk\release\app-release.apk
+```
+
+打开手机上的 `Conflua`（非 `Conflua Debug`）进入「客户端设置 → 关于」，即可完整实测检查更新、下载、SHA-256 与包名/`versionCode` 校验以及拉起系统安装器覆盖升级。
 
 ## 5. 真机安装与调试
 
@@ -163,14 +183,23 @@ adb logcat -s Capacitor Chromium
 
 1. 确认手机已通过 USB 连接且 `adb devices` 显示为 `device`。
 2. 在电脑 Chrome 地址栏打开 `chrome://inspect/#devices`。
-3. 在目标设备下方找到 `cn.preflite.conflua` 对应的 WebView 条目，点击 **inspect**。在 Network 检查访问探测和 WebSocket，在 Application 检查 Gate 的 `conflua_grant_*` 或 LAN 的 `conflua_lan_grant`，也可在 Console 检查 `window.__confluaAndroidShell?.getShellInfo()` 与返回键消费逻辑。
+3. 在目标设备下方找到 `cn.preflite.conflua.debug`（Debug 调试版；Release 正式版为 `cn.preflite.conflua`）对应的 WebView 条目，点击 **inspect**。在 Network 检查访问探测和 WebSocket，在 Application 检查 Gate 的 `conflua_grant_*` 或 LAN 的 `conflua_lan_grant`，也可在 Console 检查 `window.__confluaAndroidShell?.getShellInfo()` 与返回键消费逻辑。
 
 ### Android 11 及以上的无线调试
 
-将手机和开发电脑接入同一 Wi-Fi，在手机「开发者选项 → 无线调试 → 使用配对码配对设备」取得地址和配对码。用系统实际显示的地址和端口替换下列示例，`adb connect` 使用无线调试主页面显示的端口。
+将手机和开发电脑接入同一 Wi-Fi，在手机「开发者选项 → 无线调试」开启开关：
+
+- **若手机此前已通过 USB 授权过本机**：无需配对码，直接用 `adb mdns services` 查看 `_adb-tls-connect._tcp` 对应的 `IP:端口` 并执行 `adb connect` 即可；
+- **若为首次纯无线连接**：先进入「使用配对码配对设备」执行一次 `adb pair`，再连接无线调试主页面（或 `adb mdns services`）显示的连接端口（手机切网或开关无线调试后端口变化时，只需重新 `adb mdns services` + `adb connect`）。
 
 ```powershell
+# 自动发现局域网内的无线调试端口（_adb-tls-connect._tcp）
+adb mdns services
+
+# 仅首次未授权设备需要配对
 adb pair 192.168.1.30:37123
+
+# 连接无线调试端口（与配对端口不同）
 adb connect 192.168.1.30:39745
 adb devices -l
 adb -s 192.168.1.30:39745 install -r mobile\android\app\build\outputs\apk\debug\app-debug.apk
@@ -183,8 +212,8 @@ adb -s 192.168.1.30:39745 logcat -s Capacitor Chromium
 2. 在 Android 应用打开「连接管理」（`/connections`），通过统一「添加设备」输入框先后添加同一台 PC 的网关地址（`https://conflua.preflite.cn/?instance=<id>`）与局域网地址（`http://192.168.1.20:9082`）：
    - 验证纯 HTTPS 无 `?instance=` 地址会被提示缺失设备标识，离线的有效地址也会立即留存列表而不丢失；
    - 验证同一 `instanceId` 的局域网与网关通道自动合并为同一张设备卡片并同时显示 `局域网` / `网关` 通道标签；
-   - 在配对页发起配对并在 PC「设置 → 连接 → 授权管理」核对 6 位确认码（来源显示 `Conflua Android from <设备名>`，有效时间上限 3 分钟）；批准后发消息，检查 WebSocket 实时更新、相册发图、图片点击轻量预览和系统「返回」逐层关闭面板的行为。
-3. 在「连接管理」中验证通道切换与智能选路：局域网可达时点击设备优先走局域网通道；通过设备菜单手动切换网关通道确认跨源重载直达该设备聊天室（不再停留在 `/connections`），且外观、语言与设备名称保持一致不被重置；关闭 Wi-Fi 走蜂窝网络时再次点击该设备自动回落网关通道。用 `adb shell am force-stop cn.preflite.conflua` 停止应用后重开，确认冷启动直达最近设备与聊天室；断网或超过 10 秒超时时检查原生离线兜底页的统一设备列表、单通道切换、添加设备与重试入口。
+   - 在配对页发起配对并在 PC「设置 → 连接 → 授权管理」核对 6 位确认码（正式版来源显示 `Conflua Android from <设备名>`，Debug 调试版显示 `Conflua Android from <设备名> (Debug)`，有效时间上限 3 分钟）；批准后发消息，检查 WebSocket 实时更新、相册发图、图片点击轻量预览和系统「返回」逐层关闭面板的行为。
+3. 在「连接管理」中验证通道切换与智能选路：局域网可达时点击设备优先走局域网通道；通过设备菜单手动切换网关通道确认跨源重载直达该设备聊天室（不再停留在 `/connections`），且外观、语言与设备名称保持一致不被重置；关闭 Wi-Fi 走蜂窝网络时再次点击该设备自动回落网关通道。用 `adb shell am force-stop cn.preflite.conflua.debug`（Release 正式版为 `cn.preflite.conflua`）停止应用后重开，确认冷启动直达最近设备与聊天室；断网或超过 10 秒超时时检查原生离线兜底页的统一设备列表、单通道切换、添加设备与重试入口。
 4. 在 PC 撤销该手机的 LAN 设备授权，确认应用断流并退回配对页。验证添加公网 HTTP 地址会被拒绝，并检查允许的 HTTPS 外链由系统浏览器打开。
 5. 若手机浏览器也无法打开 LAN 地址，检查是否选中了 VPN 或虚拟网卡、Wi-Fi 是否隔离客户端，以及防火墙是否放行了配置的端口。
 

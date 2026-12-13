@@ -21,6 +21,6 @@ public class ExampleInstrumentedTest {
         // Context of the app under test.
         Context appContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
 
-        assertEquals("cn.preflite.conflua", appContext.getPackageName());
+        assertEquals(appContext.getString(R.string.package_name), appContext.getPackageName());
     }
 }

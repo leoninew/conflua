@@ -95,6 +95,9 @@ public class GitHubReleaseUpdateCheckerTest {
         assertTrue(GitHubReleaseUpdateChecker.isNewerVersion("0.140.0", 140000L, "0.139.0", 139000L));
         assertFalse(GitHubReleaseUpdateChecker.isNewerVersion("0.139.0", 139000L, "0.139.0", 139000L));
         assertFalse(GitHubReleaseUpdateChecker.isNewerVersion("0.138.9", 138009L, "0.139.0", 139000L));
+        assertTrue(GitHubReleaseUpdateChecker.isNewerVersion("0.140.0", 140000L, "0.139.0-debug", 139000L));
+        assertFalse(GitHubReleaseUpdateChecker.isNewerVersion("0.139.0", 139000L, "0.139.0-debug", 139000L));
+        assertFalse(GitHubReleaseUpdateChecker.isNewerVersion("0.138.9", 138009L, "0.139.0-debug", 139000L));
     }
 
     @Test

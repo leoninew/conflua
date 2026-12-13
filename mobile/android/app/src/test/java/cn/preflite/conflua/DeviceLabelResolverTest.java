@@ -35,4 +35,23 @@ public final class DeviceLabelResolverTest {
         assertTrue(formatted.length() <= 64);
         assertFalse(Character.isHighSurrogate(formatted.charAt(formatted.length() - 1)));
     }
+
+    @Test
+    public void appendsDebugSuffixWithinLengthBudget() {
+        assertEquals("Conflua Android (Debug)", DeviceLabelResolver.formatDeviceLabel(null, true));
+        assertEquals("Conflua Android (Debug)", DeviceLabelResolver.formatDeviceLabel("unknown", true));
+        assertEquals(
+            "Conflua Android from V2507A (Debug)",
+            DeviceLabelResolver.formatDeviceLabel("V2507A", true)
+        );
+
+        // Prefix "Conflua Android from " (21) + suffix " (Debug)" (8) = 29 chars; remaining budget is 35 chars.
+        String input = "A".repeat(34) + "\uD83D\uDE80";
+        String formatted = DeviceLabelResolver.formatDeviceLabel(input, true);
+
+        assertEquals("Conflua Android from " + "A".repeat(34) + " (Debug)", formatted);
+        assertTrue(formatted.length() <= 64);
+        assertTrue(formatted.endsWith(" (Debug)"));
+        assertFalse(Character.isHighSurrogate(formatted.charAt(formatted.length() - " (Debug)".length() - 1)));
+    }
 }

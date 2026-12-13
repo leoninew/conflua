@@ -3,6 +3,7 @@ package cn.preflite.conflua;
 import android.Manifest;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
@@ -1084,8 +1085,15 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    private boolean isDebugBuild() {
+        ApplicationInfo appInfo = getApplicationInfo();
+        boolean debuggable = appInfo != null && (appInfo.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        String pkg = getPackageName();
+        return debuggable || (pkg != null && pkg.endsWith(".debug"));
+    }
+
     private String defaultDeviceLabel() {
-        return DeviceLabelResolver.resolveDefaultDeviceLabel(getContentResolver());
+        return DeviceLabelResolver.resolveDefaultDeviceLabel(getContentResolver(), isDebugBuild());
     }
 
     private String shellInfoJson() {
