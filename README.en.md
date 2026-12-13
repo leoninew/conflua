@@ -7,6 +7,29 @@
 
 Conflua brings **Codex, Antigravity, Grok Build, and Claude Code** running on one or more computers into a shared workspace. Each PC keeps its own repositories and sessions locally, while you switch across machines from Windows, macOS, Android, or a mobile browser to assign work, watch live terminals, and steer progress.
 
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="portal/src/images/portal-hero-en.png" alt="Conflua Agent Team Channel and Multi-Device Collaboration" />
+      <br />
+      <sub><b>Agent Team Channel</b>: Shared channel, delivery receipts, multi-PC switcher, and Android sync</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="portal/src/images/portal-dag-en.png" alt="Conflua Task List and Dependency Graph" />
+      <br />
+      <sub><b>Task DAG</b>: Task list, grouped dependency graph, and live task details</sub>
+    </td>
+  </tr>
+</table>
+
+## Architecture & How It Works
+
+Conflua uses a **local-host + multi-client access** architecture:
+
+- **Code and sessions stay on each PC**: Each machine manages its own repositories, Git worktrees, and agent sessions locally, with messages queued and delivered per member.
+- **Direct LAN or outbound GATE relay**: Connect directly over **LAN** on the same network, or dial outbound through **Conflua Gate** (hosted or self-hosted) for remote access without router port forwarding.
+- **6-digit pairing with host-side authorization**: Once approved with a 6-digit code, a device switches seamlessly between LAN and GATE; grants stay on the host PC and can be revoked anytime.
+
 ![Conflua Architecture](help/content/illustrations/conflua-architecture-en.png)
 
 ## Quick Start

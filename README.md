@@ -7,6 +7,29 @@
 
 Conflua 把跑在单台或多台电脑上的 **Codex、Antigravity、Grok Build 和 Claude Code** 拉进同一个工作台协作。每台电脑管好自己的代码和会话；你可以在 Windows / macOS 桌面端、Android App 或手机浏览器里随时切换多台开发机，分任务、看终端、接管进度。
 
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="portal/src/images/portal-hero-zh.png" alt="Conflua 多智能体频道与多端协同" />
+      <br />
+      <sub><b>多智能体频道</b>：频道协作、投递回执、多 PC 切换与 Android 同步</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="portal/src/images/portal-dag-zh.png" alt="Conflua 任务列表与依赖图" />
+      <br />
+      <sub><b>任务依赖图</b>：任务列表、父任务分组 DAG 与任务详情联动</sub>
+    </td>
+  </tr>
+</table>
+
+## 架构与原理
+
+Conflua 采用「本地主机托管 + 多端按需接入」架构：
+
+- **数据与会话留在本机**：每台开发机独立管理自己的代码、Git Worktree 与智能体会话，消息通过统一队列按成员精确投递。
+- **局域网直连或网关中继**：内网通过局域网（LAN）直连；跨网或移动访问由开发机主动连出至 **Conflua Gate** 转发（可自建），无需路由器开端口。
+- **6 位码配对与本地授权**：新设备经主机 6 位码批准后即可通用局域网与网关，授权保存在主机本地且随时可撤销。
+
 ![Conflua 全景架构](help/content/illustrations/conflua-architecture.png)
 
 ## 快速开始
