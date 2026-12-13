@@ -9,7 +9,10 @@ from datetime import UTC, datetime
 
 import httpx2 as httpx
 
-from conflua.application.dto.remote_access import SERVER_DEVICE_ID_PATTERN
+from conflua.application.dto.remote_access import (
+    SERVER_DEVICE_ID_PATTERN,
+    sanitize_printable_label,
+)
 from conflua.application.dto.remote_peers import (
     AccessState,
     PeerError,
@@ -37,7 +40,7 @@ def _peer_label(body: dict[str, object]) -> str | None:
     raw = body.get("label")
     if not isinstance(raw, str):
         return None
-    cleaned = "".join(ch for ch in raw if ch.isprintable()).strip()[:128]
+    cleaned = sanitize_printable_label(raw)
     return cleaned or None
 
 

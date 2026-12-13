@@ -18,6 +18,22 @@ from conflua.application.dto.remote_access import (
 from conflua.application.dto.remote_peers import RemotePeerTarget
 
 
+class PeerNotFoundError(Exception):
+    """Raised by peer persistence when a target ID does not exist."""
+
+    def __init__(self, target_id: str) -> None:
+        self.target_id = target_id
+        super().__init__(f"Peer target not found: {target_id}")
+
+
+class PeerConflictError(Exception):
+    """Raised by peer persistence when an optimistic update conflicts with concurrent changes."""
+
+    def __init__(self, target_id: str) -> None:
+        self.target_id = target_id
+        super().__init__(f"Peer credentials changed concurrently: {target_id}")
+
+
 class RemoteAccessStorePort(Protocol):
     def get_config(self) -> RemoteInstanceConfig: ...
 
@@ -62,11 +78,24 @@ class RemoteAccessStorePort(Protocol):
         client_device_id: str | None = None,
     ) -> DeviceGrant: ...
 
+    def approve_device_grant(
+        self,
+        *,
+        grant_id: str,
+        server_device_id: str,
+        device_label: str,
+        fingerprint: str,
+        token_hash: str,
+        created_at: datetime,
+        access_mode: AccessMode = "gate",
+        client_device_id: str | None = None,
+        client_key_algorithm: str | None = None,
+        client_public_key: str | None = None,
+    ) -> DeviceGrant: ...
+
     def list_grants(
         self, server_device_id: str | None = None, *, include_revoked: bool = True
     ) -> list[DeviceGrant]: ...
-
-    def get_grant(self, grant_id: str) -> DeviceGrant | None: ...
 
     def verify_grant_token(
         self,
@@ -79,6 +108,10 @@ class RemoteAccessStorePort(Protocol):
     ) -> DeviceGrant | None: ...
 
     def revoke_grant(self, grant_id: str, *, revoked_at: datetime) -> DeviceGrant | None: ...
+
+    def revoke_grant_and_device(
+        self, grant_id: str, *, revoked_at: datetime
+    ) -> tuple[DeviceGrant | None, list[DeviceGrant]]: ...
 
     def upsert_trusted_device(
         self,
@@ -95,10 +128,6 @@ class RemoteAccessStorePort(Protocol):
     def get_trusted_device(self, client_device_id: str) -> TrustedDevice | None: ...
 
     def touch_trusted_device(self, client_device_id: str, *, now: datetime) -> None: ...
-
-    def list_trusted_devices(
-        self, server_device_id: str | None = None, *, include_revoked: bool = True
-    ) -> list[TrustedDevice]: ...
 
     def revoke_trusted_device(
         self,
@@ -145,6 +174,14 @@ class LanListenerPort(Protocol):
     def apply_config(self, config: RemoteInstanceConfig) -> None: ...
 
     def status(self) -> LanListenerStatus: ...
+
+
+class LanRuntimePort(Protocol):
+    def send_pair_decision(self, result: PairingApprovalResult) -> None: ...
+
+    def on_lan_disabled(self) -> None: ...
+
+    def revoke_grant(self, grant: DeviceGrant) -> None: ...
 
 
 class RemoteAccessTunnelPort(Protocol):

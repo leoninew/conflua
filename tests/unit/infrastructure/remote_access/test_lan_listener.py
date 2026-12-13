@@ -15,7 +15,7 @@ from uvicorn import Server
 
 from conflua.application.dto.remote_access import RemoteInstanceConfig
 from conflua.infrastructure.remote_access import lan_network
-from conflua.infrastructure.remote_access.asgi_dispatch import ASGIApp, Receive, Scope, Send
+from conflua.infrastructure.remote_access.asgi_dispatch import Receive, Scope, Send
 from conflua.infrastructure.remote_access.lan_listener import LanAccessListener
 from conflua.infrastructure.remote_access.lan_network import LanInterface, active_lan_interfaces
 from conflua.infrastructure.remote_access.windows_adapters import AdapterInfo
@@ -36,26 +36,20 @@ def _get(port: int, path: str) -> tuple[int, bytes]:
         return response.status, response.read()
 
 
-def test_wrapper_receives_tagged_scope(reserved_port: socket.socket) -> None:
-    app = FastAPI()
+def test_listener_serves_asgi_app(reserved_port: socket.socket) -> None:
     seen = Mock()
 
-    def wrapper(inner: ASGIApp) -> ASGIApp:
-        assert inner is app
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        seen(scope["path"])
+        await Response("served")(scope, receive, send)
 
-        async def dispatch(scope: Scope, receive: Receive, send: Send) -> None:
-            seen(scope["conflua_remote"], scope["conflua_access_mode"])
-            await Response("wrapped")(scope, receive, send)
-
-        return dispatch
-
-    listener = LanAccessListener(app, wrapper=wrapper)
+    listener = LanAccessListener(app)
     port = reserved_port.getsockname()[1]
     reserved_port.close()
     try:
         listener.apply_config(RemoteInstanceConfig(lan_port=port, lan_enabled=True))
-        assert _get(port, "/api/app") == (200, b"wrapped")
-        seen.assert_called_once_with(True, "lan")
+        assert _get(port, "/api/app") == (200, b"served")
+        seen.assert_called_once_with("/api/app")
     finally:
         listener.close()
 

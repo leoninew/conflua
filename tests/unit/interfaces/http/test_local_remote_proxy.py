@@ -24,7 +24,7 @@ from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 
 def authorize(root: Path, request: CreatePeerRequest) -> RemotePeerTarget:
     with closing(SqliteRemoteAccessStore(root / "remote_access.db")) as store:
-        target = store.create_peer(request)
+        target = store.upsert_peer(request)
         return store.save_peer_access(target, "upstream", "authorized", "grant", "test-grant")
 
 
@@ -166,7 +166,7 @@ def test_guard_paths_credentials_and_transport_errors(
             assert error.status_code == status and error.json()["requestId"]
         assert client.get("/local/remote-proxy/absent/api/app").status_code == 404
         with closing(SqliteRemoteAccessStore(tmp_path / "remote_access.db")) as store:
-            saved_peer = store.create_peer(CreatePeerRequest("lan", "http://localhost"))
+            saved_peer = store.upsert_peer(CreatePeerRequest("lan", "http://localhost"))
         path = f"/local/remote-proxy/{saved_peer.target_id}/api/"
         missing = client.get(path + "app")
         assert missing.status_code == 401 and missing.json()["code"] == "grant_missing"
@@ -332,7 +332,8 @@ def test_gate_socket_routes_and_retries_direct(
         yield object()
 
     monkeypatch.setattr(
-        "conflua.infrastructure.remote_access.tunnel.get_proxy", lambda uri: "http://localhost"
+        "conflua.infrastructure.remote_access.ws_transport.get_proxy",
+        lambda uri: "http://localhost",
     )
     monkeypatch.setattr(
         "conflua.infrastructure.remote_access.peer_proxy._PeerSocketConnect", open_socket

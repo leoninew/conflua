@@ -481,7 +481,7 @@ async def test_tunnel_client_connection_handles_connection_lost_before_connectio
 async def test_default_connect_falls_back_to_direct_when_proxy_handshake_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import conflua.infrastructure.remote_access.tunnel as tunnel_mod
+    import conflua.infrastructure.remote_access.ws_transport as transport_mod
 
     proxy_calls: list[bool | None] = []
     direct_socket = FakeGateSocket()
@@ -494,8 +494,8 @@ async def test_default_connect_falls_back_to_direct_when_proxy_handshake_fails(
             raise ConnectionResetError("proxy TLS reset")
         yield direct_socket
 
-    monkeypatch.setattr(tunnel_mod, "get_proxy", lambda _uri: "http://127.0.0.1:7890")
-    monkeypatch.setattr(tunnel_mod, "_open_ws_connection", fake_open_ws)
+    monkeypatch.setattr(transport_mod, "get_proxy", lambda _uri: "http://127.0.0.1:7890")
+    monkeypatch.setattr(transport_mod, "_open_ws_connection", fake_open_ws)
 
     async with _default_connect("wss://gate.example/tunnel/v1") as ws:
         assert ws is direct_socket
@@ -507,7 +507,7 @@ async def test_default_connect_falls_back_to_direct_when_proxy_handshake_fails(
 async def test_default_connect_does_not_retry_direct_on_session_error_after_proxy_connect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import conflua.infrastructure.remote_access.tunnel as tunnel_mod
+    import conflua.infrastructure.remote_access.ws_transport as transport_mod
 
     proxy_calls: list[bool | None] = []
     proxy_socket = FakeGateSocket()
@@ -517,8 +517,8 @@ async def test_default_connect_does_not_retry_direct_on_session_error_after_prox
         proxy_calls.append(proxy)
         yield proxy_socket
 
-    monkeypatch.setattr(tunnel_mod, "get_proxy", lambda _uri: "http://127.0.0.1:7890")
-    monkeypatch.setattr(tunnel_mod, "_open_ws_connection", fake_open_ws)
+    monkeypatch.setattr(transport_mod, "get_proxy", lambda _uri: "http://127.0.0.1:7890")
+    monkeypatch.setattr(transport_mod, "_open_ws_connection", fake_open_ws)
 
     with pytest.raises(TimeoutError, match="heartbeat"):
         async with _default_connect("wss://gate.example/tunnel/v1") as ws:
@@ -532,7 +532,7 @@ async def test_default_connect_does_not_retry_direct_on_session_error_after_prox
 async def test_default_connect_skips_proxy_probe_when_no_proxy_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import conflua.infrastructure.remote_access.tunnel as tunnel_mod
+    import conflua.infrastructure.remote_access.ws_transport as transport_mod
 
     proxy_calls: list[bool | None] = []
     direct_socket = FakeGateSocket()
@@ -542,8 +542,8 @@ async def test_default_connect_skips_proxy_probe_when_no_proxy_configured(
         proxy_calls.append(proxy)
         yield direct_socket
 
-    monkeypatch.setattr(tunnel_mod, "get_proxy", lambda _uri: None)
-    monkeypatch.setattr(tunnel_mod, "_open_ws_connection", fake_open_ws)
+    monkeypatch.setattr(transport_mod, "get_proxy", lambda _uri: None)
+    monkeypatch.setattr(transport_mod, "_open_ws_connection", fake_open_ws)
 
     async with _default_connect("wss://gate.example/tunnel/v1") as ws:
         assert ws is direct_socket
@@ -556,7 +556,7 @@ def test_websocket_ssl_kwargs_uses_client_ssl_context_for_wss_and_https_proxy(
 ) -> None:
     import ssl
 
-    import conflua.infrastructure.remote_access.tunnel as tunnel_mod
+    import conflua.infrastructure.remote_access.ws_transport as transport_mod
 
     contexts: list[ssl.SSLContext] = []
 
@@ -565,17 +565,234 @@ def test_websocket_ssl_kwargs_uses_client_ssl_context_for_wss_and_https_proxy(
         contexts.append(ctx)
         return ctx
 
-    monkeypatch.setattr(tunnel_mod, "create_client_ssl_context", fake_ssl_context)
-    monkeypatch.setattr(tunnel_mod, "get_proxy", lambda _uri: "https://proxy.example:8443")
+    monkeypatch.setattr(transport_mod, "create_client_ssl_context", fake_ssl_context)
+    monkeypatch.setattr(transport_mod, "get_proxy", lambda _uri: "https://proxy.example:8443")
 
-    assert tunnel_mod.websocket_ssl_kwargs("ws://127.0.0.1:8787/tunnel/v1", proxy=None) == {}
+    assert transport_mod.websocket_ssl_kwargs("ws://127.0.0.1:8787/tunnel/v1", proxy=None) == {}
 
-    direct_kwargs = tunnel_mod.websocket_ssl_kwargs("wss://gate.example/tunnel/v1", proxy=None)
+    direct_kwargs = transport_mod.websocket_ssl_kwargs("wss://gate.example/tunnel/v1", proxy=None)
     assert direct_kwargs == {"ssl": contexts[0]}
 
-    proxied_kwargs = tunnel_mod.websocket_ssl_kwargs("wss://gate.example/tunnel/v1", proxy=True)
+    proxied_kwargs = transport_mod.websocket_ssl_kwargs("wss://gate.example/tunnel/v1", proxy=True)
     assert proxied_kwargs == {"ssl": contexts[1], "proxy_ssl": contexts[2]}
 
-    monkeypatch.setattr(tunnel_mod, "get_proxy", lambda _uri: "http://127.0.0.1:7890")
-    http_proxy_kwargs = tunnel_mod.websocket_ssl_kwargs("wss://gate.example/tunnel/v1", proxy=True)
+    monkeypatch.setattr(transport_mod, "get_proxy", lambda _uri: "http://127.0.0.1:7890")
+    http_proxy_kwargs = transport_mod.websocket_ssl_kwargs(
+        "wss://gate.example/tunnel/v1", proxy=True
+    )
     assert http_proxy_kwargs == {"ssl": contexts[3]}
+
+
+@pytest.mark.anyio
+async def test_tunnel_survives_malformed_json_payloads_and_resets_bad_streams(
+    tmp_path: Path,
+) -> None:
+    app = _make_asgi_app()
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    service = RemoteAccessService(store)
+    socket = FakeGateSocket()
+
+    @asynccontextmanager
+    async def connect_fn(_url: str) -> AsyncIterator[Any]:
+        yield socket
+
+    tunnel = RemoteAccessTunnelClient(
+        app,
+        service,
+        loop=asyncio.get_running_loop(),
+        connect_fn=connect_fn,
+        heartbeat_interval_seconds=60.0,
+        heartbeat_timeout_seconds=2.0,
+    )
+    service.attach_tunnel(tunnel)
+
+    try:
+        service.save_config(
+            SaveRemoteConfigRequest(
+                gate_url="https://gate.example",
+                server_device_id="pc-home-01",
+                device_secret="sec_value",
+                enabled=True,
+            )
+        )
+        hello = await socket.pop_from_pc()
+        assert hello.frame_type == FrameType.AUTH_HELLO
+        await socket.push_from_gate(
+            encode_frame(
+                FrameType.AUTH_OK,
+                0,
+                {"serverDeviceId": "pc-home-01", "generation": 1},
+                flags=FLAG_FIN,
+            )
+        )
+        await asyncio.sleep(0.05)
+        assert service.get_snapshot().connection_status == "connected"
+        assert tunnel._control_queue is not None and tunnel._control_queue.maxsize == 256
+        assert tunnel._data_queue is not None and tunnel._data_queue.maxsize == 1024
+
+        # Push malformed JSON payloads for control and stream frames
+        for frame_type, stream_id in (
+            (FrameType.ACCESS_CHECK, 0),
+            (FrameType.PAIR_REQUEST, 0),
+            (FrameType.DEVICE_AUTH_CHALLENGE, 0),
+            (FrameType.DEVICE_AUTH_EXCHANGE, 0),
+            (FrameType.STREAM_WINDOW, 9),
+            (FrameType.HTTP_REQ_HEAD, 42),
+            (FrameType.WS_OPEN, 43),
+        ):
+            await socket.push_from_gate(
+                encode_frame(frame_type, stream_id, b"{not-valid-json", flags=FLAG_FIN)
+            )
+
+        resets = [await socket.pop_from_pc(), await socket.pop_from_pc()]
+        assert {f.stream_id for f in resets} == {42, 43}
+        assert all(f.frame_type == FrameType.STREAM_RESET for f in resets)
+        assert all(decode_json_payload(f)["code"] == "protocol_error" for f in resets)
+
+        # Tunnel reader loop must remain alive and respond to PING
+        await socket.push_from_gate(encode_frame(FrameType.PING, 0, b"alive", flags=FLAG_FIN))
+        pong = await socket.pop_from_pc()
+        assert pong.frame_type == FrameType.PONG
+        assert pong.payload == b"alive"
+        assert service.get_snapshot().connection_status == "connected"
+    finally:
+        await tunnel.close_async()
+        store.close()
+
+
+@pytest.mark.anyio
+async def test_tunnel_reader_loop_does_not_block_ping_during_slow_auth_handler(
+    tmp_path: Path,
+) -> None:
+    import threading
+
+    app = _make_asgi_app()
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    service = RemoteAccessService(store)
+    socket = FakeGateSocket()
+
+    entered = threading.Event()
+    release = threading.Event()
+    original_verify = service.verify_grant_token
+
+    def slow_verify(server_device_id: str, grant_token: str, *, access_mode: Any = "gate") -> Any:
+        entered.set()
+        release.wait(timeout=3.0)
+        return original_verify(server_device_id, grant_token, access_mode=access_mode)
+
+    service.verify_grant_token = slow_verify  # type: ignore[method-assign]
+
+    @asynccontextmanager
+    async def connect_fn(_url: str) -> AsyncIterator[Any]:
+        yield socket
+
+    tunnel = RemoteAccessTunnelClient(
+        app,
+        service,
+        loop=asyncio.get_running_loop(),
+        connect_fn=connect_fn,
+        heartbeat_interval_seconds=60.0,
+        heartbeat_timeout_seconds=2.0,
+    )
+    service.attach_tunnel(tunnel)
+
+    try:
+        service.save_config(
+            SaveRemoteConfigRequest(
+                gate_url="https://gate.example",
+                server_device_id="pc-home-01",
+                device_secret="sec_value",
+                enabled=True,
+            )
+        )
+        await socket.pop_from_pc()
+        await socket.push_from_gate(
+            encode_frame(
+                FrameType.AUTH_OK,
+                0,
+                {"serverDeviceId": "pc-home-01", "generation": 1},
+                flags=FLAG_FIN,
+            )
+        )
+        await asyncio.sleep(0.05)
+
+        await socket.push_from_gate(
+            encode_frame(
+                FrameType.ACCESS_CHECK,
+                0,
+                {"requestId": "slow-acc", "grantToken": "tok"},
+                flags=FLAG_FIN,
+            )
+        )
+        await asyncio.to_thread(entered.wait, 2.0)
+        assert entered.is_set()
+
+        # While ACCESS_CHECK is blocked in worker thread, PING must be answered immediately
+        await socket.push_from_gate(encode_frame(FrameType.PING, 0, b"fast", flags=FLAG_FIN))
+        pong = await socket.pop_from_pc(timeout=1.0)
+        assert pong.frame_type == FrameType.PONG
+        assert pong.payload == b"fast"
+
+        release.set()
+        acc_res = await socket.pop_from_pc(timeout=1.0)
+        assert acc_res.frame_type == FrameType.ACCESS_RESULT
+        assert decode_json_payload(acc_res)["requestId"] == "slow-acc"
+    finally:
+        release.set()
+        await tunnel.close_async()
+        store.close()
+
+
+@pytest.mark.anyio
+async def test_tunnel_register_stream_cancels_duplicate_stream_id_without_clobbering_replacement(
+    tmp_path: Path,
+) -> None:
+    from conflua.infrastructure.remote_access.asgi_dispatch import StreamFlowWindow
+    from conflua.infrastructure.remote_access.tunnel import _ActiveStream
+
+    app = _make_asgi_app()
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    service = RemoteAccessService(store)
+    tunnel = RemoteAccessTunnelClient(app, service, loop=asyncio.get_running_loop())
+
+    async def sleeper() -> None:
+        await asyncio.sleep(60)
+
+    old_task = asyncio.create_task(sleeper())
+    old_window = StreamFlowWindow(1024)
+    old_stream = _ActiveStream(
+        stream_id=77,
+        grant_id="grant-old",
+        kind="http",
+        receive_queue=asyncio.Queue(),
+        flow_window=old_window,
+        task=old_task,
+    )
+    new_task = asyncio.create_task(sleeper())
+    new_window = StreamFlowWindow(1024)
+    new_stream = _ActiveStream(
+        stream_id=77,
+        grant_id="grant-new",
+        kind="http",
+        receive_queue=asyncio.Queue(),
+        flow_window=new_window,
+        task=new_task,
+    )
+
+    try:
+        tunnel._register_stream(old_stream)
+        tunnel._register_stream(new_stream)
+
+        # Let old_task cancellation & done callbacks execute
+        await asyncio.gather(old_task, return_exceptions=True)
+        await asyncio.sleep(0)
+
+        assert old_task.cancelled()
+        assert old_window._closed is True
+        assert tunnel._streams.get(77) is new_stream
+        assert "grant-old" not in tunnel._grant_streams
+        assert tunnel._grant_streams.get("grant-new") == {77}
+        assert not new_task.done()
+    finally:
+        await tunnel.close_async()
+        store.close()

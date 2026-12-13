@@ -19,7 +19,12 @@ from conflua.application.dto.remote_peers import (
     RemotePeerTargetView,
     resolve_existing_device_label,
 )
-from conflua.application.remote_access.ports import DeviceIdentityPort, DeviceIdentityStorePort
+from conflua.application.remote_access.ports import (
+    DeviceIdentityPort,
+    DeviceIdentityStorePort,
+    PeerConflictError,
+    PeerNotFoundError,
+)
 
 DRAFT_ID_PREFIX = "draft-"
 DRAFT_TTL_SECONDS = 600.0
@@ -110,7 +115,34 @@ class RemotePeerService:
         return [RemotePeerTargetView.from_target(peer) for peer in self._store.list_peers()]
 
     def get_target(self, target_id: str) -> RemotePeerTarget:
-        return self._store.get_peer(target_id)
+        try:
+            return self._store.get_peer(target_id)
+        except PeerNotFoundError as exc:
+            raise PeerError(404, "peer_not_found") from exc
+
+    def _save_peer_access(
+        self,
+        previous: RemotePeerTarget,
+        server_device_id: str,
+        status: PeerStatus,
+        grant_id: str | None,
+        token: str | None,
+        *,
+        label: str | None = None,
+    ) -> RemotePeerTarget:
+        try:
+            return self._store.save_peer_access(
+                previous,
+                server_device_id,
+                status,
+                grant_id,
+                token,
+                label=label,
+            )
+        except PeerNotFoundError as exc:
+            raise PeerError(404, "peer_not_found") from exc
+        except PeerConflictError as exc:
+            raise PeerError(409, "peer_credentials_changed") from exc
 
     def _prune_drafts(self) -> None:
         now = self._monotonic()
@@ -258,7 +290,7 @@ class RemotePeerService:
                 remote_label=remote_label,
             )
             saved = await asyncio.to_thread(
-                self._store.save_peer_access,
+                self._save_peer_access,
                 upserted,
                 probed_server_device_id or upserted.server_device_id,
                 "authorized",
@@ -285,7 +317,7 @@ class RemotePeerService:
                     remote_label=remote_label,
                 )
                 saved = await asyncio.to_thread(
-                    self._store.save_peer_access,
+                    self._save_peer_access,
                     upserted,
                     grant.server_device_id,
                     "authorized",
@@ -308,7 +340,7 @@ class RemotePeerService:
                 or upserted.grant_token is not None
             ):
                 upserted = await asyncio.to_thread(
-                    self._store.save_peer_access,
+                    self._save_peer_access,
                     upserted,
                     effective_server_id,
                     state,
@@ -329,7 +361,11 @@ class RemotePeerService:
     def rename(self, target_id: str, label: str) -> RemotePeerTargetView:
         if not label.strip():
             raise PeerError(400, "invalid_peer_label")
-        return RemotePeerTargetView.from_target(self._store.rename_peer(target_id, label.strip()))
+        try:
+            updated = self._store.rename_peer(target_id, label.strip())
+        except PeerNotFoundError as exc:
+            raise PeerError(404, "peer_not_found") from exc
+        return RemotePeerTargetView.from_target(updated)
 
     async def delete(
         self, target_id: str, *, scope: Literal["endpoint", "device"] = "endpoint"
@@ -339,12 +375,15 @@ class RemotePeerService:
             self._drafts.pop(target_id, None)
             self._client.clear(target_id)
             return
-        cleared_ids = await asyncio.to_thread(self._store.delete_peer_scope, target_id, scope)
+        try:
+            cleared_ids = await asyncio.to_thread(self._store.delete_peer_scope, target_id, scope)
+        except PeerNotFoundError as exc:
+            raise PeerError(404, "peer_not_found") from exc
         for cleared_id in cleared_ids:
             self._client.clear(cleared_id)
 
     def mark_revoked(self, target: RemotePeerTarget) -> RemotePeerTarget:
-        return self._store.save_peer_access(
+        return self._save_peer_access(
             target, target.server_device_id, "revoked", target.grant_id, None
         )
 
@@ -380,7 +419,7 @@ class RemotePeerService:
                 grant = None
             if grant is not None:
                 target = await asyncio.to_thread(
-                    self._store.save_peer_access,
+                    self._save_peer_access,
                     target,
                     grant.server_device_id,
                     "authorized",
@@ -396,7 +435,7 @@ class RemotePeerService:
             or auto_label is not None
         ):
             target = await asyncio.to_thread(
-                self._store.save_peer_access,
+                self._save_peer_access,
                 target,
                 server_device_id,
                 state,
@@ -423,7 +462,7 @@ class RemotePeerService:
         ticket = await self._client.create_pairing(target, device_label, device_identity=identity)
         if not target.server_device_id:
             await asyncio.to_thread(
-                self._store.save_peer_access,
+                self._save_peer_access,
                 target,
                 ticket.serverDeviceId,
                 target.status,
@@ -452,7 +491,7 @@ class RemotePeerService:
                 remote_label=draft.remote_label,
             )
             saved = await asyncio.to_thread(
-                self._store.save_peer_access,
+                self._save_peer_access,
                 upserted,
                 grant.server_device_id,
                 "authorized",
@@ -466,7 +505,7 @@ class RemotePeerService:
         target = await asyncio.to_thread(self.get_target, target_id)
         grant = await self._client.claim_pairing(target, request_id)
         saved = await asyncio.to_thread(
-            self._store.save_peer_access,
+            self._save_peer_access,
             target,
             grant.server_device_id,
             "authorized",

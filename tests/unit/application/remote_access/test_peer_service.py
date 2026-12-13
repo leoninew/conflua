@@ -103,7 +103,7 @@ def test_gate_requires_https_and_routable_server_device_id() -> None:
 def test_restart_secret_boundary_and_stale_revocation(tmp_path: Path) -> None:
     path = tmp_path / "remote_access.db"
     with closing(SqliteRemoteAccessStore(path)) as store:
-        target = store.create_peer(CreatePeerRequest("lan", "http://pc.local"))
+        target = store.upsert_peer(CreatePeerRequest("lan", "http://pc.local"))
         first = store.save_peer_access(target, "peer-B", "authorized", "grant1", "token-first")
         store.save_peer_access(first, "peer-B", "authorized", "grant2", "token-second")
     with closing(SqliteRemoteAccessStore(path)) as store:
@@ -412,7 +412,7 @@ def test_prepare_draft_ttl_capacity_cancel_and_revoked_existing_peer(tmp_path: P
             assert service.list_targets() == []
 
             # 4) Revoked persisted peer re-prepares with existing targetId (not a draft)
-            persisted = store.create_peer(CreatePeerRequest("lan", "http://10.0.0.9:9080"))
+            persisted = store.upsert_peer(CreatePeerRequest("lan", "http://10.0.0.9:9080"))
             persisted = store.save_peer_access(
                 persisted, "inst-pc-2", "authorized", "g-old", "tok-old"
             )
@@ -461,7 +461,7 @@ def test_prepare_and_check_access_propagate_409_peer_device_changed(
             assert service.list_targets() == []
 
             # Existing persisted peer check_access also propagates 409
-            persisted = store.create_peer(
+            persisted = store.upsert_peer(
                 CreatePeerRequest("lan", "http://192.168.1.10:9080", "inst-pc-1")
             )
             with pytest.raises(PeerError) as check_exc:

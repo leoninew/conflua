@@ -1,37 +1,30 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
-import logging
 import re
 import secrets
 import socket
-import threading
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from functools import partial
-from http import HTTPStatus
 from typing import Any
 from urllib.parse import urlsplit
-from uuid import uuid4
 
 from anyio import create_task_group
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import HTTPConnection, Request
-from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.responses import RedirectResponse, Response
 
 from conflua.application.dto.remote_access import (
     DeviceGrant,
     PairingApprovalResult,
-    PendingPairing,
     read_hostname,
 )
 from conflua.application.errors.remote_access import DeviceAuthError
 from conflua.application.remote_access.device_crypto import format_rfc3339_utc
-from conflua.application.remote_access.service import MAX_PAIRING_TTL, RemoteAccessService
+from conflua.application.remote_access.service import RemoteAccessService
 from conflua.infrastructure.remote_access.asgi_dispatch import (
     ASGIApp,
     Message,
@@ -39,34 +32,33 @@ from conflua.infrastructure.remote_access.asgi_dispatch import (
     Scope,
     Send,
 )
+from conflua.infrastructure.remote_access.lan_pairing import (
+    _CLAIM_HEADER,
+    _FORMAT_HEADER,
+    _GRANT_COOKIE,
+    _PAIR_PATH,
+    _WINDOW,
+    _error,
+    _json,
+    _set_grant_cookie,
+)
+from conflua.infrastructure.remote_access.lan_pairing import (
+    _TTL as _TTL,
+)
+from conflua.infrastructure.remote_access.lan_pairing import (
+    LanConnectionRegistry as LanConnectionRegistry,
+)
+from conflua.infrastructure.remote_access.lan_pairing import (
+    LanPairingBroker as LanPairingBroker,
+)
+from conflua.infrastructure.remote_access.lan_pairing import (
+    SlidingWindowRateLimiter as SlidingWindowRateLimiter,
+)
 
-_PAIR_PATH = "/lan/pairing"
 _AUTH_CHALLENGE_PATH = "/lan/auth/challenge"
 _AUTH_EXCHANGE_PATH = "/lan/auth/exchange"
-_CLAIM_COOKIE = "conflua_lan_pair_claim"
-_GRANT_COOKIE = "conflua_lan_grant"
-_CLAIM_HEADER = "x-conflua-pairing-claim"
-_FORMAT_HEADER = "x-conflua-claim-format"
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-_TTL = min(timedelta(seconds=120), MAX_PAIRING_TTL)
-_CLAIM_TTL = timedelta(seconds=60)
-_WINDOW = timedelta(minutes=1)
 _AUTH_CHALLENGE_LIMIT = 20
-
-
-def _json(payload: dict[str, Any], status: int = 200) -> JSONResponse:
-    return JSONResponse(payload, status, headers={"Cache-Control": "no-store"})
-
-
-def _error(status: int, code: str) -> JSONResponse:
-    request_id = f"req_{uuid4().hex}"
-    response = _json(
-        {"code": code, "error": HTTPStatus(status).phrase, "requestId": request_id}, status
-    )
-    response.headers["X-Request-Id"] = request_id
-    if status == 429:
-        response.headers["Retry-After"] = "60"
-    return response
 
 
 def _authority(value: str, scheme: str) -> tuple[str, int] | None:
@@ -109,218 +101,6 @@ def _credential(connection: HTTPConnection) -> tuple[str | None, bool]:
     return token.strip() if scheme.lower() == "bearer" else "", False
 
 
-@dataclass
-class _Ticket:
-    pending: PendingPairing
-    claim_digest: bytes = field(repr=False)
-    status: str = "pending"
-    grant_id: str = ""
-    token: str | None = field(default=None, repr=False)
-    timer: threading.Timer | None = field(default=None, repr=False)
-    claim_until: datetime | None = None
-
-    def expire(self) -> None:
-        self.status = "expired"
-        self.token = None
-        if self.timer is not None:
-            self.timer.cancel()
-            self.timer = None
-
-    def public(self) -> dict[str, str]:
-        return {
-            "requestId": self.pending.request_id,
-            "serverDeviceId": self.pending.server_device_id,
-            "confirmCode": self.pending.confirm_code,
-            "status": self.status,
-            "expiresAt": self.pending.expires_at.isoformat(),
-        }
-
-
-class LanPairingBroker:
-    def __init__(
-        self,
-        service: RemoteAccessService,
-        *,
-        now: Callable[[], datetime] = lambda: datetime.now(UTC),
-    ) -> None:
-        self._service = service
-        self._now = now
-        self._lock = threading.Lock()
-        self._tickets: dict[str, _Ticket] = {}
-        self._attempts: dict[str, list[datetime]] = {}
-
-    def _expire(self, request_id: str) -> None:
-        with self._lock:
-            ticket = self._tickets.get(request_id)
-            if ticket:
-                ticket.expire()
-
-    def clear(self) -> None:
-        with self._lock:
-            for ticket in self._tickets.values():
-                ticket.expire()
-            self._tickets.clear()
-            self._attempts.clear()
-
-    def decide(self, result: PairingApprovalResult) -> None:
-        with self._lock:
-            ticket = self._tickets.get(result.request_id)
-            now = self._now()
-            if not ticket or ticket.status != "pending" or ticket.pending.expires_at <= now:
-                return
-            if not result.approved or not result.grant or not result.device_token:
-                ticket.status = "rejected"
-                return
-            ticket.status = "approved"
-            ticket.token = result.device_token
-            ticket.grant_id = result.grant.grant_id
-            ticket.claim_until = min(ticket.pending.expires_at, now + _CLAIM_TTL)
-            ticket.timer = threading.Timer(
-                (ticket.claim_until - now).total_seconds(), self._expire, (result.request_id,)
-            )
-            ticket.timer.daemon = True
-            ticket.timer.start()
-
-    def _admit(self, ip: str, now: datetime) -> bool:
-        for address, attempts in list(self._attempts.items()):
-            recent = [stamp for stamp in attempts if stamp > now - _WINDOW]
-            if recent:
-                self._attempts[address] = recent
-            else:
-                del self._attempts[address]
-        for key, ticket in list(self._tickets.items()):
-            if now >= ticket.pending.expires_at + _WINDOW:
-                ticket.expire()
-                del self._tickets[key]
-        if len(self._tickets) >= 256 or len(self._attempts.get(ip, ())) >= 10:
-            return False
-        self._attempts.setdefault(ip, []).append(now)
-        return True
-
-    def create(
-        self,
-        request: Request,
-        label: str,
-        secret: str,
-        *,
-        client_device_id: str | None = None,
-        client_key_algorithm: str | None = None,
-        client_public_key: str | None = None,
-        client_proof: str | None = None,
-        client_proof_issued_at: str | None = None,
-        verified_fingerprint: str | None = None,
-    ) -> Response:
-        now = self._now()
-        ip = request.client.host if request.client else "unknown"
-        digest = hashlib.sha256(secret.encode()).digest()
-        server_device_id = self._service.get_config().server_device_id
-        fallback_fp = hashlib.sha256(
-            f"{ip}\n{request.headers.get('user-agent', '')}".encode()
-        ).hexdigest()[:12]
-        pending = PendingPairing(
-            request_id=f"lan_{secrets.token_urlsafe(18)}",
-            server_device_id=server_device_id,
-            device_label=label,
-            fingerprint=verified_fingerprint or fallback_fp,
-            confirm_code=f"{secrets.randbelow(1_000_000):06d}",
-            received_at=now,
-            expires_at=now + _TTL,
-            access_mode="lan",
-            client_device_id=client_device_id,
-            client_key_algorithm=client_key_algorithm,
-            client_public_key=client_public_key,
-            client_proof=client_proof,
-            client_proof_issued_at=client_proof_issued_at,
-        )
-        ticket = _Ticket(pending, digest)
-        with self._lock:
-            if not self._admit(ip, now):
-                return _error(429, "pairing_rate_limited")
-            payload = ticket.public()
-            self._tickets[pending.request_id] = ticket
-        if not self._service.register_pair_request(pending):
-            with self._lock:
-                self._tickets.pop(pending.request_id, None)
-            return _error(503, "device_offline")
-        response = _json(payload, 201)
-        response.set_cookie(
-            _CLAIM_COOKIE,
-            secret,
-            max_age=int(_TTL.total_seconds()),
-            path=_PAIR_PATH,
-            httponly=True,
-            samesite="lax",
-        )
-        return response
-
-    def lookup(self, request: Request, request_id: str, *, claim: bool) -> Response:
-        header = request.headers.get(_CLAIM_HEADER)
-        secret = header if header is not None else request.cookies.get(_CLAIM_COOKIE, "")
-        with self._lock:
-            ticket = self._tickets.get(request_id)
-            if not ticket or not secrets.compare_digest(
-                ticket.claim_digest, hashlib.sha256(secret.encode()).digest()
-            ):
-                return _error(410, "pairing_expired")
-            now = self._now()
-            if now >= (ticket.claim_until or ticket.pending.expires_at):
-                ticket.expire()
-            if not claim:
-                return _json(ticket.public())
-            if ticket.status != "approved" or not ticket.token:
-                return _error(410, "pairing_expired")
-            token = ticket.token
-            ticket.expire()
-            del self._tickets[request_id]
-            payload = {
-                "status": "claimed",
-                "serverDeviceId": ticket.pending.server_device_id,
-                "grantId": ticket.grant_id,
-            }
-        if header is not None and request.headers.get(_FORMAT_HEADER) == "token":
-            return _json({**payload, "grantToken": token})
-        response = _json(payload)
-        response.set_cookie(
-            _GRANT_COOKIE, token, max_age=31536000, path="/", httponly=True, samesite="lax"
-        )
-        response.delete_cookie(_CLAIM_COOKIE, path=_PAIR_PATH, httponly=True, samesite="lax")
-        return response
-
-
-class LanConnectionRegistry:
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._connections: dict[str, set[Callable[[], None]]] = {}
-
-    def authorize(
-        self, verify: Callable[[], DeviceGrant | None], kick: Callable[[], None]
-    ) -> DeviceGrant | None:
-        with self._lock:
-            grant = verify()
-            if grant:
-                self._connections.setdefault(grant.grant_id, set()).add(kick)
-            return grant
-
-    def remove(self, grant_id: str, kick: Callable[[], None]) -> None:
-        with self._lock:
-            connections = self._connections.get(grant_id)
-            if connections:
-                connections.discard(kick)
-                if not connections:
-                    del self._connections[grant_id]
-
-    def revoke(self, grant: DeviceGrant) -> None:
-        if grant.access_mode != "lan":
-            return
-        with self._lock:
-            connections = self._connections.pop(grant.grant_id, ())
-        for kick in connections:
-            try:
-                kick()
-            except Exception:
-                logging.getLogger(__name__).exception("Failed to notify a revoked LAN connection")
-
-
 class LanAccessAsgiGate:
     def __init__(
         self,
@@ -328,14 +108,26 @@ class LanAccessAsgiGate:
         service: RemoteAccessService,
         broker: LanPairingBroker,
         registry: LanConnectionRegistry,
+        *,
+        now: Callable[[], datetime] | None = None,
     ) -> None:
         self._app = app
         self._service = service
         self._broker = broker
         self._registry = registry
-        self._auth_lock = threading.Lock()
-        self._auth_challenge_attempts: dict[str, list[datetime]] = {}
-        self._auth_exchange_attempts: dict[str, list[datetime]] = {}
+        self._now = now or broker.now
+        self._auth_challenge_limiter = SlidingWindowRateLimiter(
+            limit=_AUTH_CHALLENGE_LIMIT,
+            window=_WINDOW,
+        )
+        self._auth_exchange_limiter = SlidingWindowRateLimiter(
+            limit=_AUTH_CHALLENGE_LIMIT,
+            window=_WINDOW,
+        )
+
+    def clear_rate_limits(self) -> None:
+        self._auth_challenge_limiter.clear()
+        self._auth_exchange_limiter.clear()
 
     def _verify(self, token: str) -> DeviceGrant | None:
         server_device_id = self._service.get_config().server_device_id
@@ -419,22 +211,9 @@ class LanAccessAsgiGate:
             return _error(403, "origin_forbidden")
         return await run_in_threadpool(self._broker.lookup, request, match[1], claim=claim)
 
-    def _admit_auth_attempt(
-        self, attempts_by_ip: dict[str, list[datetime]], request: Request
-    ) -> bool:
+    def _admit_auth_attempt(self, limiter: SlidingWindowRateLimiter, request: Request) -> bool:
         ip = request.client.host if request.client else "unknown"
-        now = self._broker._now()
-        with self._auth_lock:
-            for address, attempts in list(attempts_by_ip.items()):
-                recent = [stamp for stamp in attempts if stamp > now - _WINDOW]
-                if recent:
-                    attempts_by_ip[address] = recent
-                else:
-                    del attempts_by_ip[address]
-            if len(attempts_by_ip.get(ip, ())) >= _AUTH_CHALLENGE_LIMIT:
-                return False
-            attempts_by_ip.setdefault(ip, []).append(now)
-            return True
+        return limiter.allow(ip, self._now())
 
     async def _read_json_dict(
         self, request: Request, *, error_code: str = "invalid_request"
@@ -511,16 +290,18 @@ class LanAccessAsgiGate:
             request,
             label.strip() or "Web Browser",
             secret,
+            server_device_id=server_device_id,
             client_device_id=client_device_id if has_identity else None,
             client_key_algorithm=client_key_algorithm if has_identity else None,
             client_public_key=client_public_key if has_identity else None,
             client_proof=client_proof if has_identity else None,
             client_proof_issued_at=client_proof_issued_at if has_identity else None,
             verified_fingerprint=verified_fingerprint,
+            verified_proof=True,
         )
 
     async def _auth_challenge(self, request: Request) -> Response:
-        if not self._admit_auth_attempt(self._auth_challenge_attempts, request):
+        if not self._admit_auth_attempt(self._auth_challenge_limiter, request):
             return _error(429, "pairing_rate_limited")
         parsed = await self._read_json_dict(request, error_code="invalid_device_auth")
         if isinstance(parsed, Response):
@@ -546,7 +327,7 @@ class LanAccessAsgiGate:
         )
 
     async def _auth_exchange(self, request: Request) -> Response:
-        if not self._admit_auth_attempt(self._auth_exchange_attempts, request):
+        if not self._admit_auth_attempt(self._auth_exchange_limiter, request):
             return _error(429, "pairing_rate_limited")
         parsed = await self._read_json_dict(request, error_code="invalid_device_auth")
         if isinstance(parsed, Response):
@@ -578,9 +359,7 @@ class LanAccessAsgiGate:
         if request.headers.get(_FORMAT_HEADER) == "token":
             return _json({**payload, "grantToken": raw_token})
         response = _json(payload)
-        response.set_cookie(
-            _GRANT_COOKIE, raw_token, max_age=31536000, path="/", httponly=True, samesite="lax"
-        )
+        _set_grant_cookie(response, raw_token)
         return response
 
     async def _websocket(
@@ -668,3 +447,27 @@ class LanAccessAsgiGate:
                     await self._close_ws(send, 4401, "grant_revoked", accepted=accepted)
                     closed = True
             tasks.cancel_scope.cancel()
+
+
+class LanAccessRuntime:
+    """Adapter bridging RemoteAccessService's LanRuntimePort to LAN broker, gate, and registry."""
+
+    def __init__(
+        self,
+        broker: LanPairingBroker,
+        gate: LanAccessAsgiGate,
+        registry: LanConnectionRegistry,
+    ) -> None:
+        self._broker = broker
+        self._gate = gate
+        self._registry = registry
+
+    def send_pair_decision(self, result: PairingApprovalResult) -> None:
+        self._broker.decide(result)
+
+    def on_lan_disabled(self) -> None:
+        self._broker.clear()
+        self._gate.clear_rate_limits()
+
+    def revoke_grant(self, grant: DeviceGrant) -> None:
+        self._registry.revoke(grant)

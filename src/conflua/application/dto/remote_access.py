@@ -31,6 +31,10 @@ _PRIVATE_NETWORKS = tuple(
 )
 
 
+def sanitize_printable_label(raw: str, *, max_length: int = 128) -> str:
+    return "".join(ch for ch in raw if ch.isprintable()).strip()[:max_length]
+
+
 def read_hostname(gethostname: Callable[[], str] = socket.gethostname) -> str:
     try:
         return "".join(ch for ch in gethostname() if ch.isprintable()).strip()
@@ -134,6 +138,21 @@ def normalize_gateway_label(raw: str | None, url: str, *, allow_fallback: bool) 
             return default_gateway_label(url)
         raise InvalidRemoteConfigError("Gateway label cannot be empty")
     return cleaned
+
+
+def ensure_gateway_for_url(
+    gateways: tuple[RemoteGateway, ...], gate_url: str
+) -> tuple[RemoteGateway, ...]:
+    if not gate_url or any(gw.url == gate_url for gw in gateways):
+        return gateways
+    return (
+        *gateways,
+        RemoteGateway(
+            id=stable_gateway_id(gate_url),
+            label=default_gateway_label(gate_url),
+            url=gate_url,
+        ),
+    )
 
 
 @dataclass(frozen=True)

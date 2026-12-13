@@ -39,6 +39,7 @@ from conflua.bootstrap.remote_access import (
 from conflua.infrastructure.remote_access.device_identity import DeviceIdentityStore
 from conflua.infrastructure.remote_access.lan_gate import (
     LanAccessAsgiGate,
+    LanAccessRuntime,
     LanConnectionRegistry,
     LanPairingBroker,
 )
@@ -158,8 +159,7 @@ def test_lan_pairing_device_proof_exchange_replay_expiry_and_rate_limit(tmp_path
     broker = LanPairingBroker(service, now=lambda: now)
     registry = LanConnectionRegistry()
     gate = LanAccessAsgiGate(app, service, broker, registry)
-    service.set_on_lan_decision(broker.decide)
-    service.set_on_grant_revoked(registry.revoke)
+    service.set_lan_runtime(LanAccessRuntime(broker, gate, registry))
 
     pub, priv = generate_ecdsa_p256_keypair()
     client_device_id = "and-9f8e7d6c5b4a3210"
@@ -495,8 +495,7 @@ async def test_gate_tunnel_pairing_exchange_and_cross_channel_revocation_disconn
     broker = LanPairingBroker(service, now=lambda: now)
     registry = LanConnectionRegistry()
     lan_gate = LanAccessAsgiGate(app, service, broker, registry)
-    service.set_on_lan_decision(broker.decide)
-    service.set_on_grant_revoked(registry.revoke)
+    service.set_lan_runtime(LanAccessRuntime(broker, lan_gate, registry))
 
     socket = _FakeGateSocket()
 
@@ -825,8 +824,9 @@ def test_pc_to_pc_cross_channel_silent_exchange_and_legacy_fallback(tmp_path: Pa
             )
             service_b.save_lan_config(SaveLanConfigRequest(enabled=True))
             broker_b = LanPairingBroker(service_b)
-            service_b.set_on_lan_decision(broker_b.decide)
-            lan_gate_b = LanAccessAsgiGate(FastAPI(), service_b, broker_b, LanConnectionRegistry())
+            registry_b = LanConnectionRegistry()
+            lan_gate_b = LanAccessAsgiGate(FastAPI(), service_b, broker_b, registry_b)
+            service_b.set_lan_runtime(LanAccessRuntime(broker_b, lan_gate_b, registry_b))
             lan_asgi_transport = httpx.ASGITransport(app=lan_gate_b)
 
             # Simulated Gate HTTP adapter backed by PC B's RemoteAccessService
@@ -1035,3 +1035,79 @@ def test_local_http_grant_revoke_cascades_across_channels(tmp_path: Path) -> Non
             assert all(g["status"] == "revoked" for g in grants)
     finally:
         runtime.close()
+
+
+def test_lan_pairing_verifies_ecdsa_proof_exactly_once_while_direct_register_still_validates(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 12, 12, 12, 0, 0, tzinfo=UTC)
+    store = SqliteRemoteAccessStore(tmp_path / "remote.db")
+    service = RemoteAccessService(store, now_fn=lambda: now)
+    app = FastAPI()
+    broker = LanPairingBroker(service, now=lambda: now)
+    registry = LanConnectionRegistry()
+    gate = LanAccessAsgiGate(app, service, broker, registry)
+
+    pub, priv = generate_ecdsa_p256_keypair()
+    client_device_id = "and-single-ecdsa-01"
+    issued_at = format_rfc3339_utc(now)
+
+    call_count = 0
+    original_validate = service.validate_pairing_proof
+
+    def counted_validate(**kwargs: Any) -> str | None:
+        nonlocal call_count
+        call_count += 1
+        return original_validate(**kwargs)
+
+    service.validate_pairing_proof = counted_validate  # type: ignore[method-assign]
+
+    try:
+        service.save_lan_config(SaveLanConfigRequest(enabled=True))
+        server_device_id = service.get_config().server_device_id
+        proof = sign_payload(
+            priv,
+            build_pairing_proof_message(
+                server_device_id=server_device_id,
+                access_mode="lan",
+                client_device_id=client_device_id,
+                issued_at=issued_at,
+            ),
+        )
+        with TestClient(gate) as client:
+            resp = client.post(
+                "/lan/pairing",
+                json={
+                    "deviceLabel": "Pixel",
+                    "clientDeviceId": client_device_id,
+                    "clientKeyAlgorithm": KEY_ALGORITHM,
+                    "clientPublicKey": pub,
+                    "clientProof": proof,
+                    "clientProofIssuedAt": issued_at,
+                },
+                headers={"Origin": "http://testserver"},
+            )
+            assert resp.status_code == 201
+            assert call_count == 1
+
+        # Direct register_pair_request callers still validate ECDSA proof by default
+        direct_bad = PendingPairing(
+            request_id="direct_bad",
+            server_device_id=server_device_id,
+            device_label="Direct",
+            fingerprint="fp",
+            confirm_code="111111",
+            received_at=now,
+            expires_at=now + timedelta(seconds=120),
+            access_mode="lan",
+            client_device_id=client_device_id,
+            client_key_algorithm=KEY_ALGORITHM,
+            client_public_key=pub,
+            client_proof="invalid-sig",
+            client_proof_issued_at=issued_at,
+        )
+        assert service.register_pair_request(direct_bad) is False
+        assert call_count == 2
+    finally:
+        broker.clear()
+        store.close()

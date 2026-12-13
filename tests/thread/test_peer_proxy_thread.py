@@ -60,7 +60,7 @@ def test_concurrent_disconnect_and_shutdown_release_streams(
         async with serve(upstream, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             with closing(SqliteRemoteAccessStore(tmp_path / "remote_access.db")) as store:
-                target = store.create_peer(CreatePeerRequest("lan", f"http://127.0.0.1:{port}"))
+                target = store.upsert_peer(CreatePeerRequest("lan", f"http://127.0.0.1:{port}"))
                 store.save_peer_access(target, "upstream", "authorized", "grant", "test-token")
 
             monkeypatch.setattr(

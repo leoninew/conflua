@@ -42,11 +42,14 @@ from conflua.infrastructure.remote_access.dependencies import (
     LanAccessListener,
     LanInterface,
     LanPairingBroker,
+    RemoteAccessDatabase,
     RemoteAccessTunnelClient,
     SqliteRemoteAccessStore,
     active_lan_interfaces,
     create_device_identity_store,
     create_lan_access_runtime,
+    create_peer_store,
+    create_remote_access_database,
     create_remote_access_service,
     create_remote_access_store,
     create_remote_access_tunnel,
@@ -61,14 +64,69 @@ from conflua.interfaces.http.local_remote_proxy import router as proxy_router
 logger = logging.getLogger("conflua.desktop.remote_access")
 
 
+class _SharedRemoteAccessDb:
+    def __init__(self, database: RemoteAccessDatabase) -> None:
+        self.database = database
+        self.refcount = 1
+        self.closed = False
+
+
+_SHARED_DB_LOCK = threading.Lock()
+
+
+def _acquire_shared_database(
+    app: Any, db_path: Path
+) -> tuple[RemoteAccessDatabase, Callable[[], None]]:
+    resolved = Path(db_path).expanduser().resolve()
+    state = getattr(app, "state", None) if app is not None else None
+    with _SHARED_DB_LOCK:
+        registry: dict[Path, _SharedRemoteAccessDb] | None = None
+        if state is not None:
+            existing_registry = getattr(state, "_remote_access_dbs", None)
+            if isinstance(existing_registry, dict):
+                registry = existing_registry
+            else:
+                registry = {}
+                state._remote_access_dbs = registry
+            handle = registry.get(resolved)
+            if handle is not None and not handle.closed:
+                handle.refcount += 1
+            else:
+                handle = _SharedRemoteAccessDb(create_remote_access_database(resolved))
+                registry[resolved] = handle
+        else:
+            handle = _SharedRemoteAccessDb(create_remote_access_database(resolved))
+
+    released = False
+
+    def release() -> None:
+        nonlocal released
+        with _SHARED_DB_LOCK:
+            if released:
+                return
+            released = True
+            handle.refcount -= 1
+            if handle.refcount > 0:
+                return
+            handle.closed = True
+            if registry is not None and registry.get(resolved) is handle:
+                registry.pop(resolved, None)
+        handle.database.close()
+
+    return handle.database, release
+
+
 def mount_remote_peers(app: FastAPI, user_root: Path) -> None:
     @asynccontextmanager
     async def lifespan(server: FastAPI) -> AsyncIterator[None]:
-        store = await asyncio.to_thread(create_remote_access_store, user_root / "remote_access.db")
+        database, release_db = await asyncio.to_thread(
+            _acquire_shared_database, server, user_root / "remote_access.db"
+        )
+        peer_store = create_peer_store(database)
         device_identity = create_device_identity_store(user_root / "device.json")
         client = create_remote_peer_client()
         try:
-            peers = RemotePeerService(store, client, device_identity=device_identity)
+            peers = RemotePeerService(peer_store, client, device_identity=device_identity)
             server.state.remote_peers = peers
             proxy = create_remote_peer_proxy(peers)
             server.state.remote_proxy = proxy
@@ -78,7 +136,7 @@ def mount_remote_peers(app: FastAPI, user_root: Path) -> None:
                 await proxy.aclose()
         finally:
             client.clear()
-            await asyncio.to_thread(store.close)
+            await asyncio.to_thread(release_db)
 
     router = APIRouter(lifespan=lifespan)
     router.include_router(peer_router)
@@ -453,73 +511,80 @@ def create_desktop_remote_access(
     resolved_device_identity = device_identity_store or create_device_identity_store(
         resolve_device_identity_path(settings, user_root=user_root),
     )
-    store = create_remote_access_store(
-        resolved_db,
-        preferences_store=resolved_prefs,
-        device_identity_store=resolved_device_identity,
-    )
-    app_config = settings.to_app_config()
-    service = create_remote_access_service(
-        store,
-        last_seen_throttle_seconds=app_config.remote_access.last_seen_throttle_seconds,
-    )
-    bridge = DesktopRemoteAccessBridge(service)
-    lan_listener, lan_broker = create_lan_access_runtime(
-        app if app is not None else _noop_asgi_app,
-        service,
-    )
-    service.set_on_state_changed(bridge.notify_ui)
-
-    existing = store.get_config()
-    seed = settings.remote_access
-    seed_secret = seed.device_secret.get_secret_value().strip() if seed.device_secret else ""
-
-    has_existing_identity = bool(
-        existing.gate_url or existing.server_device_id or existing.has_device_secret
-    )
-    gate_url = existing.gate_url or ("" if existing.gateways else seed.gate_url)
-    server_device_id = existing.server_device_id or seed.server_device_id
-    device_secret = existing.device_secret or seed_secret
-    enabled = existing.enabled if has_existing_identity else bool(seed.enabled)
-
-    needs_persist = False
-    if not server_device_id:
-        server_device_id = generate_server_device_id()
-        needs_persist = True
-    if not device_secret:
-        device_secret = generate_device_secret()
-        needs_persist = True
-    if (
-        needs_persist
-        or gate_url != existing.gate_url
-        or server_device_id != existing.server_device_id
-        or device_secret != existing.device_secret
-        or enabled != existing.enabled
-    ):
-        can_enable = bool(enabled and gate_url and server_device_id and device_secret)
-        store.save_config(
-            enabled=can_enable,
-            gate_url=gate_url,
-            server_device_id=server_device_id,
-            device_secret=device_secret,
-            updated_at=datetime.now(UTC),
+    database, release_db = _acquire_shared_database(app, resolved_db)
+    try:
+        store = create_remote_access_store(
+            resolved_db,
+            preferences_store=resolved_prefs,
+            device_identity_store=resolved_device_identity,
+            database=database,
+            close_database=release_db,
         )
-    if existing.lan_enabled and not existing.lan_host:
-        store.save_lan_config(
-            enabled=False,
-            port=existing.lan_port,
-            host="",
-            server_device_id=server_device_id,
-            updated_at=datetime.now(UTC),
+        app_config = settings.to_app_config()
+        service = create_remote_access_service(
+            store,
+            last_seen_throttle_seconds=app_config.remote_access.last_seen_throttle_seconds,
         )
+        bridge = DesktopRemoteAccessBridge(service)
+        lan_listener, lan_broker = create_lan_access_runtime(
+            app if app is not None else _noop_asgi_app,
+            service,
+        )
+        service.set_on_state_changed(bridge.notify_ui)
 
-    tunnel = create_remote_access_tunnel(
-        app if app is not None else _noop_asgi_app,
-        service,
-        config=app_config.remote_access,
-        loop=loop,
-        connect_fn=connect_fn,
-    )
+        existing = store.get_config()
+        seed = settings.remote_access
+        seed_secret = seed.device_secret.get_secret_value().strip() if seed.device_secret else ""
+
+        has_existing_identity = bool(
+            existing.gate_url or existing.server_device_id or existing.has_device_secret
+        )
+        gate_url = existing.gate_url or ("" if existing.gateways else seed.gate_url)
+        server_device_id = existing.server_device_id or seed.server_device_id
+        device_secret = existing.device_secret or seed_secret
+        enabled = existing.enabled if has_existing_identity else bool(seed.enabled)
+
+        needs_persist = False
+        if not server_device_id:
+            server_device_id = generate_server_device_id()
+            needs_persist = True
+        if not device_secret:
+            device_secret = generate_device_secret()
+            needs_persist = True
+        if (
+            needs_persist
+            or gate_url != existing.gate_url
+            or server_device_id != existing.server_device_id
+            or device_secret != existing.device_secret
+            or enabled != existing.enabled
+        ):
+            can_enable = bool(enabled and gate_url and server_device_id and device_secret)
+            store.save_config(
+                enabled=can_enable,
+                gate_url=gate_url,
+                server_device_id=server_device_id,
+                device_secret=device_secret,
+                updated_at=datetime.now(UTC),
+            )
+        if existing.lan_enabled and not existing.lan_host:
+            store.save_lan_config(
+                enabled=False,
+                port=existing.lan_port,
+                host="",
+                server_device_id=server_device_id,
+                updated_at=datetime.now(UTC),
+            )
+
+        tunnel = create_remote_access_tunnel(
+            app if app is not None else _noop_asgi_app,
+            service,
+            config=app_config.remote_access,
+            loop=loop,
+            connect_fn=connect_fn,
+        )
+    except BaseException:
+        release_db()
+        raise
     return DesktopRemoteAccessRuntime(
         store=store,
         service=service,

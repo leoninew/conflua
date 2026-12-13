@@ -14,8 +14,6 @@ HEADER_SIZE_BYTES = HEADER_STRUCT.size
 MAX_CHUNK_BYTES = 65536
 STREAM_WINDOW_BYTES = 524288
 MAX_CONCURRENT_STREAMS = 64
-MAX_BODY_BYTES = 262144
-MAX_UPLOAD_BYTES = 10485760
 HEARTBEAT_INTERVAL_SECONDS = 20
 HEARTBEAT_TIMEOUT_SECONDS = 10
 
@@ -65,10 +63,6 @@ class Frame:
     payload: bytes
 
     @property
-    def is_control(self) -> bool:
-        return self.stream_id == 0
-
-    @property
     def is_fin(self) -> bool:
         return bool(self.flags & FLAG_FIN)
 
@@ -105,6 +99,12 @@ def encode_frame(
 
     header = HEADER_STRUCT.pack(version, int(resolved_type), stream_id, flags)
     return header + raw_payload
+
+
+def extract_stream_id(data: bytes | bytearray | memoryview) -> int:
+    if len(data) < HEADER_SIZE_BYTES:
+        raise ProtocolError(f"Frame shorter than {HEADER_SIZE_BYTES} bytes")
+    return int(HEADER_STRUCT.unpack_from(data, 0)[2])
 
 
 def decode_frame(data: bytes | bytearray | memoryview) -> Frame:

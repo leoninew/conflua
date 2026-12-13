@@ -19,8 +19,6 @@ def test_protocol_constants_match_frozen_frames_fixture() -> None:
     assert limits["maxChunkBytes"] == protocol.MAX_CHUNK_BYTES
     assert limits["streamWindowBytes"] == protocol.STREAM_WINDOW_BYTES
     assert limits["maxConcurrentStreams"] == protocol.MAX_CONCURRENT_STREAMS
-    assert limits["maxBodyBytes"] == protocol.MAX_BODY_BYTES
-    assert limits["maxUploadBytes"] == protocol.MAX_UPLOAD_BYTES
     assert limits["heartbeatIntervalSeconds"] == protocol.HEARTBEAT_INTERVAL_SECONDS
     assert limits["heartbeatTimeoutSeconds"] == protocol.HEARTBEAT_TIMEOUT_SECONDS
 
@@ -75,8 +73,8 @@ def test_encode_and_decode_all_fixture_samples() -> None:
         assert decoded.version == sample["version"]
         assert int(decoded.frame_type) == sample["type"]
         assert decoded.stream_id == sample["streamId"]
+        assert protocol.extract_stream_id(encoded) == sample["streamId"]
         assert decoded.flags == sample["flags"]
-        assert decoded.is_control == (sample["streamId"] == 0)
         assert protocol.decode_json_payload(decoded) == sample["payload"]
 
 
@@ -116,7 +114,7 @@ def test_device_auth_frames_16_to_19_round_trip() -> None:
         )
     )
     assert challenge_ok.frame_type == protocol.FrameType.DEVICE_AUTH_CHALLENGE_RESULT
-    assert challenge_ok.is_control and challenge_ok.is_fin
+    assert challenge_ok.stream_id == 0 and challenge_ok.is_fin
     assert protocol.decode_json_payload(challenge_ok) == {
         "requestId": "req_1",
         "ok": True,

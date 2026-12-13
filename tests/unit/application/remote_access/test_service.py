@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -352,7 +353,9 @@ def test_lan_only_identity_mode_isolation_and_revoke_hook(tmp_path: Path) -> Non
     service = RemoteAccessService(store, tunnel=tunnel)
     now = datetime.now(UTC)
     decisions = Mock()
-    service.set_on_lan_decision(decisions)
+    lan_runtime = Mock()
+    lan_runtime.send_pair_decision = decisions
+    service.set_lan_runtime(lan_runtime)
     try:
         config = service.save_lan_config(SaveLanConfigRequest(enabled=True)).config
         assert config.lan_enabled and not config.enabled and not config.gate_url
@@ -396,7 +399,9 @@ def test_lan_only_identity_mode_isolation_and_revoke_hook(tmp_path: Path) -> Non
             is None
         )
         observed = []
-        service.set_on_grant_revoked(lambda grant: observed.append(store.get_grant(grant.grant_id)))
+        lan_runtime.revoke_grant = lambda grant: observed.append(
+            next((g for g in store.list_grants() if g.grant_id == grant.grant_id), None)
+        )
         revoked = service.revoke_grant(approved.grant.grant_id)
         assert observed == [revoked] and revoked.status == "revoked"
         assert service.verify_grant_token(config.server_device_id, token, access_mode="lan") is None
@@ -645,5 +650,168 @@ def test_pairing_request_clamps_ttl_to_three_minutes_and_purges_expired_from_sna
         assert [p.request_id for p in service.get_snapshot().pending_pairings] == ["pair_valid"]
         with pytest.raises(PairingNotFoundError):
             service.approve_pairing("pair_exp_b")
+    finally:
+        store.close()
+
+
+def test_approve_pairing_transient_store_failure_allows_retry_and_lock_discipline(
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock(datetime(2026, 12, 12, 10, 0, tzinfo=UTC))
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    tunnel = _make_tunnel_mock()
+    lock_free_observations: list[bool] = []
+
+    service: RemoteAccessService
+
+    def on_state_changed() -> None:
+        acquired = service._config_lock.acquire(blocking=False)
+        if acquired:
+            service._config_lock.release()
+        lock_free_observations.append(acquired)
+
+    service = RemoteAccessService(
+        store, tunnel=tunnel, now_fn=clock, on_state_changed=on_state_changed
+    )
+    try:
+        service.save_config(
+            SaveRemoteConfigRequest(
+                gate_url="https://gate.example",
+                server_device_id="pc-home-01",
+                device_secret="sec_value",
+                enabled=True,
+            )
+        )
+        service.set_enabled(False)
+        service.set_enabled(True)
+        assert lock_free_observations and all(lock_free_observations)
+
+        pending = PendingPairing(
+            request_id="pair_retry",
+            server_device_id="pc-home-01",
+            device_label="iPhone",
+            fingerprint="fp-retry",
+            confirm_code="123456",
+            received_at=clock(),
+            expires_at=clock() + timedelta(seconds=120),
+        )
+        assert service.register_pair_request(pending) is True
+
+        original_approve = store.approve_device_grant
+        failed_once = False
+
+        def flaky_approve(**kwargs: Any) -> Any:
+            nonlocal failed_once
+            if not failed_once:
+                failed_once = True
+                raise RuntimeError("transient sqlite busy")
+            return original_approve(**kwargs)
+
+        store.approve_device_grant = flaky_approve  # type: ignore[method-assign]
+
+        with pytest.raises(RuntimeError, match="transient sqlite busy"):
+            service.approve_pairing("pair_retry")
+
+        # Must not be stuck in _decided or lost from _pending; retry succeeds cleanly.
+        assert [p.request_id for p in service.get_snapshot().pending_pairings] == ["pair_retry"]
+        approved = service.approve_pairing("pair_retry")
+        assert approved.approved is True
+        assert approved.grant is not None
+        assert len(store.list_grants("pc-home-01")) == 1
+    finally:
+        store.close()
+
+
+def test_save_config_clears_auth_challenges_when_server_device_id_changes(tmp_path: Path) -> None:
+    from conflua.application.errors.remote_access import DeviceAuthError
+    from conflua.application.remote_access.device_crypto import (
+        KEY_ALGORITHM,
+        generate_ecdsa_p256_keypair,
+        public_key_fingerprint,
+    )
+
+    clock = FakeClock(datetime(2026, 12, 12, 10, 0, tzinfo=UTC))
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    service = RemoteAccessService(store, now_fn=clock)
+    pub, _priv = generate_ecdsa_p256_keypair()
+    client_id = "and-aaaabbbbccccdddd"
+    try:
+        service.save_config(
+            SaveRemoteConfigRequest(
+                gate_url="https://gate.example",
+                server_device_id="pc-home-01",
+                device_secret="sec_value",
+                enabled=True,
+            )
+        )
+        store.upsert_trusted_device(
+            client_device_id=client_id,
+            server_device_id="pc-home-01",
+            device_label="Phone",
+            key_algorithm=KEY_ALGORITHM,
+            public_key=pub,
+            fingerprint=public_key_fingerprint(pub),
+            now=clock(),
+        )
+        challenge = service.issue_device_auth_challenge(
+            client_device_id=client_id, access_mode="gate"
+        )
+        assert challenge.challenge_id in service._device_auth._auth_challenges
+
+        service.save_config(
+            SaveRemoteConfigRequest(
+                gate_url="https://gate.example",
+                server_device_id="pc-work-02",
+                device_secret="",
+                enabled=True,
+            )
+        )
+        assert service._device_auth._auth_challenges == {}
+        with pytest.raises(DeviceAuthError) as exc:
+            service.exchange_device_auth(
+                challenge_id=challenge.challenge_id,
+                client_device_id=client_id,
+                signature="dummy",
+                access_mode="gate",
+            )
+        assert exc.value.code == "auth_challenge_expired"
+    finally:
+        store.close()
+
+
+def test_session_revoked_grants_cache_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from conflua.application.remote_access import device_auth as device_auth_module
+
+    monkeypatch.setattr(device_auth_module, "_MAX_SESSION_REVOKED_GRANTS", 3)
+    clock = FakeClock(datetime(2026, 12, 12, 10, 0, tzinfo=UTC))
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    service = RemoteAccessService(store, now_fn=clock)
+    try:
+        service.save_config(
+            SaveRemoteConfigRequest(
+                gate_url="https://gate.example",
+                server_device_id="pc-home-01",
+                device_secret="sec_value",
+                enabled=True,
+            )
+        )
+        grant_ids: list[str] = []
+        for idx in range(5):
+            clock.advance(1)
+            grant = store.create_grant(
+                grant_id=f"grant_{idx}",
+                server_device_id="pc-home-01",
+                device_label=f"Device {idx}",
+                fingerprint=f"fp-{idx}",
+                token_hash=f"hash-{idx}",
+                created_at=clock(),
+            )
+            service.revoke_grant(grant.grant_id)
+            grant_ids.append(grant.grant_id)
+
+        visible_ids = [g.grant_id for g in service.get_snapshot().grants]
+        assert visible_ids == list(reversed(grant_ids[-3:]))
     finally:
         store.close()

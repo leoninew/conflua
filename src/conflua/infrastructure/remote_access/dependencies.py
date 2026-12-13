@@ -17,6 +17,7 @@ from conflua.infrastructure.remote_access.device_identity import (
 )
 from conflua.infrastructure.remote_access.lan_gate import (
     LanAccessAsgiGate,
+    LanAccessRuntime,
     LanConnectionRegistry,
 )
 from conflua.infrastructure.remote_access.lan_gate import (
@@ -33,6 +34,18 @@ from conflua.infrastructure.remote_access.lan_network import (
 )
 from conflua.infrastructure.remote_access.peer_client import RemotePeerClient as RemotePeerClient
 from conflua.infrastructure.remote_access.peer_proxy import RemotePeerProxy as RemotePeerProxy
+from conflua.infrastructure.remote_access.store import (
+    RemoteAccessDatabase as RemoteAccessDatabase,
+)
+from conflua.infrastructure.remote_access.store import (
+    RemoteConfigStore as RemoteConfigStore,
+)
+from conflua.infrastructure.remote_access.store import (
+    SqliteGrantStore as SqliteGrantStore,
+)
+from conflua.infrastructure.remote_access.store import (
+    SqlitePeerStore as SqlitePeerStore,
+)
 from conflua.infrastructure.remote_access.store import (
     SqliteRemoteAccessStore as SqliteRemoteAccessStore,
 )
@@ -51,13 +64,19 @@ __all__ = [
     "LanAccessListener",
     "LanInterface",
     "LanPairingBroker",
+    "RemoteAccessDatabase",
     "RemoteAccessTunnelClient",
+    "RemoteConfigStore",
     "RemotePeerClient",
     "RemotePeerProxy",
+    "SqliteGrantStore",
+    "SqlitePeerStore",
     "SqliteRemoteAccessStore",
     "active_lan_interfaces",
     "create_device_identity_store",
     "create_lan_access_runtime",
+    "create_peer_store",
+    "create_remote_access_database",
     "create_remote_access_service",
     "create_remote_access_store",
     "create_remote_access_tunnel",
@@ -70,16 +89,28 @@ def create_device_identity_store(path: Path) -> DeviceIdentityStore:
     return DeviceIdentityStore(path)
 
 
+def create_remote_access_database(db_path: Path) -> RemoteAccessDatabase:
+    return RemoteAccessDatabase(db_path)
+
+
+def create_peer_store(database: RemoteAccessDatabase) -> SqlitePeerStore:
+    return SqlitePeerStore(database)
+
+
 def create_remote_access_store(
     db_path: Path,
     *,
     preferences_store: FilePreferencesStore | None = None,
     device_identity_store: DeviceIdentityStore | None = None,
+    database: RemoteAccessDatabase | None = None,
+    close_database: Callable[[], None] | None = None,
 ) -> SqliteRemoteAccessStore:
     return SqliteRemoteAccessStore(
         db_path,
         preferences_store=preferences_store,
         device_identity_store=device_identity_store,
+        database=database,
+        close_database=close_database,
     )
 
 
@@ -102,13 +133,9 @@ def create_lan_access_runtime(
 ) -> tuple[LanAccessListener, LanPairingBroker]:
     lan_broker = LanPairingBroker(service)
     lan_registry = LanConnectionRegistry()
-    service.set_on_lan_decision(lan_broker.decide)
-    service.set_on_lan_disabled(lan_broker.clear)
-    service.set_on_grant_revoked(lan_registry.revoke)
-    lan_listener = LanAccessListener(
-        app,
-        wrapper=lambda inner: LanAccessAsgiGate(inner, service, lan_broker, lan_registry),
-    )
+    lan_gate = LanAccessAsgiGate(app, service, lan_broker, lan_registry)
+    service.set_lan_runtime(LanAccessRuntime(lan_broker, lan_gate, lan_registry))
+    lan_listener = LanAccessListener(lan_gate)
     service.attach_lan_listener(lan_listener)
     return lan_listener, lan_broker
 

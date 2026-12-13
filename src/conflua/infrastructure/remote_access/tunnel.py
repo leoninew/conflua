@@ -5,18 +5,11 @@ import contextlib
 import logging
 import random
 import threading
-from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
-from functools import partial
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal
 
-import websockets.asyncio.client as ws_client
-from websockets.asyncio.messages import Assembler
-from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidProxy
-from websockets.proxy import get_proxy, parse_proxy
-from websockets.uri import parse_uri
+from websockets.exceptions import ConnectionClosed
 
 from conflua.application.dto.remote_access import (
     ConnectionStatus,
@@ -27,16 +20,8 @@ from conflua.application.dto.remote_access import (
     ws_tunnel_url,
 )
 from conflua.application.errors.remote_access import DeviceAuthError
-from conflua.application.remote_access.device_crypto import format_rfc3339_utc
-from conflua.infrastructure.remote_access.asgi_dispatch import (
-    ASGIApp,
-    Message,
-    StreamFlowWindow,
-    build_http_scope,
-    build_websocket_scope,
-    dispatch_http_stream,
-    dispatch_websocket_stream,
-)
+from conflua.application.remote_access.device_crypto import format_rfc3339_utc, parse_iso_utc
+from conflua.infrastructure.remote_access.asgi_dispatch import ASGIApp
 from conflua.infrastructure.remote_access.protocol import (
     HEARTBEAT_INTERVAL_SECONDS,
     HEARTBEAT_TIMEOUT_SECONDS,
@@ -50,93 +35,58 @@ from conflua.infrastructure.remote_access.protocol import (
     build_auth_hello,
     build_device_auth_challenge_result,
     build_device_auth_exchange_result,
-    build_grant_revoked,
     build_pair_decision,
     build_ping,
     build_pong,
     build_stream_reset,
-    build_stream_window,
     decode_frame,
     decode_json_payload,
+    extract_stream_id,
 )
-from conflua.infrastructure.tls import create_client_ssl_context
+from conflua.infrastructure.remote_access.stream_mux import (
+    TunnelStreamMux,
+)
+from conflua.infrastructure.remote_access.stream_mux import (
+    _ActiveStream as _ActiveStream,
+)
+from conflua.infrastructure.remote_access.stream_mux import (
+    _PendingStream as _PendingStream,
+)
+from conflua.infrastructure.remote_access.ws_transport import (
+    ConnectFn as ConnectFn,
+)
+from conflua.infrastructure.remote_access.ws_transport import (
+    SocketOpener as SocketOpener,
+)
+from conflua.infrastructure.remote_access.ws_transport import (
+    _default_connect as _default_connect,
+)
+from conflua.infrastructure.remote_access.ws_transport import (
+    _open_ws_connection as _open_ws_connection,
+)
+from conflua.infrastructure.remote_access.ws_transport import (
+    _TunnelClientConnection as _TunnelClientConnection,
+)
+from conflua.infrastructure.remote_access.ws_transport import (
+    connect_with_fallback as connect_with_fallback,
+)
+from conflua.infrastructure.remote_access.ws_transport import (
+    websocket_ssl_kwargs as websocket_ssl_kwargs,
+)
 
 if TYPE_CHECKING:
     from conflua.application.remote_access.service import RemoteAccessService
 
 logger = logging.getLogger("conflua.remote_access.tunnel")
 
-ConnectFn = Callable[[str], AbstractAsyncContextManager[Any]]
-
-
-class _TunnelClientConnection(ws_client.ClientConnection):
-    """Guard against websockets calling connection_lost before connection_made."""
-
-    def connection_lost(self, exc: Exception | None) -> None:
-        if not hasattr(self, "recv_messages"):
-            self.recv_messages = Assembler(self.max_queue_high, self.max_queue_low)
-        super().connection_lost(exc)
-
-
-def websocket_ssl_kwargs(url: str, *, proxy: Literal[True] | None) -> dict[str, Any]:
-    uri = parse_uri(url)
-    kwargs: dict[str, Any] = {}
-    if uri.secure:
-        kwargs["ssl"] = create_client_ssl_context()
-    if proxy is True:
-        resolved_proxy = get_proxy(uri)
-        if resolved_proxy is not None and parse_proxy(resolved_proxy).scheme == "https":
-            kwargs["proxy_ssl"] = create_client_ssl_context()
-    return kwargs
-
-
-def _open_ws_connection(url: str, *, proxy: Literal[True] | None) -> ws_client.connect:
-    return ws_client.connect(
-        url,
-        ping_interval=None,
-        ping_timeout=None,
-        max_size=16 * 1024 * 1024,
-        proxy=proxy,
-        create_connection=_TunnelClientConnection,
-        **websocket_ssl_kwargs(url, proxy=proxy),
-    )
-
-
-class SocketOpener(Protocol):
-    def __call__(
-        self, url: str, *, proxy: Literal[True] | None
-    ) -> AbstractAsyncContextManager[ws_client.ClientConnection]: ...
-
-
-@asynccontextmanager
-async def connect_with_fallback(
-    url: str, opener: SocketOpener, *, allow_proxy: bool = True
-) -> AsyncIterator[ws_client.ClientConnection]:
-    async with AsyncExitStack() as stack:
-        if allow_proxy and get_proxy(parse_uri(url)) is not None:
-            try:
-                socket = await stack.enter_async_context(opener(url, proxy=True))
-            except (OSError, TimeoutError, InvalidHandshake, InvalidProxy, ImportError) as exc:
-                logger.warning(
-                    "Remote tunnel proxy connection failed (%s); retrying direct connection",
-                    type(exc).__name__,
-                )
-            else:
-                yield socket
-                return
-        yield await stack.enter_async_context(opener(url, proxy=None))
-
-
-def _default_connect(url: str) -> AbstractAsyncContextManager[Any]:
-    return connect_with_fallback(url, _open_ws_connection)
+_CONTROL_QUEUE_MAXSIZE = 256
+_DATA_QUEUE_MAXSIZE = 1024
+_MAX_PENDING_FRAME_TASKS = 256
 
 
 def _parse_iso_dt(raw: object) -> datetime:
     if isinstance(raw, str) and raw:
-        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            return parsed.replace(tzinfo=UTC)
-        return parsed.astimezone(UTC)
+        return parse_iso_utc(raw)
     return datetime.now(UTC)
 
 
@@ -145,17 +95,6 @@ def _opt_str(payload: dict[str, Any], key: str) -> str | None:
     if value is None or value == "":
         return None
     return value if isinstance(value, str) else str(value)
-
-
-@dataclass
-class _ActiveStream:
-    stream_id: int
-    grant_id: str
-    kind: str
-    receive_queue: asyncio.Queue[Message]
-    flow_window: StreamFlowWindow | None
-    task: asyncio.Task[None]
-    received_bytes: int = 0
 
 
 class RemoteAccessTunnelClient:
@@ -183,8 +122,6 @@ class RemoteAccessTunnelClient:
         self._reconnect_base_seconds = reconnect_base_seconds
         self._reconnect_max_seconds = reconnect_max_seconds
         self._max_concurrent_streams = max_concurrent_streams
-        self._stream_window_bytes = stream_window_bytes
-        self._max_chunk_bytes = max_chunk_bytes
 
         self._state_lock = threading.Lock()
         self._status = TunnelStatus(connection_status="disabled")
@@ -201,8 +138,33 @@ class RemoteAccessTunnelClient:
         self._data_queue: asyncio.Queue[bytes] | None = None
         self._wake_writer: asyncio.Event | None = None
         self._pong_event: asyncio.Event | None = None
-        self._streams: dict[int, _ActiveStream] = {}
-        self._grant_streams: dict[str, set[int]] = {}
+        self._handler_tasks: set[asyncio.Task[None]] = set()
+        self._handler_semaphore: asyncio.Semaphore | None = None
+        self._stream_mux = TunnelStreamMux(
+            app,
+            service,
+            enqueue_frame=self._enqueue_frame,
+            enqueue_priority_frame=self._enqueue_priority_frame,
+            spawn_handler=self._spawn_frame_handler,
+            max_concurrent_streams=max_concurrent_streams,
+            stream_window_bytes=stream_window_bytes,
+            max_chunk_bytes=max_chunk_bytes,
+        )
+
+    @property
+    def _streams(self) -> dict[int, _ActiveStream]:
+        return self._stream_mux.streams
+
+    @property
+    def _pending_streams(self) -> dict[int, _PendingStream]:
+        return self._stream_mux.pending_streams
+
+    @property
+    def _grant_streams(self) -> dict[str, set[int]]:
+        return self._stream_mux.grant_streams
+
+    def _register_stream(self, stream: _ActiveStream) -> None:
+        self._stream_mux.register_stream(stream)
 
     def _get_apply_lock(self) -> asyncio.Lock:
         if self._apply_lock is None:
@@ -271,6 +233,13 @@ class RemoteAccessTunnelClient:
         if loop is not None and not closed and not loop.is_closed():
             self._schedule(self._reconcile_config_async())
 
+    def _schedule_if_open(self, coro_factory: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        with self._state_lock:
+            loop = self._loop
+            closed = self._closed
+        if loop is not None and not closed and not loop.is_closed():
+            self._schedule(coro_factory())
+
     def send_pair_decision(self, result: PairingApprovalResult) -> None:
         payload = build_pair_decision(
             request_id=result.request_id,
@@ -278,18 +247,10 @@ class RemoteAccessTunnelClient:
             grant_id=result.grant.grant_id if result.grant is not None else None,
             device_token=result.device_token,
         )
-        with self._state_lock:
-            loop = self._loop
-            closed = self._closed
-        if loop is not None and not closed and not loop.is_closed():
-            self._schedule(self._enqueue_control_async(payload))
+        self._schedule_if_open(lambda: self._enqueue_frame("control", payload))
 
     def revoke_grant_streams(self, grant_id: str) -> None:
-        with self._state_lock:
-            loop = self._loop
-            closed = self._closed
-        if loop is not None and not closed and not loop.is_closed():
-            self._schedule(self._revoke_grant_streams_async(grant_id))
+        self._schedule_if_open(lambda: self._stream_mux.revoke_grant_streams(grant_id))
 
     def close(self) -> None:
         with self._state_lock:
@@ -310,6 +271,21 @@ class RemoteAccessTunnelClient:
         with contextlib.suppress(Exception):
             future.result(timeout=3.0)
 
+    async def _teardown_session_async(self, *, reason: str) -> None:
+        runner = self._runner_task
+        self._runner_task = None
+        if runner is not None and not runner.done():
+            runner.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await runner
+        await self._cancel_handler_tasks_async()
+        await self._stream_mux.cancel_all_streams(code="device_offline", reason=reason)
+        ws = self._active_ws
+        self._active_ws = None
+        if ws is not None:
+            with contextlib.suppress(Exception):
+                await ws.close()
+
     async def close_async(self) -> None:
         with self._state_lock:
             self._closed = True
@@ -319,18 +295,15 @@ class RemoteAccessTunnelClient:
         if runner is not None and not runner.done():
             runner.cancel()
         async with self._get_apply_lock():
-            runner = self._runner_task
-            self._runner_task = None
-            if runner is not None and not runner.done():
-                runner.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await runner
-            await self._cancel_all_streams_async(code="device_offline", reason="Tunnel closing")
-            ws = self._active_ws
-            self._active_ws = None
-            if ws is not None:
-                with contextlib.suppress(Exception):
-                    await ws.close()
+            await self._teardown_session_async(reason="Tunnel closing")
+
+    @staticmethod
+    def _log_scheduled_failure(fut: Any) -> None:
+        if fut.cancelled():
+            return
+        exc = fut.exception()
+        if exc is not None:
+            logger.warning("Scheduled remote tunnel task failed", exc_info=exc)
 
     def _schedule(self, coro: Any) -> None:
         loop = self._loop
@@ -344,9 +317,11 @@ class RemoteAccessTunnelClient:
         except RuntimeError:
             running = None
         if running is loop:
-            loop.create_task(coro)
+            task = loop.create_task(coro)
+            task.add_done_callback(self._log_scheduled_failure)
         else:
-            asyncio.run_coroutine_threadsafe(coro, loop)
+            future = asyncio.run_coroutine_threadsafe(coro, loop)
+            future.add_done_callback(self._log_scheduled_failure)
 
     async def _reconcile_config_async(self) -> None:
         async with self._get_apply_lock():
@@ -363,20 +338,7 @@ class RemoteAccessTunnelClient:
                     return
 
                 self._config_generation = target_generation
-                previous = self._runner_task
-                self._runner_task = None
-                if previous is not None and not previous.done():
-                    previous.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await previous
-                await self._cancel_all_streams_async(
-                    code="device_offline", reason="Configuration updated"
-                )
-                ws = self._active_ws
-                self._active_ws = None
-                if ws is not None:
-                    with contextlib.suppress(Exception):
-                        await ws.close()
+                await self._teardown_session_async(reason="Configuration updated")
 
                 with self._state_lock:
                     if self._closed:
@@ -407,24 +369,42 @@ class RemoteAccessTunnelClient:
                 )
                 return
 
-    async def _enqueue_control_async(self, frame_bytes: bytes) -> None:
-        if self._active_ws is None or self._control_queue is None or self._wake_writer is None:
+    async def _enqueue_frame(
+        self,
+        queue_name: Literal["control", "data"],
+        frame_bytes: bytes,
+    ) -> None:
+        ws = self._active_ws
+        queue = self._control_queue if queue_name == "control" else self._data_queue
+        wake = self._wake_writer
+        if ws is None or queue is None or wake is None:
             return
-        await self._control_queue.put(frame_bytes)
-        self._wake_writer.set()
-
-    async def _enqueue_data_async(self, frame_bytes: bytes) -> None:
-        if self._active_ws is None or self._data_queue is None or self._wake_writer is None:
-            return
-        await self._data_queue.put(frame_bytes)
-        self._wake_writer.set()
+        try:
+            queue.put_nowait(frame_bytes)
+        except asyncio.QueueFull:
+            wake.set()
+            try:
+                await asyncio.wait_for(
+                    queue.put(frame_bytes),
+                    timeout=self._heartbeat_timeout_seconds,
+                )
+            except TimeoutError:
+                logger.warning(
+                    "Remote tunnel %s queue full for %.1fs; closing stalled session",
+                    queue_name,
+                    self._heartbeat_timeout_seconds,
+                )
+                if self._active_ws is ws:
+                    with contextlib.suppress(Exception):
+                        await ws.close()
+                return
+        wake.set()
 
     async def _enqueue_priority_frame(self, frame_bytes: bytes) -> None:
-        stream_id = int.from_bytes(frame_bytes[2:6], "big")
-        if stream_id == 0:
-            await self._enqueue_control_async(frame_bytes)
-        else:
-            await self._enqueue_data_async(frame_bytes)
+        queue_name: Literal["control", "data"] = (
+            "control" if extract_stream_id(frame_bytes) == 0 else "data"
+        )
+        await self._enqueue_frame(queue_name, frame_bytes)
 
     async def _run_tunnel_loop(self, config: RemoteInstanceConfig, generation: int) -> None:
         backoff = self._reconnect_base_seconds
@@ -478,10 +458,11 @@ class RemoteAccessTunnelClient:
             backoff = min(self._reconnect_max_seconds, backoff * 2)
 
     async def _run_session(self, ws: Any, config: RemoteInstanceConfig, generation: int) -> bool:
-        self._control_queue = asyncio.Queue()
-        self._data_queue = asyncio.Queue()
+        self._control_queue = asyncio.Queue(maxsize=_CONTROL_QUEUE_MAXSIZE)
+        self._data_queue = asyncio.Queue(maxsize=_DATA_QUEUE_MAXSIZE)
         self._wake_writer = asyncio.Event()
         self._pong_event = asyncio.Event()
+        self._handler_semaphore = asyncio.Semaphore(max(32, self._max_concurrent_streams))
         self._active_ws = ws
 
         try:
@@ -517,7 +498,7 @@ class RemoteAccessTunnelClient:
                 expected_generation=generation,
             )
             writer_task = asyncio.create_task(self._writer_loop(ws))
-            heartbeat_task = asyncio.create_task(self._heartbeat_loop(ws))
+            heartbeat_task = asyncio.create_task(self._heartbeat_loop())
             reader_task = asyncio.create_task(self._reader_loop(ws, config, generation))
             tasks = {writer_task, heartbeat_task, reader_task}
             try:
@@ -547,7 +528,9 @@ class RemoteAccessTunnelClient:
                 self._data_queue = None
                 self._wake_writer = None
                 self._pong_event = None
-                await self._cancel_all_streams_async(
+                self._handler_semaphore = None
+                await self._cancel_handler_tasks_async()
+                await self._stream_mux.cancel_all_streams(
                     code="device_offline",
                     reason="Tunnel session closed",
                 )
@@ -579,12 +562,12 @@ class RemoteAccessTunnelClient:
                 continue
             await self._wake_writer.wait()
 
-    async def _heartbeat_loop(self, ws: Any) -> None:
+    async def _heartbeat_loop(self) -> None:
         assert self._pong_event is not None
         while True:
             await asyncio.sleep(self._heartbeat_interval_seconds)
             self._pong_event.clear()
-            await self._enqueue_control_async(build_ping())
+            await self._enqueue_frame("control", build_ping())
             try:
                 await asyncio.wait_for(
                     self._pong_event.wait(),
@@ -610,9 +593,101 @@ class RemoteAccessTunnelClient:
                 continue
             await self._handle_frame(frame, config)
 
+    def _spawn_frame_handler(self, coro: Any, *, frame: Frame) -> asyncio.Task[None] | None:
+        if len(self._handler_tasks) >= _MAX_PENDING_FRAME_TASKS:
+            close_coro = getattr(coro, "close", None)
+            if callable(close_coro):
+                close_coro()
+            logger.warning(
+                "Dropping remote tunnel frame %s (stream_id=%s): too many pending handlers",
+                frame.frame_type.name,
+                frame.stream_id,
+            )
+            return None
+
+        semaphore = self._handler_semaphore
+
+        async def runner() -> None:
+            try:
+                if semaphore is not None:
+                    async with semaphore:
+                        await coro
+                else:
+                    await coro
+            except asyncio.CancelledError:
+                raise
+            except (ProtocolError, ValueError, TypeError) as exc:
+                logger.warning(
+                    "Ignoring malformed %s frame (stream_id=%s): %s",
+                    frame.frame_type.name,
+                    frame.stream_id,
+                    exc,
+                )
+                if frame.stream_id > 0:
+                    await self._enqueue_frame(
+                        "data",
+                        build_stream_reset(
+                            frame.stream_id,
+                            code="protocol_error",
+                            reason="Malformed frame payload",
+                        ),
+                    )
+            except Exception:
+                logger.exception(
+                    "Unhandled error while processing %s frame (stream_id=%s)",
+                    frame.frame_type.name,
+                    frame.stream_id,
+                )
+                if frame.stream_id > 0:
+                    await self._enqueue_frame(
+                        "data",
+                        build_stream_reset(
+                            frame.stream_id,
+                            code="upstream_error",
+                            reason="Internal error while opening stream",
+                        ),
+                    )
+
+        task = asyncio.create_task(runner())
+        self._handler_tasks.add(task)
+        task.add_done_callback(self._handler_tasks.discard)
+        return task
+
+    async def _cancel_handler_tasks_async(self) -> None:
+        tasks = list(self._handler_tasks)
+        self._handler_tasks.clear()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def _handle_frame(self, frame: Frame, config: RemoteInstanceConfig) -> None:
+        try:
+            await self._dispatch_frame(frame, config)
+        except (ProtocolError, ValueError, TypeError) as exc:
+            logger.warning(
+                "Ignoring malformed %s frame (stream_id=%s): %s",
+                frame.frame_type.name,
+                frame.stream_id,
+                exc,
+            )
+            if frame.stream_id > 0 and frame.frame_type in (
+                FrameType.HTTP_REQ_HEAD,
+                FrameType.WS_OPEN,
+            ):
+                await self._enqueue_frame(
+                    "data",
+                    build_stream_reset(
+                        frame.stream_id,
+                        code="protocol_error",
+                        reason="Malformed frame payload",
+                    ),
+                )
+
+    async def _dispatch_frame(self, frame: Frame, config: RemoteInstanceConfig) -> None:
         if frame.frame_type == FrameType.PING:
-            await self._enqueue_control_async(build_pong(frame.payload))
+            await self._enqueue_frame("control", build_pong(frame.payload))
             return
         if frame.frame_type == FrameType.PONG:
             if self._pong_event is not None:
@@ -622,17 +697,9 @@ class RemoteAccessTunnelClient:
             return
         if frame.frame_type == FrameType.ACCESS_CHECK:
             payload = decode_json_payload(frame)
-            request_id = str(payload.get("requestId") or "")
-            grant_token = str(payload.get("grantToken") or "")
-            grant = await asyncio.to_thread(
-                self._service.verify_grant_token, config.server_device_id, grant_token
-            )
-            await self._enqueue_control_async(
-                build_access_result(
-                    request_id=request_id,
-                    authorized=grant is not None,
-                    grant_id=grant.grant_id if grant is not None else None,
-                )
+            self._spawn_frame_handler(
+                self._handle_access_check(payload, config),
+                frame=frame,
             )
             return
         if frame.frame_type == FrameType.PAIR_REQUEST:
@@ -655,67 +722,94 @@ class RemoteAccessTunnelClient:
                 self._service.register_pair_request(pending)
             return
         if frame.frame_type == FrameType.DEVICE_AUTH_CHALLENGE:
-            await self._handle_device_auth_challenge(frame)
+            payload = decode_json_payload(frame)
+            self._spawn_frame_handler(
+                self._handle_device_auth_challenge(payload),
+                frame=frame,
+            )
             return
         if frame.frame_type == FrameType.DEVICE_AUTH_EXCHANGE:
-            await self._handle_device_auth_exchange(frame)
+            payload = decode_json_payload(frame)
+            self._spawn_frame_handler(
+                self._handle_device_auth_exchange(payload),
+                frame=frame,
+            )
             return
         if frame.frame_type == FrameType.HTTP_REQ_HEAD:
-            await self._open_http_stream(frame, config)
+            await self._stream_mux.open_http_stream(frame, config)
             return
         if frame.frame_type == FrameType.HTTP_REQ_BODY:
-            await self._feed_http_body(frame)
+            await self._stream_mux.feed_http_body(frame)
             return
         if frame.frame_type == FrameType.WS_OPEN:
-            await self._open_ws_stream(frame, config)
+            await self._stream_mux.open_ws_stream(frame, config)
             return
         if frame.frame_type == FrameType.WS_MSG:
-            await self._feed_ws_msg(frame)
+            await self._stream_mux.feed_ws_msg(frame)
             return
         if frame.frame_type == FrameType.WS_CLOSE:
-            await self._feed_ws_close(frame)
+            await self._stream_mux.feed_ws_close(frame)
             return
         if frame.frame_type == FrameType.STREAM_WINDOW:
             payload = decode_json_payload(frame)
             delta = int(payload.get("deltaBytes") or 0)
-            active = self._streams.get(frame.stream_id)
-            if active is not None and active.flow_window is not None:
-                active.flow_window.replenish(delta)
+            self._stream_mux.replenish_window(frame.stream_id, delta)
             return
         if frame.frame_type == FrameType.STREAM_RESET:
-            await self._cancel_stream_async(frame.stream_id, send_reset=False)
+            await self._stream_mux.cancel_pending_stream(frame.stream_id)
+            await self._stream_mux.cancel_stream(frame.stream_id, send_reset=False)
 
-    async def _handle_device_auth_challenge(self, frame: Frame) -> None:
-        payload = decode_json_payload(frame)
+    async def _handle_access_check(
+        self, payload: dict[str, Any], config: RemoteInstanceConfig
+    ) -> None:
         request_id = str(payload.get("requestId") or "")
-        raw_device_id = payload.get("clientDeviceId")
+        grant_token = str(payload.get("grantToken") or "")
+        grant = await asyncio.to_thread(
+            self._service.verify_grant_token, config.server_device_id, grant_token
+        )
+        await self._enqueue_frame(
+            "control",
+            build_access_result(
+                request_id=request_id,
+                authorized=grant is not None,
+                grant_id=grant.grant_id if grant is not None else None,
+            ),
+        )
+
+    async def _run_device_auth_frame(
+        self,
+        payload: dict[str, Any],
+        *,
+        required_fields: tuple[str, ...],
+        execute: Callable[[str, dict[str, str]], bytes],
+        build_error: Callable[[str, str], bytes],
+    ) -> None:
+        request_id = str(payload.get("requestId") or "")
         raw_mode = payload.get("accessMode")
-        if not request_id or not isinstance(raw_device_id, str) or raw_mode != "gate":
-            await self._enqueue_control_async(
-                build_device_auth_challenge_result(
-                    request_id=request_id,
-                    ok=False,
-                    error_code="invalid_device_auth",
-                )
-            )
+        fields: dict[str, str] = {}
+        for key in required_fields:
+            raw_value = payload.get(key)
+            if not isinstance(raw_value, str):
+                fields.clear()
+                break
+            fields[key] = raw_value
+        if not request_id or raw_mode != "gate" or len(fields) != len(required_fields):
+            await self._enqueue_frame("control", build_error(request_id, "invalid_device_auth"))
             return
         try:
-            challenge = await asyncio.to_thread(
-                self._service.issue_device_auth_challenge,
-                client_device_id=raw_device_id,
+            result_frame = await asyncio.to_thread(execute, request_id, fields)
+        except DeviceAuthError as exc:
+            await self._enqueue_frame("control", build_error(request_id, exc.code))
+            return
+        await self._enqueue_frame("control", result_frame)
+
+    async def _handle_device_auth_challenge(self, payload: dict[str, Any]) -> None:
+        def execute(request_id: str, fields: dict[str, str]) -> bytes:
+            challenge = self._service.issue_device_auth_challenge(
+                client_device_id=fields["clientDeviceId"],
                 access_mode="gate",
             )
-        except DeviceAuthError as exc:
-            await self._enqueue_control_async(
-                build_device_auth_challenge_result(
-                    request_id=request_id,
-                    ok=False,
-                    error_code=exc.code,
-                )
-            )
-            return
-        await self._enqueue_control_async(
-            build_device_auth_challenge_result(
+            return build_device_auth_challenge_result(
                 request_id=request_id,
                 ok=True,
                 challenge_id=challenge.challenge_id,
@@ -723,289 +817,37 @@ class RemoteAccessTunnelClient:
                 server_device_id=challenge.server_device_id,
                 expires_at=format_rfc3339_utc(challenge.expires_at),
             )
+
+        await self._run_device_auth_frame(
+            payload,
+            required_fields=("clientDeviceId",),
+            execute=execute,
+            build_error=lambda req_id, code: build_device_auth_challenge_result(
+                request_id=req_id, ok=False, error_code=code
+            ),
         )
 
-    async def _handle_device_auth_exchange(self, frame: Frame) -> None:
-        payload = decode_json_payload(frame)
-        request_id = str(payload.get("requestId") or "")
-        raw_challenge_id = payload.get("challengeId")
-        raw_device_id = payload.get("clientDeviceId")
-        raw_signature = payload.get("signature")
-        raw_mode = payload.get("accessMode")
-        if (
-            not request_id
-            or not isinstance(raw_challenge_id, str)
-            or not isinstance(raw_device_id, str)
-            or not isinstance(raw_signature, str)
-            or raw_mode != "gate"
-        ):
-            await self._enqueue_control_async(
-                build_device_auth_exchange_result(
-                    request_id=request_id,
-                    ok=False,
-                    error_code="invalid_device_auth",
-                )
-            )
-            return
-        try:
-            grant, raw_token = await asyncio.to_thread(
-                self._service.exchange_device_auth,
-                challenge_id=raw_challenge_id,
-                client_device_id=raw_device_id,
-                signature=raw_signature,
+    async def _handle_device_auth_exchange(self, payload: dict[str, Any]) -> None:
+        def execute(request_id: str, fields: dict[str, str]) -> bytes:
+            grant, raw_token = self._service.exchange_device_auth(
+                challenge_id=fields["challengeId"],
+                client_device_id=fields["clientDeviceId"],
+                signature=fields["signature"],
                 access_mode="gate",
             )
-        except DeviceAuthError as exc:
-            await self._enqueue_control_async(
-                build_device_auth_exchange_result(
-                    request_id=request_id,
-                    ok=False,
-                    error_code=exc.code,
-                )
-            )
-            return
-        await self._enqueue_control_async(
-            build_device_auth_exchange_result(
+            return build_device_auth_exchange_result(
                 request_id=request_id,
                 ok=True,
                 grant_id=grant.grant_id,
                 device_token=raw_token,
                 server_device_id=grant.server_device_id,
             )
+
+        await self._run_device_auth_frame(
+            payload,
+            required_fields=("challengeId", "clientDeviceId", "signature"),
+            execute=execute,
+            build_error=lambda req_id, code: build_device_auth_exchange_result(
+                request_id=req_id, ok=False, error_code=code
+            ),
         )
-
-    async def _open_http_stream(self, frame: Frame, config: RemoteInstanceConfig) -> None:
-        stream_id = frame.stream_id
-        if stream_id <= 0:
-            return
-        if len(self._streams) >= self._max_concurrent_streams:
-            await self._enqueue_data_async(
-                build_stream_reset(
-                    stream_id,
-                    code="upstream_timeout",
-                    reason="Maximum concurrent streams reached",
-                )
-            )
-            return
-
-        payload = decode_json_payload(frame)
-        grant_token = str(payload.get("grantToken") or "")
-        grant = await asyncio.to_thread(
-            self._service.verify_grant_token, config.server_device_id, grant_token
-        )
-        if grant is None:
-            await self._enqueue_data_async(
-                build_stream_reset(
-                    stream_id,
-                    code="grant_revoked",
-                    reason="Device authorization revoked or missing",
-                )
-            )
-            return
-
-        method = str(payload.get("method") or "GET")
-        path = str(payload.get("path") or "/")
-        query = str(payload.get("query") or "")
-        headers = payload.get("headers")
-        scope = build_http_scope(
-            method=method,
-            path=path,
-            query=query,
-            headers=headers if isinstance(headers, list) else None,
-        )
-        receive_queue: asyncio.Queue[Message] = asyncio.Queue()
-        if frame.is_fin:
-            receive_queue.put_nowait({"type": "http.request", "body": b"", "more_body": False})
-        flow_window = StreamFlowWindow(self._stream_window_bytes)
-        task = asyncio.create_task(
-            dispatch_http_stream(
-                self._app,
-                stream_id=stream_id,
-                grant_id=grant.grant_id,
-                scope=scope,
-                receive_queue=receive_queue,
-                send_frame=self._enqueue_priority_frame,
-                flow_window=flow_window,
-                max_chunk_bytes=self._max_chunk_bytes,
-            )
-        )
-        self._register_stream(
-            _ActiveStream(
-                stream_id=stream_id,
-                grant_id=grant.grant_id,
-                kind="http",
-                receive_queue=receive_queue,
-                flow_window=flow_window,
-                task=task,
-            )
-        )
-
-    async def _feed_http_body(self, frame: Frame) -> None:
-        active = self._streams.get(frame.stream_id)
-        if active is None or active.kind != "http":
-            return
-        await active.receive_queue.put(
-            {
-                "type": "http.request",
-                "body": frame.payload,
-                "more_body": not frame.is_fin,
-            }
-        )
-        active.received_bytes += len(frame.payload)
-        if not frame.is_fin and active.received_bytes >= self._max_chunk_bytes:
-            delta = active.received_bytes
-            active.received_bytes = 0
-            await self._enqueue_data_async(build_stream_window(frame.stream_id, delta))
-
-    async def _open_ws_stream(self, frame: Frame, config: RemoteInstanceConfig) -> None:
-        stream_id = frame.stream_id
-        if stream_id <= 0:
-            return
-        if len(self._streams) >= self._max_concurrent_streams:
-            await self._enqueue_data_async(
-                build_stream_reset(
-                    stream_id,
-                    code="upstream_timeout",
-                    reason="Maximum concurrent streams reached",
-                )
-            )
-            return
-
-        payload = decode_json_payload(frame)
-        grant_token = str(payload.get("grantToken") or "")
-        grant = await asyncio.to_thread(
-            self._service.verify_grant_token, config.server_device_id, grant_token
-        )
-        if grant is None:
-            await self._enqueue_data_async(
-                build_stream_reset(
-                    stream_id,
-                    code="grant_revoked",
-                    reason="Device authorization revoked or missing",
-                )
-            )
-            return
-
-        path = str(payload.get("path") or "/")
-        query = str(payload.get("query") or "")
-        headers = payload.get("headers")
-        scope = build_websocket_scope(
-            path=path,
-            query=query,
-            headers=headers if isinstance(headers, list) else None,
-        )
-        receive_queue: asyncio.Queue[Message] = asyncio.Queue()
-        receive_queue.put_nowait({"type": "websocket.connect"})
-        task = asyncio.create_task(
-            dispatch_websocket_stream(
-                self._app,
-                stream_id=stream_id,
-                grant_id=grant.grant_id,
-                scope=scope,
-                receive_queue=receive_queue,
-                send_frame=self._enqueue_priority_frame,
-            )
-        )
-        self._register_stream(
-            _ActiveStream(
-                stream_id=stream_id,
-                grant_id=grant.grant_id,
-                kind="ws",
-                receive_queue=receive_queue,
-                flow_window=None,
-                task=task,
-            )
-        )
-
-    async def _feed_ws_msg(self, frame: Frame) -> None:
-        active = self._streams.get(frame.stream_id)
-        if active is None or active.kind != "ws":
-            return
-        if frame.is_binary:
-            await active.receive_queue.put({"type": "websocket.receive", "bytes": frame.payload})
-        else:
-            await active.receive_queue.put(
-                {
-                    "type": "websocket.receive",
-                    "text": frame.payload.decode("utf-8", errors="replace"),
-                }
-            )
-
-    async def _feed_ws_close(self, frame: Frame) -> None:
-        active = self._streams.get(frame.stream_id)
-        if active is None or active.kind != "ws":
-            return
-        code = 1000
-        if frame.payload:
-            with contextlib.suppress(ProtocolError, ValueError, TypeError):
-                payload = decode_json_payload(frame)
-                code = int(payload.get("code") or 1000)
-        await active.receive_queue.put({"type": "websocket.disconnect", "code": code})
-
-    def _register_stream(self, stream: _ActiveStream) -> None:
-        self._streams[stream.stream_id] = stream
-        self._grant_streams.setdefault(stream.grant_id, set()).add(stream.stream_id)
-        stream.task.add_done_callback(partial(self._on_stream_done, stream.stream_id))
-
-    def _on_stream_done(self, stream_id: int, _task: asyncio.Task[None]) -> None:
-        self._cleanup_stream(stream_id)
-
-    def _cleanup_stream(self, stream_id: int) -> None:
-        stream = self._streams.pop(stream_id, None)
-        if stream is None:
-            return
-        if stream.flow_window is not None:
-            stream.flow_window.close()
-        bucket = self._grant_streams.get(stream.grant_id)
-        if bucket is not None:
-            bucket.discard(stream_id)
-            if not bucket:
-                self._grant_streams.pop(stream.grant_id, None)
-
-    async def _cancel_stream_async(
-        self,
-        stream_id: int,
-        *,
-        send_reset: bool,
-        code: str = "grant_revoked",
-        reason: str = "",
-    ) -> None:
-        stream = self._streams.get(stream_id)
-        if stream is None:
-            return
-        if stream.kind == "http":
-            with contextlib.suppress(Exception):
-                stream.receive_queue.put_nowait({"type": "http.disconnect"})
-        else:
-            with contextlib.suppress(Exception):
-                stream.receive_queue.put_nowait({"type": "websocket.disconnect", "code": 1008})
-        if stream.flow_window is not None:
-            stream.flow_window.close()
-        if not stream.task.done():
-            stream.task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await stream.task
-        self._cleanup_stream(stream_id)
-        if send_reset:
-            await self._enqueue_data_async(build_stream_reset(stream_id, code=code, reason=reason))
-
-    async def _revoke_grant_streams_async(self, grant_id: str) -> None:
-        stream_ids = list(self._grant_streams.get(grant_id, ()))
-        for stream_id in stream_ids:
-            await self._cancel_stream_async(
-                stream_id,
-                send_reset=True,
-                code="grant_revoked",
-                reason="Device authorization revoked",
-            )
-        await self._enqueue_control_async(build_grant_revoked(grant_id))
-
-    async def _cancel_all_streams_async(self, *, code: str, reason: str) -> None:
-        stream_ids = list(self._streams.keys())
-        for stream_id in stream_ids:
-            await self._cancel_stream_async(
-                stream_id,
-                send_reset=False,
-                code=code,
-                reason=reason,
-            )

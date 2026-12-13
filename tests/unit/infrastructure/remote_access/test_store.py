@@ -8,8 +8,9 @@ import pytest
 from pytest import LogCaptureFixture, MonkeyPatch
 
 from conflua.application.dto.remote_peers import CreatePeerRequest
+from conflua.application.remote_access.ports import PeerConflictError, PeerNotFoundError
 from conflua.application.remote_access.service import hash_token
-from conflua.infrastructure.remote_access import store as store_module
+from conflua.infrastructure.remote_access import sqlite_db as sqlite_db_module
 from conflua.infrastructure.remote_access.device_identity import DeviceIdentityStore
 from conflua.infrastructure.remote_access.store import (
     REMOTE_ACCESS_SCHEMA_VERSION,
@@ -72,7 +73,7 @@ def test_store_uses_wal_busy_timeout_and_posix_0600_permissions(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     chmod_calls: list[tuple[Path, int]] = []
-    monkeypatch.setattr(store_module, "_is_posix", lambda: True)
+    monkeypatch.setattr(sqlite_db_module, "_is_posix", lambda: True)
     monkeypatch.setattr(os, "chmod", lambda path, mode: chmod_calls.append((Path(path), mode)))
 
     db_path = tmp_path / "nested" / "remote_access.db"
@@ -283,7 +284,7 @@ def test_migrates_earliest_legacy_db_missing_access_mode_and_tables(
     finally:
         raw.close()
 
-    with caplog.at_level(logging.INFO, logger=store_module.__name__):
+    with caplog.at_level(logging.INFO, logger=sqlite_db_module.__name__):
         store = SqliteRemoteAccessStore(db_path)
     try:
         grants = store.list_grants("pc-old-01")
@@ -293,7 +294,8 @@ def test_migrates_earliest_legacy_db_missing_access_mode_and_tables(
         assert grants[0].access_mode == "gate"
         assert grants[0].client_device_id is None
         assert store.list_peers() == []
-        assert store.list_trusted_devices() == []
+        with store._read() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM remote_trusted_devices").fetchone()[0] == 0
     finally:
         store.close()
 
@@ -399,7 +401,7 @@ def test_migrates_v0163_legacy_instance_id_schema_and_indexes_losslessly(tmp_pat
         assert peers[0].server_device_id == "workstation-01"
         assert peers[0].status == "authorized"
 
-        created_peer = store.create_peer(
+        created_peer = store.upsert_peer(
             CreatePeerRequest(
                 label="Gate Host",
                 mode="gate",
@@ -475,7 +477,7 @@ def test_migration_failure_rolls_back_atomically(tmp_path: Path, monkeypatch: Mo
         )
         raise RuntimeError("simulated migration crash")
 
-    monkeypatch.setattr(store_module, "_MIGRATIONS", ((2, failing_migration),))
+    monkeypatch.setattr(sqlite_db_module, "_MIGRATIONS", ((2, failing_migration),))
 
     with pytest.raises(RuntimeError, match="simulated migration crash"):
         SqliteRemoteAccessStore(db_path)
@@ -489,3 +491,153 @@ def test_migration_failure_rolls_back_atomically(tmp_path: Path, monkeypatch: Mo
         assert "server_device_id" not in cols
     finally:
         check.close()
+
+
+def test_approve_device_grant_and_revoke_grant_and_device_are_atomic(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    db_path = tmp_path / "remote_access.db"
+    store = SqliteRemoteAccessStore(db_path)
+    t0 = datetime(2026, 12, 12, 10, 0, tzinfo=UTC)
+    try:
+        # 1. Seed a grant with token_hash='dup-hash' so a colliding approve_device_grant fails
+        store.create_grant(
+            grant_id="g_existing",
+            server_device_id="pc-1",
+            device_label="Existing",
+            fingerprint="fp-0",
+            token_hash="dup-hash",
+            created_at=t0,
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            store.approve_device_grant(
+                grant_id="g_conflict",
+                server_device_id="pc-1",
+                device_label="Phone",
+                fingerprint="fp-phone",
+                token_hash="dup-hash",
+                created_at=t0,
+                access_mode="gate",
+                client_device_id="and-1111222233334444",
+                client_key_algorithm="ecdsa-p256",
+                client_public_key="pub-key",
+            )
+        # Trusted device insert must have been rolled back atomically!
+        assert store.get_trusted_device("and-1111222233334444") is None
+        assert not any(g.grant_id == "g_conflict" for g in store.list_grants())
+
+        # 2. Successful atomic approval persists both trusted device and grant
+        g1 = store.approve_device_grant(
+            grant_id="g_1",
+            server_device_id="pc-1",
+            device_label="Phone",
+            fingerprint="fp-phone",
+            token_hash="hash-1",
+            created_at=t0,
+            access_mode="gate",
+            client_device_id="and-1111222233334444",
+            client_key_algorithm="ecdsa-p256",
+            client_public_key="pub-key",
+        )
+        g2 = store.create_grant(
+            grant_id="g_2",
+            server_device_id="pc-1",
+            device_label="Phone",
+            fingerprint="fp-phone",
+            token_hash="hash-2",
+            created_at=t0 + timedelta(seconds=1),
+            access_mode="lan",
+            client_device_id="and-1111222233334444",
+        )
+        assert store.get_trusted_device("and-1111222233334444") is not None
+
+        # 3. Simulated failure during device revocation rolls back grant revocation too
+        def boom(*_args: object, **_kwargs: object) -> object:
+            raise RuntimeError("simulated mid-revoke failure")
+
+        monkeypatch.setattr(store.grant_store, "_revoke_trusted_device_in_tx", boom)
+        with pytest.raises(RuntimeError, match="simulated mid-revoke failure"):
+            store.revoke_grant_and_device(g1.grant_id, revoked_at=t0 + timedelta(seconds=5))
+
+        grants_by_id = {g.grant_id: g for g in store.list_grants()}
+        still_active_g1 = grants_by_id.get(g1.grant_id)
+        still_active_g2 = grants_by_id.get(g2.grant_id)
+        still_trusted = store.get_trusted_device("and-1111222233334444")
+        assert still_active_g1 is not None and still_active_g1.revoked_at is None
+        assert still_active_g2 is not None and still_active_g2.revoked_at is None
+        assert still_trusted is not None and still_trusted.revoked_at is None
+
+        # 4. Restore method -> atomic revocation revokes g1, g2, and trusted device together
+        monkeypatch.undo()
+        revoked, all_revoked = store.revoke_grant_and_device(
+            g1.grant_id, revoked_at=t0 + timedelta(seconds=10)
+        )
+        assert revoked is not None and revoked.grant_id == g1.grant_id
+        assert {g.grant_id for g in all_revoked} == {g1.grant_id, g2.grant_id}
+        revoked_device = store.get_trusted_device("and-1111222233334444")
+        assert revoked_device is not None and revoked_device.status == "revoked"
+        refreshed_g2 = next((g for g in store.list_grants() if g.grant_id == g2.grant_id), None)
+        assert refreshed_g2 is not None
+        assert refreshed_g2.status == "revoked"
+    finally:
+        store.close()
+
+
+def test_peer_store_raises_domain_errors_without_http_status(tmp_path: Path) -> None:
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    try:
+        with pytest.raises(PeerNotFoundError):
+            store.get_peer("missing-target")
+        with pytest.raises(PeerNotFoundError):
+            store.rename_peer("missing-target", "Label")
+        with pytest.raises(PeerNotFoundError):
+            store.delete_peer_scope("missing-target")
+
+        target = store.upsert_peer(CreatePeerRequest("lan", "http://192.168.1.50:9082"))
+        first = store.save_peer_access(target, "pc-remote-1", "authorized", "g1", "tok-1")
+        store.save_peer_access(first, "pc-remote-1", "authorized", "g2", "tok-2")
+        with pytest.raises(PeerConflictError):
+            store.save_peer_access(first, "pc-remote-1", "revoked", "g1", None)
+    finally:
+        store.close()
+
+
+def test_bootstrap_shares_single_remote_access_database_in_both_orders(tmp_path: Path) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from conflua.bootstrap.config import load_settings
+    from conflua.bootstrap.remote_access import create_desktop_remote_access, mount_remote_peers
+
+    settings = load_settings()
+
+    # Order 1: create_desktop_remote_access before mount_remote_peers lifespan starts
+    app1 = FastAPI()
+    mount_remote_peers(app1, tmp_path / "order1")
+    runtime1 = create_desktop_remote_access(
+        app=app1, loop=None, user_root=tmp_path / "order1", settings=settings
+    )
+    try:
+        with TestClient(app1):
+            peer_store_db = app1.state.remote_peers._store._db
+            assert peer_store_db is runtime1.store.database
+        # Lifespan exited -> DB must still remain usable until runtime1 closes
+        assert runtime1.store.list_grants() == []
+    finally:
+        runtime1.close()
+
+    # Order 2: mount_remote_peers lifespan starts before create_desktop_remote_access
+    app2 = FastAPI()
+    mount_remote_peers(app2, tmp_path / "order2")
+    with TestClient(app2):
+        runtime2 = create_desktop_remote_access(
+            app=app2, loop=None, user_root=tmp_path / "order2", settings=settings
+        )
+        try:
+            peer_store_db = app2.state.remote_peers._store._db
+            assert peer_store_db is runtime2.store.database
+            runtime2.close()
+            # runtime2 closed -> DB must still remain usable for peers until lifespan exits
+            assert app2.state.remote_peers.list_targets() == []
+        finally:
+            runtime2.close()

@@ -36,10 +36,24 @@ def b64url_decode(raw: str) -> bytes:
         raise ValueError("Invalid base64url encoding") from exc
 
 
+def ensure_utc(value: datetime) -> datetime:
+    """Normalize a naive or aware datetime into UTC."""
+    return value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def format_iso_utc(value: datetime) -> str:
+    """Format a datetime as an ISO-8601 UTC timestamp."""
+    return ensure_utc(value).isoformat()
+
+
+def parse_iso_utc(raw: str) -> datetime:
+    """Parse an ISO-8601 timestamp (including trailing Z) into UTC."""
+    return ensure_utc(datetime.fromisoformat(raw))
+
+
 def format_rfc3339_utc(value: datetime) -> str:
     """Format a datetime as an RFC3339 UTC timestamp ending in Z."""
-    normalized = value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
-    return normalized.isoformat(timespec="seconds").replace("+00:00", "Z")
+    return ensure_utc(value).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def parse_rfc3339_utc(raw: str) -> datetime:
@@ -193,7 +207,7 @@ def verify_pairing_proof(
         issued_at = parse_rfc3339_utc(client_proof_issued_at)
     except ValueError as exc:
         raise DeviceAuthError(400, "invalid_device_auth", "Invalid clientProofIssuedAt") from exc
-    normalized_now = now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    normalized_now = ensure_utc(now)
     if abs((normalized_now - issued_at).total_seconds()) > PAIRING_PROOF_CLOCK_SKEW_SECONDS:
         raise DeviceAuthError(400, "invalid_device_auth", "clientProofIssuedAt outside time window")
     try:

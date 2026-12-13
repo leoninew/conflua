@@ -3,51 +3,24 @@ from __future__ import annotations
 import socket
 import threading
 import time
-from collections.abc import Callable
 
 import uvicorn
-from starlette.responses import JSONResponse
 
 from conflua.application.dto.remote_access import LanListenerStatus, RemoteInstanceConfig
-from conflua.infrastructure.remote_access.asgi_dispatch import ASGIApp, Receive, Scope, Send
+from conflua.infrastructure.remote_access.asgi_dispatch import ASGIApp
 
 _STOP_TIMEOUT_SECONDS = 5.0
 
 
-def _static_only(app: ASGIApp) -> ASGIApp:
-    async def dispatch(scope: Scope, receive: Receive, send: Send) -> None:
-        path = scope["path"]
-        if scope["type"] == "websocket":
-            await send({"type": "websocket.close", "code": 4401, "reason": "grant_missing"})
-        elif scope["method"] in {"GET", "HEAD"} and (path == "/" or path.startswith("/static/")):
-            await app(scope, receive, send)
-        else:
-            local = path == "/local" or path.startswith("/local/")
-            response = JSONResponse(
-                {"code": "local_only" if local else "grant_missing"},
-                status_code=403 if local else 401,
-            )
-            await response(scope, receive, send)
-
-    return dispatch
-
-
 class LanAccessListener:
-    def __init__(
-        self, app: ASGIApp, *, wrapper: Callable[[ASGIApp], ASGIApp] = _static_only
-    ) -> None:
-        self._app = wrapper(app)
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
         self._lifecycle_lock = threading.Lock()
         self._lock = threading.Lock()
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None
         self._status = LanListenerStatus()
         self._closed = False
-
-    async def _dispatch(self, scope: Scope, receive: Receive, send: Send) -> None:
-        scope["conflua_remote"] = True
-        scope["conflua_access_mode"] = "lan"
-        await self._app(scope, receive, send)
 
     def status(self) -> LanListenerStatus:
         with self._lock:
@@ -81,7 +54,7 @@ class LanAccessListener:
             listener.bind(("0.0.0.0", port))
             server = uvicorn.Server(
                 uvicorn.Config(
-                    self._dispatch,
+                    self._app,
                     host="0.0.0.0",
                     port=port,
                     interface="asgi3",

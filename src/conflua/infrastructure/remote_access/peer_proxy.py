@@ -16,7 +16,7 @@ from websockets.typing import Origin
 
 from conflua.application.dto.remote_peers import PeerError, RemotePeerTarget, normalize_peer_origin
 from conflua.application.remote_access.peer_service import RemotePeerService
-from conflua.infrastructure.remote_access.tunnel import (
+from conflua.infrastructure.remote_access.ws_transport import (
     connect_with_fallback,
     websocket_ssl_kwargs,
 )

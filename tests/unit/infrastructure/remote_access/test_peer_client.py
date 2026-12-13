@@ -14,6 +14,7 @@ from conflua.application.remote_access.service import RemoteAccessService
 from conflua.infrastructure.remote_access.device_identity import DeviceIdentityStore
 from conflua.infrastructure.remote_access.lan_gate import (
     LanAccessAsgiGate,
+    LanAccessRuntime,
     LanConnectionRegistry,
     LanPairingBroker,
 )
@@ -30,8 +31,9 @@ def test_lan_approval_claim_access_and_revocation(tmp_path: Path) -> None:
             server = RemoteAccessService(remote)
             server.save_lan_config(SaveLanConfigRequest(enabled=True))
             broker = LanPairingBroker(server)
-            server.set_on_lan_decision(broker.decide)
-            gate = LanAccessAsgiGate(FastAPI(), server, broker, LanConnectionRegistry())
+            registry = LanConnectionRegistry()
+            gate = LanAccessAsgiGate(FastAPI(), server, broker, registry)
+            server.set_lan_runtime(LanAccessRuntime(broker, gate, registry))
             client = RemotePeerClient(transport=httpx.ASGITransport(app=gate))
             peers = RemotePeerService(
                 local, client, DeviceIdentityStore(tmp_path / "device_a.json")
@@ -178,7 +180,7 @@ def test_redirects_and_expiry(tmp_path: Path) -> None:
                 max_sessions=1,
                 device_identity=DeviceIdentityStore(tmp_path / "device.json"),
             )
-            target = store.create_peer(CreatePeerRequest("lan", "http://127.0.0.1"))
+            target = store.upsert_peer(CreatePeerRequest("lan", "http://127.0.0.1"))
             assert (await client.check_access(target))[0] == "offline"
             assert paths == ["/lan/access"]
             await client.create_pairing(target, "PC-A")
@@ -213,8 +215,8 @@ def test_probe_access_uses_mode_and_explicit_short_timeouts(
     async def scenario() -> None:
         with closing(SqliteRemoteAccessStore(tmp_path / "remote.db")) as store:
             client = RemotePeerClient(transport=httpx.MockTransport(reply))
-            lan = store.create_peer(CreatePeerRequest("lan", "http://pc.local"))
-            gate = store.create_peer(CreatePeerRequest("gate", "https://gate.example", "peer-1"))
+            lan = store.upsert_peer(CreatePeerRequest("lan", "http://pc.local"))
+            gate = store.upsert_peer(CreatePeerRequest("gate", "https://gate.example", "peer-1"))
             await client.probe_access(lan)
             await client.probe_access(gate)
             await client.probe_access(lan, timeout_seconds=2.5)

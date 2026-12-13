@@ -15,6 +15,7 @@ from conflua.infrastructure.remote_access.lan_gate import (
 )
 from conflua.infrastructure.remote_access.lan_gate import (
     LanAccessAsgiGate,
+    LanAccessRuntime,
     LanConnectionRegistry,
     LanPairingBroker,
 )
@@ -52,9 +53,7 @@ def lan(tmp_path: Path) -> Iterator[Harness]:
     registry = LanConnectionRegistry()
     broker = LanPairingBroker(service, now=lambda: harness.now)
     gate = LanAccessAsgiGate(app, service, broker, registry)
-    service.set_on_lan_decision(broker.decide)
-    service.set_on_lan_disabled(broker.clear)
-    service.set_on_grant_revoked(registry.revoke)
+    service.set_lan_runtime(LanAccessRuntime(broker, gate, registry))
     with TestClient(gate) as client:
         harness = Harness(client, service, datetime.now(UTC), store)
         service.save_lan_config(SaveLanConfigRequest(enabled=True))
@@ -86,10 +85,12 @@ def test_cross_origin_does_not_mark_grant_as_used(lan: Harness, transport: str) 
         ):
             stream.receive_text()
         assert closed.value.code == 4403 and closed.value.reason == "origin_forbidden"
-    grant = lan.store.get_grant(approved.grant.grant_id)
+    grant = next(
+        (g for g in lan.store.list_grants() if g.grant_id == approved.grant.grant_id), None
+    )
     assert grant and grant.first_used_at is None and grant.last_seen_at is None
     assert lan.client.get("/api/test").status_code == 200
-    used = lan.store.get_grant(approved.grant.grant_id)
+    used = next((g for g in lan.store.list_grants() if g.grant_id == approved.grant.grant_id), None)
     assert used and used.first_used_at is not None and used.last_seen_at is not None
 
 
@@ -268,3 +269,60 @@ def test_lan_access_falls_back_to_server_device_id_when_hostname_unavailable(
     payload = lan.client.get("/lan/access").json()
     assert payload["mode"] == "lan"
     assert payload["label"] == lan.service.get_config().server_device_id
+
+
+def test_lan_pairing_broker_uses_lazy_expiry_without_spawning_timer_threads(
+    lan: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    def forbid_timer(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("LanPairingBroker must not spawn threading.Timer threads")
+
+    monkeypatch.setattr(threading, "Timer", forbid_timer)
+
+    created = lan.client.post("/lan/pairing", json={}, headers=_ORIGIN)
+    assert created.status_code == 201
+    request_id = created.json()["requestId"]
+    approved = lan.service.approve_pairing(request_id)
+    assert approved.approved is True
+
+    # Before claim TTL (60s), ticket is approved
+    assert lan.client.get(f"/lan/pairing/{request_id}").json()["status"] == "approved"
+
+    # Past claim TTL, ticket expires lazily on lookup without any timer thread
+    lan.now += timedelta(seconds=61)
+    assert lan.client.get(f"/lan/pairing/{request_id}").json()["status"] == "expired"
+    assert lan.client.post(f"/lan/pairing/{request_id}/claim", headers=_ORIGIN).status_code == 410
+
+    # Past pending.expires_at + _WINDOW (180s), ticket is opportunistically pruned
+    lan.now += timedelta(seconds=120)
+    assert lan.client.get(f"/lan/pairing/{request_id}").status_code == 410
+
+
+def test_disable_clears_auth_rate_limit_maps(lan: Harness) -> None:
+    for _ in range(20):
+        resp = lan.client.post(
+            "/lan/auth/challenge",
+            json={"clientDeviceId": "and-1111222233334444"},
+            headers=_ORIGIN,
+        )
+        assert resp.status_code == 401
+    assert (
+        lan.client.post(
+            "/lan/auth/challenge",
+            json={"clientDeviceId": "and-1111222233334444"},
+            headers=_ORIGIN,
+        ).status_code
+        == 429
+    )
+    lan.service.save_lan_config(SaveLanConfigRequest(enabled=False))
+    lan.service.save_lan_config(SaveLanConfigRequest(enabled=True))
+    assert (
+        lan.client.post(
+            "/lan/auth/challenge",
+            json={"clientDeviceId": "and-1111222233334444"},
+            headers=_ORIGIN,
+        ).status_code
+        == 401
+    )
