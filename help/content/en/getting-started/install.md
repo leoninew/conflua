@@ -1,58 +1,47 @@
 # Download & Install
 
-Conflua ships as a desktop app, a native Android app, and an installable mobile Web / PWA client. All official packages and `.sha256` checksum files are published on [GitHub Releases](https://github.com/leoninew/conflua/releases/latest).
+Official packages are published on [GitHub Releases](https://github.com/leoninew/conflua/releases/latest).
 
-## Packages & Requirements
-
-| Client | Asset | Role | Requirements |
-| --- | --- | --- | --- |
-| **Windows x64** | `conflua-<version>-windows-x64.zip` | Host PC / Multi-PC controller / CLI | Windows 10/11 x64 + Microsoft Edge WebView2 Runtime |
-| **macOS Apple Silicon** | `conflua-<version>-macos-arm64.zip` | Host PC / Multi-PC controller / CLI | Apple Silicon macOS |
-| **macOS Intel** | `conflua-<version>-macos-amd64.zip` | Host PC / Multi-PC controller / CLI | x86_64 Intel macOS |
-| **Android App** | `conflua-<version>-android.apk` | Mobile multi-PC controller (Local Hub + TTS) | Android device (allow installing unknown apps) |
-| **Mobile Web / PWA** | No separate download | Quick browser / home-screen access | Modern mobile browser (Chrome, Safari, etc.) |
-
-> Every package is accompanied by a matching `.sha256` file verified automatically by desktop and Android in-app updaters.
+| Platform | Download | How to run |
+| --- | --- | --- |
+| **Windows x64** | `conflua-<version>-windows-x64.zip` | Unzip and run `conflua.exe` (needs WebView2 Runtime) |
+| **macOS (Apple Silicon / Intel)** | `macos-arm64.zip` / `macos-amd64.zip` | Unzip and drag `Conflua.app` into Applications |
+| **Android** | `conflua-<version>-android.apk` | Install on your phone and connect via LAN or GATE |
+| **Mobile Web / PWA** | No download | Open your PC’s address in a mobile browser and Add to Home Screen |
 
 ## Windows Desktop
 
-1. Download and extract `conflua-<version>-windows-x64.zip` to a permanent folder.
-2. Keep `conflua.exe` alongside its `_internal/` directory.
-3. Launch `conflua.exe`. Install Microsoft Edge WebView2 Runtime first if prompted.
-4. For CLI usage, invoke `conflua.exe` from the extracted folder (or add that folder to `PATH`).
+1. Download and unzip `conflua-<version>-windows-x64.zip` into a permanent folder.
+2. Keep `_internal/` right next to `conflua.exe`.
+3. Double-click `conflua.exe` (install Microsoft Edge WebView2 Runtime if prompted).
+4. For CLI use, run `conflua.exe` from that folder (or add it to `PATH`).
 
 ## macOS Desktop
 
-1. Download `macos-arm64.zip` (Apple Silicon) or `macos-amd64.zip` (Intel) and extract it.
-2. Move `Conflua.app` into **Applications** and open it.
-   - Packaged macOS builds use ad-hoc signing (no Developer ID notarization or DMG installer yet). If Gatekeeper blocks first launch, allow it under **System Settings → Privacy & Security → Open Anyway**.
-3. On startup, Conflua hydrates `PATH` and environment variables from your login shell so installed agent CLIs and Node resolve reliably. The CLI binary is at `Conflua.app/Contents/MacOS/conflua`.
+1. Unzip `macos-arm64.zip` (Apple Silicon) or `macos-amd64.zip` (Intel) and move `Conflua.app` into **Applications**.
+2. If macOS warns on first launch, allow it in **System Settings → Privacy & Security → Open Anyway**.
+3. On startup, Conflua loads `PATH` from your login shell so installed agent CLIs are found automatically. The CLI binary lives at `Conflua.app/Contents/MacOS/conflua`.
 
 ## Android App
 
-1. Download `conflua-<version>-android.apk` on your phone and install it (grant “Install unknown apps” when prompted).
-2. On first launch, Android opens its built-in **local Connection Hub in 0ms** without needing a remote server first.
-3. Tap **Add Device** and paste a host PC’s LAN URL or GATE pairing link. See [Mobile (Android App & PWA)](../multi-device/mobile.md).
+1. Download and install `conflua-<version>-android.apk` (allow “Install unknown apps” when prompted).
+2. Open the app to land immediately in **Connections**, tap **Add Device**, and paste your PC’s LAN or GATE address. See [Mobile (Android App & PWA)](../multi-device/mobile.md).
 
-> **Debug and Release coexistence**: Developer debug APKs use package ID `cn.preflite.conflua.debug`, launcher label `Conflua Debug`, and an isolated pairing label so they install side-by-side with the signed release build (`cn.preflite.conflua`).
+> Developer debug builds install separately as `Conflua Debug` so they coexist cleanly with the release app.
 
-## Mobile Web / PWA
+## Mobile Browser / PWA (including iOS)
 
-On iOS or any mobile browser without the APK, open your host PC’s LAN URL or GATE link and install it to your home screen:
+Open your PC’s LAN URL or GATE link in a mobile browser and install it to your home screen:
 
-- **Android Chrome**: Menu → **Install app** / **Add to Home screen**.
-- **iOS Safari**: Share → **Add to Home Screen**.
-
-Standalone PWA mode adapts to top safe areas and reconnects WebSocket event streams automatically on foreground resume.
+- **iOS Safari**: Tap Share → **Add to Home Screen**.
+- **Android Chrome**: Tap Menu → **Install app** or **Add to Home screen**.
 
 ## Running from Source
 
-For local development or headless server deployments:
-
 ```bash
-make deps      # Install locked backend, Web, and help-site dependencies
-make desktop   # Build Web assets and launch the local desktop shell
-make install   # Install conflua CLI and sync the plugin to installed clients
+make deps      # Install dependencies
+make desktop   # Build Web assets and launch desktop app
+make install   # Install CLI and sync the Conflua plugin to local clients
 ```
 
-Headless server mode (`conflua serve` or `make webapi`) listens on `http://127.0.0.1:9081` by default. See [CLI Reference](../reference/cli.md#desktop-entry) for complete binary paths.
+Headless server mode (`conflua serve` or `make webapi`) listens on `http://127.0.0.1:9081` by default. See [CLI Reference](../reference/cli.md#desktop-entry).

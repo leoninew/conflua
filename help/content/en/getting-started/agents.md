@@ -1,40 +1,33 @@
 # Prepare Agents & Plugin Sync
 
-Conflua does not host models directly; it orchestrates the agent CLIs installed and authenticated on your host PC. Install and sign in to at least one supported runtime to start collaborating.
+Conflua coordinates the agent CLIs already installed and signed in on your computer. Set up any one or more of them to begin.
 
-## Supported Agent Runtimes
+## Install & Sign In
 
-| Runtime | Command | Integration Mode | Authentication Check |
-| --- | --- | --- | --- |
-| **Codex** | `codex` | Shared daemon (`codex app-server proxy`) | `codex login` / `codex login status` |
-| **Antigravity** | `agy` | Managed ACP session | `agy --version`, run `agy` to sign in |
-| **Grok Build** | `grok` | Managed ACP session | `grok login` |
-| **Claude Code** | `claude` | Managed `stream-json` session | Sign in via `claude` / `claude auth status` |
+| Agent | Command | Check readiness |
+| --- | --- | --- |
+| **Codex** | `codex` | Sign in with `codex login`, verify with `codex login status` ([Install guide](https://developers.openai.com/codex/cli/)) |
+| **Antigravity** | `agy` | Check `agy --version`, then run `agy` to sign in ([Install guide](https://antigravity.google/docs/getting-started?tab=cli)) |
+| **Grok Build** | `grok` | Sign in with `grok login` ([Install guide](https://docs.x.ai/build/overview)) |
+| **Claude Code** | `claude` | Sign in via `claude`, verify with `claude auth status` ([Install guide](https://docs.anthropic.com/en/docs/claude-code/overview)) |
 
-### Runtime Setup Notes
+- **If you also use ORCA with Codex**: Turn off “Use an isolated server per Codex terminal” so Conflua can see sessions running in the shared daemon.
+- **Queuing & resuming**: If a member is busy, new messages wait in Conflua until the current turn finishes. If a member goes offline, click **Resume** to reconnect its original session.
 
-- **Codex**: Install via the [Codex CLI guide](https://developers.openai.com/codex/cli/) and sign in. Conflua connects through the shared Codex daemon; if you also use ORCA, disable “Use an isolated server per Codex terminal” so Conflua can see and share daemon sessions.
-- **Antigravity**: Install `agy` via the [Antigravity CLI guide](https://antigravity.google/docs/getting-started?tab=cli) and complete first-time sign-in. Conflua manages ACP sessions per channel directory and caches model catalogs and session summaries.
-- **Grok Build**: Install via the [Grok Build docs](https://docs.x.ai/build/overview) and run `grok login`. While a turn is running, new messages wait in Conflua and resume by original session ID after closure.
-- **Claude Code**: Install via the [Claude Code docs](https://docs.anthropic.com/en/docs/claude-code/overview) and authenticate. Messages queue across turns and offline sessions resume by original ID.
+## Plugins Sync Automatically
 
-## Automatic Desktop Plugin Sync
+Every time Conflua Desktop starts, it automatically syncs the Conflua plugin (MCP tools plus the `conflua`, `/lead`, and `/specflow` skills) to whichever supported clients are installed on your machine, skipping any that aren’t.
 
-Each time Conflua Desktop launches, it checks installed Codex, Antigravity, Grok Build, and Claude Code clients in the background and syncs the Conflua collaboration plugin (skipping clients not installed on the machine):
+- **Newly started sessions** pick up the synced plugin automatically.
+- From a source checkout, run `make install` to install the CLI and sync plugins, or `make skill` to refresh skill files only.
 
-- **MCP Server**: Gives agents tools to inspect channels, publish messages, manage members, update channel tasks, and upload images.
-- **Built-in Skills**: Ships `conflua` (channel collaboration rules), `lead` (multi-role team orchestration), and `specflow` (intent/plan/implement/verify workflows).
-- **Activation**: Newly created or restarted agent sessions load the updated plugin automatically.
+## Paths, Models & Proxies
 
-> The repository declares the plugin once in the agent-neutral `agent.json` manifest. From source, run `make install` to install the CLI and sync plugins, or `make skill` to refresh only plugin files. See [MCP Tools & Plugin Layout](../reference/mcp.md).
+Open **Settings → Agents** on Desktop to configure each runtime individually:
 
-## Executable Paths, Permissions, Models & Proxies
+- **Executable Path**: Found automatically from `PATH`. If a CLI lives in a custom directory, browse to its full path and restart Conflua Desktop.
+- **Permission Policy**: Sets the default approval mode for newly created sessions (for example, Codex sessions created by Conflua allow direct workspace file access without per-step prompts).
+- **Allowed Models**: Optional filter for the Add Member model list; leave unchecked to show every model the runtime offers.
+- **Per-Runtime `HTTPS_PROXY`**: Enter an `http://` or `https://` proxy URL, or leave blank to inherit your system environment. Changes take effect on the next session for Antigravity, Grok Build, and Claude Code; for Codex, click **Restart and Apply** (which restarts the shared daemon and may interrupt active Codex turns).
 
-Open **Settings → Agents** on the desktop app to configure each runtime independently:
-
-- **Executable Path**: Auto-discovered from `PATH` (macOS desktop also hydrates your login shell environment and adds user-local ACP fallbacks). Set an explicit absolute path and restart desktop if a CLI lives elsewhere.
-- **Permission Policy**: Sets the default approval/filesystem mode for newly created sessions (e.g., Codex sessions created by Conflua default to full filesystem access without per-command approval prompts).
-- **Allowed Models**: Optional allowlist for the session creation dialog; leaving it empty shows all models returned by the runtime.
-- **Per-Runtime `HTTPS_PROXY`**: Accepts `http://` or `https://` URLs; clear to inherit the server process environment. Antigravity, Grok Build, and Claude Code apply changes on next session launch; for Codex, click **Restart and Apply** to restart the shared daemon (which may interrupt running Codex turns).
-
-> **[Screenshot Placeholder · FIG-12]**: Desktop **Settings → Agents** screen showing runtime configuration cards, native executable picker, model allowlist toggles, and `HTTPS_PROXY` settings.
+![Desktop Settings → Agents showing CLI path, permission policy, proxy, and model allowlist cards](../../illustrations/desktop-settings-agents-en.png)

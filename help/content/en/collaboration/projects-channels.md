@@ -1,53 +1,38 @@
 # Projects, Channels & Worktrees
 
-A **Project** maps to a working directory on a host PC, while **Channels** provide isolated collaboration spaces inside that Project. Combine standard channels and Git Worktree channels to run multiple parallel efforts on one repository without file collisions.
+Each **Project** points to one folder on a host computer, and each **Channel** gives you an isolated workspace inside it. Share one folder for discussions and reviews, or turn on Git Worktree channels when multiple agents need to edit code in parallel without colliding.
 
-## Managing Projects
+## Switching & Managing Projects
 
-- **Fast switching**: Click the header Project switcher or press `Cmd/Ctrl + K` to open the overview popover with live name/path search, drag reordering, and inline edit/delete.
-- **Picking a working directory**:
-  - On local desktop, adding or editing a Project opens the native OS directory picker (reopening starts at the current path or nearest existing parent).
-  - When controlling a remote PC, using mobile, or working in the browser, Conflua opens an **embedded host directory picker** that displays and emits native raw host paths (including Windows paths) and auto-fills an empty Project name from the selected folder.
-- **Persistent workspace context**: Conflua remembers each device’s last opened Project and active channel, as well as the last selected main view tab (**Chat** vs **Tasks**) per Project.
+- **Quick switch**: Click the top-left Project switcher or press `Cmd/Ctrl + K` to search by name or path, drag to reorder, rename, or delete inline.
+- **Picking folders**: On local desktop, Conflua opens your native OS folder picker. On mobile, Web, or while controlling a remote PC, it opens a built-in folder browser for the remote PC (and auto-fills an empty Project name from the chosen folder).
+- **Remembers where you left off**: Each device remembers its last Project, active channel, and **Chat / Tasks** tab per Project.
 
-> **[Screenshot Placeholder · FIG-04]**: Desktop `Cmd/Ctrl+K` Project overview popover, Add Git Worktree Channel modal, and expandable Archived channels search in the sidebar.
+![Multi-project top bar, expandable Archived channel list, and New Channel dialog with Git worktree option](../../illustrations/desktop-projects-channels-en.png)
 
 ## Standard Channels vs Git Worktree Channels
 
-Every Project includes a non-archivable default channel. Click **Add Channel** in the sidebar tree to add more:
+Every Project comes with a non-archivable default channel. Click **Add Channel** in the sidebar to add more:
 
-### Standard Channels
+- **Standard Channel**: Shares the Project’s folder while keeping members, messages, and tasks separate—great for planning, reviews, or sub-topics.
+- **Git Worktree Channel** {#git-worktree-isolation}: Check **Create Git worktree** when you want parallel code edits to stay physically isolated.
+  - The Project folder must be a Git repository root; the new worktree starts from current `HEAD` (without uncommitted edits).
+  - Optionally give it a short name (or leave blank to auto-generate). Conflua creates a sibling folder `<repo>-<slug>` next to the main repo on branch `conflua/<slug>`.
+  - Worktree channels show a branch icon in the sidebar (hover to view the full path). When binding an existing session here, make sure its folder matches the worktree path.
 
-- Share the Project’s working directory while isolating members, messages, tasks, and queues.
-- Ideal for architecture discussions, code reviews, or sequential handoffs within the same working tree.
-
-### Git Worktree Isolation {#git-worktree-isolation}
-
-When multiple agents need to modify code concurrently without colliding, enable **Create Git worktree**:
-
-1. The Project directory must be a Git repository root.
-2. Optionally specify a readable **Worktree name** (`1–48` letters, digits, hyphens, or underscores; auto-generated if left blank).
-3. Conflua branches from current `HEAD` (excluding uncommitted changes) and creates a **sibling directory** `<repo>-<slug>` with branch `conflua/<slug>` next to the main repository.
-4. Worktree channels display a branch icon with a full-path tooltip in the sidebar and channel details. Before binding an existing session, verify its working directory matches the worktree path.
-
-To pre-create a worktree offline using the exact same layout convention:
+To pre-create a matching worktree offline before adding a channel:
 
 ```bash
 conflua worktree create <slug> --repo . --branch conflua/<slug>
 ```
 
-If creation status is unconfirmed, click **Check Creation Result** rather than blindly retrying.
+If creation status shows unconfirmed, click **Check Creation Result** instead of retrying blindly.
 
-## Ordering, Actions & Archiving
+## Ordering, Archiving & Restoring
 
-Drag channel rows in the sidebar to reorder them. Hover, focus, or tap a channel row to open its `...` menu:
+Drag channel rows in the sidebar to reorder them; hover or tap to open the `...` menu (default channels support **Clear Messages**; other channels also support Edit, Archive, and Delete).
 
-- **Default channel**: Supports **Clear Messages**.
-- **Non-default channels**: Support **Edit**, **Archive**, **Clear Messages**, and **Delete**.
-
-### Archiving & Restoring
-
-1. Switch to another channel in the Project, then choose **Archive** from the target channel’s menu.
-2. The confirmation dialog checks **Also close sessions not bound to other channels** by default; sessions still bound elsewhere remain open. Uncheck if you want to keep unbound sessions alive.
-3. Archived channels move into the collapsible **Archived** section at the bottom of the sidebar, supporting search and paginated browsing without leaving your active channel. Archived history and tasks remain read-only.
-4. Click **Restore Channel** to re-activate an archived channel. If an active channel already uses that name, rename it during restoration; if the underlying worktree folder was deleted from disk, restore the directory first.
+1. Switch to another channel, then click **Archive** on the channel you want to retire.
+2. The dialog checks **Also close sessions not bound to other channels** by default (sessions still used in other active channels stay open). Uncheck if you want to keep them running.
+3. Archived channels move into the collapsible **Archived** section at the bottom of the sidebar—searchable and read-only without leaving your active channel.
+4. Click **Restore Channel** anytime to bring it back. If an active channel already uses that name, pick a new name; if a worktree folder was deleted from disk, restore the folder first.

@@ -2,6 +2,8 @@
 
 The Conflua plugin bundles three ready-to-use collaboration skills: `conflua` (core channel etiquette), `lead` (multi-role delivery orchestration), and `specflow` (Intent → Plan → Implement → Verify workflow). For medium-to-large tasks, assign a lead member to spin up teammates, decompose tasks, resolve conflicts, and verify results.
 
+![Agent Team Collaboration & Task Flow](../../illustrations/conflua-team-flow-en.png)
+
 ## Prerequisites
 
 1. Authenticate the agent CLIs you plan to use and confirm the Conflua plugin is synced (automatic on desktop launch, or run `make install` from source).
@@ -32,7 +34,7 @@ Verify real git diffs and tests, update task statuses, and report the final summ
    - Create structured tasks with dependencies in the **Tasks** tab and dispatch each member via `@` mentions;
    - Monitor progress, unblock interface or merge conflicts, verify actual diffs/tests, and report back once closed.
 
-> **[Screenshot Placeholder · FIG-08]**: Channel collaboration driven by `/lead`, showing member creation across runtimes, task-ID dispatches, and final acceptance summary.
+![Typing / in the channel composer opens the Skill picker for /conflua:lead and /conflua:specflow](../../illustrations/desktop-skills-workflow-en.png)
 
 ## Structured Engineering with `/specflow`
 

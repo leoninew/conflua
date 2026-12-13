@@ -1,35 +1,27 @@
 # Self-Hosting Go Gate
 
-Conflua ships with the default public relay `https://conflua.preflite.cn` for immediate remote access. If you prefer all tunnel traffic to pass exclusively through your own server or private DMZ, deploy the standalone Go Gate included in the repository (`gate/`).
+Conflua comes with the default public relay `https://conflua.preflite.cn` out of the box. If you want all remote traffic to pass only through your own server, deploy the Go Gate binary included in the repository (`gate/`).
 
-## Role & Security Model
-
-- **Stateless traffic relay**: Gate holds outbound WebSocket tunnels from host PCs, forwards HTTP/WS requests, relays cross-channel challenge-response exchanges, and issues `HttpOnly` grant cookies.
-- **Zero business-data persistence**: Code repositories, chat timelines, task databases, and device private keys never reside on Gate.
-- **Built-in hardening**: Enforces a global active-pairing cap, separate rate-limit buckets for challenge/exchange endpoints, and UTF-8 rune-safe truncation for multi-byte device names.
+Gate only forwards connections—it never stores your repositories, chat history, task databases, or device private keys.
 
 ## 1. Build Web Assets & Gate Binary
 
-Requires **Node.js + pnpm** (for `web/dist`) and **Go 1.24+** (for `gate/`):
+Requires **Node.js + pnpm** and **Go 1.24+**:
 
 ```bash
 cd web && corepack pnpm install --frozen-lockfile && corepack pnpm build
 cd .. && make gate-build
 ```
 
-This writes `build/gate` (`build/gate.exe` on Windows). Run unit tests, race checks, and `go vet` with:
-
-```bash
-make gate-test
-```
+The binary outputs to `build/gate` (`build/gate.exe` on Windows). Run `make gate-test` to verify tests.
 
 ## 2. Run Gate
 
-Serve Gate over HTTPS using either a reverse proxy or direct TLS certificates:
+Always use HTTPS in production—pick either setup below:
 
 ### Option A: Behind Nginx / Caddy Reverse Proxy (Recommended)
 
-Let your reverse proxy terminate TLS and forward WebSocket upgrades, passing `--trusted-proxy` so Gate honors forwarded `HTTPS` / `WSS` headers:
+Pass `--trusted-proxy` so Gate recognizes forwarded HTTPS / WSS headers from your proxy:
 
 ```bash
 ./build/gate serve \
@@ -42,8 +34,6 @@ Let your reverse proxy terminate TLS and forward WebSocket upgrades, passing `--
 
 ### Option B: Direct TLS Certificates
 
-Provide certificates via `--tls-cert` and `--tls-key` (or `CONFLUA_GATE_TLS_CERT` / `CONFLUA_GATE_TLS_KEY`):
-
 ```bash
 ./build/gate serve \
   --listen :8443 \
@@ -54,12 +44,12 @@ Provide certificates via `--tls-cert` and `--tls-key` (or `CONFLUA_GATE_TLS_CERT
   --instances-file ./gate-instances.json
 ```
 
-> Only for local development testing, pass `--allow-insecure-http` (or `CONFLUA_GATE_ALLOW_HTTP=true`). Always use HTTPS in production.
+> For local development testing only, pass `--allow-insecure-http` to permit plain HTTP.
 
-## 3. Instance Registration Policy
+## 3. Control Which PCs Can Connect
 
-- **Trust-On-First-Use (TOFU, default `--auto-register=true`)**: Host PCs register automatically on their first connection and persist into `--instances-file`.
-- **Explicit Pre-Registration**: Pass `--auto-register=false` to restrict access strictly to pre-registered hosts, and manage them with:
+- **Auto-register on first connect (default `--auto-register=true`)**: Your PCs register automatically into `--instances-file` on first connection—ideal for personal use.
+- **Pre-registered PCs only**: Pass `--auto-register=false` and manage allowed hosts explicitly:
 
 ```bash
 ./build/gate instance add    ...
@@ -68,8 +58,7 @@ Provide certificates via `--tls-cert` and `--tls-key` (or `CONFLUA_GATE_TLS_CERT
 ./build/gate instance revoke ...
 ```
 
-## 4. Container Images & Connecting Host PCs
+## 4. Containers & Switching Desktop to Your Gate
 
-- `gate/Dockerfile` and `gate/Dockerfile.cn` build both Web assets and the Go Gate binary into a container image.
-- On each host PC, open **Settings → Connection → Gateways**, add and enable `https://conflua.example.com`, and copy its pairing link for other PCs or phones.
-- If a host PC has a broken proxy environment variable set, the desktop outbound tunnel automatically falls back to a direct connection.
+- `gate/Dockerfile` and `gate/Dockerfile.cn` build a ready-to-run container image bundling the Web UI.
+- Once running, open **Settings → Connection → Gateways** on your host PC, add and enable `https://conflua.example.com`, and copy the new pairing link for your other PCs or phone.

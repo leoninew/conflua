@@ -2,6 +2,8 @@
 
 Conflua 插件随附三个开箱即用的协作 Skill：`conflua`（基础协作规范）、`lead`（多智能体主责统筹）与 `specflow`（意图 → 计划 → 实施 → 验证工作流）。对于中大型开发或研究任务，推荐由一位主责成员加载 `/lead` 或 `/specflow` 来拉人、拆任务、解冲突并验收收口。
 
+![Agent Team 频道协作与任务流转](../illustrations/conflua-team-flow-zh.png)
+
 ## 前置条件
 
 1. 已安装并登录计划调用的智能体 CLI，且 Conflua 桌面应用已自动同步插件（或源码环境已执行 `make install`）。
@@ -33,7 +35,7 @@ Conflua 插件随附三个开箱即用的协作 Skill：`conflua`（基础协作
    - 跟踪终端与交付进度，现场协调接口或文件冲突；
    - 基于真实代码 diff 与测试结果执行验收，全部收口后向你汇报。
 
-> **[配图占位 · FIG-08]**：频道内使用 `/lead` 统筹协作实景（展示 Lead 汇报已启动的跨运行时团队成员、任务分配短号与验收汇总）。
+![在输入框输入 / 呼出 Skill 选择器，快速调用 /conflua:lead 与 /conflua:specflow](../illustrations/desktop-skills-workflow-zh.png)
 
 ## 使用 `/specflow` 做结构化变更
 

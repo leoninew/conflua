@@ -1,39 +1,37 @@
 # Multi-PC Interconnection & Control
 
-When your work spans an office workstation, a home desktop, a MacBook, and remote dev boxes, you do not need remote-desktop juggling. Run Conflua Desktop on each machine—keeping repositories, toolchains, and agent sessions local—and switch across all of them from **any single desktop app**.
+If you work across an office workstation, a home desktop, a MacBook, or a remote dev box, you don’t need to juggle remote-desktop windows. Run Conflua Desktop on each computer—keeping every repository and agent local—and switch across all of them from **any single desktop app**.
 
-## Preparing a Target Host PC
+## 1. Copy the Address on the Target PC
 
-Open Conflua Desktop on the host machine you want to control and go to **Settings → Connection**:
+On the computer you want to control remotely, open **Settings → Connection**:
 
-- **LAN Direct**: Under **Local Network (LAN)**, pick a network adapter and port (default `9082`), then click **Copy Address** (`http://<LAN-IP>:<port>`). Clearing the adapter disables LAN listening.
-- **Public Relay (GATE)**: Desktop enables the default public relay (`https://conflua.preflite.cn`) out of the box, and also supports adding or switching to self-hosted Gate servers. Click **Copy Address** to copy the HTTPS pairing URL (`?device=<id>`), or choose **Disable** in the gateway menu whenever you want to close the tunnel.
+- **LAN**: Pick a network adapter and port (default `9082`), then click **Copy Address**. Clear the adapter whenever you want to stop LAN listening.
+- **GATE**: Desktop connects to the default public relay (`https://conflua.preflite.cn`) out of the box (or you can add a self-hosted Gate). Click **Copy Address** to copy the pairing link, or choose **Disable** in the menu to disconnect.
 
-> Desktop apps display these Connection settings by default. In headless Web server mode (`conflua serve`), set `CONFLUA_REMOTE_ACCESS__VISIBLE=true` in `~/.conflua/.env` or the process environment and restart.
+> Desktop apps display these cards by default. In headless server mode (`conflua serve`), set `CONFLUA_REMOTE_ACCESS__VISIBLE=true` in `.env` and restart.
 
-## Adding & Switching Remote PCs
+## 2. Add & Switch from Your Controlling PC
 
-Desktop provides two entry points with context-aware navigation:
+Desktop gives you two convenient entry points:
 
-1. **Header Device Switcher**: Click **Add Device** and paste the target PC’s LAN URL or GATE pairing link. Once authorized or paired, Conflua **navigates directly** into the remote device’s workspace.
-2. **Settings → Connection → Connections**: Adding a device here **stays on Settings and refreshes the list** after authorization, making batch onboarding effortless.
+- **Header Device Switcher**: Click **Add Device** and paste the address; once approved, Conflua **jumps straight** into that remote PC’s workspace.
+- **Settings → Connection → Connections**: Best when adding several machines in a row—after approval, you **stay on Settings** while the list refreshes.
 
-### Preflight, Grouping & Silent Re-Auth
+### What to Expect When Adding
 
-- **Probe first, save after authorization**: Before writing anything to disk, Conflua probes reachability. If the target is offline, missing, or rejected, the add dialog stays open with an inline error and never pollutes your device list. Devices are persisted only after authorization, silent re-authentication, or completed 6-digit pairing. Cancelling cleans up provisional state without kicking you back to the local host.
-- **Grouped device cards with live reachability**: Adding both LAN and GATE addresses for the same PC automatically groups them under one device card by `serverDeviceId` with channel-type icons and shared live online probing.
-- **Silent cross-channel re-authentication**: Once two PCs complete a single 6-digit pairing over either LAN or GATE, adding the other channel authenticates silently via device-key challenge-response without asking for manual approval again. See [LAN, GATE & Device Security](./networking-security.md).
+- **Checked before saving**: If the target PC is offline, unreachable, or rejected, the dialog shows the error inline and **never** saves a broken entry. Cancelling pairing leaves you where you were without kicking you back to local.
+- **One card per PC**: Adding both LAN and GATE addresses for the same computer automatically groups them under one device card with live online status.
+- **Pair once, switch freely**: Once two PCs have paired over either LAN or GATE, adding the other channel authenticates automatically using stored device credentials—no second 6-digit code needed ([LAN, GATE & Device Security](./networking-security.md)).
 
-> **[Screenshot Placeholder · FIG-09]**: Desktop peer switcher and remote-control workspace showing grouped LAN/GATE device cards, header remote-device indicator, remote host directory picker, and the Return-to-local app menu item.
+![Desktop bottom-left device switcher showing LAN and GATE channels grouped under one remote PC](../../illustrations/desktop-multipc-switcher-en.png)
 
-## Experience & Boundaries While Controlling a Remote PC
+![Controlling a remote PC workspace with the highlighted remote device pill and Back to local PC menu item](../../illustrations/desktop-multipc-remote-en.png)
 
-While controlling a remote host from your desktop app:
+## 3. Clear Boundaries While Controlling a Remote PC
 
-- **Your local appearance and language stay intact**: Remote peer-control sessions always preserve the controlling machine’s light/dark theme and language preferences.
-- **Per-device workspace isolation**: Last opened Project, active channel, drafts, and caches are isolated per device and restore automatically when switching back.
-- **Remote host directory browsing**: Creating or editing a Project on the remote host opens an embedded directory picker that displays and returns the remote host’s native raw paths (including Windows paths).
-- **Local Settings & quick Return**:
-  - Opening **Settings** while controlling a remote PC still targets and saves **local host** settings (including device management and local agents) without disconnecting the active remote workspace.
-  - The top app menu exposes **Return** (alongside **Help** and **About**) to jump straight back to your local host, or switch back anytime from the device switcher.
-- **Removing a device does not revoke host grants**: Removing a remote PC or an inactive channel locally clears only local records and caches; revoke access on the target PC under **Settings → Connection → Authorization**.
+- **Theme and language stay yours**: Remote sessions always keep the controlling PC’s theme and language preferences.
+- **Per-PC workspace isolation**: Each PC keeps its own last Project, active channel, and message drafts.
+- **Browse remote folders directly**: Adding or editing a Project lets you browse the remote PC’s own folders.
+- **Settings always edits your local PC**: Opening **Settings** while controlling a remote PC still edits your local host without disconnecting the remote view. Use **Return** in the top app menu (or the device switcher) whenever you want to come back to your local PC.
+- **Removing locally doesn’t revoke host access**: Deleting a remote PC from your switcher only clears local state; revoke access on the target PC under **Settings → Connection → Authorization**.

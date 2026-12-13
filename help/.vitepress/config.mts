@@ -97,8 +97,23 @@ export default defineConfig({
   srcDir: 'content',
   cleanUrls: false,
   ignoreDeadLinks: false,
+  markdown: {
+    config(md) {
+      const fence = md.renderer.rules.fence?.bind(md.renderer.rules)
+      md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+        const token = tokens[idx]
+        if (token.info.trim() === 'mermaid') {
+          return `<ClientOnly><MermaidDiagram code="${encodeURIComponent(token.content)}" /></ClientOnly>`
+        }
+        return fence ? fence(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)
+      }
+    },
+  },
   vite: {
     publicDir: false,
+    optimizeDeps: {
+      include: ['mermaid'],
+    },
   },
   themeConfig: {
     socialLinks: [{ icon: 'github', link: 'https://github.com/leoninew/conflua' }],

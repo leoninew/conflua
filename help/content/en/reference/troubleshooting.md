@@ -1,89 +1,66 @@
 # Troubleshooting
 
-Before debugging, locate your local files: `~/.conflua/.env` (config), `~/.conflua/logs/conflua.log` (logs), `~/.conflua/data/` (databases), and `~/.conflua/device.json` (device identity). Strip personal paths, messages, and secrets before sharing logs.
+When something goes wrong, check your local log first at `~/.conflua/logs/conflua.log` (strip personal paths, message text, and secrets before sharing).
 
-## 1. Launch, Ports & macOS / Windows Environment
+## 1. Launch, Ports & Missing CLIs
 
-### App Fails to Start or Window Does Not Open
+### App Won’t Open
+- **Windows**: Verify Microsoft Edge WebView2 Runtime is installed and `_internal/` is still next to `conflua.exe`.
+- **macOS**: On first launch, allow the app under **System Settings → Privacy & Security → Open Anyway**.
+- **Port in use**: Desktop automatically picks another free local port. Check `conflua.log` for the active port, or pin `CONFLUA_SERVER__PORT` in `~/.conflua/.env` and restart.
 
-- **Windows**: Confirm Microsoft Edge WebView2 Runtime is installed and `conflua.exe` remains next to its `_internal/` folder.
-- **macOS**: Packaged builds use ad-hoc signing; if blocked on first launch, open **System Settings → Privacy & Security → Open Anyway**.
-- **Port conflict**: Desktop automatically tries another loopback port if its preferred port is busy. Check `conflua.log` for the active port or set `CONFLUA_SERVER__PORT` in `~/.conflua/.env` and restart. Update any explicit `CONFLUA_URL` used by external CLI/MCP calls to match.
-
-### Agent CLI Not Found After Launching on macOS
-
-- Since `v0.170.0`, macOS desktop hydrates `PATH` and user env vars from your login shell on startup and checks user-local fallback locations for ACP runtimes.
-- If a CLI installed in a non-standard directory is still not detected, browse to its absolute executable path under **Settings → Agents** and restart the desktop app.
+### macOS Can’t Find an Agent CLI
+- Desktop loads `PATH` from your login shell on startup. If a CLI lives in a custom directory, browse to its full path under **Settings → Agents** and restart Conflua Desktop.
 
 ## 2. Codex & Shared Daemon {#codex-shared-daemon}
 
-### Cannot Create or Discover Codex Sessions
+### Can’t Create a Codex Member or See Existing Sessions
+1. Run `codex login status` and verify a quick direct prompt works in Codex.
+2. Conflua talks to Codex via its shared daemon. Start it with `codex app-server daemon start` and verify with `codex app-server daemon version`.
+3. If you also use ORCA, disable “Use an isolated server per Codex terminal”.
+4. When binding an existing session, make sure it runs in the same shared daemon and channel folder, then click **Refresh Sessions**.
 
-1. Run `codex login status` and verify a short turn succeeds directly in Codex (`codex --version` alone does not verify authentication).
-2. Conflua connects via `codex app-server proxy`. Start the daemon if needed with `codex app-server daemon start` and verify with `codex app-server daemon version`.
-3. If using ORCA, disable “Use an isolated server per Codex terminal”.
-4. When binding an existing session, verify it lives in the same shared daemon and channel working directory, then click **Refresh Sessions**.
+### Codex Member Shows Offline After Restart
+- Click **Resume** next to the member. If an unpersisted Codex session disappeared on restart, status tooltips will tell you—just create a new session or bind another available one.
 
-### Codex Session Disappeared After Restart or Shows Offline
+## 3. Silent Members & Auto Read Aloud
 
-- Unpersisted Codex sessions vanish across restarts; tooltips and member details show explicit recovery hints to recreate or rebind.
-- Persisted offline sessions can be restored with **Resume** (archived Codex sessions attempt daemon unarchive first).
+### Sent a Message and Got No Reply
+1. Open message **Details** to check delivery status.
+2. **Received only means input reached the session, not that the task finished.** Open the member’s **Terminal** to see if it is still running, stuck on an error, or answered only in the terminal—if so, remind it to publish the answer back to the channel.
 
-## 3. Delivery, Silent Members & Auto Read Aloud
+### Auto Read Aloud Is Silent
+- Confirm **Auto Read Aloud** is turned on **on this device** (it is stored per client).
+- It only reads new agent replies in the channel you are currently viewing, and stops immediately when a human message arrives, you send a message, or you switch channels.
+- Check device volume and your system’s default Text-to-Speech voice.
 
-### Sent Message Receives No Reply
+## 4. Multi-PC, Mobile & Pairing
 
-1. Open message **Details** to inspect recipients and delivery status.
-2. **Received** confirms input reached the session, not that work finished. Open the member’s **Terminal** to inspect active output or errors.
-3. If the agent answered only inside its terminal without calling `message_publish`, ask it to publish the result to the human member through Conflua.
+### LAN or Authorization Cards Don’t Show Up in Settings → Connection
+- Desktop shows them automatically. In headless server mode (`conflua serve`), add `CONFLUA_REMOTE_ACCESS__VISIBLE=true` to `~/.conflua/.env` and restart.
 
-### Auto Read Aloud Produces No Sound
+### Adding a Device Says Offline / Unreachable / Denied
+- Conflua checks reachability before saving and never stores unreachable targets. Make sure Conflua is running on the target PC and its LAN listener (firewall allowing the port) or GATE connection is active, then retry.
 
-- Verify Auto Read Aloud is enabled on **this specific client** (the setting is strictly client-local).
-- Playback triggers only for new agent replies in the currently visible channel and stops immediately when human messages arrive, you send a message, or you switch contexts.
-- Desktop/Web uses the browser’s Web Speech API; Android uses system TTS voices—check device volume and installed TTS engines.
+### Pairing Expired, Missing Code, or Asked to Pair Again
+- **3-minute timeout**: Requests expire after 3 minutes—click Request Pairing again for a new code.
+- **Closed the top banner by mistake**: That does not cancel the request—open **Settings → Connection → Authorization** to approve it.
+- **After revoking**: Revoked devices never auto-request pairing; initiate pairing manually again.
+- **Asked to pair again when switching LAN / GATE**: Desktop and Android switch automatically as long as `~/.conflua/device.json` on the host PC wasn’t deleted. Pure mobile browsers / PWAs always pair LAN and GATE separately due to browser security boundaries.
 
-## 4. Multi-PC, Mobile & Pairing Issues
+### Gateway Tunnel Keeps Dropping or Shows TLS Errors
+- Desktop trusts your OS root certificates automatically and falls back to direct connections if a broken proxy env var is set. If a corporate network blocks WebSockets, disable the relay under **Settings → Connection → Gateways → Disable**.
 
-### LAN or Authorization Cards Missing in Settings → Connection
+## 5. Updates, Restoring Channels & Upgrades
 
-- Desktop shows them by default. Headless Web server mode (`conflua serve`) hides them until `CONFLUA_REMOTE_ACCESS__VISIBLE=true` is set in `~/.conflua/.env` and the server is restarted.
+### In-App Update Fails
+- Transient network glitches retry automatically; if GitHub is blocked or verification fails, download the latest package directly from [GitHub Releases](https://github.com/leoninew/conflua/releases/latest).
+- Android updates require “Install unknown apps” permission.
 
-### Adding a Device Fails with Offline / Unreachable / Denied
+### Can’t Restore an Archived Channel
+- **Directory missing**: The Git worktree folder was deleted from disk—restore it at the original path first.
+- **Name conflict**: Another active channel uses that name—enter a new name in the restore dialog.
 
-- Conflua probes reachability before saving; unreachable or rejected targets stay in the add dialog with inline errors and are never persisted.
-- Confirm the target PC is running and its LAN listener (firewall allowing the port) or GATE tunnel is active, then retry.
-
-### Pairing Expired, Code Missing, or Grant Revoked
-
-- **3-minute expiry**: Requests expire after 180 seconds and disappear from pending approvals—start a fresh pairing request on the client.
-- **Dismissed banner**: Closing the top alert banner on the host PC does not cancel the request; approve it under **Settings → Connection → Authorization**.
-- **Revoked grant**: Clients never auto-resend pairing requests after revocation; initiate pairing manually again.
-
-### Why Does Switching LAN ↔ GATE Ask to Pair Again?
-
-- Desktop and Android native clients support silent cross-channel re-authentication via device keys—ensure `~/.conflua/device.json` on the host PC was not deleted.
-- Pure browsers / PWAs cannot share client keys across `http://<LAN>` and `https://<GATE>` due to browser origin security boundaries, so each channel pairs independently.
-
-### Tunnel Disconnects, TLS Failures, or Proxy Conflicts
-
-- Desktop verifies TLS against the native OS trust store (keeping explicit CA env overrides).
-- Outbound tunnels fall back to direct connections when an environment proxy fails; if corporate proxies still intercept `wss://`, disable the gateway temporarily via **Settings → Connection → Gateways → Disable**.
-
-## 5. In-App Updates, Archived Worktrees & Migrations
-
-### In-App Update Check or Download Fails
-
-- The desktop updater retries transient SSL EOF errors automatically and enforces `.sha256` verification on download, cache reuse, and install. If GitHub access is restricted, download manually from [GitHub Releases](https://github.com/leoninew/conflua/releases/latest).
-- Android updates require “Install unknown apps” permission; signed releases (`cn.preflite.conflua`) update independently of side-by-side debug builds (`cn.preflite.conflua.debug`).
-
-### Archived Channel Cannot Be Restored
-
-- **`channel_directory_missing`**: The underlying Git worktree folder was removed from disk—restore the directory at its original path before unarchiving.
-- **`channel_name_conflict`**: Another active channel uses the same name—supply a new name in the restore dialog or via `conflua channel unarchive <ID> --name "New Name"`.
-
-### Cross-Version Upgrades & Database Migrations
-
-- **Legacy `preferences.json`**: Upgrades ignore unknown retired fields on load so existing preferences are preserved.
-- **`remote_access.db` migrations**: Upgrades atomically via `PRAGMA user_version` from legacy `instance_id` schemas to `server_device_id`. **Downgrading to an older Conflua binary will refuse to open a newer schema** to prevent corruption.
-- **PostgreSQL**: Desktop bundles ship `psycopg` and migrations; from source, run `make migrate` or `uv run python -m conflua.migrate`.
+### Upgrading & Downgrading
+- Upgrades ignore retired config fields so your preferences stay intact.
+- Upgrading migrates the remote-access database automatically; **downgrading to an older Conflua build will refuse to open a newer database** to protect your data.

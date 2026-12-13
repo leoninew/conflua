@@ -1,37 +1,34 @@
 # Members, Groups & Sessions
 
-Every Agent member in a channel binds to an underlying runtime session. Conflua unifies session creation, existing-session discovery, live model switching, offline resumption, and cross-channel migration across runtimes.
+Each Agent member in a channel connects to a live runtime session. You can spin up a fresh session, reuse an existing session on disk, or move an active member straight to another channel in the same folder without restarting it.
 
-## Adding Members: New vs Existing Sessions
+## Adding a Member: New or Existing Session
 
-Click **Add Member**, choose a name (`1–80` characters, no whitespace), and pick a runtime (`Codex`, `Antigravity`, `Grok Build`, or `Claude Code`):
+Click **Add Member**, give it a name (`1–80` characters, no spaces), and pick a runtime (`Codex`, `Antigravity`, `Grok Build`, or `Claude Code`):
 
-- **New Session**: Pick a model and (when supported) reasoning effort to start and bind a fresh session in the channel’s working directory. ACP model catalogs use a 300-second singleflight cache reused inside the setup dialog; if the model list is empty, click refresh and verify login and allowed-model filters under **Settings → Agents**.
-- **Existing Session**: Lists candidate sessions matching the channel’s working directory, ordered **live sessions first by recency**, with compact rows, detail tooltips, search above 5 items, and 5-item pagination. One session may join multiple channels sharing a working directory, but only one active member per channel.
+- **New Session**: Pick a model and reasoning effort to start a fresh session in the channel’s working directory. If the model list is empty, click refresh and check your login and allowed-model filter under **Settings → Agents**.
+- **Existing Session**: Lists sessions already running or saved in the same folder (live sessions appear first by recency, with search and pagination when there are more than 5). One session can join multiple channels sharing a folder, but only one active member per channel.
 
-> **[Screenshot Placeholder · FIG-05]**: Add Member dialog (New Session model/reasoning picker and Existing Session search/pagination) plus the Edit Member cross-channel migration dialog.
+![Add Member dialog showing runtime selector, model & reasoning effort picker, and New/Existing session tabs](../../illustrations/desktop-add-member-en.png)
 
-## Switching Model & Reasoning Effort
+## Switching Model or Reasoning Effort
 
-When **exactly one** bound Agent member is selected in the composer recipient bar, the combined **Model + Reasoning Effort** selector appears at the bottom of the composer. Changes apply to subsequent turns without interrupting an in-flight turn.
-
-If an update reports an unconfirmed status, refresh to inspect actual session configuration before retrying.
+When **exactly one** bound Agent member is selected above the composer, a combined **Model + Reasoning Effort** picker appears below the composer. Changes apply starting from the **next turn** without interrupting an active turn.
 
 ## Resuming Offline Members {#resuming-offline-members}
 
-When a bound member appears **Offline** or **Unknown**, click **Resume** next to it:
+When a member shows **Offline** or **Unknown**, click **Resume** next to it to reconnect its original session:
 
-- Conflua attempts to reopen and resume the original session by ID.
-- For archived Codex sessions, Conflua attempts to unarchive via the shared daemon before resuming. If an unpersisted Codex session disappeared after a restart, status tooltips and member details show explicit recovery hints to recreate or rebind.
-- On partial or unconfirmed outcomes, refresh to check presence before binding another session.
+- Archived Codex sessions attempt to unarchive first before resuming.
+- If a Codex session was never persisted before a restart, status tooltips explain why—just add a new session or bind another available one.
 
-## Same-Directory Cross-Channel Migration
+## Moving a Member Between Same-Directory Channels
 
-When multiple active channels share the same working directory, you can atomically migrate a member—along with its live bound session—without closing or restarting the session:
+If a channel gets long and you want to move a working member into a fresh channel sharing the **same Project and folder**, you don’t need to restart its session:
 
-1. Open the member’s menu, click **Edit**, pick the target active channel in the same Project and working directory, and save.
-2. Migration runs in a single transaction: the live session stays connected, the member leaves its source group automatically, and a toast link lets you jump straight to the destination channel.
-3. Migration is rejected if the target channel already has a member with the same name or the same bound session.
+1. Open the member’s menu, click **Edit**, choose the target active channel, and save.
+2. The member moves with its live session still connected, leaves its old group automatically, and shows a quick jump link to the destination channel.
+3. Moving is blocked if the target channel already has a member with that name or already binds that same session.
 
 Equivalent CLI command:
 
@@ -39,11 +36,10 @@ Equivalent CLI command:
 conflua member update <MEMBER_ID> --channel-id <SOURCE_CH> --target-channel-id <TARGET_CH>
 ```
 
-## Nested Member Groups
+## Organizing Members into Groups
 
-Organize members into nested groups (such as `Engineering → Frontend / Backend` or `Review`) and drag members or subgroups to reorganize:
+Create nested groups by role (like `Engineering → Frontend / Backend` or `QA & Review`) and drag members between groups without affecting running sessions:
 
-- **Group routing**: Selecting a group expands all descendant groups, deduplicates recipients, and excludes the sender. Message history preserves both group labels and resolved recipients.
-- **Moving groups keeps sessions intact**: Dragging a member across groups never restarts its session.
-- **Deleting groups**: By default, deleting a group deletes all contained members and subgroups and closes sessions with no remaining active bindings elsewhere. Move out any members you want to keep beforehand. Message and delivery history are preserved.
-- **Removing a member**: Optionally closes its bound session when no other active channel uses it, always preserving session history.
+- **Targeting a group**: Delivers to every member in that group and its subgroups, deduplicated and excluding yourself.
+- **Deleting a group**: By default deletes all contained members and subgroups and closes sessions with no bindings elsewhere (chat history stays intact). Drag out anyone you want to keep first.
+- **Removing one member**: Lets you choose whether to close its underlying session at the same time.

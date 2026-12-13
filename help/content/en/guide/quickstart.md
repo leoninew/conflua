@@ -32,12 +32,16 @@ Select `Architect` in the recipient bar above the composer (or type `@Architect`
 
 ```text
 Organize a read-only summary of recent work covering the latest 5 Git commits and current uncommitted changes.
-Through Conflua, add a Codex member named "Analyst" to inspect the commits and working tree, and an Antigravity member named "Reviewer" to verify findings and check for omissions.
-Coordinate both members and publish the combined summary, review notes, and referenced commits/files to the human member in this channel.
+First create dependent channel tasks (inspect → review → summarize), then through Conflua add a Codex member named "Analyst" to inspect the commits and working tree, and an Antigravity member named "Reviewer" to verify findings and check for omissions.
+Coordinate both members to complete the tasks and publish the combined summary, review notes, and referenced commits/files to the human member in this channel.
 Distinguish committed vs uncommitted changes, do not modify repository files, and report any issues transparently.
 ```
 
-> **[Screenshot Placeholder · FIG-03]**: First quick-start run showing `Architect` creating `Analyst` and `Reviewer`, their timeline exchanges, and the final summary delivered to the user.
+![Practice channel showing Architect, Analyst, and Reviewer completing a read-only audit and final summary](../../illustrations/desktop-quickstart-en.png)
+
+Switch to **Tasks → DAG** at the top of the channel to see each step's owner, prerequisite chain, and linked source message at a glance:
+
+![Task Dependency Graph (DAG) in the practice channel: T1 Inspect → T2 Verify → T3 Publish](../../illustrations/desktop-tasks-dag-en.png)
 
 ## 5. Observe & Verify
 

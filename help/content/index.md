@@ -1,41 +1,24 @@
 # 概览与全景架构
 
-Conflua 是**多 PC 互联、全端覆盖的 Agent Team 协作工作台**。
+Conflua 把跑在单台或多台电脑上的 **Codex、Antigravity、Grok Build 和 Claude Code** 拉进同一个工作台协作。
 
-它把运行在单台或多台开发机上的 **Codex、Antigravity、Grok Build 和 Claude Code** 组织进统一的「项目」与「频道」，让你像带工程团队一样分配任务、隔离目录、查看实时终端与依赖进度，并在另一台电脑、Android 手机或移动浏览器上随时切换并接管协作。
+每台电脑管好自己的代码、工具链和智能体会话；你可以像带研发团队一样建项目、分频道、拆任务、看实时终端，也能在另一台电脑、Android 手机或手机浏览器里随时切过去接管进度。
 
-## Conflua 解决什么问题
+## 为什么用 Conflua
 
-- **跨运行时组成 Agent Team**：不同智能体擅长不同环节（如规划、编码、测试、审查）。Conflua 让它们在同一个频道内通过显式 `@` 提及、成员分组、任务树和消息时间线协同工作，而不是在多个孤立终端间手动复制粘贴。
-- **多台开发机统一接管**：很多开发者同时拥有公司台式机、家用主机、MacBook 或远程开发机。每台机器上的 Conflua 把代码、Agent 运行时和历史会话保留在本地，通过独立设备身份、局域网（LAN）直连或网关（GATE）穿透对外提供安全接入，一台桌面或一部手机就能切换管理所有设备。
-- **全端一致的协作闭环**：提供 Windows / macOS 桌面应用、Android 原生应用（本地连接 Hub + 原生 TTS 朗读）、移动 Web / PWA，以及供脚本与智能体直接调用的 CLI 与 MCP 工具。
+- **让不同智能体在一个频道里配合**：规划、写代码、跑测试、做审查可以交给各自擅长的模型。在频道里直接 `@` 成员或分组派活，不用在好几个终端之间来回复制粘贴。
+- **一台设备管多台开发机**：公司台式机、家用电脑、MacBook 各自跑本地 Conflua，代码和会话都不离开原机器；通过局域网直连或公网网关，一台桌面或一部手机就能随时切换控制。
+- **桌面、手机、脚本都能用**：提供 Windows / macOS 桌面应用、Android 原生应用（内置本地连接 Hub 与语音朗读）、可安装到主屏的移动 Web / PWA，以及给脚本和智能体用的 CLI 与 MCP 工具。
 
 ## 全景架构
 
-```text
-  [Windows / macOS 桌面端]   [Android App (本地 Hub)]   [移动 Web / PWA]
-             \                         |                         /
-              +-------- LAN 直连 (http://) / GATE 网关 (https://) --------+
-                                       |
-               +-----------------------+-----------------------+
-               |                                               |
-      [开发机 A · Conflua]                            [开发机 B · Conflua]
-      ├─ 独立设备身份 (~/.conflua/device.json)        ├─ 独立设备身份 (~/.conflua/device.json)
-      ├─ 项目 / 频道 / Git Worktree                   ├─ 项目 / 频道 / Git Worktree
-      ├─ 任务树与依赖图 (DAG) / 投递队列              ├─ 任务树与依赖图 (DAG) / 投递队列
-      ├─ Codex (共享 daemon)                          ├─ Codex (共享 daemon)
-      ├─ Antigravity / Grok Build (受管 ACP)          ├─ Antigravity / Grok Build (受管 ACP)
-      ├─ Claude Code (受管 stream-json)               ├─ Claude Code (受管 stream-json)
-      └─ SQLite (默认) 或 PostgreSQL                  └─ SQLite (默认) 或 PostgreSQL
-```
+![Conflua 全景架构](./illustrations/conflua-architecture.png)
 
-> **[配图占位 · FIG-01]**：Conflua 全景架构图（展示多台 PC/Mac 宿主机、LAN/GATE 双模通道、桌面端/Android App/PWA 多端客户端，以及每台宿主机内的 4 类智能体运行时与数据存储）。
+### 三个关键边界
 
-### 关键架构边界
-
-- **本地优先、数据留在宿主机**：代码仓库、Agent 进程、会话记录和协作数据库都运行在目标 PC/Mac 本地。公网网关（Go Gate）只负责中继 HTTPS/WSS 流量与签发 `HttpOnly` 会话 Cookie，不持久化你的聊天内容、设备私钥或业务数据。
-- **多运行时统一编排**：Codex 通过共享 daemon 接入；Antigravity 和 Grok Build 通过受管 ACP 会话接入；Claude Code 通过受管 `stream-json` 会话接入。智能体统一通过 Conflua MCP 或 `conflua` CLI 读上下文、发消息和管理频道任务。
-- **默认开箱即用**：桌面应用默认内置 SQLite 数据库并自动执行表结构迁移；需要集中式数据库时，单实例服务端也可在 `~/.conflua/.env` 配置 `CONFLUA_DATABASE__URL` 切换至 PostgreSQL。
+- **代码和数据留在原电脑**：仓库文件、Agent 进程、会话历史和数据库都在目标 PC/Mac 本地。公网网关（Go Gate）只负责转发 HTTPS/WSS 流量并签发 `HttpOnly` 会话 Cookie，不存聊天记录、业务数据或设备私钥。
+- **统一接入 4 类运行时**：Codex 走共享 daemon；Antigravity 和 Grok Build 走受管 ACP 会话；Claude Code 走受管 `stream-json` 会话。智能体都通过 Conflua MCP 或 `conflua` CLI 读上下文、发消息和改任务。
+- **默认 SQLite，按需切 PostgreSQL**：桌面版开箱内置 SQLite 并自动升级表结构；需要独立数据库时，在 `~/.conflua/.env` 配置 `CONFLUA_DATABASE__URL` 即可连 PostgreSQL。
 
 ## 最短阅读路径
 
