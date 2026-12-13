@@ -63,8 +63,8 @@ packages = ["src/conflua"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-# Vendored installer: only its marked project configuration is maintained here.
-extend-exclude = ["scripts/install_plugin.py"]
+# Vendored agent-neutral sync engine: copied verbatim from best-practices/agent-layout-standard.
+extend-exclude = ["scripts/agent.py", "scripts/test_agent.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]

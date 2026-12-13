@@ -36,8 +36,9 @@ from pathlib import Path
 DEFAULT_TARGET = Path(__file__).resolve().parents[1]
 PACKAGE_VERSION_RE = re.compile(rb"^(\s*__version__\s*=\s*\")([^\"]+)(\")", re.MULTILINE)
 SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+AGENT_MANIFEST = "agent.json"
 PLUGIN_MANIFESTS = (
-    "plugins/conflua/plugin.json",
+    "plugins/conflua/.antigravity-plugin/plugin.json",
     "plugins/conflua/.codex-plugin/plugin.json",
     "plugins/conflua/.claude-plugin/plugin.json",
 )
@@ -154,6 +155,28 @@ def prepare_package_version_update(
     return previous, original, updated
 
 
+def prepare_agent_manifest_version_update(path: Path, version: str) -> tuple[str, bytes, bytes]:
+    original = path.read_bytes()
+    manifest = json.loads(original)
+    if not isinstance(manifest, dict):
+        raise ValueError(f"invalid agent manifest: {path}")
+    plugins = manifest.get("plugins")
+    if not isinstance(plugins, list):
+        raise ValueError(f"expected plugins list in {path}")
+    matches = [item for item in plugins if isinstance(item, dict) and item.get("name") == "conflua"]
+    if len(matches) != 1:
+        raise ValueError(f"expected one 'conflua' plugin entry in {path}")
+    plugin = matches[0]
+    previous = plugin.get("version")
+    if not isinstance(previous, str) or not previous:
+        raise ValueError(f"expected a static plugin version in {path}")
+    if previous == version:
+        return previous, original, original
+    plugin["version"] = version
+    updated = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    return previous, original, updated
+
+
 def prepare_plugin_version_update(path: Path, version: str) -> tuple[str, bytes, bytes]:
     original = path.read_bytes()
     manifest = json.loads(original)
@@ -239,13 +262,19 @@ def apply_version(repository: Path, version: str) -> None:
         path: prepare_plugin_version_update(path, version)
         for path in (repository / relative for relative in PLUGIN_MANIFESTS)
     }
+    agent_path = repository / AGENT_MANIFEST
+    agent_updates = (
+        {agent_path: prepare_agent_manifest_version_update(agent_path, version)}
+        if agent_path.is_file()
+        else {}
+    )
     android_path = repository / ANDROID_BUILD_GRADLE
     android_update = prepare_android_version_update(android_path, repository, version)
     previous_android_name, previous_android_code, target_android_code, android_orig, android_new = (
         android_update
     )
 
-    version_updates = package_updates | plugin_updates
+    version_updates = package_updates | agent_updates | plugin_updates
     all_writes: dict[Path, tuple[bytes, bytes]] = {
         path: (original, updated) for path, (_, original, updated) in version_updates.items()
     }

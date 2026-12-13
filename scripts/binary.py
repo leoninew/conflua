@@ -104,7 +104,8 @@ def validate_package(package: Path, system: str, architecture: str, version: str
         f"{specflow}/template/plan.md",
         f"{specflow}/template/task.md",
         f"{specflow}/template/verification.md",
-        f"resources/{PLUGIN_PATH.as_posix()}/.mcp.json",
+        f"resources/{PLUGIN_PATH.as_posix()}/.claude-plugin/mcp.json",
+        f"resources/{PLUGIN_PATH.as_posix()}/.codex-plugin/mcp.json",
         "conflua/logging.yaml",
         "webview/js/api.js",
     ):
@@ -112,9 +113,10 @@ def validate_package(package: Path, system: str, architecture: str, version: str
             raise FileNotFoundError(f"Incomplete desktop package: {relative}")
 
     resources = runtime / "resources"
-    legacy = resources / PLUGIN_PATH / "mcp_config.json"
-    if legacy.exists() or legacy.is_symlink():
-        raise ValueError(f"Unexpected legacy plugin configuration: {legacy}")
+    for legacy_name in ("mcp_config.json", ".mcp.json", "plugin.json"):
+        legacy = resources / PLUGIN_PATH / legacy_name
+        if legacy.exists() or legacy.is_symlink():
+            raise ValueError(f"Unexpected legacy plugin configuration: {legacy}")
     validate_plugin_versions(resources / PLUGIN_PATH, version)
     validate_plugin_marketplace(resources)
 

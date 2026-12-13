@@ -42,10 +42,10 @@ deps:
 	cd help && $(PNPM) install --frozen-lockfile
 
 install:
-	uv run --locked --no-sync python scripts/install_plugin.py plugin check
+	uv run --locked --no-sync python scripts/agent.py check
 	uv run --locked --no-sync python scripts/install_cli.py $(if $(filter 1 true yes,$(force)),--force,)
 	conflua --version
-	uv run --locked --no-sync python scripts/install_plugin.py plugin apply
+	uv run --locked --no-sync python scripts/agent.py apply
 	@printf "Restart your agent sessions to load the installed MCP and skills.\n"
 
 skill:
@@ -61,7 +61,7 @@ check:
 	cd web && $(PNPM) run $(WEB_FORMAT_SCRIPT)
 
 test:
-	uv run --locked --no-sync pytest tests/unit
+	uv run --locked --no-sync pytest tests/unit scripts/test_agent.py
 	cd web && $(PNPM) run test
 
 web:

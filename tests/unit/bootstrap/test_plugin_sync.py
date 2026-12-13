@@ -68,8 +68,10 @@ def test_missing_codex_plugin_registers_and_installs_with_rendered_paths(
         cli.touch()
     monkeypatch.setattr(sys, "platform", "win32")
     resources = resource_root()
-    config = resources / sync.PLUGIN / ".mcp.json"
-    raw = config.read_bytes()
+    claude_config = resources / sync.PLUGIN / ".claude-plugin" / "mcp.json"
+    codex_config = resources / sync.PLUGIN / ".codex-plugin" / "mcp.json"
+    claude_raw = claude_config.read_bytes()
+    codex_raw = codex_config.read_bytes()
 
     sync._sync_host(host, resources, stage_root, executable)
 
@@ -78,11 +80,20 @@ def test_missing_codex_plugin_registers_and_installs_with_rendered_paths(
         call("plugin", "marketplace", "add", str(stage), "--json"),
         call("plugin", "add", sync.SELECTOR, "--json"),
     ]
-    original = json.loads(raw)
-    original["mcpServers"]["conflua"]["command"] = str(cli if has_cli else executable)
-    assert json.loads((stage / sync.PLUGIN / ".mcp.json").read_bytes()) == original
-    assert config.read_bytes() == raw
+    expected_command = str(cli if has_cli else executable)
+    expected_claude = json.loads(claude_raw)
+    expected_claude["mcpServers"]["conflua"]["command"] = expected_command
+    expected_codex = json.loads(codex_raw)
+    expected_codex["mcpServers"]["conflua"]["command"] = expected_command
+    staged_claude = stage / sync.PLUGIN / ".claude-plugin" / "mcp.json"
+    staged_codex = stage / sync.PLUGIN / ".codex-plugin" / "mcp.json"
+    assert json.loads(staged_claude.read_bytes()) == expected_claude
+    assert json.loads(staged_codex.read_bytes()) == expected_codex
+    assert claude_config.read_bytes() == claude_raw
+    assert codex_config.read_bytes() == codex_raw
     assert not (stage / sync.PLUGIN / "mcp_config.json").exists()
+    assert not (stage / sync.PLUGIN / ".mcp.json").exists()
+    assert not (stage / sync.PLUGIN / "plugin.json").exists()
 
 
 def test_codex_updates_only_owned_marketplace_and_restores_disabled_state_after_failure(

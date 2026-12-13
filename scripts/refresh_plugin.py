@@ -9,18 +9,18 @@ import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from install_plugin import (
+from agent import (
     CLIENTS,
     ClientTarget,
     CommandRunner,
-    PluginConfig,
+    PluginSpec,
     SyncError,
+    _collect_agy_plugin_files,
     configure_logging,
-    configured_release,
     exact_record,
+    load_manifest,
     records,
     select_targets,
-    validate_manifest,
 )
 
 MARKETPLACE_ROOTS = {
@@ -31,13 +31,33 @@ MANIFESTS = {
     "codex": ".codex-plugin/plugin.json",
     "claude": ".claude-plugin/plugin.json",
     "grok": ".claude-plugin/plugin.json",
-    "agy": "plugin.json",
+    "agy": ".antigravity-plugin/plugin.json",
 }
-MCP_FILES = {Path(".mcp.json")}
+MCP_FILES = {
+    Path(".claude-plugin/mcp.json"),
+    Path(".codex-plugin/mcp.json"),
+}
+LEGACY_INSTALLED_FILES = (
+    Path("mcp_config.json"),
+    Path(".mcp.json"),
+    Path("plugin.json"),
+)
+
+
+def validate_manifest(path: Path, expected_name: str, client_name: str) -> None:
+    if not path.is_file():
+        raise SyncError(f"missing {client_name} manifest: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("name") != expected_name:
+        raise SyncError(f"invalid {client_name} manifest name in {path}")
 
 
 def installed_package(
-    config: PluginConfig, target: ClientTarget, runner: CommandRunner, home: Path
+    plugin: PluginSpec,
+    marketplace_name: str,
+    target: ClientTarget,
+    runner: CommandRunner,
+    home: Path,
 ) -> tuple[Path, Path] | None:
     arguments: tuple[str, ...] = ("plugin", "list", "--json")
     if target.name == "codex":
@@ -45,15 +65,14 @@ def installed_package(
             "plugin",
             "list",
             "--marketplace",
-            config.marketplaces["codex"].name,
+            marketplace_name,
             "--json",
         )
     payload = runner.inspect(target, arguments)
-    name = config.plugin_name
+    name = plugin.name
     if target.name in MARKETPLACE_ROOTS:
-        market = config.marketplaces[target.name].name
-        root = home / MARKETPLACE_ROOTS[target.name] / market / name
-        selector = f"{name}@{market}"
+        root = home / MARKETPLACE_ROOTS[target.name] / marketplace_name / name
+        selector = f"{name}@{marketplace_name}"
         if target.name == "codex":
             record = exact_record(records(payload, "installed"), "pluginId", selector)
             if record is None:
@@ -127,10 +146,14 @@ def refresh(source: Path, destination: Path, files: list[Path], *, dry_run: bool
         if content != previous:
             updates.append((target, content))
 
-    legacy = destination / "mcp_config.json"
-    remove_legacy = destination != source and (legacy.exists() or legacy.is_symlink())
-    if remove_legacy and (legacy.resolve() != legacy or not legacy.is_file()):
-        raise SyncError(f"Expected a regular installed plugin file: {legacy}")
+    legacy_removals: list[Path] = []
+    if destination != source:
+        for legacy_rel in LEGACY_INSTALLED_FILES:
+            legacy = destination / legacy_rel
+            if legacy.exists() or legacy.is_symlink():
+                if legacy.resolve() != legacy or not legacy.is_file():
+                    raise SyncError(f"Expected a regular installed plugin file: {legacy}")
+                legacy_removals.append(legacy)
     if not dry_run:
         for target, content in updates:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -141,9 +164,9 @@ def refresh(source: Path, destination: Path, files: list[Path], *, dry_run: bool
                 staged.replace(target)
             finally:
                 staged.unlink(missing_ok=True)
-        if remove_legacy:
+        for legacy in legacy_removals:
             legacy.unlink()
-    return len(updates) + int(remove_legacy)
+    return len(updates) + len(legacy_removals)
 
 
 def main() -> int:
@@ -152,26 +175,35 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="List changes without writing files")
     args = parser.parse_args()
 
-    config = configured_release().plugins[0]
-    source = config.package.resolve(strict=True)
+    manifest_data = load_manifest(Path(__file__).resolve().parent.parent)
+    if not manifest_data.plugins or manifest_data.marketplace is None:
+        raise SyncError("agent.json does not declare a Conflua plugin")
+    plugin = manifest_data.plugins[0]
+    marketplace_name = manifest_data.marketplace.name
+    source = plugin.package.resolve(strict=True)
     files = package_files(source)
     home = Path.home().resolve()
-    runner = CommandRunner(config.root)
-    targets, _ = select_targets(config, CLIENTS, False, False)
+    runner = CommandRunner(plugin.root)
+    targets, _ = select_targets(CLIENTS, explicit=False, strict=False, asset_label="plugin")
     found = False
     failed = False
     for target in targets:
         try:
-            installed = installed_package(config, target, runner, home)
+            installed = installed_package(plugin, marketplace_name, target, runner, home)
             if installed is None:
                 logging.info("%s: Conflua plugin is not installed", target.name)
                 continue
             destination = checked_package(*installed, source)
             found = True
             manifest = MANIFESTS[target.name]
-            validate_manifest(source / manifest, config.plugin_name, target.name)
-            validate_manifest(destination / manifest, config.plugin_name, target.name)
-            count = refresh(source, destination, files, dry_run=args.dry_run)
+            validate_manifest(source / manifest, plugin.name, target.name)
+            validate_manifest(destination / manifest, plugin.name, target.name)
+            target_files = (
+                [Path(*rel.split("/")) for rel in sorted(_collect_agy_plugin_files(source))]
+                if target.name == "agy"
+                else files
+            )
+            count = refresh(source, destination, target_files, dry_run=args.dry_run)
             action = "would update" if args.dry_run else "updated"
             logging.info("%s: %s %d file(s) in %s", target.name, action, count, destination)
         except (OSError, ValueError, KeyError, TypeError, SyncError) as error:

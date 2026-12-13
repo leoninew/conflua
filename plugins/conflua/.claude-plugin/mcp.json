@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "conflua": {
+      "command": "conflua",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

@@ -57,7 +57,11 @@ def test_package_target_rejects_unsupported_platforms(
 
 
 def create_plugin_manifests(plugin: Path, version: str) -> None:
-    for relative in ("plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json"):
+    for relative in (
+        ".antigravity-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".claude-plugin/plugin.json",
+    ):
         manifest = plugin / relative
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text(json.dumps({"name": "conflua", "version": version}), encoding="utf-8")
@@ -84,7 +88,8 @@ def create_package(root: Path, system: str, version: str = "0.48.2") -> Path:
         "resources/web/dist/conflua.png",
         "resources/alembic.ini",
         "resources/migrations/sqlite/env.py",
-        "resources/plugins/conflua/.mcp.json",
+        "resources/plugins/conflua/.claude-plugin/mcp.json",
+        "resources/plugins/conflua/.codex-plugin/mcp.json",
         "conflua/logging.yaml",
         "webview/js/api.js",
     ):
@@ -201,10 +206,13 @@ def test_validate_package_rejects_wrong_subsystem(
         binary.validate_package(package, "windows", "x64", "0.48.2")
 
 
-def test_validate_package_rejects_legacy_mcp(binary: ModuleType, tmp_path: Path) -> None:
+@pytest.mark.parametrize("legacy_name", ["mcp_config.json", ".mcp.json", "plugin.json"])
+def test_validate_package_rejects_legacy_mcp(
+    binary: ModuleType, tmp_path: Path, legacy_name: str
+) -> None:
     package = create_package(tmp_path, "windows")
-    (package / "_internal/resources/plugins/conflua/mcp_config.json").touch()
-    with pytest.raises(ValueError, match="mcp_config.json"):
+    (package / "_internal/resources/plugins/conflua" / legacy_name).touch()
+    with pytest.raises(ValueError, match=legacy_name.replace(".", r"\.")):
         binary.validate_package(package, "windows", "x64", "0.48.2")
 
 
@@ -239,7 +247,8 @@ def test_validate_package_rejects_missing_resources(binary: ModuleType, tmp_path
 @pytest.mark.parametrize(
     "relative",
     [
-        "plugins/conflua/.mcp.json",
+        "plugins/conflua/.claude-plugin/mcp.json",
+        "plugins/conflua/.codex-plugin/mcp.json",
         "plugins/conflua/skills/conflua/SKILL.md",
         "plugins/conflua/skills/lead/SKILL.md",
         "plugins/conflua/skills/lead/references/role-staffing.md",
@@ -249,7 +258,7 @@ def test_validate_package_rejects_missing_resources(binary: ModuleType, tmp_path
         "plugins/conflua/skills/specflow/references/task-coordination.md",
         "plugins/conflua/skills/specflow/scripts/create_document.py",
         "plugins/conflua/skills/specflow/template/handoff.md",
-        "plugins/conflua/plugin.json",
+        "plugins/conflua/.antigravity-plugin/plugin.json",
         "plugins/conflua/.codex-plugin/plugin.json",
         "plugins/conflua/.claude-plugin/plugin.json",
         ".agents/plugins/marketplace.json",
@@ -293,7 +302,8 @@ def test_validate_package_rejects_stale_plugin_version(binary: ModuleType, tmp_p
 
 
 @pytest.mark.parametrize(
-    "relative", ["plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json"]
+    "relative",
+    [".antigravity-plugin/plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json"],
 )
 def test_project_version_requires_each_plugin_manifest_to_match(
     binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch, relative: str

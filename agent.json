@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "marketplace": {
+    "name": "conflua-local",
+    "displayName": "Conflua",
+    "description": "Local marketplace for the Conflua collaboration plugin.",
+    "owner": "Conflua contributors"
+  },
+  "plugins": [
+    {
+      "name": "conflua",
+      "path": "./plugins/conflua",
+      "version": "0.170.0",
+      "description": "Coordinate work through Conflua channels, lead multi-role delivery, and use SpecFlow to plan, hand off, and verify changes.",
+      "author": {
+        "name": "Conflua contributors"
+      },
+      "category": "Developer Tools",
+      "codexInterface": {
+        "displayName": "Conflua",
+        "shortDescription": "Coordinate work and communicate through Conflua."
+      },
+      "mcpServers": {
+        "conflua": {
+          "command": "conflua",
+          "args": [
+            "mcp"
+          ],
+          "overrides": {
+            "codex": {
+              "env_vars": [
+                "CONFLUA_URL",
+                "CONFLUA_HTTP_TIMEOUT"
+              ]
+            },
+            "agy": null
+          }
+        }
+      }
+    }
+  ],
+  "skills": [],
+  "mcpServers": {}
+}

@@ -22,7 +22,12 @@ def version_files(tmp_path: Path) -> dict[Path, bytes]:
     files = {
         tmp_path / "pyproject.toml": b'[project]\nname = "conflua"\ndynamic = ["version"]\n',
         tmp_path / "src/conflua/__init__.py": b'__version__ = "0.48.2"\n',
-        tmp_path / "plugins/conflua/plugin.json": b'{"name":"conflua","version":"0.48.2"}\n',
+        tmp_path / "agent.json": (
+            b'{"schemaVersion":1,"plugins":[{"name":"conflua","version":"0.48.2"}]}\n'
+        ),
+        tmp_path / "plugins/conflua/.antigravity-plugin/plugin.json": (
+            b'{"name":"conflua","version":"0.48.2"}\n'
+        ),
         tmp_path / "plugins/conflua/.codex-plugin/plugin.json": (
             b'{"name":"conflua","version":"0.48.2","skills":"./skills/"}\n'
         ),
@@ -80,7 +85,11 @@ def test_apply_updates_package_plugin_and_android_versions_without_touching_pypr
     version_calc.apply_version(tmp_path, "0.48.3")
 
     for path, original in version_files.items():
-        if path.suffix == ".json":
+        if path.name == "agent.json":
+            expected_agent = json.loads(original)
+            expected_agent["plugins"][0]["version"] = "0.48.3"
+            assert json.loads(path.read_bytes()) == expected_agent
+        elif path.suffix == ".json":
             assert json.loads(path.read_bytes()) == json.loads(original) | {"version": "0.48.3"}
         elif path.name == "__init__.py":
             assert path.read_bytes() == original.replace(b"0.48.2", b"0.48.3")

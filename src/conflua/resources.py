@@ -6,8 +6,20 @@ CONFLUA_MARKETPLACE = "conflua-local"
 CONFLUA_PLUGIN_DIR = Path("plugins/conflua")
 CONFLUA_MARKETPLACE_FILE = Path(".agents/plugins/marketplace.json")
 CLAUDE_MARKETPLACE_FILE = Path(".claude-plugin/marketplace.json")
+AGY_PLUGIN_MANIFEST = ".antigravity-plugin/plugin.json"
+CODEX_PLUGIN_MANIFEST = ".codex-plugin/plugin.json"
 CLAUDE_PLUGIN_MANIFEST = ".claude-plugin/plugin.json"
-CONFLUA_PLUGIN_MANIFESTS = ("plugin.json", ".codex-plugin/plugin.json", CLAUDE_PLUGIN_MANIFEST)
+CLAUDE_PLUGIN_MCP = ".claude-plugin/mcp.json"
+CODEX_PLUGIN_MCP = ".codex-plugin/mcp.json"
+CONFLUA_PLUGIN_MANIFESTS = (
+    AGY_PLUGIN_MANIFEST,
+    CODEX_PLUGIN_MANIFEST,
+    CLAUDE_PLUGIN_MANIFEST,
+)
+CONFLUA_PLUGIN_MCP_FILES = (
+    CLAUDE_PLUGIN_MCP,
+    CODEX_PLUGIN_MCP,
+)
 
 
 def resource_root() -> Path:
