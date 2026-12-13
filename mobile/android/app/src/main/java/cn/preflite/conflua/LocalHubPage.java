@@ -63,6 +63,7 @@ final class LocalHubPage extends WebView {
     private final Supplier<Map<String, String>> endpointStatusesSupplier;
     private final Runnable onReadyCallback;
 
+    private long visualStateRequestId = 1L;
     private boolean pageReady;
     private String currentView;
     private boolean canReturn;
@@ -72,6 +73,7 @@ final class LocalHubPage extends WebView {
     LocalHubPage(
         Context context,
         ServerProfiles profiles,
+        int surfaceColor,
         String initialView,
         boolean initialCanReturn,
         Notice initialNotice,
@@ -83,6 +85,7 @@ final class LocalHubPage extends WebView {
         BiConsumer<String, Uri> action
     ) {
         super(context);
+        setBackgroundColor(surfaceColor);
         this.profiles = profiles;
         this.currentView = normalizeView(initialView);
         this.canReturn = initialCanReturn;
@@ -102,10 +105,10 @@ final class LocalHubPage extends WebView {
             public void onPageFinished(WebView view, String url) {
                 if (PAGE_URL.equals(url)) {
                     pageReady = true;
-                    view.evaluateJavascript("window.showHub(" + buildCurrentPayload() + ")", null);
-                    if (LocalHubPage.this.onReadyCallback != null) {
-                        LocalHubPage.this.onReadyCallback.run();
-                    }
+                    view.evaluateJavascript(
+                        "window.showHub(" + buildCurrentPayload() + ")",
+                        ignored -> notifyAfterNextPaint(LocalHubPage.this.onReadyCallback)
+                    );
                 }
             }
 
@@ -132,14 +135,38 @@ final class LocalHubPage extends WebView {
         return currentNotice;
     }
 
+    boolean isPageReady() {
+        return pageReady;
+    }
+
     void showHub(String view, boolean canReturn, Notice notice) {
+        showHub(view, canReturn, notice, null);
+    }
+
+    void showHub(String view, boolean canReturn, Notice notice, Runnable onPainted) {
         this.currentView = normalizeView(view);
         this.canReturn = canReturn;
         this.currentNotice = notice;
         if (!pageReady) {
             return;
         }
-        evaluateJavascript("window.showHub(" + buildCurrentPayload() + ")", null);
+        evaluateJavascript(
+            "window.showHub(" + buildCurrentPayload() + ")",
+            ignored -> notifyAfterNextPaint(onPainted)
+        );
+    }
+
+    private void notifyAfterNextPaint(Runnable callback) {
+        if (callback == null) {
+            return;
+        }
+        long requestId = visualStateRequestId++;
+        postVisualStateCallback(requestId, new VisualStateCallback() {
+            @Override
+            public void onComplete(long completedId) {
+                postOnAnimation(callback);
+            }
+        });
     }
 
     void showProfiles(ServerProfiles profiles) {

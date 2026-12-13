@@ -430,6 +430,12 @@
         background: var(--selection-bg);
       }
 
+      .device-card.is-device-group {
+        display: grid;
+        gap: 4px;
+        padding: 8px 8px 8px 10px;
+      }
+
       .device-card.is-menu-open {
         z-index: 15;
       }
@@ -446,16 +452,23 @@
         border-radius: var(--radius-sm);
         background: transparent;
         text-align: left;
+        transition: opacity 120ms ease;
+      }
+
+      .device-select.is-offline,
+      .device-endpoint-select.is-offline {
+        opacity: 0.62;
       }
 
       .device-icon {
         flex: none;
-        width: 18px;
-        height: 18px;
+        width: 16px;
+        height: 16px;
         color: var(--muted);
       }
 
-      .device-card.is-active .device-icon {
+      .device-card.is-active .device-icon,
+      .device-endpoint-row.is-active .device-endpoint-icon {
         color: var(--primary);
       }
 
@@ -480,11 +493,13 @@
         text-overflow: ellipsis;
         white-space: nowrap;
         font-size: 14px;
+        line-height: 1.35;
         font-weight: 400;
       }
 
       .device-card.is-active .device-name {
         color: var(--primary);
+        font-weight: 500;
       }
 
       .device-subtitle {
@@ -498,6 +513,11 @@
         color: var(--muted);
       }
 
+      .device-card.is-active .device-subtitle {
+        color: var(--primary);
+        opacity: 0.8;
+      }
+
       .device-status {
         flex: none;
         font-size: 12px;
@@ -506,17 +526,118 @@
         white-space: nowrap;
       }
 
-      .live-status {
+      .device-group-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        min-height: 32px;
+        padding-left: 2px;
+      }
+
+      .device-group-title {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .device-endpoints {
+        display: grid;
+        gap: 3px;
+        margin-left: 10px;
+        padding-left: 12px;
+        border-left: 1px solid var(--border);
+      }
+
+      .device-endpoint-row {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        padding: 2px 0 2px 6px;
+        border-radius: var(--radius-sm);
+      }
+
+      .device-endpoint-row.is-active {
+        background: var(--selection-bg);
+      }
+
+      .device-endpoint-row.is-menu-open {
+        z-index: 16;
+      }
+
+      .device-endpoint-select {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 40px;
+        padding: 4px 2px;
+        border: 0;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--fg);
+        text-align: left;
+        transition: opacity 120ms ease;
+      }
+
+      .device-endpoint-icon {
         flex: none;
-        font-size: 12px;
-        font-weight: 400;
-        line-height: 1.3;
-        white-space: nowrap;
+        width: 15px;
+        height: 15px;
         color: var(--muted);
       }
 
-      .live-status.is-online {
-        color: var(--ok);
+      .device-endpoint-address {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 12px;
+        line-height: 1.35;
+        font-weight: 400;
+      }
+
+      .device-endpoint-row.is-active .device-endpoint-address {
+        color: var(--primary);
+        font-weight: 500;
+      }
+
+      .status-dot {
+        flex: none;
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+      }
+
+      .status-dot.is-online {
+        background: var(--ok);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 20%, transparent);
+      }
+
+      .status-dot.is-offline {
+        border: 1.5px solid color-mix(in srgb, var(--muted) 65%, transparent);
+        background: transparent;
+      }
+
+      .status-dot.is-checking {
+        background: color-mix(in srgb, var(--muted) 55%, transparent);
+        animation: status-dot-pulse 1.1s ease-in-out infinite;
+      }
+
+      @keyframes status-dot-pulse {
+        0%,
+        100% {
+          opacity: 0.35;
+        }
+        50% {
+          opacity: 1;
+        }
       }
 
       .device-main {
@@ -1081,6 +1202,57 @@
         flex-wrap: wrap;
         justify-content: flex-end;
         gap: 8px;
+      }
+
+      @keyframes hub-view-enter {
+        from {
+          opacity: 0;
+          transform: translateY(6px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+
+      @keyframes modal-backdrop-enter {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+
+      @keyframes modal-card-enter {
+        from {
+          opacity: 0;
+          transform: translateY(8px) scale(0.985);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
+      }
+
+      .content.view-entering {
+        animation: hub-view-enter 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+      }
+
+      .modal-backdrop:not(.hidden) {
+        animation: modal-backdrop-enter 140ms ease-out both;
+      }
+
+      .modal-backdrop:not(.hidden) .modal-card {
+        animation: modal-card-enter 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .content.view-entering,
+        .modal-backdrop:not(.hidden),
+        .modal-backdrop:not(.hidden) .modal-card {
+          animation: none;
+        }
       }
     </style>
   </head>
@@ -2054,10 +2226,26 @@
           $("btn-open-settings").title = gearLabel;
         }
 
+        let lastRenderedView = null;
+
         function renderViewsVisibility() {
           const inSettings = state.view === "settings";
-          $("view-connections").classList.toggle("hidden", inSettings);
-          $("view-settings").classList.toggle("hidden", !inSettings);
+          const connectionsEl = $("view-connections");
+          const settingsEl = $("view-settings");
+          const changed = lastRenderedView !== null && lastRenderedView !== state.view;
+          lastRenderedView = state.view;
+
+          connectionsEl.classList.toggle("hidden", inSettings);
+          settingsEl.classList.toggle("hidden", !inSettings);
+          connectionsEl.classList.remove("view-entering");
+          settingsEl.classList.remove("view-entering");
+
+          if (changed) {
+            const targetEl = inSettings ? settingsEl : connectionsEl;
+            void targetEl.offsetWidth;
+            targetEl.classList.add("view-entering");
+            window.scrollTo(0, 0);
+          }
         }
 
         function resolveNoticeDeviceName(notice) {
@@ -2183,19 +2371,68 @@
           sendAction("/connect-endpoint", { id: device.id, endpointId: endpoint.id });
         }
 
+        function createLanIcon() {
+          return createSvg([
+            "M16 16h6v6h-6z",
+            "M2 16h6v6H2z",
+            "M9 2h6v6H9z",
+            "M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3",
+            "M12 12V8",
+          ]);
+        }
+
+        function createGlobeIcon() {
+          return createSvg([
+            "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z",
+            "M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20",
+            "M2 12h20",
+          ]);
+        }
+
+        function createMonitorCloudIcon() {
+          return createSvg([
+            "M4 5h16v11H4z",
+            "M8 20h8",
+            "M12 16v4",
+            "M9.2 12.5h5.8a1.8 1.8 0 0 0 .2-3.6A2.6 2.6 0 0 0 10.1 8a2 2 0 0 0-.9 4.5z",
+          ]);
+        }
+
+        function formatCompactOrigin(raw) {
+          return String(raw || "")
+            .trim()
+            .replace(/[?#].*$/, "")
+            .replace(/\/+$/, "")
+            .replace(/^https?:\/\//i, "");
+        }
+
+        function createStatusDot(liveStatus) {
+          const dot = document.createElement("span");
+          dot.className = "status-dot is-" + liveStatus;
+          const label =
+            liveStatus === "online"
+              ? t("statusOnline")
+              : liveStatus === "offline"
+                ? t("statusOffline")
+                : t("statusChecking");
+          dot.title = label;
+          dot.setAttribute("aria-label", label);
+          return dot;
+        }
+
         function renderDeviceList() {
           const container = $("device-list");
           container.textContent = "";
-          const rows = [];
+          const groups = [];
           for (const device of state.devices) {
             const sortedEndpoints = [...(device.endpoints || [])].sort(
               (a, b) => (a.mode === "lan" ? 0 : 1) - (b.mode === "lan" ? 0 : 1),
             );
-            for (const endpoint of sortedEndpoints) {
-              rows.push({ device, endpoint, endpointCount: sortedEndpoints.length });
+            if (sortedEndpoints.length) {
+              groups.push({ device, endpoints: sortedEndpoints });
             }
           }
-          if (!rows.length) {
+          if (!groups.length) {
             const empty = document.createElement("p");
             empty.className = "empty-state";
             empty.textContent = t("emptyDevices");
@@ -2203,16 +2440,39 @@
             return;
           }
           const query = (state.searchQuery || "").trim().toLowerCase();
-          const visibleRows = query
-            ? rows.filter(({ device, endpoint }) => {
-                const cleanOrigin = (endpoint.origin || "").replace(/[?#].*$/, "").replace(/\/+$/, "");
-                const modeText = endpoint.mode === "lan" ? t("lanTag") : t("publicTag");
-                return [device.label, cleanOrigin, modeText, endpoint.serverDeviceId]
-                  .filter(Boolean)
-                  .some((part) => String(part).toLowerCase().includes(query));
-              })
-            : rows;
-          if (!visibleRows.length) {
+          const visibleGroups = [];
+          for (const group of groups) {
+            if (!query) {
+              visibleGroups.push({
+                device: group.device,
+                endpoints: group.endpoints,
+                totalEndpoints: group.endpoints.length,
+              });
+              continue;
+            }
+            const labelMatch = String(group.device.label || "")
+              .toLowerCase()
+              .includes(query);
+            const matchedEndpoints = labelMatch
+              ? group.endpoints
+              : group.endpoints.filter((endpoint) => {
+                  const cleanOrigin = (endpoint.origin || "")
+                    .replace(/[?#].*$/, "")
+                    .replace(/\/+$/, "");
+                  const modeText = endpoint.mode === "lan" ? t("lanTag") : t("publicTag");
+                  return [cleanOrigin, modeText, endpoint.serverDeviceId]
+                    .filter(Boolean)
+                    .some((part) => String(part).toLowerCase().includes(query));
+                });
+            if (matchedEndpoints.length) {
+              visibleGroups.push({
+                device: group.device,
+                endpoints: matchedEndpoints,
+                totalEndpoints: group.endpoints.length,
+              });
+            }
+          }
+          if (!visibleGroups.length) {
             const empty = document.createElement("p");
             empty.className = "empty-state";
             empty.setAttribute("role", "status");
@@ -2220,130 +2480,293 @@
             container.appendChild(empty);
             return;
           }
-          for (const row of visibleRows) {
-            const { device, endpoint, endpointCount } = row;
-            const rowKey = device.id + ":" + endpoint.id;
-            const active =
-              device.id === state.activeDeviceId && endpoint.id === state.activeEndpointId;
-            const switching = state.switchingEndpointId
-              ? state.switchingEndpointId === endpoint.id
-              : state.switchingId === device.id && active;
-            const busyAny = state.switchingId !== null;
-            const menuOpen = state.openMenuId === rowKey;
+
+          const busyAny = state.switchingId !== null;
+          for (const group of visibleGroups) {
+            const { device, endpoints, totalEndpoints } = group;
+            if (endpoints.length === 1) {
+              const endpoint = endpoints[0];
+              const rowKey = device.id + ":" + endpoint.id;
+              const active =
+                device.id === state.activeDeviceId && endpoint.id === state.activeEndpointId;
+              const switching = state.switchingEndpointId
+                ? state.switchingEndpointId === endpoint.id
+                : state.switchingId === device.id && active;
+              const menuOpen = state.openMenuId === rowKey;
+              const liveStatus = state.endpointStatuses[endpoint.id];
+              const card = document.createElement("div");
+              card.className =
+                "device-card" + (active ? " is-active" : "") + (menuOpen ? " is-menu-open" : "");
+              card.setAttribute("role", "listitem");
+
+              const main = document.createElement("div");
+              main.className = "device-main";
+
+              const select = document.createElement("button");
+              select.type = "button";
+              select.className =
+                "device-select" + (!active && liveStatus === "offline" ? " is-offline" : "");
+              select.disabled = busyAny;
+              select.title =
+                endpoint.mode === "gate" && endpoint.serverDeviceId
+                  ? endpoint.origin + " · " + endpoint.serverDeviceId
+                  : endpoint.origin;
+              if (active) select.setAttribute("aria-current", "true");
+              select.addEventListener("click", () => {
+                connectEndpointAction(device, endpoint);
+              });
+
+              const icon = endpoint.mode === "lan" ? createLanIcon() : createGlobeIcon();
+              icon.classList.add("device-icon");
+
+              const meta = document.createElement("div");
+              meta.className = "device-meta";
+              const nameRow = document.createElement("div");
+              nameRow.className = "device-name-row";
+
+              const name = document.createElement("span");
+              name.className = "device-name";
+              name.textContent = device.label;
+              nameRow.appendChild(name);
+
+              if (switching) {
+                const status = document.createElement("span");
+                status.className = "device-status";
+                status.textContent = t("connecting");
+                nameRow.appendChild(status);
+              }
+
+              const compactOrigin = formatCompactOrigin(endpoint.origin);
+              const subtitle = document.createElement("span");
+              subtitle.className = "device-subtitle";
+              subtitle.textContent = compactOrigin;
+
+              meta.appendChild(nameRow);
+              if (compactOrigin) meta.appendChild(subtitle);
+              select.appendChild(icon);
+              select.appendChild(meta);
+              main.appendChild(select);
+              card.appendChild(main);
+
+              if (
+                !switching &&
+                (liveStatus === "online" || liveStatus === "offline" || liveStatus === "checking")
+              ) {
+                card.appendChild(createStatusDot(liveStatus));
+              }
+
+              const wrap = document.createElement("div");
+              wrap.className = "row-menu-wrap";
+              const more = document.createElement("button");
+              more.type = "button";
+              more.className = "row-more-btn";
+              more.disabled = busyAny;
+              more.setAttribute("aria-label", t("moreActions") + device.label);
+              more.setAttribute("aria-haspopup", "menu");
+              more.setAttribute("aria-expanded", menuOpen ? "true" : "false");
+              more.appendChild(createMoreIcon());
+              more.addEventListener("click", (event) => {
+                event.stopPropagation();
+                state.openMenuId = menuOpen ? null : rowKey;
+                renderDeviceList();
+              });
+              wrap.appendChild(more);
+
+              if (menuOpen) {
+                const menu = document.createElement("div");
+                menu.className = "row-menu";
+                menu.setAttribute("role", "menu");
+                menu.addEventListener("click", (event) => event.stopPropagation());
+                menu.appendChild(
+                  menuItem(t("refresh"), () => {
+                    state.openMenuId = null;
+                    if (!active || state.notice || !state.canReturn) {
+                      state.endpointStatuses[endpoint.id] = "checking";
+                    }
+                    renderDeviceList();
+                    sendAction("/refresh", { id: device.id, endpointId: endpoint.id });
+                  }),
+                );
+                menu.appendChild(menuItem(t("rename"), () => openRenameModal(device)));
+                const removeTargetEndpoint = totalEndpoints > 1 ? endpoint : null;
+                const deleteItem = menuItem(
+                  t("delete"),
+                  () => openDeleteModal(device, removeTargetEndpoint, endpoint.origin),
+                  true,
+                  active,
+                );
+                deleteItem.title = active ? t("activeCannotDelete") : t("delete");
+                menu.appendChild(deleteItem);
+                wrap.appendChild(menu);
+              }
+
+              card.appendChild(wrap);
+              container.appendChild(card);
+              continue;
+            }
+
+            const groupMenuKey = "device:" + device.id;
+            const groupMenuOpen = state.openMenuId === groupMenuKey;
+            const anyEndpointMenuOpen = endpoints.some(
+              (ep) => state.openMenuId === device.id + ":" + ep.id,
+            );
             const card = document.createElement("div");
-            card.className = "device-card" + (active ? " is-active" : "") + (menuOpen ? " is-menu-open" : "");
+            card.className =
+              "device-card is-device-group" +
+              (groupMenuOpen || anyEndpointMenuOpen ? " is-menu-open" : "");
             card.setAttribute("role", "listitem");
 
-            const main = document.createElement("div");
-            main.className = "device-main";
+            const header = document.createElement("div");
+            header.className = "device-group-header";
 
-            const select = document.createElement("button");
-            select.type = "button";
-            select.className = "device-select";
-            select.disabled = busyAny;
-            select.title =
-              endpoint.mode === "gate" && endpoint.serverDeviceId
-                ? endpoint.origin + " · " + endpoint.serverDeviceId
-                : endpoint.origin;
-            if (active) select.setAttribute("aria-current", "true");
-            select.addEventListener("click", () => {
-              connectEndpointAction(device, endpoint);
-            });
+            const titleWrap = document.createElement("div");
+            titleWrap.className = "device-group-title";
+            const groupIcon = createMonitorCloudIcon();
+            groupIcon.classList.add("device-icon");
+            const groupName = document.createElement("span");
+            groupName.className = "device-name";
+            groupName.textContent = device.label;
+            titleWrap.appendChild(groupIcon);
+            titleWrap.appendChild(groupName);
+            header.appendChild(titleWrap);
 
-            const icon = createSvg(["M4 6h16v10H4z", "M8 20h8", "M12 16v4"]);
-            icon.classList.add("device-icon");
-
-            const meta = document.createElement("div");
-            meta.className = "device-meta";
-            const nameRow = document.createElement("div");
-            nameRow.className = "device-name-row";
-
-            const name = document.createElement("span");
-            name.className = "device-name";
-            name.textContent = device.label;
-            nameRow.appendChild(name);
-
-            if (switching) {
-              const status = document.createElement("span");
-              status.className = "device-status";
-              status.textContent = t("connecting");
-              nameRow.appendChild(status);
-            }
-
-            const cleanOrigin = (endpoint.origin || "").replace(/[?#].*$/, "").replace(/\/+$/, "");
-            const subtitle = document.createElement("span");
-            subtitle.className = "device-subtitle";
-            const modeText = endpoint.mode === "lan" ? t("lanTag") : t("publicTag");
-            subtitle.textContent = cleanOrigin ? modeText + " " + cleanOrigin : modeText;
-
-            meta.appendChild(nameRow);
-            meta.appendChild(subtitle);
-            select.appendChild(icon);
-            select.appendChild(meta);
-            main.appendChild(select);
-
-            const liveStatus = state.endpointStatuses[endpoint.id];
-            if (!switching && (liveStatus === "online" || liveStatus === "offline" || liveStatus === "checking")) {
-              const statusEl = document.createElement("span");
-              statusEl.className = "live-status is-" + liveStatus;
-              statusEl.textContent =
-                liveStatus === "online"
-                  ? t("statusOnline")
-                  : liveStatus === "offline"
-                    ? t("statusOffline")
-                    : t("statusChecking");
-              card.appendChild(main);
-              card.appendChild(statusEl);
-            } else {
-              card.appendChild(main);
-            }
-
-            const wrap = document.createElement("div");
-            wrap.className = "row-menu-wrap";
-            const more = document.createElement("button");
-            more.type = "button";
-            more.className = "row-more-btn";
-            more.disabled = busyAny;
-            more.setAttribute("aria-label", t("moreActions") + device.label);
-            more.setAttribute("aria-haspopup", "menu");
-            more.setAttribute("aria-expanded", menuOpen ? "true" : "false");
-            more.appendChild(createMoreIcon());
-            more.addEventListener("click", (event) => {
+            const groupWrap = document.createElement("div");
+            groupWrap.className = "row-menu-wrap";
+            const groupMore = document.createElement("button");
+            groupMore.type = "button";
+            groupMore.className = "row-more-btn";
+            groupMore.disabled = busyAny;
+            groupMore.setAttribute("aria-label", t("moreActions") + device.label);
+            groupMore.setAttribute("aria-haspopup", "menu");
+            groupMore.setAttribute("aria-expanded", groupMenuOpen ? "true" : "false");
+            groupMore.appendChild(createMoreIcon());
+            groupMore.addEventListener("click", (event) => {
               event.stopPropagation();
-              state.openMenuId = menuOpen ? null : rowKey;
+              state.openMenuId = groupMenuOpen ? null : groupMenuKey;
               renderDeviceList();
             });
-            wrap.appendChild(more);
+            groupWrap.appendChild(groupMore);
 
-            if (menuOpen) {
+            if (groupMenuOpen) {
               const menu = document.createElement("div");
               menu.className = "row-menu";
               menu.setAttribute("role", "menu");
               menu.addEventListener("click", (event) => event.stopPropagation());
-              menu.appendChild(
-                menuItem(t("refresh"), () => {
-                  state.openMenuId = null;
-                  if (!active || state.notice || !state.canReturn) {
-                    state.endpointStatuses[endpoint.id] = "checking";
-                  }
-                  renderDeviceList();
-                  sendAction("/refresh", { id: device.id, endpointId: endpoint.id });
-                }),
-              );
               menu.appendChild(menuItem(t("rename"), () => openRenameModal(device)));
-              const removeTargetEndpoint = endpointCount > 1 ? endpoint : null;
-              const deleteItem = menuItem(
-                t("delete"),
-                () => openDeleteModal(device, removeTargetEndpoint, endpoint.origin),
-                true,
-                active,
+              groupWrap.appendChild(menu);
+            }
+            header.appendChild(groupWrap);
+            card.appendChild(header);
+
+            const epList = document.createElement("div");
+            epList.className = "device-endpoints";
+
+            for (const endpoint of endpoints) {
+              const rowKey = device.id + ":" + endpoint.id;
+              const active =
+                device.id === state.activeDeviceId && endpoint.id === state.activeEndpointId;
+              const switching = state.switchingEndpointId
+                ? state.switchingEndpointId === endpoint.id
+                : state.switchingId === device.id && active;
+              const menuOpen = state.openMenuId === rowKey;
+              const liveStatus = state.endpointStatuses[endpoint.id];
+
+              const epRow = document.createElement("div");
+              epRow.className =
+                "device-endpoint-row" +
+                (active ? " is-active" : "") +
+                (menuOpen ? " is-menu-open" : "");
+
+              const epSelect = document.createElement("button");
+              epSelect.type = "button";
+              epSelect.className =
+                "device-endpoint-select" + (!active && liveStatus === "offline" ? " is-offline" : "");
+              epSelect.disabled = busyAny;
+              epSelect.title =
+                endpoint.mode === "gate" && endpoint.serverDeviceId
+                  ? endpoint.origin + " · " + endpoint.serverDeviceId
+                  : endpoint.origin;
+              if (active) epSelect.setAttribute("aria-current", "true");
+              epSelect.addEventListener("click", () => {
+                connectEndpointAction(device, endpoint);
+              });
+
+              const epIcon = endpoint.mode === "lan" ? createLanIcon() : createGlobeIcon();
+              epIcon.classList.add("device-endpoint-icon");
+
+              const epAddr = document.createElement("span");
+              epAddr.className = "device-endpoint-address";
+              epAddr.textContent = formatCompactOrigin(endpoint.origin);
+
+              epSelect.appendChild(epIcon);
+              epSelect.appendChild(epAddr);
+
+              if (switching) {
+                const status = document.createElement("span");
+                status.className = "device-status";
+                status.textContent = t("connecting");
+                epSelect.appendChild(status);
+              }
+              epRow.appendChild(epSelect);
+
+              if (
+                !switching &&
+                (liveStatus === "online" || liveStatus === "offline" || liveStatus === "checking")
+              ) {
+                epRow.appendChild(createStatusDot(liveStatus));
+              }
+
+              const wrap = document.createElement("div");
+              wrap.className = "row-menu-wrap";
+              const more = document.createElement("button");
+              more.type = "button";
+              more.className = "row-more-btn";
+              more.disabled = busyAny;
+              more.setAttribute(
+                "aria-label",
+                t("moreActions") + device.label + " " + formatCompactOrigin(endpoint.origin),
               );
-              deleteItem.title = active ? t("activeCannotDelete") : t("delete");
-              menu.appendChild(deleteItem);
-              wrap.appendChild(menu);
+              more.setAttribute("aria-haspopup", "menu");
+              more.setAttribute("aria-expanded", menuOpen ? "true" : "false");
+              more.appendChild(createMoreIcon());
+              more.addEventListener("click", (event) => {
+                event.stopPropagation();
+                state.openMenuId = menuOpen ? null : rowKey;
+                renderDeviceList();
+              });
+              wrap.appendChild(more);
+
+              if (menuOpen) {
+                const menu = document.createElement("div");
+                menu.className = "row-menu";
+                menu.setAttribute("role", "menu");
+                menu.addEventListener("click", (event) => event.stopPropagation());
+                menu.appendChild(
+                  menuItem(t("refresh"), () => {
+                    state.openMenuId = null;
+                    if (!active || state.notice || !state.canReturn) {
+                      state.endpointStatuses[endpoint.id] = "checking";
+                    }
+                    renderDeviceList();
+                    sendAction("/refresh", { id: device.id, endpointId: endpoint.id });
+                  }),
+                );
+                const deleteItem = menuItem(
+                  t("delete"),
+                  () => openDeleteModal(device, endpoint, endpoint.origin),
+                  true,
+                  active,
+                );
+                deleteItem.title = active ? t("activeCannotDelete") : t("delete");
+                menu.appendChild(deleteItem);
+                wrap.appendChild(menu);
+              }
+
+              epRow.appendChild(wrap);
+              epList.appendChild(epRow);
             }
 
-            card.appendChild(wrap);
+            card.appendChild(epList);
             container.appendChild(card);
           }
         }
@@ -2835,6 +3258,7 @@
         window.showHub = function (payload) {
           if (!payload || typeof payload !== "object") return;
           state.view = payload.view === "settings" ? "settings" : "connections";
+          lastRenderedView = state.view;
           state.enteredSettingsFromConnections = false;
           state.canReturn = Boolean(payload.canReturn);
           state.appVersion = typeof payload.appVersion === "string" ? payload.appVersion.trim() : "";

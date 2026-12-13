@@ -7,6 +7,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -14,8 +15,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
@@ -45,6 +49,11 @@ public class MainActivity extends BridgeActivity {
     private static final String PREFERENCES = "conflua_android";
     private static final String IDENTITY_PREFERENCES = "conflua_device_identity";
     private static final String EXTRA_SKIP_STARTUP_PROBE = "cn.preflite.conflua.EXTRA_SKIP_STARTUP_PROBE";
+    private static final String EXTRA_TRANSITION_CURTAIN = "cn.preflite.conflua.EXTRA_TRANSITION_CURTAIN";
+    private static final long HUB_ENTER_DURATION_MS = 180L;
+    private static final long HUB_EXIT_DURATION_MS = 150L;
+    private static final int HUB_ENTER_OFFSET_DP = 14;
+    private static final int HUB_EXIT_OFFSET_DP = 10;
     private static final String EXTRA_PROVISIONAL_MODE = "cn.preflite.conflua.EXTRA_PROVISIONAL_MODE";
     private static final String EXTRA_PROVISIONAL_ORIGIN = "cn.preflite.conflua.EXTRA_PROVISIONAL_ORIGIN";
     private static final String EXTRA_PROVISIONAL_SERVER_DEVICE_ID =
@@ -86,6 +95,9 @@ public class MainActivity extends BridgeActivity {
     private String gateOrigin;
     private volatile DeviceConnectionController.ProvisionalEndpoint activeProvisionalAdd;
     private LocalHubPage localHub;
+    private boolean localHubVisible;
+    private long localHubTransitionGen;
+    private String pendingLocalHubView = "connections";
     private volatile String failedUrl;
     private boolean localNetworkPermissionDenied;
     private long lastRootBackAt = -1;
@@ -133,13 +145,26 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         SplashScreen.installSplashScreen(this);
         CookieManager.getInstance().setAcceptCookie(true);
-        coldSplash.arm(savedInstanceState == null);
+        boolean transitionCurtain = consumeTransitionCurtain();
+        coldSplash.arm(!transitionCurtain && savedInstanceState == null);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
-        if (profiles != null) {
-            applySystemBarAppearance(profiles.theme());
+        String theme = profiles != null ? profiles.theme() : "system";
+        boolean dark = isDarkAppearance(theme);
+        if (transitionCurtain) {
+            coldSplash.showTransitionCurtain(this, dark, false, null);
+        } else {
+            coldSplash.showIfArmed(this, () -> {
+                if (!isFinishing() && !isDestroyed() && profiles != null) {
+                    applySystemBarAppearance(profiles.theme());
+                }
+            });
         }
-        coldSplash.showIfArmed(this, isDarkAppearance(profiles != null ? profiles.theme() : "system"));
+        if (profiles != null) {
+            applySystemBarAppearance(theme);
+        } else if (coldSplash.isBrandedSplashActive()) {
+            applySystemBarAppearance("dark");
+        }
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -172,6 +197,7 @@ public class MainActivity extends BridgeActivity {
         applySystemBarAppearance(profiles.theme());
 
         ServerWebView webView = findViewById(com.getcapacitor.android.R.id.webview);
+        webView.setBackgroundColor(surfaceColorForTheme(profiles.theme()));
         String profile = ServerProfiles.webViewProfileForOrigin(gateOrigin);
         boolean multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
         if (profile != null && multiProfile) {
@@ -320,6 +346,22 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private boolean consumeTransitionCurtain() {
+        Intent intent = getIntent();
+        if (intent == null || !intent.getBooleanExtra(EXTRA_TRANSITION_CURTAIN, false)) {
+            return false;
+        }
+        intent.removeExtra(EXTRA_TRANSITION_CURTAIN);
+        return true;
+    }
+
+    private void markTransitionCurtain() {
+        Intent intent = getIntent();
+        if (intent != null) {
+            intent.putExtra(EXTRA_TRANSITION_CURTAIN, true);
+        }
+    }
+
     private boolean needsLocalNetworkPermission(String origin) {
         return Build.VERSION.SDK_INT >= 37
             && GateUrlPolicy.isLocalNetworkOrigin(origin)
@@ -353,7 +395,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void onMainPageStarted(String url) {
-        if (localHub == null && !isFinishing() && !isDestroyed()) {
+        if (!isLocalHubVisible() && !isFinishing() && !isDestroyed()) {
             pageLoadFailed = false;
             loadTimeout.onPageStarted(url);
         }
@@ -363,7 +405,7 @@ public class MainActivity extends BridgeActivity {
         loadTimeout.onPageFinished(url);
         if (!pageLoadFailed
             && failedUrl == null
-            && localHub == null
+            && !isLocalHubVisible()
             && url != null
             && GateUrlPolicy.classify(url, gateOrigin) == GateUrlPolicy.Navigation.GATE) {
             sessionLoaded = true;
@@ -372,7 +414,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void handleLoadTimeout(String url) {
-        if (isFinishing() || isDestroyed() || localHub != null) {
+        if (isFinishing() || isDestroyed() || isLocalHubVisible()) {
             return;
         }
         String target = (url != null && !url.isEmpty()) ? url : profiles.activeOrigin();
@@ -1008,27 +1050,10 @@ public class MainActivity extends BridgeActivity {
         boolean sameOrigin = selection.endpoint.origin.equals(gateOrigin);
         if (!sameOrigin) {
             flushCookies();
-            dismissLocalHub();
-            markSkipStartupProbe();
-            recreate();
+            beginCrossOriginRecreate(null);
             return;
         }
-        dismissLocalHub();
-        lastRootBackAt = -1;
-        pageLoadFailed = false;
-        sessionLoaded = false;
-        if (!networkReady) {
-            startServer();
-            return;
-        }
-        String entryUrl = profiles.activeEntryUrl();
-        loadTimeout.start(entryUrl);
-        WebView webView = bridge.getWebView();
-        if (entryUrl.equals(webView.getUrl())) {
-            webView.reload();
-        } else {
-            webView.loadUrl(entryUrl);
-        }
+        beginSameOriginNavigation(profiles.activeEntryUrl());
     }
 
     private void applyProvisionalActivation(DeviceConnectionController.ProvisionalEndpoint provisional) {
@@ -1043,30 +1068,49 @@ public class MainActivity extends BridgeActivity {
         boolean sameOrigin = provisional.origin.equals(gateOrigin);
         if (!sameOrigin) {
             flushCookies();
-            dismissLocalHub();
-            writeProvisionalExtras(provisional);
-            markSkipStartupProbe();
-            recreate();
+            beginCrossOriginRecreate(provisional);
             return;
         }
         activeProvisionalAdd = provisional;
         clearProvisionalExtras();
-        dismissLocalHub();
-        lastRootBackAt = -1;
-        pageLoadFailed = false;
-        sessionLoaded = false;
-        if (!networkReady) {
-            startServer();
-            return;
+        beginSameOriginNavigation(provisional.entryUrl());
+    }
+
+    private void beginCrossOriginRecreate(DeviceConnectionController.ProvisionalEndpoint provisional) {
+        boolean dark = isDarkAppearance(profiles.theme());
+        coldSplash.showTransitionCurtain(this, dark, false, null);
+        dismissLocalHub(false);
+        if (provisional != null) {
+            writeProvisionalExtras(provisional);
         }
-        String entryUrl = provisional.entryUrl();
-        loadTimeout.start(entryUrl);
-        WebView webView = bridge.getWebView();
-        if (entryUrl.equals(webView.getUrl())) {
-            webView.reload();
-        } else {
-            webView.loadUrl(entryUrl);
-        }
+        markSkipStartupProbe();
+        markTransitionCurtain();
+        recreate();
+    }
+
+    private void beginSameOriginNavigation(String entryUrl) {
+        boolean dark = isDarkAppearance(profiles.theme());
+        boolean animateCurtainIn = !coldSplash.isActive();
+        coldSplash.showTransitionCurtain(this, dark, animateCurtainIn, () -> {
+            if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
+                return;
+            }
+            dismissLocalHub(false);
+            lastRootBackAt = -1;
+            pageLoadFailed = false;
+            sessionLoaded = false;
+            if (!networkReady) {
+                startServer();
+                return;
+            }
+            loadTimeout.start(entryUrl);
+            WebView webView = bridge.getWebView();
+            if (entryUrl.equals(webView.getUrl())) {
+                webView.reload();
+            } else {
+                webView.loadUrl(entryUrl);
+            }
+        });
     }
 
     private static boolean parseBoolParam(String param) {
@@ -1140,18 +1184,31 @@ public class MainActivity extends BridgeActivity {
         return uiMode == Configuration.UI_MODE_NIGHT_YES;
     }
 
+    private int surfaceColorForTheme(String theme) {
+        return ColdSplashOverlay.surfaceColor(isDarkAppearance(theme));
+    }
+
     private void applySystemBarAppearance(String theme) {
         if (getWindow() == null) {
             return;
         }
         boolean dark = isDarkAppearance(theme);
+        int surfaceColor = ColdSplashOverlay.surfaceColor(dark);
+        getWindow().setBackgroundDrawable(new ColorDrawable(surfaceColor));
+        if (bridge != null && bridge.getWebView() != null) {
+            bridge.getWebView().setBackgroundColor(surfaceColor);
+        }
+        if (localHub != null) {
+            localHub.setBackgroundColor(surfaceColor);
+        }
+        boolean darkBars = dark || coldSplash.isBrandedSplashActive();
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
             getWindow(),
             getWindow().getDecorView()
         );
         if (controller != null) {
-            controller.setAppearanceLightStatusBars(!dark);
-            controller.setAppearanceLightNavigationBars(!dark);
+            controller.setAppearanceLightStatusBars(!darkBars);
+            controller.setAppearanceLightNavigationBars(!darkBars);
         }
     }
 
@@ -1190,7 +1247,7 @@ public class MainActivity extends BridgeActivity {
             updateManager = null;
         }
         coldSplash.dismiss(false);
-        dismissLocalHub();
+        destroyLocalHub();
         super.onDestroy();
     }
 
@@ -1216,7 +1273,7 @@ public class MainActivity extends BridgeActivity {
         }
         pageLoadFailed = true;
         sessionLoaded = false;
-        if (localHub != null && failedUrl != null) {
+        if (isLocalHubVisible() && failedUrl != null) {
             return;
         }
         String targetOrigin = (url != null && !url.isEmpty()) ? url : profiles.activeOrigin();
@@ -1242,26 +1299,110 @@ public class MainActivity extends BridgeActivity {
         showLocalHub("connections", false, notice);
     }
 
+    private boolean isLocalHubVisible() {
+        return localHub != null && localHubVisible;
+    }
+
+    private int dpToPx(int dp) {
+        return Math.round(
+            TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                dp,
+                getResources().getDisplayMetrics()
+            )
+        );
+    }
+
+    private void revealLocalHubWhenPainted(long transitionGen, String normalizedView) {
+        if (isFinishing()
+            || isDestroyed()
+            || localHub == null
+            || !localHubVisible
+            || transitionGen != localHubTransitionGen) {
+            return;
+        }
+        if ("connections".equals(normalizedView) && connectionController != null) {
+            connectionController.probeAllEndpointsForStatus();
+        }
+        if (coldSplash.isActive()) {
+            localHub.animate().cancel();
+            localHub.setVisibility(View.VISIBLE);
+            localHub.setAlpha(1f);
+            localHub.setTranslationY(0f);
+            if (bridge != null && bridge.getWebView() != null) {
+                bridge.getWebView().setVisibility(View.INVISIBLE);
+            }
+            coldSplash.bringToFront();
+            coldSplash.dismiss(true);
+            return;
+        }
+        localHub.animate().cancel();
+        localHub.setVisibility(View.VISIBLE);
+        localHub.setAlpha(0f);
+        localHub.setTranslationY(dpToPx(HUB_ENTER_OFFSET_DP));
+        localHub.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(HUB_ENTER_DURATION_MS)
+            .setInterpolator(new DecelerateInterpolator())
+            .withEndAction(() -> {
+                if (isFinishing()
+                    || isDestroyed()
+                    || !localHubVisible
+                    || transitionGen != localHubTransitionGen) {
+                    return;
+                }
+                if (bridge != null && bridge.getWebView() != null) {
+                    bridge.getWebView().setVisibility(View.INVISIBLE);
+                }
+            })
+            .start();
+    }
+
     private void showLocalHub(String view, boolean canReturn, LocalHubPage.Notice notice) {
         loadTimeout.cancel();
-        coldSplash.dismiss(false);
         if (isFinishing() || isDestroyed()) {
             return;
         }
-        if (bridge != null && bridge.getWebView() != null) {
-            bridge.getWebView().setVisibility(View.INVISIBLE);
-        }
+        String normalizedView = LocalHubPage.normalizeView(view);
+        boolean wasVisible = isLocalHubVisible();
+        localHubVisible = true;
+        pendingLocalHubView = normalizedView;
+        long transitionGen = ++localHubTransitionGen;
+
         if (localHub != null) {
-            localHub.showHub(view, canReturn, notice);
-            if ("connections".equals(LocalHubPage.normalizeView(view)) && connectionController != null) {
-                connectionController.probeAllEndpointsForStatus();
+            localHub.setBackgroundColor(surfaceColorForTheme(profiles.theme()));
+            if (wasVisible) {
+                localHub.showHub(normalizedView, canReturn, notice);
+                if ("connections".equals(normalizedView) && connectionController != null) {
+                    connectionController.probeAllEndpointsForStatus();
+                }
+                if (coldSplash.isActive()) {
+                    coldSplash.bringToFront();
+                    coldSplash.dismiss(true);
+                }
+                return;
             }
+            localHub.animate().cancel();
+            localHub.setAlpha(0f);
+            localHub.setTranslationY(0f);
+            localHub.setVisibility(View.VISIBLE);
+            if (coldSplash.isActive()) {
+                coldSplash.bringToFront();
+            }
+            localHub.showHub(
+                normalizedView,
+                canReturn,
+                notice,
+                () -> revealLocalHubWhenPainted(transitionGen, normalizedView)
+            );
             return;
         }
-        String normalizedView = LocalHubPage.normalizeView(view);
+
         localHub = new LocalHubPage(
             this,
             profiles,
+            surfaceColorForTheme(profiles.theme()),
             normalizedView,
             canReturn,
             notice,
@@ -1272,41 +1413,82 @@ public class MainActivity extends BridgeActivity {
                 return manager != null ? manager.getStateJson() : null;
             },
             () -> new LinkedHashMap<>(endpointLiveStatuses),
-            () -> {
-                if ("connections".equals(normalizedView) && connectionController != null) {
-                    connectionController.probeAllEndpointsForStatus();
-                }
-            },
+            () -> revealLocalHubWhenPainted(localHubTransitionGen, pendingLocalHubView),
             this::hubAction
         );
+        localHub.setAlpha(0f);
         ViewGroup content = findViewById(android.R.id.content);
         content.addView(
             localHub,
             new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         );
+        if (coldSplash.isActive()) {
+            coldSplash.bringToFront();
+        }
     }
 
     private void dismissLocalHub() {
-        if (localHub == null) {
-            return;
-        }
+        dismissLocalHub(true);
+    }
+
+    private void dismissLocalHub(boolean animate) {
+        boolean wasVisible = isLocalHubVisible();
+        localHubVisible = false;
+        long transitionGen = ++localHubTransitionGen;
         if (connectionController != null) {
             connectionController.cancelPendingPanelRequests();
             connectionController.cancelStatusProbes();
         }
+        failedUrl = null;
+        if (bridge != null && bridge.getWebView() != null) {
+            bridge.getWebView().setVisibility(View.VISIBLE);
+        }
+        if (localHub == null) {
+            return;
+        }
+        localHub.animate().cancel();
+        if (!animate || !wasVisible) {
+            localHub.setVisibility(View.GONE);
+            localHub.setAlpha(1f);
+            localHub.setTranslationY(0f);
+            return;
+        }
+        localHub.animate()
+            .alpha(0f)
+            .translationY(dpToPx(HUB_EXIT_OFFSET_DP))
+            .setDuration(HUB_EXIT_DURATION_MS)
+            .setInterpolator(new AccelerateInterpolator())
+            .withEndAction(() -> {
+                if (localHub != null && !localHubVisible && transitionGen == localHubTransitionGen) {
+                    localHub.setVisibility(View.GONE);
+                    localHub.setAlpha(1f);
+                    localHub.setTranslationY(0f);
+                }
+            })
+            .start();
+    }
+
+    private void destroyLocalHub() {
+        localHubVisible = false;
+        localHubTransitionGen++;
+        if (connectionController != null) {
+            connectionController.cancelPendingPanelRequests();
+            connectionController.cancelStatusProbes();
+        }
+        failedUrl = null;
+        if (localHub == null) {
+            return;
+        }
+        localHub.animate().cancel();
         if (localHub.getParent() instanceof ViewGroup parent) {
             parent.removeView(localHub);
         }
         localHub.destroy();
         localHub = null;
-        failedUrl = null;
-        if (bridge != null && bridge.getWebView() != null) {
-            bridge.getWebView().setVisibility(View.VISIBLE);
-        }
     }
 
     private void retryHubDevice(String requestedDeviceId) {
-        if (localHub == null || isFinishing() || isDestroyed()) {
+        if (!isLocalHubVisible() || localHub == null || isFinishing() || isDestroyed()) {
             return;
         }
         LocalHubPage.Notice notice = localHub.currentNotice();
@@ -1326,29 +1508,36 @@ public class MainActivity extends BridgeActivity {
         if (isFinishing() || isDestroyed()) {
             return;
         }
-        dismissLocalHub();
-        if (!networkReady) {
-            startServer();
-            return;
-        }
-        lastRootBackAt = -1;
-        pageLoadFailed = false;
-        sessionLoaded = false;
-        WebView webView = bridge.getWebView();
-        webView.clearCache(true);
-        String target = webView.getUrl();
-        if (target == null || target.isEmpty() || "about:blank".equals(target)) {
-            target = profiles.activeEntryUrl();
+        boolean dark = isDarkAppearance(profiles.theme());
+        boolean animateCurtainIn = !coldSplash.isActive();
+        coldSplash.showTransitionCurtain(this, dark, animateCurtainIn, () -> {
+            if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
+                return;
+            }
+            dismissLocalHub(false);
+            if (!networkReady) {
+                startServer();
+                return;
+            }
+            lastRootBackAt = -1;
+            pageLoadFailed = false;
+            sessionLoaded = false;
+            WebView webView = bridge.getWebView();
+            webView.clearCache(true);
+            String target = webView.getUrl();
+            if (target == null || target.isEmpty() || "about:blank".equals(target)) {
+                target = profiles.activeEntryUrl();
+                loadTimeout.start(target);
+                webView.loadUrl(target);
+                return;
+            }
             loadTimeout.start(target);
-            webView.loadUrl(target);
-            return;
-        }
-        loadTimeout.start(target);
-        webView.reload();
+            webView.reload();
+        });
     }
 
     private void hubAction(String action, Uri url) {
-        if (localHub == null || isFinishing() || isDestroyed() || action == null) {
+        if (!isLocalHubVisible() || localHub == null || isFinishing() || isDestroyed() || action == null) {
             return;
         }
         switch (action) {
@@ -1468,7 +1657,7 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         WebView webView = bridge.getWebView();
-        if (localHub != null) {
+        if (isLocalHubVisible()) {
             if (backInProgress) {
                 return;
             }
@@ -1476,7 +1665,7 @@ public class MainActivity extends BridgeActivity {
             boolean canReturn = localHub.canReturn();
             localHub.handleBack(consumed -> {
                 backInProgress = false;
-                if (isFinishing() || isDestroyed() || localHub == null) {
+                if (isFinishing() || isDestroyed() || !isLocalHubVisible()) {
                     return;
                 }
                 if (consumed) {
@@ -1496,7 +1685,7 @@ public class MainActivity extends BridgeActivity {
         backInProgress = true;
         webView.evaluateJavascript(HANDLE_BACK, result -> {
             backInProgress = false;
-            if (isFinishing() || isDestroyed() || localHub != null) {
+            if (isFinishing() || isDestroyed() || isLocalHubVisible()) {
                 return;
             }
             if ("true".equals(result)) {

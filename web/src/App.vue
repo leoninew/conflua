@@ -688,7 +688,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: hsl(var(--background));
+    background: #0f1116;
     opacity: 1;
     transition: opacity 200ms ease;
   }
@@ -710,7 +710,7 @@
     font-size: 22px;
     font-weight: 700;
     line-height: 1.25;
-    color: hsl(var(--foreground));
+    color: #f1f5f9;
     letter-spacing: -0.01em;
   }
 </style>
