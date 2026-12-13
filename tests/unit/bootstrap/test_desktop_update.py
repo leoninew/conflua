@@ -17,6 +17,7 @@ import pytest
 
 from conflua.bootstrap.desktop import DesktopExitBridge, DesktopPathBridge, DesktopWindowBridge
 from conflua.bootstrap.desktop_update import (
+    ArchiveVerificationError,
     DesktopPlatformTarget,
     DesktopUpdateManager,
     InstallCapability,
@@ -461,3 +462,373 @@ def test_desktop_window_bridge_forwards_update_calls(tmp_path: Path) -> None:
     assert bridge.app_update_cancel() == {"status": "available"}
     assert bridge.app_update_install() == {"status": "installing"}
     assert bridge.app_update_open_download() == {"ok": True}
+
+
+def test_desktop_update_early_return_branches_do_not_deadlock_and_emit_outside_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import conflua.bootstrap.desktop_update.manager as update_manager_mod
+
+    emitted: list[dict[str, Any]] = []
+
+    def make_window(manager: DesktopUpdateManager) -> Mock:
+        window = Mock()
+
+        def evaluate_js(script: str) -> None:
+            # Verify non-reentrant _lock is NOT held during emission (would have deadlocked).
+            assert manager._lock.acquire(blocking=False), "_lock must not be held during emit"
+            manager._lock.release()
+            prefix = "detail: "
+            idx = script.index(prefix) + len(prefix)
+            payload_text = script[idx:].removesuffix("}))")
+            emitted.append(json.loads(payload_text))
+
+        window.evaluate_js.side_effect = evaluate_js
+        return window
+
+    # 1. check_for_update on unsupported platform (target=None)
+    monkeypatch.setattr(update_manager_mod, "detect_desktop_target", lambda: None)
+    unsupported_mgr = DesktopUpdateManager(
+        user_root=tmp_path / "unsupported",
+        current_version="0.139.0",
+        target=None,
+        install_capability=InstallCapability(False, None, "unsupported_platform"),
+    )
+    unsupported_mgr.attach_window(make_window(unsupported_mgr))
+    res = unsupported_mgr.check_for_update(manual=True)
+    assert res["status"] == "error"
+    assert res["errorCode"] == "unsupported_platform"
+    assert emitted[-1]["errorCode"] == "unsupported_platform"
+
+    # 2. download_update with no candidate
+    target = DesktopPlatformTarget(system="windows", architecture="x64")
+    no_cand_mgr = DesktopUpdateManager(
+        user_root=tmp_path / "no-cand",
+        current_version="0.139.0",
+        target=target,
+        install_capability=InstallCapability(False, None, "not_frozen"),
+    )
+    no_cand_mgr.attach_window(make_window(no_cand_mgr))
+    res = no_cand_mgr.download_update()
+    assert res["status"] == "error"
+    assert res["errorCode"] == "no_update_available"
+    assert emitted[-1]["errorCode"] == "no_update_available"
+
+    # 3. install_update with missing archive
+    res = no_cand_mgr.install_update()
+    assert res["status"] == "error"
+    assert res["errorCode"] == "download_missing"
+    assert emitted[-1]["errorCode"] == "download_missing"
+
+    # 4. download_update with valid cached file & 5. install_update with non-writable dir
+    archive_src = tmp_path / "release.zip"
+    archive_bytes = _make_windows_zip(archive_src)
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    release_payload = {
+        "tag_name": "v0.140.0",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": "conflua-0.140.0-windows-x64.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.140.0/conflua-0.140.0-windows-x64.zip",
+                "size": len(archive_bytes),
+                "digest": f"sha256:{archive_sha}",
+            }
+        ],
+    }
+    download_calls = 0
+
+    def opener(request: urllib.request.Request, timeout: float) -> _FakeHttpResponse:
+        nonlocal download_calls
+        if request.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        download_calls += 1
+        return _FakeHttpResponse(archive_bytes)
+
+    non_writable_mgr = DesktopUpdateManager(
+        user_root=tmp_path / "cached",
+        current_version="0.139.0",
+        target=target,
+        install_capability=InstallCapability(False, tmp_path / "ro", "install_dir_not_writable"),
+        url_opener=opener,
+    )
+    non_writable_mgr.attach_window(make_window(non_writable_mgr))
+    non_writable_mgr.check_for_update(manual=True)
+    _wait_until(lambda: non_writable_mgr.get_state()["status"] == "available")
+
+    non_writable_mgr.download_update()
+    _wait_until(lambda: non_writable_mgr.get_state()["status"] == "ready_to_install")
+    assert download_calls == 1
+
+    # Re-calling download_update reuses verified cached archive without deadlock or re-download
+    cached_res = non_writable_mgr.download_update()
+    assert cached_res["status"] == "ready_to_install"
+    assert download_calls == 1
+    assert emitted[-1]["status"] == "ready_to_install"
+
+    # Calling install_update on non-writable directory returns error without deadlock
+    install_res = non_writable_mgr.install_update()
+    assert install_res["status"] == "error"
+    assert install_res["errorCode"] == "install_dir_not_writable"
+    assert emitted[-1]["errorCode"] == "install_dir_not_writable"
+
+
+def test_desktop_update_sha256_fetch_failure_never_skips_verification(tmp_path: Path) -> None:
+    archive_src = tmp_path / "release.zip"
+    archive_bytes = _make_windows_zip(archive_src)
+    release_payload = {
+        "tag_name": "v0.140.0",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": "conflua-0.140.0-windows-x64.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.140.0/conflua-0.140.0-windows-x64.zip",
+                "size": len(archive_bytes),
+            },
+            {
+                "name": "conflua-0.140.0-windows-x64.zip.sha256",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.140.0/conflua-0.140.0-windows-x64.zip.sha256",
+                "size": 90,
+            },
+        ],
+    }
+
+    def failing_sha_opener(request: urllib.request.Request, timeout: float) -> _FakeHttpResponse:
+        if request.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        if request.full_url.endswith(".sha256"):
+            raise urllib.error.HTTPError(request.full_url, 500, "Server Error", None, None)  # type: ignore[arg-type]
+        return _FakeHttpResponse(archive_bytes)
+
+    manager = DesktopUpdateManager(
+        user_root=tmp_path / "sha-http-fail",
+        current_version="0.139.0",
+        target=DesktopPlatformTarget(system="windows", architecture="x64"),
+        install_capability=InstallCapability(False, None, "not_frozen"),
+        url_opener=failing_sha_opener,
+    )
+    manager.check_for_update(manual=True)
+    _wait_until(lambda: manager.get_state()["status"] == "available")
+    manager.download_update()
+    _wait_until(lambda: manager.get_state()["status"] == "error")
+    assert manager.get_state()["errorCode"] == "http_error"
+    assert manager.get_state()["downloadedPath"] is None
+
+    def corrupt_sha_opener(request: urllib.request.Request, timeout: float) -> _FakeHttpResponse:
+        if request.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        if request.full_url.endswith(".sha256"):
+            return _FakeHttpResponse(b"not-a-valid-sha256-file")
+        return _FakeHttpResponse(archive_bytes)
+
+    corrupt_mgr = DesktopUpdateManager(
+        user_root=tmp_path / "sha-parse-fail",
+        current_version="0.139.0",
+        target=DesktopPlatformTarget(system="windows", architecture="x64"),
+        install_capability=InstallCapability(False, None, "not_frozen"),
+        url_opener=corrupt_sha_opener,
+    )
+    corrupt_mgr.check_for_update(manual=True)
+    _wait_until(lambda: corrupt_mgr.get_state()["status"] == "available")
+    corrupt_mgr.download_update()
+    _wait_until(lambda: corrupt_mgr.get_state()["status"] == "error")
+    assert corrupt_mgr.get_state()["errorCode"] == "verification_failed"
+    assert corrupt_mgr.get_state()["downloadedPath"] is None
+
+
+def test_desktop_update_re_verifies_cached_archive_on_download_and_install(
+    tmp_path: Path,
+) -> None:
+    install_dir = tmp_path / "install" / "conflua"
+    (install_dir / "_internal").mkdir(parents=True)
+    (install_dir / "conflua.exe").write_bytes(b"old")
+
+    archive_src = tmp_path / "release.zip"
+    archive_bytes = _make_windows_zip(archive_src)
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    release_payload = {
+        "tag_name": "v0.140.0",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": "conflua-0.140.0-windows-x64.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.140.0/conflua-0.140.0-windows-x64.zip",
+                "size": len(archive_bytes),
+                "digest": f"sha256:{archive_sha}",
+            }
+        ],
+    }
+    zip_fetches = 0
+
+    def opener(request: urllib.request.Request, timeout: float) -> _FakeHttpResponse:
+        nonlocal zip_fetches
+        if request.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        zip_fetches += 1
+        return _FakeHttpResponse(archive_bytes)
+
+    manager = DesktopUpdateManager(
+        user_root=tmp_path / "user",
+        current_version="0.139.0",
+        target=DesktopPlatformTarget(system="windows", architecture="x64"),
+        install_capability=InstallCapability(True, install_dir),
+        url_opener=opener,
+    )
+    manager.check_for_update(manual=True)
+    _wait_until(lambda: manager.get_state()["status"] == "available")
+    manager.download_update()
+    _wait_until(lambda: manager.get_state()["status"] == "ready_to_install")
+    assert zip_fetches == 1
+
+    # Tamper with cached file on disk -> download_update must reject and re-download
+    downloaded_path = Path(manager.get_state()["downloadedPath"])
+    downloaded_path.write_bytes(b"X" * len(archive_bytes))
+    res = manager.download_update()
+    assert res["status"] == "downloading"
+    _wait_until(lambda: manager.get_state()["status"] == "ready_to_install")
+    assert zip_fetches == 2
+    assert hashlib.sha256(downloaded_path.read_bytes()).hexdigest() == archive_sha
+
+    # Tamper again before install_update -> install_update must fail verification before extraction
+    downloaded_path.write_bytes(b"Y" * len(archive_bytes))
+    launched: list[dict[str, Any]] = []
+    manager._launch_external_updater = lambda **kwargs: launched.append(kwargs)  # type: ignore[method-assign]
+    failed = manager.install_update()
+    assert failed["status"] == "error"
+    assert failed["errorCode"] == "verification_failed"
+    assert failed["downloadedPath"] is None
+    assert launched == []
+
+
+def test_desktop_update_incomplete_archive_maps_to_verification_failed(tmp_path: Path) -> None:
+    incomplete_path = tmp_path / "incomplete.zip"
+    with ZipFile(incomplete_path, "w") as zf:
+        zf.writestr("conflua/README.txt", b"missing binaries")
+    incomplete_bytes = incomplete_path.read_bytes()
+    incomplete_sha = hashlib.sha256(incomplete_bytes).hexdigest()
+
+    target = DesktopPlatformTarget(system="windows", architecture="x64")
+    with pytest.raises(ArchiveVerificationError, match="missing expected entries"):
+        validate_desktop_archive(incomplete_path, target)
+
+    release_payload = {
+        "tag_name": "v0.140.0",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": "conflua-0.140.0-windows-x64.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.140.0/conflua-0.140.0-windows-x64.zip",
+                "size": len(incomplete_bytes),
+                "digest": f"sha256:{incomplete_sha}",
+            }
+        ],
+    }
+
+    def opener(request: urllib.request.Request, timeout: float) -> _FakeHttpResponse:
+        if request.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        return _FakeHttpResponse(incomplete_bytes)
+
+    manager = DesktopUpdateManager(
+        user_root=tmp_path / "incomplete-user",
+        current_version="0.139.0",
+        target=target,
+        install_capability=InstallCapability(False, None, "not_frozen"),
+        url_opener=opener,
+    )
+    manager.check_for_update(manual=True)
+    _wait_until(lambda: manager.get_state()["status"] == "available")
+    manager.download_update()
+    _wait_until(lambda: manager.get_state()["status"] == "error")
+    assert manager.get_state()["errorCode"] == "verification_failed"
+
+
+def test_desktop_update_install_aborts_if_closed_during_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import conflua.bootstrap.desktop_update.manager as update_manager_mod
+
+    install_dir = tmp_path / "install" / "conflua"
+    (install_dir / "_internal").mkdir(parents=True)
+    (install_dir / "conflua.exe").write_bytes(b"old")
+
+    archive_src = tmp_path / "release.zip"
+    archive_bytes = _make_windows_zip(archive_src)
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    release_payload = {
+        "tag_name": "v0.140.0",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": "conflua-0.140.0-windows-x64.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.140.0/conflua-0.140.0-windows-x64.zip",
+                "size": len(archive_bytes),
+                "digest": f"sha256:{archive_sha}",
+            }
+        ],
+    }
+
+    def opener(request: urllib.request.Request, timeout: float) -> _FakeHttpResponse:
+        if request.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        return _FakeHttpResponse(archive_bytes)
+
+    exit_called = threading.Event()
+    manager = DesktopUpdateManager(
+        user_root=tmp_path / "user-closed-install",
+        current_version="0.139.0",
+        target=DesktopPlatformTarget(system="windows", architecture="x64"),
+        install_capability=InstallCapability(True, install_dir),
+        url_opener=opener,
+        on_trigger_exit=exit_called.set,
+    )
+    manager.check_for_update(manual=True)
+    _wait_until(lambda: manager.get_state()["status"] == "available")
+    manager.download_update()
+    _wait_until(lambda: manager.get_state()["status"] == "ready_to_install")
+
+    from conflua.bootstrap.desktop_update.archive import (
+        extract_desktop_archive as real_extract,
+    )
+
+    def extract_then_close(
+        archive_path: Path, stage_dir: Path, target: DesktopPlatformTarget
+    ) -> Path:
+        staged = real_extract(archive_path, stage_dir, target)
+        manager.close()
+        return staged
+
+    monkeypatch.setattr(update_manager_mod, "extract_desktop_archive", extract_then_close)
+    launched: list[dict[str, Any]] = []
+    manager._launch_external_updater = lambda **kwargs: launched.append(kwargs)  # type: ignore[method-assign]
+
+    manager.install_update()
+    assert launched == []
+    assert not exit_called.wait(timeout=0.1)
+
+
+def test_desktop_update_transport_caches_shared_opener_and_ssl_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import conflua.bootstrap.desktop_update.transport as transport_mod
+
+    monkeypatch.setattr(transport_mod, "_shared_ssl_context", None)
+    monkeypatch.setattr(transport_mod, "_shared_url_opener", None)
+    build_calls = 0
+
+    def fake_build_ssl_context() -> ssl.SSLContext:
+        nonlocal build_calls
+        build_calls += 1
+        return ssl.create_default_context()
+
+    monkeypatch.setattr(transport_mod, "_build_ssl_context", fake_build_ssl_context)
+
+    first = transport_mod._get_shared_opener()
+    second = transport_mod._get_shared_opener()
+    assert first is second
+    assert build_calls == 1

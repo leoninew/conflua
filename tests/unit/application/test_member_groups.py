@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from conflua.application.dto.members import ClosedSession
+from conflua.application.dto.members import AddMember, ClosedSession, NewMemberSession
 from conflua.application.errors.members import (
     MemberGroupRemovalPartialError,
     SessionCloseUnknownError,
@@ -204,3 +204,25 @@ def test_remove_group_reports_unconfirmed_session_closure_after_deletion(
     assert caught.value.failures == {SESSION_ID: failure}
     assert member.deleted_at is not None
     repositories.groups.save_group.assert_called()
+
+
+def test_add_member_validates_group_before_creating_session(
+    groups: list[MemberGroup],
+    room_scope: MagicMock,
+    operation_guard: MagicMock,
+) -> None:
+    driver = Mock(spec=SessionDriver)
+    service = MemberService(room_scope, operation_guard, driver)
+
+    with pytest.raises(RoomNotFoundError) as caught:
+        service.add_member(
+            groups[0].room_id,
+            AddMember(
+                name="FreshWorker",
+                group_id="nonexistent-group",
+                session=NewMemberSession(kind="new", model="gpt-5"),
+            ),
+        )
+
+    assert caught.value.code == "member_group_not_found"
+    driver.create_session.assert_not_called()

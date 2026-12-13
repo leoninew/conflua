@@ -4,7 +4,12 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from conflua.application.dto.members import SessionInfo
-from conflua.application.errors.members import SessionResumeRejectedError
+from conflua.application.dto.session_models import SessionModelCatalog, UpdateSessionModel
+from conflua.application.errors.members import (
+    MemberResumeConflictError,
+    MemberResumeUnavailableError,
+    SessionResumeRejectedError,
+)
 from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
@@ -143,3 +148,77 @@ def test_resume_maps_rejection_and_detects_changed_binding(
             room_state.room.id, "frontend-worker"
         )
     assert changed.value.code == "session_binding_changed"
+
+
+def test_claude_resume_failure_reports_claude_runtime(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+) -> None:
+    driver = Mock(spec=SessionDriver)
+    repositories.members.session_runtime.return_value = "claude"
+    driver.resume_session.side_effect = SessionResumeRejectedError(
+        "Claude 会话不存在", code="session_not_found"
+    )
+    service = MemberService(room_scope, operation_guard, driver)
+
+    with pytest.raises(MemberResumeConflictError) as rejected:
+        service.resume(room_state.room.id, "frontend-worker")
+    assert rejected.value.runtime == "claude"
+    assert rejected.value.code == "session_not_found"
+
+    driver.resume_session.side_effect = RuntimeError("unexpected claude cli crash")
+    with pytest.raises(MemberResumeUnavailableError) as unavailable:
+        service.resume(room_state.room.id, "frontend-worker")
+    assert unavailable.value.runtime == "claude"
+    assert unavailable.value.code == "session_resume_unknown"
+
+
+def test_session_id_comparisons_normalize_uuid_casing(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+) -> None:
+    import logging
+
+    canonical_id = "11111111-1111-4111-8111-111111111111"
+    upper_id = canonical_id.upper()
+    room_state.members[2].session_id = canonical_id
+    driver = Mock(spec=SessionDriver)
+    expected = SessionModelCatalog(
+        session_id=canonical_id, provider="claude", current_model="sonnet", models=[]
+    )
+    driver.update_model.return_value = expected
+    repositories.members.update_session_model.return_value = True
+
+    service = MemberService(room_scope, operation_guard, driver)
+    result = service.update_model(
+        room_state.room.id,
+        "frontend-worker",
+        UpdateSessionModel(session_id=upper_id, model="sonnet"),
+    )
+    assert result == expected
+    driver.update_model.assert_called_once()
+
+    # refresh_session_presence matches uppercase stored binding against canonical session_id
+    repositories.channels.active_channel_ids.return_value = {
+        (room_state.room.id, "channel-default")
+    }
+    repositories.members.all_active_bindings.side_effect = None
+    repositories.members.all_active_bindings.return_value = [
+        (room_state.room.id, "channel-default", "frontend-worker", "frontend-worker", upper_id)
+    ]
+    repositories.members.save_observation.return_value = (True, False)
+    driver.inspect.return_value = SessionInfo(
+        id=canonical_id,
+        provider="claude",
+        runtime="claude",
+        name="Claude Session",
+        status="idle",
+        cwd=room_state.working_path,
+    )
+    service.refresh_session_presence(canonical_id, logging.getLogger("test"))
+    repositories.members.save_observation.assert_called_once()
+    assert repositories.members.save_observation.call_args.args[3] == upper_id
