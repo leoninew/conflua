@@ -11,9 +11,11 @@ import { detectSystemLocale, normalizeLanguage, normalizeTheme } from "./i18n.ts
 import { renderDeviceList, renderNoticeBanner, renderSwitchErrorBanner } from "./renderDevices.ts";
 import {
   closeAddModal,
+  closeChangelogModal,
   closeDeleteModal,
   closeRenameModal,
   openAddModal,
+  refreshChangelogModalCopy,
   refreshDeleteModalCopy,
   renderPreview,
   setAddModalBusy,
@@ -68,6 +70,7 @@ function applyStaticCopy(): void {
   byId("btn-rename-save").textContent = t("save");
   byId("btn-delete-cancel").textContent = t("cancel");
   byId("btn-delete-confirm").textContent = t("confirmDelete");
+  byId("btn-changelog-close").setAttribute("aria-label", t("closeLabel"));
 
   byId("settings-appearance-title").textContent = t("appearanceTitle");
   byId("theme-group").setAttribute("aria-label", t("appearanceTitle"));
@@ -150,6 +153,9 @@ function renderAll(): void {
   if (!byId("modal-delete").classList.contains("hidden") && state.deletingId) {
     refreshDeleteModalCopy();
   }
+  if (!byId("modal-changelog").classList.contains("hidden")) {
+    refreshChangelogModalCopy();
+  }
 }
 
 function registerWindowHooks(): void {
@@ -175,6 +181,7 @@ function registerWindowHooks(): void {
     closeAddModal(true);
     closeRenameModal();
     closeDeleteModal();
+    closeChangelogModal();
     syncDeviceLabelInputFromState();
     renderAll();
   };
@@ -300,6 +307,10 @@ function registerWindowHooks(): void {
   };
 
   window.__confluaPanelBack = function () {
+    if (!byId("modal-changelog").classList.contains("hidden")) {
+      closeChangelogModal();
+      return true;
+    }
     if (!byId("modal-delete").classList.contains("hidden")) {
       closeDeleteModal();
       return true;
@@ -408,6 +419,10 @@ function bindEventListeners(): void {
   byId("modal-delete").addEventListener("click", (e) => {
     if (e.target === byId("modal-delete")) closeDeleteModal();
   });
+  byId("modal-changelog").addEventListener("click", (e) => {
+    if (e.target === byId("modal-changelog")) closeChangelogModal();
+  });
+  byId("btn-changelog-close").addEventListener("click", closeChangelogModal);
 
   byId("input-origin").addEventListener("input", renderPreview);
   byId("add-form").addEventListener("submit", (e) => {

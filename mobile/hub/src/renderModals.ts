@@ -146,3 +146,84 @@ export function closeDeleteModal(): void {
   state.deleteEndpointMode = "";
   byId("modal-delete").classList.add("hidden");
 }
+
+function formatVersionTag(version: string | null | undefined): string {
+  const trimmed = (version || "").trim();
+  if (!trimmed) return "";
+  return /^v/i.test(trimmed) ? "v" + trimmed.slice(1) : "v" + trimmed;
+}
+
+function renderChangelogBlocks(container: HTMLElement, markdown: string): void {
+  container.textContent = "";
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  let listEl: HTMLUListElement | null = null;
+  let paragraphLines: string[] = [];
+
+  const flushParagraph = (): void => {
+    if (!paragraphLines.length) return;
+    const p = document.createElement("p");
+    p.textContent = paragraphLines.join("\n");
+    container.appendChild(p);
+    paragraphLines = [];
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flushParagraph();
+      listEl = null;
+      continue;
+    }
+    const headingMatch = /^#{1,6}\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      flushParagraph();
+      listEl = null;
+      const heading = document.createElement("h3");
+      heading.textContent = headingMatch[1].trim();
+      container.appendChild(heading);
+      continue;
+    }
+    const listMatch = /^[-*+]\s+(.+)$/.exec(trimmed);
+    if (listMatch) {
+      flushParagraph();
+      if (!listEl) {
+        listEl = document.createElement("ul");
+        container.appendChild(listEl);
+      }
+      const item = document.createElement("li");
+      item.textContent = listMatch[1].trim();
+      listEl.appendChild(item);
+      continue;
+    }
+    listEl = null;
+    paragraphLines.push(trimmed);
+  }
+  flushParagraph();
+}
+
+export function refreshChangelogModalCopy(): void {
+  const snap = state.appUpdate;
+  const notes = snap && snap.releaseNotes ? snap.releaseNotes.trim() : "";
+  if (!notes) {
+    closeChangelogModal();
+    return;
+  }
+  const latestVer = formatVersionTag((snap && (snap.latestVersion || snap.releaseTag)) || "");
+  byId("changelog-title").textContent = latestVer
+    ? t("updateChangelogTitleVersion").replace("{version}", latestVer)
+    : t("updateChangelogTitle");
+  renderChangelogBlocks(byId("changelog-body"), notes);
+}
+
+export function openChangelogModal(): void {
+  const snap = state.appUpdate;
+  if (!snap || !snap.releaseNotes || !snap.releaseNotes.trim()) {
+    return;
+  }
+  refreshChangelogModalCopy();
+  byId("modal-changelog").classList.remove("hidden");
+}
+
+export function closeChangelogModal(): void {
+  byId("modal-changelog").classList.add("hidden");
+}

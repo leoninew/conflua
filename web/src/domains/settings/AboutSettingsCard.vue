@@ -1,6 +1,6 @@
 <template>
   <SettingsCard :title="t('appMenu.about')" :section-id="sectionId">
-    <AboutInfoContent />
+    <AboutInfoContent show-changelog />
   </SettingsCard>
 </template>
 

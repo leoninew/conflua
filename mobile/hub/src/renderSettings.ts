@@ -6,6 +6,7 @@ import {
   mapUpdateErrorMessage,
 } from "./actions.ts";
 import type { TextKey } from "./i18n.ts";
+import { closeChangelogModal, openChangelogModal } from "./renderModals.ts";
 import { byId, state, t } from "./state.ts";
 
 export function formatAppVersion(version: string | null | undefined): string {
@@ -108,6 +109,10 @@ export function renderUpdateSection(): void {
   const status = snap ? snap.status : "idle";
   const latestVer = formatAppVersion((snap && (snap.latestVersion || snap.releaseTag)) || "");
 
+  if (!snap || !snap.releaseNotes || !snap.releaseNotes.trim()) {
+    closeChangelogModal();
+  }
+
   if (status === "checking") {
     statusEl.textContent = t("updateChecking");
     return;
@@ -120,6 +125,9 @@ export function renderUpdateSection(): void {
   if (status === "available") {
     statusEl.textContent = t("updateAvailable").replace("{version}", latestVer || "");
     actionsEl.appendChild(makeActionBtn(t("updateDownloadBtn"), downloadUpdateAction));
+    if (snap && snap.releaseNotes && snap.releaseNotes.trim()) {
+      actionsEl.appendChild(makeActionBtn(t("updateViewChangelogBtn"), openChangelogModal));
+    }
     return;
   }
   if (status === "downloading") {

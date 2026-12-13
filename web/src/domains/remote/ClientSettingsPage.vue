@@ -32,7 +32,7 @@
     </SettingsCard>
 
     <SettingsCard :title="t('appMenu.about')" section-id="client-settings-about">
-      <AboutInfoContent ref="aboutInfoRef" />
+      <AboutInfoContent ref="aboutInfoRef" show-changelog />
     </SettingsCard>
   </div>
 </template>

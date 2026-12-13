@@ -3,10 +3,7 @@
     <dl class="about-meta">
       <div class="about-row">
         <dt>{{ t("appMenu.version") }}</dt>
-        <dd class="about-version-val">
-          <span>{{ versionDisplay }}</span>
-          <AppNewVersionLink />
-        </dd>
+        <dd>{{ versionDisplay }}</dd>
       </div>
       <div v-if="buildTimeDisplay" class="about-row">
         <dt>{{ t("appMenu.buildTime") }}</dt>
@@ -60,15 +57,27 @@
       </div>
       <p v-if="updateSubText" class="about-update-sub">{{ updateSubText }}</p>
     </div>
+
+    <AppDialog
+      v-if="props.showChangelog"
+      :open="changelogOpen"
+      :title="changelogTitle"
+      :busy="false"
+      content-class="about-changelog-dialog"
+      @close="changelogOpen = false"
+    >
+      <!-- eslint-disable-next-line vue/no-v-html -->
+      <div class="about-changelog-body" v-html="changelogHtml" />
+    </AppDialog>
   </div>
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref } from "vue";
+  import { computed, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
+  import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
-  import AppNewVersionLink from "@/components/AppNewVersionLink.vue";
   import {
     GITHUB_REPOSITORY_URL,
     formatAppVersion,
@@ -77,6 +86,7 @@
     loadAppVersion,
   } from "@/services/appMeta";
   import { useAppUpdate, type AppUpdateSnapshot } from "@/services/appUpdate";
+  import { renderChangelogMarkdown } from "@/services/changelogMarkdown";
   import { formatDateTime } from "@/utils/time";
 
   interface UpdateLinkAction {
@@ -84,6 +94,10 @@
     label: string;
     run: () => void;
   }
+
+  const props = withDefaults(defineProps<{ showChangelog?: boolean }>(), {
+    showChangelog: false,
+  });
 
   const { t } = useI18n();
   const appUpdate = useAppUpdate();
@@ -109,6 +123,27 @@
     return raw ? formatAppVersion(raw) : "";
   });
   const isDesktop = computed(() => appUpdate.platform.value === "desktop");
+  const changelogOpen = ref(false);
+  const changelogNotes = computed(() => updateSnapshot.value?.releaseNotes?.trim() || "");
+  const changelogHtml = computed(() => renderChangelogMarkdown(changelogNotes.value));
+  const changelogTitle = computed(() =>
+    latestVersion.value
+      ? t("appUpdate.changelogTitleVersion", { version: latestVersion.value })
+      : t("appUpdate.changelogTitle"),
+  );
+
+  function openChangelog(): void {
+    if (!changelogNotes.value) {
+      return;
+    }
+    changelogOpen.value = true;
+  }
+
+  watch(changelogNotes, (notes) => {
+    if (!notes) {
+      changelogOpen.value = false;
+    }
+  });
 
   function formatBytes(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes <= 0) {
@@ -190,9 +225,6 @@
     if (!snap) {
       return "";
     }
-    if (updateStatus.value === "available") {
-      return snap.releaseNotes ?? "";
-    }
     if (updateStatus.value === "downloading" && snap.downloadedBytes > 0) {
       const dl = formatBytes(snap.downloadedBytes);
       return snap.totalBytes ? `${dl} / ${formatBytes(snap.totalBytes)}` : dl;
@@ -223,19 +255,23 @@
             run: () => void appUpdate.checkForUpdate(true),
           },
         ];
-      case "available":
-        return [
+      case "available": {
+        const actions: UpdateLinkAction[] = [
           {
             id: "download",
             label: t("appUpdate.downloadButton"),
             run: () => void appUpdate.downloadUpdate(),
           },
-          {
-            id: "check",
-            label: t("appUpdate.checkButton"),
-            run: () => void appUpdate.checkForUpdate(true),
-          },
         ];
+        if (props.showChangelog && changelogNotes.value) {
+          actions.push({
+            id: "changelog",
+            label: t("appUpdate.viewChangelogButton"),
+            run: openChangelog,
+          });
+        }
+        return actions;
+      }
       case "downloading":
         return [
           {
@@ -377,12 +413,6 @@
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
   }
-  .about-version-val {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 8px;
-  }
   .about-github-link {
     display: inline-flex;
     align-items: center;
@@ -473,9 +503,117 @@
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
-    white-space: pre-wrap;
-    word-break: break-word;
-    max-height: 140px;
+    overflow-wrap: anywhere;
+  }
+  .about-changelog-body {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    color: hsl(var(--foreground) / 0.88);
+    overflow-wrap: anywhere;
+  }
+  .about-changelog-body :deep(> :first-child) {
+    margin-top: 0;
+  }
+  .about-changelog-body :deep(> :not(:first-child)) {
+    margin-top: 0.7em;
+  }
+  .about-changelog-body :deep(p),
+  .about-changelog-body :deep(h1),
+  .about-changelog-body :deep(h2),
+  .about-changelog-body :deep(h3),
+  .about-changelog-body :deep(h4),
+  .about-changelog-body :deep(h5),
+  .about-changelog-body :deep(h6),
+  .about-changelog-body :deep(ul),
+  .about-changelog-body :deep(ol),
+  .about-changelog-body :deep(blockquote),
+  .about-changelog-body :deep(pre) {
+    margin-bottom: 0;
+  }
+  .about-changelog-body :deep(h1),
+  .about-changelog-body :deep(h2),
+  .about-changelog-body :deep(h3),
+  .about-changelog-body :deep(h4),
+  .about-changelog-body :deep(h5),
+  .about-changelog-body :deep(h6) {
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 600;
+  }
+  .about-changelog-body :deep(h1) {
+    font-size: var(--font-size-title);
+    line-height: var(--line-height-title);
+  }
+  .about-changelog-body :deep(ul),
+  .about-changelog-body :deep(ol) {
+    padding-left: 1.6em;
+    list-style-position: outside;
+  }
+  .about-changelog-body :deep(ul) {
+    list-style-type: disc;
+  }
+  .about-changelog-body :deep(ul ul) {
+    list-style-type: circle;
+  }
+  .about-changelog-body :deep(ol) {
+    list-style-type: decimal;
+  }
+  .about-changelog-body :deep(li + li),
+  .about-changelog-body :deep(li > ul),
+  .about-changelog-body :deep(li > ol) {
+    margin-top: 0.25em;
+  }
+  .about-changelog-body :deep(blockquote) {
+    margin-left: 0;
+    padding-left: 0.8em;
+    border-left: 2px solid hsl(var(--border));
+    color: hsl(var(--muted-foreground));
+  }
+  .about-changelog-body :deep(pre) {
+    max-width: 100%;
+    overflow-x: auto;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: hsl(var(--muted));
+    font-size: var(--font-size-caption);
+    line-height: 1.5;
+  }
+  .about-changelog-body :deep(:not(pre) > code) {
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: hsl(var(--muted));
+    font-size: 0.92em;
+  }
+  .about-changelog-body :deep(pre code) {
+    padding: 0;
+    background: transparent;
+    font-size: inherit;
+  }
+  .about-changelog-body :deep(hr) {
+    border: 0;
+    border-top: 1px solid hsl(var(--border));
+  }
+  .about-changelog-body :deep(a) {
+    color: hsl(var(--primary));
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+</style>
+
+<style>
+  .app-dialog.about-changelog-dialog {
+    display: flex;
+    flex-direction: column;
+    width: min(560px, calc(100vw - 32px));
+    max-height: min(76dvh, calc(100dvh - 48px));
+    overflow: hidden;
+  }
+  .app-dialog.about-changelog-dialog > .dialog-heading {
+    flex-shrink: 0;
+    margin-bottom: 12px;
   }
 </style>

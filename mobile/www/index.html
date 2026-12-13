@@ -1042,6 +1042,51 @@ button:disabled {
   justify-content: flex-end;
   gap: 8px;
 }
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.changelog-modal-card {
+  width: min(100%, 480px);
+  max-height: min(76dvh, calc(100dvh - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+.changelog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.changelog-body > :first-child {
+  margin-top: 0;
+}
+.changelog-body > :not(:first-child) {
+  margin-top: 10px;
+}
+.changelog-body h3 {
+  margin-bottom: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.changelog-body p {
+  margin-bottom: 0;
+}
+.changelog-body ul {
+  margin-bottom: 0;
+  padding-left: 18px;
+}
+.changelog-body li + li {
+  margin-top: 4px;
+}
 @keyframes hub-view-enter {
   from {
     opacity: 0;
@@ -1400,6 +1445,21 @@ button:disabled {
       </div>
     </div>
 
+    <div id="modal-changelog" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="changelog-title">
+      <div class="modal-card changelog-modal-card">
+        <div class="modal-header">
+          <h2 id="changelog-title" class="modal-title">变更说明</h2>
+          <button id="btn-changelog-close" type="button" class="banner-dismiss" aria-label="关闭">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18" />
+              <path d="m6 6 12 12" />
+            </svg>
+          </button>
+        </div>
+        <div id="changelog-body" class="changelog-body"></div>
+      </div>
+    </div>
+
     <script>
 "use strict";
 (() => {
@@ -1494,6 +1554,9 @@ button:disabled {
       updateInstalling: "\u6B63\u5728\u62C9\u8D77\u7CFB\u7EDF\u5B89\u88C5\u2026",
       updateCheckBtn: "\u68C0\u67E5\u66F4\u65B0",
       updateDownloadBtn: "\u4E0B\u8F7D\u66F4\u65B0",
+      updateViewChangelogBtn: "\u67E5\u770B\u53D8\u66F4",
+      updateChangelogTitle: "\u53D8\u66F4\u8BF4\u660E",
+      updateChangelogTitleVersion: "{version} \u53D8\u66F4\u8BF4\u660E",
       updateInstallBtn: "\u7ACB\u5373\u5B89\u88C5",
       updateAuthorizeInstallBtn: "\u6388\u6743\u5E76\u5B89\u88C5",
       updateRetryBtn: "\u91CD\u8BD5",
@@ -1594,6 +1657,9 @@ button:disabled {
       updateInstalling: "Opening system installer\u2026",
       updateCheckBtn: "Check for updates",
       updateDownloadBtn: "Download update",
+      updateViewChangelogBtn: "View changelog",
+      updateChangelogTitle: "Changelog",
+      updateChangelogTitleVersion: "{version} Changelog",
       updateInstallBtn: "Install now",
       updateAuthorizeInstallBtn: "Allow and install",
       updateRetryBtn: "Retry",
@@ -2266,6 +2332,78 @@ button:disabled {
     state.deleteEndpointMode = "";
     byId("modal-delete").classList.add("hidden");
   }
+  function formatVersionTag(version) {
+    const trimmed = (version || "").trim();
+    if (!trimmed) return "";
+    return /^v/i.test(trimmed) ? "v" + trimmed.slice(1) : "v" + trimmed;
+  }
+  function renderChangelogBlocks(container, markdown) {
+    container.textContent = "";
+    const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+    let listEl = null;
+    let paragraphLines = [];
+    const flushParagraph = () => {
+      if (!paragraphLines.length) return;
+      const p = document.createElement("p");
+      p.textContent = paragraphLines.join("\n");
+      container.appendChild(p);
+      paragraphLines = [];
+    };
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        flushParagraph();
+        listEl = null;
+        continue;
+      }
+      const headingMatch = /^#{1,6}\s+(.+)$/.exec(trimmed);
+      if (headingMatch) {
+        flushParagraph();
+        listEl = null;
+        const heading = document.createElement("h3");
+        heading.textContent = headingMatch[1].trim();
+        container.appendChild(heading);
+        continue;
+      }
+      const listMatch = /^[-*+]\s+(.+)$/.exec(trimmed);
+      if (listMatch) {
+        flushParagraph();
+        if (!listEl) {
+          listEl = document.createElement("ul");
+          container.appendChild(listEl);
+        }
+        const item = document.createElement("li");
+        item.textContent = listMatch[1].trim();
+        listEl.appendChild(item);
+        continue;
+      }
+      listEl = null;
+      paragraphLines.push(trimmed);
+    }
+    flushParagraph();
+  }
+  function refreshChangelogModalCopy() {
+    const snap = state.appUpdate;
+    const notes = snap && snap.releaseNotes ? snap.releaseNotes.trim() : "";
+    if (!notes) {
+      closeChangelogModal();
+      return;
+    }
+    const latestVer = formatVersionTag(snap && (snap.latestVersion || snap.releaseTag) || "");
+    byId("changelog-title").textContent = latestVer ? t("updateChangelogTitleVersion").replace("{version}", latestVer) : t("updateChangelogTitle");
+    renderChangelogBlocks(byId("changelog-body"), notes);
+  }
+  function openChangelogModal() {
+    const snap = state.appUpdate;
+    if (!snap || !snap.releaseNotes || !snap.releaseNotes.trim()) {
+      return;
+    }
+    refreshChangelogModalCopy();
+    byId("modal-changelog").classList.remove("hidden");
+  }
+  function closeChangelogModal() {
+    byId("modal-changelog").classList.add("hidden");
+  }
 
   // hub/src/renderDevices.ts
   function resolveNoticeDeviceName(notice) {
@@ -2688,6 +2826,9 @@ button:disabled {
     actionsEl.textContent = "";
     const status = snap ? snap.status : "idle";
     const latestVer = formatAppVersion(snap && (snap.latestVersion || snap.releaseTag) || "");
+    if (!snap || !snap.releaseNotes || !snap.releaseNotes.trim()) {
+      closeChangelogModal();
+    }
     if (status === "checking") {
       statusEl.textContent = t("updateChecking");
       return;
@@ -2700,6 +2841,9 @@ button:disabled {
     if (status === "available") {
       statusEl.textContent = t("updateAvailable").replace("{version}", latestVer || "");
       actionsEl.appendChild(makeActionBtn(t("updateDownloadBtn"), downloadUpdateAction));
+      if (snap && snap.releaseNotes && snap.releaseNotes.trim()) {
+        actionsEl.appendChild(makeActionBtn(t("updateViewChangelogBtn"), openChangelogModal));
+      }
       return;
     }
     if (status === "downloading") {
@@ -2806,6 +2950,7 @@ button:disabled {
     byId("btn-rename-save").textContent = t("save");
     byId("btn-delete-cancel").textContent = t("cancel");
     byId("btn-delete-confirm").textContent = t("confirmDelete");
+    byId("btn-changelog-close").setAttribute("aria-label", t("closeLabel"));
     byId("settings-appearance-title").textContent = t("appearanceTitle");
     byId("theme-group").setAttribute("aria-label", t("appearanceTitle"));
     byId("theme-opt-system").textContent = t("themeSystem");
@@ -2872,6 +3017,9 @@ button:disabled {
     if (!byId("modal-delete").classList.contains("hidden") && state.deletingId) {
       refreshDeleteModalCopy();
     }
+    if (!byId("modal-changelog").classList.contains("hidden")) {
+      refreshChangelogModalCopy();
+    }
   }
   function registerWindowHooks() {
     window.applyClientPreferences = function(prefs) {
@@ -2895,6 +3043,7 @@ button:disabled {
       closeAddModal(true);
       closeRenameModal();
       closeDeleteModal();
+      closeChangelogModal();
       syncDeviceLabelInputFromState();
       renderAll();
     };
@@ -3006,6 +3155,10 @@ button:disabled {
       renderUpdateSection();
     };
     window.__confluaPanelBack = function() {
+      if (!byId("modal-changelog").classList.contains("hidden")) {
+        closeChangelogModal();
+        return true;
+      }
       if (!byId("modal-delete").classList.contains("hidden")) {
         closeDeleteModal();
         return true;
@@ -3103,6 +3256,10 @@ button:disabled {
     byId("modal-delete").addEventListener("click", (e) => {
       if (e.target === byId("modal-delete")) closeDeleteModal();
     });
+    byId("modal-changelog").addEventListener("click", (e) => {
+      if (e.target === byId("modal-changelog")) closeChangelogModal();
+    });
+    byId("btn-changelog-close").addEventListener("click", closeChangelogModal);
     byId("input-origin").addEventListener("input", renderPreview);
     byId("add-form").addEventListener("submit", (e) => {
       e.preventDefault();

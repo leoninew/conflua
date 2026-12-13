@@ -119,6 +119,60 @@
   gap: 8px;
 }
 
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.changelog-modal-card {
+  width: min(100%, 480px);
+  max-height: min(76dvh, calc(100dvh - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.changelog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.changelog-body > :first-child {
+  margin-top: 0;
+}
+
+.changelog-body > :not(:first-child) {
+  margin-top: 10px;
+}
+
+.changelog-body h3 {
+  margin-bottom: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.changelog-body p {
+  margin-bottom: 0;
+}
+
+.changelog-body ul {
+  margin-bottom: 0;
+  padding-left: 18px;
+}
+
+.changelog-body li + li {
+  margin-top: 4px;
+}
+
 @keyframes hub-view-enter {
   from {
     opacity: 0;
