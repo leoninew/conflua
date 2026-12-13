@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
+
+_LEADING_SLASH_WINDOWS_DRIVE = re.compile(r"^/([A-Za-z]:(?:[/\\]|$))")
 
 EFFORT_ORDER: tuple[str, ...] = (
     "none",
@@ -149,14 +152,25 @@ def merge_model_options(
     return tuple(merged)
 
 
+def _normalize_acp_cwd(raw_cwd: Any) -> str | None:
+    if not isinstance(raw_cwd, str):
+        return None
+    cwd = raw_cwd.strip()
+    if not cwd:
+        return None
+    match = _LEADING_SLASH_WINDOWS_DRIVE.match(cwd)
+    if match is not None:
+        return cwd[1:]
+    return cwd
+
+
 def parse_session_summary(row: Any) -> AcpSessionSummary | None:
     if not isinstance(row, dict):
         return None
     session_id = row.get("sessionId")
     if not isinstance(session_id, str) or not session_id.strip():
         return None
-    raw_cwd = row.get("cwd")
-    cwd = raw_cwd.strip() if isinstance(raw_cwd, str) and raw_cwd.strip() else None
+    cwd = _normalize_acp_cwd(row.get("cwd"))
     raw_title = row.get("title")
     title = " ".join(raw_title.split()) if isinstance(raw_title, str) and raw_title.strip() else ""
     raw_updated = row.get("updatedAt")

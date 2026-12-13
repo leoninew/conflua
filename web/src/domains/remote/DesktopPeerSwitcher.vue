@@ -7,7 +7,7 @@
       :aria-label="t('peers.connectionsTitle')"
       @click="openConnectionsPage"
     >
-      <AppIcon :name="activeIcon" />
+      <AppIcon name="monitor-cloud" />
     </button>
   </AppTooltip>
   <div v-else class="desktop-peer-menubar" :class="{ 'is-rail': rail }">

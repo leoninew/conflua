@@ -11,16 +11,41 @@ export function isSelectableExistingSession(
   session: Pick<SessionCandidate, "usable" | "runtime" | "presence">,
   activeRuntime: AgentRuntime,
 ): boolean {
-  if (!session.usable) {
-    return false;
+  void activeRuntime;
+  return Boolean(session.usable);
+}
+
+function presenceSortRank(presence: SessionCandidate["presence"]): number {
+  if (presence === "available" || presence === "busy") {
+    return 0;
   }
-  if (
-    resolveSessionCandidateRuntime(session, activeRuntime) === "antigravity" &&
-    session.presence === "offline"
-  ) {
-    return false;
+  if (presence === "offline") {
+    return 1;
   }
-  return true;
+  return 2;
+}
+
+export function orderExistingSessions<T extends Pick<SessionCandidate, "presence">>(
+  sessions: readonly T[],
+): T[] {
+  return [...sessions].sort(
+    (left, right) => presenceSortRank(left.presence) - presenceSortRank(right.presence),
+  );
+}
+
+export function filterExistingSessions<T extends Pick<SessionCandidate, "id" | "name">>(
+  sessions: readonly T[],
+  query: string,
+): T[] {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) {
+    return [...sessions];
+  }
+  return sessions.filter(
+    (session) =>
+      session.name.toLowerCase().includes(normalized) ||
+      session.id.toLowerCase().includes(normalized),
+  );
 }
 
 export function partitionExistingSessions<
@@ -45,14 +70,9 @@ export function existingSessionStatusKey(
   >,
   activeRuntime: AgentRuntime,
 ): string {
+  void activeRuntime;
   if (session.archived) {
     return "session.archived";
-  }
-  if (
-    resolveSessionCandidateRuntime(session, activeRuntime) === "antigravity" &&
-    session.presence === "offline"
-  ) {
-    return "sidebar.offline";
   }
   if (!session.usable) {
     if (session.unavailableReasonCode === "session_not_connected") {
@@ -75,9 +95,6 @@ export function existingSessionUnavailableReasonKey(
   hasTranslation: (key: string) => boolean,
 ): string {
   const candidateRuntime = resolveSessionCandidateRuntime(session, activeRuntime);
-  if (candidateRuntime === "antigravity" && session.presence === "offline") {
-    return "session.antigravityOffline";
-  }
   if (
     candidateRuntime === "antigravity" &&
     session.unavailableReasonCode === "session_not_connected"

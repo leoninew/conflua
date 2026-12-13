@@ -57,7 +57,7 @@ from conflua.infrastructure.runtimes.hosted import build_conflua_mcp_server
 
 logger = logging.getLogger(__name__)
 
-MODEL_CACHE_TTL_SECONDS = 30.0
+MODEL_CACHE_TTL_SECONDS = 300.0
 SUMMARY_CACHE_TTL_SECONDS = 300.0
 type _ModelCacheKey = tuple[tuple[str, ...], tuple[tuple[str, str], ...]]
 
@@ -105,6 +105,7 @@ class AcpRuntimeAdapter:
 
         self._lock = Lock()
         self._summary_lock = Lock()
+        self._models_lock = Lock()
         self._summaries_cache: tuple[float, dict[str, AcpSessionSummary]] | None = None
         self._session_locks: dict[str, Lock] = {}
         self._workers: dict[str, ManagedAcpSession] = {}
@@ -192,6 +193,17 @@ class AcpRuntimeAdapter:
                     self._known_cwds[summary.session_id] = summary.cwd
                 self._known_names[summary.session_id] = summary.title
             summaries.append(summary)
+        if working_path is not None and summaries:
+            with self._summary_lock:
+                if self._summaries_cache is not None:
+                    cached_at, cached_rows = self._summaries_cache
+                    if monotonic() - cached_at < self._summary_cache_ttl_seconds:
+                        missing = [s for s in summaries if s.session_id not in cached_rows]
+                        if missing:
+                            merged = dict(cached_rows)
+                            for s in missing:
+                                merged[s.session_id] = s
+                            self._summaries_cache = (cached_at, merged)
         return summaries
 
     def _allocate_session(self, working_path: str) -> str:
@@ -315,20 +327,26 @@ class AcpRuntimeAdapter:
     # -- AgentRuntimeAdapter: Sessions -------------------------------------
 
     def list_sessions(self, working_path: str | None = None) -> list[SessionInfo]:
-        summaries = (
+        summaries = list(
             self._get_all_summaries(refresh=True).values()
             if working_path is None
             else self._list_summaries(working_path)
         )
-        result: dict[str, SessionInfo] = {}
+        if any(summary.updated_at for summary in summaries):
+            summaries.sort(key=lambda summary: summary.updated_at or "", reverse=True)
+        expected_cwd = (
+            normalize_workspace_identity(working_path) if working_path is not None else None
+        )
+        live_result: dict[str, SessionInfo] = {}
+        offline_result: dict[str, SessionInfo] = {}
         with self._lock:
             workers = dict(self._workers)
         for summary in summaries:
             live = self._live_snapshot(workers.get(summary.session_id))
             if live is not None:
-                result[summary.session_id] = live
+                live_result[summary.session_id] = live
             else:
-                result[summary.session_id] = SessionInfo(
+                offline_result[summary.session_id] = SessionInfo(
                     id=summary.session_id,
                     provider=self.runtime,
                     name=summary.title,
@@ -337,11 +355,8 @@ class AcpRuntimeAdapter:
                     cwd=summary.cwd,
                     runtime=self.runtime,
                 )
-        expected_cwd = (
-            normalize_workspace_identity(working_path) if working_path is not None else None
-        )
         for sid, worker in workers.items():
-            if sid in result:
+            if sid in live_result or sid in offline_result:
                 continue
             info = self._live_snapshot(worker)
             if info is None:
@@ -350,8 +365,8 @@ class AcpRuntimeAdapter:
                 info.cwd is None or normalize_workspace_identity(info.cwd) != expected_cwd
             ):
                 continue
-            result[sid] = info
-        return list(result.values())
+            live_result[sid] = info
+        return [*live_result.values(), *offline_result.values()]
 
     def _worker_presence(self, session_id: str) -> SessionInfo | None:
         with self._lock:
@@ -628,16 +643,16 @@ class AcpRuntimeAdapter:
         env_items = tuple(sorted((launch.env or {}).items()))
         return (tuple(launch.base_command), env_items)
 
-    def _load_models(self) -> tuple[AcpModelOption, ...]:
-        launch = self._launch_provider()
-        cache_key = self._models_cache_key(launch)
-        now = monotonic()
+    def _cached_models(
+        self, cache_key: _ModelCacheKey, now: float
+    ) -> tuple[AcpModelOption, ...] | None:
         with self._lock:
             if self._models_cache is not None:
                 cached_key, cached_at, cached_models = self._models_cache
-                if cached_key == cache_key and now - cached_at < self._model_cache_ttl_seconds:
-                    return cached_models
-                if cached_key != cache_key:
+                if cached_key == cache_key:
+                    if now - cached_at < self._model_cache_ttl_seconds:
+                        return cached_models
+                else:
                     self._models_cache = None
             for worker in self._workers.values():
                 if (
@@ -647,15 +662,25 @@ class AcpRuntimeAdapter:
                 ):
                     self._models_cache = (cache_key, now, worker.available_models)
                     return worker.available_models
-        try:
-            parsed = self._dialect.load_cli_models(
-                launch.base_command, launch.timeout, env=launch.env
-            )
-        except (AcpConfigurationError, OSError) as exc:
-            raise SessionModelCliUnavailableError(self.runtime) from exc
-        with self._lock:
-            self._models_cache = (cache_key, monotonic(), parsed)
-        return parsed
+        return None
+
+    def _load_models(self) -> tuple[AcpModelOption, ...]:
+        launch = self._launch_provider()
+        cache_key = self._models_cache_key(launch)
+        if (cached := self._cached_models(cache_key, monotonic())) is not None:
+            return cached
+        with self._models_lock:
+            if (cached := self._cached_models(cache_key, monotonic())) is not None:
+                return cached
+            try:
+                parsed = self._dialect.load_cli_models(
+                    launch.base_command, launch.timeout, env=launch.env
+                )
+            except (AcpConfigurationError, OSError) as exc:
+                raise SessionModelCliUnavailableError(self.runtime) from exc
+            with self._lock:
+                self._models_cache = (cache_key, monotonic(), parsed)
+            return parsed
 
     @staticmethod
     def _model_options(models: Sequence[AcpModelOption]) -> list[SessionModelOption]:

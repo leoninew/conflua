@@ -99,7 +99,6 @@ def list_sessions(cwd: str = ".") -> list[dict[str, str | None]]:
         }
         for session in sessions
     ]
-    rows.sort(key=lambda row: str(row["id"]), reverse=True)
     return rows
 
 

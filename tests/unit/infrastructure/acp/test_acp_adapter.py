@@ -548,3 +548,116 @@ def test_acp_runtime_adapter_invalidates_model_cache_when_launch_config_changes(
         assert dialect.cli_calls == 3
     finally:
         adapter.close()
+
+
+def test_acp_list_and_find_sessions_normalize_leading_slash_windows_cwd_and_refresh_on_miss() -> (
+    None
+):
+    rows: list[dict[str, Any]] = [
+        {
+            "sessionId": "11111111-1111-4111-8111-111111111111",
+            "cwd": "/D:/SourceCodes/mywork/conflua",
+            "title": "Existing Agy Session",
+        },
+        {
+            "sessionId": "22222222-2222-4222-8222-222222222222",
+            "cwd": "/D:/SourceCodes/mywork/other-repo",
+            "title": "Other Repo Session",
+        },
+    ]
+
+    class DynamicListRpc(ScriptedGenericRpc):
+        def call(
+            self, method: str, params: dict[str, Any], *, timeout: float | None = None
+        ) -> dict[str, Any]:
+            if method == "session/list":
+                self.calls.append((method, dict(params)))
+                return {"sessions": list(rows)}
+            return super().call(method, params, timeout=timeout)
+
+    adapter = AcpRuntimeAdapter(
+        StubAdapterDialect(),
+        launch_provider=lambda: AcpLaunchConfig(
+            base_command=("agy", "acp", "--stdio"),
+            worker_command=("agy", "acp", "--stdio"),
+            timeout=5.0,
+        ),
+        conflua_url="http://127.0.0.1:9081",
+        rpc_factory=DynamicListRpc,  # type: ignore[arg-type]
+    )
+    try:
+        listed = adapter.list_sessions(r"D:\SourceCodes\mywork\conflua")
+        assert [item.id for item in listed] == ["11111111-1111-4111-8111-111111111111"]
+        assert listed[0].cwd == "D:/SourceCodes/mywork/conflua"
+        assert listed[0].status == "offline"
+        assert listed[0].usable is True
+
+        # Prime the 5-minute summary cache via find_session on the first session
+        found_initial = adapter.find_session("11111111-1111-4111-8111-111111111111")
+        assert found_initial is not None
+        assert found_initial.cwd == "D:/SourceCodes/mywork/conflua"
+
+        # A brand-new external session appears after the cache was primed;
+        # refreshing the candidate list for the workspace merges it into cache
+        # so binding/inspecting immediately succeeds without waiting for TTL.
+        rows.append(
+            {
+                "sessionId": "33333333-3333-4333-8333-333333333333",
+                "cwd": "/D:/SourceCodes/mywork/conflua",
+                "title": "Fresh External Agy Session",
+                "updatedAt": "2026-12-13T06:00:00Z",
+            }
+        )
+        rows[0]["updatedAt"] = "2026-12-12T10:00:00Z"
+        refreshed = adapter.list_sessions(r"D:\SourceCodes\mywork\conflua")
+        # Ordered newest updatedAt first rather than by UUID string
+        assert [item.id for item in refreshed] == [
+            "33333333-3333-4333-8333-333333333333",
+            "11111111-1111-4111-8111-111111111111",
+        ]
+        found_fresh = adapter.find_session("33333333-3333-4333-8333-333333333333")
+        assert found_fresh is not None
+        assert found_fresh.name == "Fresh External Agy Session"
+        assert found_fresh.cwd == "D:/SourceCodes/mywork/conflua"
+    finally:
+        adapter.close()
+
+
+def test_acp_list_models_singleflights_concurrent_cold_requests() -> None:
+    started = Event()
+    release = Event()
+
+    class BlockingModelsDialect(StubAdapterDialect):
+        def load_cli_models(
+            self, command: Sequence[str], timeout: float, *, env: Mapping[str, str] | None = None
+        ) -> tuple[AcpModelOption, ...]:
+            del command, timeout, env
+            self.cli_calls += 1
+            started.set()
+            assert release.wait(timeout=2.0)
+            return (AcpModelOption(model_id="gemini-pro", name="Gemini Pro"),)
+
+    dialect = BlockingModelsDialect()
+    adapter = AcpRuntimeAdapter(
+        dialect,
+        launch_provider=lambda: AcpLaunchConfig(
+            base_command=("agy", "acp", "--stdio"),
+            worker_command=("agy", "acp", "--stdio"),
+            timeout=5.0,
+        ),
+        conflua_url="http://127.0.0.1:9081",
+        rpc_factory=ScriptedGenericRpc,  # type: ignore[arg-type]
+    )
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(adapter.list_models)
+            assert started.wait(timeout=2.0)
+            second = pool.submit(adapter.list_models)
+            release.set()
+            models_a = first.result(timeout=2.0)
+            models_b = second.result(timeout=2.0)
+        assert [item.model for item in models_a] == ["gemini-pro"]
+        assert [item.model for item in models_b] == ["gemini-pro"]
+        assert dialect.cli_calls == 1
+    finally:
+        adapter.close()

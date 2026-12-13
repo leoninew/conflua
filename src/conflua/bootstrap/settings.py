@@ -107,13 +107,13 @@ class CodexSettings(BaseModel):
 class AntigravitySettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     rpc_timeout: float = Field(default=30.0, gt=0, le=300)
-    model_cache_ttl_seconds: float = Field(default=30.0, ge=0, le=3600)
+    model_cache_ttl_seconds: float = Field(default=300.0, ge=0, le=3600)
 
 
 class GrokSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     rpc_timeout: float = Field(default=30.0, gt=0, le=300)
-    model_cache_ttl_seconds: float = Field(default=30.0, ge=0, le=3600)
+    model_cache_ttl_seconds: float = Field(default=300.0, ge=0, le=3600)
 
 
 class ClaudeSettings(BaseModel):

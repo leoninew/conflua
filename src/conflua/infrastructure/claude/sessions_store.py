@@ -112,19 +112,29 @@ class ClaudeSessionStore:
         return next(self.projects.glob(f"*/{filename}"), None)
 
     @staticmethod
-    def summary(path: Path, workspace: str | None = None) -> SessionInfo | None:
+    def _summary_with_mtime(
+        path: Path, workspace: str | None = None
+    ) -> tuple[int, SessionInfo] | None:
         try:
             if str(UUID(path.stem)) != path.stem:
                 return None
             stat = path.stat()
-            return _summary(path, stat.st_mtime_ns, stat.st_size, workspace)
+            info = _summary(path, stat.st_mtime_ns, stat.st_size, workspace)
         except (OSError, ValueError):
             return None
+        return None if info is None else (stat.st_mtime_ns, info)
+
+    @classmethod
+    def summary(cls, path: Path, workspace: str | None = None) -> SessionInfo | None:
+        entry = cls._summary_with_mtime(path, workspace)
+        return None if entry is None else entry[1]
 
     def list_sessions(self, cwd: str | None) -> list[SessionInfo]:
         identity = normalize_workspace_identity(cwd) if cwd is not None else None
-        return [
-            info
+        candidates = [
+            entry
             for path in self.projects.glob("*/*.jsonl")
-            if (info := self.summary(path, identity)) is not None
+            if (entry := self._summary_with_mtime(path, identity)) is not None
         ]
+        candidates.sort(key=lambda item: (item[0], item[1].id), reverse=True)
+        return [info for _mtime, info in candidates]

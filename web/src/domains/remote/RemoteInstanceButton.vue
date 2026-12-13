@@ -9,7 +9,7 @@
       :aria-label="buttonAriaLabel"
       @click="handleAction"
     >
-      <AppIcon :name="activeIcon" />
+      <AppIcon :name="headerIcon ? 'monitor-cloud' : activeIcon" />
     </button>
   </AppTooltip>
   <button

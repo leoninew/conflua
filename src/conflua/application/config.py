@@ -55,9 +55,9 @@ class AgentRuntimeSettingsConfig:
     codex_rpc_timeout: float = 30.0
     codex_queue_concurrency: int = 4
     antigravity_rpc_timeout: float = 30.0
-    antigravity_model_cache_ttl_seconds: float = 30.0
+    antigravity_model_cache_ttl_seconds: float = 300.0
     grok_rpc_timeout: float = 30.0
-    grok_model_cache_ttl_seconds: float = 30.0
+    grok_model_cache_ttl_seconds: float = 300.0
     claude_rpc_timeout: float = 30.0
     claude_cache_ttl_seconds: float = 30.0
     claude_config_dir: Path | None = None

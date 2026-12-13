@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   existingSessionStatusKey,
   existingSessionUnavailableReasonKey,
+  filterExistingSessions,
   isSelectableExistingSession,
+  orderExistingSessions,
   partitionExistingSessions,
 } from "@/domains/room/sessionCandidates";
 import type { SessionCandidate } from "@/services/roomApi";
@@ -44,7 +46,7 @@ describe("sessionCandidates", () => {
     expect(result.unavailable.map((item) => item.id)).toEqual(["c4"]);
   });
 
-  it("partitions antigravity offline and unusable sessions into unavailable", () => {
+  it("keeps usable offline antigravity sessions selectable while collapsing unusable ones", () => {
     const onlineIdle = candidate({
       id: "a1",
       provider: "antigravity",
@@ -79,19 +81,26 @@ describe("sessionCandidates", () => {
       [onlineIdle, onlineBusy, offlineHistorical, unusableOnline],
       "antigravity",
     );
-    expect(result.available.map((item) => item.id)).toEqual(["a1", "a2"]);
-    expect(result.unavailable.map((item) => item.id)).toEqual(["a3", "a4"]);
+    expect(result.available.map((item) => item.id)).toEqual(["a1", "a2", "a3"]);
+    expect(result.unavailable.map((item) => item.id)).toEqual(["a4"]);
   });
 
-  it("falls back to activeRuntime when session.runtime is omitted", () => {
+  it("allows selectable offline sessions across runtimes when backend marks them usable", () => {
     const offlineWithoutRuntime = candidate({
       runtime: undefined,
       usable: true,
       presence: "offline",
     });
+    const unusableWithoutRuntime = candidate({
+      runtime: undefined,
+      usable: false,
+      presence: "unknown",
+    });
 
-    expect(isSelectableExistingSession(offlineWithoutRuntime, "antigravity")).toBe(false);
+    expect(isSelectableExistingSession(offlineWithoutRuntime, "antigravity")).toBe(true);
     expect(isSelectableExistingSession(offlineWithoutRuntime, "codex")).toBe(true);
+    expect(isSelectableExistingSession(unusableWithoutRuntime, "antigravity")).toBe(false);
+    expect(isSelectableExistingSession(unusableWithoutRuntime, "codex")).toBe(false);
   });
 
   it("resolves status keys for antigravity offline and codex states", () => {
@@ -106,12 +115,12 @@ describe("sessionCandidates", () => {
         candidate({
           runtime: "antigravity",
           usable: false,
-          presence: "offline",
+          presence: "unknown",
           unavailableReasonCode: "session_not_connected",
         }),
         "antigravity",
       ),
-    ).toBe("sidebar.offline");
+    ).toBe("session.notConnected");
     expect(
       existingSessionStatusKey(
         candidate({ runtime: "antigravity", usable: false, presence: "offline", archived: true }),
@@ -165,30 +174,18 @@ describe("sessionCandidates", () => {
       existingSessionUnavailableReasonKey(
         candidate({
           runtime: "antigravity",
-          presence: "offline",
+          presence: "unknown",
           unavailableReasonCode: "session_not_connected",
         }),
         "antigravity",
         hasTranslation,
       ),
-    ).toBe("session.antigravityOffline");
+    ).toBe("session.antigravityNotConnected");
 
     expect(
       existingSessionUnavailableReasonKey(
         candidate({
           runtime: undefined,
-          presence: "offline",
-          unavailableReasonCode: null,
-        }),
-        "antigravity",
-        hasTranslation,
-      ),
-    ).toBe("session.antigravityOffline");
-
-    expect(
-      existingSessionUnavailableReasonKey(
-        candidate({
-          runtime: "antigravity",
           presence: "unknown",
           unavailableReasonCode: "session_not_connected",
         }),
@@ -220,5 +217,36 @@ describe("sessionCandidates", () => {
         hasTranslation,
       ),
     ).toBe("session.unavailableReason");
+  });
+
+  it("orders online sessions before offline while preserving backend recency order", () => {
+    const offlineNewest = candidate({ id: "0000-newest", presence: "offline", name: "Newest Off" });
+    const onlineBusy = candidate({ id: "1111-busy", presence: "busy", name: "Busy Online" });
+    const offlineOlder = candidate({ id: "ffff-older", presence: "offline", name: "Older Off" });
+    const onlineIdle = candidate({ id: "2222-idle", presence: "available", name: "Idle Online" });
+
+    const ordered = orderExistingSessions([offlineNewest, onlineBusy, offlineOlder, onlineIdle]);
+    expect(ordered.map((item) => item.id)).toEqual([
+      "1111-busy",
+      "2222-idle",
+      "0000-newest",
+      "ffff-older",
+    ]);
+  });
+
+  it("filters existing sessions by title or session id case-insensitively", () => {
+    const sessions = [
+      candidate({ id: "94540b4f-1f78", name: "Adb Apk Debug Suffix" }),
+      candidate({ id: "447ebfd7-152d", name: "Device Switching UI Redesign" }),
+    ];
+
+    expect(filterExistingSessions(sessions, "")).toHaveLength(2);
+    expect(filterExistingSessions(sessions, "  debug ").map((item) => item.id)).toEqual([
+      "94540b4f-1f78",
+    ]);
+    expect(filterExistingSessions(sessions, "447EBFD7").map((item) => item.id)).toEqual([
+      "447ebfd7-152d",
+    ]);
+    expect(filterExistingSessions(sessions, "nomatch")).toEqual([]);
   });
 });

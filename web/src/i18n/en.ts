@@ -301,12 +301,17 @@ export default {
     noModels: "No models available",
     noAllowedModels: "No configured models match this agent. Update allowed models in Settings.",
     refreshSessions: "Refresh sessions",
+    filterSessions: "Filter sessions",
+    filterSessionsPlaceholder: "Filter sessions by name or ID...",
+    clearSessionFilter: "Clear session filter",
+    noMatchingSessions: "No matching sessions",
     loadingSessions: "Loading sessions...",
     joinedChannels: "Joined channels:",
     noJoinedChannels: "None",
     noAvailable: "No sessions available to join",
     noSessions: "No available sessions",
     unavailableSessions: "Unavailable sessions",
+    loadMoreSessions: "Load more",
     workspacePath: "Workspace path",
     clearPath: "Clear workspace path",
     browsePath: "Browse",
@@ -841,8 +846,6 @@ export default {
     session_error: "This session has an error. Resolve it in Codex and refresh.",
     session_not_connected:
       "The shared daemon has not loaded this session, so its running state is unknown. Open it through the shared daemon, then refresh.",
-    antigravityOffline:
-      "This Antigravity session is offline and not currently hosted by this server.",
     antigravityNotConnected:
       "This hosted Antigravity session is currently unavailable. Check Antigravity CLI configuration and refresh.",
   },

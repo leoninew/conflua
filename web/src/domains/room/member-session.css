@@ -258,6 +258,56 @@
   transform: rotate(90deg);
 }
 
+.session-candidate-load-more-row {
+  padding: 0;
+}
+
+.session-candidate-load-more {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+  text-align: center;
+  cursor: pointer;
+}
+
+.session-candidate-load-more:hover:not(:disabled) {
+  background: hsl(var(--muted));
+  color: hsl(var(--foreground));
+}
+
+.session-candidate-load-more:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.session-candidate-load-more:focus-visible {
+  outline: 1px solid hsl(var(--muted-foreground));
+  outline-offset: -2px;
+}
+
+.session-candidate-tooltip {
+  display: grid;
+  gap: 4px;
+}
+
+.session-candidate-tooltip-title {
+  color: hsl(var(--popover-foreground));
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+  font-weight: 500;
+}
+
+.session-candidate-tooltip-meta {
+  color: hsl(var(--muted-foreground));
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+}
+
 @media (max-width: 480px) {
   .app-dialog.member-session-dialog {
     width: calc(100vw - 24px);
