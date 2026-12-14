@@ -2,6 +2,16 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-14
+
+- Added compact search results, highlighting, and context jumps in rooms: searching messages now opens a compact floating results panel with highlighted snippets, pagination, and previous/next stepping instead of replacing the main timeline; clicking "View context" jumps to the message with surrounding conversation, highlights matching keywords, and lets users load newer/older messages or return to the latest messages, with centered context jumps also applied to message references and task source links.
+- Added Joined channels to member details and fixed directory displays: Member details now lists active joined channels for agent members with bound sessions (labeling the current channel, supporting click-to-switch navigation to other channels, and syncing live across channels); Edit member and project create/edit dialogs now preserve the host's original project directory display.
+- Improved LAN peer IP drift handling and connection safety: devices that change or swap LAN IPs now update their saved address by device identity and automatically clean up stale LAN endpoints for peers that still have another route (such as GATE) while keeping LAN-only devices for reconnection; probes verify peer identity before sending stored credentials, and clicking a stale LAN endpoint shows a clear device-changed prompt while keeping GATE connections usable.
+- Unified runtime model caching and streamlined Settings loading: member setup and Settings → Agents now share cached runtime model lists with a manual "Refresh models" button; toggling allowed models no longer re-fetches the list, and Settings loads runtime model catalogs on demand when switching to Agents and scrolling cards into view.
+- Fixed Windows desktop in-app updates: resolved issues where clicking "Restart and update" closed the app without applying the update or failed when replacing installations across drives, with automatic rollback and relaunch of the previous version on failure.
+
+Commits: `15d0abd`, `2145ef3`, `04a902b`, `07a0ff3`, `a8b90ee`, `ae281c6`, `d487859`, `3f0b47c`, `96f55ee`, `af9bc02`.
+
 ## 2026-12-13
 
 - Added bilingual portal, same-origin documentation hosting, and a higher instance cap in Go Gate: Go Gate can now serve the bilingual product portal and help site on the same origin while keeping device pairing, remote access, and tunnel routes intact; raised the default registered-instance limit from 16 to 128 and made it configurable.
