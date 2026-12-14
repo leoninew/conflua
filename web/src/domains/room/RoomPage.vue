@@ -290,7 +290,7 @@
 
 <script setup lang="ts">
   import { TabsContent, TabsRoot } from "reka-ui";
-  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchPostEffect } from "vue";
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
@@ -318,16 +318,17 @@
   import { useMessageQueue } from "@/domains/room/useMessageQueue";
   import { useRoomCapabilities } from "@/domains/room/useRoomCapabilities";
   import { useRoomDataSync } from "@/domains/room/useRoomDataSync";
-  import { draftSnapshot, useRoomDraft } from "@/domains/room/useRoomDraft";
+  import { useRoomDraft } from "@/domains/room/useRoomDraft";
+  import { useRoomInteractions } from "@/domains/room/useRoomInteractions";
   import {
     createRoomMainTabStorage,
     defaultMainTabForViewport,
-    normalizeMainTabForViewport,
     useRoomPanel,
   } from "@/domains/room/useRoomPanel";
   import { useRoomResourceMutations } from "@/domains/room/useRoomResourceMutations";
   import { useRoomResourceOrder } from "@/domains/room/useRoomResourceOrder";
   import { useRoomSearch } from "@/domains/room/useRoomSearch";
+  import { useRoomSidebarBindings } from "@/domains/room/useRoomSidebarBindings";
   import { useRoomTasks } from "@/domains/room/useRoomTasks";
   import { translateMessage } from "@/i18n";
   import {
@@ -335,17 +336,8 @@
     fetchAppInfo,
     normalizeSessionNameMaxLength,
   } from "@/services/appInfoApi";
-  import type { Channel } from "@/services/channelApi";
-  import {
-    fetchRoomSessions,
-    type Member,
-    type MemberGroup,
-    type MessageDraft,
-    type RoomMessage,
-  } from "@/services/roomApi";
-  import { useSpeechPlayback } from "@/services/speechPlayback";
+  import { fetchRoomSessions, type RoomMessage } from "@/services/roomApi";
   import { useChannelsStore } from "@/stores/channels";
-  import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useRoomsStore } from "@/stores/rooms";
   import { useToastsStore } from "@/stores/toasts";
   import { formatDateTime } from "@/utils/time";
@@ -354,10 +346,8 @@
 
   const props = defineProps<{ roomId?: string; channelId?: string }>();
   const { t } = useI18n();
-  const speech = useSpeechPlayback();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
-  const activity = useNavigationActivity();
   const toasts = useToastsStore();
 
   const active = ref(true);
@@ -543,9 +533,6 @@
   const composer = ref<InstanceType<typeof RoomComposer>>();
   const composerFocus = useComposerFocus({ activeMainTab, composer });
   const timeline = ref<InstanceType<typeof MessageTimeline>>();
-  let pendingScrollMessageId: string | undefined;
-  let savedChatPosition: ReturnType<InstanceType<typeof MessageTimeline>["capturePosition"]>;
-  let savedChatQuery: string | undefined;
 
   const { drafts, open: openDraft, finish: finishDraft } = useRoomDraft();
   const publication = createMessagePublication(sessionStorage, toasts, (scope, sent, draftCopy) => {
@@ -609,7 +596,7 @@
     isClearing: () => mutations.clearing.value,
     filters: search.filters,
     resetSearch: search.resetSearch,
-    cancelReply,
+    cancelReply: () => interactions.cancelReply(),
     openDraft,
     withoutMainTabPersist,
     loadMainTab: (roomId) => mainTabStorage.load(roomId),
@@ -618,7 +605,7 @@
     queueCursor,
     timeline,
     markTasksStale: tasks.markTasksStale,
-    selectMessage,
+    selectMessage: (messageId) => interactions.selectMessage(messageId),
     onBeforeOpenRoom: () => {
       mutations.closeChannelCreate();
     },
@@ -659,9 +646,9 @@
     dataSync,
     withoutMainTabPersist,
     resetSearch: search.resetSearch,
-    cancelReply,
-    selectMember,
-    selectGroup,
+    cancelReply: () => interactions.cancelReply(),
+    selectMember: (memberId) => interactions.selectMember(memberId),
+    selectGroup: (group) => interactions.selectGroup(group),
     closeTerminalForMember: (memberId) => dialogsHost.value?.closeTerminalForMember(memberId),
   });
 
@@ -692,417 +679,86 @@
     },
   );
 
-  const channelBarProps = computed(() => ({
-    roomId: currentRoomId.value,
-    defaultChannel: defaultChannel.value,
-    archivedChannels: archivedChannels.value,
-    archivedTotal: archivedTotal.value,
-    channelId: currentChannelId.value,
-    disabled:
-      mutations.saving.value ||
-      sending.value ||
-      mutations.clearing.value ||
-      mutations.archiving.value ||
-      !currentRoomId.value,
-  }));
-
-  const memberPanelProps = computed(() => ({
-    readonly: isArchivedChannel.value,
-    members: activeAgents.value,
-    groups: orderedGroups.value,
-    treeOrder: treeOrder.value,
-    snapshot: snapshot.value!,
-    channelId: currentChannelId.value,
-    busy: sending.value || mutations.saving.value || mutations.clearing.value,
-    selectedMemberId: selectedMemberId.value,
-    selectedGroupId: selectedGroupId.value,
-    interruptingMemberIds: interruptingMemberIds.value,
-    resumingMemberIds: resumingMemberIds.value,
-    nameMaxLength: sessionNameMaxLength.value,
-  }));
-
-  function wrapBefore<Args extends unknown[]>(
-    before: (() => void) | undefined,
-    fn: (...args: Args) => unknown,
-  ) {
-    return (...args: Args) => {
-      before?.();
-      fn(...args);
-    };
-  }
-
-  function bindChannelBarEvents(closeNavigation?: () => void) {
-    return {
-      move: moveChannel,
-      edit: wrapBefore(closeNavigation, mutations.editChannel),
-      archive: wrapBefore(closeNavigation, mutations.openArchive),
-      clear: wrapBefore(closeNavigation, mutations.openClear),
-      unarchive: wrapBefore(closeNavigation, mutations.openRestore),
-      delete: wrapBefore(closeNavigation, (node: Channel) =>
-        mutations.openDelete({ kind: "channel", node }),
-      ),
-      create: wrapBefore(closeNavigation, mutations.openChannelCreate),
-      select: (channelId: string) => {
-        if (closeNavigation) {
-          void dataSync.selectChannel(channelId);
-          closeNavigation();
-        } else {
-          void selectChannelFromMobile(channelId);
-        }
-      },
-    };
-  }
-
-  function bindMemberPanelEvents(closeNavigation?: () => void) {
-    const closeAfter =
-      <Args extends unknown[]>(fn: (...args: Args) => unknown) =>
-      (...args: Args) => {
-        fn(...args);
-        closeNavigation?.();
-      };
-    return {
-      reorder: (order: typeof treeOrder.value) => {
-        treeOrder.value = order;
-      },
-      moveMemberGroup: mutations.moveMemberToGroup,
-      moveGroup: mutations.moveGroupToParent,
-      interrupt: interruptMember,
-      resume: resumeMember,
-      openTerminal: closeAfter(openMemberTerminal),
-      viewMemberDetails: viewMemberDetails,
-      editMember: mutations.editMember,
-      deleteMember: (node: Member) => mutations.openDelete({ kind: "member", node }),
-      editGroup: (group: MemberGroup) => mutations.openMemberGroup(group),
-      deleteGroup: (node: MemberGroup) => mutations.openDelete({ kind: "group", node }),
-      select: closeAfter(selectMember),
-      selectGroup: closeAfter(selectGroup),
-      addMember: wrapBefore(closeNavigation, () =>
-        mutations.openMemberSetup(selectedDirectoryId.value),
-      ),
-      createGroup: wrapBefore(closeNavigation, () =>
-        mutations.openMemberGroup(undefined, selectedDirectoryId.value ?? null),
-      ),
-      addMemberToGroup: wrapBefore(closeNavigation, (group?: MemberGroup) =>
-        mutations.openMemberSetup(group?.id),
-      ),
-      ...(closeNavigation
-        ? {}
-        : {
-            messageMember: (member: Member) => void messageMemberFromMobile(member),
-            messageGroup: (group: MemberGroup) => void messageGroupFromMobile(group),
-          }),
-    };
-  }
-
-  function scrollTimelineToMessage(messageId: string): void {
-    const instance = timeline.value;
-    if (instance && activeMainTab.value === "chat") {
-      pendingScrollMessageId = undefined;
-      instance.scrollToMessage(messageId);
-      return;
-    }
-    pendingScrollMessageId = messageId;
-  }
-
-  watch([currentRoomId, currentChannelId], () => {
-    composerFocus.clear();
-    pendingScrollMessageId = undefined;
-    savedChatPosition = undefined;
-    savedChatQuery = undefined;
-  });
-
-  watch(
+  const interactions = useRoomInteractions({
+    routeChannelId: () => props.channelId,
+    active,
     mobile,
-    (isMobile) => {
-      const normalized = normalizeMainTabForViewport(activeMainTab.value, isMobile);
-      if (normalized !== activeMainTab.value) {
-        withoutMainTabPersist(() => {
-          activeMainTab.value = normalized;
-        });
-      }
-    },
-    { immediate: true },
-  );
-
-  watch(
-    activeMainTab,
-    (tab) => {
-      if (suspendMainTabPersist || !currentRoomId.value) {
-        return;
-      }
-      mainTabStorage.save(currentRoomId.value, tab);
-    },
-    { flush: "sync" },
-  );
-
-  watch(activeMainTab, (tab, previous) => {
-    if (tab !== "chat") {
-      composerFocus.clear();
-    }
-    if (previous === "chat" && tab !== "chat") {
-      search.closeResults();
-      if (!search.keyword.value) {
-        search.searchOpen.value = false;
-      }
-      pendingScrollMessageId = undefined;
-      savedChatPosition = timeline.value?.capturePosition();
-      savedChatQuery = dataSync.loadedQueryKey.value;
-    }
-  });
-
-  watch(
+    currentRoomId,
+    currentChannelId,
+    snapshot,
+    isArchivedChannel,
+    composerScope,
+    requestScope,
+    activeAgents,
+    activeMembers,
+    visibleMessages,
+    queueMessages,
+    drafts,
+    sending,
+    replyTo,
+    composer,
+    dialogsHost,
     timeline,
-    (instance) => {
-      if (!instance || activeMainTab.value !== "chat") {
-        return;
-      }
-      if (pendingScrollMessageId) {
-        const messageId = pendingScrollMessageId;
-        pendingScrollMessageId = undefined;
-        instance.scrollToMessage(messageId);
-        return;
-      }
-      if (savedChatPosition && savedChatQuery === dataSync.loadedQueryKey.value) {
-        instance.restorePosition(savedChatPosition);
-      } else if (visibleMessages.value.length) {
-        instance.scrollToEnd();
-      }
-    },
-    { flush: "post" },
-  );
-
-  watchPostEffect(() => {
-    const roomId = currentRoomId.value;
-    const channelId = currentChannelId.value;
-    if (
-      !active.value ||
-      isArchivedChannel.value ||
-      !activity.visible ||
-      !roomId ||
-      !channelId ||
-      channelId !== props.channelId ||
-      activeMainTab.value !== "chat" ||
-      !timeline.value ||
-      dataSync.loading.value ||
-      dataSync.loadError.value ||
-      !dataSync.messagesCurrent.value ||
-      snapshot.value?.hasNewer
-    ) {
-      return;
-    }
-    const last = visibleMessages.value.at(-1);
-    if (last) {
-      activity.presented(roomId, channelId, last.seq);
-    }
+    composerFocus,
+    roomPanel,
+    search,
+    dataSync,
+    mutations,
+    publication,
+    withoutMainTabPersist,
+    isMainTabPersistSuspended: () => suspendMainTabPersist,
+    saveMainTab: (roomId, tab) => mainTabStorage.save(roomId, tab),
   });
+  const {
+    selectChannelFromMobile,
+    selectMember,
+    messageMemberFromMobile,
+    viewMemberDetails,
+    openMemberTerminal,
+    messageTerminalMember,
+    selectChatMember,
+    selectGroup,
+    messageGroupFromMobile,
+    selectMessage,
+    selectQueueMessage,
+    openSourceMessage,
+    quoteMessage,
+    cancelReply,
+    sendMessage,
+  } = interactions;
 
-  async function selectChannelFromMobile(channelId: string): Promise<void> {
-    await dataSync.selectChannel(channelId);
-    activeMainTab.value = "chat";
-  }
-
-  function syncDraftTargetsWhenUnmounted(
-    mentionedMemberIds: string[],
-    mentionedGroupIds: string[] = [],
-  ): void {
-    const scope = composerScope.value;
-    if (!scope || composer.value) {
-      return;
-    }
-    const existing = drafts.value[scope] ?? { content: "", mentionedMemberIds: [] };
-    drafts.value[scope] = {
-      ...existing,
-      mentionedMemberIds,
-      mentionedGroupIds,
-    };
-  }
-
-  async function selectMember(memberId: string): Promise<void> {
-    if (selectedMemberId.value === memberId) {
-      roomPanel.selectMember(undefined);
-      composer.value?.clearMemberSelection();
-      syncDraftTargetsWhenUnmounted([]);
-      return;
-    }
-    roomPanel.selectMember(memberId);
-    composer.value?.selectMember(memberId);
-    const isAgent = activeAgents.value.some((member) => member.id === memberId);
-    syncDraftTargetsWhenUnmounted(isAgent ? [memberId] : []);
-  }
-
-  async function messageMemberFromMobile(member: Member): Promise<void> {
-    roomPanel.selectMember(member.id);
-    await composerFocus.focusInChat({ kind: "member", id: member.id });
-  }
-
-  function viewMemberDetails(member: Member): void {
-    roomPanel.inspectMember(member.id);
-    roomPanel.openDrawer();
-  }
-
-  function openMemberTerminal(member: Member): void {
-    dialogsHost.value?.openMemberTerminal(member);
-  }
-
-  async function messageTerminalMember(member: Member): Promise<void> {
-    await composerFocus.focusInChat({ kind: "member", id: member.id });
-  }
-
-  function selectChatMember(memberId: string, expandIfCollapsed = false): void {
-    composer.value?.selectOnlyMember(
-      memberId,
-      expandIfCollapsed ? { expandIfCollapsed: true } : undefined,
-    );
-    if (activeMembers.value.some((member) => member.id === memberId)) {
-      roomPanel.inspectMember(memberId);
-    }
-  }
-
-  async function selectGroup(group: MemberGroup | null): Promise<void> {
-    roomPanel.selectGroup(group);
-    composer.value?.selectGroup(group?.id ?? null);
-    if (group === null) {
-      syncDraftTargetsWhenUnmounted(activeAgents.value.map((member) => member.id));
-    } else {
-      syncDraftTargetsWhenUnmounted([], [group.id]);
-    }
-  }
-
-  async function messageGroupFromMobile(group: MemberGroup): Promise<void> {
-    roomPanel.selectGroup(group);
-    await composerFocus.focusInChat({ kind: "group", id: group.id });
-  }
-
-  function selectMessage(messageId: string): void {
-    const message =
-      visibleMessages.value.find((message) => message.id === messageId) ??
-      queueMessages.value.find((message) => message.id === messageId);
-    if (message) {
-      roomPanel.selectMessage(message);
-      composer.value?.selectSenderIfEmpty(message.senderId);
-    }
-  }
-
-  async function selectQueueMessage(messageId: string): Promise<void> {
-    selectMessage(messageId);
-    if (
-      activeMainTab.value !== "chat" &&
-      visibleMessages.value.some(({ id }) => id === messageId)
-    ) {
-      savedChatPosition = undefined;
-      savedChatQuery = undefined;
-      pendingScrollMessageId = messageId;
-      activeMainTab.value = "chat";
-      await nextTick();
-    }
-    if (activeMainTab.value === "chat") {
-      scrollTimelineToMessage(messageId);
-    }
-  }
-
-  async function openSourceMessage(seq: number): Promise<void> {
-    const channelId = currentChannelId.value;
-    drawerOpen.value = false;
-    savedChatPosition = undefined;
-    savedChatQuery = undefined;
-    let found = visibleMessages.value.find((message) => message.seq === seq);
-    if (found) {
-      roomPanel.selectMessage(found);
-      pendingScrollMessageId = found.id;
-      activeMainTab.value = "chat";
-      await nextTick();
-      if (pendingScrollMessageId === found.id && timeline.value) {
-        scrollTimelineToMessage(found.id);
-      }
-      return;
-    }
-    pendingScrollMessageId = undefined;
-    activeMainTab.value = "chat";
-    if (channelId) {
-      selectedMemberId.value = undefined;
-      search.resetSearch();
-      if (
-        !(await dataSync.loadRoom({ aroundSeq: seq, preservePosition: false })) ||
-        channelId !== currentChannelId.value
-      ) {
-        return;
-      }
-      found = visibleMessages.value.find((message) => message.seq === seq);
-    }
-    if (!found) {
-      toasts.error({ key: "tasks.sourceUnavailable", params: { seq } });
-      return;
-    }
-    roomPanel.selectMessage(found);
-    await nextTick();
-    scrollTimelineToMessage(found.id);
-  }
-
-  function quoteMessage(message: RoomMessage): void {
-    if (sending.value) {
-      return;
-    }
-    replyTo.value = message;
-    void composer.value?.quote(message);
-  }
-
-  function cancelReply(): void {
-    const scope = requestScope.value;
-    const draft = scope ? drafts.value[scope] : undefined;
-    if (draft) {
-      draft.replyToMessageId = undefined;
-    }
-    replyTo.value = undefined;
-  }
-
-  async function sendMessage(draft: MessageDraft): Promise<void> {
-    const scope = requestScope.value;
-    const roomId = currentRoomId.value;
-    const channelId = currentChannelId.value;
-    const editing = scope ? drafts.value[scope] : undefined;
-    if (
-      isArchivedChannel.value ||
-      sending.value ||
-      mutations.clearing.value ||
-      !scope ||
-      !roomId ||
-      !channelId ||
-      !editing
-    ) {
-      return;
-    }
-    const current = () => scope === requestScope.value;
-    sending.value = true;
-    try {
-      const sentMessage = await publication.send(roomId, channelId, draft, draftSnapshot(editing));
-      if (!sentMessage) {
-        return;
-      }
-      toasts.success({ key: "notice.published" });
-      if (!current()) {
-        return;
-      }
-      speech.stopSpeech();
-      if (activeMainTab.value !== "tasks") {
-        roomPanel.selectMessage(sentMessage);
-      } else {
-        savedChatPosition = undefined;
-        savedChatQuery = undefined;
-      }
-      selectedMemberId.value = undefined;
-      await dataSync.loadRoom({ preservePosition: false });
-      const latest = visibleMessages.value.at(-1);
-      if (current() && activeMainTab.value !== "tasks" && latest && latest.seq > sentMessage.seq) {
-        roomPanel.followLatestMessage(latest, sentMessage.id);
-      }
-    } finally {
-      sending.value = false;
-    }
-    await nextTick();
-    if (current()) {
-      timeline.value?.scrollToEnd();
-    }
-  }
+  const { channelBarProps, memberPanelProps, bindChannelBarEvents, bindMemberPanelEvents } =
+    useRoomSidebarBindings({
+      currentRoomId,
+      currentChannelId,
+      defaultChannel,
+      archivedChannels,
+      archivedTotal,
+      isArchivedChannel,
+      activeAgents,
+      orderedGroups,
+      treeOrder,
+      snapshot,
+      sending,
+      selectedMemberId,
+      selectedGroupId,
+      selectedDirectoryId,
+      interruptingMemberIds,
+      resumingMemberIds,
+      sessionNameMaxLength,
+      mutations,
+      moveChannel,
+      selectChannelDesktop: (channelId) => dataSync.selectChannel(channelId),
+      selectChannelFromMobile,
+      interruptMember,
+      resumeMember,
+      openMemberTerminal,
+      viewMemberDetails,
+      selectMember,
+      selectGroup,
+      messageMemberFromMobile,
+      messageGroupFromMobile,
+    });
 
   async function loadAppConfig(): Promise<void> {
     try {

@@ -108,253 +108,46 @@
               {{ t("setup.refreshSessions") }}
             </AppButton>
           </div>
-          <TabsContent value="new" class="setup-field">
-            <div class="setup-field-heading">
-              <span id="setup-model-label">
-                {{ t("models.label") }} <span class="required-mark" aria-hidden="true">*</span>
-              </span>
-              <AppButton
-                v-if="!modelsLoading"
-                variant="plain"
-                class="session-reload"
-                :disabled="saving"
-                @click="loadModels(true)"
-              >
-                {{ t("setup.refreshModels") }}
-              </AppButton>
-            </div>
-            <AppLoading v-if="modelsLoading" class="session-state">{{
-              t("models.loading")
-            }}</AppLoading>
-            <p v-else-if="modelsError" class="field-error" role="alert">
-              {{ translateMessage(modelsError) }}
-            </p>
-            <p v-else-if="!models.length" class="session-state">
-              {{ t(hasAllowedModelFilter ? "setup.noAllowedModels" : "setup.noModels") }}
-            </p>
-            <template v-else>
-              <AppInput
-                v-if="showModelFilter"
-                id="setup-model-filter"
-                v-model="modelQuery"
-                :maxlength="120"
-                :disabled="saving || newSessionCreated"
-                :placeholder="t('setup.filterModelsPlaceholder')"
-                :aria-label="t('setup.filterModels')"
-                :clear-label="t('setup.clearModelFilter')"
-                autocomplete="off"
-                @keydown.enter.prevent
-              />
-              <RadioGroupRoot
-                v-model="model"
-                class="session-candidate-list model-candidate-list"
-                :disabled="saving || newSessionCreated"
-                aria-labelledby="setup-model-label"
-                aria-required="true"
-                :aria-invalid="!!errors.model"
-                :aria-describedby="errors.model ? 'setup-model-error' : undefined"
-              >
-                <RadioGroupItem
-                  v-for="option in filteredModels"
-                  :key="option.id"
-                  :value="option.model"
-                  class="session-candidate session-candidate-choice"
-                >
-                  <span class="session-candidate-heading">
-                    <span class="session-candidate-name" :title="option.displayName">
-                      {{ option.displayName }}
-                    </span>
-                    <span
-                      class="session-candidate-meta session-candidate-text model-candidate-code"
-                      :title="option.model"
-                    >
-                      {{ option.model }}
-                    </span>
-                  </span>
-                </RadioGroupItem>
-                <p v-if="!filteredModels.length" class="session-candidate session-candidate-meta">
-                  {{ t("setup.noMatchingModels") }}
-                </p>
-              </RadioGroupRoot>
-              <div v-if="reasoningEfforts.length" class="setup-field">
-                <span id="setup-reasoning-effort-label">
-                  {{ t("models.reasoningEffort") }}
-                  <span class="required-mark" aria-hidden="true">*</span>
-                </span>
-                <RadioGroupRoot
-                  v-model="reasoningEffort"
-                  class="member-runtime-options reasoning-effort-options"
-                  orientation="horizontal"
-                  aria-labelledby="setup-reasoning-effort-label"
-                  aria-required="true"
-                  :aria-invalid="!!errors.reasoningEffort"
-                  :aria-describedby="
-                    errors.reasoningEffort ? 'setup-reasoning-effort-error' : undefined
-                  "
-                  :disabled="saving || newSessionCreated"
-                >
-                  <RadioGroupItem
-                    v-for="effort in reasoningEfforts"
-                    :key="effort"
-                    :value="effort"
-                    class="member-runtime-option"
-                  >
-                    {{ reasoningEffortLabel(effort) }}
-                  </RadioGroupItem>
-                </RadioGroupRoot>
-                <p
-                  v-if="errors.reasoningEffort"
-                  id="setup-reasoning-effort-error"
-                  class="field-error"
-                >
-                  {{ translateMessage(errors.reasoningEffort) }}
-                </p>
-              </div>
-            </template>
-            <p v-if="errors.model" id="setup-model-error" class="field-error">
-              {{ translateMessage(errors.model) }}
-            </p>
-          </TabsContent>
-          <TabsContent value="existing" class="setup-field">
-            <AppLoading v-if="sessionsLoading" class="session-state">{{
-              t("setup.loadingSessions")
-            }}</AppLoading>
-            <p v-else-if="sessionsError" class="field-error" role="alert">
-              {{ translateMessage(sessionsError) }}
-            </p>
-            <template v-else>
-              <AppInput
-                v-if="showSessionFilter"
-                id="setup-session-filter"
-                v-model="sessionQuery"
-                :maxlength="120"
-                :disabled="saving"
-                :placeholder="t('setup.filterSessionsPlaceholder')"
-                :aria-label="t('setup.filterSessions')"
-                :clear-label="t('setup.clearSessionFilter')"
-                autocomplete="off"
-                @keydown.enter.prevent
-              />
-              <RadioGroupRoot
-                v-model="sessionId"
-                class="session-candidate-list"
-                :disabled="saving"
-                :aria-label="t('setup.existingSession')"
-                :aria-invalid="sessionSelectionUnavailable || !!errors.session"
-                :aria-describedby="
-                  sessionSelectionUnavailable || errors.session ? 'setup-session-error' : undefined
-                "
-              >
-                <AppTooltip
-                  v-for="session in filteredAvailableSessions.slice(0, availableLimit)"
-                  :key="session.id"
-                  :text="`${session.name} · ${t('setup.joinedChannels')} ${joinedChannels(session)}`"
-                >
-                  <template #content>
-                    <div class="session-candidate-tooltip">
-                      <div class="session-candidate-tooltip-title">{{ session.name }}</div>
-                      <div class="session-candidate-tooltip-meta">
-                        {{ t("setup.joinedChannels") }} {{ joinedChannels(session) }}
-                      </div>
-                    </div>
-                  </template>
-                  <RadioGroupItem
-                    :value="session.id"
-                    class="session-candidate session-candidate-choice"
-                  >
-                    <span class="session-candidate-heading">
-                      <span class="session-candidate-name">{{ session.name }}</span>
-                      <span class="session-candidate-meta session-candidate-state">{{
-                        sessionStatus(session)
-                      }}</span>
-                    </span>
-                  </RadioGroupItem>
-                </AppTooltip>
-                <div
-                  v-if="filteredAvailableSessions.length > availableLimit"
-                  class="session-candidate session-candidate-load-more-row"
-                >
-                  <button
-                    type="button"
-                    class="session-candidate-load-more"
-                    :disabled="saving"
-                    @click="availableLimit += SESSION_LIST_PAGE_SIZE"
-                  >
-                    {{ t("setup.loadMoreSessions") }}
-                  </button>
-                </div>
-                <p
-                  v-if="!filteredAvailableSessions.length"
-                  class="session-candidate session-candidate-meta"
-                >
-                  {{
-                    t(
-                      activeSessionQuery.trim() && availableSessions.length
-                        ? "setup.noMatchingSessions"
-                        : sessions?.length
-                          ? "setup.noAvailable"
-                          : "setup.noSessions",
-                    )
-                  }}
-                </p>
-              </RadioGroupRoot>
-            </template>
-            <p
-              v-if="sessionSelectionUnavailable || errors.session"
-              id="setup-session-error"
-              class="field-error"
-            >
-              {{
-                t(
-                  sessionSelectionUnavailable
-                    ? "validation.sessionUnavailable"
-                    : "validation.session",
-                )
-              }}
-            </p>
-            <CollapsibleRoot
-              v-if="!sessionsLoading && !sessionsError && filteredUnavailableSessions.length"
-              v-model:open="unavailableOpen"
-              :disabled="saving"
-            >
-              <CollapsibleTrigger class="session-candidate-toggle">
-                <AppIcon name="chevron" />{{ t("setup.unavailableSessions") }}
-              </CollapsibleTrigger>
-              <CollapsibleContent>
-                <ul class="session-candidate-list" :aria-label="t('setup.unavailableSessions')">
-                  <li
-                    v-for="session in filteredUnavailableSessions.slice(0, unavailableLimit)"
-                    :key="session.id"
-                    class="session-candidate"
-                  >
-                    <span class="session-candidate-heading">
-                      <span class="session-candidate-name" :title="session.name">{{
-                        session.name
-                      }}</span>
-                      <AppTooltip :text="unavailableReason(session)">
-                        <button type="button" class="session-candidate-status">
-                          {{ sessionStatus(session) }}
-                        </button>
-                      </AppTooltip>
-                    </span>
-                  </li>
-                  <li
-                    v-if="filteredUnavailableSessions.length > unavailableLimit"
-                    class="session-candidate session-candidate-load-more-row"
-                  >
-                    <button
-                      type="button"
-                      class="session-candidate-load-more"
-                      :disabled="saving"
-                      @click="unavailableLimit += SESSION_LIST_PAGE_SIZE"
-                    >
-                      {{ t("setup.loadMoreSessions") }}
-                    </button>
-                  </li>
-                </ul>
-              </CollapsibleContent>
-            </CollapsibleRoot>
-          </TabsContent>
+          <MemberNewSessionTab
+            :saving="saving"
+            :new-session-created="newSessionCreated"
+            :models="models"
+            :filtered-models="filteredModels"
+            :show-model-filter="showModelFilter"
+            :has-allowed-model-filter="hasAllowedModelFilter"
+            :models-loading="modelsLoading"
+            :models-error="modelsError"
+            :model-query="modelQuery"
+            :model="model"
+            :reasoning-efforts="reasoningEfforts"
+            :reasoning-effort="reasoningEffort"
+            :model-error="errors.model"
+            :reasoning-effort-error="errors.reasoningEffort"
+            @refresh-models="loadModels(true)"
+            @update:model-query="modelQuery = $event"
+            @update:model="model = $event"
+            @update:reasoning-effort="reasoningEffort = $event"
+          />
+          <MemberExistingSessionTab
+            :saving="saving"
+            :runtime="runtime"
+            :sessions-loading="sessionsLoading"
+            :sessions-error="sessionsError"
+            :has-any-sessions="Boolean(sessions?.length)"
+            :available-sessions="availableSessions"
+            :filtered-available-sessions="filteredAvailableSessions"
+            :filtered-unavailable-sessions="filteredUnavailableSessions"
+            :show-session-filter="showSessionFilter"
+            :active-session-query="activeSessionQuery"
+            :session-query="sessionQuery"
+            :session-id="sessionId"
+            :session-selection-unavailable="sessionSelectionUnavailable"
+            :session-error="errors.session"
+            :unavailable-open="unavailableOpen"
+            @update:session-query="sessionQuery = $event"
+            @update:session-id="sessionId = $event"
+            @update:unavailable-open="unavailableOpen = $event"
+          />
         </TabsRoot>
         <p v-if="error" class="field-error" role="alert">
           {{ translateMessage(error) }}
@@ -386,18 +179,8 @@
 </template>
 
 <script setup lang="ts">
-  import {
-    CollapsibleContent,
-    CollapsibleRoot,
-    CollapsibleTrigger,
-    RadioGroupItem,
-    RadioGroupRoot,
-    TabsContent,
-    TabsList,
-    TabsRoot,
-    TabsTrigger,
-  } from "reka-ui";
-  import { computed, onScopeDispose, ref, watch } from "vue";
+  import { RadioGroupItem, RadioGroupRoot, TabsList, TabsRoot, TabsTrigger } from "reka-ui";
+  import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import { translateMessage } from "@/i18n";
   import type { MessageDescriptor } from "@/i18n";
@@ -406,27 +189,13 @@
   import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
-  import AppLoading from "@/components/AppLoading.vue";
-  import AppTooltip from "@/components/AppTooltip.vue";
   import DirectoryPickerDialog from "@/domains/room/DirectoryPickerDialog.vue";
   import { useRoomWorkspaceDirectoryPicker } from "@/domains/room/directoryPicker";
+  import MemberExistingSessionTab from "@/domains/room/MemberExistingSessionTab.vue";
   import MemberGroupSelect from "@/domains/room/MemberGroupSelect.vue";
+  import MemberNewSessionTab from "@/domains/room/MemberNewSessionTab.vue";
   import { validateMemberName } from "@/domains/room/memberDisplayName";
-  import {
-    existingSessionStatusKey,
-    existingSessionUnavailableReasonKey,
-    filterExistingSessions,
-    orderExistingSessions,
-    partitionExistingSessions,
-  } from "@/domains/room/sessionCandidates";
-  import {
-    createModelFilterStorage,
-    createNewSessionSelectionStorage,
-    filterSessionModels,
-    resolveReasoningEffort,
-    resolveSessionModel,
-  } from "@/domains/room/useSessionModels";
-  import { ApiClientError, describeApiError } from "@/services/api";
+  import { useRoomSetupMemberState } from "@/domains/room/useRoomSetupMemberState";
   import type {
     AgentRuntime,
     CreateRoom,
@@ -434,13 +203,10 @@
     NewMember,
     Room,
     SessionCandidate,
-    SessionModelOption,
     UpdateRoom,
   } from "@/services/roomApi";
   import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
-  import { usePreferencesStore } from "@/stores/preferences";
   import { useRoomsStore } from "@/stores/rooms";
-  import { filterAllowedSessionModels, useRuntimeModelsStore } from "@/stores/runtimeModels";
 
   import "./member-session.css";
 
@@ -466,56 +232,13 @@
     reloadSessions: [runtime: AgentRuntime];
   }>();
 
-  const FILTER_VISIBILITY_THRESHOLD = 5;
-  const SESSION_LIST_PAGE_SIZE = 5;
-
-  const preferences = usePreferencesStore();
   const roomsStore = useRoomsStore();
-  const runtimeModels = useRuntimeModelsStore();
-  const modelFilterStorage = createModelFilterStorage();
-  const newSessionStorage = createNewSessionSelectionStorage();
   const name = ref("");
-  const runtime = ref<AgentRuntime>(newSessionStorage.load().runtime ?? "codex");
-  const hasAllowedModelFilter = computed(
-    () => (preferences.agents[runtime.value].models?.length ?? 0) > 0,
-  );
-  const model = ref("");
-  const reasoningEffort = ref("");
-  const modelQuery = ref(modelFilterStorage.load());
-  const allRuntimeModels = ref<SessionModelOption[]>();
-  const models = computed(() =>
-    allRuntimeModels.value
-      ? filterAllowedSessionModels(
-          allRuntimeModels.value,
-          preferences.agents[runtime.value].models ?? [],
-        )
-      : [],
-  );
-  const showModelFilter = computed(() => models.value.length > FILTER_VISIBILITY_THRESHOLD);
-  const filteredModels = computed(() =>
-    showModelFilter.value ? filterSessionModels(models.value, modelQuery.value) : models.value,
-  );
-  const selectedModelOption = computed(() =>
-    models.value.find((option) => option.model === model.value),
-  );
-  const reasoningEfforts = computed(
-    () => selectedModelOption.value?.supportedReasoningEfforts ?? [],
-  );
-  const modelsLoading = ref(false);
-  const modelsError = ref<MessageDescriptor | null>(null);
-  let modelsVersion = 0;
-  let syncingSelection = false;
-  let disposed = false;
-  onScopeDispose(() => {
-    disposed = true;
-  });
-  const sessionSource = ref("new");
-  const sessionId = ref("");
   const groupId = ref<string | null>(props.groupId ?? null);
-  const unavailableOpen = ref(false);
   const workspacePath = ref(props.room?.rawWorkspacePath ?? "");
   const errors = ref<Record<string, MessageDescriptor>>({});
-  const { t, te } = useI18n();
+  const { t } = useI18n();
+
   const {
     directoryPickerOpen,
     pickingPath,
@@ -534,57 +257,45 @@
     workspacePath,
     errors,
   });
-  const dialogBusy = computed(() => props.saving || pickingPath.value);
-  const sessionQuery = ref("");
-  const sortedSessions = computed(() =>
-    orderExistingSessions((props.sessions ?? []).filter((session) => !session.memberId)),
-  );
-  const partitionedSessions = computed(() =>
-    partitionExistingSessions(sortedSessions.value, runtime.value),
-  );
-  const availableSessions = computed(() => partitionedSessions.value.available);
-  const unavailableSessions = computed(() => partitionedSessions.value.unavailable);
-  const showSessionFilter = computed(
-    () => availableSessions.value.length > FILTER_VISIBILITY_THRESHOLD,
-  );
-  const activeSessionQuery = computed(() => (showSessionFilter.value ? sessionQuery.value : ""));
-  const filteredAvailableSessions = computed(() =>
-    activeSessionQuery.value
-      ? filterExistingSessions(availableSessions.value, activeSessionQuery.value)
-      : availableSessions.value,
-  );
-  const filteredUnavailableSessions = computed(() =>
-    activeSessionQuery.value
-      ? filterExistingSessions(unavailableSessions.value, activeSessionQuery.value)
-      : unavailableSessions.value,
-  );
-  const availableLimit = ref(SESSION_LIST_PAGE_SIZE);
-  const unavailableLimit = ref(SESSION_LIST_PAGE_SIZE);
 
-  function resetSessionLimits(): void {
-    availableLimit.value = SESSION_LIST_PAGE_SIZE;
-    unavailableLimit.value = SESSION_LIST_PAGE_SIZE;
-  }
-
-  const choosingModel = computed(() => props.mode === "member" && sessionSource.value === "new");
-  const sessionSelectionUnavailable = computed(
-    () =>
-      !!sessionId.value &&
-      !props.sessionsLoading &&
-      !props.sessionsError &&
-      !availableSessions.value.some((session) => session.id === sessionId.value),
-  );
-  const submitBlocked = computed(() => {
-    if (props.mode !== "member") {
-      return false;
-    }
-    return choosingModel.value
-      ? modelsLoading.value || !models.value.length
-      : props.sessionsLoading ||
-          !!props.sessionsError ||
-          !availableSessions.value.length ||
-          sessionSelectionUnavailable.value;
+  const {
+    runtime,
+    hasAllowedModelFilter,
+    model,
+    reasoningEffort,
+    modelQuery,
+    models,
+    showModelFilter,
+    filteredModels,
+    reasoningEfforts,
+    modelsLoading,
+    modelsError,
+    sessionSource,
+    sessionId,
+    sessionQuery,
+    unavailableOpen,
+    availableSessions,
+    showSessionFilter,
+    activeSessionQuery,
+    filteredAvailableSessions,
+    filteredUnavailableSessions,
+    choosingModel,
+    sessionSelectionUnavailable,
+    submitBlocked,
+    persistNewSessionSelection,
+    resetForContext,
+    loadModels,
+  } = useRoomSetupMemberState({
+    mode: () => props.mode,
+    sessions: () => props.sessions,
+    sessionsLoading: () => props.sessionsLoading,
+    sessionsError: () => props.sessionsError,
+    name,
+    errors,
+    onReloadSessions: (nextRuntime) => emit("reloadSessions", nextRuntime),
   });
+
+  const dialogBusy = computed(() => props.saving || pickingPath.value);
   const title = computed(() =>
     props.mode === "room"
       ? props.room
@@ -605,72 +316,6 @@
     return t(choosingModel.value ? "setup.createSessionAndAdd" : "setup.bindAndAdd");
   });
 
-  function sessionStatus(session: SessionCandidate): string {
-    return t(existingSessionStatusKey(session, runtime.value));
-  }
-
-  function unavailableReason(session: SessionCandidate): string {
-    return t(existingSessionUnavailableReasonKey(session, runtime.value, te));
-  }
-
-  function joinedChannels(session: SessionCandidate): string {
-    return (
-      session.joinedChannels.map((channel) => channel.name).join(", ") ||
-      t("setup.noJoinedChannels")
-    );
-  }
-
-  function reasoningEffortLabel(effort: string): string {
-    const key = `models.efforts.${effort}`;
-    return te(key) ? t(key) : effort;
-  }
-
-  function persistNewSessionSelection(
-    targetRuntime: AgentRuntime,
-    choice?: { model?: string; reasoningEffort?: string },
-  ): void {
-    const current = newSessionStorage.load();
-    const previousChoice = current.runtimes?.[targetRuntime];
-    const nextChoice = choice
-      ? {
-          model: choice.model ?? previousChoice?.model,
-          reasoningEffort:
-            choice.reasoningEffort !== undefined
-              ? choice.reasoningEffort
-              : previousChoice?.reasoningEffort,
-        }
-      : previousChoice;
-    newSessionStorage.save({
-      runtime: targetRuntime,
-      runtimes: {
-        ...current.runtimes,
-        ...(nextChoice ? { [targetRuntime]: nextChoice } : {}),
-      },
-    });
-  }
-
-  function applyResolvedSelection(targetRuntime: AgentRuntime, loaded: SessionModelOption[]): void {
-    const cachedChoice = newSessionStorage.load().runtimes?.[targetRuntime];
-    const visibleModels =
-      loaded.length > FILTER_VISIBILITY_THRESHOLD
-        ? filterSessionModels(loaded, modelQuery.value)
-        : loaded;
-    const nextModel = resolveSessionModel(
-      loaded,
-      visibleModels,
-      model.value || cachedChoice?.model,
-    );
-    const matched = loaded.find((option) => option.model === nextModel);
-    const nextEffort = resolveReasoningEffort(matched, cachedChoice?.reasoningEffort);
-    syncingSelection = true;
-    try {
-      model.value = nextModel;
-      reasoningEffort.value = nextEffort;
-    } finally {
-      syncingSelection = false;
-    }
-  }
-
   watch(
     [
       () => props.mode,
@@ -681,147 +326,17 @@
     ],
     () => {
       name.value = props.room?.name ?? "";
-      const cached = newSessionStorage.load();
-      const targetRuntime: AgentRuntime = cached.runtime ?? "codex";
-      modelsVersion++;
-      syncingSelection = true;
-      try {
-        runtime.value = targetRuntime;
-        allRuntimeModels.value = undefined;
-        modelsLoading.value = false;
-        modelsError.value = null;
-        model.value = "";
-        reasoningEffort.value = "";
-        sessionSource.value = "new";
-        sessionId.value = "";
-        sessionQuery.value = "";
-        groupId.value = props.groupId ?? null;
-        unavailableOpen.value = false;
-        resetSessionLimits();
-        workspacePath.value = props.room?.rawWorkspacePath ?? "";
-        resetDirectoryPicker();
-        errors.value = {};
-      } finally {
-        syncingSelection = false;
-      }
+      groupId.value = props.groupId ?? null;
+      workspacePath.value = props.room?.rawWorkspacePath ?? "";
+      resetDirectoryPicker();
+      errors.value = {};
+      resetForContext();
       if (props.mode === "member") {
         void loadModels();
       }
     },
   );
 
-  watch(runtime, (nextRuntime) => {
-    if (syncingSelection || props.mode !== "member") {
-      return;
-    }
-    persistNewSessionSelection(nextRuntime);
-    modelsVersion++;
-    syncingSelection = true;
-    try {
-      allRuntimeModels.value = undefined;
-      modelsLoading.value = false;
-      model.value = "";
-      reasoningEffort.value = "";
-      modelsError.value = null;
-      sessionId.value = "";
-      sessionQuery.value = "";
-      unavailableOpen.value = false;
-      resetSessionLimits();
-      delete errors.value.model;
-      delete errors.value.reasoningEffort;
-      delete errors.value.session;
-    } finally {
-      syncingSelection = false;
-    }
-    emit("reloadSessions", nextRuntime);
-    if (choosingModel.value) {
-      void loadModels();
-    }
-  });
-
-  watch(
-    () => (preferences.agents[runtime.value].models ?? []).join("\0"),
-    () => {
-      if (allRuntimeModels.value !== undefined && choosingModel.value) {
-        applyResolvedSelection(runtime.value, models.value);
-      }
-    },
-  );
-
-  watch(
-    choosingModel,
-    (enabled) => {
-      if (!enabled) {
-        return;
-      }
-      if (allRuntimeModels.value === undefined && !modelsLoading.value && !modelsError.value) {
-        void loadModels();
-        return;
-      }
-      if (!model.value && models.value.length) {
-        applyResolvedSelection(runtime.value, models.value);
-      }
-    },
-    { immediate: true },
-  );
-
-  watch(activeSessionQuery, resetSessionLimits);
-
-  watch(modelQuery, (value) => {
-    modelFilterStorage.save(value);
-  });
-
-  watch(model, (value) => {
-    if (value) {
-      delete errors.value.model;
-    }
-    if (syncingSelection || props.mode !== "member" || !value) {
-      return;
-    }
-    const cachedEffort = newSessionStorage.load().runtimes?.[runtime.value]?.reasoningEffort;
-    const nextEffort = resolveReasoningEffort(
-      selectedModelOption.value,
-      reasoningEffort.value || cachedEffort,
-    );
-    syncingSelection = true;
-    try {
-      reasoningEffort.value = nextEffort;
-      delete errors.value.reasoningEffort;
-    } finally {
-      syncingSelection = false;
-    }
-    persistNewSessionSelection(runtime.value, {
-      model: value,
-      reasoningEffort: nextEffort || undefined,
-    });
-  });
-
-  watch(reasoningEffort, (value) => {
-    if (value) {
-      delete errors.value.reasoningEffort;
-    }
-    if (syncingSelection || props.mode !== "member" || !value) {
-      return;
-    }
-    persistNewSessionSelection(runtime.value, {
-      model: model.value || undefined,
-      reasoningEffort: value,
-    });
-  });
-
-  watch(sessionId, (selected, previous) => {
-    if (props.mode !== "member") {
-      return;
-    }
-    const previousName = props.sessions?.find((session) => session.id === previous)?.name;
-    if (selected && (!name.value || name.value === previousName)) {
-      name.value =
-        props.sessions?.find((session) => session.id === selected)?.name.slice(0, 80) ?? "";
-    }
-    if (selected) {
-      delete errors.value.session;
-    }
-  });
   watch(name, (value) => {
     if (props.mode === "member") {
       if (!validateMemberName(value)) {
@@ -836,52 +351,6 @@
       delete errors.value.workspacePath;
     }
   });
-
-  async function loadModels(force = false): Promise<void> {
-    if (!choosingModel.value) {
-      return;
-    }
-    const targetRuntime = runtime.value;
-    const version = ++modelsVersion;
-    modelsError.value = null;
-    if (!force) {
-      const cached = runtimeModels.getCached(targetRuntime);
-      if (cached !== undefined) {
-        modelsLoading.value = false;
-        allRuntimeModels.value = cached;
-        applyResolvedSelection(targetRuntime, models.value);
-        return;
-      }
-    }
-    modelsLoading.value = true;
-    try {
-      const loaded = force
-        ? (
-            await Promise.all([
-              runtimeModels.load(targetRuntime, { force: true }),
-              preferences.load(),
-            ])
-          )[0]
-        : await runtimeModels.load(targetRuntime);
-      if (disposed || version !== modelsVersion) {
-        return;
-      }
-      allRuntimeModels.value = loaded;
-      applyResolvedSelection(targetRuntime, models.value);
-    } catch (caught) {
-      if (
-        !disposed &&
-        version === modelsVersion &&
-        !(caught instanceof ApiClientError && caught.kind === "canceled")
-      ) {
-        modelsError.value = describeApiError(caught, "errors.session_model_unavailable");
-      }
-    } finally {
-      if (!disposed && version === modelsVersion) {
-        modelsLoading.value = false;
-      }
-    }
-  }
 
   function submit(): void {
     if (!props.mode || props.saving || pickingPath.value || submitBlocked.value) {

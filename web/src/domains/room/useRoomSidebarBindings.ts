@@ -1,0 +1,153 @@
+import { computed, type ComputedRef, type Ref } from "vue";
+
+import type { useRoomResourceMutations } from "@/domains/room/useRoomResourceMutations";
+import type { useRoomResourceOrder } from "@/domains/room/useRoomResourceOrder";
+import type { Channel } from "@/services/channelApi";
+import type { Member, MemberGroup, RoomSnapshot } from "@/services/roomApi";
+
+type RoomResourceTreeOrder = ReturnType<typeof useRoomResourceOrder>["treeOrder"]["value"];
+
+export type RoomSidebarBindingsOptions = {
+  currentRoomId: Ref<string | undefined>;
+  currentChannelId: Ref<string | undefined>;
+  defaultChannel: ComputedRef<Channel | undefined>;
+  archivedChannels: ComputedRef<Channel[]>;
+  archivedTotal: ComputedRef<number>;
+  isArchivedChannel: ComputedRef<boolean>;
+  activeAgents: ComputedRef<Member[]>;
+  orderedGroups: ComputedRef<MemberGroup[]>;
+  treeOrder: ReturnType<typeof useRoomResourceOrder>["treeOrder"];
+  snapshot: ComputedRef<RoomSnapshot | undefined>;
+  sending: Ref<boolean>;
+  selectedMemberId: Ref<string | undefined>;
+  selectedGroupId: Ref<string | null | undefined>;
+  selectedDirectoryId: ComputedRef<string | undefined>;
+  interruptingMemberIds: ComputedRef<string[]>;
+  resumingMemberIds: ComputedRef<string[]>;
+  sessionNameMaxLength: Ref<number>;
+  mutations: ReturnType<typeof useRoomResourceMutations>;
+  moveChannel: (channelId: string, toIndex: number) => Promise<void> | void;
+  selectChannelDesktop: (channelId: string) => Promise<void>;
+  selectChannelFromMobile: (channelId: string) => Promise<void>;
+  interruptMember: (member: Member) => Promise<void> | void;
+  resumeMember: (member: Member) => Promise<void> | void;
+  openMemberTerminal: (member: Member) => void;
+  viewMemberDetails: (member: Member) => void;
+  selectMember: (memberId: string) => Promise<void>;
+  selectGroup: (group: MemberGroup | null) => Promise<void>;
+  messageMemberFromMobile: (member: Member) => Promise<void>;
+  messageGroupFromMobile: (group: MemberGroup) => Promise<void>;
+};
+
+function wrapBefore<Args extends unknown[]>(
+  before: (() => void) | undefined,
+  fn: (...args: Args) => unknown,
+) {
+  return (...args: Args) => {
+    before?.();
+    fn(...args);
+  };
+}
+
+export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
+  const { mutations } = options;
+
+  const channelBarProps = computed(() => ({
+    roomId: options.currentRoomId.value,
+    defaultChannel: options.defaultChannel.value,
+    archivedChannels: options.archivedChannels.value,
+    archivedTotal: options.archivedTotal.value,
+    channelId: options.currentChannelId.value,
+    disabled:
+      mutations.saving.value ||
+      options.sending.value ||
+      mutations.clearing.value ||
+      mutations.archiving.value ||
+      !options.currentRoomId.value,
+  }));
+
+  const memberPanelProps = computed(() => ({
+    readonly: options.isArchivedChannel.value,
+    members: options.activeAgents.value,
+    groups: options.orderedGroups.value,
+    treeOrder: options.treeOrder.value,
+    snapshot: options.snapshot.value!,
+    channelId: options.currentChannelId.value,
+    busy: options.sending.value || mutations.saving.value || mutations.clearing.value,
+    selectedMemberId: options.selectedMemberId.value,
+    selectedGroupId: options.selectedGroupId.value,
+    interruptingMemberIds: options.interruptingMemberIds.value,
+    resumingMemberIds: options.resumingMemberIds.value,
+    nameMaxLength: options.sessionNameMaxLength.value,
+  }));
+
+  function bindChannelBarEvents(closeNavigation?: () => void) {
+    return {
+      move: options.moveChannel,
+      edit: wrapBefore(closeNavigation, mutations.editChannel),
+      archive: wrapBefore(closeNavigation, mutations.openArchive),
+      clear: wrapBefore(closeNavigation, mutations.openClear),
+      unarchive: wrapBefore(closeNavigation, mutations.openRestore),
+      delete: wrapBefore(closeNavigation, (node: Channel) =>
+        mutations.openDelete({ kind: "channel", node }),
+      ),
+      create: wrapBefore(closeNavigation, mutations.openChannelCreate),
+      select: (channelId: string) => {
+        if (closeNavigation) {
+          void options.selectChannelDesktop(channelId);
+          closeNavigation();
+        } else {
+          void options.selectChannelFromMobile(channelId);
+        }
+      },
+    };
+  }
+
+  function bindMemberPanelEvents(closeNavigation?: () => void) {
+    const closeAfter =
+      <Args extends unknown[]>(fn: (...args: Args) => unknown) =>
+      (...args: Args) => {
+        fn(...args);
+        closeNavigation?.();
+      };
+    return {
+      reorder: (order: RoomResourceTreeOrder) => {
+        options.treeOrder.value = order;
+      },
+      moveMemberGroup: mutations.moveMemberToGroup,
+      moveGroup: mutations.moveGroupToParent,
+      interrupt: options.interruptMember,
+      resume: options.resumeMember,
+      openTerminal: closeAfter(options.openMemberTerminal),
+      viewMemberDetails: options.viewMemberDetails,
+      editMember: mutations.editMember,
+      deleteMember: (node: Member) => mutations.openDelete({ kind: "member", node }),
+      editGroup: (group: MemberGroup) => mutations.openMemberGroup(group),
+      deleteGroup: (node: MemberGroup) => mutations.openDelete({ kind: "group", node }),
+      select: closeAfter(options.selectMember),
+      selectGroup: closeAfter(options.selectGroup),
+      addMember: wrapBefore(closeNavigation, () =>
+        mutations.openMemberSetup(options.selectedDirectoryId.value),
+      ),
+      createGroup: wrapBefore(closeNavigation, () =>
+        mutations.openMemberGroup(undefined, options.selectedDirectoryId.value ?? null),
+      ),
+      addMemberToGroup: wrapBefore(closeNavigation, (group?: MemberGroup) =>
+        mutations.openMemberSetup(group?.id),
+      ),
+      ...(closeNavigation
+        ? {}
+        : {
+            messageMember: (member: Member) => void options.messageMemberFromMobile(member),
+            messageGroup: (group: MemberGroup) => void options.messageGroupFromMobile(group),
+          }),
+    };
+  }
+
+  return {
+    channelBarProps,
+    memberPanelProps,
+    bindChannelBarEvents,
+    bindMemberPanelEvents,
+  };
+}

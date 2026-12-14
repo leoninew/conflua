@@ -1,0 +1,429 @@
+import { nextTick, watch, watchPostEffect, type ComputedRef, type Ref } from "vue";
+
+import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
+import type RoomComposer from "@/domains/room/RoomComposer.vue";
+import type RoomDialogsHost from "@/domains/room/RoomDialogsHost.vue";
+import type { useComposerFocus } from "@/domains/room/useComposerFocus";
+import type { useRoomDataSync } from "@/domains/room/useRoomDataSync";
+import { draftSnapshot } from "@/domains/room/useRoomDraft";
+import {
+  normalizeMainTabForViewport,
+  type RoomMainTab,
+  type useRoomPanel,
+} from "@/domains/room/useRoomPanel";
+import type { useRoomResourceMutations } from "@/domains/room/useRoomResourceMutations";
+import type { useRoomSearch } from "@/domains/room/useRoomSearch";
+import type {
+  Member,
+  MemberGroup,
+  MessageDraft,
+  RoomMessage,
+  RoomSnapshot,
+} from "@/services/roomApi";
+import { useSpeechPlayback } from "@/services/speechPlayback";
+import { useNavigationActivity } from "@/stores/navigationActivity";
+import { useToastsStore } from "@/stores/toasts";
+
+export type RoomInteractionsOptions = {
+  routeChannelId: () => string | undefined;
+  active: Ref<boolean>;
+  mobile: Ref<boolean>;
+  currentRoomId: Ref<string | undefined>;
+  currentChannelId: Ref<string | undefined>;
+  snapshot: ComputedRef<RoomSnapshot | undefined>;
+  isArchivedChannel: ComputedRef<boolean>;
+  composerScope: ComputedRef<string>;
+  requestScope: ComputedRef<string | undefined>;
+  activeAgents: ComputedRef<Member[]>;
+  activeMembers: ComputedRef<Member[]>;
+  visibleMessages: ComputedRef<RoomMessage[]>;
+  queueMessages: Ref<RoomMessage[]>;
+  drafts: Ref<Record<string, MessageDraft>>;
+  sending: Ref<boolean>;
+  replyTo: Ref<RoomMessage | undefined>;
+  composer: Ref<InstanceType<typeof RoomComposer> | undefined>;
+  dialogsHost: Ref<InstanceType<typeof RoomDialogsHost> | undefined>;
+  timeline: Ref<InstanceType<typeof MessageTimeline> | undefined>;
+  composerFocus: ReturnType<typeof useComposerFocus>;
+  roomPanel: ReturnType<typeof useRoomPanel>;
+  search: ReturnType<typeof useRoomSearch>;
+  dataSync: ReturnType<typeof useRoomDataSync>;
+  mutations: ReturnType<typeof useRoomResourceMutations>;
+  publication: {
+    send: (
+      roomId: string,
+      channelId: string,
+      draft: MessageDraft,
+      snapshot: ReturnType<typeof draftSnapshot>,
+    ) => Promise<RoomMessage | undefined>;
+  };
+  withoutMainTabPersist: (fn: () => void) => void;
+  isMainTabPersistSuspended: () => boolean;
+  saveMainTab: (roomId: string, tab: RoomMainTab) => void;
+};
+
+export function useRoomInteractions(options: RoomInteractionsOptions) {
+  const speech = useSpeechPlayback();
+  const activity = useNavigationActivity();
+  const toasts = useToastsStore();
+
+  const {
+    active,
+    mobile,
+    currentRoomId,
+    currentChannelId,
+    snapshot,
+    isArchivedChannel,
+    composerScope,
+    requestScope,
+    activeAgents,
+    activeMembers,
+    visibleMessages,
+    queueMessages,
+    drafts,
+    sending,
+    replyTo,
+    composer,
+    dialogsHost,
+    timeline,
+    composerFocus,
+    roomPanel,
+    search,
+    dataSync,
+    mutations,
+    publication,
+  } = options;
+  const { selectedMemberId, drawerOpen, mainTab: activeMainTab } = roomPanel;
+
+  let pendingScrollMessageId: string | undefined;
+  let savedChatPosition: ReturnType<InstanceType<typeof MessageTimeline>["capturePosition"]>;
+  let savedChatQuery: string | undefined;
+
+  function scrollTimelineToMessage(messageId: string): void {
+    const instance = timeline.value;
+    if (instance && activeMainTab.value === "chat") {
+      pendingScrollMessageId = undefined;
+      instance.scrollToMessage(messageId);
+      return;
+    }
+    pendingScrollMessageId = messageId;
+  }
+
+  watch([currentRoomId, currentChannelId], () => {
+    composerFocus.clear();
+    pendingScrollMessageId = undefined;
+    savedChatPosition = undefined;
+    savedChatQuery = undefined;
+  });
+
+  watch(
+    mobile,
+    (isMobile) => {
+      const normalized = normalizeMainTabForViewport(activeMainTab.value, isMobile);
+      if (normalized !== activeMainTab.value) {
+        options.withoutMainTabPersist(() => {
+          activeMainTab.value = normalized;
+        });
+      }
+    },
+    { immediate: true },
+  );
+
+  watch(
+    activeMainTab,
+    (tab) => {
+      if (options.isMainTabPersistSuspended() || !currentRoomId.value) {
+        return;
+      }
+      options.saveMainTab(currentRoomId.value, tab);
+    },
+    { flush: "sync" },
+  );
+
+  watch(activeMainTab, (tab, previous) => {
+    if (tab !== "chat") {
+      composerFocus.clear();
+    }
+    if (previous === "chat" && tab !== "chat") {
+      search.closeResults();
+      if (!search.keyword.value) {
+        search.searchOpen.value = false;
+      }
+      pendingScrollMessageId = undefined;
+      savedChatPosition = timeline.value?.capturePosition();
+      savedChatQuery = dataSync.loadedQueryKey.value;
+    }
+  });
+
+  watch(
+    timeline,
+    (instance) => {
+      if (!instance || activeMainTab.value !== "chat") {
+        return;
+      }
+      if (pendingScrollMessageId) {
+        const messageId = pendingScrollMessageId;
+        pendingScrollMessageId = undefined;
+        instance.scrollToMessage(messageId);
+        return;
+      }
+      if (savedChatPosition && savedChatQuery === dataSync.loadedQueryKey.value) {
+        instance.restorePosition(savedChatPosition);
+      } else if (visibleMessages.value.length) {
+        instance.scrollToEnd();
+      }
+    },
+    { flush: "post" },
+  );
+
+  watchPostEffect(() => {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    if (
+      !active.value ||
+      isArchivedChannel.value ||
+      !activity.visible ||
+      !roomId ||
+      !channelId ||
+      channelId !== options.routeChannelId() ||
+      activeMainTab.value !== "chat" ||
+      !timeline.value ||
+      dataSync.loading.value ||
+      dataSync.loadError.value ||
+      !dataSync.messagesCurrent.value ||
+      snapshot.value?.hasNewer
+    ) {
+      return;
+    }
+    const last = visibleMessages.value.at(-1);
+    if (last) {
+      activity.presented(roomId, channelId, last.seq);
+    }
+  });
+
+  async function selectChannelFromMobile(channelId: string): Promise<void> {
+    await dataSync.selectChannel(channelId);
+    activeMainTab.value = "chat";
+  }
+
+  function syncDraftTargetsWhenUnmounted(
+    mentionedMemberIds: string[],
+    mentionedGroupIds: string[] = [],
+  ): void {
+    const scope = composerScope.value;
+    if (!scope || composer.value) {
+      return;
+    }
+    const existing = drafts.value[scope] ?? { content: "", mentionedMemberIds: [] };
+    drafts.value[scope] = {
+      ...existing,
+      mentionedMemberIds,
+      mentionedGroupIds,
+    };
+  }
+
+  async function selectMember(memberId: string): Promise<void> {
+    if (selectedMemberId.value === memberId) {
+      roomPanel.selectMember(undefined);
+      composer.value?.clearMemberSelection();
+      syncDraftTargetsWhenUnmounted([]);
+      return;
+    }
+    roomPanel.selectMember(memberId);
+    composer.value?.selectMember(memberId);
+    const isAgent = activeAgents.value.some((member) => member.id === memberId);
+    syncDraftTargetsWhenUnmounted(isAgent ? [memberId] : []);
+  }
+
+  async function messageMemberFromMobile(member: Member): Promise<void> {
+    roomPanel.selectMember(member.id);
+    await composerFocus.focusInChat({ kind: "member", id: member.id });
+  }
+
+  function viewMemberDetails(member: Member): void {
+    roomPanel.inspectMember(member.id);
+    roomPanel.openDrawer();
+  }
+
+  function openMemberTerminal(member: Member): void {
+    dialogsHost.value?.openMemberTerminal(member);
+  }
+
+  async function messageTerminalMember(member: Member): Promise<void> {
+    await composerFocus.focusInChat({ kind: "member", id: member.id });
+  }
+
+  function selectChatMember(memberId: string, expandIfCollapsed = false): void {
+    composer.value?.selectOnlyMember(
+      memberId,
+      expandIfCollapsed ? { expandIfCollapsed: true } : undefined,
+    );
+    if (activeMembers.value.some((member) => member.id === memberId)) {
+      roomPanel.inspectMember(memberId);
+    }
+  }
+
+  async function selectGroup(group: MemberGroup | null): Promise<void> {
+    roomPanel.selectGroup(group);
+    composer.value?.selectGroup(group?.id ?? null);
+    if (group === null) {
+      syncDraftTargetsWhenUnmounted(activeAgents.value.map((member) => member.id));
+    } else {
+      syncDraftTargetsWhenUnmounted([], [group.id]);
+    }
+  }
+
+  async function messageGroupFromMobile(group: MemberGroup): Promise<void> {
+    roomPanel.selectGroup(group);
+    await composerFocus.focusInChat({ kind: "group", id: group.id });
+  }
+
+  function selectMessage(messageId: string): void {
+    const message =
+      visibleMessages.value.find((item) => item.id === messageId) ??
+      queueMessages.value.find((item) => item.id === messageId);
+    if (message) {
+      roomPanel.selectMessage(message);
+      composer.value?.selectSenderIfEmpty(message.senderId);
+    }
+  }
+
+  async function selectQueueMessage(messageId: string): Promise<void> {
+    selectMessage(messageId);
+    if (
+      activeMainTab.value !== "chat" &&
+      visibleMessages.value.some(({ id }) => id === messageId)
+    ) {
+      savedChatPosition = undefined;
+      savedChatQuery = undefined;
+      pendingScrollMessageId = messageId;
+      activeMainTab.value = "chat";
+      await nextTick();
+    }
+    if (activeMainTab.value === "chat") {
+      scrollTimelineToMessage(messageId);
+    }
+  }
+
+  async function openSourceMessage(seq: number): Promise<void> {
+    const channelId = currentChannelId.value;
+    drawerOpen.value = false;
+    savedChatPosition = undefined;
+    savedChatQuery = undefined;
+    let found = visibleMessages.value.find((message) => message.seq === seq);
+    if (found) {
+      roomPanel.selectMessage(found);
+      pendingScrollMessageId = found.id;
+      activeMainTab.value = "chat";
+      await nextTick();
+      if (pendingScrollMessageId === found.id && timeline.value) {
+        scrollTimelineToMessage(found.id);
+      }
+      return;
+    }
+    pendingScrollMessageId = undefined;
+    activeMainTab.value = "chat";
+    if (channelId) {
+      selectedMemberId.value = undefined;
+      search.resetSearch();
+      if (
+        !(await dataSync.loadRoom({ aroundSeq: seq, preservePosition: false })) ||
+        channelId !== currentChannelId.value
+      ) {
+        return;
+      }
+      found = visibleMessages.value.find((message) => message.seq === seq);
+    }
+    if (!found) {
+      toasts.error({ key: "tasks.sourceUnavailable", params: { seq } });
+      return;
+    }
+    roomPanel.selectMessage(found);
+    await nextTick();
+    scrollTimelineToMessage(found.id);
+  }
+
+  function quoteMessage(message: RoomMessage): void {
+    if (sending.value) {
+      return;
+    }
+    replyTo.value = message;
+    void composer.value?.quote(message);
+  }
+
+  function cancelReply(): void {
+    const scope = requestScope.value;
+    const draft = scope ? drafts.value[scope] : undefined;
+    if (draft) {
+      draft.replyToMessageId = undefined;
+    }
+    replyTo.value = undefined;
+  }
+
+  async function sendMessage(draft: MessageDraft): Promise<void> {
+    const scope = requestScope.value;
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    const editing = scope ? drafts.value[scope] : undefined;
+    if (
+      isArchivedChannel.value ||
+      sending.value ||
+      mutations.clearing.value ||
+      !scope ||
+      !roomId ||
+      !channelId ||
+      !editing
+    ) {
+      return;
+    }
+    const current = () => scope === requestScope.value;
+    sending.value = true;
+    try {
+      const sentMessage = await publication.send(roomId, channelId, draft, draftSnapshot(editing));
+      if (!sentMessage) {
+        return;
+      }
+      toasts.success({ key: "notice.published" });
+      if (!current()) {
+        return;
+      }
+      speech.stopSpeech();
+      if (activeMainTab.value !== "tasks") {
+        roomPanel.selectMessage(sentMessage);
+      } else {
+        savedChatPosition = undefined;
+        savedChatQuery = undefined;
+      }
+      selectedMemberId.value = undefined;
+      await dataSync.loadRoom({ preservePosition: false });
+      const latest = visibleMessages.value.at(-1);
+      if (current() && activeMainTab.value !== "tasks" && latest && latest.seq > sentMessage.seq) {
+        roomPanel.followLatestMessage(latest, sentMessage.id);
+      }
+    } finally {
+      sending.value = false;
+    }
+    await nextTick();
+    if (current()) {
+      timeline.value?.scrollToEnd();
+    }
+  }
+
+  return {
+    selectChannelFromMobile,
+    selectMember,
+    messageMemberFromMobile,
+    viewMemberDetails,
+    openMemberTerminal,
+    messageTerminalMember,
+    selectChatMember,
+    selectGroup,
+    messageGroupFromMobile,
+    selectMessage,
+    selectQueueMessage,
+    openSourceMessage,
+    quoteMessage,
+    cancelReply,
+    sendMessage,
+  };
+}

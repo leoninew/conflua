@@ -1,0 +1,358 @@
+import { nextTick, type ComputedRef, type Ref } from "vue";
+
+import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
+import { messageQueryKey, mergeRefreshedSnapshot } from "@/domains/room/roomMessageQuery";
+import type { useRoomPanel } from "@/domains/room/useRoomPanel";
+import type { MessageDescriptor } from "@/i18n";
+import { ApiClientError, describeApiError } from "@/services/api";
+import {
+  fetchRoom,
+  fetchRoomMessage,
+  fetchRoomMessages,
+  type MessageDraft,
+  type MessageQuery,
+  type RoomMessage,
+  type RoomSnapshot,
+} from "@/services/roomApi";
+import { useRoomsStore } from "@/stores/rooms";
+import { useToastsStore } from "@/stores/toasts";
+
+export type RoomMessageSyncOptions = {
+  active: Ref<boolean>;
+  currentRoomId: Ref<string | undefined>;
+  currentChannelId: Ref<string | undefined>;
+  snapshot: ComputedRef<RoomSnapshot | undefined>;
+  visibleMessages: ComputedRef<RoomMessage[]>;
+  requestScope: ComputedRef<string | undefined>;
+  drafts: Ref<Record<string, MessageDraft>>;
+  replyTo: Ref<RoomMessage | undefined>;
+  loadedQueryKey: Ref<string | undefined>;
+  messagesCurrent: ComputedRef<boolean>;
+  loading: Ref<boolean>;
+  loadingOlder: Ref<boolean>;
+  loadingNewer: Ref<boolean>;
+  loadError: Ref<MessageDescriptor | null>;
+  filters: () => MessageQuery;
+  resetSearch: () => void;
+  cancelReply: () => void;
+  roomPanel: ReturnType<typeof useRoomPanel>;
+  timeline: Ref<InstanceType<typeof MessageTimeline> | undefined>;
+  getLoadVersion: () => number;
+  getSignal: () => AbortSignal | undefined;
+  cancelQueries: () => number;
+  startEvents: (scope: string, roomId: string, version: number) => void;
+  clearUnavailableFilters: () => boolean;
+  markTasksStale: () => void;
+  selectMessage: (messageId: string) => void;
+};
+
+export function useRoomMessageSync(options: RoomMessageSyncOptions) {
+  const roomsStore = useRoomsStore();
+  const toasts = useToastsStore();
+  const {
+    active,
+    currentRoomId,
+    currentChannelId,
+    snapshot,
+    visibleMessages,
+    requestScope,
+    drafts,
+    replyTo,
+    loadedQueryKey,
+    messagesCurrent,
+    loading,
+    loadingOlder,
+    loadingNewer,
+    loadError,
+    roomPanel,
+    timeline,
+  } = options;
+  const { selectedMemberId, target: detailTarget } = roomPanel;
+
+  async function refreshDetailMessage(roomId: string, version: number): Promise<void> {
+    const target = detailTarget.value;
+    const channelId = currentChannelId.value;
+    if (target?.kind !== "message" || !channelId) {
+      return;
+    }
+    const selected = target.message;
+    try {
+      const message = await fetchRoomMessage(roomId, selected.id, options.getSignal(), channelId);
+      if (version === options.getLoadVersion()) {
+        roomPanel.syncMessages([message]);
+      }
+    } catch (caught) {
+      if (version === options.getLoadVersion()) {
+        toasts.error(describeApiError(caught, "errors.detailLoad"));
+      }
+    }
+  }
+
+  async function refreshReplyTo(roomId: string, version: number): Promise<void> {
+    const scope = requestScope.value;
+    const channelId = currentChannelId.value;
+    const draft = scope ? drafts.value[scope] : undefined;
+    const messageId = draft?.replyToMessageId;
+    if (!messageId || !channelId) {
+      return;
+    }
+    const current = () =>
+      version === options.getLoadVersion() &&
+      currentRoomId.value === roomId &&
+      scope !== undefined &&
+      drafts.value[scope]?.replyToMessageId === messageId;
+    try {
+      const message =
+        visibleMessages.value.find((item) => item.id === messageId) ??
+        (await fetchRoomMessage(roomId, messageId, options.getSignal(), channelId));
+      if (current()) {
+        replyTo.value = message;
+      }
+    } catch (caught) {
+      if (!current()) {
+        return;
+      }
+      if (caught instanceof ApiClientError && caught.status === 404) {
+        options.cancelReply();
+      }
+      toasts.error(describeApiError(caught, "errors.detailLoad"));
+    }
+  }
+
+  async function loadRoom(
+    loadOptions: {
+      beforeSeq?: number;
+      aroundSeq?: number;
+      preservePosition?: boolean;
+      initial?: boolean;
+    } = {},
+  ): Promise<boolean> {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    if (!roomId || !channelId || !active.value) {
+      return false;
+    }
+    const scope = roomsStore.snapshotKey(roomId, channelId);
+    const query = options.filters();
+    const queryKey = messageQueryKey(roomId, channelId, query);
+    const previous =
+      loadOptions.beforeSeq === undefined &&
+      loadOptions.aroundSeq === undefined &&
+      loadOptions.preservePosition !== false &&
+      messagesCurrent.value
+        ? snapshot.value
+        : undefined;
+    const endSeq = previous?.messages.at(-1)?.seq;
+    const beforeSeq =
+      loadOptions.aroundSeq !== undefined
+        ? undefined
+        : (loadOptions.beforeSeq ??
+          (endSeq !== undefined && timeline.value?.isAtEnd() === false ? endSeq + 1 : undefined));
+    const version = options.cancelQueries();
+    loading.value = true;
+    loadError.value = null;
+    try {
+      const result = await fetchRoom(
+        roomId,
+        { ...query, beforeSeq, aroundSeq: loadOptions.aroundSeq },
+        options.getSignal(),
+        channelId,
+      );
+      if (version !== options.getLoadVersion()) {
+        return false;
+      }
+      const position = previous ? timeline.value?.capturePosition() : undefined;
+      roomsStore.sync(previous ? mergeRefreshedSnapshot(previous, result) : result, channelId);
+      if (!loadOptions.initial) {
+        options.markTasksStale();
+      }
+      loadedQueryKey.value = queryKey;
+      roomPanel.syncMessages(result.messages);
+      if (position) {
+        await nextTick();
+        if (version !== options.getLoadVersion()) {
+          return false;
+        }
+        timeline.value?.restorePosition(position);
+      }
+      if (options.clearUnavailableFilters()) {
+        return await loadRoom();
+      }
+      await refreshDetailMessage(roomId, version);
+      await refreshReplyTo(roomId, version);
+      if (version !== options.getLoadVersion()) {
+        return false;
+      }
+      options.startEvents(scope, roomId, version);
+      return true;
+    } catch (caught) {
+      if (version === options.getLoadVersion()) {
+        loadError.value = describeApiError(caught, "errors.messageLoad");
+        toasts.error(loadError.value);
+      }
+      return false;
+    } finally {
+      if (version === options.getLoadVersion()) {
+        loading.value = false;
+      }
+    }
+  }
+
+  async function loadLatest(): Promise<void> {
+    if (!(await loadRoom({ preservePosition: false }))) {
+      return;
+    }
+    await nextTick();
+    timeline.value?.scrollToEnd();
+  }
+
+  async function loadOlder(): Promise<void> {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    const beforeSeq = snapshot.value?.nextBeforeSeq;
+    if (
+      !roomId ||
+      !channelId ||
+      !beforeSeq ||
+      loadingOlder.value ||
+      loadingNewer.value ||
+      loading.value
+    ) {
+      return;
+    }
+    const scope = roomsStore.snapshotKey(roomId, channelId);
+    const version = options.cancelQueries();
+    loadingOlder.value = true;
+    try {
+      const page = await fetchRoomMessages(
+        roomId,
+        { ...options.filters(), beforeSeq },
+        options.getSignal(),
+        channelId,
+      );
+      if (version !== options.getLoadVersion()) {
+        return;
+      }
+      timeline.value?.rememberScroll();
+      roomsStore.prependPage(roomId, page, channelId);
+      await nextTick();
+      timeline.value?.restoreScroll();
+    } catch (caught) {
+      if (version === options.getLoadVersion()) {
+        toasts.error(describeApiError(caught, "errors.historyLoad"));
+      }
+    } finally {
+      if (version === options.getLoadVersion()) {
+        loadingOlder.value = false;
+        options.startEvents(scope, roomId, version);
+      }
+    }
+  }
+
+  async function loadNewer(): Promise<void> {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    const currentSnapshot = snapshot.value;
+    const afterSeq = currentSnapshot?.nextAfterSeq ?? currentSnapshot?.messages.at(-1)?.seq;
+    if (
+      !roomId ||
+      !channelId ||
+      !currentSnapshot?.hasNewer ||
+      !afterSeq ||
+      loadingNewer.value ||
+      loadingOlder.value ||
+      loading.value
+    ) {
+      return;
+    }
+    const scope = roomsStore.snapshotKey(roomId, channelId);
+    const version = options.cancelQueries();
+    loadingNewer.value = true;
+    try {
+      const page = await fetchRoomMessages(
+        roomId,
+        { ...options.filters(), afterSeq },
+        options.getSignal(),
+        channelId,
+      );
+      if (version !== options.getLoadVersion()) {
+        return;
+      }
+      const position = timeline.value?.capturePosition();
+      roomsStore.appendPage(roomId, page, channelId);
+      if (position) {
+        await nextTick();
+        if (version === options.getLoadVersion()) {
+          timeline.value?.restorePosition({ ...position, atEnd: false });
+        }
+      }
+    } catch (caught) {
+      if (version === options.getLoadVersion()) {
+        toasts.error(describeApiError(caught, "errors.historyLoad"));
+      }
+    } finally {
+      if (version === options.getLoadVersion()) {
+        loadingNewer.value = false;
+        options.startEvents(scope, roomId, version);
+      }
+    }
+  }
+
+  async function jumpToMessageContext(target: { id: string; seq: number }): Promise<void> {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    if (!roomId || !channelId) {
+      return;
+    }
+    if (!visibleMessages.value.some((message) => message.id === target.id)) {
+      if (!(await loadRoom({ aroundSeq: target.seq, preservePosition: false }))) {
+        return;
+      }
+      if (currentRoomId.value !== roomId || currentChannelId.value !== channelId) {
+        return;
+      }
+    }
+    options.selectMessage(target.id);
+    await nextTick();
+    timeline.value?.scrollToMessage(target.id);
+  }
+
+  async function showReference(messageId: string): Promise<void> {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    if (!roomId || !channelId) {
+      return;
+    }
+    if (!visibleMessages.value.some((message) => message.id === messageId)) {
+      const version = options.getLoadVersion();
+      try {
+        const message = await fetchRoomMessage(roomId, messageId, options.getSignal(), channelId);
+        if (version !== options.getLoadVersion()) {
+          return;
+        }
+        selectedMemberId.value = undefined;
+        options.resetSearch();
+        if (!(await loadRoom({ aroundSeq: message.seq, preservePosition: false }))) {
+          return;
+        }
+      } catch (caught) {
+        if (version === options.getLoadVersion()) {
+          toasts.error(describeApiError(caught, "errors.reference"));
+        }
+        return;
+      }
+    }
+    options.selectMessage(messageId);
+    await nextTick();
+    timeline.value?.scrollToMessage(messageId);
+  }
+
+  return {
+    loadRoom,
+    loadLatest,
+    loadOlder,
+    loadNewer,
+    jumpToMessageContext,
+    showReference,
+  };
+}

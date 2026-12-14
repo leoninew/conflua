@@ -13,10 +13,11 @@ import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 
 import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
-import { loadRoomEventUpdates, tasksChanged } from "@/domains/room/roomEventUpdates";
-import { messageQueryKey, mergeRefreshedSnapshot } from "@/domains/room/roomMessageQuery";
+import { messageQueryKey } from "@/domains/room/roomMessageQuery";
 import { createRoomMetadataLoader } from "@/domains/room/roomMetadataLoader";
 import type { useMessageQueue } from "@/domains/room/useMessageQueue";
+import { useRoomEventStream } from "@/domains/room/useRoomEventStream";
+import { useRoomMessageSync } from "@/domains/room/useRoomMessageSync";
 import {
   defaultMainTabForViewport,
   resolveRoomMainTab,
@@ -24,26 +25,21 @@ import {
   type useRoomPanel,
 } from "@/domains/room/useRoomPanel";
 import type { MessageDescriptor } from "@/i18n";
-import { ApiClientError, describeApiError } from "@/services/api";
+import { describeApiError } from "@/services/api";
 import { roomCacheKey } from "@/services/cacheKeys";
 import { fetchChannel } from "@/services/channelApi";
 import {
-  fetchRoom,
-  fetchRoomMessage,
-  fetchRoomMessages,
   fetchRoomMetadata,
   fetchRoomSessions,
   type AgentRuntime,
   type Member,
   type MessageDraft,
   type MessageQuery,
-  type RoomEventPage,
   type RoomMessage,
   type RoomMetadata,
   type RoomSnapshot,
 } from "@/services/roomApi";
-import { subscribeRoomEvents } from "@/services/roomEvents";
-import { planIncomingSpeech, useSpeechPlayback } from "@/services/speechPlayback";
+import { useSpeechPlayback } from "@/services/speechPlayback";
 import { useChannelsStore } from "@/stores/channels";
 import { useNavigationActivity } from "@/stores/navigationActivity";
 import { usePreferencesStore } from "@/stores/preferences";
@@ -122,17 +118,11 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     queueCursor,
     timeline,
   } = options;
-  const {
-    selectedMemberId,
-    target: detailTarget,
-    message: detailMessage,
-    mainTab: activeMainTab,
-  } = roomPanel;
+  const { selectedMemberId, target: detailTarget } = roomPanel;
 
   let activatedBefore = false;
   let loadVersion = 0;
   let initializationVersion = 0;
-  let stopEvents: (() => void) | undefined;
   let queryController: AbortController | undefined;
   let refreshController: AbortController | undefined;
   const metadataLoader = createRoomMetadataLoader(fetchRoomMetadata);
@@ -151,8 +141,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
   const loadError = ref<MessageDescriptor | null>(null);
 
   function cancelQueries(): number {
-    stopEvents?.();
-    stopEvents = undefined;
+    eventStream.stop();
     queryController?.abort();
     queryController = new AbortController();
     loadingOlder.value = false;
@@ -161,8 +150,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
   }
 
   function stopActiveEvents(): void {
-    stopEvents?.();
-    stopEvents = undefined;
+    eventStream.stop();
   }
 
   async function refreshRoomChannels(roomId: string): Promise<void> {
@@ -216,372 +204,62 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
       channelId === currentChannelId.value &&
       clearUnavailableFilters()
     ) {
-      void loadRoom();
+      void messageSync.loadRoom();
     }
   }
 
-  function startEvents(scope: string, roomId: string, version: number): void {
-    const current = roomsStore.snapshots[scope];
-    const channelId = currentChannelId.value;
-    if (isArchivedChannel.value || !current || !channelId || version !== loadVersion) {
-      return;
-    }
-    stopEvents = subscribeRoomEvents(
-      roomId,
-      queueCursor.resume(current.eventId),
-      async (page: RoomEventPage) => {
-        if (version !== loadVersion || isArchivedChannel.value) {
-          return;
-        }
-        if (page.resyncRequired) {
-          queueCursor.reset();
-          roomPanel.closeDetails();
-          replyTo.value = undefined;
-          messageQueue.reset();
-          try {
-            await refreshRoomChannels(roomId);
-          } catch {
-            // Keep existing channel cache when resync channel refresh fails.
-          }
-          if (version !== loadVersion || isArchivedChannel.value) {
-            return;
-          }
-          await loadRoom();
-          return;
-        }
-        const events = page.events.filter((event) => event.eventId > current.eventId);
-        if (tasksChanged(events)) {
-          options.markTasksStale();
-        }
-        if (!events.length) {
-          queueCursor.advance(page);
-          return;
-        }
-        const hasRoomEvent = events.some((event) => event.kind === "room");
-        if (hasRoomEvent) {
-          await refreshRoomChannels(roomId);
-          if (version !== loadVersion || isArchivedChannel.value) {
-            return;
-          }
-        }
-        const signal = queryController?.signal;
-        const retainedIds = new Set(current.messages.map((message) => message.id));
-        if (detailMessage.value) {
-          retainedIds.add(detailMessage.value.id);
-        }
-        if (replyTo.value) {
-          retainedIds.add(replyTo.value.id);
-        }
-        const { state, messages } = await loadRoomEventUpdates(
-          roomId,
-          channelId,
-          events,
-          options.filters(),
-          retainedIds,
-          signal,
-          {
-            metadataEventId: roomsStore.metadataVersion(roomId, channelId),
-            activityEventId: roomsStore.activityVersion(roomId, channelId),
-            fetchMetadata: (targetRoomId, eventSignal, targetChannelId) =>
-              loadChannelMetadata(targetRoomId, targetChannelId, eventSignal, false, hasRoomEvent),
-          },
-        );
-        if (version !== loadVersion) {
-          return;
-        }
-        if (state) {
-          if ("room" in state) {
-            roomsStore.syncMetadata(state, channelId);
-          } else {
-            roomsStore.syncActivity(roomId, state, channelId);
-          }
-        }
-        queueCursor.advance(page);
-        if (clearUnavailableFilters()) {
-          await loadRoom();
-          return;
-        }
-        const wasAtEnd = timeline.value?.isAtEnd();
-        const previousLast = current.messages.at(-1);
-        const previousSeq = previousLast?.seq ?? 0;
-        roomsStore.applyMessages(roomId, messages, options.filters(), channelId);
-        roomPanel.syncMessages(messages);
-        const updatedReply = messages.find((message) => message.id === replyTo.value?.id);
-        if (updatedReply) {
-          replyTo.value = updatedReply;
-        }
-        current.eventId = page.nextEventId;
-        const newest = current.messages.at(-1);
-        if (newest && newest.seq > previousSeq) {
-          const speechPlan = planIncomingSpeech(
-            current.messages,
-            previousSeq,
-            (senderId) => current.members.find((member) => member.id === senderId)?.kind,
-          );
-          if (speechPlan.stopCurrent) {
-            speech.stopSpeech();
-          }
-          if (
-            speechPlan.enqueueMessages.length > 0 &&
-            speech.autoReadEnabled.value &&
-            active.value &&
-            activeMainTab.value === "chat" &&
-            !isArchivedChannel.value &&
-            (typeof document === "undefined" || document.visibilityState === "visible")
-          ) {
-            for (const item of speechPlan.enqueueMessages) {
-              speech.enqueueMessageSpeech(item.id, item.content, locale.value);
-            }
-          }
-          if (activeMainTab.value !== "tasks") {
-            roomPanel.followLatestMessage(newest, previousLast?.id);
-          }
-          if (wasAtEnd) {
-            await nextTick();
-            if (version === loadVersion) {
-              timeline.value?.scrollToEnd();
-            }
-          }
-        }
-      },
-      undefined,
-      channelId,
-    );
-  }
+  const eventStream = useRoomEventStream({
+    active,
+    locale,
+    currentChannelId,
+    isArchivedChannel,
+    replyTo,
+    filters: options.filters,
+    roomPanel,
+    messageQueue,
+    queueCursor,
+    timeline,
+    getLoadVersion: () => loadVersion,
+    getSignal: () => queryController?.signal,
+    markTasksStale: options.markTasksStale,
+    refreshRoomChannels,
+    loadChannelMetadata,
+    clearUnavailableFilters,
+    loadRoom: () => messageSync.loadRoom(),
+  });
 
-  async function refreshDetailMessage(roomId: string, version: number): Promise<void> {
-    const target = detailTarget.value;
-    const channelId = currentChannelId.value;
-    if (target?.kind !== "message" || !channelId) {
-      return;
-    }
-    const selected = target.message;
-    try {
-      const message = await fetchRoomMessage(
-        roomId,
-        selected.id,
-        queryController?.signal,
-        channelId,
-      );
-      if (version === loadVersion) {
-        roomPanel.syncMessages([message]);
-      }
-    } catch (caught) {
-      if (version === loadVersion) {
-        toasts.error(describeApiError(caught, "errors.detailLoad"));
-      }
-    }
-  }
+  const messageSync = useRoomMessageSync({
+    active,
+    currentRoomId,
+    currentChannelId,
+    snapshot,
+    visibleMessages,
+    requestScope,
+    drafts,
+    replyTo,
+    loadedQueryKey,
+    messagesCurrent,
+    loading,
+    loadingOlder,
+    loadingNewer,
+    loadError,
+    filters: options.filters,
+    resetSearch: options.resetSearch,
+    cancelReply: options.cancelReply,
+    roomPanel,
+    timeline,
+    getLoadVersion: () => loadVersion,
+    getSignal: () => queryController?.signal,
+    cancelQueries,
+    startEvents: eventStream.start,
+    clearUnavailableFilters,
+    markTasksStale: options.markTasksStale,
+    selectMessage: options.selectMessage,
+  });
 
-  async function refreshReplyTo(roomId: string, version: number): Promise<void> {
-    const scope = requestScope.value;
-    const channelId = currentChannelId.value;
-    const draft = scope ? drafts.value[scope] : undefined;
-    const messageId = draft?.replyToMessageId;
-    if (!messageId || !channelId) {
-      return;
-    }
-    const current = () =>
-      version === loadVersion &&
-      currentRoomId.value === roomId &&
-      scope !== undefined &&
-      drafts.value[scope]?.replyToMessageId === messageId;
-    try {
-      const message =
-        visibleMessages.value.find((message) => message.id === messageId) ??
-        (await fetchRoomMessage(roomId, messageId, queryController?.signal, channelId));
-      if (current()) {
-        replyTo.value = message;
-      }
-    } catch (caught) {
-      if (!current()) {
-        return;
-      }
-      if (caught instanceof ApiClientError && caught.status === 404) {
-        options.cancelReply();
-      }
-      toasts.error(describeApiError(caught, "errors.detailLoad"));
-    }
-  }
-
-  async function loadRoom(
-    loadOptions: {
-      beforeSeq?: number;
-      aroundSeq?: number;
-      preservePosition?: boolean;
-      initial?: boolean;
-    } = {},
-  ): Promise<boolean> {
-    const roomId = currentRoomId.value;
-    const channelId = currentChannelId.value;
-    if (!roomId || !channelId || !active.value) {
-      return false;
-    }
-    const scope = roomsStore.snapshotKey(roomId, channelId);
-    const query = options.filters();
-    const queryKey = messageQueryKey(roomId, channelId, query);
-    const previous =
-      loadOptions.beforeSeq === undefined &&
-      loadOptions.aroundSeq === undefined &&
-      loadOptions.preservePosition !== false &&
-      messagesCurrent.value
-        ? snapshot.value
-        : undefined;
-    const endSeq = previous?.messages.at(-1)?.seq;
-    const beforeSeq =
-      loadOptions.aroundSeq !== undefined
-        ? undefined
-        : (loadOptions.beforeSeq ??
-          (endSeq !== undefined && timeline.value?.isAtEnd() === false ? endSeq + 1 : undefined));
-    const version = cancelQueries();
-    loading.value = true;
-    loadError.value = null;
-    try {
-      const result = await fetchRoom(
-        roomId,
-        { ...query, beforeSeq, aroundSeq: loadOptions.aroundSeq },
-        queryController?.signal,
-        channelId,
-      );
-      if (version !== loadVersion) {
-        return false;
-      }
-      const position = previous ? timeline.value?.capturePosition() : undefined;
-      roomsStore.sync(previous ? mergeRefreshedSnapshot(previous, result) : result, channelId);
-      if (!loadOptions.initial) {
-        options.markTasksStale();
-      }
-      loadedQueryKey.value = queryKey;
-      roomPanel.syncMessages(result.messages);
-      if (position) {
-        await nextTick();
-        if (version !== loadVersion) {
-          return false;
-        }
-        timeline.value?.restorePosition(position);
-      }
-      if (clearUnavailableFilters()) {
-        return await loadRoom();
-      }
-      await refreshDetailMessage(roomId, version);
-      await refreshReplyTo(roomId, version);
-      if (version !== loadVersion) {
-        return false;
-      }
-      startEvents(scope, roomId, version);
-      return true;
-    } catch (caught) {
-      if (version === loadVersion) {
-        loadError.value = describeApiError(caught, "errors.messageLoad");
-        toasts.error(loadError.value);
-      }
-      return false;
-    } finally {
-      if (version === loadVersion) {
-        loading.value = false;
-      }
-    }
-  }
-
-  async function loadLatest(): Promise<void> {
-    if (!(await loadRoom({ preservePosition: false }))) {
-      return;
-    }
-    await nextTick();
-    timeline.value?.scrollToEnd();
-  }
-
-  async function loadOlder(): Promise<void> {
-    const roomId = currentRoomId.value;
-    const channelId = currentChannelId.value;
-    const beforeSeq = snapshot.value?.nextBeforeSeq;
-    if (
-      !roomId ||
-      !channelId ||
-      !beforeSeq ||
-      loadingOlder.value ||
-      loadingNewer.value ||
-      loading.value
-    ) {
-      return;
-    }
-    const scope = roomsStore.snapshotKey(roomId, channelId);
-    const version = cancelQueries();
-    loadingOlder.value = true;
-    try {
-      const page = await fetchRoomMessages(
-        roomId,
-        { ...options.filters(), beforeSeq },
-        queryController?.signal,
-        channelId,
-      );
-      if (version !== loadVersion) {
-        return;
-      }
-      timeline.value?.rememberScroll();
-      roomsStore.prependPage(roomId, page, channelId);
-      await nextTick();
-      timeline.value?.restoreScroll();
-    } catch (caught) {
-      if (version === loadVersion) {
-        toasts.error(describeApiError(caught, "errors.historyLoad"));
-      }
-    } finally {
-      if (version === loadVersion) {
-        loadingOlder.value = false;
-        startEvents(scope, roomId, version);
-      }
-    }
-  }
-
-  async function loadNewer(): Promise<void> {
-    const roomId = currentRoomId.value;
-    const channelId = currentChannelId.value;
-    const currentSnapshot = snapshot.value;
-    const afterSeq = currentSnapshot?.nextAfterSeq ?? currentSnapshot?.messages.at(-1)?.seq;
-    if (
-      !roomId ||
-      !channelId ||
-      !currentSnapshot?.hasNewer ||
-      !afterSeq ||
-      loadingNewer.value ||
-      loadingOlder.value ||
-      loading.value
-    ) {
-      return;
-    }
-    const scope = roomsStore.snapshotKey(roomId, channelId);
-    const version = cancelQueries();
-    loadingNewer.value = true;
-    try {
-      const page = await fetchRoomMessages(
-        roomId,
-        { ...options.filters(), afterSeq },
-        queryController?.signal,
-        channelId,
-      );
-      if (version !== loadVersion) {
-        return;
-      }
-      const position = timeline.value?.capturePosition();
-      roomsStore.appendPage(roomId, page, channelId);
-      if (position) {
-        await nextTick();
-        if (version === loadVersion) {
-          timeline.value?.restorePosition({ ...position, atEnd: false });
-        }
-      }
-    } catch (caught) {
-      if (version === loadVersion) {
-        toasts.error(describeApiError(caught, "errors.historyLoad"));
-      }
-    } finally {
-      if (version === loadVersion) {
-        loadingNewer.value = false;
-        startEvents(scope, roomId, version);
-      }
-    }
-  }
+  const startEvents = eventStream.start;
+  const { loadRoom, loadLatest, loadOlder, loadNewer, jumpToMessageContext, showReference } =
+    messageSync;
 
   async function resolveRoomIdForChannel(channelId: string): Promise<string | undefined> {
     if (currentRoomId.value && channelsStore.resolveChannelId(currentRoomId.value, channelId)) {
@@ -828,60 +506,6 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
       return;
     }
     sessionModelsStore.refreshChannel(roomId, channelId);
-  }
-
-  async function jumpToMessageContext(target: { id: string; seq: number }): Promise<void> {
-    const roomId = currentRoomId.value;
-    const channelId = currentChannelId.value;
-    if (!roomId || !channelId) {
-      return;
-    }
-    if (!visibleMessages.value.some((message) => message.id === target.id)) {
-      if (!(await loadRoom({ aroundSeq: target.seq, preservePosition: false }))) {
-        return;
-      }
-      if (currentRoomId.value !== roomId || currentChannelId.value !== channelId) {
-        return;
-      }
-    }
-    options.selectMessage(target.id);
-    await nextTick();
-    timeline.value?.scrollToMessage(target.id);
-  }
-
-  async function showReference(messageId: string): Promise<void> {
-    const roomId = currentRoomId.value;
-    const channelId = currentChannelId.value;
-    if (!roomId || !channelId) {
-      return;
-    }
-    if (!visibleMessages.value.some((message) => message.id === messageId)) {
-      const version = loadVersion;
-      try {
-        const message = await fetchRoomMessage(
-          roomId,
-          messageId,
-          queryController?.signal,
-          channelId,
-        );
-        if (version !== loadVersion) {
-          return;
-        }
-        selectedMemberId.value = undefined;
-        options.resetSearch();
-        if (!(await loadRoom({ aroundSeq: message.seq, preservePosition: false }))) {
-          return;
-        }
-      } catch (caught) {
-        if (version === loadVersion) {
-          toasts.error(describeApiError(caught, "errors.reference"));
-        }
-        return;
-      }
-    }
-    options.selectMessage(messageId);
-    await nextTick();
-    timeline.value?.scrollToMessage(messageId);
   }
 
   function pauseReads(): void {
