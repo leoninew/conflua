@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -14,7 +13,6 @@ from conflua.application.dto.members import (
     MemberInterruptResult,
     SessionBinding,
     SessionCandidate,
-    SessionChannel,
     SessionInfo,
     SessionSnapshot,
 )
@@ -51,6 +49,7 @@ from conflua.application.persistence import (
     record_session_change,
     resolve_active_channel,
     resolve_channel,
+    session_joined_channels,
 )
 from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError, RoomNotFoundError
@@ -186,27 +185,7 @@ class MemberSessionService:
             room, channel = resolve_channel(repos, room_id, self.channel_id)
             members = repos.members.list_members(room.id, channel.id)
             joined = joined_session_members(members)
-            channels_by_id = {
-                ch.id: ch
-                for ch in repos.channels.list_active(room.id, workspace_path=room.workspace_path)
-            }
-            joined_channels: dict[str, list[SessionChannel]] = defaultdict(list)
-            bindings = [
-                (session_id, ch_id, member_id)
-                for session_id, ch_id, member_id in repos.members.active_bindings_in_room(room.id)
-                if ch_id in channels_by_id
-            ]
-            bindings.sort(
-                key=lambda item: (
-                    0 if channels_by_id[item[1]].is_default else 1,
-                    channels_by_id[item[1]].created_at or datetime.min.replace(tzinfo=UTC),
-                    item[1],
-                )
-            )
-            for session_id, ch_id, _member_id in bindings:
-                joined_channels[session_id].append(
-                    SessionChannel(id=ch_id, name=channels_by_id[ch_id].name)
-                )
+            joined_channels = session_joined_channels(repos, room.id, room.workspace_path)
         result: list[SessionCandidate] = []
         for info in sessions:
             result.append(

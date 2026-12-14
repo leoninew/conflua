@@ -310,6 +310,12 @@ export type NewMember = {
     | { kind: "new"; model: string; runtime?: AgentRuntime; reasoningEffort?: string }
     | { kind: "existing"; id: string; runtime?: AgentRuntime };
 };
+export type SessionChannel = {
+  id: string;
+  name: string;
+  isDefault?: boolean;
+  workspaceKind?: "existing" | "worktree";
+};
 export type Session = {
   id: string;
   name: string;
@@ -319,11 +325,12 @@ export type Session = {
   model?: string | null;
   presence: Member["presence"];
   observedAt: string | null;
+  joinedChannels?: SessionChannel[];
 };
 export type SessionCandidate = Session & {
   archived: boolean;
   memberId: string | null;
-  joinedChannels: { id: string; name: string }[];
+  joinedChannels: SessionChannel[];
   usable: boolean;
   unavailableReason: string | null;
   unavailableReasonCode?: string | null;

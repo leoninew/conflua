@@ -264,6 +264,38 @@
             </template>
           </dl>
         </section>
+        <section v-if="member.kind === 'agent' && member.sessionId" class="message-detail-section">
+          <h3>{{ t("details.joinedChannels") }}</h3>
+          <ul
+            v-if="memberBoundChannels.length"
+            class="detail-channel-list"
+            :aria-label="t('details.joinedChannels')"
+          >
+            <li v-for="bound in memberBoundChannels" :key="bound.id" class="detail-channel-item">
+              <AppIcon :name="channelIconName(bound)" class="detail-channel-item-icon" />
+              <template v-if="bound.id === channelId">
+                <AppTooltip :text="boundChannelLabel(bound)">
+                  <span class="detail-channel-item-name" tabindex="0">
+                    {{ boundChannelLabel(bound) }}
+                  </span>
+                </AppTooltip>
+                <span class="detail-channel-current">{{ t("details.currentChannel") }}</span>
+              </template>
+              <AppTooltip v-else :text="t('channel.switch', { name: boundChannelLabel(bound) })">
+                <button
+                  type="button"
+                  class="detail-action-link detail-channel-item-link"
+                  :disabled="busy"
+                  :aria-label="t('channel.switch', { name: boundChannelLabel(bound) })"
+                  @click="$emit('selectChannel', bound.id)"
+                >
+                  {{ boundChannelLabel(bound) }}
+                </button>
+              </AppTooltip>
+            </li>
+          </ul>
+          <p v-else class="detail-empty">{{ t("details.noJoinedChannels") }}</p>
+        </section>
       </template>
       <template v-else-if="group || rootGroup">
         <section class="message-detail-section detail-object-summary">
@@ -372,7 +404,11 @@
   import MemberRecipientButton from "@/domains/room/MemberRecipientButton.vue";
   import { deliveryStage } from "@/domains/room/deliveryStage";
   import { useI18n } from "vue-i18n";
-  import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
+  import {
+    memberSessionJoinedChannels,
+    memberSessionName,
+    memberSessionRuntime,
+  } from "@/domains/room/memberSessionName";
   import { resolveMemberStatusHint } from "@/domains/room/memberStatusHint";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
   import {
@@ -382,7 +418,13 @@
   } from "@/domains/room/useSessionModels";
   import type { Channel } from "@/services/channelApi";
   import { canOpenMemberTerminal } from "@/services/memberTerminal";
-  import type { Member, MemberGroup, RoomMessage, Session } from "@/services/roomApi";
+  import type {
+    Member,
+    MemberGroup,
+    RoomMessage,
+    Session,
+    SessionChannel,
+  } from "@/services/roomApi";
   import { RUNTIME_REGISTRY } from "@/services/runtimeRegistry";
   import { useToastsStore } from "@/stores/toasts";
   import { formatDateTime } from "@/utils/time";
@@ -398,6 +440,7 @@
       member?: Member;
       group?: MemberGroup;
       rootGroup?: boolean;
+      channels?: Channel[];
       members: Member[];
       sessions: Session[];
       busy?: boolean;
@@ -408,6 +451,7 @@
       channel: undefined,
       member: undefined,
       group: undefined,
+      channels: () => [],
       busy: false,
     },
   );
@@ -466,6 +510,7 @@
     openTerminal: [member: Member];
     editGroup: [group: MemberGroup];
     deleteGroup: [group: MemberGroup];
+    selectChannel: [channelId: string];
     selectMember: [memberId: string];
     deleteMember: [member: Member];
   }>();
@@ -504,6 +549,16 @@
   function memberRuntimeHeading(member: Member): string {
     const session = props.sessions.find((item) => item.id === member.sessionId);
     return t(session?.runtime ? RUNTIME_REGISTRY[session.runtime].labelKey : "details.codex");
+  }
+
+  const memberBoundChannels = computed(() =>
+    props.member
+      ? memberSessionJoinedChannels(props.member, props.members, props.sessions, props.channels)
+      : [],
+  );
+
+  function boundChannelLabel(bound: SessionChannel): string {
+    return bound.isDefault ? t("channel.default") : bound.name;
   }
 
   async function copyCodexId(sessionId: string): Promise<void> {

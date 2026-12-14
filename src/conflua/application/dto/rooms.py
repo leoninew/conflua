@@ -1,9 +1,22 @@
+from typing import Literal
+
 from pydantic import ConfigDict, Field, field_validator
 
 from conflua.application.dto.groups import MemberGroupNode
 from conflua.application.dto.messages import MessagePage
 from conflua.domain.rooms.models import Member, Room, RoomChangeKind, RoomModel, Session
 from conflua.domain.rooms.text import NulFreeText
+
+
+class SessionChannel(RoomModel):
+    id: str
+    name: str
+    is_default: bool = False
+    workspace_kind: Literal["existing", "worktree"] = "existing"
+
+
+class RoomSession(Session):
+    joined_channels: list[SessionChannel] = Field(default_factory=list)
 
 
 class ChannelMessageHead(RoomModel):
@@ -31,7 +44,7 @@ class RoomMetadata(RoomActivity):
     room: Room
     groups: list[MemberGroupNode] = Field(default_factory=list)
     members: list[Member]
-    sessions: list[Session]
+    sessions: list[RoomSession]
 
 
 class RoomSnapshot(RoomMetadata, MessagePage):

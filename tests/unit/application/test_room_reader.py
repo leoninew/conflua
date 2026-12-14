@@ -249,3 +249,96 @@ def test_page_and_snapshot_reject_multiple_cursor_parameters(
 
     repositories.messages.select_window.assert_not_called()
     repositories.messages.select_around_window.assert_not_called()
+
+
+def test_metadata_includes_sorted_active_joined_channels_on_sessions(
+    room_scope: MagicMock, repositories: Mock
+) -> None:
+    earlier = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    later = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
+    repositories.channels.list_active.side_effect = None
+    repositories.channels.list_active.return_value = [
+        Channel(
+            id="channel-web",
+            room_id="conflua",
+            name="Web",
+            description="",
+            working_path="d:/project",
+            is_default=False,
+            workspace_kind="existing",
+            created_at=later,
+        ),
+        Channel(
+            id="channel-api",
+            room_id="conflua",
+            name="API",
+            description="",
+            working_path="d:/project",
+            is_default=False,
+            workspace_kind="existing",
+            created_at=earlier,
+        ),
+        Channel(
+            id="channel-default",
+            room_id="conflua",
+            name="默认",
+            description="",
+            working_path="d:/project",
+            is_default=True,
+            workspace_kind="existing",
+            created_at=later,
+        ),
+        Channel(
+            id="channel-wt",
+            room_id="conflua",
+            name="Feature WT",
+            description="",
+            working_path="d:/project-wt",
+            is_default=False,
+            workspace_kind="worktree",
+            created_at=earlier,
+        ),
+    ]
+    repositories.members.active_bindings_in_room.side_effect = None
+    repositories.members.active_bindings_in_room.return_value = [
+        ("frontend-worker-session", "channel-web", "m-web"),
+        ("frontend-worker-session", "channel-default", "frontend-worker"),
+        ("frontend-worker-session", "channel-api", "m-api"),
+        ("frontend-worker-session", "channel-archived", "m-archived"),
+        ("backend-worker-session", "channel-wt", "m-wt"),
+    ]
+
+    metadata = RoomReader(room_scope).metadata("conflua")
+    sessions_by_id = {session.id: session for session in metadata.sessions}
+
+    assert sessions_by_id["frontend-worker-session"].model_dump(by_alias=True)[
+        "joinedChannels"
+    ] == [
+        {
+            "id": "channel-default",
+            "name": "默认",
+            "isDefault": True,
+            "workspaceKind": "existing",
+        },
+        {
+            "id": "channel-api",
+            "name": "API",
+            "isDefault": False,
+            "workspaceKind": "existing",
+        },
+        {
+            "id": "channel-web",
+            "name": "Web",
+            "isDefault": False,
+            "workspaceKind": "existing",
+        },
+    ]
+    assert sessions_by_id["backend-worker-session"].model_dump(by_alias=True)["joinedChannels"] == [
+        {
+            "id": "channel-wt",
+            "name": "Feature WT",
+            "isDefault": False,
+            "workspaceKind": "worktree",
+        }
+    ]
+    assert sessions_by_id["coordinator-session"].joined_channels == []

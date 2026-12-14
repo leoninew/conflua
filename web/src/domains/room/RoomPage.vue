@@ -231,6 +231,7 @@
         :member="detailMember"
         :group="detailGroup"
         :root-group="selectedGroupId === null"
+        :channels="orderedActiveChannels"
         :members="orderedMembers"
         :sessions="snapshot.sessions"
         :busy="sending || mutations.saving.value || mutations.clearing.value"
@@ -245,6 +246,7 @@
         @open-terminal="openMemberTerminal"
         @edit-group="mutations.openMemberGroup($event)"
         @delete-group="mutations.openDelete({ kind: 'group', node: $event })"
+        @select-channel="selectDetailChannel"
         @select-member="selectChatMember($event)"
         @delete-member="mutations.openDelete({ kind: 'member', node: $event })"
       >
@@ -737,6 +739,15 @@
     cancelReply,
     sendMessage,
   } = interactions;
+
+  function selectDetailChannel(targetChannelId: string): void {
+    drawerOpen.value = false;
+    if (mobile.value) {
+      void selectChannelFromMobile(targetChannelId);
+      return;
+    }
+    void dataSync.selectChannel(targetChannelId);
+  }
 
   const { channelBarProps, memberPanelProps, bindChannelBarEvents, bindMemberPanelEvents } =
     useRoomSidebarBindings({

@@ -232,6 +232,39 @@
 .detail-channel-working-path {
   overflow-wrap: anywhere;
 }
+.detail-channel-list {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.detail-channel-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.detail-channel-item-icon {
+  width: 1em;
+  height: 1em;
+  flex-shrink: 0;
+  color: hsl(var(--muted-foreground));
+}
+.detail-channel-item-name,
+.detail-channel-item-link {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail-channel-item-link {
+  text-align: left;
+}
+.detail-channel-current {
+  flex-shrink: 0;
+  color: hsl(var(--muted-foreground));
+}
 .detail-copyable-id {
   display: flex;
   align-items: center;

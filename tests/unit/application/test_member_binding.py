@@ -294,11 +294,13 @@ def test_candidates_include_joined_channels_without_changing_current_membership(
     assert shared.member_id is None
     assert shared.usable == (status == "idle")
     assert shared.model_dump(by_alias=True)["joinedChannels"] == [
-        {"id": "channel-api", "name": "API"},
-        {"id": "channel-web", "name": "Web"},
+        {"id": "channel-api", "name": "API", "isDefault": False, "workspaceKind": "existing"},
+        {"id": "channel-web", "name": "Web", "isDefault": False, "workspaceKind": "existing"},
     ]
     assert current.member_id == "current-member"
-    assert current.joined_channels == [SessionChannel(id="channel-default", name="默认")]
+    assert current.joined_channels == [
+        SessionChannel(id="channel-default", name="默认", is_default=True)
+    ]
     assert fresh.joined_channels == []
     assert fresh.member_id is None
     repositories.members.active_bindings_in_room.assert_called_once_with("conflua")
@@ -740,3 +742,59 @@ def test_refresh_presence_distinguishes_missing_codex_session_from_transport_fai
         "unknown",
         "未能核验原会话的当前接入状态；请使用共享 daemon 打开后刷新",
     )
+
+
+def test_binding_changes_emit_session_event_to_other_active_channels_only(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    session_driver: Mock,
+) -> None:
+    member = Member(
+        id="shared-member",
+        name="Shared",
+        initials="SH",
+        session_id=None,
+        presence="unknown",
+        activity="",
+    )
+    room_state.members.append(member)
+    repositories.channels.active_channel_ids.return_value = {
+        ("conflua", "channel-default"),
+        ("conflua", "channel-api"),
+    }
+    repositories.members.active_bindings_in_room.side_effect = None
+    repositories.members.active_bindings_in_room.return_value = [
+        (SESSION_ID, "channel-default", "shared-member"),
+        (SESSION_ID, "channel-api", "member-api"),
+        (SESSION_ID, "channel-archived", "member-archived"),
+    ]
+    session_driver.inspect.return_value = SessionInfo(
+        SESSION_ID, "codex", "Shared Session", "idle", cwd="d:/project"
+    )
+
+    service = MemberService(room_scope, operation_guard, session_driver)
+    service.bind("conflua", "shared-member", BindMember(session_id=SESSION_ID))
+
+    assert call("conflua", "channel-api", "session", SESSION_ID) in (
+        repositories.events.append.call_args_list
+    )
+    assert call("conflua", "channel-archived", "session", SESSION_ID) not in (
+        repositories.events.append.call_args_list
+    )
+    assert call("conflua", "channel-default", "session", SESSION_ID) not in (
+        repositories.events.append.call_args_list
+    )
+
+    repositories.events.append.reset_mock()
+    repositories.members.active_bindings_in_room.return_value = [
+        (SESSION_ID, "channel-api", "member-api"),
+        (SESSION_ID, "channel-archived", "member-archived"),
+    ]
+
+    service.unbind("conflua", "shared-member")
+
+    assert repositories.events.append.call_args_list == [
+        call("conflua", "channel-api", "session", SESSION_ID),
+    ]

@@ -44,14 +44,15 @@
 .member-working-path {
   min-width: 0;
   max-width: 100%;
+  min-height: 38px;
   padding: 7px 10px;
   border: 1px solid hsl(var(--border));
   border-radius: 6px;
   background: hsl(var(--muted) / 0.5);
   color: hsl(var(--muted-foreground));
-  font-family: ui-monospace, monospace;
-  font-size: var(--font-size-caption);
-  line-height: 1.45;
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+  font-weight: 400;
   overflow-wrap: anywhere;
   word-break: break-word;
   user-select: text;

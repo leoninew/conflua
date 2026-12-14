@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from pydantic import ConfigDict, Field, field_validator
 
 from conflua.application.dto.rooms import RoomMetadata
+from conflua.application.dto.rooms import SessionChannel as SessionChannel
 from conflua.domain.rooms.models import AgentRuntime, Member, RoomModel, Session
 from conflua.domain.rooms.names import validate_member_name
 from conflua.domain.rooms.text import NulFreeText
@@ -63,11 +64,6 @@ class SessionInfo:
         if self.status == "offline":
             return "offline"
         return "available" if self.status == "idle" else "busy"
-
-
-class SessionChannel(RoomModel):
-    id: str
-    name: str
 
 
 class SessionBinding(RoomModel):

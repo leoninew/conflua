@@ -202,6 +202,9 @@ export default {
     statusHint: "Detail",
     description: "Description",
     workingPath: "Working directory",
+    joinedChannels: "Joined channels",
+    currentChannel: "Current",
+    noJoinedChannels: "No active channels",
     empty: "No details",
   },
   timeline: {

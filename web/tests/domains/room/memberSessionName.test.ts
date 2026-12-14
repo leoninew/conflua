@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   memberMarkerIcon,
+  memberSessionJoinedChannels,
   memberSessionModel,
   memberSessionName,
   memberSessionRuntime,
@@ -73,5 +74,45 @@ describe("member session names and runtime icons", () => {
     expect(memberMarkerIcon({ kind: "agent" }, "grok")).toBe("grok");
     expect(memberMarkerIcon({ kind: "agent" }, "claude")).toBe("claude");
     expect(memberMarkerIcon({ kind: "agent" }, undefined)).toBe("bot");
+  });
+
+  it("resolves joined channels ordered by sidebar channels and enriches metadata fallbacks", () => {
+    const snapshot = roomFixture();
+    snapshot.sessions[0] = {
+      ...snapshot.sessions[0],
+      joinedChannels: [
+        { id: "channel-default", name: "默认" },
+        { id: "channel-api", name: "API" },
+        { id: "channel-web", name: "Web", isDefault: false, workspaceKind: "existing" },
+        { id: "channel-extra", name: "Extra", isDefault: false, workspaceKind: "worktree" },
+      ],
+    };
+
+    const orderedChannels = [
+      { id: "channel-default", isDefault: true, workspaceKind: "existing" as const },
+      { id: "channel-web", isDefault: false, workspaceKind: "existing" as const },
+      { id: "channel-api", isDefault: false, workspaceKind: "existing" as const },
+    ];
+
+    expect(
+      memberSessionJoinedChannels(
+        { id: "frontend-worker" },
+        snapshot.members,
+        snapshot.sessions,
+        orderedChannels,
+      ),
+    ).toEqual([
+      { id: "channel-default", name: "默认", isDefault: true, workspaceKind: "existing" },
+      { id: "channel-web", name: "Web", isDefault: false, workspaceKind: "existing" },
+      { id: "channel-api", name: "API", isDefault: false, workspaceKind: "existing" },
+      { id: "channel-extra", name: "Extra", isDefault: false, workspaceKind: "worktree" },
+    ]);
+
+    expect(
+      memberSessionJoinedChannels({ id: "backend-worker" }, snapshot.members, snapshot.sessions),
+    ).toEqual([]);
+    expect(
+      memberSessionJoinedChannels({ id: "user" }, snapshot.members, snapshot.sessions),
+    ).toEqual([]);
   });
 });

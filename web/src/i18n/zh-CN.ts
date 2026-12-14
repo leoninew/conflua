@@ -199,6 +199,9 @@ export default {
     statusHint: "说明",
     description: "描述",
     workingPath: "工作目录",
+    joinedChannels: "已加入频道",
+    currentChannel: "当前",
+    noJoinedChannels: "暂无活跃频道",
     empty: "暂无详情",
   },
   timeline: {

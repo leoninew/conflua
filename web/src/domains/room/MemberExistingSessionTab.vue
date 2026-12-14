@@ -203,8 +203,9 @@
 
   function joinedChannels(session: SessionCandidate): string {
     return (
-      session.joinedChannels.map((channel) => channel.name).join(", ") ||
-      t("setup.noJoinedChannels")
+      session.joinedChannels
+        .map((channel) => (channel.isDefault ? t("channel.default") : channel.name))
+        .join(", ") || t("setup.noJoinedChannels")
     );
   }
 </script>

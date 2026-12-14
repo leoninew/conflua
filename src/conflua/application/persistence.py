@@ -1,17 +1,25 @@
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Sequence
+from datetime import UTC, datetime
 from typing import Protocol
 
 from conflua.application.channels.ports import ChannelRepository
 from conflua.application.context.ports import ContextRepository
 from conflua.application.delivery.ports import DeliveryRepository
 from conflua.application.dto.groups import MemberGroupNode
-from conflua.application.dto.rooms import RoomActivity, RoomMetadata, RoomSummary
+from conflua.application.dto.rooms import (
+    RoomActivity,
+    RoomMetadata,
+    RoomSession,
+    RoomSummary,
+    SessionChannel,
+)
 from conflua.application.members.ports import GroupRepository, MemberRepository
 from conflua.application.messages.ports import MessageRepository
 from conflua.application.rooms.ports import EventRepository, RoomRepository
 from conflua.application.tasks.ports import TaskRepository
 from conflua.domain.rooms.channels import require_active_channel
-from conflua.domain.rooms.models import Channel, Message, Room, RoomChangeKind, RoomState
+from conflua.domain.rooms.models import Channel, Member, Message, Room, RoomChangeKind, RoomState
 
 
 class Repositories(Protocol):
@@ -75,6 +83,59 @@ def load_room_state(
     )
 
 
+def _active_agent_session_ids(members: Sequence[Member]) -> set[str]:
+    return {
+        member.session_id
+        for member in members
+        if member.kind == "agent" and member.deleted_at is None and member.session_id is not None
+    }
+
+
+def session_joined_channels(
+    repos: Repositories,
+    room_id: str,
+    workspace_path: str,
+    *,
+    session_ids: Collection[str] | None = None,
+) -> dict[str, list[SessionChannel]]:
+    if session_ids is not None and not session_ids:
+        return {}
+    allowed_sessions = set(session_ids) if session_ids is not None else None
+    channels_by_id = {
+        channel.id: channel
+        for channel in repos.channels.list_active(room_id, workspace_path=workspace_path)
+    }
+    if not channels_by_id:
+        return {}
+    bindings = list(
+        dict.fromkeys(
+            (session_id, channel_id)
+            for session_id, channel_id, _member_id in repos.members.active_bindings_in_room(room_id)
+            if channel_id in channels_by_id
+            and (allowed_sessions is None or session_id in allowed_sessions)
+        )
+    )
+    bindings.sort(
+        key=lambda item: (
+            0 if channels_by_id[item[1]].is_default else 1,
+            channels_by_id[item[1]].created_at or datetime.min.replace(tzinfo=UTC),
+            item[1],
+        )
+    )
+    joined: dict[str, list[SessionChannel]] = defaultdict(list)
+    for session_id, channel_id in bindings:
+        channel = channels_by_id[channel_id]
+        joined[session_id].append(
+            SessionChannel(
+                id=channel.id,
+                name=channel.name,
+                is_default=channel.is_default,
+                workspace_kind=channel.workspace_kind,
+            )
+        )
+    return joined
+
+
 def save_room_state(repos: Repositories, state: RoomState, original: RoomState) -> None:
     room_id = state.room.id
     if state.room != original.room:
@@ -86,6 +147,16 @@ def save_room_state(repos: Repositories, state: RoomState, original: RoomState) 
         room_id, state.channel_id, state.members, original.members
     ):
         repos.events.append(room_id, state.channel_id, "member", member_id)
+    binding_changes = _active_agent_session_ids(state.members).symmetric_difference(
+        _active_agent_session_ids(original.members)
+    )
+    if binding_changes:
+        record_session_changes(
+            repos,
+            room_id,
+            binding_changes,
+            exclude_channel_id=state.channel_id,
+        )
 
 
 def build_activity(repos: Repositories, room_id: str, channel_id: str) -> RoomActivity:
@@ -118,11 +189,24 @@ def build_metadata(
             key=lambda item: (item.name, item.id),
         )
     ]
+    joined_by_session = session_joined_channels(
+        repos,
+        state.room.id,
+        state.room.workspace_path,
+        session_ids=[session.id for session in state.sessions],
+    )
+    sessions = [
+        RoomSession(
+            **session.model_dump(),
+            joined_channels=joined_by_session.get(session.id, []),
+        )
+        for session in state.sessions
+    ]
     return RoomMetadata(
         room=state.room,
         groups=groups,
         members=state.members,
-        sessions=state.sessions,
+        sessions=sessions,
         **activity.model_dump(),
     )
 
@@ -156,14 +240,34 @@ def enrich_messages(
     ]
 
 
-def record_session_change(repos: Repositories, room_id: str, session_id: str) -> None:
-    channels = {
-        channel_id
-        for bound_id, channel_id, _ in repos.members.active_bindings_in_room(room_id)
-        if bound_id == session_id
-    }
-    for channel_id in sorted(channels):
+def record_session_changes(
+    repos: Repositories,
+    room_id: str,
+    session_ids: Iterable[str],
+    *,
+    exclude_channel_id: str | None = None,
+) -> None:
+    targets = set(session_ids)
+    if not targets:
+        return
+    active_channels = repos.channels.active_channel_ids([room_id])
+    if not active_channels:
+        return
+    affected = sorted(
+        {
+            (channel_id, bound_id)
+            for bound_id, channel_id, _ in repos.members.active_bindings_in_room(room_id)
+            if bound_id in targets
+            and channel_id != exclude_channel_id
+            and (room_id, channel_id) in active_channels
+        }
+    )
+    for channel_id, session_id in affected:
         repos.events.append(room_id, channel_id, "session", session_id)
+
+
+def record_session_change(repos: Repositories, room_id: str, session_id: str) -> None:
+    record_session_changes(repos, room_id, (session_id,))
 
 
 def record_delivery_events(
