@@ -86,6 +86,15 @@
               {{ t("settings.agentModels") }}
             </span>
             <span class="agent-models-summary">{{ modelsSummary }}</span>
+            <AppButton
+              v-if="!modelsLoading && !modelsError && !loadFailed"
+              variant="plain"
+              class="agent-models-action-btn agent-models-refresh-btn"
+              :disabled="controlsDisabled"
+              @click="loadAllModels(true)"
+            >
+              {{ t("setup.refreshModels") }}
+            </AppButton>
           </div>
           <div v-if="showModelSearch" class="agent-models-search">
             <AppInput
@@ -106,7 +115,7 @@
 
         <div v-else-if="modelsError" class="agent-models-error" role="alert">
           <p class="field-error">{{ translateMessage(modelsError) }}</p>
-          <AppButton variant="plain" class="agent-models-action-btn" @click="loadAllModels">
+          <AppButton variant="plain" class="agent-models-action-btn" @click="loadAllModels(true)">
             {{ t("common.retry") }}
           </AppButton>
         </div>
@@ -209,7 +218,7 @@
 
 <script setup lang="ts">
   import { ChevronDown } from "@lucide/vue";
-  import { computed, onBeforeUnmount, ref, watch } from "vue";
+  import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
@@ -227,25 +236,26 @@
     toggleAgentModelSelection,
   } from "@/domains/settings/agentModels";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
+  import { useAgentRuntimeModels } from "@/domains/settings/useAgentRuntimeModels";
   import { translateMessage } from "@/i18n";
   import type { MessageDescriptor } from "@/i18n";
-  import { ApiClientError, describeApiError } from "@/services/api";
+  import { ApiClientError } from "@/services/api";
   import {
     pickDesktopFile,
     useDesktopPathPickerCapabilities,
     useDesktopPathPickerField,
   } from "@/services/desktopPathPicker";
   import type { AgentPreferences } from "@/services/preferencesApi";
-  import { fetchSessionModels } from "@/services/roomApi";
-  import type { AgentRuntime, SessionModelOption } from "@/services/roomApi";
+  import type { AgentRuntime } from "@/services/roomApi";
   import { RUNTIME_REGISTRY } from "@/services/runtimeRegistry";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
 
   const props = withDefaults(
-    defineProps<{ runtime: AgentRuntime; sectionId: string; local?: boolean }>(),
+    defineProps<{ runtime: AgentRuntime; sectionId: string; local?: boolean; active?: boolean }>(),
     {
       local: false,
+      active: true,
     },
   );
 
@@ -292,14 +302,19 @@
   const applyProxyError = ref<MessageDescriptor | null>(null);
   const failedHere = ref(false);
 
-  const allModels = ref<SessionModelOption[]>([]);
-  const modelsLoading = ref(false);
-  const modelsError = ref<MessageDescriptor | null>(null);
+  const {
+    allModels,
+    loading: modelsLoading,
+    error: modelsError,
+    reload: loadAllModels,
+  } = useAgentRuntimeModels({
+    runtime: () => props.runtime,
+    local: () => props.local,
+    active: () => props.active,
+  });
   const modelSearch = ref("");
   const unselectedExpanded = ref(initialAgentModelsExpanded(selectedModels.value.length));
   let manualExpansionSet = false;
-  let modelsAbort: AbortController | null = null;
-  let modelsRequestId = 0;
 
   const loadFailed = computed(() => preferences.error?.key === "settings.loadFailed");
   const controlsDisabled = computed(
@@ -386,52 +401,12 @@
     },
   );
 
-  async function loadAllModels(): Promise<void> {
-    modelsAbort?.abort();
-    const controller = new AbortController();
-    modelsAbort = controller;
-    const requestId = ++modelsRequestId;
-    modelsLoading.value = true;
-    modelsError.value = null;
-    try {
-      const result = await fetchSessionModels(controller.signal, props.runtime, {
-        all: true,
-        ...(props.local ? { local: true } : {}),
-      });
-      if (controller.signal.aborted || requestId !== modelsRequestId) {
-        return;
-      }
-      allModels.value = result;
-    } catch (caught) {
-      if (
-        controller.signal.aborted ||
-        requestId !== modelsRequestId ||
-        (caught instanceof ApiClientError && caught.kind === "canceled")
-      ) {
-        return;
-      }
-      modelsError.value = describeApiError(caught, "settings.agentModelsLoadFailed");
-    } finally {
-      if (requestId === modelsRequestId) {
-        modelsLoading.value = false;
-      }
-    }
-  }
-
   watch(
     () => currentConfig.value.path,
     (nextPath) => {
       agentPath.value = nextPath;
       pathError.value = null;
     },
-  );
-
-  watch(
-    () => [props.runtime, currentConfig.value.path] as const,
-    () => {
-      void loadAllModels();
-    },
-    { immediate: true },
   );
 
   watch(agentPath, (value) => {
@@ -446,11 +421,6 @@
 
   watch(proxyInput, () => {
     proxyInvalid.value = false;
-  });
-
-  onBeforeUnmount(() => {
-    modelsAbort?.abort();
-    modelsAbort = null;
   });
 
   async function savePatch(patch: Partial<AgentPreferences[AgentRuntime]>): Promise<void> {
@@ -529,7 +499,7 @@
       await preferences.restartCodexForProxy(props.local ? { local: true } : undefined);
       proxyDialogOpen.value = false;
       toasts.success({ key: "settings.codexProxyApplied" });
-      void loadAllModels();
+      void loadAllModels(true);
     } catch (caught) {
       applyProxyError.value = {
         key: "settings.codexProxyApplyUnconfirmed",
@@ -642,6 +612,9 @@
   }
   .agent-models-action-btn:hover:not(:disabled) {
     background: hsl(var(--primary) / 0.1);
+  }
+  .agent-models-refresh-btn {
+    margin-inline: 0;
   }
 
   .agent-models-state {

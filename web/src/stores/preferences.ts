@@ -43,6 +43,7 @@ import {
 } from "@/services/remoteContext";
 import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
+import { useRuntimeModelsStore } from "@/stores/runtimeModels";
 import { useSessionModelsStore } from "@/stores/sessionModels";
 
 type CachedAppearance = {
@@ -374,6 +375,12 @@ export const usePreferencesStore = defineStore("preferences", () => {
     next: AgentPreferencesUpdate,
     options?: { local?: boolean },
   ): Promise<boolean> {
+    const previousAgents = Object.fromEntries(
+      AGENT_RUNTIMES.map(({ id }) => [
+        id,
+        { path: agents.value[id].path, proxy: agents.value[id].HTTPS_PROXY ?? "" },
+      ]),
+    ) as Record<keyof AgentPreferences, { path: string; proxy: string }>;
     const previousProxy = savedCodexProxy.value;
     const saved = await saveUpdate({ agents: next }, options?.local ? { local: true } : undefined);
     if (saved && next.codex?.HTTPS_PROXY !== undefined && previousProxy !== savedCodexProxy.value) {
@@ -382,8 +389,19 @@ export const usePreferencesStore = defineStore("preferences", () => {
         codexProxyBeforeChange.value = null;
       }
     }
-    if (saved && AGENT_RUNTIMES.some(({ id }) => next[id]?.models !== undefined)) {
-      useSessionModelsStore().invalidateAll();
+    if (saved) {
+      const runtimeModels = useRuntimeModelsStore();
+      for (const { id } of AGENT_RUNTIMES) {
+        const pathChanged = agents.value[id].path !== previousAgents[id].path;
+        const proxyChanged =
+          id !== "codex" && (agents.value[id].HTTPS_PROXY ?? "") !== previousAgents[id].proxy;
+        if (pathChanged || proxyChanged) {
+          runtimeModels.invalidate(id, options);
+        }
+      }
+      if (AGENT_RUNTIMES.some(({ id }) => next[id]?.models !== undefined)) {
+        useSessionModelsStore().invalidateAll();
+      }
     }
     return saved;
   }
@@ -392,6 +410,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
     const proxy = savedCodexProxy.value;
     await (options?.local ? applyCodexProxy({ local: true }) : applyCodexProxy());
     codexProxyBeforeChange.value = savedCodexProxy.value === proxy ? null : proxy;
+    useRuntimeModelsStore().invalidate("codex", options);
   }
 
   function syncClientAppearance(): void {

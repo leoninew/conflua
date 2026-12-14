@@ -71,6 +71,7 @@
             :key="runtime.id"
             :runtime="runtime.id"
             :section-id="`settings-${runtime.id}`"
+            :active="activeGroup === 'agents'"
             local
           />
         </div>

@@ -8,7 +8,7 @@ import {
   selectInstance,
   selectDesktopPeer,
 } from "@/services/remoteContext";
-import { fetchMemberModels } from "@/services/roomApi";
+import { fetchMemberModels, fetchSessionModels } from "@/services/roomApi";
 import type * as roomApi from "@/services/roomApi";
 import { useChannelsStore } from "@/stores/channels";
 import { useNavigationActivity } from "@/stores/navigationActivity";
@@ -16,6 +16,7 @@ import { usePanelPreferencesStore } from "@/stores/panelPreferences";
 import { usePreferencesStore } from "@/stores/preferences";
 import { bindRemoteStoreLifecycle } from "@/stores/remoteSession";
 import { useRoomsStore } from "@/stores/rooms";
+import { useRuntimeModelsStore } from "@/stores/runtimeModels";
 import { useSessionModelsStore } from "@/stores/sessionModels";
 
 import { roomFixture } from "../fixtures/room";
@@ -24,6 +25,7 @@ import { desktopPeer } from "../fixtures/desktopPeer";
 vi.mock("@/services/roomApi", async (importOriginal) => ({
   ...(await importOriginal<typeof roomApi>()),
   fetchMemberModels: vi.fn(),
+  fetchSessionModels: vi.fn(),
 }));
 
 function memoryStorage(): Storage {
@@ -91,6 +93,7 @@ describe("remote instance store isolation & reset", () => {
       const activity = useNavigationActivity();
       const panels = usePanelPreferencesStore();
       const prefs = usePreferencesStore();
+      const runtimeModels = useRuntimeModelsStore();
       const models = useSessionModelsStore();
 
       const snapshot = roomFixture();
@@ -103,6 +106,10 @@ describe("remote instance store isolation & reset", () => {
       prefs.reset();
       prefs.userName = "Remote Host User";
 
+      vi.mocked(fetchSessionModels).mockResolvedValue([
+        { id: "m1", model: "gpt-5.4", displayName: "GPT-5.4", description: "" },
+      ]);
+      await runtimeModels.load("codex");
       vi.mocked(fetchMemberModels).mockResolvedValue({
         sessionId: "s1",
         provider: "codex",
@@ -123,6 +130,7 @@ describe("remote instance store isolation & reset", () => {
       expect(prefs.theme).toBe(mode === "peer" ? "dark" : "light");
       expect(prefs.resolvedLanguage).toBe(mode === "peer" ? "zh-CN" : "en");
       expect(prefs.userName).toBe("Remote Host User");
+      expect(runtimeModels.getCached("codex")).toHaveLength(1);
       expect(models.entries[modelKey]?.catalog?.currentModel).toBe("gpt-5.4");
 
       // Switch to pc-work-02 -> lifecycle hook must wipe all in-memory state and preserve local/client appearance
@@ -141,6 +149,7 @@ describe("remote instance store isolation & reset", () => {
       expect(prefs.userName).toBe("");
       expect(prefs.theme).toBe(mode === "peer" ? "dark" : "light");
       expect(prefs.resolvedLanguage).toBe(mode === "peer" ? "zh-CN" : "en");
+      expect(runtimeModels.entries).toEqual({});
       expect(models.entries).toEqual({});
     },
   );

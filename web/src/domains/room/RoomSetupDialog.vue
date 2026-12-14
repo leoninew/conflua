@@ -426,8 +426,7 @@
     resolveReasoningEffort,
     resolveSessionModel,
   } from "@/domains/room/useSessionModels";
-  import { describeApiError } from "@/services/api";
-  import { fetchSessionModels } from "@/services/roomApi";
+  import { ApiClientError, describeApiError } from "@/services/api";
   import type {
     AgentRuntime,
     CreateRoom,
@@ -441,6 +440,7 @@
   import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useRoomsStore } from "@/stores/rooms";
+  import { filterAllowedSessionModels, useRuntimeModelsStore } from "@/stores/runtimeModels";
 
   import "./member-session.css";
 
@@ -471,9 +471,9 @@
 
   const preferences = usePreferencesStore();
   const roomsStore = useRoomsStore();
+  const runtimeModels = useRuntimeModelsStore();
   const modelFilterStorage = createModelFilterStorage();
   const newSessionStorage = createNewSessionSelectionStorage();
-  const modelCatalogCache = new Map<string, SessionModelOption[]>();
   const name = ref("");
   const runtime = ref<AgentRuntime>(newSessionStorage.load().runtime ?? "codex");
   const hasAllowedModelFilter = computed(
@@ -482,8 +482,15 @@
   const model = ref("");
   const reasoningEffort = ref("");
   const modelQuery = ref(modelFilterStorage.load());
-  const modelCatalog = ref<SessionModelOption[]>();
-  const models = computed(() => modelCatalog.value ?? []);
+  const allRuntimeModels = ref<SessionModelOption[]>();
+  const models = computed(() =>
+    allRuntimeModels.value
+      ? filterAllowedSessionModels(
+          allRuntimeModels.value,
+          preferences.agents[runtime.value].models ?? [],
+        )
+      : [],
+  );
   const showModelFilter = computed(() => models.value.length > FILTER_VISIBILITY_THRESHOLD);
   const filteredModels = computed(() =>
     showModelFilter.value ? filterSessionModels(models.value, modelQuery.value) : models.value,
@@ -496,10 +503,12 @@
   );
   const modelsLoading = ref(false);
   const modelsError = ref<MessageDescriptor | null>(null);
-  let modelsController: AbortController | null = null;
   let modelsVersion = 0;
   let syncingSelection = false;
-  onScopeDispose(() => modelsController?.abort());
+  let disposed = false;
+  onScopeDispose(() => {
+    disposed = true;
+  });
   const sessionSource = ref("new");
   const sessionId = ref("");
   const groupId = ref<string | null>(props.groupId ?? null);
@@ -557,10 +566,6 @@
     unavailableLimit.value = SESSION_LIST_PAGE_SIZE;
   }
 
-  function modelCacheKey(targetRuntime: AgentRuntime): string {
-    const allowed = preferences.agents[targetRuntime].models ?? [];
-    return `${targetRuntime}\0${allowed.join("\0")}`;
-  }
   const choosingModel = computed(() => props.mode === "member" && sessionSource.value === "new");
   const sessionSelectionUnavailable = computed(
     () =>
@@ -679,11 +684,10 @@
       const cached = newSessionStorage.load();
       const targetRuntime: AgentRuntime = cached.runtime ?? "codex";
       modelsVersion++;
-      modelsController?.abort();
       syncingSelection = true;
       try {
         runtime.value = targetRuntime;
-        modelCatalog.value = undefined;
+        allRuntimeModels.value = undefined;
         modelsLoading.value = false;
         modelsError.value = null;
         model.value = "";
@@ -712,10 +716,9 @@
     }
     persistNewSessionSelection(nextRuntime);
     modelsVersion++;
-    modelsController?.abort();
     syncingSelection = true;
     try {
-      modelCatalog.value = undefined;
+      allRuntimeModels.value = undefined;
       modelsLoading.value = false;
       model.value = "";
       reasoningEffort.value = "";
@@ -739,10 +742,8 @@
   watch(
     () => (preferences.agents[runtime.value].models ?? []).join("\0"),
     () => {
-      modelCatalog.value = undefined;
-      modelsError.value = null;
-      if (choosingModel.value) {
-        void loadModels();
+      if (allRuntimeModels.value !== undefined && choosingModel.value) {
+        applyResolvedSelection(runtime.value, models.value);
       }
     },
   );
@@ -753,12 +754,12 @@
       if (!enabled) {
         return;
       }
-      if (modelCatalog.value === undefined && !modelsLoading.value && !modelsError.value) {
+      if (allRuntimeModels.value === undefined && !modelsLoading.value && !modelsError.value) {
         void loadModels();
         return;
       }
-      if (!model.value && modelCatalog.value?.length) {
-        applyResolvedSelection(runtime.value, modelCatalog.value);
+      if (!model.value && models.value.length) {
+        applyResolvedSelection(runtime.value, models.value);
       }
     },
     { immediate: true },
@@ -841,38 +842,42 @@
       return;
     }
     const targetRuntime = runtime.value;
-    const cacheKey = modelCacheKey(targetRuntime);
     const version = ++modelsVersion;
-    modelsController?.abort();
     modelsError.value = null;
     if (!force) {
-      const cached = modelCatalogCache.get(cacheKey);
+      const cached = runtimeModels.getCached(targetRuntime);
       if (cached !== undefined) {
         modelsLoading.value = false;
-        modelCatalog.value = cached;
-        applyResolvedSelection(targetRuntime, cached);
+        allRuntimeModels.value = cached;
+        applyResolvedSelection(targetRuntime, models.value);
         return;
       }
     }
-    const controller = new AbortController();
-    modelsController = controller;
     modelsLoading.value = true;
     try {
-      const loaded = await fetchSessionModels(controller.signal, targetRuntime);
-      if (!controller.signal.aborted) {
-        modelCatalogCache.set(cacheKey, loaded);
-      }
-      if (version !== modelsVersion) {
+      const loaded = force
+        ? (
+            await Promise.all([
+              runtimeModels.load(targetRuntime, { force: true }),
+              preferences.load(),
+            ])
+          )[0]
+        : await runtimeModels.load(targetRuntime);
+      if (disposed || version !== modelsVersion) {
         return;
       }
-      modelCatalog.value = loaded;
-      applyResolvedSelection(targetRuntime, loaded);
+      allRuntimeModels.value = loaded;
+      applyResolvedSelection(targetRuntime, models.value);
     } catch (caught) {
-      if (version === modelsVersion && !controller.signal.aborted) {
+      if (
+        !disposed &&
+        version === modelsVersion &&
+        !(caught instanceof ApiClientError && caught.kind === "canceled")
+      ) {
         modelsError.value = describeApiError(caught, "errors.session_model_unavailable");
       }
     } finally {
-      if (version === modelsVersion) {
+      if (!disposed && version === modelsVersion) {
         modelsLoading.value = false;
       }
     }
