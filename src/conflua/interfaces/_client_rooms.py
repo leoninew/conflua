@@ -289,9 +289,21 @@ class _RoomsChannelsPreferencesMixin:
             body={"name": name, "description": description},
         )
 
-    def channel_delete(self, channel_id: str) -> ApiResult:
-        """Delete a non-default channel and its active membership."""
-        return self.request("DELETE", f"/api/channel/{_segment(channel_id)}")
+    def channel_delete(self, channel_id: str, close_session: bool = True) -> ApiResult:
+        """Delete a non-default channel and close unreferenced sessions by default.
+
+        Set close_session=false to preserve bound sessions.
+        On channel_delete_partial, the channel was deleted. Use sessionCloseFailures to recover
+        each session separately, and check unknown outcomes with session_get.
+        """
+        return self.request(
+            "DELETE",
+            f"/api/channel/{_segment(channel_id)}",
+            params={"close_session": "false"} if not close_session else None,
+            timeout_profile=HttpTimeoutProfile.BATCH_RUNTIME
+            if close_session
+            else HttpTimeoutProfile.FAST,
+        )
 
     def room_create(self, name: str, workspace_path: str) -> ApiResult:
         """Create a chatroom for an absolute workspace directory."""

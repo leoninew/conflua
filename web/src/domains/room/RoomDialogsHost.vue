@@ -118,6 +118,7 @@
   <RoomDeleteDialog
     :target="mutations.deleteTarget.value"
     :group-has-contents="mutations.deleteGroupHasContents.value"
+    :channel-deletion-partial="mutations.channelDeletionPartial.value"
     :group-removal-partial="mutations.groupRemovalPartial.value"
     :room-id="currentRoomId"
     :channel-id="currentChannelId"

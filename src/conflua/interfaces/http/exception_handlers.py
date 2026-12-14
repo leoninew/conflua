@@ -12,6 +12,7 @@ from conflua.application.errors.capabilities import CapabilityUnavailableError
 from conflua.application.errors.filesystem import DirectoryAccessError
 from conflua.application.errors.members import (
     ChannelArchivePartialError,
+    ChannelDeletionPartialError,
     ExpectedRuntimeUnavailableError,
     MemberAdditionFailedError,
     MemberGroupRemovalPartialError,
@@ -89,6 +90,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.exception_handler(MemberUpdatePartialError)(member_update_partial_handler)
     app.exception_handler(MemberGroupRemovalPartialError)(member_group_removal_partial_handler)
     app.exception_handler(ChannelArchivePartialError)(channel_archive_partial_handler)
+    app.exception_handler(ChannelDeletionPartialError)(channel_deletion_partial_handler)
     app.exception_handler(RoomDeletionPartialError)(room_deletion_partial_handler)
     app.exception_handler(SessionCloseRejectedError)(session_close_rejected_handler)
     app.exception_handler(SessionCloseUnknownError)(session_close_unknown_handler)
@@ -433,6 +435,22 @@ async def channel_archive_partial_handler(
             "Channel archive session close incomplete request_id=%s channel=%s session=%s code=%s"
         ),
         entity_id=exc.channel.id,
+    )
+
+
+async def channel_deletion_partial_handler(
+    request: Request, exc: ChannelDeletionPartialError
+) -> JSONResponse:
+    return _session_close_partial_response(
+        request,
+        code=exc.code,
+        detail=str(exc),
+        failures=exc.failures,
+        extra={"outcome": "partial", "channelId": exc.channel_id},
+        log_template=(
+            "Channel deletion session close incomplete request_id=%s channel=%s session=%s code=%s"
+        ),
+        entity_id=exc.channel_id,
     )
 
 

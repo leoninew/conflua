@@ -441,6 +441,7 @@ export default {
     kindGroup: "分组",
     removeRoom: "删除后将永久移除此项目的频道、成员、消息和投递记录，无法恢复。",
     removeRoomCloseSessions: "同时关闭未绑定其他项目的会话",
+    removeActiveChannel: "删除后频道将从列表移除，已有消息和投递记录会保留，工作目录不受影响。",
     removeChannel: "删除后频道将从列表移除，已有消息和投递记录会保留，工作目录与关联会话不受影响。",
     removeGroupConfirm:
       "「{name}」及其所有子分组和成员将一并删除，不再绑定其他成员的会话也将关闭。",
@@ -634,6 +635,7 @@ export default {
     default_channel_archive_forbidden: "默认频道不能归档。",
     channelArchive: "频道归档失败，请重试。",
     channel_archive_partial: "频道已归档。部分关联会话未关闭或关闭结果待确认。",
+    channel_delete_partial: "频道已删除。部分关联会话未关闭或关闭结果待确认。",
     room_delete_partial: "聊天室已删除。部分关联会话未关闭或关闭结果待确认。",
     worktree_git_failed: "Git 操作失败，请核对仓库状态。",
     worktree_git_unavailable: "无法完成 Git 操作。",

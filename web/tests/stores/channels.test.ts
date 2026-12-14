@@ -308,6 +308,43 @@ describe("channel state", () => {
     expect(store.preferredChannel("room-1")).toBe(target.id);
   });
 
+  it("forwards closeSession option and evicts channel on channelDeletionPartial", async () => {
+    const store = useChannelsStore();
+    const target = channel({ id: "channel-api", isDefault: false });
+    store.byRoom[roomCacheKey("room-1", "channels")] = [channel(), target];
+    store.remember("room-1", target.id);
+    vi.mocked(deleteChannel).mockResolvedValueOnce();
+
+    await store.remove("room-1", target.id, { closeSession: false });
+    expect(deleteChannel).toHaveBeenCalledWith("room-1", target.id, { closeSession: false });
+
+    store.byRoom[roomCacheKey("room-1", "channels")] = [channel(), target];
+    store.remember("room-1", target.id);
+    const partialError = new ApiClientError("Partial channel delete", "http_error", {
+      code: "channel_delete_partial",
+      outcome: "partial",
+      status: 503,
+      channelDeletionPartial: {
+        channelId: target.id,
+        sessionCloseFailures: [
+          {
+            sessionId: "sess-1",
+            code: "session_close_unknown",
+            status: "unknown",
+            bindings: [],
+          },
+        ],
+      },
+    });
+    vi.mocked(deleteChannel).mockRejectedValueOnce(partialError);
+
+    await expect(store.remove("room-1", target.id, { closeSession: true })).rejects.toBe(
+      partialError,
+    );
+    expect(store.resolveChannelId("room-1", target.id)).toBeUndefined();
+    expect(store.preferredChannel("room-1")).toBeUndefined();
+  });
+
   it("archives by status without removing cached data or changing the current channel", async () => {
     const store = useChannelsStore();
     const target = channel({ id: "channel-api", isDefault: false });

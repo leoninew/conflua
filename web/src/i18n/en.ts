@@ -450,6 +450,8 @@ export default {
     removeRoom:
       "This permanently removes this project's channels, members, messages and delivery records.",
     removeRoomCloseSessions: "Close sessions not bound to other active projects",
+    removeActiveChannel:
+      "This removes the channel from the list. Existing messages and delivery records remain; its working directory is unaffected.",
     removeChannel:
       "This removes the channel from the list. Existing messages and delivery records remain; its working directory and linked sessions are unaffected.",
     removeGroupConfirm:
@@ -665,6 +667,8 @@ export default {
     channelArchive: "Could not archive the channel. Try again.",
     channel_archive_partial:
       "Channel archived. Some linked sessions were not closed or their status is unconfirmed.",
+    channel_delete_partial:
+      "Channel deleted. Some linked sessions were not closed or their status is unconfirmed.",
     room_delete_partial:
       "Room deleted. Some linked sessions were not closed or their status is unconfirmed.",
     worktree_git_failed: "Git operation failed. Check the repository.",

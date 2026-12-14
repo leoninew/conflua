@@ -621,6 +621,7 @@
     selectMessage: (messageId) => interactions.selectMessage(messageId),
     onBeforeOpenRoom: () => {
       mutations.closeChannelCreate();
+      mutations.clearRoomDeleteState();
     },
     onBeforeOpenChannel: () => {
       mutations.resetChannelScopedState();

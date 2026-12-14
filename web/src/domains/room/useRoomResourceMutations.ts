@@ -207,10 +207,16 @@ export function useRoomResourceMutations(options: RoomResourceMutationsOptions) 
     memberMutations.setupMode.value = undefined;
     memberMutations.editingMember.value = undefined;
     channelMutations.editingChannel.value = undefined;
-    resourceDelete.deleteTarget.value = undefined;
+    if (!resourceDelete.channelDeletionPartial.value) {
+      resourceDelete.deleteTarget.value = undefined;
+    }
     channelMutations.clearTarget.value = undefined;
     channelMutations.clearError.value = null;
     sessionLoader.resetSessions();
+  }
+
+  function clearRoomDeleteState(): void {
+    resourceDelete.closeDelete();
   }
 
   function closeArchivedDialogs(): void {
@@ -237,6 +243,7 @@ export function useRoomResourceMutations(options: RoomResourceMutationsOptions) 
     newGroupParentId: groupMutations.newGroupParentId,
     editingChannel: channelMutations.editingChannel,
     deleteTarget: resourceDelete.deleteTarget,
+    channelDeletionPartial: resourceDelete.channelDeletionPartial,
     groupRemovalPartial: resourceDelete.groupRemovalPartial,
     saving,
     clearTarget: channelMutations.clearTarget,
@@ -262,6 +269,7 @@ export function useRoomResourceMutations(options: RoomResourceMutationsOptions) 
     invalidateSessions: sessionLoader.invalidateSessions,
     abortSessionReads: sessionLoader.abortSessionReads,
     resetChannelScopedState,
+    clearRoomDeleteState,
     closeArchivedDialogs,
     openChannelCreate: channelMutations.openChannelCreate,
     closeChannelCreate: channelMutations.closeChannelCreate,

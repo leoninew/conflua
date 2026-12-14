@@ -33,6 +33,10 @@ describe("RoomDeleteDialog logic", () => {
     const fixture = roomFixture();
     const roomTarget: DeleteTarget = { kind: "room", node: fixture.room };
     const channelTarget: DeleteTarget = { kind: "channel", node: channelFixture() };
+    const archivedChannelTarget: DeleteTarget = {
+      kind: "channel",
+      node: { ...channelFixture(), status: "archived" },
+    };
     const memberTarget: DeleteTarget = { kind: "member", node: fixture.members[1] };
     const groupTarget: DeleteTarget = {
       kind: "group",
@@ -41,7 +45,9 @@ describe("RoomDeleteDialog logic", () => {
 
     expect(buildDeleteOptions(roomTarget, null, true)).toEqual({ closeSession: true });
     expect(buildDeleteOptions(roomTarget, null, false)).toEqual({ closeSession: false });
-    expect(buildDeleteOptions(channelTarget, null, true)).toEqual({ closeSession: false });
+    expect(buildDeleteOptions(channelTarget, null, true)).toEqual({ closeSession: true });
+    expect(buildDeleteOptions(channelTarget, null, false)).toEqual({ closeSession: false });
+    expect(buildDeleteOptions(archivedChannelTarget, null, true)).toEqual({ closeSession: false });
     expect(buildDeleteOptions(groupTarget, null, true)).toEqual({ closeSession: false });
     expect(buildDeleteOptions(memberTarget, "sess-1", true)).toEqual({ closeSession: true });
     expect(buildDeleteOptions(memberTarget, "sess-1", false)).toEqual({ closeSession: false });
@@ -87,6 +93,14 @@ describe("RoomDeleteDialog logic", () => {
       ],
     };
     expect(isDeleteDialogLocked({ roomDeletionPartial: partial })).toBe(true);
+    expect(
+      isDeleteDialogLocked({
+        channelDeletionPartial: {
+          channelId: channelTarget.node.id,
+          sessionCloseFailures: partial.sessionCloseFailures,
+        },
+      }),
+    ).toBe(true);
     expect(
       isDeleteConfirmBlocked({
         target: roomTarget,

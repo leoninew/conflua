@@ -2,7 +2,12 @@ import { ref } from "vue";
 
 import type { MessageDescriptor } from "@/i18n";
 import { ApiClientError, describeApiError } from "@/services/api";
-import type { GroupRemovalPartial, RoomDeletionPartial, SessionBinding } from "@/services/api";
+import type {
+  ChannelDeletionPartial,
+  GroupRemovalPartial,
+  RoomDeletionPartial,
+  SessionBinding,
+} from "@/services/api";
 import type { Channel } from "@/services/channelApi";
 import type { DeleteRoomOptions, Member, MemberGroup, Room } from "@/services/roomApi";
 
@@ -17,15 +22,22 @@ export type DeleteOptions = { closeSession: boolean };
 export function isDeleteDialogLocked(params: {
   locked?: boolean;
   groupRemovalPartial?: GroupRemovalPartial;
+  channelDeletionPartial?: ChannelDeletionPartial;
   roomDeletionPartial?: RoomDeletionPartial;
 }): boolean {
-  return Boolean(params.locked || params.groupRemovalPartial || params.roomDeletionPartial);
+  return Boolean(
+    params.locked ||
+    params.groupRemovalPartial ||
+    params.channelDeletionPartial ||
+    params.roomDeletionPartial,
+  );
 }
 
 export function isDeleteConfirmBlocked(params: {
   target?: DeleteTarget;
   locked?: boolean;
   groupRemovalPartial?: GroupRemovalPartial;
+  channelDeletionPartial?: ChannelDeletionPartial;
   roomDeletionPartial?: RoomDeletionPartial;
   groupHasContents?: boolean;
   confirmContents: boolean;
@@ -66,6 +78,9 @@ export function buildDeleteOptions(
 ): DeleteOptions {
   if (target?.kind === "room") {
     return { closeSession };
+  }
+  if (target?.kind === "channel") {
+    return { closeSession: target.node.status !== "archived" && closeSession };
   }
   return { closeSession: !!sessionId && closeSession };
 }

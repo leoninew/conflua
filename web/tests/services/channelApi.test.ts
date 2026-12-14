@@ -65,7 +65,7 @@ describe("channel API", () => {
     );
   });
 
-  it("deletes an escaped channel identity and accepts an empty 204 response", async () => {
+  it("deletes an escaped channel identity with close_session query and accepts an empty 204 response", async () => {
     const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
       config,
       data: "",
@@ -81,6 +81,19 @@ describe("channel API", () => {
       expect.objectContaining({
         method: "delete",
         url: "/api/channel/channel%2Fapi",
+        params: { close_session: true },
+      }),
+    );
+
+    await expect(
+      deleteChannel("room/one", "channel/api", { closeSession: false }),
+    ).resolves.toBeUndefined();
+
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "delete",
+        url: "/api/channel/channel%2Fapi",
+        params: { close_session: false },
       }),
     );
   });
@@ -237,6 +250,11 @@ describe("channel API", () => {
     );
 
     await deleteChannel("room-1", "ch-1");
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.batchRuntime }),
+    );
+
+    await deleteChannel("room-1", "ch-1", { closeSession: false });
     expect(adapter).toHaveBeenLastCalledWith(
       expect.objectContaining({ timeout: HTTP_TIMEOUT_MS.fast }),
     );

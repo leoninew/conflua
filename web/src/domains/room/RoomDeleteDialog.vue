@@ -10,6 +10,7 @@
       <div
         v-else-if="
           target?.kind === 'room' ||
+          target?.kind === 'channel' ||
           (target?.kind === 'group' && groupHasContents) ||
           (target?.kind === 'member' && !memberDeleted)
         "
@@ -22,6 +23,9 @@
           {{ t("forms.removeConfirm", { kind, name: target.node.name }) }}
           <template v-if="target.kind === 'room'">
             {{ t("forms.removeRoom") }}
+          </template>
+          <template v-else-if="target.kind === 'channel'">
+            {{ t(showChannelCloseCheck ? "forms.removeActiveChannel" : "forms.removeChannel") }}
           </template>
         </p>
         <AppCheckbox
@@ -42,6 +46,14 @@
           {{ t("forms.removeRoomCloseSessions") }}
         </AppCheckbox>
         <AppCheckbox
+          v-if="showChannelCloseCheck"
+          v-model="closeSession"
+          class="node-delete-check"
+          :disabled="saving || dialogLocked"
+        >
+          {{ t("channel.archiveCloseSessions") }}
+        </AppCheckbox>
+        <AppCheckbox
           v-if="target.kind === 'member' && sessionId"
           v-model="closeSession"
           class="node-delete-check"
@@ -52,9 +64,6 @@
       </div>
       <p v-else-if="!memberDeleted">
         {{ t("forms.removeConfirm", { kind, name: target?.node.name ?? "" }) }}
-        <template v-if="target?.kind === 'channel'">
-          {{ t("forms.removeChannel") }}
-        </template>
       </p>
       <p v-else role="status">{{ t("notice.memberDeleted") }}</p>
       <p v-if="checking" role="status">{{ t("common.loading") }}</p>
@@ -131,7 +140,12 @@
   } from "@/domains/room/roomDeleteDialog";
   import type { DeleteOptions, DeleteTarget } from "@/domains/room/roomDeleteDialog";
   import { describeApiError } from "@/services/api";
-  import type { GroupRemovalPartial, RoomDeletionPartial, SessionBinding } from "@/services/api";
+  import type {
+    ChannelDeletionPartial,
+    GroupRemovalPartial,
+    RoomDeletionPartial,
+    SessionBinding,
+  } from "@/services/api";
   import { fetchSessionBindings } from "@/services/roomApi";
 
   export type { DeleteOptions, DeleteTarget };
@@ -148,6 +162,7 @@
     recoverySessionId?: string;
     groupHasContents?: boolean;
     groupRemovalPartial?: GroupRemovalPartial;
+    channelDeletionPartial?: ChannelDeletionPartial;
     roomDeletionPartial?: RoomDeletionPartial;
   }>();
   const emit = defineEmits<{ close: []; confirm: [options: DeleteOptions] }>();
@@ -211,14 +226,24 @@
       ? t(`forms.kind${props.target.kind[0].toUpperCase()}${props.target.kind.slice(1)}`)
       : "",
   );
-  const partialResult = computed(() => props.groupRemovalPartial ?? props.roomDeletionPartial);
+  const partialResult = computed(
+    () => props.groupRemovalPartial ?? props.channelDeletionPartial ?? props.roomDeletionPartial,
+  );
   const partialStatusKey = computed(() =>
-    props.roomDeletionPartial ? "notice.roomDeleted" : "groups.deleted",
+    props.roomDeletionPartial
+      ? "notice.roomDeleted"
+      : props.channelDeletionPartial
+        ? "notice.channelDeleted"
+        : "groups.deleted",
+  );
+  const showChannelCloseCheck = computed(
+    () => props.target?.kind === "channel" && props.target.node.status !== "archived",
   );
   const dialogLocked = computed(() =>
     isDeleteDialogLocked({
       locked: props.locked,
       groupRemovalPartial: props.groupRemovalPartial,
+      channelDeletionPartial: props.channelDeletionPartial,
       roomDeletionPartial: props.roomDeletionPartial,
     }),
   );
@@ -230,6 +255,7 @@
       target: props.target,
       locked: props.locked,
       groupRemovalPartial: props.groupRemovalPartial,
+      channelDeletionPartial: props.channelDeletionPartial,
       roomDeletionPartial: props.roomDeletionPartial,
       groupHasContents: props.groupHasContents,
       confirmContents: confirmContents.value,

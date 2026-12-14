@@ -489,6 +489,57 @@ describe("apiClient", () => {
     ).toEqual({ key: "errors.channel_archive_partial", requestId: "req_archive_partial" });
   });
 
+  it("parses channel_delete_partial payloads with channelId and close failures", async () => {
+    const sessionCloseFailures = [
+      {
+        sessionId: "sess-ch-1",
+        code: "session_close_rejected",
+        status: "rejected",
+        bindings: [],
+      },
+    ];
+    const response = mockResponse(
+      {
+        code: "channel_delete_partial",
+        error: "Channel deleted, some sessions failed to close.",
+        requestId: "req_channel_delete_partial",
+        outcome: "partial",
+        channelId: "channel-api",
+        sessionCloseFailures,
+      },
+      409,
+      {
+        "content-type": "application/json",
+        "X-Request-Id": "req_channel_delete_partial",
+      },
+    );
+    adapterMock.mockRejectedValue(
+      new axios.AxiosError("Conflict", undefined, response.config, undefined, response),
+    );
+
+    await expect(
+      apiClient.delete("/api/channel/channel-api", { params: { close_session: true } }),
+    ).rejects.toMatchObject({
+      code: "channel_delete_partial",
+      outcome: "partial",
+      status: 409,
+      channelDeletionPartial: {
+        channelId: "channel-api",
+        sessionCloseFailures,
+      },
+    });
+    expect(
+      describeApiError(
+        new ApiClientError("private", "http_error", {
+          code: "channel_delete_partial",
+          requestId: "req_channel_delete_partial",
+          status: 409,
+        }),
+        "errors.remove",
+      ),
+    ).toEqual({ key: "errors.channel_delete_partial", requestId: "req_channel_delete_partial" });
+  });
+
   it("parses room_delete_partial payloads with roomId and close failures", async () => {
     const sessionCloseFailures = [
       {

@@ -126,6 +126,7 @@ _STRICT_TOOLS = frozenset(
         "queue_clear",
         "channel_archive",
         "channel_unarchive",
+        "channel_delete",
         "room_delete",
         "channel_skills",
         "member_mcp",
@@ -165,6 +166,7 @@ _OPEN_WORLD_TOOLS = frozenset(
     {
         "preferences_apply_codex_proxy",
         "channel_archive",
+        "channel_delete",
         "room_delete",
         "message_publish",
         "member_sessions",

@@ -170,6 +170,14 @@ class ChannelArchivePartialError(RuntimeError):
         self.code = "channel_archive_partial"
 
 
+class ChannelDeletionPartialError(RuntimeError):
+    def __init__(self, channel_id: str, failures: dict[str, SessionCloseFailure]) -> None:
+        super().__init__("频道已删除，但部分关联会话未能确认关闭")
+        self.channel_id = channel_id
+        self.failures = failures
+        self.code = "channel_delete_partial"
+
+
 class RoomDeletionPartialError(RuntimeError):
     def __init__(self, room_id: str, failures: dict[str, SessionCloseFailure]) -> None:
         super().__init__("聊天室已删除，但部分关联会话未能确认关闭")

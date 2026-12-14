@@ -9,6 +9,7 @@ import {
   ApiClientError,
   describeApiError,
   isUnknownWrite,
+  type ChannelDeletionPartial,
   type GroupRemovalPartial,
   type SessionBinding,
 } from "@/services/api";
@@ -60,6 +61,7 @@ export function useResourceDelete(options: ResourceDeleteOptions) {
   const { target: detailTarget } = roomPanel;
 
   const deleteTarget = ref<ResourceDeleteTarget>();
+  const channelDeletionPartial = ref<ChannelDeletionPartial>();
   const groupRemovalPartial = ref<GroupRemovalPartial>();
   const deleteGroupHasContents = computed(() => {
     if (deleteTarget.value?.kind !== "group") {
@@ -83,6 +85,7 @@ export function useResourceDelete(options: ResourceDeleteOptions) {
     options.onBeforeOpenDelete();
     setupError.value = null;
     deleteLocked.value = false;
+    channelDeletionPartial.value = undefined;
     groupRemovalPartial.value = undefined;
     memberDeleted.value = false;
     deleteSessionBindings.value = [];
@@ -92,6 +95,7 @@ export function useResourceDelete(options: ResourceDeleteOptions) {
 
   function closeDelete(): void {
     deleteTarget.value = undefined;
+    channelDeletionPartial.value = undefined;
   }
 
   async function deleteNode({ closeSession }: DeleteOptions): Promise<void> {
@@ -122,10 +126,11 @@ export function useResourceDelete(options: ResourceDeleteOptions) {
     deleteRecoverySessionId.value = undefined;
     try {
       if (target.kind === "channel") {
-        await channelsStore.remove(roomId, target.node.id);
+        await channelsStore.remove(roomId, target.node.id, { closeSession });
         delete roomsStore.snapshots[roomsStore.snapshotKey(roomId, target.node.id)];
         if (currentRoomId.value === roomId) {
           deleteTarget.value = undefined;
+          channelDeletionPartial.value = undefined;
           if (currentChannelId.value === target.node.id) {
             await router.replace({ name: "room-entry", params: { roomId } });
           } else if (
@@ -177,6 +182,30 @@ export function useResourceDelete(options: ResourceDeleteOptions) {
         deleteTarget.value = undefined;
       }
     } catch (caught) {
+      if (
+        target.kind === "channel" &&
+        caught instanceof ApiClientError &&
+        caught.channelDeletionPartial?.channelId === target.node.id
+      ) {
+        delete roomsStore.snapshots[roomsStore.snapshotKey(roomId, target.node.id)];
+        const message = describeApiError(caught, "errors.channel_delete_partial");
+        if (current()) {
+          channelDeletionPartial.value = caught.channelDeletionPartial;
+          deleteLocked.value = true;
+          setupError.value = message;
+          if (currentChannelId.value === target.node.id) {
+            await router.replace({ name: "room-entry", params: { roomId } });
+          } else if (
+            detailTarget.value?.kind === "channel" &&
+            detailTarget.value.id === target.node.id
+          ) {
+            roomPanel.closeDetails();
+          }
+        } else {
+          toasts.error(message);
+        }
+        return;
+      }
       if (
         target.kind === "group" &&
         caught instanceof ApiClientError &&
@@ -245,6 +274,7 @@ export function useResourceDelete(options: ResourceDeleteOptions) {
 
   return {
     deleteTarget,
+    channelDeletionPartial,
     groupRemovalPartial,
     deleteGroupHasContents,
     deleteLocked,

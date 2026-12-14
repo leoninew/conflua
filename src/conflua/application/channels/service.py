@@ -3,7 +3,11 @@ from pathlib import Path
 
 from conflua.application.channels.ports import ChannelQueries, WorktreeDriver
 from conflua.application.dto.channels import CreateChannel, IssuedChannelId, UpdateChannel
-from conflua.application.errors.members import ChannelArchivePartialError
+from conflua.application.errors.members import (
+    ChannelArchivePartialError,
+    ChannelDeletionPartialError,
+    SessionCloseFailure,
+)
 from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import Repositories, save_room_state
@@ -267,7 +271,15 @@ class ChannelService(ChannelQueries):
             self._record_directory_event(repos, room_id, channel_id)
             return updated
 
-    def delete(self, room_id: str, channel_id: str) -> None:
+    def delete(
+        self,
+        room_id: str,
+        channel_id: str,
+        *,
+        close_session: bool = True,
+        driver: SessionDriver | None = None,
+    ) -> None:
+        session_ids: list[str] = []
         with self.guard.room(room_id), self.scope.write() as repos:
             room = repos.rooms.room(room_id)
             existing = repos.channels.channel(
@@ -276,11 +288,18 @@ class ChannelService(ChannelQueries):
             validate_channel_deletable(existing)
             if repos.deliveries.has_submitting(room_id, channel_id=channel_id):
                 raise RoomConflictError("频道操作正在进行", code="channel_operation_busy")
+            if close_session and driver is not None and existing.status != "archived":
+                session_ids = self._active_channel_session_ids(repos, room.id, channel_id)
             now = datetime.now(UTC)
             repos.channels.mark_deleted(room_id, channel_id, now)
             repos.members.mark_agents_deleted(room_id, channel_id=channel_id, deleted_at=now)
             repos.deliveries.soft_delete_pending(room_id, channel_id=channel_id, deleted_at=now)
             self._record_directory_event(repos, room_id, channel_id)
+        failures = self._close_unreferenced_channel_sessions(
+            room_id, channel_id, session_ids, close_session=close_session, driver=driver
+        )
+        if failures:
+            raise ChannelDeletionPartialError(channel_id, failures)
 
     def unarchive(
         self,
@@ -324,18 +343,38 @@ class ChannelService(ChannelQueries):
             )
             if archived != existing:
                 if existing.status != "archived":
-                    session_ids = list(
-                        dict.fromkeys(
-                            member.session_id
-                            for member in repos.members.list_members(room.id, channel_id)
-                            if member.kind == "agent" and member.session_id
-                        )
-                    )
+                    session_ids = self._active_channel_session_ids(repos, room.id, channel_id)
                 repos.channels.save(archived)
                 self._record_directory_event(repos, room_id, channel_id)
-        if close_session and session_ids and driver is not None:
-            members = MemberService(self.scope, self.guard, driver, channel_id=channel_id)
-            failures = members.close_unreferenced_sessions(room_id, session_ids)
-            if failures:
-                raise ChannelArchivePartialError(archived, failures)
+        failures = self._close_unreferenced_channel_sessions(
+            room_id, channel_id, session_ids, close_session=close_session, driver=driver
+        )
+        if failures:
+            raise ChannelArchivePartialError(archived, failures)
         return archived
+
+    @staticmethod
+    def _active_channel_session_ids(
+        repos: Repositories, room_id: str, channel_id: str
+    ) -> list[str]:
+        return list(
+            dict.fromkeys(
+                member.session_id
+                for member in repos.members.list_members(room_id, channel_id)
+                if member.kind == "agent" and member.session_id
+            )
+        )
+
+    def _close_unreferenced_channel_sessions(
+        self,
+        room_id: str,
+        channel_id: str,
+        session_ids: list[str],
+        *,
+        close_session: bool,
+        driver: SessionDriver | None,
+    ) -> dict[str, SessionCloseFailure]:
+        if not (close_session and session_ids and driver is not None):
+            return {}
+        members = MemberService(self.scope, self.guard, driver, channel_id=channel_id)
+        return members.close_unreferenced_sessions(room_id, session_ids)

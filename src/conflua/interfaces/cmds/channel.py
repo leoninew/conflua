@@ -114,9 +114,15 @@ def channel_update(
 
 @channel_commands.command("delete", help="删除非默认频道")
 @click.argument("channel_id")
+@click.option(
+    "--close-session/--no-close-session",
+    default=True,
+    show_default=True,
+    help="删除活跃频道时是否关闭不再有其他活跃频道绑定的会话",
+)
 @click.pass_obj
-def channel_delete(client: ConfluaClient, channel_id: str) -> ApiResult:
-    return client.channel_delete(channel_id)
+def channel_delete(client: ConfluaClient, channel_id: str, close_session: bool) -> ApiResult:
+    return client.channel_delete(channel_id, close_session=close_session)
 
 
 @channel_commands.command("snapshot", help="读取指定频道的资源快照和消息页")

@@ -135,8 +135,20 @@ export async function fetchChannel(
   return data;
 }
 
-export async function deleteChannel(_roomId: string, channelId: string): Promise<void> {
-  await apiClient.delete(channelPath(channelId));
+export type DeleteChannelOptions = {
+  closeSession?: boolean;
+};
+
+export async function deleteChannel(
+  _roomId: string,
+  channelId: string,
+  options: DeleteChannelOptions = {},
+): Promise<void> {
+  const closeSession = options.closeSession ?? true;
+  await apiClient.delete(channelPath(channelId), {
+    params: { close_session: closeSession },
+    ...(closeSession ? { timeout: HTTP_TIMEOUT_MS.batchRuntime } : {}),
+  });
 }
 
 export async function unarchiveChannel(

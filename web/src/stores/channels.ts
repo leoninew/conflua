@@ -19,6 +19,7 @@ import type {
   ArchiveChannelOptions,
   Channel,
   CreateChannel,
+  DeleteChannelOptions,
   UpdateChannel,
 } from "@/services/channelApi";
 
@@ -496,15 +497,13 @@ export const useChannelsStore = defineStore("channels", () => {
     );
   }
 
-  async function remove(roomId: string, channelId: string): Promise<void> {
-    const gen = storeGeneration;
+  function applyDeleted(
+    roomId: string,
+    channelId: string,
+    wasSelected: boolean,
+    wasArchived: boolean,
+  ): void {
     const key = roomCacheKey(roomId, "channels");
-    const wasSelected = preferredChannel(roomId) === channelId;
-    const wasArchived = channel(roomId, channelId)?.status === "archived";
-    await deleteChannel(roomId, channelId);
-    if (gen !== storeGeneration) {
-      return;
-    }
     bumpRoomVersion(key);
     bumpArchivedVersion(key);
     dropLookedUp(key, channelId);
@@ -525,6 +524,35 @@ export const useChannelsStore = defineStore("channels", () => {
     if (wasSelected) {
       delete recent.value[roomCacheKey(roomId, "selected-channel")];
       selectionStorage.remove(roomId);
+    }
+  }
+
+  async function remove(
+    roomId: string,
+    channelId: string,
+    options?: DeleteChannelOptions,
+  ): Promise<void> {
+    const gen = storeGeneration;
+    const wasSelected = preferredChannel(roomId) === channelId;
+    const wasArchived = channel(roomId, channelId)?.status === "archived";
+    try {
+      if (options === undefined) {
+        await deleteChannel(roomId, channelId);
+      } else {
+        await deleteChannel(roomId, channelId, options);
+      }
+      if (gen === storeGeneration) {
+        applyDeleted(roomId, channelId, wasSelected, wasArchived);
+      }
+    } catch (caught) {
+      if (
+        gen === storeGeneration &&
+        caught instanceof ApiClientError &&
+        caught.channelDeletionPartial?.channelId === channelId
+      ) {
+        applyDeleted(roomId, channelId, wasSelected, wasArchived);
+      }
+      throw caught;
     }
   }
 

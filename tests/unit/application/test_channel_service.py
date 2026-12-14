@@ -10,6 +10,7 @@ from conflua.application.dto.channels import CreateChannel, UpdateChannel
 from conflua.application.dto.members import ClosedSession
 from conflua.application.errors.members import (
     ChannelArchivePartialError,
+    ChannelDeletionPartialError,
     SessionCloseRejectedError,
     SessionCloseUnknownError,
 )
@@ -610,6 +611,181 @@ def test_channel_delete_soft_deletes_archived_channel(
     repositories.events.append.assert_any_call(
         room_state.room.id, "channel-archived", "room", "channel-archived"
     )
+
+
+def test_channel_delete_closes_only_unreferenced_sessions_outside_lock_and_tx(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    tmp_path: Path,
+) -> None:
+    only_api_session = "0194f1c1-1111-7000-8000-000000000001"
+    shared_session = "0194f1c1-2222-7000-8000-000000000002"
+    expired_session = "0194f1c1-3333-7000-8000-000000000003"
+    room_state.members[1].session_id = shared_session
+    git_driver = Mock(spec=WorktreeDriver)
+    session_driver = Mock(spec=SessionDriver)
+    repositories.members.list_members.side_effect = None
+    repositories.members.list_members.return_value = [
+        Member(
+            id="m-human",
+            kind="human",
+            session_id=None,
+            name="用户",
+            initials="用户",
+            presence="available",
+            activity="",
+        ),
+        Member(
+            id="m-only",
+            kind="agent",
+            session_id=only_api_session,
+            name="API Worker",
+            initials="AW",
+            presence="available",
+            activity="",
+        ),
+        Member(
+            id="m-shared",
+            kind="agent",
+            session_id=shared_session,
+            name="Shared Worker",
+            initials="SW",
+            presence="available",
+            activity="",
+        ),
+        Member(
+            id="m-missing",
+            kind="agent",
+            session_id=expired_session,
+            name="Expired Worker",
+            initials="EW",
+            presence="available",
+            activity="",
+        ),
+    ]
+    closed: list[str] = []
+
+    def close_session(session_id: str) -> ClosedSession:
+        room_scope.write.return_value.__exit__.assert_called_once()
+        operation_guard.room.return_value.__exit__.assert_called_once()
+        closed.append(session_id)
+        if session_id == expired_session:
+            raise SessionCloseRejectedError(
+                "not found", session_id=session_id, code="session_not_found"
+            )
+        return ClosedSession(session_id=session_id, status="closed")
+
+    session_driver.close_session.side_effect = close_session
+
+    ChannelService(room_scope, operation_guard, git_driver, tmp_path).delete(
+        room_state.room.id,
+        "channel-api",
+        close_session=True,
+        driver=session_driver,
+    )
+
+    repositories.channels.mark_deleted.assert_called_once()
+    repositories.members.mark_agents_deleted.assert_called_once()
+    assert closed == [only_api_session, expired_session]
+    operation_guard.session.assert_any_call(only_api_session)
+    operation_guard.session.assert_any_call(shared_session)
+    operation_guard.session.assert_any_call(expired_session)
+
+
+def test_channel_delete_skips_closing_sessions_when_disabled_or_already_archived(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    tmp_path: Path,
+) -> None:
+    only_api_session = "0194f1c1-1111-7000-8000-000000000001"
+    git_driver = Mock(spec=WorktreeDriver)
+    session_driver = Mock(spec=SessionDriver)
+    repositories.members.list_members.side_effect = None
+    repositories.members.list_members.return_value = [
+        Member(
+            id="m-only",
+            kind="agent",
+            session_id=only_api_session,
+            name="API Worker",
+            initials="AW",
+            presence="available",
+            activity="",
+        )
+    ]
+
+    ChannelService(room_scope, operation_guard, git_driver, tmp_path).delete(
+        room_state.room.id,
+        "channel-api",
+        close_session=False,
+        driver=session_driver,
+    )
+    session_driver.close_session.assert_not_called()
+
+    archived = Channel(
+        id="channel-archived",
+        room_id=room_state.room.id,
+        name="Archived",
+        description="",
+        working_path=room_state.working_path,
+        is_default=False,
+        status="archived",
+        workspace_kind="existing",
+        archived_at=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    repositories.channels.channel.side_effect = None
+    repositories.channels.channel.return_value = archived
+
+    ChannelService(room_scope, operation_guard, git_driver, tmp_path).delete(
+        room_state.room.id,
+        "channel-archived",
+        close_session=True,
+        driver=session_driver,
+    )
+    session_driver.close_session.assert_not_called()
+
+
+def test_channel_delete_raises_partial_error_when_session_close_fails(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    tmp_path: Path,
+) -> None:
+    rejected_session = "0194f1c1-1111-7000-8000-000000000001"
+    git_driver = Mock(spec=WorktreeDriver)
+    session_driver = Mock(spec=SessionDriver)
+    repositories.members.list_members.side_effect = None
+    repositories.members.list_members.return_value = [
+        Member(
+            id="m-1",
+            kind="agent",
+            session_id=rejected_session,
+            name="Worker 1",
+            initials="W1",
+            presence="available",
+            activity="",
+        )
+    ]
+    session_driver.close_session.side_effect = SessionCloseRejectedError(
+        "rejected", session_id=rejected_session
+    )
+
+    with pytest.raises(ChannelDeletionPartialError) as caught:
+        ChannelService(room_scope, operation_guard, git_driver, tmp_path).delete(
+            room_state.room.id,
+            "channel-api",
+            close_session=True,
+            driver=session_driver,
+        )
+
+    assert caught.value.code == "channel_delete_partial"
+    assert caught.value.channel_id == "channel-api"
+    assert list(caught.value.failures.keys()) == [rejected_session]
+    repositories.channels.mark_deleted.assert_called_once()
 
 
 def test_record_observations_preserves_archived_channel_history(

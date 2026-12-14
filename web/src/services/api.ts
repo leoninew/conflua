@@ -35,6 +35,7 @@ export type ApiClientErrorOptions = {
   removedMember?: ChangedMember;
   groupRemovalPartial?: GroupRemovalPartial;
   channelArchivePartial?: ChannelArchivePartial;
+  channelDeletionPartial?: ChannelDeletionPartial;
   roomDeletionPartial?: RoomDeletionPartial;
 };
 
@@ -60,6 +61,11 @@ export type GroupRemovalPartial = {
 export type ChannelArchivePartial = {
   channelId: string;
   channel?: Channel;
+  sessionCloseFailures: SessionCloseFailure[];
+};
+
+export type ChannelDeletionPartial = {
+  channelId: string;
   sessionCloseFailures: SessionCloseFailure[];
 };
 
@@ -101,6 +107,7 @@ export class ApiClientError extends Error {
   readonly removedMember: ChangedMember | undefined;
   readonly groupRemovalPartial: GroupRemovalPartial | undefined;
   readonly channelArchivePartial: ChannelArchivePartial | undefined;
+  readonly channelDeletionPartial: ChannelDeletionPartial | undefined;
   readonly roomDeletionPartial: RoomDeletionPartial | undefined;
 
   constructor(message: string, kind: ApiClientErrorKind, options: ApiClientErrorOptions = {}) {
@@ -120,6 +127,7 @@ export class ApiClientError extends Error {
     this.removedMember = options.removedMember;
     this.groupRemovalPartial = options.groupRemovalPartial;
     this.channelArchivePartial = options.channelArchivePartial;
+    this.channelDeletionPartial = options.channelDeletionPartial;
     this.roomDeletionPartial = options.roomDeletionPartial;
   }
 }
@@ -328,6 +336,13 @@ function normalizeApiError(caught: unknown): ApiClientError {
             ...(isArchivedChannel(data.channel) ? { channel: data.channel } : {}),
             sessionCloseFailures: data.sessionCloseFailures,
           }
+        : undefined,
+    channelDeletionPartial:
+      data.code === "channel_delete_partial" &&
+      data.outcome === "partial" &&
+      typeof data.channelId === "string" &&
+      isNonEmptySessionCloseFailures(data.sessionCloseFailures)
+        ? { channelId: data.channelId, sessionCloseFailures: data.sessionCloseFailures }
         : undefined,
     roomDeletionPartial:
       data.code === "room_delete_partial" &&

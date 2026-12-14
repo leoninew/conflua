@@ -95,9 +95,14 @@ def update_channel(
 
 
 @router.delete("/channel/{channel_id}", status_code=204)
-def delete_channel(channel_id: ChannelId, service: ChannelServiceDependency) -> None:
+def delete_channel(
+    channel_id: ChannelId,
+    service: ChannelArchiveServiceDependency,
+    driver: SessionDriverDependency,
+    close_session: bool = True,
+) -> None:
     room_id = service.resolve_room_id(channel_id)
-    service.delete(room_id, channel_id)
+    service.delete(room_id, channel_id, close_session=close_session, driver=driver)
 
 
 @router.post("/channel/{channel_id}/archive")
