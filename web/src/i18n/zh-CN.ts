@@ -724,7 +724,8 @@ export default {
     invalid_peer_label: "请输入非空的设备名称。",
     peer_not_found: "该设备已不在保存列表中，请刷新列表或重新添加。",
     peer_offline: "无法连接目标设备，请检查地址和网络连接。",
-    peer_device_changed: "服务器返回的设备 ID 与已保存的记录不一致，请核对地址和设备 ID。",
+    peer_device_changed:
+      "该地址对应的设备已变化（如局域网 IP 变化），请用新地址重新添加或改用其他可用连接。",
     peer_request_rejected: "目标服务器拒绝了请求，请检查其连接设置。",
     invalid_peer_response: "目标服务器返回了意外的响应，请检查服务器地址和版本。",
     peer_credentials_changed: "已保存的设备授权发生了变化，请重新打开设备切换器后再试。",

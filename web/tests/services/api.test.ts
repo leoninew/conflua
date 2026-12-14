@@ -149,7 +149,7 @@ describe("apiClient", () => {
     ["invalid_peer_label", "非空", "non-empty device name"],
     ["peer_not_found", "重新添加", "add it again"],
     ["peer_offline", "网络连接", "network connection"],
-    ["peer_device_changed", "核对地址和设备 ID", "different device ID"],
+    ["peer_device_changed", "用新地址重新添加", "different device ID"],
     ["peer_request_rejected", "拒绝了请求", "rejected the request"],
     ["invalid_peer_response", "服务器地址和版本", "server address and version"],
     ["peer_credentials_changed", "设备授权发生了变化", "device authorization changed"],

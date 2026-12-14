@@ -179,7 +179,10 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
-  import { buildUnreachableToastMessage } from "@/domains/remote/connectionsError";
+  import {
+    buildUnreachableToastMessage,
+    describePeerSwitchError,
+  } from "@/domains/remote/connectionsError";
   import {
     buildPeerMenuGroups,
     peerModeIcon,
@@ -330,10 +333,10 @@
       } else {
         openPairing(verified, false, { navigateOnSuccess: true });
       }
-    } catch {
+    } catch (caught) {
       if (!signal.aborted) {
         setLiveStatus(target.targetId, "offline");
-        toasts.error(buildUnreachableToastMessage(target.label));
+        toasts.error(describePeerSwitchError(caught, target.label));
       }
     } finally {
       connecting.value = false;

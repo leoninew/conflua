@@ -1,7 +1,10 @@
 import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { buildUnreachableToastMessage } from "@/domains/remote/connectionsError";
+import {
+  buildUnreachableToastMessage,
+  describePeerSwitchError,
+} from "@/domains/remote/connectionsError";
 import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
 import {
   formatEndpointTitle,
@@ -189,10 +192,10 @@ export function useLocalPeerDevices(options: {
       } else {
         peerSwitcher.openPairing(target, false, { navigateOnSuccess: true });
       }
-    } catch {
+    } catch (caught) {
       if (!signal.aborted) {
         setPeerLiveStatus(peer.targetId, "offline");
-        const message = buildUnreachableToastMessage(device.label);
+        const message = describePeerSwitchError(caught, device.label);
         actionError.value = translateMessage(message);
         toasts.error(message);
       }

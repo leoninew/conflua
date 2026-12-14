@@ -1,5 +1,6 @@
 import { classifyGateAccessError } from "@/domains/remote/remoteNavigation";
 import type { MessageDescriptor } from "@/i18n";
+import { ApiClientError, describeApiError } from "@/services/api";
 import { checkGateAccess } from "@/services/pairingApi";
 import type { RemoteInstanceRecord } from "@/services/remoteContext";
 
@@ -37,6 +38,17 @@ export function buildUnreachableToastMessage(deviceLabel?: string): MessageDescr
   return cleanLabel
     ? { key: "remote.unreachableToast", params: { device: cleanLabel } }
     : { key: "remote.unreachableToastGeneric" };
+}
+
+/**
+ * Resolves peer switch/check errors into user-facing descriptors while keeping
+ * unreachable fallbacks for transient network failures.
+ */
+export function describePeerSwitchError(caught: unknown, deviceLabel?: string): MessageDescriptor {
+  if (caught instanceof ApiClientError && caught.code === "peer_device_changed") {
+    return describeApiError(caught, "errors.peer_device_changed");
+  }
+  return buildUnreachableToastMessage(deviceLabel);
 }
 
 export function formatConnectionErrorBannerText(

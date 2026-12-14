@@ -311,6 +311,13 @@ class SqliteRemoteAccessStore:
     def delete_peer_scope(self, target_id: str, scope: str = "endpoint") -> list[str]:
         return self._peer_store.delete_peer_scope(target_id, scope)
 
+    def reclaim_stale_lan_base_url(
+        self, base_url: str, *, owner_server_device_id: str
+    ) -> list[str]:
+        return self._peer_store.reclaim_stale_lan_base_url(
+            base_url, owner_server_device_id=owner_server_device_id
+        )
+
     def save_peer_access(
         self,
         previous: RemotePeerTarget,

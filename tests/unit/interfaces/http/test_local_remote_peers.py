@@ -2,6 +2,7 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import httpx2 as httpx
@@ -395,3 +396,174 @@ def test_http_prepare_draft_lifecycle_and_delete_scope_aggregation(
         # DELETE ?scope=device removes all endpoints for work-pc-9
         assert client.delete(f"{ROOT}/{gate_target['targetId']}?scope=device").status_code == 204
         assert client.get(ROOT).json()["targets"] == []
+
+
+def test_http_lan_ip_drift_reprepares_without_409_deadlock_and_returns_409_on_stale_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expires = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
+    ip_owners: dict[str, tuple[str, str]] = {
+        "192.168.10.10": ("pc-1", "Alpha"),
+        "192.168.10.20": ("pc-2", "Beta"),
+    }
+    trusted_lan_devices: set[str] = set()
+    lan_access_auth_headers: list[tuple[str, str | None]] = []
+    req_seq = 0
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        nonlocal req_seq
+        host = request.url.host or ""
+        if request.method == "GET" and request.url.path == "/lan/access":
+            dev_id, dev_label = ip_owners[host]
+            auth = request.headers.get("authorization")
+            lan_access_auth_headers.append((host, auth))
+            state = "authorized" if auth == f"Bearer tok-{dev_id}" else "unpaired"
+            return httpx.Response(
+                200,
+                json={"state": state, "serverDeviceId": dev_id, "label": dev_label},
+            )
+        if request.method == "GET" and request.url.path == "/gate/access":
+            dev_id = request.headers["X-Conflua-Device"]
+            state = "authorized" if "cookie" in request.headers else "unpaired"
+            return httpx.Response(200, json={"state": state, "serverDeviceId": dev_id})
+        if request.url.path == "/lan/auth/challenge":
+            dev_id, _ = ip_owners[host]
+            if dev_id not in trusted_lan_devices:
+                return httpx.Response(401, json={"code": "device_not_trusted"})
+            return httpx.Response(
+                200,
+                json={
+                    "challengeId": f"chl-{dev_id}",
+                    "nonce": f"nonce-{dev_id}",
+                    "serverDeviceId": dev_id,
+                    "expiresAt": expires,
+                },
+            )
+        if request.url.path == "/lan/auth/exchange":
+            dev_id, _ = ip_owners[host]
+            return httpx.Response(
+                200,
+                json={
+                    "status": "authorized",
+                    "serverDeviceId": dev_id,
+                    "grantId": f"grant-auth-{dev_id}",
+                    "grantToken": f"tok-{dev_id}-new",
+                },
+            )
+        if request.url.path.endswith("/auth/challenge"):
+            return httpx.Response(401, json={"code": "device_not_trusted"})
+        if request.url.path.endswith("/pairing"):
+            req_seq += 1
+            dev_id = (
+                request.headers["X-Conflua-Device"]
+                if request.url.path.startswith("/gate/")
+                else ip_owners[host][0]
+            )
+            headers = (
+                {"Set-Cookie": f"conflua_claim=claim-{req_seq}; Path=/; Secure"}
+                if request.url.path.startswith("/gate/")
+                else {}
+            )
+            return httpx.Response(
+                201,
+                headers=headers,
+                json={
+                    "requestId": f"req-{req_seq}",
+                    "confirmCode": "123456",
+                    "status": "pending",
+                    "serverDeviceId": dev_id,
+                    "expiresAt": expires,
+                },
+            )
+        if "/pairing/" in request.url.path and not request.url.path.endswith("/claim"):
+            rid = request.url.path.split("/")[-1]
+            dev_id = (
+                request.headers["X-Conflua-Device"]
+                if request.url.path.startswith("/gate/")
+                else ip_owners[host][0]
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "requestId": rid,
+                    "confirmCode": "123456",
+                    "status": "approved",
+                    "serverDeviceId": dev_id,
+                    "expiresAt": expires,
+                },
+            )
+        if request.url.path.endswith("/claim"):
+            if request.url.path.startswith("/gate/"):
+                dev_id = request.headers["X-Conflua-Device"]
+                cookie = f"conflua_grant_{dev_id}=tok-gate-{dev_id}; Path=/; HttpOnly; Secure"
+                return httpx.Response(
+                    200,
+                    headers={"Set-Cookie": cookie},
+                    json={
+                        "status": "claimed",
+                        "serverDeviceId": dev_id,
+                        "grantId": f"grant-{req_seq}",
+                    },
+                )
+            dev_id, _ = ip_owners[host]
+            return httpx.Response(
+                200,
+                json={
+                    "status": "claimed",
+                    "serverDeviceId": dev_id,
+                    "grantId": f"grant-{req_seq}",
+                    "grantToken": f"tok-{dev_id}",
+                },
+            )
+        pytest.fail(f"Unexpected upstream request: {request.method} {request.url}")
+
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.create_remote_peer_client",
+        lambda: RemotePeerClient(transport=httpx.MockTransport(upstream)),
+    )
+    app = FastAPI()
+    mount_remote_peers(app, tmp_path)
+    register_exception_handlers(app)
+
+    def pair_over_http(client: TestClient, payload: dict[str, object]) -> dict[str, Any]:
+        draft = client.post(f"{ROOT}/prepare", json=payload).json()["target"]
+        ticket = client.post(f"{ROOT}/{draft['targetId']}/pairing").json()
+        claimed: dict[str, Any] = client.post(
+            f"{ROOT}/{draft['targetId']}/pairing/{ticket['requestId']}/claim"
+        ).json()["target"]
+        return claimed
+
+    with TestClient(app, headers={"Origin": "http://localhost:9000"}) as client:
+        pc1_lan = pair_over_http(client, {"mode": "lan", "baseUrl": "http://192.168.10.10:9082"})
+        pc2_gate = pair_over_http(
+            client,
+            {"mode": "gate", "baseUrl": "https://gate.example", "serverDeviceId": "pc-2"},
+        )
+        pc2_lan = pair_over_http(client, {"mode": "lan", "baseUrl": "http://192.168.10.20:9082"})
+
+        # Swap IPs: pc-1 moves to .20, pc-2 moves to .10
+        ip_owners["192.168.10.10"] = ("pc-2", "Beta")
+        ip_owners["192.168.10.20"] = ("pc-1", "Alpha")
+        trusted_lan_devices.add("pc-1")
+
+        # Stale endpoint check returns 409 peer_device_changed
+        stale_access = client.get(f"{ROOT}/{pc1_lan['targetId']}/access")
+        assert stale_access.status_code == 409
+        assert stale_access.json()["code"] == "peer_device_changed"
+
+        # Re-preparing .20 migrates pc-1 via challenge auth (never sends old token to .20)
+        lan_access_auth_headers.clear()
+        migrated = client.post(
+            f"{ROOT}/prepare", json={"mode": "lan", "baseUrl": "http://192.168.10.20:9082"}
+        )
+        assert migrated.status_code == 200
+        assert lan_access_auth_headers == [("192.168.10.20", None)]
+        migrated_body = migrated.json()
+        assert migrated_body["state"] == "authorized"
+        assert migrated_body["target"]["targetId"] == pc1_lan["targetId"]
+        assert migrated_body["target"]["baseUrl"] == "http://192.168.10.20:9082"
+
+        remaining = client.get(ROOT).json()["targets"]
+        remaining_ids = {t["targetId"] for t in remaining}
+        assert remaining_ids == {pc1_lan["targetId"], pc2_gate["targetId"]}
+        assert pc2_lan["targetId"] not in remaining_ids

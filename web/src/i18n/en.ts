@@ -774,7 +774,7 @@ export default {
     peer_not_found: "This device is no longer saved. Refresh the device list or add it again.",
     peer_offline: "Could not reach the target device. Check its address and network connection.",
     peer_device_changed:
-      "The server reported a different device ID. Check the saved address and device ID.",
+      "The device at this address has changed (for example, its LAN IP changed, and the server reported a different device ID). Add it again with the new address or use another available connection.",
     peer_request_rejected: "The target server rejected the request. Check its connection settings.",
     invalid_peer_response:
       "The target server sent an unexpected response. Check the server address and version.",

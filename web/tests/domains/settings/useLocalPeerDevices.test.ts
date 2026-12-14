@@ -77,7 +77,10 @@ vi.mock("@/services/remotePeersApi", async () => {
 });
 
 import { useLocalPeerDevices } from "@/domains/settings/useLocalPeerDevices";
+import { translateMessage } from "@/i18n";
+import { ApiClientError } from "@/services/api";
 import { resetRemoteContextForTest } from "@/services/remoteContext";
+import { useToastsStore } from "@/stores/toasts";
 
 describe("useLocalPeerDevices", () => {
   beforeEach(() => {
@@ -141,6 +144,82 @@ describe("useLocalPeerDevices", () => {
       await localPeers.switchDevice(row);
 
       expect(openPairingMock).toHaveBeenCalledWith(target, false, { navigateOnSuccess: true });
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it("shows peer_device_changed guidance on stale LAN drift while keeping Gate endpoint switchable", async () => {
+    const lanTarget = desktopPeer({
+      targetId: "peer-lan",
+      mode: "lan",
+      baseUrl: "http://192.168.1.20:8100",
+      serverDeviceId: "studio-pc",
+      label: "Studio PC",
+    });
+    const gateTarget = desktopPeer({
+      targetId: "peer-gate",
+      mode: "gate",
+      baseUrl: "https://gate.example.com",
+      serverDeviceId: "studio-pc",
+      label: "Studio PC",
+    });
+    listPeerDirectoryMock.mockResolvedValue({
+      targets: [lanTarget, gateTarget],
+      localLabel: "LOCAL-PC",
+    });
+
+    const scope = effectScope();
+    try {
+      const localPeers = scope.run(() =>
+        useLocalPeerDevices({
+          enabled: computed(() => true),
+          standalone: ref(false),
+        }),
+      )!;
+      const toasts = useToastsStore();
+
+      await localPeers.loadPeers();
+      const lanRow = localPeers.rows.value.find((item) => item.id === lanTarget.targetId)!;
+      const gateRow = localPeers.rows.value.find((item) => item.id === gateTarget.targetId)!;
+
+      const changedError = new ApiClientError("Device changed", "http_error", {
+        code: "peer_device_changed",
+        status: 409,
+        requestId: "req-409",
+      });
+      checkPeerAccessMock.mockRejectedValueOnce(changedError);
+      await localPeers.switchDevice(lanRow);
+
+      expect(liveStatusesRef.value[lanTarget.targetId]).toBe("offline");
+      expect(localPeers.actionError.value).toBe(
+        translateMessage({ key: "errors.peer_device_changed", requestId: "req-409" }),
+      );
+      expect(toasts.items.at(-1)?.message).toEqual({
+        key: "errors.peer_device_changed",
+        requestId: "req-409",
+      });
+
+      checkPeerAccessMock.mockRejectedValueOnce(new Error("connect failed"));
+      await localPeers.switchDevice(lanRow);
+
+      expect(localPeers.actionError.value).toBe(
+        translateMessage({
+          key: "remote.unreachableToast",
+          params: { device: lanTarget.label },
+        }),
+      );
+      expect(toasts.items.at(-1)?.message).toEqual({
+        key: "remote.unreachableToast",
+        params: { device: lanTarget.label },
+      });
+
+      checkPeerAccessMock.mockResolvedValueOnce({ state: "authorized", target: gateTarget });
+      await localPeers.switchDevice(gateRow);
+
+      expect(liveStatusesRef.value[gateTarget.targetId]).toBe("online");
+      expect(localPeers.actionError.value).toBeNull();
+      expect(selectMock).toHaveBeenCalledWith(gateTarget);
     } finally {
       scope.stop();
     }

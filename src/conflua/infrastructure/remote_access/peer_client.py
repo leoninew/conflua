@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import secrets
 from dataclasses import dataclass, field, replace
@@ -27,6 +28,7 @@ _TOKEN = re.compile(r"[a-zA-Z0-9_.~+/=-]{1,2048}")
 LAN_ACCESS_TIMEOUT_SECONDS = 3.0
 GATE_ACCESS_TIMEOUT_SECONDS = 8.0
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 15.0
+logger = logging.getLogger(__name__)
 
 
 def _text(body: dict[str, object], key: str, pattern: re.Pattern[str]) -> str:
@@ -44,14 +46,34 @@ def _peer_label(body: dict[str, object]) -> str | None:
     return cleaned or None
 
 
-def _server_device_id(body: dict[str, object], expected: str) -> str:
+def _server_device_id(
+    body: dict[str, object],
+    expected: str,
+    *,
+    target_id: str = "",
+    base_url: str = "",
+) -> str:
     value = _text(body, "serverDeviceId", SERVER_DEVICE_ID_PATTERN)
     if expected and value != expected:
+        logger.warning(
+            "peer_device_changed target_id=%s base_url=%s "
+            "expected_server_device_id=%s actual_server_device_id=%s",
+            target_id or "-",
+            base_url or "-",
+            expected,
+            value,
+        )
         raise PeerError(409, "peer_device_changed")
     return value
 
 
-def _ticket(body: dict[str, object], expected: str) -> PeerPairingTicket:
+def _ticket(
+    body: dict[str, object],
+    expected: str,
+    *,
+    target_id: str = "",
+    base_url: str = "",
+) -> PeerPairingTicket:
     raw_expiry = body.get("expiresAt")
     try:
         expires = datetime.fromisoformat(raw_expiry) if isinstance(raw_expiry, str) else None
@@ -64,7 +86,7 @@ def _ticket(body: dict[str, object], expected: str) -> PeerPairingTicket:
         _text(body, "confirmCode", re.compile(r"[0-9]{6}")),
         _text(body, "status", re.compile("pending|approved|rejected|expired|offline")),
         expires,
-        _server_device_id(body, expected),
+        _server_device_id(body, expected, target_id=target_id, base_url=base_url),
     )
 
 
@@ -164,6 +186,45 @@ class RemotePeerClient:
         except (ValueError, RecursionError):
             raise PeerError(502, "invalid_peer_response") from None
 
+    async def _fetch_access_body(
+        self,
+        target: RemotePeerTarget,
+        *,
+        access: bool,
+        timeout_seconds: float,
+    ) -> dict[str, object] | None:
+        try:
+            body, _ = await self._request(
+                target, "GET", "access", access=access, timeout_seconds=timeout_seconds
+            )
+            return body
+        except PeerError as error:
+            if error.status in {404, 502, 503}:
+                return None
+            raise
+
+    @staticmethod
+    def _validate_probe_response(
+        target: RemotePeerTarget,
+        body: dict[str, object],
+        *,
+        expected_server_device_id: str,
+        allow_authorized: bool,
+    ) -> tuple[AccessState, str, str | None]:
+        state = body.get("state")
+        if state not in ("authorized", "unpaired", "revoked", "offline"):
+            raise PeerError(502, "invalid_peer_response")
+        server_device_id = _server_device_id(
+            body,
+            expected_server_device_id,
+            target_id=target.target_id,
+            base_url=target.base_url,
+        )
+        if state == "authorized" and not allow_authorized:
+            raise PeerError(502, "invalid_peer_response")
+        label = _peer_label(body) if target.mode == "lan" else None
+        return state, server_device_id, label
+
     async def probe_access(
         self, target: RemotePeerTarget, *, timeout_seconds: float | None = None
     ) -> tuple[AccessState, str, str | None]:
@@ -174,21 +235,44 @@ class RemotePeerClient:
                 LAN_ACCESS_TIMEOUT_SECONDS if target.mode == "lan" else GATE_ACCESS_TIMEOUT_SECONDS
             )
         )
-        try:
-            body, _ = await self._request(
-                target, "GET", "access", access=True, timeout_seconds=effective_timeout
+        if target.mode == "lan" and target.grant_token and target.server_device_id:
+            anon_body = await self._fetch_access_body(
+                target, access=False, timeout_seconds=effective_timeout
             )
-        except PeerError as error:
-            if error.status in {404, 502, 503}:
+            if anon_body is None:
                 return "offline", target.server_device_id, None
-            raise
-        state = body.get("state")
-        if state not in ("authorized", "unpaired", "revoked", "offline") or (
-            state == "authorized" and not target.grant_token
-        ):
-            raise PeerError(502, "invalid_peer_response")
-        label = _peer_label(body) if target.mode == "lan" else None
-        return state, _server_device_id(body, target.server_device_id), label
+            anon_state, probed_id, anon_label = self._validate_probe_response(
+                target,
+                anon_body,
+                expected_server_device_id=target.server_device_id,
+                allow_authorized=False,
+            )
+            if anon_state == "offline":
+                return "offline", probed_id, anon_label
+            auth_body = await self._fetch_access_body(
+                target, access=True, timeout_seconds=effective_timeout
+            )
+            if auth_body is None:
+                return "offline", target.server_device_id, None
+            return self._validate_probe_response(
+                target,
+                auth_body,
+                expected_server_device_id=probed_id,
+                allow_authorized=True,
+            )
+
+        send_access = bool(target.grant_token)
+        body = await self._fetch_access_body(
+            target, access=send_access, timeout_seconds=effective_timeout
+        )
+        if body is None:
+            return "offline", target.server_device_id, None
+        return self._validate_probe_response(
+            target,
+            body,
+            expected_server_device_id=target.server_device_id,
+            allow_authorized=send_access,
+        )
 
     async def check_access(self, target: RemotePeerTarget) -> tuple[AccessState, str]:
         state, server_device_id, _ = await self.probe_access(target)
@@ -225,7 +309,12 @@ class RemotePeerClient:
             body, cookies = await self._request(
                 target, "POST", "pairing", session=session, payload=payload
             )
-            ticket = _ticket(body, target.server_device_id)
+            ticket = _ticket(
+                body,
+                target.server_device_id,
+                target_id=target.target_id,
+                base_url=target.base_url,
+            )
             key = (target.target_id, ticket.requestId)
             if ticket.status != "pending" or key in self._sessions:
                 raise PeerError(502, "invalid_peer_response")
@@ -269,7 +358,12 @@ class RemotePeerClient:
         key = (target.target_id, request_id)
         session = self._session(key)
         body, _ = await self._request(target, "GET", f"pairing/{request_id}", session=session)
-        ticket = _ticket(body, session.server_device_id)
+        ticket = _ticket(
+            body,
+            session.server_device_id,
+            target_id=target.target_id,
+            base_url=target.base_url,
+        )
         if ticket.requestId != request_id:
             raise PeerError(502, "invalid_peer_response")
         if ticket.status in {"expired", "rejected"}:
@@ -287,7 +381,12 @@ class RemotePeerClient:
         self._forget(key)
         if body.get("status") != "claimed":
             raise PeerError(502, "invalid_peer_response")
-        server_device_id = _server_device_id(body, session.server_device_id)
+        server_device_id = _server_device_id(
+            body,
+            session.server_device_id,
+            target_id=target.target_id,
+            base_url=target.base_url,
+        )
         token = (
             self._cookie(cookies, f"conflua_grant_{server_device_id}")
             if target.mode == "gate"
@@ -322,7 +421,12 @@ class RemotePeerClient:
         )
         challenge_id = _text(challenge_body, "challengeId", _SEGMENT)
         nonce = _text(challenge_body, "nonce", _TOKEN)
-        challenged_server_device = _server_device_id(challenge_body, server_device_id)
+        challenged_server_device = _server_device_id(
+            challenge_body,
+            server_device_id,
+            target_id=effective_target.target_id,
+            base_url=effective_target.base_url,
+        )
         signature = identity.sign_auth_challenge(
             challenge_id=challenge_id,
             nonce=nonce,
@@ -343,7 +447,12 @@ class RemotePeerClient:
         )
         if exchange_body.get("status") != "authorized":
             raise PeerError(502, "invalid_peer_response")
-        authorized_server_device = _server_device_id(exchange_body, challenged_server_device)
+        authorized_server_device = _server_device_id(
+            exchange_body,
+            challenged_server_device,
+            target_id=effective_target.target_id,
+            base_url=effective_target.base_url,
+        )
         grant_id = _text(exchange_body, "grantId", _SEGMENT)
         token = (
             self._cookie(cookies, f"conflua_grant_{authorized_server_device}")

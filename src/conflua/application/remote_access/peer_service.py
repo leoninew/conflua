@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 import time
 from collections.abc import Callable
@@ -29,6 +30,7 @@ from conflua.application.remote_access.ports import (
 DRAFT_ID_PREFIX = "draft-"
 DRAFT_TTL_SECONDS = 600.0
 MAX_DRAFTS = 64
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -54,6 +56,9 @@ class PeerStore(Protocol):
     def rename_peer(self, target_id: str, label: str) -> RemotePeerTarget: ...
     def delete_peer_scope(
         self, target_id: str, scope: Literal["endpoint", "device"] = "endpoint"
+    ) -> list[str]: ...
+    def reclaim_stale_lan_base_url(
+        self, base_url: str, *, owner_server_device_id: str
     ) -> list[str]: ...
     def save_peer_access(
         self,
@@ -223,60 +228,141 @@ class RemotePeerService:
         for peer in peers:
             if peer.mode != request.mode or peer.base_url != request.base_url:
                 continue
-            if request.mode == "lan" or peer.server_device_id == request.server_device_id:
+            if peer.server_device_id == request.server_device_id:
                 return peer
         return None
 
-    async def prepare_target(
-        self, request: CreatePeerRequest
-    ) -> tuple[AccessState, RemotePeerTargetView]:
-        existing_peers = await asyncio.to_thread(self._store.list_peers)
-        existing = self._find_matching_peer(existing_peers, request)
-        if existing is not None:
-            probe_target = (
-                existing
-                if existing.server_device_id or not request.server_device_id
-                else replace(existing, server_device_id=request.server_device_id)
-            )
-        else:
-            now_iso = datetime.now(UTC).isoformat()
-            probe_target = RemotePeerTarget(
-                target_id="",
-                label=request.label,
-                mode=request.mode,
-                base_url=request.base_url,
-                server_device_id=request.server_device_id,
-                grant_id=None,
-                grant_token=None,
-                status="unpaired",
-                created_at=now_iso,
-                updated_at=now_iso,
-                last_used_at=None,
-            )
+    @staticmethod
+    def _find_matching_lan_peer(
+        peers: list[RemotePeerTarget], *, base_url: str, server_device_id: str
+    ) -> RemotePeerTarget | None:
+        if server_device_id:
+            for peer in peers:
+                if peer.mode == "lan" and peer.server_device_id == server_device_id:
+                    return peer
+        for peer in peers:
+            if peer.mode == "lan" and peer.base_url == base_url and not peer.server_device_id:
+                return peer
+        return None
 
+    async def _probe_for_prepare(
+        self, target: RemotePeerTarget
+    ) -> tuple[PeerStatus, str, str | None]:
         try:
-            state, probed_server_device_id, remote_label = await self._client.probe_access(
-                probe_target
-            )
+            state, probed_server_device_id, remote_label = await self._client.probe_access(target)
         except (TimeoutError, OSError):
             raise PeerError(503, "peer_offline") from None
         except PeerError as exc:
             if exc.status in {404, 503}:
                 raise PeerError(503, "peer_offline") from None
             raise
-
         if state == "offline":
             raise PeerError(503, "peer_offline")
+        return state, probed_server_device_id, remote_label
 
-        if (
-            request.server_device_id
-            and probed_server_device_id
-            and request.server_device_id != probed_server_device_id
-        ):
-            raise PeerError(409, "peer_device_changed")
+    async def _reclaim_stale_lan_endpoint(self, saved: RemotePeerTarget) -> None:
+        if saved.mode != "lan" or not saved.server_device_id:
+            return
+        cleared_ids = await asyncio.to_thread(
+            self._store.reclaim_stale_lan_base_url,
+            saved.base_url,
+            owner_server_device_id=saved.server_device_id,
+        )
+        for cleared_id in cleared_ids:
+            self._client.clear(cleared_id)
 
+    async def prepare_target(
+        self, request: CreatePeerRequest
+    ) -> tuple[AccessState, RemotePeerTargetView]:
+        existing_peers = await asyncio.to_thread(self._store.list_peers)
+        now_iso = datetime.now(UTC).isoformat()
+        blank_target = RemotePeerTarget(
+            target_id="",
+            label=request.label,
+            mode=request.mode,
+            base_url=request.base_url,
+            server_device_id="" if request.mode == "lan" else request.server_device_id,
+            grant_id=None,
+            grant_token=None,
+            status="unpaired",
+            created_at=now_iso,
+            updated_at=now_iso,
+            last_used_at=None,
+        )
+
+        if request.mode == "lan":
+            state, probed_server_device_id, remote_label = await self._probe_for_prepare(
+                blank_target
+            )
+            if (
+                request.server_device_id
+                and probed_server_device_id
+                and request.server_device_id != probed_server_device_id
+            ):
+                logger.warning(
+                    "peer_device_changed target_id=%s base_url=%s "
+                    "expected_server_device_id=%s actual_server_device_id=%s",
+                    "-",
+                    request.base_url,
+                    request.server_device_id,
+                    probed_server_device_id,
+                )
+                raise PeerError(409, "peer_device_changed")
+            effective_server_device_id = request.server_device_id or probed_server_device_id
+            existing = self._find_matching_lan_peer(
+                existing_peers,
+                base_url=request.base_url,
+                server_device_id=effective_server_device_id,
+            )
+            if existing is not None and existing.base_url == request.base_url:
+                probe_target = (
+                    existing
+                    if existing.server_device_id or not effective_server_device_id
+                    else replace(existing, server_device_id=effective_server_device_id)
+                )
+                if existing.grant_token:
+                    state, verified_server_id, verified_label = await self._probe_for_prepare(
+                        probe_target
+                    )
+                    probed_server_device_id = verified_server_id or probed_server_device_id
+                    remote_label = verified_label or remote_label
+            else:
+                # Never send an existing grant_token to a different, unverified LAN IP.
+                probe_target = blank_target
+        else:
+            existing = self._find_matching_peer(existing_peers, request)
+            if existing is not None:
+                probe_target = (
+                    existing
+                    if existing.server_device_id or not request.server_device_id
+                    else replace(existing, server_device_id=request.server_device_id)
+                )
+            else:
+                probe_target = blank_target
+            state, probed_server_device_id, remote_label = await self._probe_for_prepare(
+                probe_target
+            )
+            if (
+                request.server_device_id
+                and probed_server_device_id
+                and request.server_device_id != probed_server_device_id
+            ):
+                logger.warning(
+                    "peer_device_changed target_id=%s base_url=%s "
+                    "expected_server_device_id=%s actual_server_device_id=%s",
+                    existing.target_id if existing is not None else "-",
+                    request.base_url,
+                    request.server_device_id,
+                    probed_server_device_id,
+                )
+                raise PeerError(409, "peer_device_changed")
+
+        same_endpoint = existing is not None and (
+            request.mode != "lan" or existing.base_url == request.base_url
+        )
         if (
             state == "unpaired"
+            and same_endpoint
             and existing is not None
             and (existing.grant_token or existing.status == "revoked")
         ):
@@ -297,6 +383,7 @@ class RemotePeerService:
                 upserted.grant_id,
                 upserted.grant_token,
             )
+            await self._reclaim_stale_lan_endpoint(saved)
             return "authorized", RemotePeerTargetView.from_target(saved)
 
         if state in ("unpaired", "revoked") and probed_server_device_id:
@@ -324,9 +411,10 @@ class RemotePeerService:
                     grant.grant_id,
                     grant.token,
                 )
+                await self._reclaim_stale_lan_endpoint(saved)
                 return "authorized", RemotePeerTargetView.from_target(saved)
 
-        if existing is not None:
+        if existing is not None and same_endpoint:
             upserted = await asyncio.to_thread(
                 self._store.upsert_peer,
                 request,
@@ -498,6 +586,7 @@ class RemotePeerService:
                 grant.grant_id,
                 grant.token,
             )
+            await self._reclaim_stale_lan_endpoint(saved)
             self._drafts.pop(target_id, None)
             self._client.clear(target_id)
             return RemotePeerTargetView.from_target(saved)
@@ -512,4 +601,5 @@ class RemotePeerService:
             grant.grant_id,
             grant.token,
         )
+        await self._reclaim_stale_lan_endpoint(saved)
         return RemotePeerTargetView.from_target(saved)

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -221,5 +222,77 @@ def test_probe_access_uses_mode_and_explicit_short_timeouts(
             await client.probe_access(gate)
             await client.probe_access(lan, timeout_seconds=2.5)
             assert recorded_timeouts == [3.0, 8.0, 2.5]
+
+    asyncio.run(scenario())
+
+
+def test_lan_probe_access_verifies_device_identity_before_sending_grant_token(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    secret_token = "tok_secret_lan_bearer_12345"
+    observed_requests: list[tuple[str, str | None]] = []
+    remote_device_id = "pc-other"
+    remote_state = "unpaired"
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        auth = request.headers.get("authorization")
+        observed_requests.append((request.url.path, auth))
+        if request.url.path == "/gate/access":
+            return httpx.Response(200, json={"state": "authorized", "serverDeviceId": "pc-gate"})
+        state = "authorized" if auth == f"Bearer {secret_token}" else remote_state
+        return httpx.Response(
+            200,
+            json={"state": state, "serverDeviceId": remote_device_id, "label": "Remote Host"},
+        )
+
+    async def scenario() -> None:
+        nonlocal remote_device_id
+        with closing(SqliteRemoteAccessStore(tmp_path / "remote.db")) as store:
+            client = RemotePeerClient(transport=httpx.MockTransport(reply))
+            lan = store.upsert_peer(
+                CreatePeerRequest("lan", "http://192.168.1.50:9082", label="Expected PC")
+            )
+            lan = store.save_peer_access(lan, "pc-expected", "authorized", "g-1", secret_token)
+
+            caplog.clear()
+            with (
+                caplog.at_level(
+                    logging.WARNING,
+                    logger="conflua.infrastructure.remote_access.peer_client",
+                ),
+                pytest.raises(PeerError) as exc,
+            ):
+                await client.probe_access(lan)
+
+            assert exc.value.status == 409
+            assert exc.value.code == "peer_device_changed"
+            # Must send only 1 unauthenticated request and never leak the old grant_token
+            assert observed_requests == [("/lan/access", None)]
+            warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+            assert len(warnings) == 1
+            assert lan.target_id in warnings[0]
+            assert "http://192.168.1.50:9082" in warnings[0]
+            assert "pc-expected" in warnings[0]
+            assert "pc-other" in warnings[0]
+            assert secret_token not in warnings[0]
+            assert "Bearer" not in warnings[0]
+
+            # Matching serverDeviceId proceeds to 2nd step with Bearer token
+            observed_requests.clear()
+            remote_device_id = "pc-expected"
+            state, dev_id, label = await client.probe_access(lan)
+            assert (state, dev_id, label) == ("authorized", "pc-expected", "Remote Host")
+            assert observed_requests == [
+                ("/lan/access", None),
+                ("/lan/access", f"Bearer {secret_token}"),
+            ]
+
+            # Gate remains single-step
+            observed_requests.clear()
+            gate = store.upsert_peer(CreatePeerRequest("gate", "https://gate.example", "pc-gate"))
+            gate = store.save_peer_access(gate, "pc-gate", "authorized", "g-2", "gate-tok")
+            gate_state, gate_id, gate_label = await client.probe_access(gate)
+            assert (gate_state, gate_id, gate_label) == ("authorized", "pc-gate", None)
+            assert observed_requests == [("/gate/access", None)]
 
     asyncio.run(scenario())

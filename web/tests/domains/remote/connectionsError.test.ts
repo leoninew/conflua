@@ -4,13 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildUnreachableToastMessage,
+  describePeerSwitchError,
   formatConnectionErrorBannerText,
   probeGateConnectionRetry,
   resolveFailedGateDeviceLabel,
   resolveSupportedConnectionErrorCode,
 } from "@/domains/remote/connectionsError";
 import { createAppI18n } from "@/i18n";
-import { apiClient } from "@/services/api";
+import { ApiClientError, apiClient } from "@/services/api";
 
 const adapterMock = vi.fn();
 let originalAdapter: typeof apiClient.defaults.adapter;
@@ -123,6 +124,39 @@ describe("connectionsError", () => {
     await expect(probeGateConnectionRetry("pc-home-01")).resolves.toEqual({
       outcome: "failed",
       errorCode: "network_error",
+    });
+  });
+
+  it("preserves peer_device_changed guidance while falling back to unreachable messages", () => {
+    expect(
+      describePeerSwitchError(
+        new ApiClientError("Device changed", "http_error", {
+          code: "peer_device_changed",
+          status: 409,
+          requestId: "req-409",
+        }),
+        "Studio Mac",
+      ),
+    ).toEqual({
+      key: "errors.peer_device_changed",
+      requestId: "req-409",
+    });
+
+    expect(
+      describePeerSwitchError(
+        new ApiClientError("Peer offline", "http_error", {
+          code: "peer_offline",
+          status: 503,
+        }),
+        "Studio Mac",
+      ),
+    ).toEqual({
+      key: "remote.unreachableToast",
+      params: { device: "Studio Mac" },
+    });
+
+    expect(describePeerSwitchError(new Error("boom"), "https://192.168.1.10")).toEqual({
+      key: "remote.unreachableToastGeneric",
     });
   });
 });

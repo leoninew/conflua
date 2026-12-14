@@ -88,11 +88,25 @@ class SqlitePeerStore:
         now = format_iso_utc(datetime.now(UTC))
         with self._db.write() as conn:
             if request.mode == "lan":
-                existing_row = conn.execute(
-                    "SELECT * FROM remote_peer_targets WHERE mode='lan' AND base_url=? "
-                    "ORDER BY created_at, target_id LIMIT 1",
-                    (request.base_url,),
-                ).fetchone()
+                existing_row = None
+                if effective_server_device_id:
+                    existing_row = conn.execute(
+                        "SELECT * FROM remote_peer_targets "
+                        "WHERE mode='lan' AND server_device_id=? "
+                        "ORDER BY created_at, target_id LIMIT 1",
+                        (effective_server_device_id,),
+                    ).fetchone()
+                if existing_row is None:
+                    fallback_sql = (
+                        "SELECT * FROM remote_peer_targets "
+                        "WHERE mode='lan' AND base_url=? AND server_device_id='' "
+                        "ORDER BY created_at, target_id LIMIT 1"
+                        if effective_server_device_id
+                        else "SELECT * FROM remote_peer_targets "
+                        "WHERE mode='lan' AND base_url=? "
+                        "ORDER BY created_at, target_id LIMIT 1"
+                    )
+                    existing_row = conn.execute(fallback_sql, (request.base_url,)).fetchone()
             else:
                 existing_row = conn.execute(
                     "SELECT * FROM remote_peer_targets "
@@ -113,15 +127,30 @@ class SqlitePeerStore:
                 if request.has_explicit_label:
                     next_label = request.label
                 elif existing.label == existing.base_url:
-                    candidate = inherited_label or remote_label
+                    candidate = (
+                        inherited_label
+                        or remote_label
+                        or (request.base_url if request.base_url != existing.base_url else None)
+                    )
                     if candidate and candidate != existing.label:
                         next_label = candidate
-                if next_server_device_id != existing.server_device_id or next_label is not None:
+                if (
+                    request.base_url != existing.base_url
+                    or next_server_device_id != existing.server_device_id
+                    or next_label is not None
+                ):
                     updated_row = conn.execute(
                         "UPDATE remote_peer_targets "
-                        "SET label=COALESCE(?, label), server_device_id=?, updated_at=? "
+                        "SET base_url=?, label=COALESCE(?, label), "
+                        "server_device_id=?, updated_at=? "
                         "WHERE target_id=? RETURNING *",
-                        (next_label, next_server_device_id, now, target_id),
+                        (
+                            request.base_url,
+                            next_label,
+                            next_server_device_id,
+                            now,
+                            target_id,
+                        ),
                     ).fetchone()
                     existing = RemotePeerTarget(**updated_row)
                 if request.has_explicit_label and next_server_device_id and siblings:
@@ -208,6 +237,38 @@ class SqlitePeerStore:
             if not cursor.rowcount:
                 raise PeerNotFoundError(target_id)
             return [target_id]
+
+    def reclaim_stale_lan_base_url(
+        self, base_url: str, *, owner_server_device_id: str
+    ) -> list[str]:
+        """Remove stale LAN endpoints at `base_url` whose device still has another endpoint."""
+        if not owner_server_device_id:
+            return []
+        removed_ids: list[str] = []
+        with self._db.write() as conn:
+            stale_rows = conn.execute(
+                "SELECT target_id, server_device_id FROM remote_peer_targets "
+                "WHERE mode='lan' AND base_url=? AND server_device_id != '' "
+                "AND server_device_id != ? "
+                "ORDER BY created_at, target_id",
+                (base_url, owner_server_device_id),
+            ).fetchall()
+            for row in stale_rows:
+                stale_target_id = str(row["target_id"])
+                stale_server_device_id = str(row["server_device_id"])
+                has_other_endpoint = conn.execute(
+                    "SELECT 1 FROM remote_peer_targets "
+                    "WHERE server_device_id=? AND target_id != ? LIMIT 1",
+                    (stale_server_device_id, stale_target_id),
+                ).fetchone()
+                if has_other_endpoint is None:
+                    continue
+                conn.execute(
+                    "DELETE FROM remote_peer_targets WHERE target_id=?",
+                    (stale_target_id,),
+                )
+                removed_ids.append(stale_target_id)
+        return removed_ids
 
     def save_peer_access(
         self,
