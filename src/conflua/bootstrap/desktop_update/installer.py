@@ -4,10 +4,27 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from conflua.bootstrap.desktop_update.release import DesktopPlatformTarget
+
+_PYINSTALLER_ENV_KEYS = frozenset(
+    {
+        "_MEIPASS2",
+        "_PYI_APPLICATION_HOME_DIR",
+        "_PYI_ARCHIVE_FILE",
+        "_PYI_CHILD_PROCESS",
+        "_PYI_PARENT_PROCESS_LEVEL",
+        "_PYI_SPLASH_IPC",
+        "PYINSTALLER_RESET_ENVIRONMENT",
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "TCL_LIBRARY",
+        "TK_LIBRARY",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -77,6 +94,27 @@ def _sh_quote(value: str) -> str:
     return "'" + value.replace("'", "'\"'\"'") + "'"
 
 
+def _sanitized_updater_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
+    source = os.environ if base_env is None else base_env
+    return {key: value for key, value in source.items() if key not in _PYINSTALLER_ENV_KEYS}
+
+
+def _resolve_windows_powershell() -> str:
+    system_root = os.environ.get("SYSTEMROOT")
+    if system_root:
+        candidate = Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return "powershell.exe"
+
+
+def _windows_updater_creation_flags() -> int:
+    return int(
+        getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    )
+
+
 def build_windows_updater_script(
     *,
     old_pid: int,
@@ -84,10 +122,12 @@ def build_windows_updater_script(
     staged_dir: Path,
     updates_dir: Path,
     log_file: Path,
+    stage_parent_dir: Path | None = None,
 ) -> str:
     install_str = _ps_quote(str(install_dir.resolve()))
     staged_str = _ps_quote(str(staged_dir.resolve()))
     updates_str = _ps_quote(str(updates_dir.resolve()))
+    stage_parent_str = _ps_quote(str(stage_parent_dir.resolve())) if stage_parent_dir else "''"
     log_str = _ps_quote(str(log_file.resolve()))
     return "\n".join(
         [
@@ -96,70 +136,124 @@ def build_windows_updater_script(
             f"$InstallDir = {install_str}",
             f"$StagedDir = {staged_str}",
             f"$UpdatesDir = {updates_str}",
+            f"$StageParentDir = {stage_parent_str}",
             f"$LogFile = {log_str}",
             "$BackupDir = \"$InstallDir.bak-$(Get-Date -Format 'yyyyMMddHHmmss')\"",
+            "$TempStageDir = $null",
             "function Write-Log([string]$Message) {",
             "  try {",
             "    $dir = Split-Path -Parent $LogFile",
-            "    if ($dir -and !(Test-Path $dir)) {",
+            "    if ($dir -and !(Test-Path -LiteralPath $dir)) {",
             "      New-Item -ItemType Directory -Path $dir -Force | Out-Null",
             "    }",
             "    $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'",
-            '    Add-Content -Path $LogFile -Value "[$ts] $Message" -Encoding UTF8',
+            '    Add-Content -LiteralPath $LogFile -Value "[$ts] $Message" -Encoding UTF8',
             "  } catch {}",
             "}",
-            'Write-Log "Updater started for PID=$OldPid install=$InstallDir"',
-            "$deadline = (Get-Date).AddSeconds(30)",
-            "while ((Get-Date) -lt $deadline) {",
-            "  if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }",
-            "  Start-Sleep -Milliseconds 250",
-            "}",
-            "$cliPath = Join-Path $InstallDir '_internal\\conflua-cli.exe'",
-            "try {",
-            "  Get-CimInstance Win32_Process -Filter \"Name='conflua-cli.exe'\" | Where-Object {",
-            "    $_.ExecutablePath -and $_.ExecutablePath.Equals(",
-            "      $cliPath, [System.StringComparison]::OrdinalIgnoreCase)",
-            "  } | ForEach-Object {",
-            '    Write-Log "Stopping lingering conflua-cli.exe PID=$($_.ProcessId)"',
-            "    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue",
+            "function Start-ConfluaExe([string]$ExePath, [string]$WorkDir) {",
+            "  if (Test-Path -LiteralPath $ExePath) {",
+            "    Start-Process -FilePath $ExePath -WorkingDirectory $WorkDir",
             "  }",
-            "} catch {}",
-            "$movedBackup = $false",
-            "for ($i = 0; $i -lt 20; $i++) {",
+            "}",
+            "function Remove-SafeTree([string]$TargetPath) {",
+            "  if ($TargetPath -and (Test-Path -LiteralPath $TargetPath)) {",
+            "    try {",
+            "      Remove-Item -LiteralPath $TargetPath -Recurse -Force -EA SilentlyContinue",
+            "    } catch {}",
+            "  }",
+            "}",
+            "function Restore-Backup([string]$FromDir, [string]$ToDir) {",
             "  try {",
-            "    Move-Item -LiteralPath $InstallDir -Destination $BackupDir -Force",
-            "    $movedBackup = $true",
-            "    break",
-            "  } catch {",
-            "    Start-Sleep -Milliseconds 400",
+            "    Move-Item -LiteralPath $FromDir -Destination $ToDir -Force",
+            "  } catch {}",
+            "}",
+            "try {",
+            '  Write-Log "Updater started for PID=$OldPid install=$InstallDir staged=$StagedDir"',
+            "  $deadline = (Get-Date).AddSeconds(60)",
+            "  while ((Get-Date) -lt $deadline) {",
+            "    if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }",
+            "    Start-Sleep -Milliseconds 250",
             "  }",
-            "}",
-            "if (-not $movedBackup) {",
-            '  Write-Log "Failed to move existing install directory; relaunching current version"',
-            "  $existingExe = Join-Path $InstallDir 'conflua.exe'",
-            "  if (Test-Path $existingExe) { Start-Process -FilePath $existingExe }",
-            "  exit 1",
-            "}",
-            "try {",
-            "  Move-Item -LiteralPath $StagedDir -Destination $InstallDir -Force",
+            "  if (Get-Process -Id $OldPid -ErrorAction SilentlyContinue) {",
+            '    Write-Log "Timed out waiting for PID=$OldPid to exit"',
+            "  }",
+            "  $cliPaths = @(",
+            "    (Join-Path $InstallDir '_internal\\conflua-cli.exe'),",
+            "    (Join-Path $InstallDir 'conflua.com')",
+            "  )",
+            "  try {",
+            "    $filter = \"Name='conflua-cli.exe' OR Name='conflua.com'\"",
+            "    Get-CimInstance Win32_Process -Filter $filter | Where-Object {",
+            "      $procPath = $_.ExecutablePath",
+            "      $procPath -and ($cliPaths | Where-Object {",
+            "        $procPath.Equals($_, [System.StringComparison]::OrdinalIgnoreCase)",
+            "      })",
+            "    } | ForEach-Object {",
+            '      Write-Log "Stopping lingering helper $($_.Name) PID=$($_.ProcessId)"',
+            "      Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue",
+            "    }",
+            "  } catch {}",
+            "  if (-not (Test-Path -LiteralPath $StagedDir)) {",
+            '    Write-Log "Staged update directory missing: $StagedDir; relaunching current"',
+            "    Start-ConfluaExe (Join-Path $InstallDir 'conflua.exe') $InstallDir",
+            "    exit 1",
+            "  }",
+            "  $preparedDir = $StagedDir",
+            "  $installRoot = [System.IO.Path]::GetPathRoot($InstallDir)",
+            "  $stagedRoot = [System.IO.Path]::GetPathRoot($StagedDir)",
+            "  if ($installRoot -and $stagedRoot -and (-not $installRoot.Equals(",
+            "    $stagedRoot, [System.StringComparison]::OrdinalIgnoreCase))) {",
+            "    $TempStageDir = \"$InstallDir.new-$(Get-Date -Format 'yyyyMMddHHmmss')\"",
+            '    Write-Log "Copying staged package across volumes to $TempStageDir"',
+            "    Copy-Item -LiteralPath $StagedDir -Destination $TempStageDir -Recurse -Force",
+            "    $preparedDir = $TempStageDir",
+            "  }",
+            "  $movedBackup = $false",
+            "  $lastMoveError = ''",
+            "  for ($i = 0; $i -lt 25; $i++) {",
+            "    try {",
+            "      Move-Item -LiteralPath $InstallDir -Destination $BackupDir -Force",
+            "      $movedBackup = $true",
+            "      break",
+            "    } catch {",
+            "      $lastMoveError = $_.Exception.Message",
+            "      Start-Sleep -Milliseconds 400",
+            "    }",
+            "  }",
+            "  if (-not $movedBackup) {",
+            '    Write-Log "Failed to move install dir ($lastMoveError); relaunching current"',
+            "    Remove-SafeTree $TempStageDir",
+            "    Start-ConfluaExe (Join-Path $InstallDir 'conflua.exe') $InstallDir",
+            "    exit 1",
+            "  }",
+            "  try {",
+            "    Move-Item -LiteralPath $preparedDir -Destination $InstallDir -Force",
+            "  } catch {",
+            '    Write-Log "Failed to place new version: $($_.Exception.Message); rolling back"',
+            "    Remove-SafeTree $TempStageDir",
+            "    Restore-Backup $BackupDir $InstallDir",
+            "    Start-ConfluaExe (Join-Path $InstallDir 'conflua.exe') $InstallDir",
+            "    exit 1",
+            "  }",
+            "  $newExe = Join-Path $InstallDir 'conflua.exe'",
+            '  Write-Log "Launching updated Conflua: $newExe"',
+            "  Start-ConfluaExe $newExe $InstallDir",
+            "  Start-Sleep -Seconds 2",
+            "  Remove-SafeTree $BackupDir",
+            "  Remove-SafeTree $StageParentDir",
+            "  Remove-SafeTree $UpdatesDir",
+            '  Write-Log "Updater finished successfully"',
             "} catch {",
-            '  Write-Log "Failed to place new version: $($_.Exception.Message); rolling back"',
-            "  try { Move-Item -LiteralPath $BackupDir -Destination $InstallDir -Force } catch {}",
-            "  $rollbackExe = Join-Path $InstallDir 'conflua.exe'",
-            "  if (Test-Path $rollbackExe) { Start-Process -FilePath $rollbackExe }",
+            '  Write-Log "Unexpected updater failure: $($_.Exception.Message)"',
+            "  Remove-SafeTree $TempStageDir",
+            "  $hasInstall = Test-Path -LiteralPath $InstallDir",
+            "  $hasBackup = Test-Path -LiteralPath $BackupDir",
+            "  if ((-not $hasInstall) -and $hasBackup) {",
+            "    Restore-Backup $BackupDir $InstallDir",
+            "  }",
+            "  Start-ConfluaExe (Join-Path $InstallDir 'conflua.exe') $InstallDir",
             "  exit 1",
             "}",
-            "$newExe = Join-Path $InstallDir 'conflua.exe'",
-            'Write-Log "Launching updated Conflua: $newExe"',
-            "if (Test-Path $newExe) { Start-Process -FilePath $newExe }",
-            "Start-Sleep -Seconds 2",
-            "try {",
-            "  Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue",
-            "} catch {}",
-            "try {",
-            "  Remove-Item -LiteralPath $UpdatesDir -Recurse -Force -ErrorAction SilentlyContinue",
-            "} catch {}",
-            'Write-Log "Updater finished successfully"',
             "",
         ]
     )
@@ -172,7 +266,9 @@ def build_macos_updater_script(
     staged_app: Path,
     updates_dir: Path,
     log_file: Path,
+    stage_parent_dir: Path | None = None,
 ) -> str:
+    stage_parent_str = _sh_quote(str(stage_parent_dir.resolve())) if stage_parent_dir else "''"
     return "\n".join(
         [
             "#!/bin/sh",
@@ -181,13 +277,14 @@ def build_macos_updater_script(
             f"INSTALL_APP={_sh_quote(str(install_app.resolve()))}",
             f"STAGED_APP={_sh_quote(str(staged_app.resolve()))}",
             f"UPDATES_DIR={_sh_quote(str(updates_dir.resolve()))}",
+            f"STAGE_PARENT_DIR={stage_parent_str}",
             f"LOG_FILE={_sh_quote(str(log_file.resolve()))}",
             'BACKUP_APP="${INSTALL_APP}.bak-$(date +%Y%m%d%H%M%S)"',
             'mkdir -p "$(dirname "$LOG_FILE")"',
             'log() { printf "[%s] %s\\n" "$(date "+%Y-%m-%d %H:%M:%S")" "$1" >> "$LOG_FILE"; }',
             'log "Updater started for PID=$OLD_PID app=$INSTALL_APP"',
             "i=0",
-            'while [ "$i" -lt 120 ]; do',
+            'while [ "$i" -lt 240 ]; do',
             '  if ! kill -0 "$OLD_PID" 2>/dev/null; then break; fi',
             "  sleep 0.25",
             "  i=$((i + 1))",
@@ -208,6 +305,9 @@ def build_macos_updater_script(
             '/usr/bin/open -n "$INSTALL_APP" || true',
             "sleep 2",
             'rm -rf "$BACKUP_APP" "$UPDATES_DIR" 2>/dev/null || true',
+            'if [ -n "$STAGE_PARENT_DIR" ]; then',
+            '  rm -rf "$STAGE_PARENT_DIR" 2>/dev/null || true',
+            "fi",
             'log "Updater finished successfully"',
             "",
         ]
@@ -223,9 +323,11 @@ def launch_external_updater(
     install_root: Path,
     staged_root: Path,
     version_dir: Path,
+    stage_parent_dir: Path | None = None,
 ) -> None:
     updates_root.mkdir(parents=True, exist_ok=True)
     old_pid = os.getpid()
+    updater_env = _sanitized_updater_env()
 
     if target.system == "windows":
         script_path = updates_root / f"apply-update-{version}.ps1"
@@ -235,14 +337,14 @@ def launch_external_updater(
             staged_dir=staged_root,
             updates_dir=version_dir,
             log_file=log_file,
+            stage_parent_dir=stage_parent_dir,
         )
         script_path.write_text(script_text, encoding="utf-8-sig")
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
-            subprocess, "DETACHED_PROCESS", 0
-        )
         subprocess.Popen(
             [
-                "powershell.exe",
+                _resolve_windows_powershell(),
+                "-NoLogo",
+                "-NonInteractive",
                 "-NoProfile",
                 "-ExecutionPolicy",
                 "Bypass",
@@ -252,10 +354,11 @@ def launch_external_updater(
                 str(script_path),
             ],
             cwd=str(updates_root),
+            env=updater_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=flags,
+            creationflags=_windows_updater_creation_flags(),
             close_fds=True,
         )
         return
@@ -267,12 +370,14 @@ def launch_external_updater(
         staged_app=staged_root,
         updates_dir=version_dir,
         log_file=log_file,
+        stage_parent_dir=stage_parent_dir,
     )
     script_path.write_text(script_text, encoding="utf-8")
     os.chmod(script_path, 0o700)
     subprocess.Popen(
         ["/bin/sh", str(script_path)],
         cwd=str(updates_root),
+        env=updater_env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

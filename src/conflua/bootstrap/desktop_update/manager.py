@@ -120,21 +120,26 @@ class DesktopUpdateManager:
             self._cancel_event.set()
 
     def cleanup_stale_downloads(self) -> None:
-        if not self._updates_root.is_dir():
-            return
-        for entry in list(self._updates_root.iterdir()):
-            try:
-                if entry.is_file() and entry.name.startswith("apply-update-"):
-                    entry.unlink(missing_ok=True)
-                    continue
-                if entry.is_dir():
-                    semver = parse_semver(entry.name)
-                    if semver is not None and not is_newer_version(
-                        entry.name, self._current_version
-                    ):
+        if self._updates_root.is_dir():
+            for entry in list(self._updates_root.iterdir()):
+                try:
+                    if entry.is_file() and entry.name.startswith("apply-update-"):
+                        entry.unlink(missing_ok=True)
+                        continue
+                    if entry.is_dir():
+                        semver = parse_semver(entry.name)
+                        if semver is not None and not is_newer_version(
+                            entry.name, self._current_version
+                        ):
+                            shutil.rmtree(entry, ignore_errors=True)
+                except OSError:
+                    logger.debug("Ignoring update cache cleanup error for %s", entry, exc_info=True)
+        install_root = self._capability.install_root
+        if install_root is not None and install_root.parent.is_dir():
+            for entry in list(install_root.parent.iterdir()):
+                if entry.is_dir() and entry.name.startswith(".conflua-update-stage-"):
+                    with suppress(OSError):
                         shutil.rmtree(entry, ignore_errors=True)
-            except OSError:
-                logger.debug("Ignoring update cache cleanup error for %s", entry, exc_info=True)
 
     def get_state(self) -> dict[str, Any]:
         with self._lock:
@@ -363,6 +368,7 @@ class DesktopUpdateManager:
         assert capability.install_root is not None
         self._emit_snapshot_async(snapshot)
 
+        stage_dir: Path | None = None
         try:
             expected_sha256 = candidate.expected_sha256 or downloaded_sha256
             if expected_sha256 is None and candidate.sha256_url is not None:
@@ -372,10 +378,13 @@ class DesktopUpdateManager:
             if expected_sha256 is not None and compute_file_sha256(archive_path) != expected_sha256:
                 raise ArchiveVerificationError("Downloaded archive SHA-256 verification failed")
             version_dir = archive_path.parent
-            stage_dir = version_dir / "staged"
+            stage_dir = capability.install_root.parent / (
+                f".conflua-update-stage-{candidate.version}-{os.getpid()}"
+            )
             staged_root = extract_desktop_archive(archive_path, stage_dir, target)
             with self._lock:
                 if self._closed:
+                    shutil.rmtree(stage_dir, ignore_errors=True)
                     return self._snapshot_locked()
             self._launch_external_updater(
                 version=candidate.version,
@@ -383,8 +392,11 @@ class DesktopUpdateManager:
                 install_root=capability.install_root,
                 staged_root=staged_root,
                 version_dir=version_dir,
+                stage_parent_dir=stage_dir,
             )
         except ArchiveVerificationError as exc:
+            if stage_dir is not None:
+                shutil.rmtree(stage_dir, ignore_errors=True)
             logger.warning("Desktop update archive verification failed before install: %s", exc)
             with self._lock:
                 self._downloaded_path = None
@@ -396,6 +408,8 @@ class DesktopUpdateManager:
             self._emit_snapshot_async(failed_snapshot)
             return failed_snapshot
         except Exception as exc:
+            if stage_dir is not None:
+                shutil.rmtree(stage_dir, ignore_errors=True)
             logger.exception("Failed to prepare desktop update installation")
             with self._lock:
                 failed_snapshot = self._set_error_locked(
@@ -424,6 +438,7 @@ class DesktopUpdateManager:
         install_root: Path,
         staged_root: Path,
         version_dir: Path,
+        stage_parent_dir: Path | None = None,
     ) -> None:
         launch_external_updater(
             updates_root=self._updates_root,
@@ -433,6 +448,7 @@ class DesktopUpdateManager:
             install_root=install_root,
             staged_root=staged_root,
             version_dir=version_dir,
+            stage_parent_dir=stage_parent_dir,
         )
 
     def _run_check(self, generation: int, target: DesktopPlatformTarget) -> None:

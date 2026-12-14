@@ -292,8 +292,13 @@ def test_desktop_update_manager_check_download_verify_and_install(tmp_path: Path
     assert install_state["status"] == "installing"
     assert len(launched) == 1
     assert launched[0]["install_root"] == install_dir
+    assert launched[0]["stage_parent_dir"].parent == install_dir.parent
+    assert launched[0]["stage_parent_dir"].name.startswith(".conflua-update-stage-0.140.0-")
     assert (launched[0]["staged_root"] / "conflua.exe").is_file()
     assert exit_called.wait(timeout=2.0)
+
+    manager.cleanup_stale_downloads()
+    assert not launched[0]["stage_parent_dir"].exists()
 
 
 def test_desktop_update_manager_reports_sha256_mismatch(tmp_path: Path) -> None:
@@ -417,27 +422,94 @@ def test_desktop_update_retries_transient_ssl_eof_and_classifies_url_timeout(
 
 
 def test_updater_scripts_include_rollback_and_relaunch(tmp_path: Path) -> None:
+    stage_parent = tmp_path / ".conflua-update-stage-0.140.0-99"
     win_script = build_windows_updater_script(
         old_pid=4321,
         install_dir=tmp_path / "conflua",
-        staged_dir=tmp_path / "staged" / "conflua",
+        staged_dir=stage_parent / "conflua",
         updates_dir=tmp_path / "updates" / "0.140.0",
         log_file=tmp_path / "logs" / "updater.log",
+        stage_parent_dir=stage_parent,
     )
     assert "$OldPid = 4321" in win_script
     assert "conflua-cli.exe" in win_script
+    assert "conflua.com" in win_script
+    assert "GetPathRoot" in win_script
+    assert "Copy-Item" in win_script
+    assert "-WorkingDirectory" in win_script
+    assert "$StageParentDir" in win_script
     assert "rolling back" in win_script
 
     mac_script = build_macos_updater_script(
         old_pid=4321,
         install_app=tmp_path / "Conflua.app",
-        staged_app=tmp_path / "staged" / "Conflua.app",
+        staged_app=stage_parent / "Conflua.app",
         updates_dir=tmp_path / "updates" / "0.140.0",
         log_file=tmp_path / "logs" / "updater.log",
+        stage_parent_dir=stage_parent,
     )
     assert "OLD_PID=4321" in mac_script
+    assert "STAGE_PARENT_DIR=" in mac_script
     assert "com.apple.quarantine" in mac_script
     assert "rolling back" in mac_script
+
+
+def test_launch_external_updater_windows_uses_safe_flags_and_sanitized_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    import conflua.bootstrap.desktop_update.installer as installer_mod
+
+    recorded: dict[str, Any] = {}
+
+    def fake_popen(cmd: list[str], **kwargs: Any) -> Mock:
+        recorded["cmd"] = cmd
+        recorded["kwargs"] = kwargs
+        return Mock()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setenv("_MEIPASS2", "C:\\old-bundle")
+    monkeypatch.setenv("_PYI_APPLICATION_HOME_DIR", "D:\\ProgramFiles\\conflua")
+    monkeypatch.setenv("PYTHONPATH", "D:\\ProgramFiles\\conflua\\_internal")
+    monkeypatch.setenv("CONFLUA_TEST_KEEP", "keep-value")
+
+    updates_root = tmp_path / "updates"
+    stage_parent = tmp_path / ".conflua-update-stage-0.178.0-1"
+    installer_mod.launch_external_updater(
+        updates_root=updates_root,
+        log_file=tmp_path / "logs" / "updater.log",
+        version="0.178.0",
+        target=DesktopPlatformTarget(system="windows", architecture="x64"),
+        install_root=tmp_path / "conflua",
+        staged_root=stage_parent / "conflua",
+        version_dir=updates_root / "0.178.0",
+        stage_parent_dir=stage_parent,
+    )
+
+    cmd = recorded["cmd"]
+    kwargs = recorded["kwargs"]
+    assert cmd[0].lower().endswith("powershell.exe")
+    assert "-NoLogo" in cmd
+    assert "-NonInteractive" in cmd
+    assert "-File" in cmd
+    script_path = Path(cmd[-1])
+    assert script_path.is_file()
+
+    flags = kwargs["creationflags"]
+    expected_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+        subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+    )
+    assert flags == expected_flags
+    detached = getattr(subprocess, "DETACHED_PROCESS", 0)
+    if detached:
+        assert not (flags & detached)
+
+    child_env = kwargs["env"]
+    assert "_MEIPASS2" not in child_env
+    assert "_PYI_APPLICATION_HOME_DIR" not in child_env
+    assert "PYTHONPATH" not in child_env
+    assert child_env["CONFLUA_TEST_KEEP"] == "keep-value"
 
 
 def test_desktop_window_bridge_forwards_update_calls(tmp_path: Path) -> None:
