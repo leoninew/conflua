@@ -87,7 +87,7 @@
             </span>
             <span class="agent-models-summary">{{ modelsSummary }}</span>
             <AppButton
-              v-if="!modelsLoading && !modelsError && !loadFailed"
+              v-if="!modelsPending && !modelsError && !loadFailed"
               variant="plain"
               class="agent-models-action-btn agent-models-refresh-btn"
               :disabled="controlsDisabled"
@@ -109,7 +109,7 @@
           </div>
         </div>
 
-        <AppLoading v-if="modelsLoading" class="agent-models-state">
+        <AppLoading v-if="modelsPending" class="agent-models-state">
           {{ t("models.loading") }}
         </AppLoading>
 
@@ -305,6 +305,7 @@
   const {
     allModels,
     loading: modelsLoading,
+    loaded: modelsLoaded,
     error: modelsError,
     reload: loadAllModels,
   } = useAgentRuntimeModels({
@@ -356,9 +357,13 @@
     }),
   );
 
+  const modelsPending = computed(
+    () => modelsLoading.value || (!modelsLoaded.value && !modelsError.value && !loadFailed.value),
+  );
+
   const showModelSearch = computed(
     () =>
-      !modelsLoading.value &&
+      !modelsPending.value &&
       !modelsError.value &&
       shouldShowAgentModelSearch(modelItems.value, {
         hasSearchQuery: modelSearch.value.trim().length > 0,

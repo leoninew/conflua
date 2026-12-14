@@ -64,12 +64,14 @@ describe("useAgentRuntimeModels", () => {
 
     try {
       await nextTick();
+      expect(state.loaded.value).toBe(false);
       expect(state.allModels.value).toEqual([]);
       expect(fetchSessionModels).toHaveBeenCalledTimes(1);
 
       // Activating Agents tab reuses cached models synchronously without a new API request
       active.value = true;
       await nextTick();
+      expect(state.loaded.value).toBe(true);
       expect(state.loading.value).toBe(false);
       expect(state.allModels.value).toEqual(AGY_MODELS);
       expect(fetchSessionModels).toHaveBeenCalledTimes(1);

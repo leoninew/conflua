@@ -16,6 +16,7 @@ export function useAgentRuntimeModels(options: {
 
   const allModels = ref<SessionModelOption[]>([]);
   const loading = ref(false);
+  const loaded = ref(false);
   const error = ref<MessageDescriptor | null>(null);
   let requestSeq = 0;
   let disposed = false;
@@ -37,6 +38,7 @@ export function useAgentRuntimeModels(options: {
       const cached = runtimeModels.getCached(targetRuntime, { local });
       if (cached !== undefined) {
         allModels.value = cached;
+        loaded.value = true;
         loading.value = false;
         return;
       }
@@ -48,6 +50,7 @@ export function useAgentRuntimeModels(options: {
         return;
       }
       allModels.value = result;
+      loaded.value = true;
     } catch (caught) {
       if (
         disposed ||
@@ -86,6 +89,9 @@ export function useAgentRuntimeModels(options: {
       }
       const configChanged =
         loadedRuntime === runtime && loadedConfigKey !== null && loadedConfigKey !== configKey;
+      if (loadedRuntime !== runtime) {
+        loaded.value = false;
+      }
       loadedRuntime = runtime;
       loadedConfigKey = configKey;
       void reload(configChanged);
@@ -100,6 +106,7 @@ export function useAgentRuntimeModels(options: {
   return {
     allModels,
     loading,
+    loaded,
     error,
     reload,
   };
