@@ -129,11 +129,12 @@
     validateMemberSessionName,
     type LinkedMemberSession,
   } from "@/domains/room/memberDisplayName";
+  import { resolveChannelDisplayWorkingPath } from "@/domains/room/projectDisplay";
   import { translateMessage } from "@/i18n";
   import type { MessageDescriptor } from "@/i18n";
   import { normalizeSessionNameMaxLength } from "@/services/appInfoApi";
   import type { Channel } from "@/services/channelApi";
-  import type { Member, MemberGroup, UpdateMember } from "@/services/roomApi";
+  import type { Member, MemberGroup, Room, UpdateMember } from "@/services/roomApi";
 
   import "./member-session.css";
 
@@ -144,6 +145,7 @@
     linkedSession?: LinkedMemberSession;
     sessionNameMaxLength?: number;
     currentChannelId?: string;
+    room?: Pick<Room, "rawWorkspacePath" | "workspacePath">;
     workingPath?: string;
     channels?: Channel[];
     saving: boolean;
@@ -164,18 +166,14 @@
   const errors = ref<Record<string, MessageDescriptor>>({});
 
   const displayWorkingPath = computed(() => {
-    const direct = props.workingPath?.trim();
-    if (direct) {
-      return direct;
-    }
-    if (!props.currentChannelId) {
-      return "";
-    }
-    return (
-      props.channels
-        ?.find((channel) => channel.id === props.currentChannelId)
-        ?.workingPath.trim() ?? ""
-    );
+    const currentChannel = props.currentChannelId
+      ? props.channels?.find((channel) => channel.id === props.currentChannelId)
+      : undefined;
+    return resolveChannelDisplayWorkingPath({
+      room: props.room,
+      channel: currentChannel,
+      snapshotWorkingPath: props.workingPath,
+    });
   });
 
   const migratableChannels = computed(() =>

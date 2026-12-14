@@ -195,6 +195,7 @@
   import MemberGroupSelect from "@/domains/room/MemberGroupSelect.vue";
   import MemberNewSessionTab from "@/domains/room/MemberNewSessionTab.vue";
   import { validateMemberName } from "@/domains/room/memberDisplayName";
+  import { projectDisplayPath } from "@/domains/room/projectDisplay";
   import { useRoomSetupMemberState } from "@/domains/room/useRoomSetupMemberState";
   import type {
     AgentRuntime,
@@ -235,7 +236,7 @@
   const roomsStore = useRoomsStore();
   const name = ref("");
   const groupId = ref<string | null>(props.groupId ?? null);
-  const workspacePath = ref(props.room?.rawWorkspacePath ?? "");
+  const workspacePath = ref(projectDisplayPath(props.room));
   const errors = ref<Record<string, MessageDescriptor>>({});
   const { t } = useI18n();
 
@@ -327,7 +328,7 @@
     () => {
       name.value = props.room?.name ?? "";
       groupId.value = props.groupId ?? null;
-      workspacePath.value = props.room?.rawWorkspacePath ?? "";
+      workspacePath.value = projectDisplayPath(props.room);
       resetDirectoryPicker();
       errors.value = {};
       resetForContext();

@@ -274,8 +274,9 @@
     :request-scope="requestScope"
     :is-archived-channel="isArchivedChannel"
     :snapshot="snapshot"
+    :room="currentRoom"
     :workspace-path="workspacePath"
-    :working-path="currentChannel?.workingPath ?? snapshot?.workingPath"
+    :working-path="editingMemberWorkingPath"
     :ordered-members="orderedMembers"
     :ordered-groups="orderedGroups"
     :ordered-active-channels="orderedActiveChannels"
@@ -303,6 +304,10 @@
   import MessageQueue from "@/domains/room/MessageQueue.vue";
   import MessageTimeline from "@/domains/room/MessageTimeline.vue";
   import { createMessagePublication } from "@/domains/room/messagePublication";
+  import {
+    projectDisplayPath,
+    resolveChannelDisplayWorkingPath,
+  } from "@/domains/room/projectDisplay";
   import RoomComposer from "@/domains/room/RoomComposer.vue";
   import RoomConversationHeader from "@/domains/room/RoomConversationHeader.vue";
   import RoomDialogsHost from "@/domains/room/RoomDialogsHost.vue";
@@ -371,10 +376,16 @@
       ? channelsStore.channel(currentRoomId.value, currentChannelId.value)
       : undefined,
   );
-  const workspacePath = computed(
-    () =>
-      snapshot.value?.room.workspacePath ??
-      roomsStore.rooms.find((room) => room.id === currentRoomId.value)?.workspacePath,
+  const currentRoom = computed(
+    () => snapshot.value?.room ?? roomsStore.rooms.find((room) => room.id === currentRoomId.value),
+  );
+  const workspacePath = computed(() => projectDisplayPath(currentRoom.value));
+  const editingMemberWorkingPath = computed(() =>
+    resolveChannelDisplayWorkingPath({
+      room: currentRoom.value,
+      channel: currentChannel.value,
+      snapshotWorkingPath: snapshot.value?.workingPath,
+    }),
   );
 
   const mobileQuery = window.matchMedia("(max-width: 720px)");

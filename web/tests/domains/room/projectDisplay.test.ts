@@ -5,6 +5,7 @@ import {
   filterProjects,
   formatProjectPathSummary,
   projectDisplayPath,
+  resolveChannelDisplayWorkingPath,
 } from "@/domains/room/projectDisplay";
 import type { Room } from "@/services/roomApi";
 
@@ -76,5 +77,59 @@ describe("projectDisplay", () => {
     const unreadIds = new Set(["r1", "r2", "r3"]);
     expect(countUnreadProjects(sampleRooms, "r1", (id) => unreadIds.has(id))).toBe(2);
     expect(countUnreadProjects(sampleRooms, undefined, (id) => unreadIds.has(id))).toBe(3);
+  });
+
+  it("uses room rawWorkspacePath when displaying non-worktree channel directories", () => {
+    const room = {
+      workspacePath: "D:/SourceCodes/mywork/conflua",
+      rawWorkspacePath: "D:\\SourceCodes\\mywork\\conflua",
+    };
+    expect(
+      resolveChannelDisplayWorkingPath({
+        room,
+        channel: {
+          workspaceKind: "existing",
+          workingPath: "D:/SourceCodes/mywork/conflua",
+        },
+        snapshotWorkingPath: "D:/SourceCodes/mywork/conflua",
+      }),
+    ).toBe("D:\\SourceCodes\\mywork\\conflua");
+
+    expect(
+      resolveChannelDisplayWorkingPath({
+        room,
+        channel: {
+          workspaceKind: "worktree",
+          workingPath: "D:/SourceCodes/mywork/conflua-feat",
+        },
+        snapshotWorkingPath: "D:/SourceCodes/mywork/conflua-feat",
+      }),
+    ).toBe("D:/SourceCodes/mywork/conflua-feat");
+
+    expect(
+      resolveChannelDisplayWorkingPath({
+        room,
+        channel: undefined,
+        snapshotWorkingPath: "D:/SourceCodes/mywork/conflua-feat",
+      }),
+    ).toBe("D:/SourceCodes/mywork/conflua-feat");
+
+    expect(
+      resolveChannelDisplayWorkingPath({
+        room,
+        channel: undefined,
+        snapshotWorkingPath: "D:/SourceCodes/mywork/conflua",
+      }),
+    ).toBe("D:\\SourceCodes\\mywork\\conflua");
+
+    expect(
+      resolveChannelDisplayWorkingPath({
+        room: undefined,
+        channel: {
+          workspaceKind: "existing",
+          workingPath: "D:/SourceCodes/mywork/conflua",
+        },
+      }),
+    ).toBe("D:/SourceCodes/mywork/conflua");
   });
 });

@@ -97,6 +97,7 @@
     :session-name-max-length="sessionNameMaxLength"
     :groups="orderedGroups"
     :current-channel-id="currentChannelId"
+    :room="room"
     :working-path="workingPath"
     :channels="orderedActiveChannels"
     :saving="mutations.saving.value"
@@ -174,7 +175,7 @@
   import type { Channel } from "@/services/channelApi";
   import { canOpenMemberTerminal } from "@/services/memberTerminal";
   import { useBackHandler } from "@/services/mobileBack";
-  import type { Member, MemberGroup, RoomSnapshot } from "@/services/roomApi";
+  import type { Member, MemberGroup, Room, RoomSnapshot } from "@/services/roomApi";
 
   const props = defineProps<{
     active: boolean;
@@ -183,6 +184,7 @@
     requestScope?: string;
     isArchivedChannel: boolean;
     snapshot?: RoomSnapshot;
+    room?: Pick<Room, "rawWorkspacePath" | "workspacePath">;
     workspacePath?: string;
     workingPath?: string;
     orderedMembers: Member[];

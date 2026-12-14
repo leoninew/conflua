@@ -1,15 +1,42 @@
+import { normalizeWorkingDirectory } from "@/domains/room/memberDisplayName";
+import type { Channel } from "@/services/channelApi";
 import type { Room } from "@/services/roomApi";
 
 export const PROJECT_PATH_MAX_LENGTH = 52;
 
 export function projectDisplayPath(
-  room: Pick<Room, "rawWorkspacePath" | "workspacePath"> | undefined,
+  room: Pick<Room, "rawWorkspacePath" | "workspacePath"> | undefined | null,
 ): string {
   const raw = room?.rawWorkspacePath?.trim();
   if (raw) {
     return raw;
   }
   return room?.workspacePath?.trim() ?? "";
+}
+
+export function resolveChannelDisplayWorkingPath(options: {
+  room?: Pick<Room, "rawWorkspacePath" | "workspacePath"> | null;
+  channel?: Pick<Channel, "workspaceKind" | "workingPath"> | null;
+  snapshotWorkingPath?: string | null;
+}): string {
+  const fallback =
+    options.snapshotWorkingPath?.trim() || options.channel?.workingPath?.trim() || "";
+  const room = options.room;
+  if (!room) {
+    return fallback;
+  }
+  const rawRoomPath = projectDisplayPath(room);
+  if (!rawRoomPath || options.channel?.workspaceKind === "worktree") {
+    return fallback;
+  }
+  if (
+    fallback &&
+    room.workspacePath.trim() &&
+    normalizeWorkingDirectory(fallback) !== normalizeWorkingDirectory(room.workspacePath)
+  ) {
+    return fallback;
+  }
+  return rawRoomPath;
 }
 
 export function formatProjectPathSummary(
