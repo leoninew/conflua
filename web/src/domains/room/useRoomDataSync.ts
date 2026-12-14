@@ -147,6 +147,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
   const loading = ref(true);
   const refreshingSessions = ref(false);
   const loadingOlder = ref(false);
+  const loadingNewer = ref(false);
   const loadError = ref<MessageDescriptor | null>(null);
 
   function cancelQueries(): number {
@@ -155,6 +156,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     queryController?.abort();
     queryController = new AbortController();
     loadingOlder.value = false;
+    loadingNewer.value = false;
     return ++loadVersion;
   }
 
@@ -403,7 +405,12 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
   }
 
   async function loadRoom(
-    loadOptions: { beforeSeq?: number; preservePosition?: boolean; initial?: boolean } = {},
+    loadOptions: {
+      beforeSeq?: number;
+      aroundSeq?: number;
+      preservePosition?: boolean;
+      initial?: boolean;
+    } = {},
   ): Promise<boolean> {
     const roomId = currentRoomId.value;
     const channelId = currentChannelId.value;
@@ -415,21 +422,24 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     const queryKey = messageQueryKey(roomId, channelId, query);
     const previous =
       loadOptions.beforeSeq === undefined &&
+      loadOptions.aroundSeq === undefined &&
       loadOptions.preservePosition !== false &&
       messagesCurrent.value
         ? snapshot.value
         : undefined;
     const endSeq = previous?.messages.at(-1)?.seq;
     const beforeSeq =
-      loadOptions.beforeSeq ??
-      (endSeq !== undefined && timeline.value?.isAtEnd() === false ? endSeq + 1 : undefined);
+      loadOptions.aroundSeq !== undefined
+        ? undefined
+        : (loadOptions.beforeSeq ??
+          (endSeq !== undefined && timeline.value?.isAtEnd() === false ? endSeq + 1 : undefined));
     const version = cancelQueries();
     loading.value = true;
     loadError.value = null;
     try {
       const result = await fetchRoom(
         roomId,
-        { ...query, beforeSeq },
+        { ...query, beforeSeq, aroundSeq: loadOptions.aroundSeq },
         queryController?.signal,
         channelId,
       );
@@ -485,7 +495,14 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     const roomId = currentRoomId.value;
     const channelId = currentChannelId.value;
     const beforeSeq = snapshot.value?.nextBeforeSeq;
-    if (!roomId || !channelId || !beforeSeq || loadingOlder.value || loading.value) {
+    if (
+      !roomId ||
+      !channelId ||
+      !beforeSeq ||
+      loadingOlder.value ||
+      loadingNewer.value ||
+      loading.value
+    ) {
       return;
     }
     const scope = roomsStore.snapshotKey(roomId, channelId);
@@ -512,6 +529,55 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     } finally {
       if (version === loadVersion) {
         loadingOlder.value = false;
+        startEvents(scope, roomId, version);
+      }
+    }
+  }
+
+  async function loadNewer(): Promise<void> {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    const currentSnapshot = snapshot.value;
+    const afterSeq = currentSnapshot?.nextAfterSeq ?? currentSnapshot?.messages.at(-1)?.seq;
+    if (
+      !roomId ||
+      !channelId ||
+      !currentSnapshot?.hasNewer ||
+      !afterSeq ||
+      loadingNewer.value ||
+      loadingOlder.value ||
+      loading.value
+    ) {
+      return;
+    }
+    const scope = roomsStore.snapshotKey(roomId, channelId);
+    const version = cancelQueries();
+    loadingNewer.value = true;
+    try {
+      const page = await fetchRoomMessages(
+        roomId,
+        { ...options.filters(), afterSeq },
+        queryController?.signal,
+        channelId,
+      );
+      if (version !== loadVersion) {
+        return;
+      }
+      const position = timeline.value?.capturePosition();
+      roomsStore.appendPage(roomId, page, channelId);
+      if (position) {
+        await nextTick();
+        if (version === loadVersion) {
+          timeline.value?.restorePosition({ ...position, atEnd: false });
+        }
+      }
+    } catch (caught) {
+      if (version === loadVersion) {
+        toasts.error(describeApiError(caught, "errors.historyLoad"));
+      }
+    } finally {
+      if (version === loadVersion) {
+        loadingNewer.value = false;
         startEvents(scope, roomId, version);
       }
     }
@@ -764,6 +830,25 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     sessionModelsStore.refreshChannel(roomId, channelId);
   }
 
+  async function jumpToMessageContext(target: { id: string; seq: number }): Promise<void> {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    if (!roomId || !channelId) {
+      return;
+    }
+    if (!visibleMessages.value.some((message) => message.id === target.id)) {
+      if (!(await loadRoom({ aroundSeq: target.seq, preservePosition: false }))) {
+        return;
+      }
+      if (currentRoomId.value !== roomId || currentChannelId.value !== channelId) {
+        return;
+      }
+    }
+    options.selectMessage(target.id);
+    await nextTick();
+    timeline.value?.scrollToMessage(target.id);
+  }
+
   async function showReference(messageId: string): Promise<void> {
     const roomId = currentRoomId.value;
     const channelId = currentChannelId.value;
@@ -784,7 +869,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
         }
         selectedMemberId.value = undefined;
         options.resetSearch();
-        if (!(await loadRoom({ beforeSeq: message.seq + 1 }))) {
+        if (!(await loadRoom({ aroundSeq: message.seq, preservePosition: false }))) {
           return;
         }
       } catch (caught) {
@@ -903,6 +988,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     loading,
     refreshingSessions,
     loadingOlder,
+    loadingNewer,
     loadError,
     metadataLoader,
     getLoadVersion: () => loadVersion,
@@ -917,12 +1003,14 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     loadRoom,
     loadLatest,
     loadOlder,
+    loadNewer,
     refreshRoom,
     initialize,
     openRoom,
     openChannel,
     selectChannel,
     retry,
+    jumpToMessageContext,
     showReference,
     pauseReads,
   };

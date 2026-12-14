@@ -30,7 +30,7 @@ class ContextService:
                         "消息不存在或不在查阅范围内", code="message_not_visible"
                     )
             forward = request.after_seq is not None
-            raw_messages, more, _newer = repos.messages.select_window(
+            raw_messages, has_older, has_newer = repos.messages.select_window(
                 room.id,
                 channel.id,
                 visible_to_member_id=member_id,
@@ -41,6 +41,7 @@ class ContextService:
                 forward=forward,
                 limit=request.limit,
             )
+            more = has_newer if forward else has_older
             if (
                 request.message_id is not None or request.message_seq is not None
             ) and not raw_messages:

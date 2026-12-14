@@ -271,6 +271,22 @@ describe("room API", () => {
         signal,
       }),
     );
+    await fetchRoomMessages("room/one", { afterSeq: 50, limit: 20 }, signal, "channel-default");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        url: "/api/channel/channel-default/message",
+        params: expect.objectContaining({ after_seq: 50, limit: 20 }),
+        signal,
+      }),
+    );
+    await fetchRoom("room/one", { aroundSeq: 42 }, signal, "channel-default");
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        url: "/api/channel/channel-default/snapshot",
+        params: expect.objectContaining({ around_seq: 42 }),
+        signal,
+      }),
+    );
     await fetchRoomMessage("room/one", "message/one", signal, "channel-default");
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({

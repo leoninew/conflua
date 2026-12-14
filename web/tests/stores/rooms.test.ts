@@ -252,6 +252,7 @@ describe("room state", () => {
       hasMore: false,
       hasNewer: false,
       nextBeforeSeq: null,
+      nextAfterSeq: null,
     });
     expect(store.snapshots[store.snapshotKey(other.room.id, "channel-default")]).toEqual(other);
     store.syncMetadata({ ...snapshot, eventId: 15 }, "channel-default");
@@ -483,8 +484,38 @@ describe("room state", () => {
     expect(local.getItem(appCacheKey("selected-room"))).toBe(JSON.stringify("room-2"));
 
     // Deleting the selected room clears selected-room and falls back cleanly
+    vi.mocked(deleteRoom).mockResolvedValue();
     await store.remove("room-2");
     expect(local.getItem(appCacheKey("selected-room"))).toBeNull();
     expect(store.entryRoomId()).toBe("room-1");
+  });
+
+  it("appends newer message pages in seq order and updates hasNewer and nextAfterSeq", () => {
+    const store = useRoomsStore();
+    const initial = roomFixture();
+    initial.hasNewer = true;
+    initial.nextAfterSeq = 2;
+    store.sync(initial, "channel-default");
+
+    const base = initial.messages[0]!;
+    store.appendPage(
+      initial.room.id,
+      {
+        messages: [
+          { ...base, id: "msg-4", seq: 4, content: "fourth" },
+          { ...base, id: "msg-3", seq: 3, content: "third" },
+        ],
+        hasMore: true,
+        nextBeforeSeq: 3,
+        hasNewer: false,
+        nextAfterSeq: null,
+      },
+      "channel-default",
+    );
+
+    const updated = store.snapshots[store.snapshotKey(initial.room.id, "channel-default")]!;
+    expect(updated.messages.map((message) => message.seq)).toEqual([1, 2, 3, 4]);
+    expect(updated.hasNewer).toBe(false);
+    expect(updated.nextAfterSeq).toBeNull();
   });
 });

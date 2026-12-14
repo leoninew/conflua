@@ -22,7 +22,7 @@
       @compositionend="finishComposition"
     />
     <AppClearButton
-      v-if="model && !readonly"
+      v-if="clearable && model && !readonly"
       :label="clearLabel"
       :disabled="disabled"
       @clear="clear"
@@ -37,14 +37,21 @@
   import AppClearButton from "@/components/AppClearButton.vue";
 
   defineOptions({ inheritAttrs: false });
-  const props = defineProps<{
-    clearLabel: string;
-    multiline?: boolean;
-    autoresize?: boolean;
-    disabled?: boolean;
-    readonly?: boolean;
-    invalid?: boolean;
-  }>();
+  const props = withDefaults(
+    defineProps<{
+      clearLabel?: string;
+      clearable?: boolean;
+      multiline?: boolean;
+      autoresize?: boolean;
+      disabled?: boolean;
+      readonly?: boolean;
+      invalid?: boolean;
+    }>(),
+    {
+      clearLabel: "",
+      clearable: true,
+    },
+  );
   const model = defineModel<string>({ required: true });
   const emit = defineEmits<{ clear: [] }>();
   const root = ref<HTMLElement>();

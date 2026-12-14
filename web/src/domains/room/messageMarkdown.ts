@@ -1,5 +1,6 @@
 import MarkdownIt from "markdown-it";
 import { skillAt } from "@/domains/room/inlineSkills";
+import { highlightEscapedText } from "@/domains/room/roomSearchHighlight";
 import { skillIcon } from "@/domains/room/skillIcon";
 import { isDesktopShell, resolveRemoteApiUrl } from "@/services/remoteContext";
 import type { CapabilityReference, SkillReference } from "@/services/roomApi";
@@ -9,6 +10,7 @@ type MessageEnvironment = {
   skillDescriptions: ReadonlyMap<string, string>;
   renderedSkills: Set<string>;
   imageFailureText: string;
+  highlightKeyword: string;
 };
 
 const markdown = new MarkdownIt({ breaks: true });
@@ -56,6 +58,50 @@ markdown.inline.ruler.before("link", "skill_reference", (state, silent) => {
   state.pos = reference.end;
   return true;
 });
+markdown.renderer.rules.text = (tokens, index, _options, environment) => {
+  const env = environment as MessageEnvironment | undefined;
+  return highlightEscapedText(
+    tokens[index].content,
+    env?.highlightKeyword ?? "",
+    markdown.utils.escapeHtml,
+  );
+};
+markdown.renderer.rules.code_inline = (tokens, index, _options, environment, renderer) => {
+  const token = tokens[index];
+  const env = environment as MessageEnvironment | undefined;
+  const content = highlightEscapedText(
+    token.content,
+    env?.highlightKeyword ?? "",
+    markdown.utils.escapeHtml,
+  );
+  return `<code${renderer.renderAttrs(token)}>${content}</code>`;
+};
+markdown.renderer.rules.code_block = (tokens, index, _options, environment, renderer) => {
+  const token = tokens[index];
+  const env = environment as MessageEnvironment | undefined;
+  const content = highlightEscapedText(
+    token.content,
+    env?.highlightKeyword ?? "",
+    markdown.utils.escapeHtml,
+  );
+  return `<pre${renderer.renderAttrs(token)}><code>${content}</code></pre>\n`;
+};
+markdown.renderer.rules.fence = (tokens, index, options, environment, renderer) => {
+  const token = tokens[index];
+  const env = environment as MessageEnvironment | undefined;
+  const info = token.info ? markdown.utils.unescapeAll(token.info).trim() : "";
+  const langName = info ? info.split(/(\s+)/g)[0] : "";
+  const content = highlightEscapedText(
+    token.content,
+    env?.highlightKeyword ?? "",
+    markdown.utils.escapeHtml,
+  );
+  const classPrefix = options.langPrefix ?? "language-";
+  const attrs = langName
+    ? ` class="${markdown.utils.escapeHtml(classPrefix + langName)}"`
+    : renderer.renderAttrs(token);
+  return `<pre><code${attrs}>${content}</code></pre>\n`;
+};
 markdown.renderer.rules.skill_reference = (tokens, index) => {
   const name = markdown.utils.escapeHtml(tokens[index].content);
   const title = markdown.utils.escapeHtml(
@@ -67,7 +113,11 @@ markdown.renderer.rules.skill_reference = (tokens, index) => {
 export function renderMessage(
   content: string,
   capabilities: readonly CapabilityReference[] = [],
-  options: { imageFailureText?: string; skillDescriptions?: ReadonlyMap<string, string> } = {},
+  options: {
+    imageFailureText?: string;
+    skillDescriptions?: ReadonlyMap<string, string>;
+    highlightKeyword?: string;
+  } = {},
 ): { html: string; remainingCapabilities: CapabilityReference[] } {
   const skills = new Map(
     capabilities
@@ -79,6 +129,7 @@ export function renderMessage(
     skillDescriptions: options.skillDescriptions ?? new Map(),
     renderedSkills: new Set(),
     imageFailureText: options.imageFailureText ?? "Image could not be loaded",
+    highlightKeyword: options.highlightKeyword?.trim() ?? "",
   };
   const html = markdown.render(content, environment);
   return {

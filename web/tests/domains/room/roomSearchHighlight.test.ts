@@ -1,0 +1,62 @@
+import { describe, expect, it } from "vitest";
+
+import { renderMessage } from "@/domains/room/messageMarkdown";
+import {
+  buildSearchSnippet,
+  normalizeSearchPreviewText,
+  splitHighlightSegments,
+} from "@/domains/room/roomSearchHighlight";
+
+describe("roomSearchHighlight", () => {
+  it("splits text into case-insensitive highlight segments and escapes regex metacharacters", () => {
+    expect(splitHighlightSegments("Check foo.bar and FOO.BAR()", "foo.bar")).toEqual([
+      { text: "Check ", match: false },
+      { text: "foo.bar", match: true },
+      { text: " and ", match: false },
+      { text: "FOO.BAR", match: true },
+      { text: "()", match: false },
+    ]);
+    expect(splitHighlightSegments("Hello", "   ")).toEqual([{ text: "Hello", match: false }]);
+  });
+
+  it("extracts a compact snippet centered around the first match with ellipses", () => {
+    const longText = `${"alpha ".repeat(20)}TargetKeyword appears in the middle${" omega".repeat(20)}`;
+    const segments = buildSearchSnippet(longText, [], "targetkeyword", {
+      maxLength: 70,
+      contextBefore: 16,
+    });
+    const combined = segments.map((segment) => segment.text).join("");
+
+    expect(combined.startsWith("…")).toBe(true);
+    expect(combined.endsWith("…")).toBe(true);
+    expect(segments.some((segment) => segment.match && segment.text === "TargetKeyword")).toBe(
+      true,
+    );
+  });
+
+  it("normalizes markdown links, images, and skill chips into readable preview text", () => {
+    const preview = normalizeSearchPreviewText(
+      "Run [dev-check](skill:dev-check) and inspect [docs](https://example.com/foo) ![shot](/api/img.png)",
+      [{ type: "skill", id: "dev-check", name: "dev-check" }],
+      "[图片]",
+    );
+    expect(preview).toBe("Run $dev-check and inspect docs [shot]");
+  });
+
+  it("highlights markdown text and code safely without breaking URLs, images, skills, or escaping HTML", () => {
+    const rendered = renderMessage(
+      'See [token](https://example.com/token?x=1) and `token` and <script>token</script>\n```ts\nconst token = "<tag>";\n```',
+      [],
+      { highlightKeyword: "token" },
+    );
+
+    expect(rendered.html).toContain('href="https://example.com/token?x=1"');
+    expect(rendered.html).toContain('><mark class="search-highlight">token</mark></a>');
+    expect(rendered.html).toContain('<code><mark class="search-highlight">token</mark></code>');
+    expect(rendered.html).toContain("&lt;script&gt;");
+    expect(rendered.html).not.toContain("<script>");
+    expect(rendered.html).toContain(
+      'const <mark class="search-highlight">token</mark> = &quot;&lt;tag&gt;&quot;;',
+    );
+  });
+});

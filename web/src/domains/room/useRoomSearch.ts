@@ -1,57 +1,173 @@
-import { computed, nextTick, ref, watch, type Ref } from "vue";
+import { computed, nextTick, onScopeDispose, ref, watch, type Ref } from "vue";
 
 import type { RoomMainTab } from "@/domains/room/useRoomPanel";
+import type { MessageDescriptor } from "@/i18n";
+import { ApiClientError, describeApiError } from "@/services/api";
 import { useBackHandler } from "@/services/mobileBack";
-import type { MessageQuery } from "@/services/roomApi";
+import { fetchRoomMessages, type MessageQuery, type RoomMessage } from "@/services/roomApi";
+
+const SEARCH_PAGE_SIZE = 30;
 
 export type RoomSearchOptions = {
   active: Ref<boolean>;
   activeMainTab: Ref<RoomMainTab>;
   isArchivedChannel: Ref<boolean>;
+  roomId: () => string | undefined;
+  channelId: () => string | undefined;
   isBusy: () => boolean;
   focusInput: () => void;
-  onLoadLatest: () => Promise<void>;
   onRefreshRoom: () => Promise<void>;
+  onJumpToMessage: (message: RoomMessage) => Promise<void>;
 };
+
+function mergeResultsDescending(
+  existing: readonly RoomMessage[],
+  incoming: readonly RoomMessage[],
+): RoomMessage[] {
+  const byId = new Map<string, RoomMessage>();
+  for (const item of existing) {
+    byId.set(item.id, item);
+  }
+  for (const item of incoming) {
+    byId.set(item.id, item);
+  }
+  return [...byId.values()].sort((left, right) => right.seq - left.seq);
+}
 
 export function useRoomSearch(options: RoomSearchOptions) {
   const searchText = ref("");
   const keyword = ref("");
   const searchOpen = ref(false);
+  const resultsOpen = ref(false);
+  const results = ref<RoomMessage[]>([]);
+  const loading = ref(false);
+  const loadingMore = ref(false);
+  const error = ref<MessageDescriptor | null>(null);
+  const hasMore = ref(false);
+  const nextBeforeSeq = ref<number | null>(null);
+  const activeResultId = ref<string | undefined>(undefined);
+
+  let searchController: AbortController | null = null;
+  let searchVersion = 0;
+
   const searchExpanded = computed(() => searchOpen.value || Boolean(keyword.value));
+  const activeResultIndex = computed(() =>
+    activeResultId.value ? results.value.findIndex((item) => item.id === activeResultId.value) : -1,
+  );
 
   function filters(): MessageQuery {
-    return {
-      keyword: keyword.value || undefined,
-    };
+    return {};
+  }
+
+  function cancelRequests(): void {
+    searchVersion++;
+    searchController?.abort();
+    searchController = null;
+    loading.value = false;
+    loadingMore.value = false;
+  }
+
+  function clearResults(): void {
+    cancelRequests();
+    results.value = [];
+    error.value = null;
+    hasMore.value = false;
+    nextBeforeSeq.value = null;
+    resultsOpen.value = false;
+    activeResultId.value = undefined;
   }
 
   function resetSearch(): void {
     searchText.value = "";
     keyword.value = "";
     searchOpen.value = false;
+    clearResults();
   }
 
   async function openSearch(): Promise<void> {
     searchOpen.value = true;
+    if (keyword.value) {
+      resultsOpen.value = true;
+    }
     await nextTick();
     options.focusInput();
+  }
+
+  function reopenResults(): void {
+    if (!keyword.value) {
+      return;
+    }
+    searchOpen.value = true;
+    resultsOpen.value = true;
+  }
+
+  function toggleResults(): void {
+    if (resultsOpen.value) {
+      resultsOpen.value = false;
+      return;
+    }
+    reopenResults();
+  }
+
+  function closeResults(): void {
+    resultsOpen.value = false;
   }
 
   function handleSearchFocusOutOutside(): void {
     if (!searchText.value.trim() && !keyword.value) {
       searchOpen.value = false;
+      resultsOpen.value = false;
     }
   }
 
   function closeSearch(): void {
     searchOpen.value = false;
-    if (searchText.value || keyword.value) {
-      const hadKeyword = Boolean(keyword.value);
-      searchText.value = "";
-      keyword.value = "";
-      if (hadKeyword) {
-        void options.onLoadLatest();
+    searchText.value = "";
+    keyword.value = "";
+    clearResults();
+  }
+
+  async function runSearch(term: string): Promise<void> {
+    const roomId = options.roomId();
+    const channelId = options.channelId();
+    if (!roomId || !channelId) {
+      return;
+    }
+    cancelRequests();
+    const version = searchVersion;
+    const controller = new AbortController();
+    searchController = controller;
+    loading.value = true;
+    error.value = null;
+    results.value = [];
+    hasMore.value = false;
+    nextBeforeSeq.value = null;
+    activeResultId.value = undefined;
+    try {
+      const page = await fetchRoomMessages(
+        roomId,
+        { keyword: term, limit: SEARCH_PAGE_SIZE },
+        controller.signal,
+        channelId,
+      );
+      if (version !== searchVersion || controller.signal.aborted) {
+        return;
+      }
+      results.value = mergeResultsDescending([], page.messages);
+      hasMore.value = page.hasMore;
+      nextBeforeSeq.value = page.nextBeforeSeq;
+    } catch (caught) {
+      if (
+        version !== searchVersion ||
+        controller.signal.aborted ||
+        (caught instanceof ApiClientError && caught.kind === "canceled")
+      ) {
+        return;
+      }
+      error.value = describeApiError(caught, "errors.messageLoad");
+    } finally {
+      if (version === searchVersion) {
+        loading.value = false;
       }
     }
   }
@@ -60,36 +176,140 @@ export function useRoomSearch(options: RoomSearchOptions) {
     if (options.isBusy()) {
       return;
     }
-    keyword.value = searchText.value.trim();
-    if (keyword.value || options.isArchivedChannel.value) {
-      await options.onLoadLatest();
-    } else {
-      await options.onRefreshRoom();
+    const trimmed = searchText.value.trim();
+    if (!trimmed) {
+      if (keyword.value) {
+        keyword.value = "";
+        clearResults();
+        return;
+      }
+      if (!options.isArchivedChannel.value) {
+        await options.onRefreshRoom();
+      }
+      return;
+    }
+    keyword.value = trimmed;
+    resultsOpen.value = true;
+    await runSearch(trimmed);
+  }
+
+  async function loadMoreResults(): Promise<void> {
+    const roomId = options.roomId();
+    const channelId = options.channelId();
+    const beforeSeq = nextBeforeSeq.value;
+    if (
+      !roomId ||
+      !channelId ||
+      !keyword.value ||
+      !hasMore.value ||
+      !beforeSeq ||
+      loading.value ||
+      loadingMore.value
+    ) {
+      return;
+    }
+    const version = searchVersion;
+    const controller = new AbortController();
+    searchController = controller;
+    loadingMore.value = true;
+    error.value = null;
+    try {
+      const page = await fetchRoomMessages(
+        roomId,
+        { keyword: keyword.value, beforeSeq, limit: SEARCH_PAGE_SIZE },
+        controller.signal,
+        channelId,
+      );
+      if (version !== searchVersion || controller.signal.aborted) {
+        return;
+      }
+      results.value = mergeResultsDescending(results.value, page.messages);
+      hasMore.value = page.hasMore;
+      nextBeforeSeq.value = page.nextBeforeSeq;
+    } catch (caught) {
+      if (
+        version !== searchVersion ||
+        controller.signal.aborted ||
+        (caught instanceof ApiClientError && caught.kind === "canceled")
+      ) {
+        return;
+      }
+      error.value = describeApiError(caught, "errors.historyLoad");
+    } finally {
+      if (version === searchVersion) {
+        loadingMore.value = false;
+      }
+    }
+  }
+
+  async function viewContext(message: RoomMessage): Promise<void> {
+    activeResultId.value = message.id;
+    resultsOpen.value = false;
+    await options.onJumpToMessage(message);
+  }
+
+  async function stepResult(delta: -1 | 1): Promise<void> {
+    if (!results.value.length) {
+      return;
+    }
+    const total = results.value.length;
+    const current = activeResultIndex.value;
+    const nextIndex = current < 0 ? (delta > 0 ? 0 : total - 1) : (current + delta + total) % total;
+    const target = results.value[nextIndex];
+    if (target) {
+      await viewContext(target);
     }
   }
 
   watch(searchText, (value) => {
     if (options.active.value && !value.trim() && keyword.value) {
       keyword.value = "";
-      void options.onLoadLatest();
+      clearResults();
     }
   });
 
   useBackHandler(
-    () => options.active.value && options.activeMainTab.value === "chat" && searchExpanded.value,
-    () => closeSearch(),
+    () =>
+      options.active.value &&
+      options.activeMainTab.value === "chat" &&
+      (resultsOpen.value || searchExpanded.value),
+    () => {
+      if (resultsOpen.value) {
+        closeResults();
+      } else {
+        closeSearch();
+      }
+    },
   );
+
+  onScopeDispose(() => {
+    cancelRequests();
+  });
 
   return {
     searchText,
     keyword,
     searchOpen,
+    resultsOpen,
     searchExpanded,
+    results,
+    loading,
+    loadingMore,
+    error,
+    hasMore,
+    activeResultId,
+    activeResultIndex,
     filters,
     resetSearch,
     openSearch,
+    reopenResults,
+    toggleResults,
+    closeResults,
     handleSearchFocusOutOutside,
     closeSearch,
     submitSearch,
+    loadMoreResults,
+    viewContext,
+    stepResult,
   };
 }

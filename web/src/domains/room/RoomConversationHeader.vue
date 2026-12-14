@@ -70,13 +70,61 @@
             type="search"
             name="keyword"
             maxlength="200"
+            :clearable="false"
             :placeholder="t('room.searchPlaceholder')"
             :aria-label="t('room.search')"
-            :clear-label="t('room.clearSearch')"
             autocomplete="off"
             @update:model-value="emit('update:searchText', $event)"
             @keydown.escape="emit('close-search')"
           />
+        </div>
+        <div class="conversation-search-nav">
+          <template v-if="searchActive">
+            <span class="conversation-search-count" aria-live="polite">
+              {{ searchCountLabel }}
+            </span>
+            <button
+              type="button"
+              class="icon-button conversation-search-action"
+              :aria-label="t('room.previousSearchResult')"
+              :title="t('room.previousSearchResult')"
+              :disabled="searchLoading || searchResultCount === 0"
+              @click="emit('step-search-result', -1)"
+            >
+              <AppIcon name="arrow-up" />
+            </button>
+            <button
+              type="button"
+              class="icon-button conversation-search-action"
+              :aria-label="t('room.nextSearchResult')"
+              :title="t('room.nextSearchResult')"
+              :disabled="searchLoading || searchResultCount === 0"
+              @click="emit('step-search-result', 1)"
+            >
+              <AppIcon name="arrow-down" />
+            </button>
+            <button
+              type="button"
+              class="icon-button conversation-search-action"
+              :class="{ 'is-active': searchResultsOpen }"
+              :aria-expanded="searchResultsOpen"
+              :aria-pressed="searchResultsOpen"
+              :aria-label="t('room.toggleSearchResults')"
+              :title="t('room.toggleSearchResults')"
+              @click="emit('toggle-search-results')"
+            >
+              <AppIcon name="list" />
+            </button>
+          </template>
+          <button
+            type="button"
+            class="icon-button conversation-search-action"
+            :aria-label="t('room.closeSearch')"
+            :title="t('room.closeSearch')"
+            @click="emit('close-search')"
+          >
+            <AppIcon name="close" />
+          </button>
         </div>
       </form>
     </div>
@@ -98,7 +146,7 @@
 
 <script setup lang="ts">
   import { TabsList, TabsTrigger } from "reka-ui";
-  import { ref } from "vue";
+  import { computed, ref } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
@@ -106,10 +154,16 @@
   import AppInput from "@/components/AppInput.vue";
   import type { RoomMainTab } from "@/domains/room/useRoomPanel";
 
-  defineProps<{
+  const props = defineProps<{
     mobile: boolean;
     activeMainTab: RoomMainTab;
     searchExpanded: boolean;
+    searchActive: boolean;
+    searchResultsOpen: boolean;
+    searchLoading: boolean;
+    searchResultCount: number;
+    searchHasMore: boolean;
+    searchActiveIndex: number;
     searchText: string;
     searchDisabled: boolean;
     drawerOpen: boolean;
@@ -122,6 +176,8 @@
     "open-search": [];
     "close-search": [];
     "submit-search": [];
+    "toggle-search-results": [];
+    "step-search-result": [delta: -1 | 1];
     "search-focus-out-outside": [];
     "open-drawer": [];
     "create-task": [];
@@ -129,6 +185,18 @@
 
   const { t } = useI18n();
   const searchForm = ref<HTMLFormElement>();
+
+  const searchCountLabel = computed(() => {
+    if (props.searchLoading) {
+      return "…";
+    }
+    if (props.searchResultCount === 0) {
+      return t("room.searchNoResultsShort");
+    }
+    const suffix = props.searchHasMore ? "+" : "";
+    const current = props.searchActiveIndex >= 0 ? props.searchActiveIndex + 1 : 0;
+    return `${current} / ${props.searchResultCount}${suffix}`;
+  });
 
   function onSearchFocusOut(event: FocusEvent): void {
     const nextFocus = event.relatedTarget;

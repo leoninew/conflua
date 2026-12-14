@@ -71,7 +71,9 @@ def test_provision_records_returned_messages_and_builds_the_requested_cursor(
         )
         for item in raw
     ]
-    repositories.messages.select_window.return_value = (domain_messages, True, False)
+    repositories.messages.select_window.return_value = (
+        (domain_messages, False, True) if forward else (domain_messages, True, False)
+    )
     repositories.members.member_names.return_value = {"sender": "Sender"}
     request = ContextQuery(after_seq=0) if forward else ContextQuery()
     before = datetime.now(UTC)

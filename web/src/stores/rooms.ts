@@ -189,6 +189,7 @@ export const useRoomsStore = defineStore("rooms", () => {
         hasMore: false,
         hasNewer: false,
         nextBeforeSeq: null,
+        nextAfterSeq: null,
       },
       channelId,
     );
@@ -247,6 +248,17 @@ export const useRoomsStore = defineStore("rooms", () => {
     snapshot.nextBeforeSeq = page.nextBeforeSeq;
   }
 
+  function appendPage(roomId: string, page: MessagePage, channelId: string): void {
+    const scope = snapshotScope(roomId, channelId);
+    const snapshot = snapshots.value[scope];
+    if (!snapshot) {
+      return;
+    }
+    snapshot.messages = orderedMessages([...snapshot.messages, ...page.messages]);
+    snapshot.hasNewer = page.hasNewer;
+    snapshot.nextAfterSeq = page.nextAfterSeq ?? null;
+  }
+
   function applyMessages(
     roomId: string,
     messages: RoomMessage[],
@@ -299,6 +311,7 @@ export const useRoomsStore = defineStore("rooms", () => {
     syncMetadata,
     syncActivity,
     prependPage,
+    appendPage,
     applyMessages,
     reset,
   };

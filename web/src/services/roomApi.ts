@@ -218,6 +218,7 @@ export type MessagePage = {
   hasMore: boolean;
   nextBeforeSeq: number | null;
   hasNewer: boolean;
+  nextAfterSeq?: number | null;
 };
 
 export type RoomSnapshot = RoomMetadata &
@@ -256,6 +257,8 @@ export type MessageQuery = {
   memberId?: string;
   keyword?: string;
   beforeSeq?: number;
+  afterSeq?: number;
+  aroundSeq?: number;
   limit?: number;
 };
 export type RoomEvent = {
@@ -410,6 +413,8 @@ function queryParams(query: MessageQuery) {
     member_id: query.memberId,
     keyword: query.keyword,
     before_seq: query.beforeSeq,
+    ...(query.afterSeq !== undefined ? { after_seq: query.afterSeq } : {}),
+    ...(query.aroundSeq !== undefined ? { around_seq: query.aroundSeq } : {}),
     limit: query.limit,
   };
 }

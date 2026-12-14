@@ -17,10 +17,22 @@ from conflua.application.persistence import (
 )
 from conflua.application.rooms.ports import RoomQueries
 from conflua.application.transactions import RepositoryScope
-from conflua.domain.rooms.errors import RoomNotFoundError
+from conflua.domain.rooms.errors import RoomInputError, RoomNotFoundError
 from conflua.domain.rooms.groups import validate_member_tree
 from conflua.domain.rooms.members import active_member, session_member
 from conflua.domain.rooms.models import Member, Message, Room
+
+
+def _validate_cursor_args(
+    before_seq: int | None,
+    after_seq: int | None,
+    around_seq: int | None,
+) -> None:
+    if sum(seq is not None for seq in (before_seq, after_seq, around_seq)) > 1:
+        raise RoomInputError(
+            "before_seq、after_seq、around_seq 只能指定一个",
+            code="validation_error",
+        )
 
 
 class RoomReader(RoomQueries):
@@ -116,8 +128,11 @@ class RoomReader(RoomQueries):
         member_id: str | None = None,
         keyword: str | None = None,
         before_seq: int | None = None,
+        after_seq: int | None = None,
+        around_seq: int | None = None,
         limit: int = 50,
     ) -> RoomSnapshot:
+        _validate_cursor_args(before_seq, after_seq, around_seq)
         with self.scope.read() as repos:
             metadata = build_metadata(repos, room_id, self.channel_id)
             page = self._page_in_scope(
@@ -126,6 +141,8 @@ class RoomReader(RoomQueries):
                 member_id=member_id,
                 keyword=keyword,
                 before_seq=before_seq,
+                after_seq=after_seq,
+                around_seq=around_seq,
                 limit=limit,
             )
             return RoomSnapshot(**metadata.model_dump(), **page.model_dump())
@@ -138,26 +155,50 @@ class RoomReader(RoomQueries):
         member_id: str | None,
         keyword: str | None,
         before_seq: int | None,
+        after_seq: int | None = None,
+        around_seq: int | None = None,
         limit: int,
     ) -> MessagePage:
+        _validate_cursor_args(before_seq, after_seq, around_seq)
         room, channel = resolve_channel(repos, room_id, self.channel_id)
         if member_id is not None:
             active_member(repos.members.list_members(room.id, channel.id), member_id)
-        raw, has_more, has_newer = repos.messages.select_window(
-            room.id,
-            channel.id,
-            visible_to_member_id=member_id,
-            keyword=keyword,
-            before_seq=before_seq,
-            forward=False,
-            limit=limit,
-        )
+        if around_seq is not None:
+            raw, has_more, has_newer = repos.messages.select_around_window(
+                room.id,
+                channel.id,
+                around_seq=around_seq,
+                visible_to_member_id=member_id,
+                keyword=keyword,
+                limit=limit,
+            )
+        elif after_seq is not None:
+            raw, has_more, has_newer = repos.messages.select_window(
+                room.id,
+                channel.id,
+                visible_to_member_id=member_id,
+                keyword=keyword,
+                after_seq=after_seq,
+                forward=True,
+                limit=limit,
+            )
+        else:
+            raw, has_more, has_newer = repos.messages.select_window(
+                room.id,
+                channel.id,
+                visible_to_member_id=member_id,
+                keyword=keyword,
+                before_seq=before_seq,
+                forward=False,
+                limit=limit,
+            )
         messages = enrich_messages(repos, room.id, channel.id, raw)
         return MessagePage(
             messages=messages,
             has_more=has_more,
-            next_before_seq=messages[0].seq if has_more else None,
+            next_before_seq=messages[0].seq if has_more and messages else None,
             has_newer=has_newer,
+            next_after_seq=messages[-1].seq if has_newer and messages else None,
         )
 
     def page(
@@ -167,8 +208,11 @@ class RoomReader(RoomQueries):
         member_id: str | None = None,
         keyword: str | None = None,
         before_seq: int | None = None,
+        after_seq: int | None = None,
+        around_seq: int | None = None,
         limit: int = 50,
     ) -> MessagePage:
+        _validate_cursor_args(before_seq, after_seq, around_seq)
         with self.scope.read() as repos:
             return self._page_in_scope(
                 repos,
@@ -176,6 +220,8 @@ class RoomReader(RoomQueries):
                 member_id=member_id,
                 keyword=keyword,
                 before_seq=before_seq,
+                after_seq=after_seq,
+                around_seq=around_seq,
                 limit=limit,
             )
 

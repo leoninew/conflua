@@ -5,7 +5,7 @@
   <div
     ref="timeline"
     class="message-timeline"
-    :aria-busy="loading || refreshing || loadingOlder"
+    :aria-busy="loading || refreshing || loadingOlder || loadingNewer"
     :aria-label="t('timeline.label')"
     @scroll="sticky.syncPinned"
     @error.capture="onImageError"
@@ -164,7 +164,17 @@
         </article>
       </template>
       <div v-if="hasNewer" class="timeline-page-actions">
-        <AppButton variant="plain" @click="$emit('latest')">{{ t("timeline.latest") }}</AppButton>
+        <AppButton
+          variant="plain"
+          :loading="loadingNewer"
+          :loading-label="t('common.loading')"
+          @click="$emit('loadNewer')"
+        >
+          {{ t("timeline.newer") }}
+        </AppButton>
+        <AppButton variant="plain" :disabled="loadingNewer" @click="$emit('latest')">{{
+          t("timeline.latest")
+        }}</AppButton>
       </div>
     </template>
   </div>
@@ -212,6 +222,7 @@
       sessions: Session[];
       skillDescriptions?: ReadonlyMap<string, string>;
       selectedMessageId?: string;
+      highlightKeyword?: string;
       loading: boolean;
       skeletonVisible?: boolean;
       refreshing?: boolean;
@@ -220,11 +231,14 @@
       hasMore: boolean;
       hasNewer: boolean;
       loadingOlder: boolean;
+      loadingNewer?: boolean;
     }>(),
     {
       selectedMessageId: undefined,
+      highlightKeyword: undefined,
       searching: false,
       refreshing: false,
+      loadingNewer: false,
       skeletonVisible: true,
       skillDescriptions: () => new Map(),
     },
@@ -235,6 +249,7 @@
     select: [messageId: string];
     selectMember: [memberId: string];
     loadOlder: [];
+    loadNewer: [];
     latest: [];
   }>();
 
@@ -256,6 +271,7 @@
       const rendered = renderMessage(message.content, message.capabilities, {
         imageFailureText: t("timeline.imageFailed"),
         skillDescriptions: props.skillDescriptions,
+        highlightKeyword: props.highlightKeyword,
       });
       return {
         message,

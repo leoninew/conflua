@@ -65,6 +65,8 @@ class RoomQueries(Protocol):
         member_id: str | None = None,
         keyword: str | None = None,
         before_seq: int | None = None,
+        after_seq: int | None = None,
+        around_seq: int | None = None,
         limit: int = 50,
     ) -> RoomSnapshot: ...
     def page(
@@ -74,6 +76,8 @@ class RoomQueries(Protocol):
         member_id: str | None = None,
         keyword: str | None = None,
         before_seq: int | None = None,
+        after_seq: int | None = None,
+        around_seq: int | None = None,
         limit: int = 50,
     ) -> MessagePage: ...
     def message(self, room_id: str, message_id: str) -> Message: ...

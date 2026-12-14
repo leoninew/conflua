@@ -8,8 +8,8 @@ from conflua.application.dto.rooms import RoomActivity, RoomSummary
 from conflua.application.rooms.queries import RoomReader
 from conflua.application.tasks.ports import TaskRepository
 from conflua.application.tasks.service import TaskService
-from conflua.domain.rooms.errors import RoomNotFoundError
-from conflua.domain.rooms.models import Channel
+from conflua.domain.rooms.errors import RoomInputError, RoomNotFoundError
+from conflua.domain.rooms.models import Channel, Message
 
 
 def test_snapshot_reads_metadata_and_filtered_messages_in_one_repository_scope(
@@ -147,3 +147,105 @@ def test_archived_worktree_reads_do_not_check_working_path_directory(
         == []
     )
     repositories.channels.working_path.assert_not_called()
+
+
+def _message(seq: int) -> Message:
+    return Message(
+        id=f"msg-{seq}",
+        seq=seq,
+        sender_id="user",
+        sender_name="",
+        content=f"Body {seq}",
+        mentioned_member_ids=[],
+        recipient_ids=[],
+        created_at=datetime(2026, 12, 14, 15, 0, tzinfo=UTC),
+        deliveries=[],
+    )
+
+
+def test_page_and_snapshot_support_after_seq_and_around_seq_with_next_after_seq(
+    room_scope: MagicMock, repositories: Mock
+) -> None:
+    repositories.messages.select_window.return_value = ([_message(6), _message(7)], True, True)
+    page = RoomReader(room_scope).page("conflua", after_seq=5, limit=2)
+
+    repositories.messages.select_window.assert_called_once_with(
+        "conflua",
+        "channel-default",
+        visible_to_member_id=None,
+        keyword=None,
+        after_seq=5,
+        forward=True,
+        limit=2,
+    )
+    assert page.has_more is True
+    assert page.next_before_seq == 6
+    assert page.has_newer is True
+    assert page.next_after_seq == 7
+    assert page.model_dump(by_alias=True)["nextAfterSeq"] == 7
+
+    repositories.messages.select_around_window.return_value = (
+        [_message(4), _message(5), _message(6)],
+        True,
+        False,
+    )
+    snapshot = RoomReader(room_scope).snapshot("conflua", around_seq=5, limit=3)
+
+    repositories.messages.select_around_window.assert_called_once_with(
+        "conflua",
+        "channel-default",
+        around_seq=5,
+        visible_to_member_id=None,
+        keyword=None,
+        limit=3,
+    )
+    assert snapshot.has_more is True
+    assert snapshot.next_before_seq == 4
+    assert snapshot.has_newer is False
+    assert snapshot.next_after_seq is None
+    assert snapshot.model_dump(by_alias=True)["nextAfterSeq"] is None
+
+
+def test_page_handles_empty_result_with_has_more_without_index_error(
+    room_scope: MagicMock, repositories: Mock
+) -> None:
+    repositories.messages.select_window.return_value = ([], True, True)
+    page = RoomReader(room_scope).page("conflua", after_seq=99, limit=10)
+
+    assert page.messages == []
+    assert page.has_more is True
+    assert page.next_before_seq is None
+    assert page.has_newer is True
+    assert page.next_after_seq is None
+
+
+@pytest.mark.parametrize(
+    ("before_seq", "after_seq", "around_seq"),
+    [
+        (10, 2, None),
+        (10, None, 5),
+        (None, 2, 5),
+        (10, 2, 5),
+    ],
+)
+def test_page_and_snapshot_reject_multiple_cursor_parameters(
+    before_seq: int | None,
+    after_seq: int | None,
+    around_seq: int | None,
+    room_scope: MagicMock,
+    repositories: Mock,
+) -> None:
+    reader = RoomReader(room_scope)
+
+    with pytest.raises(RoomInputError, match="只能指定一个") as page_exc:
+        reader.page("conflua", before_seq=before_seq, after_seq=after_seq, around_seq=around_seq)
+    assert page_exc.value.code == "validation_error"
+
+    with pytest.raises(RoomInputError, match="只能指定一个") as snapshot_exc:
+        reader.snapshot(
+            "conflua", before_seq=before_seq, after_seq=after_seq, around_seq=around_seq
+        )
+    assert snapshot_exc.value.code == "validation_error"
+
+    repositories.messages.select_window.assert_not_called()
+    repositories.messages.select_around_window.assert_not_called()

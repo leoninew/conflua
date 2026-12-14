@@ -11,9 +11,11 @@
 <script setup lang="ts">
   import {
     Archive,
+    ArrowDown,
     ArrowLeft,
     AtSign,
     ArrowRight,
+    ArrowUp,
     BookOpen,
     Bot,
     Check,
@@ -88,7 +90,9 @@
   const icons = {
     archive: Archive,
     antigravity: AntigravityBrandIcon,
+    "arrow-down": ArrowDown,
     "arrow-left": ArrowLeft,
+    "arrow-up": ArrowUp,
     "chevron-down": ChevronDown,
     "chevron-left": ChevronLeft,
     arrow: ArrowRight,

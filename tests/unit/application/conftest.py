@@ -174,6 +174,7 @@ def repositories(room_state: RoomState) -> Mock:
     messages.message_exists.return_value = False
     messages.count.return_value = 0
     messages.select_window.return_value = ([], False, False)
+    messages.select_around_window.return_value = ([], False, False)
     messages.visible_message_ids.return_value = []
     messages.mark_deleted_by_channel.return_value = 0
 

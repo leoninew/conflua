@@ -46,6 +46,12 @@
           :mobile="mobile"
           :active-main-tab="activeMainTab"
           :search-expanded="search.searchExpanded.value"
+          :search-active="Boolean(search.keyword.value)"
+          :search-results-open="search.resultsOpen.value"
+          :search-loading="search.loading.value"
+          :search-result-count="search.results.value.length"
+          :search-has-more="search.hasMore.value"
+          :search-active-index="search.activeResultIndex.value"
           :search-disabled="
             dataSync.loading.value ||
             dataSync.refreshingSessions.value ||
@@ -58,6 +64,8 @@
           @open-search="search.openSearch"
           @close-search="search.closeSearch"
           @submit-search="search.submitSearch"
+          @toggle-search-results="search.toggleResults"
+          @step-search-result="search.stepResult"
           @search-focus-out-outside="search.handleSearchFocusOutOutside"
           @open-drawer="roomPanel.openDrawer"
           @create-task="tasks.openTaskDialog({ kind: 'create' })"
@@ -86,6 +94,21 @@
           />
         </TabsContent>
         <TabsContent value="chat" class="conversation-tab-content">
+          <RoomSearchPanel
+            :open="search.resultsOpen.value"
+            :keyword="search.keyword.value"
+            :results="search.results.value"
+            :members="orderedMembers"
+            :loading="search.loading.value"
+            :loading-more="search.loadingMore.value"
+            :error="search.error.value"
+            :has-more="search.hasMore.value"
+            :active-result-id="search.activeResultId.value"
+            @close="search.closeResults"
+            @retry="search.submitSearch"
+            @load-more="search.loadMoreResults"
+            @view-context="search.viewContext"
+          />
           <div v-if="dataSync.loadError.value" class="room-alert" role="alert">
             <span>{{ translateMessage(dataSync.loadError.value) }}</span>
             <button type="button" @click="dataSync.loadRoom()">{{ t("common.retry") }}</button>
@@ -97,16 +120,19 @@
             :has-more="snapshot.hasMore"
             :has-newer="snapshot.hasNewer"
             :loading-older="dataSync.loadingOlder.value"
+            :loading-newer="dataSync.loadingNewer.value"
             :unavailable="dataSync.loadError.value !== null && !dataSync.messagesCurrent.value"
             :members="orderedMembers"
             :sessions="snapshot.sessions"
             :skill-descriptions="skillDescriptions"
             :selected-message-id="detailMessage?.id"
+            :highlight-keyword="search.keyword.value"
             :loading="dataSync.loading.value && !dataSync.messagesCurrent.value"
             :skeleton-visible="skeletonVisible"
             :refreshing="dataSync.loading.value && dataSync.messagesCurrent.value"
-            :searching="Boolean(search.keyword.value)"
+            :searching="false"
             @load-older="dataSync.loadOlder"
+            @load-newer="dataSync.loadNewer"
             @latest="dataSync.loadLatest"
             @reply="quoteMessage"
             @reference="dataSync.showReference"
@@ -281,6 +307,7 @@
   import RoomConversationHeader from "@/domains/room/RoomConversationHeader.vue";
   import RoomDialogsHost from "@/domains/room/RoomDialogsHost.vue";
   import RoomLoadingSkeleton from "@/domains/room/RoomLoadingSkeleton.vue";
+  import RoomSearchPanel from "@/domains/room/RoomSearchPanel.vue";
   import RoomWorkbench from "@/domains/room/RoomWorkbench.vue";
   import TaskDetails from "@/domains/room/TaskDetails.vue";
   import TaskPanel from "@/domains/room/TaskPanel.vue";
@@ -553,14 +580,16 @@
     active,
     activeMainTab,
     isArchivedChannel,
+    roomId: () => currentRoomId.value,
+    channelId: () => currentChannelId.value,
     isBusy: () =>
       dataSync.loading.value ||
       dataSync.refreshingSessions.value ||
       sending.value ||
       mutations.clearing.value,
     focusInput: () => conversationHeader.value?.focusSearchInput(),
-    onLoadLatest: () => dataSync.loadLatest(),
     onRefreshRoom: () => dataSync.refreshRoom(),
+    onJumpToMessage: (message) => dataSync.jumpToMessageContext(message),
   });
 
   const dataSync = useRoomDataSync({
@@ -811,6 +840,7 @@
       composerFocus.clear();
     }
     if (previous === "chat" && tab !== "chat") {
+      search.closeResults();
       if (!search.keyword.value) {
         search.searchOpen.value = false;
       }
@@ -856,7 +886,7 @@
       dataSync.loading.value ||
       dataSync.loadError.value ||
       !dataSync.messagesCurrent.value ||
-      search.keyword.value
+      snapshot.value?.hasNewer
     ) {
       return;
     }
@@ -992,7 +1022,7 @@
       selectedMemberId.value = undefined;
       search.resetSearch();
       if (
-        !(await dataSync.loadRoom({ beforeSeq: seq + 1 })) ||
+        !(await dataSync.loadRoom({ aroundSeq: seq, preservePosition: false })) ||
         channelId !== currentChannelId.value
       ) {
         return;

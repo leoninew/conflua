@@ -34,6 +34,16 @@ class MessageRepository(Protocol):
         forward: bool = False,
         limit: int = 50,
     ) -> tuple[list[Message], bool, bool]: ...
+    def select_around_window(
+        self,
+        room_id: str,
+        channel_id: str,
+        *,
+        around_seq: int,
+        visible_to_member_id: str | None = None,
+        keyword: str | None = None,
+        limit: int = 50,
+    ) -> tuple[list[Message], bool, bool]: ...
     def mark_deleted_by_channel(
         self, room_id: str, channel_id: str, deleted_at: datetime
     ) -> int: ...

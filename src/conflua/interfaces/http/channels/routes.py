@@ -141,6 +141,8 @@ def get_channel_snapshot(
     member_id: Annotated[str | None, Query()] = None,
     keyword: Annotated[NulFreeText | None, Query(max_length=200)] = None,
     before_seq: Annotated[int | None, Query(ge=1)] = None,
+    after_seq: Annotated[int | None, Query(ge=1)] = None,
+    around_seq: Annotated[int | None, Query(ge=1)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> ChannelSnapshot:
     channel = queries.channel(room_id, channel_id)
@@ -149,6 +151,8 @@ def get_channel_snapshot(
         member_id=member_id,
         keyword=keyword,
         before_seq=before_seq,
+        after_seq=after_seq,
+        around_seq=around_seq,
         limit=limit,
     )
     return output.page(

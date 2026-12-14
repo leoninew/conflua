@@ -262,6 +262,32 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
         records = self.scalars(select(MessageRecord).where(*filters).order_by(MessageRecord.seq))
         return self._hydrate(room_id, channel_id, records)
 
+    def _base_window_criteria(
+        self,
+        room_id: str,
+        channel_id: str,
+        *,
+        visible_to_member_id: str | None = None,
+        message_id: str | None = None,
+        keyword: str | None = None,
+        message_ids: Sequence[str] | None = None,
+    ) -> list[ColumnElement[bool]]:
+        criteria: list[ColumnElement[bool]] = [
+            MessageRecord.room_id == room_id,
+            MessageRecord.channel_id == channel_id,
+            (MessageRecord.is_deleted == false()),
+        ]
+        visibility = self._visibility(visible_to_member_id)
+        if visibility is not None:
+            criteria.append(visibility)
+        if message_id is not None:
+            criteria.append(MessageRecord.id == message_id)
+        if message_ids is not None:
+            criteria.append(MessageRecord.id.in_(list(message_ids)))
+        if keyword and keyword.strip():
+            criteria.append(literal_contains(MessageRecord.content.expression, keyword.strip()))
+        return criteria
+
     def select_window(
         self,
         room_id: str,
@@ -278,24 +304,15 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
     ) -> tuple[list[Message], bool, bool]:
         if message_ids is not None and not message_ids:
             return [], False, False
-        criteria: list[ColumnElement[bool]] = [
-            MessageRecord.room_id == room_id,
-            MessageRecord.channel_id == channel_id,
-            (MessageRecord.is_deleted == false()),
-        ]
-        visibility = self._visibility(visible_to_member_id)
-        if visibility is not None:
-            criteria.append(visibility)
-        if message_id is not None:
-            criteria.append(MessageRecord.id == message_id)
-        if message_ids is not None:
-            criteria.append(MessageRecord.id.in_(list(message_ids)))
-        if keyword and keyword.strip():
-            criteria.append(literal_contains(MessageRecord.content.expression, keyword.strip()))
-        base = and_(*criteria)
-        has_newer = before_seq is not None and self.exists(
-            select(MessageRecord.id).where(base, MessageRecord.seq >= before_seq)
+        criteria = self._base_window_criteria(
+            room_id,
+            channel_id,
+            visible_to_member_id=visible_to_member_id,
+            message_id=message_id,
+            keyword=keyword,
+            message_ids=message_ids,
         )
+        base = and_(*criteria)
         if before_seq is not None:
             criteria.append(MessageRecord.seq < before_seq)
         if after_seq is not None:
@@ -304,10 +321,68 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
         records = self.scalars(
             select(MessageRecord).where(and_(*criteria)).order_by(order).limit(limit + 1)
         )
-        has_more = len(records) > limit
+        if after_seq is not None and forward:
+            has_newer = len(records) > limit
+            has_more = self.exists(
+                select(MessageRecord.id).where(base, MessageRecord.seq <= after_seq)
+            )
+        else:
+            has_more = len(records) > limit
+            has_newer = before_seq is not None and self.exists(
+                select(MessageRecord.id).where(base, MessageRecord.seq >= before_seq)
+            )
         selected = records[:limit]
         if not forward:
             selected = list(reversed(selected))
+        return self._hydrate(room_id, channel_id, selected), has_more, has_newer
+
+    def select_around_window(
+        self,
+        room_id: str,
+        channel_id: str,
+        *,
+        around_seq: int,
+        visible_to_member_id: str | None = None,
+        keyword: str | None = None,
+        limit: int = 50,
+    ) -> tuple[list[Message], bool, bool]:
+        if limit <= 0:
+            return [], False, False
+        base = and_(
+            *self._base_window_criteria(
+                room_id,
+                channel_id,
+                visible_to_member_id=visible_to_member_id,
+                keyword=keyword,
+            )
+        )
+        older_records = self.scalars(
+            select(MessageRecord)
+            .where(base, MessageRecord.seq <= around_seq)
+            .order_by(MessageRecord.seq.desc())
+            .limit(limit + 1)
+        )
+        newer_records = self.scalars(
+            select(MessageRecord)
+            .where(base, MessageRecord.seq > around_seq)
+            .order_by(MessageRecord.seq.asc())
+            .limit(limit + 1)
+        )
+        older_quota = (limit + 1) // 2
+        newer_quota = limit - older_quota
+        older_take = min(len(older_records), older_quota)
+        newer_take = min(len(newer_records), newer_quota)
+        remaining = limit - (older_take + newer_take)
+        if remaining > 0 and len(older_records) > older_take:
+            extra_older = min(len(older_records) - older_take, remaining)
+            older_take += extra_older
+            remaining -= extra_older
+        if remaining > 0 and len(newer_records) > newer_take:
+            extra_newer = min(len(newer_records) - newer_take, remaining)
+            newer_take += extra_newer
+        has_more = len(older_records) > older_take
+        has_newer = len(newer_records) > newer_take
+        selected = list(reversed(older_records[:older_take])) + list(newer_records[:newer_take])
         return self._hydrate(room_id, channel_id, selected), has_more, has_newer
 
     def mark_deleted_by_channel(self, room_id: str, channel_id: str, deleted_at: datetime) -> int:

@@ -21,6 +21,7 @@ class MessagePage(RoomModel):
     has_more: bool
     next_before_seq: int | None
     has_newer: bool
+    next_after_seq: int | None = None
 
 
 class MessageUpdatesQuery(RoomModel):
