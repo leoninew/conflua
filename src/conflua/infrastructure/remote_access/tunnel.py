@@ -97,6 +97,25 @@ def _opt_str(payload: dict[str, Any], key: str) -> str | None:
     return value if isinstance(value, str) else str(value)
 
 
+def _build_pending_pairing(
+    payload: dict[str, Any], default_server_device_id: str
+) -> PendingPairing:
+    return PendingPairing(
+        request_id=str(payload.get("requestId") or ""),
+        server_device_id=str(payload.get("serverDeviceId") or default_server_device_id),
+        device_label=str(payload.get("deviceLabel") or "Remote Browser"),
+        fingerprint=str(payload.get("fingerprint") or ""),
+        confirm_code=str(payload.get("confirmCode") or ""),
+        received_at=datetime.now(UTC),
+        expires_at=_parse_iso_dt(payload.get("expiresAt")),
+        client_device_id=_opt_str(payload, "clientDeviceId"),
+        client_key_algorithm=_opt_str(payload, "clientKeyAlgorithm"),
+        client_public_key=_opt_str(payload, "clientPublicKey"),
+        client_proof=_opt_str(payload, "clientProof"),
+        client_proof_issued_at=_opt_str(payload, "clientProofIssuedAt"),
+    )
+
+
 class RemoteAccessTunnelClient:
     def __init__(
         self,
@@ -593,6 +612,14 @@ class RemoteAccessTunnelClient:
                 continue
             await self._handle_frame(frame, config)
 
+    async def _send_stream_reset(self, stream_id: int, *, code: str, reason: str) -> None:
+        if stream_id <= 0:
+            return
+        await self._enqueue_frame(
+            "data",
+            build_stream_reset(stream_id, code=code, reason=reason),
+        )
+
     def _spawn_frame_handler(self, coro: Any, *, frame: Frame) -> asyncio.Task[None] | None:
         if len(self._handler_tasks) >= _MAX_PENDING_FRAME_TASKS:
             close_coro = getattr(coro, "close", None)
@@ -623,30 +650,22 @@ class RemoteAccessTunnelClient:
                     frame.stream_id,
                     exc,
                 )
-                if frame.stream_id > 0:
-                    await self._enqueue_frame(
-                        "data",
-                        build_stream_reset(
-                            frame.stream_id,
-                            code="protocol_error",
-                            reason="Malformed frame payload",
-                        ),
-                    )
+                await self._send_stream_reset(
+                    frame.stream_id,
+                    code="protocol_error",
+                    reason="Malformed frame payload",
+                )
             except Exception:
                 logger.exception(
                     "Unhandled error while processing %s frame (stream_id=%s)",
                     frame.frame_type.name,
                     frame.stream_id,
                 )
-                if frame.stream_id > 0:
-                    await self._enqueue_frame(
-                        "data",
-                        build_stream_reset(
-                            frame.stream_id,
-                            code="upstream_error",
-                            reason="Internal error while opening stream",
-                        ),
-                    )
+                await self._send_stream_reset(
+                    frame.stream_id,
+                    code="upstream_error",
+                    reason="Internal error while opening stream",
+                )
 
         task = asyncio.create_task(runner())
         self._handler_tasks.add(task)
@@ -672,17 +691,11 @@ class RemoteAccessTunnelClient:
                 frame.stream_id,
                 exc,
             )
-            if frame.stream_id > 0 and frame.frame_type in (
-                FrameType.HTTP_REQ_HEAD,
-                FrameType.WS_OPEN,
-            ):
-                await self._enqueue_frame(
-                    "data",
-                    build_stream_reset(
-                        frame.stream_id,
-                        code="protocol_error",
-                        reason="Malformed frame payload",
-                    ),
+            if frame.frame_type in (FrameType.HTTP_REQ_HEAD, FrameType.WS_OPEN):
+                await self._send_stream_reset(
+                    frame.stream_id,
+                    code="protocol_error",
+                    reason="Malformed frame payload",
                 )
 
     async def _dispatch_frame(self, frame: Frame, config: RemoteInstanceConfig) -> None:
@@ -704,20 +717,7 @@ class RemoteAccessTunnelClient:
             return
         if frame.frame_type == FrameType.PAIR_REQUEST:
             payload = decode_json_payload(frame)
-            pending = PendingPairing(
-                request_id=str(payload.get("requestId") or ""),
-                server_device_id=str(payload.get("serverDeviceId") or config.server_device_id),
-                device_label=str(payload.get("deviceLabel") or "Remote Browser"),
-                fingerprint=str(payload.get("fingerprint") or ""),
-                confirm_code=str(payload.get("confirmCode") or ""),
-                received_at=datetime.now(UTC),
-                expires_at=_parse_iso_dt(payload.get("expiresAt")),
-                client_device_id=_opt_str(payload, "clientDeviceId"),
-                client_key_algorithm=_opt_str(payload, "clientKeyAlgorithm"),
-                client_public_key=_opt_str(payload, "clientPublicKey"),
-                client_proof=_opt_str(payload, "clientProof"),
-                client_proof_issued_at=_opt_str(payload, "clientProofIssuedAt"),
-            )
+            pending = _build_pending_pairing(payload, config.server_device_id)
             if pending.request_id:
                 self._service.register_pair_request(pending)
             return

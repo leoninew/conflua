@@ -145,6 +145,23 @@ class DesktopUpdateManager:
         with self._lock:
             return self._snapshot_locked()
 
+    def _mark_ready_to_install_locked(
+        self,
+        *,
+        path: Path,
+        size: int,
+        sha256: str | None,
+    ) -> dict[str, Any]:
+        self._downloaded_path = path
+        self._downloaded_sha256 = sha256
+        self._downloaded_bytes = size
+        self._total_bytes = size
+        self._progress = 100
+        self._status = "ready_to_install"
+        self._error_code = None
+        self._error_message = None
+        return self._snapshot_locked()
+
     def _set_error_locked(self, error_code: str, error_message: str) -> dict[str, Any]:
         self._status = "error"
         self._error_code = error_code
@@ -251,14 +268,11 @@ class DesktopUpdateManager:
                     and self._downloaded_path == cached_path
                     and self._candidate == cached_candidate
                 ):
-                    size = cached_path.stat().st_size
-                    self._downloaded_bytes = size
-                    self._total_bytes = size
-                    self._progress = 100
-                    self._status = "ready_to_install"
-                    self._error_code = None
-                    self._error_message = None
-                    snapshot = self._snapshot_locked()
+                    snapshot = self._mark_ready_to_install_locked(
+                        path=cached_path,
+                        size=cached_path.stat().st_size,
+                        sha256=self._downloaded_sha256,
+                    )
                     emit = True
                 else:
                     if self._downloaded_path == cached_path:
@@ -502,12 +516,11 @@ class DesktopUpdateManager:
                 self._candidate = candidate
                 if cached_ready is not None:
                     cached_path, size, cached_sha256 = cached_ready
-                    self._downloaded_path = cached_path
-                    self._downloaded_sha256 = cached_sha256
-                    self._downloaded_bytes = size
-                    self._total_bytes = size
-                    self._progress = 100
-                    self._status = "ready_to_install"
+                    self._mark_ready_to_install_locked(
+                        path=cached_path,
+                        size=size,
+                        sha256=cached_sha256,
+                    )
                 else:
                     self._downloaded_path = None
                     self._downloaded_sha256 = None
@@ -613,15 +626,11 @@ class DesktopUpdateManager:
                     and candidate.expected_sha256 is None
                 ):
                     self._candidate = replace(candidate, expected_sha256=expected_sha256)
-                self._downloaded_path = final_path
-                self._downloaded_sha256 = actual_sha256
-                self._downloaded_bytes = downloaded
-                self._total_bytes = downloaded
-                self._progress = 100
-                self._status = "ready_to_install"
-                self._error_code = None
-                self._error_message = None
-                snapshot = self._snapshot_locked()
+                snapshot = self._mark_ready_to_install_locked(
+                    path=final_path,
+                    size=downloaded,
+                    sha256=actual_sha256,
+                )
             self._emit_snapshot_async(snapshot)
         except Exception as exc:
             with suppress(OSError):
@@ -629,18 +638,7 @@ class DesktopUpdateManager:
             with self._lock:
                 if self._closed or generation != self._generation or cancel_event.is_set():
                     return
-                if isinstance(exc, urllib.error.HTTPError):
-                    error_code = "rate_limited" if exc.code in {403, 429} else "http_error"
-                    error_message = f"Download failed with HTTP {exc.code}"
-                elif _is_timeout_error(exc):
-                    error_code = "timeout"
-                    error_message = "Timed out downloading update package."
-                elif isinstance(exc, ArchiveVerificationError):
-                    error_code = "verification_failed"
-                    error_message = str(exc)
-                else:
-                    error_code = "download_failed"
-                    error_message = str(exc) or "Failed to download update package."
+                error_code, error_message = _classify_download_error(exc)
                 snapshot = self._set_error_locked(error_code, error_message)
             self._emit_snapshot_async(snapshot)
 
@@ -704,3 +702,14 @@ class DesktopUpdateManager:
             window.evaluate_js(script)
         except Exception:
             logger.debug("Unable to push desktop update state to window", exc_info=True)
+
+
+def _classify_download_error(exc: Exception) -> tuple[str, str]:
+    if isinstance(exc, urllib.error.HTTPError):
+        error_code = "rate_limited" if exc.code in {403, 429} else "http_error"
+        return error_code, f"Download failed with HTTP {exc.code}"
+    if _is_timeout_error(exc):
+        return "timeout", "Timed out downloading update package."
+    if isinstance(exc, ArchiveVerificationError):
+        return "verification_failed", str(exc)
+    return "download_failed", str(exc) or "Failed to download update package."

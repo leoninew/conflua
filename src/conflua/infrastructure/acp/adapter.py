@@ -1,17 +1,14 @@
 from __future__ import annotations
 
-import base64
-import hashlib
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
 from threading import Lock
 from time import monotonic
 from typing import Any
 from uuid import UUID
 
-from conflua.application.dto.capabilities import McpCatalog, SkillCatalog, SkillOption
+from conflua.application.dto.capabilities import McpCatalog, SkillCatalog
 from conflua.application.dto.delivery import DirectReceipt, QueueRequest
 from conflua.application.dto.members import ClosedSession, MemberInterruptResult, SessionInfo
 from conflua.application.dto.session_models import (
@@ -39,6 +36,13 @@ from conflua.application.errors.members import (
 from conflua.application.runtimes.ports import SubmissionReceipt
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.domain.rooms.rules import normalize_workspace_identity, same_session_id
+from conflua.infrastructure.acp._helpers import (
+    build_prompt_blocks,
+    build_skill_catalog,
+    offline_session_info,
+    parse_summaries,
+    to_session_model_options,
+)
 from conflua.infrastructure.acp.dialect import AcpDialect
 from conflua.infrastructure.acp.errors import (
     AcpConfigurationError,
@@ -49,7 +53,6 @@ from conflua.infrastructure.acp.models import (
     AcpCommandOption,
     AcpModelOption,
     AcpSessionSummary,
-    parse_session_summary,
 )
 from conflua.infrastructure.acp.rpc import AcpRpcClient
 from conflua.infrastructure.acp.session import ManagedAcpSession
@@ -169,42 +172,32 @@ class AcpRuntimeAdapter:
             result = rpc.call("session/list", params)
         finally:
             rpc.close()
-        raw_sessions = result.get("sessions")
-        if not isinstance(raw_sessions, list):
-            raise AcpDisconnectedError(f"Missing {self._dialect.display_name} session list")
-        summaries: list[AcpSessionSummary] = []
-        expected_cwd = (
-            normalize_workspace_identity(working_path) if working_path is not None else None
+        summaries = parse_summaries(
+            result, display_name=self._dialect.display_name, working_path=working_path
         )
-        for row in raw_sessions:
-            summary = parse_session_summary(row)
-            if summary is None:
-                continue
-            if expected_cwd is not None:
-                if summary.cwd is None:
-                    continue
-                try:
-                    if normalize_workspace_identity(summary.cwd) != expected_cwd:
-                        continue
-                except ValueError:
-                    continue
-            with self._lock:
+        with self._lock:
+            for summary in summaries:
                 if summary.cwd is not None:
                     self._known_cwds[summary.session_id] = summary.cwd
                 self._known_names[summary.session_id] = summary.title
-            summaries.append(summary)
         if working_path is not None and summaries:
-            with self._summary_lock:
-                if self._summaries_cache is not None:
-                    cached_at, cached_rows = self._summaries_cache
-                    if monotonic() - cached_at < self._summary_cache_ttl_seconds:
-                        missing = [s for s in summaries if s.session_id not in cached_rows]
-                        if missing:
-                            merged = dict(cached_rows)
-                            for s in missing:
-                                merged[s.session_id] = s
-                            self._summaries_cache = (cached_at, merged)
+            self._merge_summaries_into_cache(summaries)
         return summaries
+
+    def _merge_summaries_into_cache(self, summaries: Sequence[AcpSessionSummary]) -> None:
+        with self._summary_lock:
+            if self._summaries_cache is None:
+                return
+            cached_at, cached_rows = self._summaries_cache
+            if monotonic() - cached_at >= self._summary_cache_ttl_seconds:
+                return
+            missing = [s for s in summaries if s.session_id not in cached_rows]
+            if not missing:
+                return
+            merged = dict(cached_rows)
+            for summary in missing:
+                merged[summary.session_id] = summary
+            self._summaries_cache = (cached_at, merged)
 
     def _allocate_session(self, working_path: str) -> str:
         rpc = self._metadata_rpc()
@@ -346,14 +339,8 @@ class AcpRuntimeAdapter:
             if live is not None:
                 live_result[summary.session_id] = live
             else:
-                offline_result[summary.session_id] = SessionInfo(
-                    id=summary.session_id,
-                    provider=self.runtime,
-                    name=summary.title,
-                    status="offline",
-                    archived=False,
-                    cwd=summary.cwd,
-                    runtime=self.runtime,
+                offline_result[summary.session_id] = offline_session_info(
+                    self.runtime, summary.session_id, summary
                 )
         for sid, worker in workers.items():
             if sid in live_result or sid in offline_result:
@@ -388,15 +375,7 @@ class AcpRuntimeAdapter:
         summary = self._find_summary(session_id)
         if summary is None:
             return None
-        return SessionInfo(
-            id=session_id,
-            provider=self.runtime,
-            name=summary.title,
-            status="offline",
-            archived=False,
-            cwd=summary.cwd,
-            runtime=self.runtime,
-        )
+        return offline_session_info(self.runtime, session_id, summary)
 
     def connected_sessions(self, session_ids: frozenset[str]) -> list[SessionInfo]:
         if not session_ids:
@@ -543,15 +522,7 @@ class AcpRuntimeAdapter:
                     f"{self._dialect.display_name} 会话不存在", code="session_not_found"
                 )
             else:
-                results[sid] = SessionInfo(
-                    id=sid,
-                    provider=self.runtime,
-                    name=summary.title,
-                    status="offline",
-                    archived=False,
-                    cwd=summary.cwd,
-                    runtime=self.runtime,
-                )
+                results[sid] = offline_session_info(self.runtime, sid, summary)
         return results
 
     def interrupt(self, session_id: str) -> MemberInterruptResult:
@@ -684,17 +655,7 @@ class AcpRuntimeAdapter:
 
     @staticmethod
     def _model_options(models: Sequence[AcpModelOption]) -> list[SessionModelOption]:
-        return [
-            SessionModelOption(
-                id=model.model_id,
-                model=model.model_id,
-                display_name=model.name,
-                description="",
-                default_reasoning_effort=model.default_reasoning_effort,
-                supported_reasoning_efforts=list(model.supported_reasoning_efforts),
-            )
-            for model in models
-        ]
+        return to_session_model_options(models)
 
     def list_models(self) -> list[SessionModelOption]:
         try:
@@ -777,30 +738,7 @@ class AcpRuntimeAdapter:
     # -- AgentRuntimeAdapter: Delivery -------------------------------------
 
     def _prompt_blocks(self, request: QueueRequest) -> list[dict[str, Any]]:
-        prefix_lines: list[str] = []
-        skill_names = [cap.name for cap in request.capabilities if cap.type == "skill"]
-        if skill_names:
-            prefix_lines.append("技能参考：" + " ".join(f"/{name}" for name in skill_names))
-        mcp_names = [cap.name for cap in request.capabilities if cap.type == "mcp_server"]
-        if mcp_names:
-            prefix_lines.append("MCP 参考：" + ", ".join(mcp_names))
-        body = "\n".join(prefix_lines) + "\n\n" + request.text if prefix_lines else request.text
-        if self._prompt_prefix:
-            body = f"{self._prompt_prefix}\n\n{body}"
-        blocks: list[dict[str, Any]] = [{"type": "text", "text": body}]
-        for image in request.images:
-            image_path = Path(image.path)
-            if not image_path.is_file():
-                continue
-            encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
-            blocks.append(
-                {
-                    "type": "image",
-                    "mimeType": image.media_type,
-                    "data": encoded,
-                }
-            )
-        return blocks
+        return build_prompt_blocks(request, prompt_prefix=self._prompt_prefix)
 
     def submit(
         self, session_id: str, client_message_id: str, request: QueueRequest
@@ -852,20 +790,7 @@ class AcpRuntimeAdapter:
                 if worker.is_alive and worker.available_commands:
                     commands = worker.available_commands
                     break
-        skills = [
-            SkillOption(
-                id="skill-" + hashlib.sha256(f"{self.runtime}:{cmd.name}".encode()).hexdigest(),
-                name=cmd.name,
-                display_name=cmd.name,
-                description=cmd.description,
-                scope="user",
-                source="user",
-                plugin_id=None,
-                enabled=True,
-            )
-            for cmd in commands
-        ]
-        return SkillCatalog(skills=skills, errors=[])
+        return build_skill_catalog(self.runtime, commands)
 
     def list_mcp_servers(self, session_id: str) -> McpCatalog:
         del session_id

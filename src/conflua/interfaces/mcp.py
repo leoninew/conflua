@@ -119,6 +119,102 @@ TASK_ACTIONS = {
     "task_delete": "delete_task",
 }
 
+_STRICT_TOOLS = frozenset(
+    {
+        "preferences_update",
+        "preferences_apply_codex_proxy",
+        "queue_clear",
+        "channel_archive",
+        "channel_unarchive",
+        "room_delete",
+        "channel_skills",
+        "member_mcp",
+        "member_add",
+        "member_update",
+        "member_group_create",
+        "member_group_update",
+        "member_group_delete",
+        "member_bind",
+        "member_unbind",
+        "member_resume",
+        "member_model_update",
+        "member_remove",
+        "session_create",
+        "session_get",
+        "session_models",
+        "session_close",
+        "session_bindings",
+    }
+)
+
+_DESTRUCTIVE_TOOLS = frozenset(
+    {
+        "preferences_apply_codex_proxy",
+        "queue_clear",
+        "queue_delete",
+        "channel_clear",
+        "member_unbind",
+        "member_remove",
+        "session_close",
+    }
+)
+
+_IDEMPOTENT_WRITE_TOOLS = frozenset({"message_publish", "image_upload", "member_resume"})
+
+_OPEN_WORLD_TOOLS = frozenset(
+    {
+        "preferences_apply_codex_proxy",
+        "channel_archive",
+        "room_delete",
+        "message_publish",
+        "member_sessions",
+        "member_add",
+        "member_group_delete",
+        "member_resume",
+        "member_remove",
+        "member_bind",
+        "session_create",
+        "session_get",
+        "session_close",
+        "queue_clear",
+        "image_upload",
+        "codex_queue_list",
+    }
+)
+
+_LOCAL_TOOLS: dict[str, Callable[..., object]] = {
+    "codex_queue_list": codex_local.list_queue,
+}
+
+_SERVER_INSTRUCTIONS = (
+    "Use the conflua skill across Codex, Antigravity, Grok Build and Claude Code. "
+    "Member identity is resolved from MCP session context (threadId, conversationId, "
+    "ANTIGRAVITY_CONVERSATION_ID or CONFLUA_SESSION_ID); pass channel_id explicitly for "
+    "channel tools. Ordinary assistant output is NOT visible in the room: call "
+    "message_publish with a unique publication_id and explicit targets (mention 用户 to "
+    "reply to the human). Delivered messages end with a blank line followed by "
+    "channelId, messageSeq, sender, recipient and optional referMessageSeq. "
+    "Use member_catalog/member_tree to inspect room, workingPath, self and peers, and "
+    "channel_list to discover channels. "
+    "Member, group, capability management and read-only message tools (member_add, "
+    "member_tree, member_sessions, channel_skills, member_mcp, message_list, message_get, "
+    "etc.) work cross-channel without joining the target channel first. However, "
+    "member_add(session={kind: existing, ...}) and member_bind require "
+    "session.cwd == channel.workingPath, and collaboration tools "
+    "(message_publish, member_context, task_*) require joining the target channel. "
+    "When creating a new use_worktree=true channel for a new task: NEVER bind your "
+    "current session as existing and NEVER call message_publish into NEW_CH; "
+    "instead call member_add(channel_id=NEW_CH, ..., session={kind: new, ...}) to create "
+    "new member(s) in the worktree, then call message_publish(channel_id=OLD_CH, ...) "
+    "in your current channel with a copyable handoff prompt for the user to paste and "
+    "@ the new member in NEW_CH. "
+    "Never blindly retry unknown writes or *_partial errors: inspect error.channelId "
+    "(channel_get), publication_id (message_publication_get), session_get or member_tree "
+    "first. Do not infer task completion from queued, received or an empty queue. "
+    "Only pass clear_codex=true to queue_clear or confirmed=true to "
+    "preferences_apply_codex_proxy when explicitly authorized by the user."
+)
+
 
 def _tool_handler(
     action: Callable[..., ApiResult],
@@ -201,83 +297,38 @@ class ConfluaMCPServer(MCPServer[None]):
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[None, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
-        strict_tools = {
-            "preferences_update",
-            "preferences_apply_codex_proxy",
-            "queue_clear",
-            "channel_archive",
-            "channel_unarchive",
-            "room_delete",
-            "channel_skills",
-            "member_mcp",
-            "member_add",
-            "member_update",
-            "member_group_create",
-            "member_group_update",
-            "member_group_delete",
-            "member_bind",
-            "member_unbind",
-            "member_resume",
-            "member_model_update",
-            "member_remove",
-            "session_create",
-            "session_get",
-            "session_models",
-            "session_close",
-            "session_bindings",
-        }
-        local_tools = {
-            "codex_queue_list": codex_local.list_queue,
-        }
-        if name in strict_tools or name in local_tools or name in TASK_ACTIONS:
-            action = cast(
-                Callable[..., object],
-                local_tools[name]
-                if name in local_tools
-                else getattr(ConfluaClient, TASK_ACTIONS.get(name, name)),
+        if name in _STRICT_TOOLS or name in _LOCAL_TOOLS or name in TASK_ACTIONS:
+            action = (
+                _LOCAL_TOOLS[name]
+                if name in _LOCAL_TOOLS
+                else cast(
+                    Callable[..., object], getattr(ConfluaClient, TASK_ACTIONS.get(name, name))
+                )
             )
             parameters = inspect.signature(action).parameters
             allowed = parameters.keys() - {"self"}
-            if name not in local_tools and name not in UNSCOPED_TOOLS:
+            if name not in _LOCAL_TOOLS and name not in UNSCOPED_TOOLS:
                 allowed.add("channel_id")
             if arguments.keys() - allowed:
                 raise MCPError(code=INVALID_PARAMS, message=f"Unknown {name} arguments")
         return await super().call_tool(name, arguments, context)
 
 
-def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
-    server = ConfluaMCPServer(
-        "conflua",
-        instructions=(
-            "Use the conflua skill across Codex, Antigravity, Grok Build and Claude Code. "
-            "Member identity is resolved from MCP session context (threadId, conversationId, "
-            "ANTIGRAVITY_CONVERSATION_ID or CONFLUA_SESSION_ID); pass channel_id explicitly for "
-            "channel tools. Ordinary assistant output is NOT visible in the room: call "
-            "message_publish with a unique publication_id and explicit targets (mention 用户 to "
-            "reply to the human). Delivered messages end with a blank line followed by "
-            "channelId, messageSeq, sender, recipient and optional referMessageSeq. "
-            "Use member_catalog/member_tree to inspect room, workingPath, self and peers, and "
-            "channel_list to discover channels. "
-            "Member, group, capability management and read-only message tools (member_add, "
-            "member_tree, member_sessions, channel_skills, member_mcp, message_list, message_get, "
-            "etc.) work cross-channel without joining the target channel first. However, "
-            "member_add(session={kind: existing, ...}) and member_bind require "
-            "session.cwd == channel.workingPath, and collaboration tools "
-            "(message_publish, member_context, task_*) require joining the target channel. "
-            "When creating a new use_worktree=true channel for a new task: NEVER bind your "
-            "current session as existing and NEVER call message_publish into NEW_CH; "
-            "instead call member_add(channel_id=NEW_CH, ..., session={kind: new, ...}) to create "
-            "new member(s) in the worktree, then call message_publish(channel_id=OLD_CH, ...) "
-            "in your current channel with a copyable handoff prompt for the user to paste and "
-            "@ the new member in NEW_CH. "
-            "Never blindly retry unknown writes or *_partial errors: inspect error.channelId "
-            "(channel_get), publication_id (message_publication_get), session_get or member_tree "
-            "first. Do not infer task completion from queued, received or an empty queue. "
-            "Only pass clear_codex=true to queue_clear or confirmed=true to "
-            "preferences_apply_codex_proxy when explicitly authorized by the user."
+def _tool_annotations(name: str) -> ToolAnnotations:
+    read_only = name in READ_TOOLS
+    return ToolAnnotations(
+        read_only_hint=read_only,
+        destructive_hint=(
+            name.endswith(("_update", "_delete", "_activation")) or name in _DESTRUCTIVE_TOOLS
         ),
+        idempotent_hint=read_only or name in _IDEMPOTENT_WRITE_TOOLS,
+        open_world_hint=name in _OPEN_WORLD_TOOLS,
     )
 
+
+def _build_custom_tools(
+    client: ConfluaClient,
+) -> dict[str, Callable[..., Awaitable[CallToolResult]]]:
     async def codex_queue_list(session_id: UUID, cwd: str | None = None) -> CallToolResult:
         """List local Codex waiting IDs and clientUserMessageId, without message content.
 
@@ -370,58 +421,28 @@ def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
             )
         )
 
-    custom_tools: dict[str, Callable[..., Awaitable[CallToolResult]]] = {
+    return {
         "codex_queue_list": codex_queue_list,
         "member_catalog": member_catalog,
         "member_context": member_context,
         "message_publish": message_publish,
         "message_publication_get": message_publication_get,
     }
+
+
+def create_mcp_server(client: ConfluaClient) -> MCPServer[None]:
+    server = ConfluaMCPServer("conflua", instructions=_SERVER_INSTRUCTIONS)
+    custom_tools = _build_custom_tools(client)
     for name in sorted(READ_TOOLS | WRITE_TOOLS):
         handler = (
             custom_tools[name]
             if name in custom_tools
             else _tool_handler(getattr(client, TASK_ACTIONS.get(name, name)), client)
         )
-        read_only = name in READ_TOOLS
         server.add_tool(
             handler,
             name=name,
             structured_output=False,
-            annotations=ToolAnnotations(
-                read_only_hint=read_only,
-                destructive_hint=name.endswith(("_update", "_delete", "_activation"))
-                or name
-                in {
-                    "preferences_apply_codex_proxy",
-                    "queue_clear",
-                    "queue_delete",
-                    "channel_clear",
-                    "member_unbind",
-                    "member_remove",
-                    "session_close",
-                },
-                idempotent_hint=read_only
-                or name in {"message_publish", "image_upload", "member_resume"},
-                open_world_hint=name
-                in {
-                    "preferences_apply_codex_proxy",
-                    "channel_archive",
-                    "room_delete",
-                    "message_publish",
-                    "member_sessions",
-                    "member_add",
-                    "member_group_delete",
-                    "member_resume",
-                    "member_remove",
-                    "member_bind",
-                    "session_create",
-                    "session_get",
-                    "session_close",
-                    "queue_clear",
-                    "image_upload",
-                    "codex_queue_list",
-                },
-            ),
+            annotations=_tool_annotations(name),
         )
     return server

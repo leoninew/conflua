@@ -1,7 +1,7 @@
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -34,10 +34,12 @@ from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.antigravity.dependencies import create_antigravity_adapter
 from conflua.infrastructure.claude.dependencies import create_claude_adapter
 from conflua.infrastructure.codex.dependencies import CodexDriver, create_codex_driver
+from conflua.infrastructure.dispatch.delivery import DeliveryRunner
 from conflua.infrastructure.dispatch.dependencies import (
     create_delivery_runner,
     create_presence_runner,
 )
+from conflua.infrastructure.dispatch.presence import MemberPresenceRunner
 from conflua.infrastructure.grok.dependencies import create_grok_adapter
 from conflua.infrastructure.persistence.dependencies import (
     Database,
@@ -106,121 +108,92 @@ def create_app(
         raise
 
 
-def _configure_app(
-    logger: logging.Logger,
+def _build_runtime_drivers(
     configured: Settings,
     database: Database,
+    preferences: PreferencesService,
     *,
-    owned: bool,
-    static_directory: Path | None,
-    session_driver: SessionDriver | None,
-    queue_driver: DeliveryDriver | None,
-    capability_driver: CapabilityDriver | None,
-    preferences_service: PreferencesService | None,
     terminal_service: SessionTerminalService | None,
-    enable_local_remote_access: bool,
-    remote_user_root: Path | None,
-) -> FastAPI:
+) -> tuple[RuntimeRouter, SessionTerminalService | None]:
     app_config = configured.to_app_config()
-    preferences = (
-        preferences_service
-        if preferences_service is not None
-        else create_preferences_service(configured)
+    lookup_scope = create_repository_scope(database)
+    server_url = _local_server_url(configured.server.host, configured.server.port)
+
+    def lookup_runtime(session_id: str) -> AgentRuntime | None:
+        with lookup_scope.read() as repos:
+            return repos.members.session_runtime(session_id)
+
+    def lookup_runtimes(session_ids: Sequence[str]) -> dict[str, AgentRuntime]:
+        with lookup_scope.read() as repos:
+            return repos.members.session_runtimes(session_ids)
+
+    codex_driver = create_codex_driver(
+        [DEFAULT_CODEX_PATH, *CODEX_COMMAND_ARGS],
+        configured.codex.rpc_timeout,
+        config_provider=preferences.codex_config,
+        persistent=True,
+        session_name_max_length=configured.session.name_max_length,
     )
-    runtime_router: RuntimeRouter | None = None
-    if session_driver is None or queue_driver is None or capability_driver is None:
-        lookup_scope = create_repository_scope(database)
-
-        def lookup_runtime(session_id: str) -> AgentRuntime | None:
-            with lookup_scope.read() as repos:
-                return repos.members.session_runtime(session_id)
-
-        def lookup_runtimes(session_ids: Sequence[str]) -> dict[str, AgentRuntime]:
-            with lookup_scope.read() as repos:
-                return repos.members.session_runtimes(session_ids)
-
-        codex_driver = create_codex_driver(
-            [DEFAULT_CODEX_PATH, *CODEX_COMMAND_ARGS],
-            configured.codex.rpc_timeout,
-            config_provider=preferences.codex_config,
-            persistent=True,
-            session_name_max_length=configured.session.name_max_length,
-        )
-        antigravity_adapter = create_antigravity_adapter(
-            [DEFAULT_ANTIGRAVITY_PATH, *ANTIGRAVITY_COMMAND_ARGS],
-            configured.antigravity.rpc_timeout,
-            conflua_url=_local_server_url(configured.server.host, configured.server.port),
-            config_provider=preferences.antigravity_config,
-            model_cache_ttl_seconds=configured.antigravity.model_cache_ttl_seconds,
-        )
-        grok_adapter = create_grok_adapter(
-            conflua_url=_local_server_url(configured.server.host, configured.server.port),
-            config_provider=preferences.grok_config,
-            model_cache_ttl_seconds=configured.grok.model_cache_ttl_seconds,
-        )
-        claude_adapter = create_claude_adapter(
-            conflua_url=_local_server_url(configured.server.host, configured.server.port),
-            config_provider=preferences.claude_config,
-            cache_ttl_seconds=configured.claude.cache_ttl_seconds,
-            config_dir=configured.claude.resolved_config_dir(),
-        )
-        if (
-            terminal_service is None
-            and isinstance(codex_driver, CodexDriver)
-            and isinstance(antigravity_adapter, TerminalEventSupport)
-        ):
-            terminal_service = create_terminal_service(
-                lookup_scope,
-                codex_driver,
-                {
-                    "antigravity": antigravity_adapter,
-                    "grok": grok_adapter,
-                    "claude": claude_adapter,
-                },
-                terminal=app_config.terminal,
-            )
-        runtime_router = create_runtime_router(
+    antigravity_adapter = create_antigravity_adapter(
+        [DEFAULT_ANTIGRAVITY_PATH, *ANTIGRAVITY_COMMAND_ARGS],
+        configured.antigravity.rpc_timeout,
+        conflua_url=server_url,
+        config_provider=preferences.antigravity_config,
+        model_cache_ttl_seconds=configured.antigravity.model_cache_ttl_seconds,
+    )
+    grok_adapter = create_grok_adapter(
+        conflua_url=server_url,
+        config_provider=preferences.grok_config,
+        model_cache_ttl_seconds=configured.grok.model_cache_ttl_seconds,
+    )
+    claude_adapter = create_claude_adapter(
+        conflua_url=server_url,
+        config_provider=preferences.claude_config,
+        cache_ttl_seconds=configured.claude.cache_ttl_seconds,
+        config_dir=configured.claude.resolved_config_dir(),
+    )
+    if (
+        terminal_service is None
+        and isinstance(codex_driver, CodexDriver)
+        and isinstance(antigravity_adapter, TerminalEventSupport)
+    ):
+        terminal_service = create_terminal_service(
+            lookup_scope,
+            codex_driver,
             {
-                "codex": codex_driver,
                 "antigravity": antigravity_adapter,
                 "grok": grok_adapter,
                 "claude": claude_adapter,
             },
-            runtime_lookup=lookup_runtime,
-            batch_runtime_lookup=lookup_runtimes,
+            terminal=app_config.terminal,
         )
-
-    sessions = session_driver if session_driver is not None else runtime_router
-    queue = queue_driver if queue_driver is not None else runtime_router
-    capabilities = capability_driver if capability_driver is not None else runtime_router
-    assert sessions is not None and queue is not None and capabilities is not None
-
-    paths = LocalStoragePaths.resolve(configured.data.directory)
-    paths.prepare()
-    guard = create_operation_guard(paths.locks)
-    presence_runner = create_presence_runner(
-        database, sessions, logger, guard=guard, dispatch=app_config.dispatch
+    runtime_router = create_runtime_router(
+        {
+            "codex": codex_driver,
+            "antigravity": antigravity_adapter,
+            "grok": grok_adapter,
+            "claude": claude_adapter,
+        },
+        runtime_lookup=lookup_runtime,
+        batch_runtime_lookup=lookup_runtimes,
     )
-    if runtime_router is not None:
-        runtime_router.set_activity_callback(presence_runner.request_refresh)
-        runtime_router.set_reconnect_callback(presence_runner.request_full_refresh)
-    delivery_runner = create_delivery_runner(
-        database,
-        queue,
-        logger,
-        configured.codex.queue_concurrency,
-        presence_runner.request_refresh,
-        rooms_directory=paths.rooms,
-        dispatch_target=paths.dispatch_target,
-        name_max_length=configured.session.name_max_length,
-        image_max_bytes=app_config.limits.image_max_bytes,
-        dispatch=app_config.dispatch,
-    )
+    return runtime_router, terminal_service
 
-    remote_runtime: DesktopRemoteAccessRuntime | None = None
 
+def _build_lifespan(
+    *,
+    delivery_runner: DeliveryRunner,
+    presence_runner: MemberPresenceRunner,
+    terminal_service: SessionTerminalService | None,
+    runtime_router: RuntimeRouter | None,
+    database: Database,
+    owned: bool,
+) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        remote_runtime: DesktopRemoteAccessRuntime | None = getattr(
+            app.state, "remote_access_runtime", None
+        )
         try:
             delivery_runner.start()
             try:
@@ -252,30 +225,120 @@ def _configure_app(
                     if owned:
                         await run_in_threadpool(database.close)
 
-    app = FastAPI(title="Conflua", lifespan=lifespan)
-    if enable_local_remote_access:
-        effective_remote_root = (
-            remote_user_root.resolve()
-            if remote_user_root is not None
-            else (
-                configured.data.directory.resolve()
-                if configured.profile == "dev"
-                else user_data_root().resolve()
-            )
+    return lifespan
+
+
+def _configure_remote_access(
+    app: FastAPI,
+    configured: Settings,
+    preferences: PreferencesService,
+    *,
+    enable_local_remote_access: bool,
+    remote_user_root: Path | None,
+) -> DesktopRemoteAccessRuntime | None:
+    if not enable_local_remote_access:
+        return None
+    effective_remote_root = (
+        remote_user_root.resolve()
+        if remote_user_root is not None
+        else (
+            configured.data.directory.resolve()
+            if configured.profile == "dev"
+            else user_data_root().resolve()
         )
-        mount_remote_peers(app, effective_remote_root)
-    if enable_local_remote_access and configured.remote_access.visible:
-        remote_runtime = create_desktop_remote_access(
-            app=app,
-            loop=None,
-            user_root=effective_remote_root,
-            settings=configured,
-            preferences_store=(
-                preferences.store if isinstance(preferences.store, FilePreferencesStore) else None
-            ),
+    )
+    mount_remote_peers(app, effective_remote_root)
+    if not configured.remote_access.visible:
+        return None
+    remote_runtime = create_desktop_remote_access(
+        app=app,
+        loop=None,
+        user_root=effective_remote_root,
+        settings=configured,
+        preferences_store=(
+            preferences.store if isinstance(preferences.store, FilePreferencesStore) else None
+        ),
+    )
+    app.state.local_remote_access = remote_runtime.bridge
+    app.state.remote_access_runtime = remote_runtime
+    return remote_runtime
+
+
+def _configure_app(
+    logger: logging.Logger,
+    configured: Settings,
+    database: Database,
+    *,
+    owned: bool,
+    static_directory: Path | None,
+    session_driver: SessionDriver | None,
+    queue_driver: DeliveryDriver | None,
+    capability_driver: CapabilityDriver | None,
+    preferences_service: PreferencesService | None,
+    terminal_service: SessionTerminalService | None,
+    enable_local_remote_access: bool,
+    remote_user_root: Path | None,
+) -> FastAPI:
+    app_config = configured.to_app_config()
+    preferences = (
+        preferences_service
+        if preferences_service is not None
+        else create_preferences_service(configured)
+    )
+    runtime_router: RuntimeRouter | None = None
+    if session_driver is None or queue_driver is None or capability_driver is None:
+        runtime_router, terminal_service = _build_runtime_drivers(
+            configured,
+            database,
+            preferences,
+            terminal_service=terminal_service,
         )
-        app.state.local_remote_access = remote_runtime.bridge
-        app.state.remote_access_runtime = remote_runtime
+
+    sessions = session_driver if session_driver is not None else runtime_router
+    queue = queue_driver if queue_driver is not None else runtime_router
+    capabilities = capability_driver if capability_driver is not None else runtime_router
+    assert sessions is not None and queue is not None and capabilities is not None
+
+    paths = LocalStoragePaths.resolve(configured.data.directory)
+    paths.prepare()
+    guard = create_operation_guard(paths.locks)
+    presence_runner = create_presence_runner(
+        database, sessions, logger, guard=guard, dispatch=app_config.dispatch
+    )
+    if runtime_router is not None:
+        runtime_router.set_activity_callback(presence_runner.request_refresh)
+        runtime_router.set_reconnect_callback(presence_runner.request_full_refresh)
+    delivery_runner = create_delivery_runner(
+        database,
+        queue,
+        logger,
+        configured.codex.queue_concurrency,
+        presence_runner.request_refresh,
+        rooms_directory=paths.rooms,
+        dispatch_target=paths.dispatch_target,
+        name_max_length=configured.session.name_max_length,
+        image_max_bytes=app_config.limits.image_max_bytes,
+        dispatch=app_config.dispatch,
+    )
+
+    app = FastAPI(
+        title="Conflua",
+        lifespan=_build_lifespan(
+            delivery_runner=delivery_runner,
+            presence_runner=presence_runner,
+            terminal_service=terminal_service,
+            runtime_router=runtime_router,
+            database=database,
+            owned=owned,
+        ),
+    )
+    remote_runtime = _configure_remote_access(
+        app,
+        configured,
+        preferences,
+        enable_local_remote_access=enable_local_remote_access,
+        remote_user_root=remote_user_root,
+    )
     app.state.logger = logger
     app.state.config = app_config
     app.state.database = database

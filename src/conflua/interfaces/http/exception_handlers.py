@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Mapping
 from sqlite3 import OperationalError as SQLiteOperationalError
 
 from fastapi import FastAPI, Request
@@ -22,6 +23,7 @@ from conflua.application.errors.members import (
     RoomDeletionPartialError,
     SessionBindingUnavailableError,
     SessionBoundElsewhereError,
+    SessionCloseFailure,
     SessionCloseRejectedError,
     SessionCloseUnknownError,
     SessionCreationUnknownError,
@@ -354,11 +356,18 @@ async def member_removal_partial_handler(
     return response
 
 
-async def member_group_removal_partial_handler(
-    request: Request, exc: MemberGroupRemovalPartialError
+def _session_close_partial_response(
+    request: Request,
+    *,
+    code: str,
+    detail: object = None,
+    failures: Mapping[str, SessionCloseFailure],
+    extra: Mapping[str, object],
+    log_template: str,
+    entity_id: str,
 ) -> JSONResponse:
-    unknown = any(isinstance(cause, SessionCloseUnknownError) for cause in exc.failures.values())
-    failures = [
+    unknown = any(isinstance(cause, SessionCloseUnknownError) for cause in failures.values())
+    serialized_failures = [
         {
             "sessionId": session_id,
             "code": cause.code,
@@ -367,108 +376,79 @@ async def member_group_removal_partial_handler(
             if isinstance(cause, SessionBoundElsewhereError)
             else [],
         }
-        for session_id, cause in exc.failures.items()
+        for session_id, cause in failures.items()
     ]
     response = error_json_response(
         request,
         503 if unknown else 409,
-        str(exc),
-        code=exc.code,
-        extra={"outcome": "partial", "groupId": exc.group_id, "sessionCloseFailures": failures},
+        detail,
+        code=code,
+        extra={**extra, "sessionCloseFailures": serialized_failures},
     )
     logger = get_logger(request)
-    for session_id, cause in exc.failures.items():
+    request_id = response.headers["X-Request-Id"]
+    for session_id, cause in failures.items():
         logger.log(
             logging.ERROR if isinstance(cause, SessionCloseUnknownError) else logging.WARNING,
-            "Group removal session close incomplete request_id=%s group=%s session=%s code=%s",
-            response.headers["X-Request-Id"],
-            exc.group_id,
+            log_template,
+            request_id,
+            entity_id,
             session_id,
             cause.code,
             exc_info=cause if isinstance(cause, SessionCloseUnknownError) else None,
         )
     return response
+
+
+async def member_group_removal_partial_handler(
+    request: Request, exc: MemberGroupRemovalPartialError
+) -> JSONResponse:
+    return _session_close_partial_response(
+        request,
+        code=exc.code,
+        detail=str(exc),
+        failures=exc.failures,
+        extra={"outcome": "partial", "groupId": exc.group_id},
+        log_template=(
+            "Group removal session close incomplete request_id=%s group=%s session=%s code=%s"
+        ),
+        entity_id=exc.group_id,
+    )
 
 
 async def channel_archive_partial_handler(
     request: Request, exc: ChannelArchivePartialError
 ) -> JSONResponse:
-    unknown = any(isinstance(cause, SessionCloseUnknownError) for cause in exc.failures.values())
-    failures = [
-        {
-            "sessionId": session_id,
-            "code": cause.code,
-            "status": "unknown" if isinstance(cause, SessionCloseUnknownError) else "rejected",
-            "bindings": [binding.model_dump(by_alias=True) for binding in cause.bindings]
-            if isinstance(cause, SessionBoundElsewhereError)
-            else [],
-        }
-        for session_id, cause in exc.failures.items()
-    ]
-    response = error_json_response(
+    return _session_close_partial_response(
         request,
-        503 if unknown else 409,
-        str(exc),
         code=exc.code,
+        detail=str(exc),
+        failures=exc.failures,
         extra={
             "outcome": "partial",
             "channelId": exc.channel.id,
             "channel": exc.channel.model_dump(mode="json", by_alias=True),
-            "sessionCloseFailures": failures,
         },
+        log_template=(
+            "Channel archive session close incomplete request_id=%s channel=%s session=%s code=%s"
+        ),
+        entity_id=exc.channel.id,
     )
-    logger = get_logger(request)
-    for session_id, cause in exc.failures.items():
-        logger.log(
-            logging.ERROR if isinstance(cause, SessionCloseUnknownError) else logging.WARNING,
-            "Channel archive session close incomplete request_id=%s channel=%s session=%s code=%s",
-            response.headers["X-Request-Id"],
-            exc.channel.id,
-            session_id,
-            cause.code,
-            exc_info=cause if isinstance(cause, SessionCloseUnknownError) else None,
-        )
-    return response
 
 
 async def room_deletion_partial_handler(
     request: Request, exc: RoomDeletionPartialError
 ) -> JSONResponse:
-    unknown = any(isinstance(cause, SessionCloseUnknownError) for cause in exc.failures.values())
-    failures = [
-        {
-            "sessionId": session_id,
-            "code": cause.code,
-            "status": "unknown" if isinstance(cause, SessionCloseUnknownError) else "rejected",
-            "bindings": [binding.model_dump(by_alias=True) for binding in cause.bindings]
-            if isinstance(cause, SessionBoundElsewhereError)
-            else [],
-        }
-        for session_id, cause in exc.failures.items()
-    ]
-    response = error_json_response(
+    return _session_close_partial_response(
         request,
-        503 if unknown else 409,
         code=exc.code,
-        extra={
-            "error": str(exc),
-            "outcome": "partial",
-            "roomId": exc.room_id,
-            "sessionCloseFailures": failures,
-        },
+        failures=exc.failures,
+        extra={"error": str(exc), "outcome": "partial", "roomId": exc.room_id},
+        log_template=(
+            "Room deletion session close incomplete request_id=%s room=%s session=%s code=%s"
+        ),
+        entity_id=exc.room_id,
     )
-    logger = get_logger(request)
-    for session_id, cause in exc.failures.items():
-        logger.log(
-            logging.ERROR if isinstance(cause, SessionCloseUnknownError) else logging.WARNING,
-            "Room deletion session close incomplete request_id=%s room=%s session=%s code=%s",
-            response.headers["X-Request-Id"],
-            exc.room_id,
-            session_id,
-            cause.code,
-            exc_info=cause if isinstance(cause, SessionCloseUnknownError) else None,
-        )
-    return response
 
 
 async def session_close_rejected_handler(
