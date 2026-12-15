@@ -15,8 +15,14 @@ import (
 	v1 "conflua/gate/protocol/v1"
 )
 
+const (
+	cfAnalyticsScriptOrigin  = "https://static.cloudflareinsights.com"
+	cfAnalyticsConnectOrigin = "https://cloudflareinsights.com"
+)
+
 var inlineScriptRe = regexp.MustCompile(`(?is)<script([^>]*)>(.*?)</script>`)
 var scriptSrcAttrRe = regexp.MustCompile(`(?i)\bsrc\s*=`)
+var cfAnalyticsScriptSrcRe = regexp.MustCompile(`(?i)\bsrc\s*=\s*(?:"https://static\.cloudflareinsights\.com/beacon\.min\.js(?:[/?#][^"]*)?"|'https://static\.cloudflareinsights\.com/beacon\.min\.js(?:[/?#][^']*)?')`)
 
 type Options struct {
 	StaticDir string
@@ -91,13 +97,20 @@ func (h *Handler) BuildCSPForFile(htmlPath string) string {
 	h.mu.RUnlock()
 
 	scriptHashes := ""
+	allowCloudflareAnalytics := false
 	if raw, readErr := os.ReadFile(htmlPath); readErr == nil {
 		var hashes []string
 		seen := make(map[string]struct{})
 		for _, match := range inlineScriptRe.FindAllSubmatch(raw, -1) {
 			attrs := match[1]
 			body := match[2]
-			if scriptSrcAttrRe.Match(attrs) || len(body) == 0 {
+			if scriptSrcAttrRe.Match(attrs) {
+				if cfAnalyticsScriptSrcRe.Match(attrs) {
+					allowCloudflareAnalytics = true
+				}
+				continue
+			}
+			if len(body) == 0 {
 				continue
 			}
 			sum := sha256.Sum256(body)
@@ -113,13 +126,20 @@ func (h *Handler) BuildCSPForFile(htmlPath string) string {
 		}
 	}
 
+	scriptSrc := "script-src 'self'" + scriptHashes
+	connectSrc := "connect-src 'self' ws: wss:"
+	if allowCloudflareAnalytics {
+		scriptSrc += " " + cfAnalyticsScriptOrigin
+		connectSrc += " " + cfAnalyticsConnectOrigin
+	}
+
 	csp := strings.Join([]string{
 		"default-src 'self'",
-		"script-src 'self'" + scriptHashes,
+		scriptSrc,
 		"style-src 'self' 'unsafe-inline'",
 		"img-src 'self' data: blob:",
 		"font-src 'self' data:",
-		"connect-src 'self' ws: wss:",
+		connectSrc,
 		"object-src 'none'",
 		"base-uri 'self'",
 		"form-action 'self'",
