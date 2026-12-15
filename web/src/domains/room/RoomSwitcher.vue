@@ -410,11 +410,13 @@
     font-weight: 600;
     text-align: left;
     cursor: inherit;
+    outline: none;
   }
   .project-tab-select:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: -8px;
-    border-radius: 4px;
+    outline: none;
+  }
+  .project-tab-item:has(> .project-tab-select:focus-visible)::before {
+    box-shadow: inset 0 0 0 1px hsl(var(--muted-foreground) / 0.7);
   }
   .project-tab-name {
     min-width: 0;
