@@ -503,9 +503,7 @@ class MemberSessionService:
                     "该成员不支持关闭会话", code="member_close_session_unsupported"
                 )
             if member.presence == "busy":
-                raise RoomConflictError(
-                    "该成员正在忙碌，请先打断再关闭会话", code="member_busy"
-                )
+                raise RoomConflictError("该成员正在忙碌，请先打断再关闭会话", code="member_busy")
             resolved_room_id = room.id
             resolved_channel_id = channel.id
             session_id = member.session_id

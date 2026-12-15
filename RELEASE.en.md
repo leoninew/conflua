@@ -2,15 +2,26 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-15
+
+- Restored default LAN listening with priority adapter selection and added a local Connection addresses modal: newly unconfigured hosts now enable LAN access by default and auto-select the highest-priority active network adapter (remembering manual adapter selections, falling back automatically when an adapter goes offline, and restoring the remembered adapter once back online while keeping explicitly disabled configs off); the bottom-left peer switcher adds a quick link trigger beside the local device to open a modal rendering local LAN and GATE addresses in a device-tree layout with live status, one-click copy, and a shortcut to Connection settings.
+- Added member "Close session" and folder batch "Resume offline members": idle members' active sessions can now be closed directly from the member `...` menu or right-side Member details (preserving the member and its bindings, syncing offline status across linked channels, and allowing later resume); the root member folder and group folders' `...` menus support sequentially resuming offline members in tree order with a summary toast.
+- Unified `...` overflow menus across the workspace and Settings and aligned detail panel actions: consolidated sidebar member nodes, project overview rows, right-side detail panel headers, and Settings → Connection → Authorization into `...` menus (with single/multi-channel confirmation dialogs before revoking authorization), aligning member, channel, group, root-folder, and task detail menus with the sidebar and main lists; clicking a sidebar member node on desktop now toggles its action menu directly and highlights the open row without member tooltips (matching mobile behavior); fixed unresponsive "Send message" actions and focus snap-back on desktop member/group menus, and made the "New task" trigger lighter in the Tasks tab.
+- Made desktop status and channel labels explicit and fixed workspace layout issues: PC views in Settings → Connection, Authorization, and pending requests now display explicit online/offline labels alongside LAN/GATE tags (using spinners for probing states while keeping compact dots/icons on mobile), and replaced the About update dot with an "Update available" badge; fixed project tab focus outlines clipping text and prevented the task DAG canvas from collapsing and drifting when returning across projects during transient narrow widths.
+- Added Cloudflare Web Analytics to the bilingual product portal and scoped Go Gate static-page CSP rules to allow the analytics script only on pages that include it.
+
+Commits: `bd72cc9`, `8cef40e`, `cee9200`, `80726d8`, `d659f53`, `8bc829d`, `aae3fff`, `557f795`, `a2ae42d`.
+
 ## 2026-12-14
 
+- Supported closing unreferenced sessions when deleting active channels: the Web delete-channel dialog now includes an option to close sessions not bound to other active channels (hidden for archived channels) with a review notice on partial failures, synced with `close_session` support across the HTTP API, Python client, CLI, and MCP.
 - Added compact search results, highlighting, and context jumps in rooms: searching messages now opens a compact floating results panel with highlighted snippets, pagination, and previous/next stepping instead of replacing the main timeline; clicking "View context" jumps to the message with surrounding conversation, highlights matching keywords, and lets users load newer/older messages or return to the latest messages, with centered context jumps also applied to message references and task source links.
 - Added Joined channels to member details and fixed directory displays: Member details now lists active joined channels for agent members with bound sessions (labeling the current channel, supporting click-to-switch navigation to other channels, and syncing live across channels); Edit member and project create/edit dialogs now preserve the host's original project directory display.
 - Improved LAN peer IP drift handling and connection safety: devices that change or swap LAN IPs now update their saved address by device identity and automatically clean up stale LAN endpoints for peers that still have another route (such as GATE) while keeping LAN-only devices for reconnection; probes verify peer identity before sending stored credentials, and clicking a stale LAN endpoint shows a clear device-changed prompt while keeping GATE connections usable.
 - Unified runtime model caching and streamlined Settings loading: member setup and Settings → Agents now share cached runtime model lists with a manual "Refresh models" button; toggling allowed models no longer re-fetches the list, and Settings loads runtime model catalogs on demand when switching to Agents and scrolling cards into view.
 - Fixed Windows desktop in-app updates: resolved issues where clicking "Restart and update" closed the app without applying the update or failed when replacing installations across drives, with automatic rollback and relaunch of the previous version on failure.
 
-Commits: `15d0abd`, `2145ef3`, `04a902b`, `07a0ff3`, `a8b90ee`, `ae281c6`, `d487859`, `3f0b47c`, `96f55ee`, `af9bc02`.
+Commits: `15d0abd`, `2145ef3`, `04a902b`, `07a0ff3`, `a8b90ee`, `ae281c6`, `d487859`, `3f0b47c`, `96f55ee`, `af9bc02`, `344dc9f`.
 
 ## 2026-12-13
 
