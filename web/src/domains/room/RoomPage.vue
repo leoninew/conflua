@@ -141,23 +141,25 @@
             @select-member="selectChatMember($event, true)"
           />
           <footer v-if="isArchivedChannel" class="archived-banner">
-            <AppIcon name="archive" class="archived-banner-icon" />
-            <span class="archived-banner-text">
-              <template v-if="archivedAt">{{
-                t("channel.archivedAtNotice", { time: formatDateTime(archivedAt) })
-              }}</template>
-              <template v-else>{{ t("channel.archived") }}</template>
-              <template v-if="currentChannel && !currentChannel.isDefault"
-                >{{ t("channel.archivedRestoreSeparator")
-                }}<button
-                  type="button"
-                  class="archived-restore-link"
-                  @click="mutations.openRestore(currentChannel)"
+            <div class="archived-banner-inner">
+              <AppIcon name="archive" class="archived-banner-icon" />
+              <span class="archived-banner-text">
+                <template v-if="archivedAt">{{
+                  t("channel.archivedAtNotice", { time: formatDateTime(archivedAt) })
+                }}</template>
+                <template v-else>{{ t("channel.archived") }}</template>
+                <template v-if="currentChannel && !currentChannel.isDefault"
+                  >{{ t("channel.archivedRestoreSeparator")
+                  }}<button
+                    type="button"
+                    class="archived-restore-link"
+                    @click="mutations.openRestore(currentChannel)"
+                  >
+                    {{ t("channel.restoreAction") }}
+                  </button></template
                 >
-                  {{ t("channel.restoreAction") }}
-                </button></template
-              >
-            </span>
+              </span>
+            </div>
           </footer>
           <RoomComposer
             v-else
@@ -856,20 +858,39 @@
 
 <style scoped>
   .archived-banner {
+    flex-shrink: 0;
+    min-width: 0;
+    border-top: 1px solid hsl(var(--border));
+    padding: 12px 20px 16px;
+    background: hsl(var(--muted) / 0.25);
+  }
+  .archived-banner-inner {
     display: flex;
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
-    padding: 10px 16px;
-    border-top: 1px solid hsl(var(--border));
+    min-height: 40px;
+    padding: 8px 12px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 8px;
     background: hsl(var(--muted));
     color: hsl(var(--muted-foreground));
   }
   .archived-banner-icon {
     flex-shrink: 0;
+    width: 16px;
+    height: 16px;
   }
   .archived-banner-text {
     min-width: 0;
+  }
+  @container conversation (max-width: 600px) {
+    .archived-banner {
+      padding: 6px 12px;
+    }
+    .archived-banner-inner {
+      border-radius: 6px;
+    }
   }
   .archived-restore-link {
     padding: 0;
