@@ -2,7 +2,7 @@
   flex-shrink: 0;
   min-width: 0;
   border-top: 1px solid hsl(var(--border));
-  padding: 12px 20px 16px;
+  padding: 8px 20px 16px;
   background: hsl(var(--muted) / 0.25);
 }
 .composer-fields {
@@ -19,7 +19,7 @@
   max-width: 100%;
   width: 100%;
   border: 0;
-  padding: 0 0 6px;
+  padding: 0 0 8px;
   margin: 0;
 }
 .routing-row {
@@ -27,6 +27,7 @@
   flex: 1 1 auto;
   align-items: center;
   min-width: 0;
+  min-height: 28px;
   max-width: 100%;
   width: 100%;
   gap: 4px;
@@ -202,7 +203,7 @@
   min-width: 0;
   max-width: 100%;
   width: 100%;
-  min-height: 26px;
+  min-height: 28px;
   padding: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -247,7 +248,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 9px;
+  margin-bottom: 8px;
   padding: 4px 8px;
   border-radius: var(--radius-xs);
   background: hsl(var(--muted));

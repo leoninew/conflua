@@ -55,12 +55,24 @@
             <div class="message-main">
               <div class="message-heading">
                 <div class="message-heading-main">
-                  <MemberRecipientButton
+                  <MemberActionMenuButton
                     :member="identityMember(message.senderId)"
+                    :action-member="findMember(message.senderId)"
                     :session-name="sessionName(message.senderId)"
                     :runtime="sessionRuntime(message.senderId)"
                     appearance="author"
-                    @select="$emit('selectMember', $event)"
+                    :readonly="readonly"
+                    :busy="busy"
+                    :interrupting-member-ids="interruptingMemberIds"
+                    :resuming-member-ids="resumingMemberIds"
+                    :closing-session-member-ids="closingSessionMemberIds"
+                    @message-member="$emit('messageMember', $event)"
+                    @open-terminal="$emit('openTerminal', $event)"
+                    @interrupt-member="$emit('interruptMember', $event)"
+                    @resume-member="$emit('resumeMember', $event)"
+                    @edit-member="$emit('editMember', $event)"
+                    @close-member-session="$emit('closeMemberSession', $event)"
+                    @delete-member="$emit('deleteMember', $event)"
                   />
                   <div
                     v-if="recipientIds(message).length"
@@ -68,15 +80,27 @@
                     :aria-label="t('timeline.mentions')"
                   >
                     <AppIcon name="arrow" class="message-route-arrow" />
-                    <MemberRecipientButton
+                    <MemberActionMenuButton
                       v-for="memberId in recipientIds(message)"
                       :key="memberId"
                       class="mention-chip"
                       :member="identityMember(memberId)"
+                      :action-member="findMember(memberId)"
                       :session-name="sessionName(memberId)"
                       :runtime="sessionRuntime(memberId)"
                       appearance="text"
-                      @select="$emit('selectMember', $event)"
+                      :readonly="readonly"
+                      :busy="busy"
+                      :interrupting-member-ids="interruptingMemberIds"
+                      :resuming-member-ids="resumingMemberIds"
+                      :closing-session-member-ids="closingSessionMemberIds"
+                      @message-member="$emit('messageMember', $event)"
+                      @open-terminal="$emit('openTerminal', $event)"
+                      @interrupt-member="$emit('interruptMember', $event)"
+                      @resume-member="$emit('resumeMember', $event)"
+                      @edit-member="$emit('editMember', $event)"
+                      @close-member-session="$emit('closeMemberSession', $event)"
+                      @delete-member="$emit('deleteMember', $event)"
                     />
                   </div>
                 </div>
@@ -202,7 +226,7 @@
     type LightboxImage,
   } from "@/components/imageLightboxState";
   import MessageTimelineSkeleton from "@/domains/room/MessageTimelineSkeleton.vue";
-  import MemberRecipientButton from "@/domains/room/MemberRecipientButton.vue";
+  import MemberActionMenuButton from "@/domains/room/MemberActionMenuButton.vue";
   import { deliveryStage } from "@/domains/room/deliveryStage";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
@@ -232,6 +256,10 @@
       hasNewer: boolean;
       loadingOlder: boolean;
       loadingNewer?: boolean;
+      busy?: boolean;
+      interruptingMemberIds?: readonly string[];
+      resumingMemberIds?: readonly string[];
+      closingSessionMemberIds?: readonly string[];
     }>(),
     {
       selectedMessageId: undefined,
@@ -241,13 +269,23 @@
       loadingNewer: false,
       skeletonVisible: true,
       skillDescriptions: () => new Map(),
+      busy: false,
+      interruptingMemberIds: () => [],
+      resumingMemberIds: () => [],
+      closingSessionMemberIds: () => [],
     },
   );
   defineEmits<{
     reply: [message: RoomMessage];
     reference: [messageId: string];
     select: [messageId: string];
-    selectMember: [memberId: string];
+    messageMember: [member: Member];
+    openTerminal: [member: Member];
+    interruptMember: [member: Member];
+    resumeMember: [member: Member];
+    editMember: [member: Member];
+    closeMemberSession: [member: Member];
+    deleteMember: [member: Member];
     loadOlder: [];
     loadNewer: [];
     latest: [];

@@ -485,7 +485,9 @@
   text-align: left;
 }
 .message-heading-action:hover:not(:disabled) .message-author,
-.message-heading-action:hover:not(:disabled) .member-name {
+.message-heading-action:hover:not(:disabled) .member-name,
+.message-heading-action[aria-expanded="true"] .message-author,
+.message-heading-action[aria-expanded="true"] .member-name {
   text-decoration: underline;
 }
 .message-heading-action:disabled {

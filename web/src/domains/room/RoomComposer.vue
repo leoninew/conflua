@@ -788,7 +788,7 @@
   }
   .composer-collapse-button {
     flex: none;
-    align-self: flex-start;
+    align-self: center;
     margin-inline-start: auto;
     width: 28px;
     height: 28px;

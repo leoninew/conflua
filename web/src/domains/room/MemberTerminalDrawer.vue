@@ -188,6 +188,7 @@
                   v-for="turn in turns"
                   :key="turn.turnId"
                   :turn="turn"
+                  :runtime="resolvedRuntime"
                   :filter-mode="filterMode"
                   :is-item-expanded="isItemExpanded"
                   @toggle-item="toggleItemExpanded"

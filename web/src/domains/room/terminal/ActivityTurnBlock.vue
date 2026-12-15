@@ -54,7 +54,11 @@
           :expanded="isItemExpanded(item)"
           @toggle="$emit('toggleItem', item)"
         />
-        <ActivityAssistantBlock v-else-if="item.kind === 'assistant'" :item="item" />
+        <ActivityAssistantBlock
+          v-else-if="item.kind === 'assistant'"
+          :item="item"
+          :runtime="runtime"
+        />
         <div v-else-if="item.kind === 'error'" class="activity-error-row" role="alert">
           <span class="activity-error-icon">
             <AppIcon name="alert-circle" />
@@ -91,9 +95,11 @@
     type ActivityItem,
     type ActivityTurn,
   } from "@/services/memberTerminal";
+  import type { AgentRuntime } from "@/services/roomApi";
 
   const props = defineProps<{
     turn: ActivityTurn;
+    runtime?: AgentRuntime;
     filterMode: ActivityFilterMode;
     isItemExpanded: (item: ActivityItem) => boolean;
   }>();

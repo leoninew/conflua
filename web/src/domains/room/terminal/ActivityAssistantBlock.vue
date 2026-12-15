@@ -2,8 +2,8 @@
   <article class="activity-assistant-block" :class="{ 'is-streaming': item.status === 'running' }">
     <div class="activity-assistant-header">
       <span class="activity-assistant-label">
-        <AppIcon name="bot" />
-        <span>{{ t("terminal.activity.assistantLabel") }}</span>
+        <AppIcon :name="assistantIcon" />
+        <span>{{ assistantLabel }}</span>
         <span v-if="item.status === 'running'" class="activity-pulse-dot" aria-hidden="true" />
       </span>
       <button
@@ -31,14 +31,25 @@
   import { renderActivityMarkdown } from "@/domains/room/terminal/activityMarkdown";
   import { useTimedCopy } from "@/domains/settings/useSettingsCardHelpers";
   import type { ActivityAssistantItem } from "@/services/memberTerminal";
+  import type { AgentRuntime } from "@/services/roomApi";
+  import { isAgentRuntime, RUNTIME_REGISTRY } from "@/services/runtimeRegistry";
 
   const props = defineProps<{
     item: ActivityAssistantItem;
+    runtime?: AgentRuntime;
   }>();
 
   const { t } = useI18n();
   const { copiedValue, copy } = useTimedCopy();
 
+  const assistantIcon = computed(() =>
+    isAgentRuntime(props.runtime) ? RUNTIME_REGISTRY[props.runtime].icon : "bot",
+  );
+  const assistantLabel = computed(() =>
+    isAgentRuntime(props.runtime)
+      ? t(RUNTIME_REGISTRY[props.runtime].labelKey)
+      : t("terminal.activity.assistantLabel"),
+  );
   const renderedHtml = computed(() => renderActivityMarkdown(props.item.text));
   const isCopied = computed(() => Boolean(copiedValue.value));
 
