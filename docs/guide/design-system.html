@@ -1,0 +1,1990 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Conflua 跨端系统设计规范 &amp; 信息架构（Design System &amp; IA）</title>
+    <style>
+      /* ==========================================================================
+         Conflua Design Tokens — Synced 1:1 with web/src/styles/tokens.css
+         ========================================================================== */
+      :root {
+        --background: 216 33% 97%;
+        --foreground: 222 47% 11%;
+        --card: 0 0% 100%;
+        --card-foreground: 222 47% 11%;
+        --popover: 0 0% 100%;
+        --popover-foreground: 222 47% 11%;
+        --primary: 221.2 83.2% 53.3%;
+        --primary-foreground: 210 40% 98%;
+        --selection-background: color-mix(in srgb, hsl(var(--primary)) 12%, hsl(var(--card)));
+        --secondary: 210 40% 96.1%;
+        --secondary-foreground: 222.2 47.4% 11.2%;
+        --muted: 210 40% 96.1%;
+        --muted-foreground: 215.4 16.3% 46.9%;
+        --accent: 210 40% 96.1%;
+        --accent-foreground: 222.2 47.4% 11.2%;
+        --destructive: 0 72.2% 50.6%;
+        --destructive-foreground: 210 40% 98%;
+        --warning: 32 90% 36%;
+        --new-message: 45 94% 38%;
+        --success: 158 35% 30%;
+        --reference: 216 25% 98%;
+        --border: 214 25% 89%;
+        --input: 214 25% 85%;
+
+        --radius-xs: 4px;
+        --radius-sm: 6px;
+        --radius-md: 8px;
+        --radius-lg: 12px;
+
+        --font-sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+        --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+        --font-size-title: 16px;
+        --line-height-title: 1.5;
+        --font-size-body: 14px;
+        --line-height-body: 1.6;
+        --font-size-caption: 12px;
+        --line-height-caption: 1.5;
+        --font-size-micro: 10px;
+        --line-height-micro: 1.4;
+        --font-size-code: 28px;
+
+        --shadow-color: 222 30% 10%;
+        --shadow-sm: 0 1px 2px hsl(var(--shadow-color) / 0.06);
+        --shadow-md: 0 4px 16px hsl(var(--shadow-color) / 0.12);
+        --shadow-lg: 0 10px 28px hsl(var(--shadow-color) / 0.16);
+        --app-header-height: 55px;
+
+        color-scheme: light;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: hsl(var(--background));
+        color: hsl(var(--foreground));
+        font-family: var(--font-sans);
+        font-size: var(--font-size-body);
+        line-height: var(--line-height-body);
+        -webkit-font-smoothing: antialiased;
+        font-feature-settings: "rlig" 1, "calt" 1;
+      }
+
+      body {
+        padding: 20px;
+      }
+
+      .page-canvas {
+        max-width: 1400px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+
+      /* Shared Card Container */
+      .sheet-card {
+        background: hsl(var(--card));
+        border: 1px solid hsl(var(--border));
+        border-radius: var(--radius-lg);
+        padding: 22px 24px;
+        box-shadow: var(--shadow-sm);
+      }
+
+      .section-header {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px 16px;
+        padding-bottom: 14px;
+        margin-bottom: 18px;
+        border-bottom: 1px solid hsl(var(--border));
+      }
+
+      .section-title {
+        margin: 0;
+        font-size: var(--font-size-title);
+        line-height: var(--line-height-title);
+        font-weight: 600;
+        color: hsl(var(--foreground));
+      }
+
+      .section-meta {
+        margin: 0;
+        font-size: var(--font-size-caption);
+        line-height: var(--line-height-caption);
+        color: hsl(var(--muted-foreground));
+        overflow-wrap: anywhere;
+      }
+
+      .subsection-label {
+        margin: 0 0 10px;
+        font-size: var(--font-size-caption);
+        line-height: var(--line-height-caption);
+        font-weight: 600;
+        color: hsl(var(--muted-foreground));
+      }
+
+      /* ==========================================================================
+         Hero Header
+         ========================================================================== */
+      .hero-card {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 16px;
+        padding: 20px 24px;
+      }
+
+      .hero-identity {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        min-width: 0;
+      }
+
+      .brand-emblem {
+        width: 44px;
+        height: 44px;
+        flex: none;
+        border-radius: 10px;
+        display: block;
+      }
+
+      .hero-text {
+        min-width: 0;
+      }
+
+      .hero-title {
+        margin: 0;
+        font-size: 20px;
+        line-height: 1.4;
+        font-weight: 600;
+        color: hsl(var(--foreground));
+      }
+
+      .hero-subtitle {
+        margin: 2px 0 0;
+        font-size: var(--font-size-caption);
+        line-height: var(--line-height-caption);
+        color: hsl(var(--muted-foreground));
+      }
+
+      .hero-badges {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      .pill-tag {
+        display: inline-flex;
+        align-items: center;
+        height: 28px;
+        padding: 0 10px;
+        border-radius: var(--radius-sm);
+        font-size: var(--font-size-caption);
+        line-height: var(--line-height-caption);
+        font-weight: 500;
+        white-space: nowrap;
+      }
+
+      .pill-tag.is-accent {
+        background: hsl(var(--primary) / 0.1);
+        border: 1px solid hsl(var(--primary) / 0.22);
+        color: hsl(var(--primary));
+      }
+
+      .pill-tag.is-neutral {
+        background: hsl(var(--muted));
+        border: 1px solid hsl(var(--border));
+        color: hsl(var(--foreground));
+      }
+
+      /* ==========================================================================
+         Section 1: Design Tokens (Colors, Typography, Breakpoints)
+         ========================================================================== */
+      .two-col-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 20px;
+      }
+
+      .two-col-grid > *,
+      .patterns-grid > *,
+      .specimen-split > * {
+        min-width: 0;
+      }
+
+      .tokens-lower {
+        margin-top: 20px;
+      }
+
+      /* Light / Dark Theme Surfaces (component-specific color-scheme) */
+      .theme-panel {
+        border-radius: 10px;
+        padding: 14px;
+      }
+
+      .theme-panel.is-light {
+        color-scheme: only light;
+        background: hsl(var(--background));
+        color: hsl(var(--foreground));
+        border: 1px solid hsl(var(--border));
+      }
+
+      .theme-panel.is-dark {
+        --background: 220 18% 7%;
+        --foreground: 210 40% 96%;
+        --card: 220 17% 11%;
+        --card-foreground: 210 40% 96%;
+        --primary: 217.2 91.2% 59.8%;
+        --primary-foreground: 222.2 47.4% 11.2%;
+        --selection-background: color-mix(in srgb, hsl(var(--primary)) 20%, hsl(var(--card)));
+        --muted: 220 14% 17%;
+        --muted-foreground: 215 18% 68%;
+        --destructive: 0 62.8% 50%;
+        --warning: 43 96% 56%;
+        --new-message: var(--warning);
+        --success: 158 45% 62%;
+        --reference: 220 14% 14%;
+        --border: 220 13% 22%;
+        --input: 220 13% 22%;
+        color-scheme: only dark;
+        background: hsl(var(--background));
+        color: hsl(var(--foreground));
+        border: 1px solid hsl(var(--border));
+      }
+
+      .swatch-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .swatch-card {
+        background: hsl(var(--card));
+        border: 1px solid hsl(var(--border));
+        border-radius: var(--radius-md);
+        overflow: hidden;
+        min-width: 0;
+      }
+
+      .swatch-chip {
+        height: 36px;
+        border-bottom: 1px solid hsl(var(--border));
+        forced-color-adjust: none;
+      }
+
+      .swatch-meta {
+        padding: 7px 9px 8px;
+      }
+
+      .swatch-name {
+        display: block;
+        font-size: var(--font-size-caption);
+        line-height: 1.35;
+        font-weight: 600;
+        color: hsl(var(--foreground));
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .swatch-val {
+        display: block;
+        margin-top: 2px;
+        font-family: var(--font-mono);
+        font-size: 11px;
+        line-height: 1.35;
+        color: hsl(var(--muted-foreground));
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .token-footnote {
+        margin: 10px 0 0;
+        font-size: var(--font-size-caption);
+        line-height: var(--line-height-caption);
+        color: hsl(var(--muted-foreground));
+      }
+
+      .token-footnote code {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        padding: 1px 4px;
+        border-radius: var(--radius-xs);
+        background: hsl(var(--muted));
+        color: hsl(var(--foreground));
+        overflow-wrap: anywhere;
+      }
+
+      /* Typography Scale */
+      .type-scale-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .type-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+        padding: 10px 14px;
+        background: hsl(var(--background));
+        border: 1px solid hsl(var(--border));
+        border-radius: var(--radius-md);
+      }
+
+      .type-sample {
+        min-width: 0;
+      }
+
+      .type-sample.is-title {
+        font-size: var(--font-size-title);
+        line-height: var(--line-height-title);
+        font-weight: 600;
+        color: hsl(var(--foreground));
+      }
+
+      .type-sample.is-body {
+        font-size: var(--font-size-body);
+        line-height: var(--line-height-body);
+        font-weight: 500;
+        color: hsl(var(--foreground));
+      }
+
+      .type-sample.is-caption {
+        font-size: var(--font-size-caption);
+        line-height: var(--line-height-caption);
+        font-weight: 400;
+        color: hsl(var(--muted-foreground));
+      }
+
+      .type-sample.is-micro {
+        font-size: var(--font-size-micro);
+        line-height: var(--line-height-micro);
+        font-weight: 600;
+        color: hsl(var(--muted-foreground));
+      }
+
+      .type-spec {
+        flex: none;
+        font-family: var(--font-mono);
+        font-size: var(--font-size-caption);
+        line-height: var(--line-height-caption);
+        color: hsl(var(--muted-foreground));
+        white-space: nowrap;
+      }
+
+      /* Breakpoints & Metrics Grid */
+      .metrics-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .metric-tile {
+        background: hsl(var(--background));
+        border: 1px solid hsl(var(--border));
+        border-radius: var(--radius-md);
+        padding: 12px 13px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .metric-label {
+        font-size: var(--font-size-caption);
+        line-height: 1.4;
+        color: hsl(var(--muted-foreground));
+      }
+
+      .metric-value {
+        font-family: var(--font-mono);
+        font-size: var(--font-size-body);
+        line-height: 1.4;
+        font-weight: 700;
+        color: hsl(var(--foreground));
+      }
+
+      .metric-desc {
+        margin: 0;
+        font-size: var(--font-size-caption);
+        line-height: 1.45;
+        color: hsl(var(--muted-foreground));
+      }
+
+      /* ==========================================================================
+         Section 2: Core Shared Component Patterns (2x2 Grid)
+         ========================================================================== */
+      .patterns-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      .pattern-card {
+        background: hsl(var(--background));
+        border: 1px solid hsl(var(--border));
+        border-radius: 10px;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        min-width: 0;
+      }
+
+      .pattern-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .pattern-title {
+        margin: 0;
+        font-size: var(--font-size-body);
+        line-height: var(--line-height-body);
+        font-weight: 600;
+        color: hsl(var(--foreground));
+      }
+
+      .pattern-chip {
+        flex: none;
+        padding: 2px 8px;
+        border-radius: var(--radius-xs);
+        background: hsl(var(--primary) / 0.1);
+        color: hsl(var(--primary));
+        font-size: var(--font-size-caption);
+        line-height: 1.35;
+        font-weight: 500;
+        white-space: nowrap;
+      }
+
+      .pattern-desc {
+        margin: auto 0 0;
+        font-size: var(--font-size-caption);
+        line-height: var(--line-height-caption);
+        color: hsl(var(--muted-foreground));
+      }
+
+      .specimen-box {
+        background: hsl(var(--card));
+        border: 1px solid hsl(var(--border));
+        border-radius: var(--radius-md);
+        padding: 10px 12px;
+        min-width: 0;
+      }
+
+      .specimen-split {
+        display: grid;
+        grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+        gap: 10px;
+        align-items: stretch;
+      }
+
+      .specimen-split > .specimen-box {
+        display: flex;
+        flex-direction: column;
+      }
+
+      .specimen-split .modal-footer-link,
+      .specimen-split .peer-footer-bar {
+        margin-top: auto;
+      }
+
+      /* Reusable UI Primitives inside Specimens */
+      .ui-icon {
+        width: 16px;
+        height: 16px;
+        flex: none;
+        display: inline-block;
+        color: hsl(var(--muted-foreground));
+      }
+
+      .ui-icon.is-sm {
+        width: 14px;
+        height: 14px;
+      }
+
+      .ui-icon.is-primary {
+        color: hsl(var(--primary));
+      }
+
+      .ui-icon.is-danger {
+        color: hsl(var(--destructive));
+      }
+
+      .unread-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: hsl(var(--new-message));
+        flex: none;
+      }
+
+      .status-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 7px;
+        border-radius: var(--radius-xs);
+        background: hsl(var(--muted));
+        color: hsl(var(--muted-foreground));
+        font-size: var(--font-size-caption);
+        line-height: 1.35;
+        font-weight: 400;
+        white-space: nowrap;
+      }
+
+      .status-badge.is-info {
+        background: hsl(var(--primary) / 0.1);
+        color: hsl(var(--primary));
+      }
+
+      .status-badge.is-success {
+        background: hsl(var(--success) / 0.14);
+        color: hsl(var(--success));
+      }
+
+      .status-badge.is-warning {
+        background: hsl(var(--warning) / 0.16);
+        color: hsl(var(--warning));
+      }
+
+      .live-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: var(--font-size-caption);
+        line-height: var(--line-height-caption);
+        white-space: nowrap;
+        flex: none;
+      }
+
+      .live-status.is-online {
+        color: hsl(var(--success));
+      }
+
+      .live-status.is-offline {
+        color: hsl(var(--muted-foreground));
+      }
+
+      .live-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex: none;
+      }
+
+      .live-dot.is-online {
+        background: hsl(var(--success));
+      }
+
+      .live-dot.is-offline {
+        border: 1.5px solid hsl(var(--muted-foreground) / 0.65);
+        background: transparent;
+      }
+
+      /* Specimen 1: PC Project Tabs + Overflow Menu */
+      .mock-topbar {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      .mock-logo-sm {
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        flex: none;
+      }
+
+      .mock-tab {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 32px;
+        padding: 0 10px;
+        border-radius: var(--radius-sm);
+        font-size: var(--font-size-body);
+        line-height: var(--line-height-body);
+        white-space: nowrap;
+      }
+
+      .mock-tab.is-active {
+        background: var(--selection-background);
+        color: hsl(var(--primary));
+        font-weight: 500;
+      }
+
+      .mock-tab.is-inactive {
+        background: hsl(var(--muted));
+        color: hsl(var(--muted-foreground));
+      }
+
+      .mock-icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: var(--radius-xs);
+        border: 1px solid hsl(var(--border));
+        background: hsl(var(--card));
+        color: hsl(var(--muted-foreground));
+        flex: none;
+      }
+
+      .mock-icon-btn.is-ghost {
+        border-color: transparent;
+        background: transparent;
+      }
+
+      .mock-menu-row {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 10px;
+      }
+
+      .mock-member-row {
+        flex: 1 1 200px;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 34px;
+        padding: 4px 10px;
+        border-radius: var(--radius-xs);
+        background: hsl(var(--foreground) / 0.05);
+        font-size: var(--font-size-body);
+        color: hsl(var(--foreground));
+      }
+
+      .mock-member-role {
+        margin-left: auto;
+        font-size: var(--font-size-caption);
+        color: hsl(var(--muted-foreground));
+      }
+
+      .mock-dropdown {
+        width: 148px;
+        flex: none;
+        padding: 4px;
+        border: 1px solid hsl(var(--border));
+        border-radius: var(--radius-md);
+        background: hsl(var(--card));
+        box-shadow: var(--shadow-md);
+      }
+
+      .mock-dropdown-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 30px;
+        padding: 0 8px;
+        border-radius: var(--radius-xs);
+        font-size: var(--font-size-caption);
+        color: hsl(var(--foreground));
+      }
+
+      .mock-dropdown-item.is-hover {
+        background: hsl(var(--foreground) / 0.06);
+      }
+
+      .mock-dropdown-item.is-danger {
+        color: hsl(var(--destructive));
+      }
+
+      /* Specimen 2: Peer Switcher Tree + Local Connection Address Modal */
+      .mock-panel-label {
+        font-size: var(--font-size-caption);
+        font-weight: 500;
+        color: hsl(var(--muted-foreground));
+        margin: 0 0 8px;
+      }
+
+      .peer-local-row {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .peer-local-main {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 32px;
+        padding: 0 8px;
+        border-radius: var(--radius-sm);
+        background: var(--selection-background);
+        color: hsl(var(--primary));
+        font-size: var(--font-size-body);
+        font-weight: 500;
+      }
+
+      .peer-sep {
+        height: 1px;
+        margin: 7px 0;
+        background: hsl(var(--border));
+      }
+
+      .device-tree-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 2px 6px 4px;
+        font-size: var(--font-size-body);
+        font-weight: 500;
+        color: hsl(var(--foreground));
+      }
+
+      .device-tree-branches {
+        margin-left: 14px;
+        padding-left: 12px;
+        border-left: 1px solid hsl(var(--border));
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .device-tree-row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-height: 28px;
+        font-size: var(--font-size-body);
+        color: hsl(var(--foreground));
+        min-width: 0;
+      }
+
+      .device-tree-addr {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .peer-footer-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px solid hsl(var(--border));
+        font-size: var(--font-size-caption);
+      }
+
+      .peer-footer-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        color: hsl(var(--muted-foreground));
+      }
+
+      .peer-footer-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 8px;
+        border-radius: var(--radius-xs);
+        border: 1px solid hsl(var(--border));
+        background: hsl(var(--muted));
+        color: hsl(var(--foreground));
+      }
+
+      .modal-head-mini {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+
+      .modal-title-mini {
+        font-size: var(--font-size-title);
+        font-weight: 600;
+        color: hsl(var(--foreground));
+      }
+
+      .modal-footer-link {
+        display: flex;
+        justify-content: flex-end;
+        margin-top: 10px;
+        padding-top: 8px;
+        border-top: 1px solid hsl(var(--border));
+        font-size: var(--font-size-caption);
+        color: hsl(var(--primary));
+      }
+
+      /* Specimen 3: Entity Card & Explicit Status / Confirm */
+      .mock-entity-card {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 12px;
+        border: 1px solid hsl(var(--primary) / 0.55);
+        border-radius: var(--radius-md);
+        background: var(--selection-background);
+      }
+
+      .mock-entity-meta {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .mock-entity-title-row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .mock-entity-name {
+        font-size: var(--font-size-body);
+        font-weight: 500;
+        color: hsl(var(--primary));
+      }
+
+      .mock-entity-sub {
+        font-size: var(--font-size-caption);
+        color: hsl(var(--muted-foreground));
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .status-bar-strip {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 10px;
+        padding: 8px 10px;
+        border: 1px solid hsl(var(--border));
+        border-radius: var(--radius-sm);
+        background: hsl(var(--card));
+      }
+
+      .confirm-strip {
+        margin-top: 10px;
+        padding: 10px 12px;
+        border: 1px solid hsl(var(--border));
+        border-radius: var(--radius-md);
+        background: hsl(var(--card));
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .confirm-text {
+        min-width: 0;
+      }
+
+      .confirm-title {
+        font-size: var(--font-size-body);
+        font-weight: 600;
+        color: hsl(var(--foreground));
+      }
+
+      .confirm-sub {
+        font-size: var(--font-size-caption);
+        color: hsl(var(--muted-foreground));
+      }
+
+      .confirm-actions {
+        display: flex;
+        gap: 8px;
+        flex: none;
+      }
+
+      .btn-mini {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: 30px;
+        padding: 0 12px;
+        border-radius: var(--radius-sm);
+        font-size: var(--font-size-caption);
+        font-weight: 500;
+        border: 1px solid hsl(var(--border));
+        background: hsl(var(--card));
+        color: hsl(var(--foreground));
+      }
+
+      .btn-mini.is-warning {
+        border-color: hsl(var(--warning) / 0.3);
+        background: hsl(var(--warning) / 0.1);
+        color: hsl(var(--warning));
+      }
+
+      /* Specimen 4: Mobile Header, 4-Tab Workspace, Secondary Bar */
+      .mock-mobile-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 12px;
+        border: 1px solid hsl(var(--border));
+        border-radius: var(--radius-md);
+        background: hsl(var(--card));
+      }
+
+      .mock-mobile-project {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: var(--font-size-body);
+        font-weight: 600;
+        color: hsl(var(--foreground));
+      }
+
+      .mock-mobile-tabs {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin-top: 8px;
+        padding: 4px 8px;
+        border: 1px solid hsl(var(--border));
+        border-radius: var(--radius-md);
+        background: hsl(var(--card));
+      }
+
+      .mock-ws-tab {
+        padding: 4px 10px;
+        border-radius: var(--radius-xs);
+        font-size: var(--font-size-caption);
+        color: hsl(var(--muted-foreground));
+      }
+
+      .mock-ws-tab.is-active {
+        background: var(--selection-background);
+        color: hsl(var(--primary));
+        font-weight: 500;
+      }
+
+      .mock-chip-strip {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+      }
+
+      .mock-agent-chip {
+        padding: 4px 10px;
+        border-radius: var(--radius-sm);
+        border: 1px solid hsl(var(--border));
+        background: hsl(var(--card));
+        font-size: var(--font-size-caption);
+        font-weight: 500;
+        color: hsl(var(--muted-foreground));
+      }
+
+      .mock-agent-chip.is-active {
+        background: hsl(var(--primary) / 0.1);
+        border-color: hsl(var(--primary) / 0.3);
+        color: hsl(var(--primary));
+      }
+
+      .mock-secondary-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-top: 8px;
+        padding: 7px 12px;
+        border: 1px solid hsl(var(--border));
+        border-radius: var(--radius-md);
+        background: hsl(var(--card));
+      }
+
+      .mock-back-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: var(--font-size-caption);
+        color: hsl(var(--muted-foreground));
+      }
+
+      /* ==========================================================================
+         Section 3: Cross-Platform IA Matrix (Responsive Table)
+         ========================================================================== */
+      .ia-table-wrapper {
+        overflow: auto;
+        max-inline-size: 100%;
+        container-type: inline-size;
+        border-radius: var(--radius-md);
+      }
+
+      .ia-table-wrapper:focus-visible {
+        outline: 2px solid hsl(var(--primary));
+        outline-offset: 2px;
+      }
+
+      .ia-table {
+        width: 100%;
+        border-collapse: separate;
+        border-spacing: 0;
+        table-layout: fixed;
+      }
+
+      .ia-table thead th {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+        padding: 11px 12px;
+        text-align: left;
+        background: hsl(var(--background));
+        color: hsl(var(--muted-foreground));
+        font-size: var(--font-size-caption);
+        line-height: 1.5;
+        font-weight: 600;
+        border-bottom: 1px solid hsl(var(--border));
+      }
+
+      .ia-table th:first-child {
+        width: 14%;
+      }
+
+      .ia-table th:nth-child(2),
+      .ia-table th:nth-child(3),
+      .ia-table th:nth-child(4),
+      .ia-table th:nth-child(5) {
+        width: 21.5%;
+      }
+
+      .ia-table tbody th,
+      .ia-table tbody td {
+        padding: 13px 12px;
+        vertical-align: top;
+        text-align: left;
+        font-size: var(--font-size-body);
+        line-height: var(--line-height-body);
+        color: hsl(var(--foreground));
+        border-bottom: 1px solid hsl(var(--border));
+        background: hsl(var(--card));
+      }
+
+      .ia-table tbody th {
+        font-weight: 600;
+      }
+
+      .ia-table tbody tr:last-child th,
+      .ia-table tbody tr:last-child td {
+        border-bottom: 0;
+      }
+
+      .ia-table code {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        padding: 0 4px;
+        border-radius: var(--radius-xs);
+        background: hsl(var(--muted));
+      }
+
+      @container (width < 760px) {
+        .ia-table,
+        .ia-table thead,
+        .ia-table tbody,
+        .ia-table tr,
+        .ia-table th,
+        .ia-table td {
+          display: block;
+          width: 100%;
+        }
+
+        .ia-table thead {
+          display: none;
+        }
+
+        .ia-table tbody tr {
+          margin-block-end: 12px;
+          border: 1px solid hsl(var(--border));
+          border-radius: var(--radius-md);
+          overflow: hidden;
+        }
+
+        .ia-table tbody th {
+          background: hsl(var(--background));
+          border-bottom: 1px solid hsl(var(--border));
+        }
+
+        .ia-table tbody td {
+          padding: 10px 12px;
+        }
+
+        .ia-table tbody td::before {
+          display: block;
+          margin-bottom: 4px;
+          font-size: var(--font-size-caption);
+          font-weight: 600;
+          color: hsl(var(--muted-foreground));
+        }
+
+        .ia-table tbody td:nth-child(2)::before {
+          content: "PC GUI（pywebview + 本机代理）";
+        }
+        .ia-table tbody td:nth-child(3)::before {
+          content: "PC Web（本地 / 远程 GATE·LAN）";
+        }
+        .ia-table tbody td:nth-child(4)::before {
+          content: "H5（移动浏览器 / PWA）";
+        }
+        .ia-table tbody td:nth-child(5)::before {
+          content: "Android（Capacitor V5 本地 Hub）";
+        }
+      }
+
+      /* Footer Reference */
+      .spec-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px 16px;
+        padding: 4px 6px;
+        font-size: var(--font-size-caption);
+        line-height: var(--line-height-caption);
+        color: hsl(var(--muted-foreground));
+        overflow-wrap: anywhere;
+      }
+
+      .spec-footer code {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        overflow-wrap: anywhere;
+      }
+
+      /* Responsive Breakpoints */
+      @media (max-width: 1120px) {
+        .two-col-grid,
+        .patterns-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      @media (max-width: 720px) {
+        body {
+          padding: 12px;
+        }
+
+        .sheet-card {
+          padding: 16px;
+        }
+
+        .swatch-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .metrics-grid,
+        .specimen-split {
+          grid-template-columns: 1fr;
+        }
+
+        .hero-identity {
+          align-items: flex-start;
+        }
+
+        .hero-title {
+          font-size: 17px;
+        }
+
+        .pattern-head {
+          flex-wrap: wrap;
+        }
+      }
+
+      @media (forced-colors: active) {
+        .sheet-card,
+        .theme-panel,
+        .swatch-card,
+        .type-row,
+        .metric-tile,
+        .pattern-card,
+        .specimen-box,
+        .mock-dropdown {
+          border-color: CanvasText;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="page-canvas">
+      <!-- ====================================================================
+           Hero Header
+           ==================================================================== -->
+      <header class="sheet-card hero-card">
+        <div class="hero-identity">
+          <svg
+            class="brand-emblem"
+            viewBox="0 0 64 64"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id="conflua-bg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#0a1f56" />
+                <stop offset="100%" stop-color="#050d26" />
+              </linearGradient>
+              <linearGradient id="conflua-bubble" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#00e5ff" />
+                <stop offset="100%" stop-color="#0077ff" />
+              </linearGradient>
+            </defs>
+            <rect width="64" height="64" rx="14" fill="url(#conflua-bg)" />
+            <path
+              d="M32.5 14h12.5c5.2 0 9.5 4.3 9.5 9.5v5.5c0 5.2-4.3 9.5-9.5 9.5h-1.8l1.2 4.8-5.4-4.8h-6.5c-5.2 0-9.5-4.3-9.5-9.5v-5.5c0-5.2 4.3-9.5 9.5-9.5z"
+              fill="url(#conflua-bubble)"
+            />
+            <path
+              d="M19 25.5h8.2c2.8 0 4.4 2.2 5.4 4.7 1.1 2.7 3.2 4.3 6 4.8 1.5.3 2.4 1.6 2.4 3.1v1.4c0 5-4.1 9-9 9h-6.2l-5.6 4.8 1.2-4.8H19c-5 0-9-4.1-9-9v-5c0-5 4.1-9 9-9z"
+              fill="#ffffff"
+            />
+          </svg>
+          <div class="hero-text">
+            <h1 class="hero-title">Conflua 跨端系统设计规范 &amp; 信息架构（Design System &amp; IA）</h1>
+            <p class="hero-subtitle">
+              覆盖 PC GUI · PC Web · H5 · Android 本地 Hub ｜ 保持「频道/成员 + 聊天室/任务 + 详情」大骨架不变
+            </p>
+          </div>
+        </div>
+        <div class="hero-badges">
+          <span class="pill-tag is-accent">Reka UI 2.11</span>
+          <span class="pill-tag is-accent">Tailwind CSS v4</span>
+          <span class="pill-tag is-accent">设备 / 多通道分层</span>
+          <span class="pill-tag is-neutral">2026-12-15 Synced</span>
+        </div>
+      </header>
+
+      <!-- ====================================================================
+           Section 1: Design Tokens
+           ==================================================================== -->
+      <section class="sheet-card" aria-labelledby="sec-tokens">
+        <div class="section-header">
+          <h2 id="sec-tokens" class="section-title">1. 语义色板、字阶与响应式断点（Design Tokens）</h2>
+          <p class="section-meta">
+            源定义：web/src/styles/tokens.css（style.css 引入）；Android 本地 Hub（mobile/hub/styles/tokens.css → mobile/www/index.html）1:1 对齐同套 HSL 色板
+          </p>
+        </div>
+
+        <div class="two-col-grid">
+          <!-- Light Palette -->
+          <div>
+            <p class="subsection-label">Light 浅色主题（默认设计基准）</p>
+            <div class="theme-panel is-light">
+              <div class="swatch-grid">
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(216 33% 97%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--background</span>
+                    <span class="swatch-val">216 33% 97%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(0 0% 100%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--card</span>
+                    <span class="swatch-val">0 0% 100%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(221.2 83.2% 53.3%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--primary</span>
+                    <span class="swatch-val">221.2 83.2% 53.3%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(222 47% 11%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--foreground</span>
+                    <span class="swatch-val">222 47% 11%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(210 40% 96.1%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--muted</span>
+                    <span class="swatch-val">210 40% 96.1%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(215.4 16.3% 46.9%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--muted-foreground</span>
+                    <span class="swatch-val">215.4 16.3% 46.9%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(214 25% 89%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--border</span>
+                    <span class="swatch-val">214 25% 89%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(214 25% 85%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--input</span>
+                    <span class="swatch-val">214 25% 85%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div
+                    class="swatch-chip"
+                    style="background: color-mix(in srgb, hsl(221.2 83.2% 53.3%) 12%, hsl(0 0% 100%))"
+                  ></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--selection-bg</span>
+                    <span class="swatch-val">primary 12% / card</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(158 35% 30%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--success</span>
+                    <span class="swatch-val">158 35% 30%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(32 90% 36%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--warning</span>
+                    <span class="swatch-val">32 90% 36%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(0 72.2% 50.6%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--destructive</span>
+                    <span class="swatch-val">0 72.2% 50.6%</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p class="token-footnote">
+              补充：浅色 <code>--new-message: 45 94% 38%</code>（未读圆点）、<code>--reference: 216 25% 98%</code>（消息引用块）。
+            </p>
+          </div>
+
+          <!-- Dark Palette -->
+          <div>
+            <p class="subsection-label">Dark 深色主题（含 Android 系统栏联动）</p>
+            <div class="theme-panel is-dark">
+              <div class="swatch-grid">
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(220 18% 7%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--background</span>
+                    <span class="swatch-val">220 18% 7%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(220 17% 11%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--card</span>
+                    <span class="swatch-val">220 17% 11%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(217.2 91.2% 59.8%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--primary</span>
+                    <span class="swatch-val">217.2 91.2% 59.8%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(210 40% 96%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--foreground</span>
+                    <span class="swatch-val">210 40% 96%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(220 14% 17%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--muted</span>
+                    <span class="swatch-val">220 14% 17%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(215 18% 68%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--muted-foreground</span>
+                    <span class="swatch-val">215 18% 68%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(220 13% 22%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--border</span>
+                    <span class="swatch-val">220 13% 22%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(220 13% 22%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--input</span>
+                    <span class="swatch-val">220 13% 22%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div
+                    class="swatch-chip"
+                    style="background: color-mix(in srgb, hsl(217.2 91.2% 59.8%) 20%, hsl(220 17% 11%))"
+                  ></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--selection-bg</span>
+                    <span class="swatch-val">primary 20% / card</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(158 45% 62%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--success</span>
+                    <span class="swatch-val">158 45% 62%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(43 96% 56%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--warning</span>
+                    <span class="swatch-val">43 96% 56%</span>
+                  </div>
+                </div>
+                <div class="swatch-card">
+                  <div class="swatch-chip" style="background: hsl(0 62.8% 50%)"></div>
+                  <div class="swatch-meta">
+                    <span class="swatch-name">--destructive</span>
+                    <span class="swatch-val">0 62.8% 50%</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p class="token-footnote">
+              补充：深色 <code>--new-message: var(--warning)</code>、<code>--reference: 220 14% 14%</code>；Android Hub 深色危险色略提亮至 <code>0 62.8% 54%</code>。
+            </p>
+          </div>
+        </div>
+
+        <div class="two-col-grid tokens-lower">
+          <!-- Typography Scale -->
+          <div>
+            <p class="subsection-label">四档语义字阶（Inter · Segoe UI · PingFang SC · Microsoft YaHei）</p>
+            <div class="type-scale-list">
+              <div class="type-row">
+                <span class="type-sample is-title">Title 标题 · 页面与弹窗主标题</span>
+                <span class="type-spec">16px / 1.5 / 600</span>
+              </div>
+              <div class="type-row">
+                <span class="type-sample is-body">Body 正文 · 导航、列表项、消息内容、连接地址</span>
+                <span class="type-spec">14px / 1.6 / 400–500</span>
+              </div>
+              <div class="type-row">
+                <span class="type-sample is-caption">Caption 辅助 · 在线状态、通道徽标、路径摘要、时间戳</span>
+                <span class="type-spec">12px / 1.5 / 400–500</span>
+              </div>
+              <div class="type-row">
+                <span class="type-sample is-micro">Micro 微标 · 分组计数角标、极小状态徽标</span>
+                <span class="type-spec">10px / 1.4 / 400–600</span>
+              </div>
+            </div>
+            <p class="token-footnote">
+              约束：正文与连接地址统一无衬线；仅任务 ID/代码用 <code>ui-monospace</code>、终端用 <code>Cascadia Mono</code>；配对码专阶 <code>--font-size-code: 28px</code>。
+            </p>
+          </div>
+
+          <!-- Responsive Breakpoints, Radius, Touch & Safe Area -->
+          <div>
+            <p class="subsection-label">响应式断点、圆角层级、触控热区与系统适配</p>
+            <div class="metrics-grid">
+              <div class="metric-tile">
+                <span class="metric-label">桌面宽屏</span>
+                <span class="metric-value">&gt; 1024px</span>
+                <p class="metric-desc">三栏工作区（含 40px 折叠 rail）+ 横向项目 Tab + ⌘K + 设置左栏</p>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">中屏 / 紧凑</span>
+                <span class="metric-value">721–1024px</span>
+                <p class="metric-desc">两栏工作区 + 右侧详情抽屉；PC 顶栏始终纯 Logo + 横滚 Tab</p>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">移动 H5 / App</span>
+                <span class="metric-value">&lt;= 720px</span>
+                <p class="metric-desc">单行顶栏（项目 ▾）+ 4 页签工作区 + Bottom Sheet + 安全区</p>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">圆角层级</span>
+                <span class="metric-value">12 / 8 / 6 / 4px</span>
+                <p class="metric-desc">弹窗 12 · 菜单/实体卡 8 · 控件 6 · 标签 4（圆点 50% / 开关 999px）</p>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">触控热区</span>
+                <span class="metric-value">34–38 / 40–44px</span>
+                <p class="metric-desc">桌面常规 34–38px（图标 28px）· 粗指针与移动端 36–44px</p>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">安全区与返回栈</span>
+                <span class="metric-value">EdgeToEdge</span>
+                <p class="metric-desc">env(safe-area-inset-*) + useBackHandler（LIFO 原生返回栈）</p>
+              </div>
+            </div>
+            <p class="token-footnote">
+              布局与层级：顶栏高 <code>--app-header-height: 55px</code>，阴影分 <code>--shadow-sm / md / lg</code> 与抽屉专影。
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           Section 2: Reka UI Core Shared Component Patterns
+           ==================================================================== -->
+      <section class="sheet-card" aria-labelledby="sec-patterns">
+        <div class="section-header">
+          <h2 id="sec-patterns" class="section-title">2. Reka UI 核心共享组件范式</h2>
+          <p class="section-meta">
+            围绕「横向项目 Tab 与 ... 菜单」「侧栏设备树与连接地址弹窗」「实体卡与显性状态」「移动端 4 页签与底部抽屉」沉淀统一语言
+          </p>
+        </div>
+
+        <div class="patterns-grid">
+          <!-- Pattern 1: Project Tabs + Unified Overflow Menu -->
+          <article class="pattern-card">
+            <div class="pattern-head">
+              <h3 class="pattern-title">PC 横向可拖拽项目 Tab + 全站 ... 溢出菜单</h3>
+              <span class="pattern-chip">VueDraggable + DropdownMenu</span>
+            </div>
+
+            <div class="specimen-box">
+              <div class="mock-topbar">
+                <svg class="mock-logo-sm" viewBox="0 0 64 64" aria-hidden="true">
+                  <rect width="64" height="64" rx="14" fill="#0a1f56" />
+                  <path
+                    d="M32.5 14h12.5c5.2 0 9.5 4.3 9.5 9.5v5.5c0 5.2-4.3 9.5-9.5 9.5h-1.8l1.2 4.8-5.4-4.8h-6.5c-5.2 0-9.5-4.3-9.5-9.5v-5.5c0-5.2 4.3-9.5 9.5-9.5z"
+                    fill="#1ea7ff"
+                  />
+                  <path
+                    d="M19 25.5h8.2c2.8 0 4.4 2.2 5.4 4.7 1.1 2.7 3.2 4.3 6 4.8 1.5.3 2.4 1.6 2.4 3.1v1.4c0 5-4.1 9-9 9h-6.2l-5.6 4.8 1.2-4.8H19c-5 0-9-4.1-9-9v-5c0-5 4.1-9 9-9z"
+                    fill="#ffffff"
+                  />
+                </svg>
+                <div class="mock-tab is-active">
+                  <span>Conflua</span>
+                  <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <circle cx="12" cy="12" r="1.2" />
+                    <circle cx="19" cy="12" r="1.2" />
+                    <circle cx="5" cy="12" r="1.2" />
+                  </svg>
+                </div>
+                <div class="mock-tab is-inactive">
+                  <span class="unread-dot" aria-hidden="true"></span>
+                  <span>conflua-docs</span>
+                </div>
+                <span class="mock-icon-btn" aria-hidden="true">
+                  <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                </span>
+              </div>
+
+              <div class="mock-menu-row">
+                <div class="mock-member-row">
+                  <span class="live-dot is-online" aria-hidden="true"></span>
+                  <span>后端开发</span>
+                  <span class="mock-member-role">点击节点直接展开菜单</span>
+                </div>
+                <div class="mock-dropdown" aria-label="成员操作菜单示例">
+                  <div class="mock-dropdown-item is-hover">
+                    <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                    </svg>
+                    <span>发消息</span>
+                  </div>
+                  <div class="mock-dropdown-item">
+                    <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path d="M18 6 6 18M6 6l12 12" />
+                    </svg>
+                    <span>关闭会话</span>
+                  </div>
+                  <div class="mock-dropdown-item is-danger">
+                    <svg class="ui-icon is-sm is-danger" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
+                    </svg>
+                    <span>移出频道</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <p class="pattern-desc">
+              PC 顶栏始终纯 Logo，横向 Tab 支持拖拽、滚轮横滑、Alt+←/→ 与 Cmd/Ctrl+K 总览检索；全站侧栏成员节点（桌面端点击直接展开）、详情面板头部、设备与授权管理统一收口为 ... 溢出菜单。
+            </p>
+          </article>
+
+          <!-- Pattern 2: Sidebar Peer Switcher Tree + Local Connection Address Modal -->
+          <article class="pattern-card">
+            <div class="pattern-head">
+              <h3 class="pattern-title">侧栏底部设备切换树 + 本机连接地址弹窗</h3>
+              <span class="pattern-chip">DropdownMenu + AppDialog</span>
+            </div>
+
+            <div class="specimen-split">
+              <!-- Left: Peer Switcher Menu -->
+              <div class="specimen-box">
+                <p class="mock-panel-label">左下角设备切换菜单（折叠为 40px rail）</p>
+                <div class="peer-local-row">
+                  <div class="peer-local-main">
+                    <svg class="ui-icon is-primary" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <rect x="2" y="3" width="20" height="14" rx="2" />
+                      <path d="M8 21h8M12 17v4" />
+                    </svg>
+                    <span class="device-tree-addr">wh-zl-wangm25</span>
+                  </div>
+                  <span class="mock-icon-btn is-ghost" title="本机连接地址" aria-hidden="true">
+                    <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M9 17H7A5 5 0 0 1 7 7h2M15 7h2a5 5 0 1 1 0 10h-2M8 12h8" />
+                    </svg>
+                  </span>
+                </div>
+                <div class="peer-sep"></div>
+                <div class="device-tree-head">
+                  <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <rect x="2" y="3" width="20" height="14" rx="2" />
+                    <path d="M8 21h8M12 17v4" />
+                  </svg>
+                  <span class="device-tree-addr">DESKTOP-5C03B03</span>
+                </div>
+                <div class="device-tree-branches">
+                  <div class="device-tree-row">
+                    <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <rect x="16" y="16" width="6" height="6" rx="1" />
+                      <rect x="2" y="16" width="6" height="6" rx="1" />
+                      <rect x="9" y="2" width="6" height="6" rx="1" />
+                      <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3M12 12V8" />
+                    </svg>
+                    <span class="device-tree-addr">10.126.126.1:9082</span>
+                    <span class="live-status is-online"><span class="live-dot is-online"></span>在线</span>
+                  </div>
+                  <div class="device-tree-row">
+                    <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <circle cx="12" cy="12" r="10" />
+                      <path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+                    </svg>
+                    <span class="device-tree-addr">conflua.preflite.cn</span>
+                    <span class="live-status is-online"><span class="live-dot is-online"></span>在线</span>
+                  </div>
+                </div>
+                <div class="peer-footer-bar">
+                  <span class="peer-footer-link">+ 添加设备</span>
+                  <span class="peer-footer-btn">管理</span>
+                </div>
+              </div>
+
+              <!-- Right: Local Connection Address Modal -->
+              <div class="specimen-box">
+                <div class="modal-head-mini">
+                  <span class="modal-title-mini">连接地址</span>
+                  <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M18 6 6 18M6 6l12 12" />
+                  </svg>
+                </div>
+                <div class="device-tree-head">
+                  <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <rect x="2" y="3" width="20" height="14" rx="2" />
+                    <path d="M8 21h8M12 17v4" />
+                  </svg>
+                  <span class="device-tree-addr">wh-zl-wangm25</span>
+                </div>
+                <div class="device-tree-branches">
+                  <div class="device-tree-row">
+                    <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <rect x="16" y="16" width="6" height="6" rx="1" />
+                      <rect x="2" y="16" width="6" height="6" rx="1" />
+                      <rect x="9" y="2" width="6" height="6" rx="1" />
+                      <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3M12 12V8" />
+                    </svg>
+                    <span class="device-tree-addr">http://10.126.126.2:9082</span>
+                    <span class="live-status is-online"><span class="live-dot is-online"></span>在线</span>
+                    <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <rect x="9" y="9" width="13" height="13" rx="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                  </div>
+                  <div class="device-tree-row">
+                    <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <circle cx="12" cy="12" r="10" />
+                      <path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+                    </svg>
+                    <span class="device-tree-addr">https://conflua.preflite.cn/remote/pair?device=...</span>
+                    <span class="live-status is-online"><span class="live-dot is-online"></span>在线</span>
+                    <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <rect x="9" y="9" width="13" height="13" rx="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                  </div>
+                </div>
+                <div class="modal-footer-link">连接设置</div>
+              </div>
+            </div>
+
+            <p class="pattern-desc">
+              桌面端设备切换器收口至左侧栏底部；远端设备按设备 ID 聚合 LAN/GATE 多通道并实时探测在线态；本机行右侧提供链接入口，同款设备树呈现 14px 非等宽截断地址、12px 在线状态与无框复制图标。
+            </p>
+          </article>
+
+          <!-- Pattern 3: Entity Card, Explicit Status & Destructive Confirm -->
+          <article class="pattern-card">
+            <div class="pattern-head">
+              <h3 class="pattern-title">实体卡片、显性在线状态与二次确认</h3>
+              <span class="pattern-chip">entity-card + AppDialog</span>
+            </div>
+
+            <div>
+              <div class="mock-entity-card">
+                <svg class="ui-icon is-primary" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <rect x="2" y="3" width="20" height="14" rx="2" />
+                  <path d="M8 21h8M12 17v4" />
+                </svg>
+                <div class="mock-entity-meta">
+                  <div class="mock-entity-title-row">
+                    <span class="mock-entity-name">DESKTOP-5C03B03</span>
+                    <span class="status-badge">局域网</span>
+                    <span class="status-badge">网关</span>
+                  </div>
+                  <span class="mock-entity-sub">10.126.126.1:9082 · conflua.preflite.cn</span>
+                </div>
+                <span class="live-status is-online"><span class="live-dot is-online"></span>在线</span>
+                <span class="mock-icon-btn is-ghost" aria-hidden="true">
+                  <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="1.2" />
+                    <circle cx="19" cy="12" r="1.2" />
+                    <circle cx="5" cy="12" r="1.2" />
+                  </svg>
+                </span>
+              </div>
+
+              <div class="status-bar-strip">
+                <span class="live-status is-online"><span class="live-dot is-online"></span>在线</span>
+                <span class="live-status is-offline"><span class="live-dot is-offline"></span>离线</span>
+                <span class="live-status is-offline">
+                  <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <path d="M21 12a9 9 0 1 1-6.2-8.56" />
+                  </svg>
+                  探测中
+                </span>
+                <span class="status-badge is-info">发现新版本</span>
+                <span class="status-badge is-warning">待审批</span>
+              </div>
+
+              <div class="confirm-strip">
+                <div class="confirm-text">
+                  <div class="confirm-title">撤销授权 DESKTOP-5C03B03</div>
+                  <div class="confirm-sub">将同时撤销该设备的局域网与网关通道授权。</div>
+                </div>
+                <div class="confirm-actions">
+                  <span class="btn-mini">取消</span>
+                  <span class="btn-mini is-warning">撤销</span>
+                </div>
+              </div>
+            </div>
+
+            <p class="pattern-desc">
+              跨端设备连接、授权管理与独立 /connections 统一采用 .entity-card；PC 端显性展示在线/离线文字与局域网/网关标签（探测态用转圈图标，移动端紧凑展示）；移除/撤销均经二次确认弹窗。
+            </p>
+          </article>
+
+          <!-- Pattern 4: Mobile Header, 4-Tab Workspace, Chips & Secondary Bar -->
+          <article class="pattern-card">
+            <div class="pattern-head">
+              <h3 class="pattern-title">移动端单行顶栏、4 页签工作区与二级页顶栏</h3>
+              <span class="pattern-chip">Tabs + AppSheet</span>
+            </div>
+
+            <div>
+              <div class="mock-mobile-bar">
+                <div class="mock-mobile-project">
+                  <span>Conflua</span>
+                  <span class="unread-dot" aria-hidden="true"></span>
+                  <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </div>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                  <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <rect x="2" y="3" width="20" height="14" rx="2" />
+                    <path d="M8 21h8M12 17v4" />
+                  </svg>
+                  <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <circle cx="12" cy="5" r="1.2" />
+                    <circle cx="12" cy="12" r="1.2" />
+                    <circle cx="12" cy="19" r="1.2" />
+                  </svg>
+                </div>
+              </div>
+
+              <div class="mock-mobile-tabs">
+                <span class="mock-ws-tab">频道</span>
+                <span class="mock-ws-tab">成员</span>
+                <span class="mock-ws-tab is-active">聊天室</span>
+                <span class="mock-ws-tab">任务</span>
+                <span style="margin-left: auto; display: inline-flex; gap: 6px;">
+                  <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8" />
+                    <path d="m21 21-4.3-4.3" />
+                  </svg>
+                  <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <path d="M15 3v18" />
+                  </svg>
+                </span>
+              </div>
+
+              <div class="mock-chip-strip">
+                <span class="mock-agent-chip is-active">Codex</span>
+                <span class="mock-agent-chip">Antigravity</span>
+                <span class="mock-agent-chip">Grok</span>
+                <span class="mock-agent-chip">Claude</span>
+              </div>
+
+              <div class="mock-secondary-bar">
+                <span style="font-size: var(--font-size-body); font-weight: 600;">设置</span>
+                <span class="mock-back-btn">
+                  <svg class="ui-icon is-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M19 12H5M12 19l-7-7 7-7" />
+                  </svg>
+                  返回
+                </span>
+              </div>
+            </div>
+
+            <p class="pattern-desc">
+              移动端移除左侧抽屉汉堡按钮，顶栏精简为「项目名 ▾ + 设备图标 + ⋮」，点击项目名呼出全宽 AppSheet 检索切换；频道与成员转为工作区 4 页签并配可折叠输入框；二级页顶栏统一左标题右「← 返回」。
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           Section 3: Cross-Platform IA & Capability Boundary Matrix
+           ==================================================================== -->
+      <section class="sheet-card" aria-labelledby="ia-matrix-heading">
+        <div class="section-header">
+          <h2 id="ia-matrix-heading" class="section-title">3. 四端信息架构（IA）与能力边界矩阵</h2>
+          <p class="section-meta">
+            统一术语：「项目（Room）」「网关（GATE）」「设备（Device）」「局域网（LAN）」· 模式：本机 / LAN / GATE
+          </p>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="ia-matrix-heading" class="ia-table-wrapper">
+          <table class="ia-table">
+            <thead>
+              <tr>
+                <th scope="col">维度</th>
+                <th scope="col">PC GUI（pywebview + 本机代理）</th>
+                <th scope="col">PC Web（本地 / 远程 GATE·LAN）</th>
+                <th scope="col">H5（移动浏览器 / PWA）</th>
+                <th scope="col">Android（Capacitor V5 本地 Hub）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">项目展示与切换</th>
+                <td>
+                  左上角纯 Logo + 横向可拖拽/滚轮横滚项目 Tab + 悬停 <code>...</code> 编辑删除 + 快捷新建 + <code>⌘K</code> 总览检索；支持本机原生目录选择与宿主机目录浏览。
+                </td>
+                <td>
+                  与 PC GUI 一致，支持横向滚轮与拖拽排序，焦点框不压字；保留 <code>⌘K</code> 弹层检索、中屏详情抽屉与宿主机目录浏览（原样展示宿主机路径）。
+                </td>
+                <td>
+                  单行顶栏「项目名 ▾ + 设备图标 + ⋮」+ 全宽 Bottom Sheet 检索/切换/新建管理；频道与成员上移至工作区 4 页签（频道/成员/聊天室/任务）+ 可折叠输入框。
+                </td>
+                <td>
+                  共享 H5 单行顶栏、4 页签工作区与 Bottom Sheet；接入 EdgeToEdge 安全区、暗色冷启动开屏、页面过渡幕布与 <code>useBackHandler</code> 原生 LIFO 返回栈。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">工作区与核心交互</th>
+                <td>
+                  三栏可折叠布局（40px rail）；点击侧栏成员节点直接展开操作菜单（支持关闭空闲会话、目录按序批量恢复成员）；消息搜索浮层与居中上下文跳转；图片灯箱与自动朗读。
+                </td>
+                <td>
+                  与 PC GUI 一致；全站统一 <code>...</code> 溢出菜单与右侧详情头部操作对齐；删除活跃频道可选关闭未引用会话；支持同工作目录跨频道原子迁移成员。
+                </td>
+                <td>
+                  触控优先 4 页签与底部抽屉；图片灯箱支持双指捏合与返回键关闭；点击时间线成员自动展开折叠输入框；支持客户端独立自动朗读与单条播报。
+                </td>
+                <td>
+                  内置原生 <code>TextToSpeech</code> 自动朗读；返回键按 LIFO 顺序依次收起灯箱、弹窗、抽屉、搜索框后再回退或双击退出；正式版与 Debug 版同机共存。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">连接展示与切换</th>
+                <td>
+                  左下角侧栏底部设备树切换（多通道聚合 + 实时探活）+ 本机右侧「连接地址」快捷弹窗；新状态默认开启局域网监听并自动选最高优先级活跃网卡（记住选卡与离线回退）；添加设备先探活、配对后落盘；支持跨通道无感换证；顶部配对提示去码可关、3 分钟过期。
+                </td>
+                <td>
+                  本地模式同 PC GUI；远程接入由独立 <code>/connections</code> 管理（设备聚合卡片 + 实时探活 + 仅授权后落盘）；配对页只读目标框，自动核验对端设备身份防 LAN IP 漂移误发凭据。
+                </td>
+                <td>
+                  冷启动品牌开屏就绪后恢复上次工作区（无设备或不可达落至 <code>/connections</code>）；顶栏右侧设备图标直达连接管理；添加前探活预检、按设备维度记住上次项目与频道。
+                </td>
+                <td>
+                  内置零网络 0ms 启动的唯一本地 Hub（<code>mobile/www/index.html</code>）；按设备聚合 LAN/GATE 多通道并行探活，按 <code>LAN(已授权)&gt;GATE(已授权)&gt;LAN&gt;GATE</code> 自动选路；Keystore 设备签名身份支持跨通道无感换证与 Origin Cookie 隔离。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">设置页与更新边界</th>
+                <td>
+                  单层左侧分组导航（常规[外观·语言·自动朗读·个人资料·关于] / 连接[局域网·网关·连接管理·授权管理，显式状态与 <code>...</code> 菜单] / Agents[共享缓存·按需加载]）；远端控制时打开设置仍定位并保存本机设置；「关于」内置更新日志弹窗、「发现新版本」标签与应用内自动更新。
+                </td>
+                <td>
+                  本地模式同 PC GUI；远程 Web 屏蔽被控端 <code>/preferences</code>，改用独立 <code>/client-settings</code> 客户端设置（本地持久化外观、语言、自动朗读、设备名与关于，与被控端隔离）。
+                </td>
+                <td>
+                  本地窄屏访问 <code>/preferences</code> 时保留左标题右「← 返回」顶栏与吸顶分节胶囊；移动端远程接入统一收敛至独立 <code>/client-settings</code>，跨网关生效且绝不写回被控端。
+                </td>
+                <td>
+                  点击设置直接叠起原生本地 Hub「客户端设置」（<code>openClientSettings</code>），管理外观、语言、自动朗读、默认设备名与 GitHub Release APK 校验更新及更新日志弹窗；实时回推底层 WebView 与系统栏，绝不写回被控端。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <footer class="spec-footer">
+        <span>
+          单一事实来源：<code>web/src/styles/{tokens,controls,overlays,entity-card}.css</code> ·
+          <code>mobile/hub/styles/tokens.css</code> · <code>docs/design/terminology.md</code>
+        </span>
+        <span>基线提交：<code>a2ae42d</code>（2026-12-15）</span>
+      </footer>
+    </main>
+  </body>
+</html>
