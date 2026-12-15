@@ -98,7 +98,12 @@ export function useResourceDelete(options: ResourceDeleteOptions) {
     channelDeletionPartial.value = undefined;
   }
 
-  async function deleteNode({ closeSession }: DeleteOptions): Promise<void> {
+  async function deleteNode({
+    closeSession,
+    removeWorktree,
+    deleteBranch,
+    forceDeleteBranch,
+  }: DeleteOptions): Promise<void> {
     if (
       saving.value ||
       deleteLocked.value ||
@@ -126,7 +131,12 @@ export function useResourceDelete(options: ResourceDeleteOptions) {
     deleteRecoverySessionId.value = undefined;
     try {
       if (target.kind === "channel") {
-        await channelsStore.remove(roomId, target.node.id, { closeSession });
+        await channelsStore.remove(roomId, target.node.id, {
+          closeSession,
+          ...(removeWorktree !== undefined ? { removeWorktree } : {}),
+          ...(deleteBranch !== undefined ? { deleteBranch } : {}),
+          ...(forceDeleteBranch !== undefined ? { forceDeleteBranch } : {}),
+        });
         delete roomsStore.snapshots[roomsStore.snapshotKey(roomId, target.node.id)];
         if (currentRoomId.value === roomId) {
           deleteTarget.value = undefined;

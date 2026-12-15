@@ -1,6 +1,7 @@
 export const WORKTREE_NAME_MAX_LENGTH = 48;
 
 const WORKTREE_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9_-]{0,46}[a-z0-9])?$/;
+const WORKTREE_BASE_BRANCH_FORBIDDEN_PATTERN = /[\s~^:?*[\\]/;
 const ASCII_TOKEN_PATTERN = /[a-z0-9]+/g;
 const WINDOWS_RESERVED_NAMES = new Set([
   "con",
@@ -41,6 +42,53 @@ export function deriveWorktreeSlug(channelName: string, now = new Date()): strin
   const month = String(now.getUTCMonth() + 1).padStart(2, "0");
   const day = String(now.getUTCDate()).padStart(2, "0");
   return `wt-${month}${day}-1`;
+}
+
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function validateWorktreeBaseBranch(value: string): string | undefined {
+  const normalized = value.trim();
+  if (!normalized) {
+    return undefined;
+  }
+  if (
+    hasControlCharacter(normalized) ||
+    WORKTREE_BASE_BRANCH_FORBIDDEN_PATTERN.test(normalized) ||
+    normalized.startsWith("-") ||
+    normalized === "@" ||
+    normalized.includes("..") ||
+    normalized.includes("@{") ||
+    normalized.includes("//") ||
+    normalized.startsWith("/") ||
+    normalized.endsWith("/") ||
+    normalized.endsWith(".")
+  ) {
+    return "validation.worktreeBaseBranch";
+  }
+  for (const segment of normalized.split("/")) {
+    if (!segment || segment.startsWith(".") || segment.endsWith(".") || segment.endsWith(".lock")) {
+      return "validation.worktreeBaseBranch";
+    }
+  }
+  return undefined;
+}
+
+export function previewWorktreeBranchName(
+  channelName: string,
+  worktreeName: string,
+  now = new Date(),
+): string {
+  const explicit = normalizeWorktreeNameInput(worktreeName);
+  const slug = explicit || deriveWorktreeSlug(channelName, now);
+  return `conflua/${slug}`;
 }
 
 export function previewSiblingWorktreePath(

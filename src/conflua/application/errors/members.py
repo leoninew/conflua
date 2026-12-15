@@ -1,3 +1,6 @@
+from dataclasses import dataclass
+from typing import Literal
+
 from conflua.application.dto.members import ChangedMember, SessionBinding
 from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
 from conflua.domain.rooms.models import AgentRuntime, Channel
@@ -170,11 +173,34 @@ class ChannelArchivePartialError(RuntimeError):
         self.code = "channel_archive_partial"
 
 
+type WorktreeCleanupStage = Literal["worktree", "branch"]
+
+
+@dataclass(frozen=True)
+class WorktreeCleanupFailure:
+    stage: WorktreeCleanupStage
+    code: str
+    message: str
+    path: str | None = None
+    branch: str | None = None
+
+
 class ChannelDeletionPartialError(RuntimeError):
-    def __init__(self, channel_id: str, failures: dict[str, SessionCloseFailure]) -> None:
-        super().__init__("频道已删除，但部分关联会话未能确认关闭")
+    def __init__(
+        self,
+        channel_id: str,
+        failures: dict[str, SessionCloseFailure],
+        *,
+        worktree_cleanup_failure: WorktreeCleanupFailure | None = None,
+    ) -> None:
+        if worktree_cleanup_failure is not None:
+            message = "频道已删除，但部分关联会话或 Worktree 资源未能完成清理"
+        else:
+            message = "频道已删除，但部分关联会话未能确认关闭"
+        super().__init__(message)
         self.channel_id = channel_id
         self.failures = failures
+        self.worktree_cleanup_failure = worktree_cleanup_failure
         self.code = "channel_delete_partial"
 
 

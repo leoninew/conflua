@@ -1,10 +1,16 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { effectScope, nextTick } from "vue";
 
 import { useChannelCreation } from "@/domains/channel/useChannelCreation";
 import { ApiClientError } from "@/services/api";
-import type { Channel } from "@/services/channelApi";
-import { createChannel, fetchChannel, issueChannelId } from "@/services/channelApi";
+import type { Channel, RoomWorktreeContext } from "@/services/channelApi";
+import {
+  createChannel,
+  fetchChannel,
+  fetchRoomWorktreeContext,
+  issueChannelId,
+} from "@/services/channelApi";
 
 const SOURCE_CHANNEL_ID = "0000000000123";
 const ISSUED_CHANNEL_ID = "0000000000124";
@@ -15,6 +21,7 @@ vi.mock("@/services/channelApi", () => ({
   deleteChannel: vi.fn(),
   fetchChannel: vi.fn(),
   fetchChannels: vi.fn(),
+  fetchRoomWorktreeContext: vi.fn(),
   issueChannelId: vi.fn(),
 }));
 
@@ -40,6 +47,15 @@ describe("channel creation", () => {
     vi.mocked(createChannel).mockImplementation(async (_room, request) =>
       channel(request.channelId, request.useWorktree),
     );
+    vi.mocked(fetchRoomWorktreeContext).mockResolvedValue({
+      isGitRepo: true,
+      isRepositoryRoot: true,
+      currentBranch: "develop",
+      headCommit: "8b5c02f123",
+      headShortCommit: "8b5c02f",
+      branches: ["develop", "master"],
+      errorCode: null,
+    });
   });
 
   it("issues the ID before creating once with that exact ID and no worktree by default", async () => {
@@ -185,5 +201,124 @@ describe("channel creation", () => {
     expect(issueChannelId).toHaveBeenCalledOnce();
     expect(createChannel).toHaveBeenCalledOnce();
     expect(saved.size).toBe(0);
+  });
+
+  it("lazy-loads worktree context only when enabled and fills default branch without overwriting user input", async () => {
+    let resolveContext!: (value: RoomWorktreeContext) => void;
+    vi.mocked(fetchRoomWorktreeContext).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveContext = resolve;
+        }),
+    );
+
+    const scope = effectScope();
+    try {
+      const creation = scope.run(() =>
+        useChannelCreation(
+          () => "room-1",
+          () => SOURCE_CHANNEL_ID,
+        ),
+      )!;
+      await nextTick();
+      expect(fetchRoomWorktreeContext).not.toHaveBeenCalled();
+
+      creation.useWorktree.value = true;
+      await nextTick();
+      expect(fetchRoomWorktreeContext).toHaveBeenCalledOnce();
+      expect(fetchRoomWorktreeContext).toHaveBeenCalledWith("room-1", expect.any(AbortSignal));
+      expect(creation.worktreeContextLoading.value).toBe(true);
+
+      // Simulate user editing baseBranch before lazy load resolves.
+      creation.baseBranch.value = " release/2.0 ";
+      expect(creation.baseBranchTouched.value).toBe(true);
+
+      resolveContext({
+        isGitRepo: true,
+        isRepositoryRoot: true,
+        currentBranch: "develop",
+        headCommit: "8b5c02f123",
+        headShortCommit: "8b5c02f",
+        branches: ["develop", "release/2.0"],
+        errorCode: null,
+      });
+      await Promise.resolve();
+      await nextTick();
+
+      expect(creation.worktreeContextLoading.value).toBe(false);
+      expect(creation.baseBranch.value).toBe(" release/2.0 ");
+
+      creation.name.value = "Release";
+      expect(await creation.submit()).toBe(true);
+      expect(createChannel).toHaveBeenLastCalledWith("room-1", {
+        name: "Release",
+        description: "",
+        channelId: ISSUED_CHANNEL_ID,
+        useWorktree: true,
+        baseBranch: "release/2.0",
+      });
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it("auto-fills detached HEAD short commit and preserves restored baseBranch on unknown draft without lazy overwrite", async () => {
+    const saved = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
+    };
+    vi.mocked(fetchRoomWorktreeContext).mockResolvedValueOnce({
+      isGitRepo: true,
+      isRepositoryRoot: true,
+      currentBranch: null,
+      headCommit: "8b5c02f123456",
+      headShortCommit: "8b5c02f",
+      branches: ["develop", "master"],
+      errorCode: null,
+    });
+    vi.mocked(createChannel).mockRejectedValueOnce(new Error("timeout"));
+
+    const scope = effectScope();
+    try {
+      const first = scope.run(() =>
+        useChannelCreation(
+          () => "room-1",
+          () => SOURCE_CHANNEL_ID,
+          storage,
+        ),
+      )!;
+      first.useWorktree.value = true;
+      await nextTick();
+      await Promise.resolve();
+      await nextTick();
+
+      expect(first.baseBranch.value).toBe("8b5c02f");
+      expect(first.baseBranchTouched.value).toBe(false);
+
+      first.name.value = "Hotfix";
+      first.baseBranch.value = "origin/release";
+      expect(await first.submit()).toBe(false);
+      expect(first.step.value).toBe("unknown");
+
+      vi.mocked(fetchRoomWorktreeContext).mockClear();
+      const restored = scope.run(() =>
+        useChannelCreation(
+          () => "room-1",
+          () => SOURCE_CHANNEL_ID,
+          storage,
+        ),
+      )!;
+      await nextTick();
+      await Promise.resolve();
+
+      expect(restored.step.value).toBe("unknown");
+      expect(restored.useWorktree.value).toBe(true);
+      expect(restored.baseBranch.value).toBe("origin/release");
+      expect(fetchRoomWorktreeContext).not.toHaveBeenCalled();
+    } finally {
+      scope.stop();
+    }
   });
 });

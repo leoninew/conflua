@@ -34,6 +34,7 @@ export type Channel = {
   status: ChannelStatus;
   workspaceKind: ChannelWorkspaceKind;
   branch?: string | null;
+  baseBranch?: string | null;
   baseCommit?: string | null;
   createdAt: string | null;
   archivedAt?: string | null;
@@ -45,6 +46,56 @@ export type CreateChannel = {
   channelId: string;
   useWorktree: boolean;
   worktreeName?: string;
+  baseBranch?: string;
+};
+
+export type WorktreeContextErrorCode =
+  "worktree_git_unavailable" | "worktree_repository_root_required" | "worktree_git_failed";
+
+export type RoomWorktreeContext = {
+  isGitRepo: boolean;
+  isRepositoryRoot: boolean;
+  currentBranch: string | null;
+  headCommit: string | null;
+  headShortCommit: string | null;
+  branches: string[];
+  errorCode: WorktreeContextErrorCode | null;
+};
+
+export type WorktreeBlockReason =
+  | "worktree_dirty"
+  | "worktree_identity_mismatch"
+  | "worktree_git_unavailable"
+  | "worktree_git_failed";
+
+export type WorktreeBranchBlockReason =
+  | "worktree_branch_missing"
+  | "worktree_branch_switched"
+  | "worktree_branch_in_use"
+  | "worktree_git_unavailable"
+  | "worktree_git_failed";
+
+export type WorktreeRemovalPreview = {
+  channelId: string;
+  workingPath: string;
+  branch: string | null;
+  baseBranch: string | null;
+  baseCommit: string | null;
+  directoryExists: boolean;
+  isValidWorktree: boolean;
+  isDirty: boolean;
+  uncommittedChangesCount: number;
+  currentBranch: string | null;
+  branchMatchesChannel: boolean;
+  branchExists: boolean;
+  branchCheckedOutElsewhere: boolean;
+  unmergedCommitCount: number;
+  isBranchMergedOrUnchanged: boolean;
+  canRemoveWorktree: boolean;
+  worktreeBlockReason: WorktreeBlockReason | null;
+  canDeleteBranch: boolean;
+  requiresForceDeleteBranch: boolean;
+  branchBlockReason: WorktreeBranchBlockReason | null;
 };
 
 export type UpdateChannel = Pick<Channel, "name" | "description">;
@@ -135,8 +186,33 @@ export async function fetchChannel(
   return data;
 }
 
+export async function fetchRoomWorktreeContext(
+  roomId: string,
+  signal?: AbortSignal,
+): Promise<RoomWorktreeContext> {
+  const { data } = await apiClient.get<RoomWorktreeContext>(
+    `/api/room/${encodeURIComponent(roomId)}/worktree-context`,
+    { signal },
+  );
+  return data;
+}
+
+export async function fetchWorktreeRemovalPreview(
+  channelId: string,
+  signal?: AbortSignal,
+): Promise<WorktreeRemovalPreview> {
+  const { data } = await apiClient.get<WorktreeRemovalPreview>(
+    `${channelPath(channelId)}/worktree-removal-preview`,
+    { signal },
+  );
+  return data;
+}
+
 export type DeleteChannelOptions = {
   closeSession?: boolean;
+  removeWorktree?: boolean;
+  deleteBranch?: boolean;
+  forceDeleteBranch?: boolean;
 };
 
 export async function deleteChannel(
@@ -145,9 +221,17 @@ export async function deleteChannel(
   options: DeleteChannelOptions = {},
 ): Promise<void> {
   const closeSession = options.closeSession ?? true;
+  const removeWorktree = options.removeWorktree ?? false;
   await apiClient.delete(channelPath(channelId), {
-    params: { close_session: closeSession },
-    ...(closeSession ? { timeout: HTTP_TIMEOUT_MS.batchRuntime } : {}),
+    params: {
+      close_session: closeSession,
+      ...(options.removeWorktree !== undefined ? { remove_worktree: options.removeWorktree } : {}),
+      ...(options.deleteBranch !== undefined ? { delete_branch: options.deleteBranch } : {}),
+      ...(options.forceDeleteBranch !== undefined
+        ? { force_delete_branch: options.forceDeleteBranch }
+        : {}),
+    },
+    ...(closeSession || removeWorktree ? { timeout: HTTP_TIMEOUT_MS.batchRuntime } : {}),
   });
 }
 

@@ -3,18 +3,24 @@ import { effectScope } from "vue";
 
 import {
   buildDeleteOptions,
+  canRemoveWorktreeFromPreview,
+  defaultBranchDeleteState,
   isDeleteConfirmBlocked,
   isDeleteDialogLocked,
+  resolveChannelDeleteDetailKey,
   resolveDeleteConfirmLabelKey,
+  resolveWorktreeBlockReasonKey,
+  resolveWorktreeBranchBlockReasonKey,
+  resolveWorktreeCleanupFailureKey,
   useRoomDeletion,
 } from "@/domains/room/roomDeleteDialog";
 import type { DeleteTarget } from "@/domains/room/roomDeleteDialog";
 import { ApiClientError } from "@/services/api";
-import type { Channel } from "@/services/channelApi";
+import type { Channel, WorktreeRemovalPreview } from "@/services/channelApi";
 
 import { roomFixture } from "../../fixtures/room";
 
-function channelFixture(): Channel {
+function channelFixture(overrides: Partial<Channel> = {}): Channel {
   return {
     id: "channel-api",
     roomId: "room-1",
@@ -25,6 +31,35 @@ function channelFixture(): Channel {
     status: "active",
     workspaceKind: "existing",
     createdAt: null,
+    ...overrides,
+  };
+}
+
+function worktreePreviewFixture(
+  overrides: Partial<WorktreeRemovalPreview> = {},
+): WorktreeRemovalPreview {
+  return {
+    channelId: "channel-wt",
+    workingPath: "D:/project-ai-mcp",
+    branch: "conflua/ai-mcp",
+    baseBranch: "develop",
+    baseCommit: "8b5c02f123",
+    directoryExists: true,
+    isValidWorktree: true,
+    isDirty: false,
+    uncommittedChangesCount: 0,
+    currentBranch: "conflua/ai-mcp",
+    branchMatchesChannel: true,
+    branchExists: true,
+    branchCheckedOutElsewhere: false,
+    unmergedCommitCount: 0,
+    isBranchMergedOrUnchanged: true,
+    canRemoveWorktree: true,
+    worktreeBlockReason: null,
+    canDeleteBranch: true,
+    requiresForceDeleteBranch: false,
+    branchBlockReason: null,
+    ...overrides,
   };
 }
 
@@ -182,5 +217,199 @@ describe("RoomDeleteDialog logic", () => {
     } finally {
       scope.stop();
     }
+  });
+
+  it("handles strategy-3 worktree channel deletion options, defaults, guards, and reason keys", () => {
+    const activeWorktreeTarget: DeleteTarget = {
+      kind: "channel",
+      node: channelFixture({
+        id: "channel-wt",
+        workspaceKind: "worktree",
+        workingPath: "D:/project-ai-mcp",
+        branch: "conflua/ai-mcp",
+        baseBranch: "develop",
+      }),
+    };
+    const archivedWorktreeTarget: DeleteTarget = {
+      kind: "channel",
+      node: channelFixture({
+        id: "channel-wt-arch",
+        status: "archived",
+        workspaceKind: "worktree",
+        workingPath: "D:/project-old",
+        branch: "conflua/old",
+      }),
+    };
+
+    // Default unchecked removeWorktree keeps deleteBranch/forceDeleteBranch false.
+    expect(
+      buildDeleteOptions(activeWorktreeTarget, null, true, {
+        removeWorktree: false,
+        deleteBranch: true,
+        forceDeleteBranch: true,
+      }),
+    ).toEqual({
+      closeSession: true,
+      removeWorktree: false,
+      deleteBranch: false,
+      forceDeleteBranch: false,
+    });
+
+    // Checking removeWorktree on active channel forces closeSession=true even if unchecked.
+    expect(
+      buildDeleteOptions(activeWorktreeTarget, null, false, {
+        removeWorktree: true,
+        deleteBranch: true,
+        forceDeleteBranch: false,
+      }),
+    ).toEqual({
+      closeSession: true,
+      removeWorktree: true,
+      deleteBranch: true,
+      forceDeleteBranch: false,
+    });
+
+    // Explicit force delete requires deleteBranch=true.
+    expect(
+      buildDeleteOptions(activeWorktreeTarget, null, true, {
+        removeWorktree: true,
+        deleteBranch: true,
+        forceDeleteBranch: true,
+      }),
+    ).toEqual({
+      closeSession: true,
+      removeWorktree: true,
+      deleteBranch: true,
+      forceDeleteBranch: true,
+    });
+    expect(
+      buildDeleteOptions(activeWorktreeTarget, null, true, {
+        removeWorktree: true,
+        deleteBranch: false,
+        forceDeleteBranch: true,
+      }),
+    ).toEqual({
+      closeSession: true,
+      removeWorktree: true,
+      deleteBranch: false,
+      forceDeleteBranch: false,
+    });
+
+    // Archived worktree channel keeps closeSession=false even when removing worktree.
+    expect(
+      buildDeleteOptions(archivedWorktreeTarget, null, true, {
+        removeWorktree: true,
+        deleteBranch: true,
+        forceDeleteBranch: false,
+      }),
+    ).toEqual({
+      closeSession: false,
+      removeWorktree: true,
+      deleteBranch: true,
+      forceDeleteBranch: false,
+    });
+
+    // Branch deletion defaults by merge state.
+    const cleanMerged = worktreePreviewFixture();
+    const unmerged = worktreePreviewFixture({
+      isBranchMergedOrUnchanged: false,
+      unmergedCommitCount: 3,
+      requiresForceDeleteBranch: true,
+    });
+    const switched = worktreePreviewFixture({
+      branchMatchesChannel: false,
+      currentBranch: "feature/manual",
+      canDeleteBranch: false,
+      branchBlockReason: "worktree_branch_switched",
+    });
+    const dirty = worktreePreviewFixture({
+      isDirty: true,
+      uncommittedChangesCount: 2,
+      canRemoveWorktree: false,
+      worktreeBlockReason: "worktree_dirty",
+    });
+
+    expect(defaultBranchDeleteState(cleanMerged)).toEqual({
+      deleteBranch: true,
+      forceDeleteBranch: false,
+    });
+    expect(defaultBranchDeleteState(unmerged)).toEqual({
+      deleteBranch: false,
+      forceDeleteBranch: false,
+    });
+    expect(defaultBranchDeleteState(switched)).toEqual({
+      deleteBranch: false,
+      forceDeleteBranch: false,
+    });
+
+    expect(canRemoveWorktreeFromPreview(cleanMerged, false, undefined)).toBe(true);
+    expect(canRemoveWorktreeFromPreview(dirty, false, undefined)).toBe(false);
+    expect(canRemoveWorktreeFromPreview(cleanMerged, true, undefined)).toBe(false);
+    expect(
+      canRemoveWorktreeFromPreview(cleanMerged, false, { key: "errors.worktreePreviewLoad" }),
+    ).toBe(false);
+
+    // Channel-only delete stays unblocked even when worktree is dirty.
+    expect(
+      isDeleteConfirmBlocked({
+        target: activeWorktreeTarget,
+        confirmContents: false,
+        sessionId: null,
+        closeSession: true,
+        checking: false,
+        blockingBindings: [],
+        removeWorktree: false,
+        worktreePreview: dirty,
+      }),
+    ).toBe(false);
+
+    // Confirm is blocked if removeWorktree is true while preview disallows it.
+    expect(
+      isDeleteConfirmBlocked({
+        target: activeWorktreeTarget,
+        confirmContents: false,
+        sessionId: null,
+        closeSession: true,
+        checking: false,
+        blockingBindings: [],
+        removeWorktree: true,
+        worktreePreview: dirty,
+      }),
+    ).toBe(true);
+
+    // Detail copy switches away from "unaffected working directory" when removing worktree.
+    expect(resolveChannelDeleteDetailKey({ archived: false, removeWorktree: false })).toBe(
+      "forms.removeActiveChannel",
+    );
+    expect(resolveChannelDeleteDetailKey({ archived: false, removeWorktree: true })).toBe(
+      "forms.removeActiveChannelWithWorktree",
+    );
+    expect(resolveChannelDeleteDetailKey({ archived: true, removeWorktree: false })).toBe(
+      "forms.removeChannel",
+    );
+    expect(resolveChannelDeleteDetailKey({ archived: true, removeWorktree: true })).toBe(
+      "forms.removeArchivedChannelWithWorktree",
+    );
+
+    // Block and cleanup failure keys map cleanly with safe fallbacks.
+    expect(resolveWorktreeBlockReasonKey("worktree_dirty")).toBe("errors.worktree_dirty");
+    expect(resolveWorktreeBlockReasonKey("worktree_identity_mismatch")).toBe(
+      "errors.worktree_identity_mismatch",
+    );
+    expect(resolveWorktreeBranchBlockReasonKey("worktree_branch_switched")).toBe(
+      "channel.worktreeBranchSwitchedBlocked",
+    );
+    expect(resolveWorktreeBranchBlockReasonKey("worktree_branch_in_use")).toBe(
+      "channel.worktreeBranchInUseBlocked",
+    );
+    expect(resolveWorktreeCleanupFailureKey("worktree_remove_failed")).toBe(
+      "errors.worktree_remove_failed",
+    );
+    expect(resolveWorktreeCleanupFailureKey("worktree_branch_delete_failed")).toBe(
+      "errors.worktree_branch_delete_failed",
+    );
+    expect(resolveWorktreeCleanupFailureKey("unknown_internal_code")).toBe(
+      "errors.worktree_git_failed",
+    );
   });
 });

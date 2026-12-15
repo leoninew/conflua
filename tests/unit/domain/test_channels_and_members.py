@@ -89,10 +89,27 @@ def test_channel_lifecycle_domain_invariants() -> None:
         working_path="d:/worktrees/ch-wt",
         use_worktree=True,
         branch="conflua/room-1/ch-wt",
+        base_branch="develop",
         base_commit="abc123",
         created_at=NOW,
     )
     assert created.workspace_kind == "worktree" and created.branch == "conflua/room-1/ch-wt"
+    assert created.base_branch == "develop"
+    assert created.model_dump(mode="json", by_alias=True)["baseBranch"] == "develop"
+
+    plain = new_channel(
+        _room(),
+        channel_id="ch-plain",
+        name="Plain",
+        description="",
+        working_path="d:/project",
+        use_worktree=False,
+        branch=None,
+        base_commit=None,
+        created_at=NOW,
+    )
+    assert plain.base_branch is None
+    assert plain.model_dump(mode="json", by_alias=True)["baseBranch"] is None
 
 
 def test_unarchive_channel_and_active_guard_domain_invariants() -> None:

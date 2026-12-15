@@ -178,6 +178,14 @@ class _RoomsChannelsPreferencesMixin:
         """List the available chatrooms."""
         return self.request("GET", "/api/room")
 
+    def room_worktree_context(self, room_id: str) -> ApiResult:
+        """Inspect Git repository status, current branch, and candidate base branches for a room."""
+        return self.request(
+            "GET",
+            f"{_room_path(room_id)}/worktree-context",
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
+        )
+
     def channel_list(
         self,
         room_id: str,
@@ -206,6 +214,14 @@ class _RoomsChannelsPreferencesMixin:
         """Look up a channel without sending another create request."""
         return self.request("GET", f"/api/channel/{_segment(channel_id)}")
 
+    def channel_worktree_removal_preview(self, channel_id: str) -> ApiResult:
+        """Inspect worktree directory state, checked-out branch, and merge state before delete."""
+        return self.request(
+            "GET",
+            f"/api/channel/{_segment(channel_id)}/worktree-removal-preview",
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
+        )
+
     def channel_create(
         self,
         room_id: str,
@@ -214,14 +230,16 @@ class _RoomsChannelsPreferencesMixin:
         description: str = "",
         channel_id: str | None = None,
         worktree_name: str | None = None,
+        base_branch: str | None = None,
     ) -> ApiResult:
-        """Create a channel, optionally with a sibling worktree from current HEAD.
+        """Create a channel, optionally with a sibling worktree from a base branch or HEAD.
 
         Automatically issues a channel ID when omitted; if the outcome is unknown, look up the
         returned error.channelId with channel_get instead of creating again. Worktree channels use
         a sibling directory (<parent>/<repo>-<slug>, branch conflua/<slug>) with optional English
-        worktree_name: add members with member_add(kind="new") instead of existing sessions
-        from another directory.
+        worktree_name and optional base_branch (defaults to the room repo's current HEAD; missing
+        refs fail with worktree_base_branch_not_found instead of falling back): add members with
+        member_add(kind="new") instead of existing sessions from another directory.
         """
         path = f"{_room_path(room_id)}/channel"
         resolved_id = channel_id
@@ -242,6 +260,8 @@ class _RoomsChannelsPreferencesMixin:
         }
         if worktree_name is not None:
             body["worktreeName"] = worktree_name
+        if base_branch is not None:
+            body["baseBranch"] = base_branch
         try:
             return self.request(
                 "POST",
@@ -289,19 +309,39 @@ class _RoomsChannelsPreferencesMixin:
             body={"name": name, "description": description},
         )
 
-    def channel_delete(self, channel_id: str, close_session: bool = True) -> ApiResult:
+    def channel_delete(
+        self,
+        channel_id: str,
+        close_session: bool = True,
+        remove_worktree: bool = False,
+        delete_branch: bool = False,
+        force_delete_branch: bool = False,
+    ) -> ApiResult:
         """Delete a non-default channel and close unreferenced sessions by default.
 
-        Set close_session=false to preserve bound sessions.
-        On channel_delete_partial, the channel was deleted. Use sessionCloseFailures to recover
-        each session separately, and check unknown outcomes with session_get.
+        Set close_session=false to preserve bound sessions. For worktree channels, pass
+        remove_worktree=true to remove a clean linked worktree directory (dirty worktrees are
+        rejected), delete_branch=true to delete a merged/unchanged branch, and
+        force_delete_branch=true only with explicit confirmation for unmerged branches.
+        On channel_delete_partial, the channel was deleted. Do not delete again: inspect
+        sessionCloseFailures (check unknown outcomes with session_get) and worktreeCleanupFailure
+        (stage, code, path, branch) to recover manually.
         """
+        params: dict[str, str] = {}
+        if not close_session:
+            params["close_session"] = "false"
+        if remove_worktree:
+            params["remove_worktree"] = "true"
+        if delete_branch:
+            params["delete_branch"] = "true"
+        if force_delete_branch:
+            params["force_delete_branch"] = "true"
         return self.request(
             "DELETE",
             f"/api/channel/{_segment(channel_id)}",
-            params={"close_session": "false"} if not close_session else None,
+            params=params or None,
             timeout_profile=HttpTimeoutProfile.BATCH_RUNTIME
-            if close_session
+            if (close_session or remove_worktree)
             else HttpTimeoutProfile.FAST,
         )
 

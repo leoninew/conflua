@@ -39,11 +39,11 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 - **禁止**在未加入 `NEW_CH` 时直接向 `NEW_CH` 调用 `message_publish` / `task_create`（会报 `session_not_joined`）。
 
 正确步骤（注意区分新频道 `NEW_CH` 与当前原频道 `OLD_CH`）：
-1. 调 `channel_create(room_id=ROOM, name=NAME, use_worktree=True, worktree_name=SLUG)`（或按需 `use_worktree=False`）建频道；启用 worktree 时 `worktree_name` 推荐传可读英文短名（如 `ai-mcp`），会在主仓同级目录创建 `<parent>/<repo>-<slug>` 与分支 `conflua/<slug>`（不传时自动推导短名）。记下 `NEW_CH`、分支与 `workingPath`。
+1. 调 `channel_create(room_id=ROOM, name=NAME, use_worktree=True, worktree_name=SLUG, base_branch=BASE)`（或按需 `use_worktree=False`）建频道；可先调 `room_worktree_context(room_id=ROOM)` 查主仓当前分支与可选基准分支。启用 worktree 时 `worktree_name` 推荐传可读英文短名（如 `ai-mcp`），会在主仓同级目录创建 `<parent>/<repo>-<slug>` 与分支 `conflua/<slug>`（不传时自动推导短名）；`base_branch` 留空沿用主仓当前 `HEAD` 并自动记录分支名，传入不存在引用直接报 `worktree_base_branch_not_found` 而绝不静默回退 `HEAD`。记下 `NEW_CH`、分支、`baseBranch` 与 `workingPath`。
 2. 跨频道调 `member_add(channel_id=NEW_CH, name=NAME, session={"kind": "new", "model": MODEL, "runtime": RUNTIME, ...})` 在新目录创建主责/执行成员（先查 `session_models`；用户未指定运行时或模型时先确认；`kind` 必须是 `"new"`）。
 3. 回到**当前原频道 `OLD_CH`**，调 `message_publish(channel_id=OLD_CH, ...)` 向 `用户` 汇报新频道名/ID/分支/`workingPath` 与已建成员，并附一段**可直接复制粘贴的交接提示词**（写清任务目标、文档与基线路径、约束和检查项），请用户切到 `NEW_CH` 粘贴并 `@` 新成员启动。
 
-- **Worktree 目录约定**：无论通过 Conflua 建频道还是手工建独立 worktree，均统一建在主仓同级目录 `<parent>/<repo>-<slug>`（不建在用户目录或仓库内部子目录）；不建频道时也可用本机 CLI `conflua worktree create <slug> [--repo PATH] [--branch NAME]`（非强制；从已有 linked worktree 执行时，仍以主仓库名建同级 `<parent>/<repo>-<slug>`，起始提交取当前 checkout 的 `HEAD`）。
+- **Worktree 目录约定**：无论通过 Conflua 建频道还是手工建独立 worktree，均统一建在主仓同级目录 `<parent>/<repo>-<slug>`（不建在用户目录或仓库内部子目录）；不建频道时也可用本机 CLI `conflua worktree create <slug> [--repo PATH] [--branch NAME] [--base-branch REF]`（非强制；从已有 linked worktree 执行时，仍以主仓库名建同级 `<parent>/<repo>-<slug>`，默认起始提交取当前 checkout 的 `HEAD`，传 `--base-branch` 时严格解析并记录 `baseBranch`）。
 
 ## 管理成员与智能体会话
 
@@ -60,14 +60,14 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 | 改资料 / 分组 / 迁移频道 / 会话名 | `member_update(channel_id=CH, member_id=M, name=..., group_id=..., clear_group=..., target_channel_id=..., session_name=...)` | `conflua member update M --channel-id CH [--name ...] [--group-id ...\|--ungroup] [--target-channel-id CH2]` / `conflua session rename S --name NAME` |
 | 中断 / 恢复 / 换模型 | `member_interrupt` / `member_resume` / `member_model` / `member_model_update` | `conflua member interrupt/resume/model/model-update M --channel-id CH ...` |
 | 移除成员 / 关闭孤儿会话 | `member_remove(channel_id=CH, member_id=M, close_session=True\|False)` / `session_close(session_id)` | `conflua member delete M --channel-id CH` / `conflua session close S` |
-| 本机工具（不连服务） | `codex_queue_list(session_id)` | `conflua codex models/session/queue`、`conflua agy models/session`、`conflua worktree create <slug> [--repo PATH]` |
+| 本机工具（不连服务） | `codex_queue_list(session_id)` | `conflua codex models/session/queue`、`conflua agy models/session`、`conflua worktree create <slug> [--repo PATH] [--base-branch REF]` |
 
 - 成员名去首尾空白后须为 1–80 字符且不含空白字符；改绑先 `member_unbind` 再 `member_bind`（新绑定失败不会恢复旧绑定）；仅 Codex 支持 `session_name` 改名，其余运行时只读。跨频道迁移传 `target_channel_id`（仅限同聊天室同 `workingPath` 活跃非归档频道，不关闭原会话，不能与非空 `group_id` 同传，迁出后自动移出原分组并在目标频道生成新 `memberId`；目标频道存在同名或同会话成员时拒绝）。
 - `member_resume` 恢复原绑定会话（对 `offline` 的托管会话有效，在线/忙碌时直接返回）；`member_interrupt` 仅中断当前轮次；`member_model_update` 仅影响后续轮次。
 - **部分失败与未知结果统一规则**：
   - `member_add_failed` 且 `outcome: partial`：会话已建、成员回滚，改用返回的 `sessionId` 走 `kind="existing"` 补绑，勿重复建会话。
   - `member_update_partial`：成员资料变更或跨频道迁移已保存（见 `error.details.member`），按 `error.details.sessionRenameError` 单独处理改名。
-  - `member_remove`、`member_group_delete`、`channel_archive`、`room_delete` 默认 `close_session=True`（关闭无其他活跃绑定的会话，均保留历史；传 `close_session=False` 保留会话）。返回 `outcome: partial`（`member_group_removal_partial` / `channel_archive_partial` / `room_delete_partial`）时主体删除/归档已完成，**勿重复删除**，仅按 `error.sessionClose` 或 `sessionCloseFailures` 排查（`unknown` 先用 `session_get` 核对）。
+  - `member_remove`、`member_group_delete`、`channel_archive`、`channel_delete`、`room_delete` 默认 `close_session=True`（关闭无其他活跃绑定的会话，均保留历史；传 `close_session=False` 保留会话）。返回 `outcome: partial`（`member_group_removal_partial` / `channel_archive_partial` / `channel_delete_partial` / `room_delete_partial`）时主体删除/归档已完成，**勿重复删除**，仅按 `error.sessionClose`、`sessionCloseFailures`（`unknown` 先用 `session_get` 核对）及 `worktreeCleanupFailure`（含 `stage`、`code`、`path`、`branch`，如关会话失败跳过清理 `worktree_cleanup_skipped_session_open`、移除目录/删分支失败或超时 `worktree_operation_uncertain`）人工核对并清理残留目录或分支。
   - 写操作结果未知时勿盲目重试，先用 `channel_get`、`session_get`、`member_tree` 或 `message_publication_get` 核对。
 
 ## 管理全局偏好、分组与能力目录
@@ -86,14 +86,14 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 
 | 协作动作 | MCP | CLI |
 | --- | --- | --- |
-| 聊天室增改查删 | `room_list/create/update` / `room_delete(room_id, close_session=...)` | `conflua room list/create/update/delete` |
-| 频道生命周期 | `channel_list(room_id, status=active\|archived\|all, keyword, limit)` / `channel_get/create/update/delete/clear` / `channel_archive/unarchive` | `conflua channel list/get/create/update/delete/clear/archive/unarchive` |
+| 聊天室增改查删 | `room_list/create/update` / `room_worktree_context(room_id)` / `room_delete(room_id, close_session=...)` | `conflua room list/create/update/delete` / `conflua room worktree-context ROOM` |
+| 频道生命周期 | `channel_list(room_id, status=active\|archived\|all, keyword, limit)` / `channel_get/create/update/clear` / `channel_worktree_removal_preview(channel_id)` / `channel_delete(..., remove_worktree=..., delete_branch=..., force_delete_branch=...)` / `channel_archive/unarchive` | `conflua channel list/get/create [--base-branch]/update/worktree-preview/delete [--remove-worktree --delete-branch --force-delete-branch]/clear/archive/unarchive` |
 | 上下文与消息 | `member_catalog` / `member_context(message_id\|message_seq\|keyword\|before_seq\|after_seq, limit)` / `message_list` / `message_get` | `conflua member catalog/context` / `conflua message list/get/updates` |
 | 发布 / 找回 / 传图 | `message_publish(..., capabilities=...)` / `message_publication_get` / `image_upload(file_path, channel_id)` | `conflua message publish [--mention/--group/--skill/--mcp-server]` / `image upload` |
 | 投递队列 | `queue_list` / `queue_clear(clear_codex=...)` / `queue_delete(message_id\|message_seq)` | `conflua queue list/clear [--clear-codex]/delete` |
 | 频道任务 | `task_list` / `task_get` / `task_create` / `task_update` / `task_delete` | `conflua task list/get/create/update/delete/clear` |
 
-- **归档与恢复**：`channel_archive` 只归档非默认频道，归档后只读但仍可读历史消息和任务；`channel_unarchive` 可传 `name` 避开重名（worktree 目录缺失时禁止恢复，且不自动复活旧会话）。
+- **归档、恢复与 Worktree 删除清理**：`channel_archive` 只归档非默认频道，归档后只读但仍可读历史消息和任务；`channel_unarchive` 可传 `name` 避开重名（worktree 目录缺失时禁止恢复，且不自动复活旧会话）。删除 worktree 频道需一并清理目录/分支时，先调 `channel_worktree_removal_preview(channel_id)` 检查脏状态与分支合并状态；脏工作区一律拦截不提供强删，未合并分支仅在用户明确二次确认后传 `force_delete_branch=True`。
 - **发布与投递规则**：
   - 每次新发布生成唯一 `publication_id`，显式传 `mentioned_member_ids` 和/或 `mentioned_group_ids`（展开去重排除自己后至少 1 位接收人；回复人类请 `@` `用户`）。引用（`reply_to_message_seq` / `reply_to_message_id`）不继承接收人；可传 `capabilities=[{"type": "skill"|"mcp_server", "id": ID, "name": NAME}]`。
   - 仅 `kind=agent` 成员进入投递队列（Codex 走共享 daemon，Antigravity/Grok/Claude 走托管进程，Grok 与 Claude 忙时在 Conflua 等待空闲）。`queued`/`received`/空队列均不证明任务完成；历史投递从 `message_get` 的 `deliveries` 读取。

@@ -220,6 +220,11 @@ def test_check_database_revision_postgresql_ignores_extension_objects() -> None:
     with pytest.raises(RuntimeError, match=migrations.POSTGRESQL_MIGRATION_HEAD):
         migrations.check_database_revision(connection, for_migration=False)
 
+    revisions[:] = ["postgresql_task_timing_20261203"]
+    migrations.check_database_revision(connection, for_migration=True)
+    with pytest.raises(RuntimeError, match=migrations.POSTGRESQL_MIGRATION_HEAD):
+        migrations.check_database_revision(connection, for_migration=False)
+
     revisions[:] = [migrations.POSTGRESQL_MIGRATION_HEAD]
     migrations.check_database_revision(connection, for_migration=False)
 

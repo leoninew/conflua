@@ -219,6 +219,8 @@ export default {
     statusHint: "Detail",
     description: "Description",
     workingPath: "Working directory",
+    branch: "Branch",
+    baseBranch: "Base branch",
     joinedChannels: "Joined channels",
     currentChannel: "Current",
     noJoinedChannels: "No active channels",
@@ -399,11 +401,57 @@ export default {
     description: "Channel description",
     clearName: "Clear channel name",
     worktreeOption: "Create Git worktree",
+    worktreeBaseBranch: "Base branch",
+    worktreeBaseBranchPlaceholder: "e.g. develop or origin/main (uses current HEAD if blank)",
+    clearWorktreeBaseBranch: "Clear base branch",
+    worktreeContextLoading: "Loading Git branches from the project root...",
+    worktreeContextNotRepoRoot:
+      "The project workspace is not a Git repository root; branch suggestions are unavailable.",
+    worktreeContextGitUnavailable:
+      "Git is unavailable right now. Enter a base branch manually or leave blank to use HEAD.",
+    worktreeContextGitFailed:
+      "Could not read Git status from the project root. Enter a base branch manually or leave blank to use HEAD.",
+    worktreeContextLoadFailed:
+      "Could not load branch suggestions. Enter a base branch manually or leave blank to use HEAD.",
+    worktreeContextDetachedHead:
+      "The repository root is on a detached HEAD ({commit}). Keep it or enter a branch name.",
     worktreeName: "Worktree slug",
     worktreeNamePlaceholder: "e.g. ai-mcp (auto-generated if blank)",
     clearWorktreeName: "Clear worktree slug",
     worktreePreview: "Target path: {path}",
     worktreeEstimatedPreview: "Estimated path: {path}",
+    worktreeBranchPreview: "New branch: {branch}",
+    worktreeBaseBranchPreview: "Base branch: {baseBranch}",
+    worktreePreviewLoading: "Checking Git worktree status...",
+    worktreeDirectoryAlreadyMissing:
+      "The worktree directory is already missing. Removing it will prune stale Git worktree metadata.",
+    worktreeDirtyWarning: "The working directory has {count} uncommitted or untracked change(s).",
+    worktreeBranchSwitchedNotice:
+      "This directory currently has “{current}” checked out instead of “{expected}”; the branch will not be deleted automatically.",
+    worktreeBranchInUseNotice:
+      "This channel branch is checked out in another worktree and cannot be deleted.",
+    worktreeUnmergedCommitsNotice: "This channel branch has {count} unmerged commit(s).",
+    worktreeBranchMergedNotice:
+      "This channel branch is merged or has no new commits and can be safely deleted.",
+    worktreeDetachedHead: "detached HEAD",
+    removeWorktreeOption: "Also remove Git worktree directory",
+    removeWorktreeLocksCloseSession:
+      "Linked sessions must be closed before removing the worktree directory.",
+    worktreeRemoveDisabledPreviewFailed:
+      "Preview failed; worktree removal is disabled (you can still delete the channel only).",
+    worktreeBranchAlreadyMissing: "The linked Git branch no longer exists.",
+    deleteWorktreeBranchOption: "Also delete branch {branch}",
+    worktreeUnmergedBranchHint:
+      "Branch {branch} has {count} unmerged commit(s) and is kept by default to avoid losing work.",
+    forceDeleteWorktreeBranchOption: "Force delete unmerged branch {branch} (cannot be undone)",
+    worktreeBranchSwitchedBlocked:
+      "The directory is checked out to “{current}” instead of “{branch}”; branch deletion is disabled to protect external work.",
+    worktreeBranchInUseBlocked:
+      "Branch “{branch}” is checked out in another worktree and cannot be deleted.",
+    worktreeCleanupDirFailedTitle: "Worktree directory cleanup incomplete",
+    worktreeCleanupBranchFailedTitle: "Git branch deletion incomplete",
+    worktreeCleanupPath: "Path: {path}",
+    worktreeCleanupBranch: "Branch: {branch}",
     createAction: "Create channel",
     creating: "Creating...",
     unknownHint: "The creation result is unconfirmed.",
@@ -471,6 +519,10 @@ export default {
       "This removes the channel from the list. Existing messages and delivery records remain; its working directory is unaffected.",
     removeChannel:
       "This removes the channel from the list. Existing messages and delivery records remain; its working directory and linked sessions are unaffected.",
+    removeActiveChannelWithWorktree:
+      "This removes the channel from the list. Existing messages and delivery records remain; linked sessions will close and the Git worktree directory will be removed.",
+    removeArchivedChannelWithWorktree:
+      "This removes the channel from the list. Existing messages and delivery records remain; the Git worktree directory will be removed while linked sessions are unaffected.",
     removeGroupConfirm:
       "“{name}” and all its subgroups and members will be deleted. Their sessions will close unless still bound to other members.",
     confirmGroupContents: "I confirm deletion of this group and its contents",
@@ -544,6 +596,8 @@ export default {
     worktreeName:
       "Use 1-48 ASCII letters, numbers, hyphens, or underscores, starting and ending with a letter or number.",
     worktreeNameReserved: "Cannot use a Windows reserved device name (such as CON, NUL, AUX, PRN).",
+    worktreeBaseBranch:
+      "Invalid Git branch or reference name (cannot start with -, or contain spaces, .., {'@{'}, or special characters).",
     recipients: "Choose at least one member or group.",
   },
   notice: {
@@ -699,9 +753,12 @@ export default {
     channel_archive_partial:
       "Channel archived. Some linked sessions were not closed or their status is unconfirmed.",
     channel_delete_partial:
-      "Channel deleted. Some linked sessions were not closed or their status is unconfirmed.",
+      "Channel deleted, but some linked sessions or worktree resources could not be cleaned up.",
     room_delete_partial:
       "Room deleted. Some linked sessions were not closed or their status is unconfirmed.",
+    channel_not_worktree: "This channel is not a Git worktree channel.",
+    worktreePreviewLoad:
+      "Could not inspect worktree status. Try again or delete the channel without removing the worktree.",
     worktree_git_failed: "Git operation failed. Check the repository.",
     worktree_git_unavailable: "Unable to complete the Git operation.",
     worktree_path_exists: "The worktree directory already exists.",
@@ -710,13 +767,37 @@ export default {
     worktree_name_invalid:
       "Invalid worktree slug. Use ASCII letters, numbers, hyphens, or underscores.",
     worktree_name_requires_worktree: "Worktree slug can only be set when creating a worktree.",
+    worktree_base_branch_requires_worktree: "Base branch can only be set when creating a worktree.",
+    worktree_base_branch_invalid: "Invalid Git base branch or reference name.",
+    worktree_base_branch_not_found:
+      "The specified base branch or commit reference was not found. Check and try again.",
     worktree_parent_required:
       "Cannot create a sibling worktree when the repository is at the filesystem root.",
     worktree_branch_invalid: "Invalid Git branch name for the worktree.",
     worktree_operation_uncertain:
-      "Worktree creation timed out and its state is uncertain. Check Git and the channel before retrying.",
+      "Worktree operation timed out and its state is uncertain. Check Git and the channel before retrying.",
     worktree_identity_mismatch:
       "Worktree verification did not match. Check Git and the channel before retrying.",
+    worktree_dirty:
+      "The working directory has uncommitted or untracked changes and cannot be removed automatically.",
+    worktree_branch_missing: "The linked Git branch no longer exists.",
+    worktree_branch_switched:
+      "The worktree is checked out to a different branch; automatic branch deletion was refused.",
+    worktree_branch_in_use: "The branch is checked out in another worktree and cannot be deleted.",
+    worktree_branch_unmerged:
+      "The branch has unmerged commits. Explicitly confirm force deletion or keep the branch.",
+    worktree_force_delete_requires_delete_branch:
+      "Force deleting a branch also requires enabling branch deletion.",
+    worktree_delete_branch_requires_remove_worktree:
+      "Deleting the branch requires also removing the worktree directory.",
+    worktree_remove_requires_close_session:
+      "Linked sessions must be closed before removing the worktree directory.",
+    worktree_cleanup_skipped_session_open:
+      "Worktree and branch cleanup were skipped because linked sessions could not all be closed.",
+    worktree_remove_failed:
+      "Could not remove the worktree directory (it may be in use by another process). Inspect and clean it up manually.",
+    worktree_branch_delete_failed:
+      "The worktree directory was removed, but deleting the Git branch failed. Inspect it manually.",
     member_not_found: "Member not found.",
     member_group_not_found: "The group is unavailable in this channel. Choose another group.",
     member_migrate_group_forbidden: "Cannot assign a group while migrating a member.",

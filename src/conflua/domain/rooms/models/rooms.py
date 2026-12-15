@@ -33,6 +33,7 @@ class Channel(RoomModel):
     status: ChannelStatus = "active"
     workspace_kind: Literal["existing", "worktree"] = "existing"
     branch: str | None = None
+    base_branch: str | None = None
     base_commit: str | None = None
     created_at: datetime | None = None
     archived_at: datetime | None = None

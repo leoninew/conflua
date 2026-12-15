@@ -58,6 +58,11 @@ def channel_list(
     default=None,
     help="启用 --worktree 时可选的英文短名（生成同级目录 <repo>-<name> 与分支 conflua/<name>）",
 )
+@click.option(
+    "--base-branch",
+    default=None,
+    help="启用 --worktree 时可选的基准分支或 Git 引用（默认取房间主目录当前 HEAD）",
+)
 @click.pass_obj
 def channel_create(
     client: ConfluaClient,
@@ -66,8 +71,16 @@ def channel_create(
     description: str,
     worktree: bool,
     worktree_name: str | None,
+    base_branch: str | None,
 ) -> ApiResult:
-    return client.channel_create(room_id, name, worktree, description, worktree_name=worktree_name)
+    return client.channel_create(
+        room_id,
+        name,
+        worktree,
+        description,
+        worktree_name=worktree_name,
+        base_branch=base_branch,
+    )
 
 
 @channel_commands.command("get", help="读取频道信息")
@@ -75,6 +88,15 @@ def channel_create(
 @click.pass_obj
 def channel_get(client: ConfluaClient, channel_id: str) -> ApiResult:
     return client.channel_get(channel_id)
+
+
+@channel_commands.command(
+    "worktree-preview", help="只读预检 worktree 频道的目录、脏状态与分支合并情况"
+)
+@click.argument("channel_id")
+@click.pass_obj
+def channel_worktree_preview(client: ConfluaClient, channel_id: str) -> ApiResult:
+    return client.channel_worktree_removal_preview(channel_id)
 
 
 @channel_commands.command("archive", help="归档非默认频道")
@@ -120,9 +142,40 @@ def channel_update(
     show_default=True,
     help="删除活跃频道时是否关闭不再有其他活跃频道绑定的会话",
 )
+@click.option(
+    "--remove-worktree/--no-remove-worktree",
+    default=False,
+    show_default=True,
+    help="删除 worktree 频道时同时移除干净的 Git worktree 目录",
+)
+@click.option(
+    "--delete-branch/--no-delete-branch",
+    default=False,
+    show_default=True,
+    help="移除 worktree 目录后同时删除已合并或无新提交的关联分支",
+)
+@click.option(
+    "--force-delete-branch",
+    is_flag=True,
+    default=False,
+    help="与 --delete-branch 配合，强制删除包含未合并提交的关联分支（不可恢复）",
+)
 @click.pass_obj
-def channel_delete(client: ConfluaClient, channel_id: str, close_session: bool) -> ApiResult:
-    return client.channel_delete(channel_id, close_session=close_session)
+def channel_delete(
+    client: ConfluaClient,
+    channel_id: str,
+    close_session: bool,
+    remove_worktree: bool,
+    delete_branch: bool,
+    force_delete_branch: bool,
+) -> ApiResult:
+    return client.channel_delete(
+        channel_id,
+        close_session=close_session,
+        remove_worktree=remove_worktree,
+        delete_branch=delete_branch,
+        force_delete_branch=force_delete_branch,
+    )
 
 
 @channel_commands.command("snapshot", help="读取指定频道的资源快照和消息页")

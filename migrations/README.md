@@ -17,7 +17,7 @@ $env:CONFLUA_PROFILE = 'dev'
 uv run --locked python -m conflua.migrate
 ```
 
-默认数据库为 `sqlite+pysqlite:///./data/conflua.db`（对应工作目录下的 `data/conflua.db`）。服务启动和显式迁移都可将空库，以及处于 `relax_session_runtime_20261129` 或 `sqlite_channel_tasks_20261202` 的数据库升级到 `sqlite_task_timing_20261203`。升级前备份。不要用 `alembic stamp` 绕过版本检查。
+默认数据库为 `sqlite+pysqlite:///./data/conflua.db`（对应工作目录下的 `data/conflua.db`）。服务启动和显式迁移都可将空库，以及处于 `relax_session_runtime_20261129`、`sqlite_channel_tasks_20261202` 或 `sqlite_task_timing_20261203` 的数据库升级到 `sqlite_channel_base_branch_20261215`。升级前备份。不要用 `alembic stamp` 绕过版本检查。
 
 ## PostgreSQL 服务端
 
@@ -36,9 +36,9 @@ uv run --locked python -m conflua.migrate
 
 ## 已有数据库升级
 
-PostgreSQL 支持从 `postgresql_baseline_20261201` 或 `postgresql_tasks_20261202` 升级到 `postgresql_task_timing_20261203`。迁移保留已有业务数据。若需回滚，停服并恢复迁移前备份。
+PostgreSQL 支持从 `postgresql_baseline_20261201`、`postgresql_tasks_20261202` 或 `postgresql_task_timing_20261203` 升级到 `postgresql_channel_base_branch_20261215`。迁移保留已有业务数据。若需回滚，停服并恢复迁移前备份。
 
-两条迁移链均在 `0002_channel_tasks` 创建 `tasks` 与 `task_dependencies`，随后在 `0003_task_timing` 为 `tasks` 增加可空列 `started_at` 和 `finished_at`。已有任务的这两列初始为空。
+两条迁移链均在 `0002_channel_tasks` 创建 `tasks` 与 `task_dependencies`，在 `0003_task_timing` 为 `tasks` 增加可空列 `started_at` 和 `finished_at`（已有任务这两列初始为空），随后在 `0004_channel_base_branch` 为 `channels` 增加可空列 `base_branch`（已有记录与普通频道初始为空）。
 
 对于早于上述基线的 SQLite：
 

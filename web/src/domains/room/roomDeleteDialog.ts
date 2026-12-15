@@ -1,6 +1,7 @@
 import { ref } from "vue";
 
 import type { MessageDescriptor } from "@/i18n";
+import en from "@/i18n/en";
 import { ApiClientError, describeApiError } from "@/services/api";
 import type {
   ChannelDeletionPartial,
@@ -8,7 +9,12 @@ import type {
   RoomDeletionPartial,
   SessionBinding,
 } from "@/services/api";
-import type { Channel } from "@/services/channelApi";
+import type {
+  Channel,
+  WorktreeBlockReason,
+  WorktreeBranchBlockReason,
+  WorktreeRemovalPreview,
+} from "@/services/channelApi";
 import type { DeleteRoomOptions, Member, MemberGroup, Room } from "@/services/roomApi";
 
 export type DeleteTarget =
@@ -17,7 +23,95 @@ export type DeleteTarget =
   | { kind: "member"; node: Member }
   | { kind: "group"; node: MemberGroup };
 
-export type DeleteOptions = { closeSession: boolean };
+export type DeleteOptions = {
+  closeSession: boolean;
+  removeWorktree?: boolean;
+  deleteBranch?: boolean;
+  forceDeleteBranch?: boolean;
+};
+
+export type WorktreeDeleteSelection = {
+  removeWorktree: boolean;
+  deleteBranch: boolean;
+  forceDeleteBranch: boolean;
+};
+
+export function canRemoveWorktreeFromPreview(
+  preview: WorktreeRemovalPreview | undefined,
+  loading: boolean,
+  error: MessageDescriptor | undefined,
+): boolean {
+  return !loading && !error && Boolean(preview?.canRemoveWorktree);
+}
+
+export function defaultBranchDeleteState(preview: WorktreeRemovalPreview | undefined): {
+  deleteBranch: boolean;
+  forceDeleteBranch: boolean;
+} {
+  if (
+    !preview ||
+    !preview.branchExists ||
+    !preview.canDeleteBranch ||
+    preview.requiresForceDeleteBranch
+  ) {
+    return { deleteBranch: false, forceDeleteBranch: false };
+  }
+  return { deleteBranch: true, forceDeleteBranch: false };
+}
+
+export function resolveChannelDeleteDetailKey(params: {
+  archived: boolean;
+  removeWorktree: boolean;
+}):
+  | "forms.removeActiveChannel"
+  | "forms.removeChannel"
+  | "forms.removeActiveChannelWithWorktree"
+  | "forms.removeArchivedChannelWithWorktree" {
+  if (params.removeWorktree) {
+    return params.archived
+      ? "forms.removeArchivedChannelWithWorktree"
+      : "forms.removeActiveChannelWithWorktree";
+  }
+  return params.archived ? "forms.removeChannel" : "forms.removeActiveChannel";
+}
+
+export function resolveWorktreeBlockReasonKey(
+  reason: WorktreeBlockReason | null | undefined,
+): string {
+  switch (reason) {
+    case "worktree_dirty":
+      return "errors.worktree_dirty";
+    case "worktree_identity_mismatch":
+      return "errors.worktree_identity_mismatch";
+    case "worktree_git_unavailable":
+      return "errors.worktree_git_unavailable";
+    case "worktree_git_failed":
+    default:
+      return "errors.worktree_git_failed";
+  }
+}
+
+export function resolveWorktreeBranchBlockReasonKey(
+  reason: WorktreeBranchBlockReason | null | undefined,
+): string {
+  switch (reason) {
+    case "worktree_branch_missing":
+      return "channel.worktreeBranchAlreadyMissing";
+    case "worktree_branch_switched":
+      return "channel.worktreeBranchSwitchedBlocked";
+    case "worktree_branch_in_use":
+      return "channel.worktreeBranchInUseBlocked";
+    case "worktree_git_unavailable":
+      return "errors.worktree_git_unavailable";
+    case "worktree_git_failed":
+    default:
+      return "errors.worktree_git_failed";
+  }
+}
+
+export function resolveWorktreeCleanupFailureKey(code: string): string {
+  return Object.hasOwn(en.errors, code) ? `errors.${code}` : "errors.worktree_git_failed";
+}
 
 export function isDeleteDialogLocked(params: {
   locked?: boolean;
@@ -46,12 +140,27 @@ export function isDeleteConfirmBlocked(params: {
   checking: boolean;
   checkError?: MessageDescriptor;
   blockingBindings: SessionBinding[];
+  removeWorktree?: boolean;
+  worktreePreviewLoading?: boolean;
+  worktreePreviewError?: MessageDescriptor;
+  worktreePreview?: WorktreeRemovalPreview;
 }): boolean {
   if (isDeleteDialogLocked(params)) {
     return true;
   }
   if (params.target?.kind === "group") {
     return Boolean(params.groupHasContents) && !params.confirmContents;
+  }
+  if (
+    params.target?.kind === "channel" &&
+    params.target.node.workspaceKind === "worktree" &&
+    params.removeWorktree
+  ) {
+    return !canRemoveWorktreeFromPreview(
+      params.worktreePreview,
+      Boolean(params.worktreePreviewLoading),
+      params.worktreePreviewError,
+    );
   }
   return (
     !!params.sessionId &&
@@ -75,12 +184,27 @@ export function buildDeleteOptions(
   target: DeleteTarget | undefined,
   sessionId: string | null,
   closeSession: boolean,
+  worktree?: WorktreeDeleteSelection,
 ): DeleteOptions {
   if (target?.kind === "room") {
     return { closeSession };
   }
   if (target?.kind === "channel") {
-    return { closeSession: target.node.status !== "archived" && closeSession };
+    const isWorktree = target.node.workspaceKind === "worktree";
+    const removeWorktree = isWorktree && Boolean(worktree?.removeWorktree);
+    const effectiveCloseSession =
+      target.node.status !== "archived" && (removeWorktree ? true : closeSession);
+    if (!isWorktree) {
+      return { closeSession: effectiveCloseSession };
+    }
+    const deleteBranch = removeWorktree && Boolean(worktree?.deleteBranch);
+    const forceDeleteBranch = deleteBranch && Boolean(worktree?.forceDeleteBranch);
+    return {
+      closeSession: effectiveCloseSession,
+      removeWorktree,
+      deleteBranch,
+      forceDeleteBranch,
+    };
   }
   return { closeSession: !!sessionId && closeSession };
 }
