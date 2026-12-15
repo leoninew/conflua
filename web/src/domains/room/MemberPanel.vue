@@ -67,7 +67,7 @@
               'is-drop-after': dropTarget?.key === item._id && dropTarget.placement === 'after',
             }"
             :aria-label="treeItemAriaLabel(item.value)"
-            @pointerdown="recordOpenMenuPointerDown(item._id)"
+            @pointerdown="recordOpenMenuPointerDown($event, item._id)"
             @select.prevent="selectTreeNode(item.value)"
             @toggle="handleTreeToggle"
             @dragstart="handleDragStart($event, item.value)"
@@ -204,7 +204,7 @@
                   />
                   <TooltipRoot
                     v-slot="{ open }"
-                    :disabled="Boolean(draggingKey)"
+                    :disabled="Boolean(draggingKey || openMenuKey)"
                     disable-hoverable-content
                     ignore-non-keyboard-focus
                   >
@@ -214,7 +214,7 @@
                       </span>
                     </TooltipTrigger>
                     <MemberTreeTooltip
-                      v-if="open && !draggingKey"
+                      v-if="open && !draggingKey && !openMenuKey"
                       :room-id="snapshot.room.id"
                       :channel-id="readonly ? undefined : channelId"
                       :member="item.value.member"
@@ -491,7 +491,12 @@
   let closedOnPointerDownKey: string | null = null;
   let skipMenuCloseAutoFocus = false;
 
-  function recordOpenMenuPointerDown(key: string): void {
+  function recordOpenMenuPointerDown(event: PointerEvent, key: string): void {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(".sidebar-member-more-button, .sidebar-group-more-button")) {
+      closedOnPointerDownKey = null;
+      return;
+    }
     closedOnPointerDownKey = openMenuKey.value === key ? key : null;
   }
 
@@ -535,15 +540,13 @@
   }
 
   function selectTreeNode(node: PanelTreeNode): void {
-    if (props.tapOpensMenu) {
-      if (node.kind === "member" && node.member.kind === "agent") {
-        toggleRowMenu(node.key);
-        return;
-      }
-      if (node.kind === "group" && !props.readonly) {
-        toggleRowMenu(node.key);
-        return;
-      }
+    if (node.kind === "member" && node.member.kind === "agent") {
+      toggleRowMenu(node.key);
+      return;
+    }
+    if (props.tapOpensMenu && node.kind === "group" && !props.readonly) {
+      toggleRowMenu(node.key);
+      return;
     }
     if (node.kind === "root") {
       emit("selectGroup", null);
@@ -681,6 +684,8 @@
       event.preventDefault();
       return;
     }
+    openMenuKey.value = null;
+    closedOnPointerDownKey = null;
     draggingKey.value = node.key;
     dropTarget.value = undefined;
     if (event.dataTransfer) {

@@ -64,7 +64,8 @@
   transition: background 150ms;
 }
 .sidebar-tree-item:hover,
-.sidebar-tree-item:focus-within:not(.is-active) {
+.sidebar-tree-item:focus-within:not(.is-active),
+.sidebar-tree-item:has([data-state="open"]):not(.is-active) {
   background: hsl(var(--foreground) / 0.04);
 }
 .sidebar-tree-item:focus-visible {
