@@ -14,8 +14,8 @@ from conflua.bootstrap.paths import LocalStoragePaths
 from conflua.bootstrap.settings import LoggingSettings
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
-from conflua.infrastructure.acp.dependencies import create_acp_terminal_formatter
-from conflua.infrastructure.claude.dependencies import create_claude_terminal_formatter
+from conflua.infrastructure.acp.dependencies import create_acp_terminal_normalizer
+from conflua.infrastructure.claude.dependencies import create_claude_terminal_normalizer
 from conflua.infrastructure.codex.dependencies import CodexDriver, create_codex_terminal_bridge
 from conflua.infrastructure.git.dependencies import create_git_worktrees
 from conflua.infrastructure.images.dependencies import create_image_store
@@ -51,9 +51,9 @@ def create_terminal_service(
     codex_driver.set_notification_callback(codex_bridge)
     for runtime, adapter in adapters.items():
         adapter.set_terminal_event_callback(
-            create_claude_terminal_formatter(hub)
+            create_claude_terminal_normalizer(hub, max_sessions=active_terminal.max_sessions)
             if runtime == "claude"
-            else create_acp_terminal_formatter(hub, max_sessions=active_terminal.max_sessions)
+            else create_acp_terminal_normalizer(hub, max_sessions=active_terminal.max_sessions)
         )
     return SessionTerminalService(
         scope,

@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from conflua.application.dto.terminal import AssistantDeltaEvent
 from conflua.application.errors.terminal import (
     TerminalCapacityExceededError,
     TerminalUnavailableError,
@@ -47,16 +48,61 @@ def test_snapshot_and_subscription_are_atomic_with_concurrent_append() -> None:
             subscriber.close()
 
 
+def test_event_snapshot_and_subscription_are_atomic_with_concurrent_append() -> None:
+    hub = SessionTerminalHub()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for index in range(50):
+            session_id = f"ev-{index}"
+            hub.append_event(
+                session_id, AssistantDeltaEvent(turn_id="t1", item_id="a1", delta="before")
+            )
+            start = Barrier(2)
+
+            def publish(start: Barrier, session_id: str) -> None:
+                start.wait(timeout=2)
+                hub.append_event(
+                    session_id, AssistantDeltaEvent(turn_id="t1", item_id="a1", delta="during")
+                )
+
+            producer = pool.submit(publish, start, session_id)
+            start.wait(timeout=2)
+            subscriber = hub.subscribe_events(session_id)
+            producer.result(timeout=2)
+            hub.append_event(
+                session_id, AssistantDeltaEvent(turn_id="t1", item_id="a1", delta="after")
+            )
+
+            seen = list(subscriber.initial_events)
+            while True:
+                try:
+                    event = subscriber.get(timeout=0)
+                except Empty:
+                    break
+                assert event is not None
+                seen.append(event)
+
+            assert [event.seq for event in seen] == [1, 2, 3]
+            assert [event.delta for event in seen if isinstance(event, AssistantDeltaEvent)] == [
+                "before",
+                "during",
+                "after",
+            ]
+            subscriber.close()
+
+
 def test_close_all_wakes_waiting_consumers() -> None:
     hub = SessionTerminalHub()
     first = hub.subscribe("first")
     second = hub.subscribe("second")
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    third = hub.subscribe_events("first")
+    with ThreadPoolExecutor(max_workers=3) as pool:
         one = pool.submit(first.get, 2)
         two = pool.submit(second.get, 2)
+        three = pool.submit(third.get, 2)
         hub.close_all()
         assert one.result(timeout=2) is None
         assert two.result(timeout=2) is None
+        assert three.result(timeout=2) is None
 
 
 def test_in_flight_prepare_reserves_capacity_and_cannot_open_after_shutdown() -> None:

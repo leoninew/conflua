@@ -243,16 +243,13 @@ describe("readonly terminal viewport", () => {
     expect(viewport.write(first)).toBe(true);
     expect(viewport.write(second)).toBe(true);
     expect(viewport.pendingBytes()).toBe(5);
-    // Only the first chunk is passed to terminal.write until its callback runs
     expect(terminal.writes).toHaveLength(1);
     expect(Array.from(terminal.writes[0].data as Uint8Array)).toEqual([1, 2, 3]);
 
-    // Rejects a chunk that would exceed the 4 MiB pending cap
     const huge = new Uint8Array(MAX_TERMINAL_PENDING_BYTES);
     expect(viewport.write(huge)).toBe(false);
     expect(viewport.pendingBytes()).toBe(5);
 
-    // Flushing first triggers second; flushing second drains queue and hides cursor
     terminal.flushNext();
     expect(viewport.pendingBytes()).toBe(2);
     expect(terminal.writes).toHaveLength(2);
@@ -263,7 +260,6 @@ describe("readonly terminal viewport", () => {
     expect(terminal.writes).toHaveLength(3);
     expect(terminal.writes[2].data).toBe(HIDE_CURSOR_SEQUENCE);
 
-    // Clear re-emits hide cursor sequence
     viewport.clear();
     expect(terminal.clearCalls).toBe(1);
     expect(terminal.writes.at(-1)?.data).toBe(HIDE_CURSOR_SEQUENCE);
@@ -288,7 +284,6 @@ describe("readonly terminal viewport", () => {
     viewport.write(new Uint8Array([12, 13]));
     viewport.reset();
     expect(viewport.pendingBytes()).toBe(0);
-    // Queued chunk from old stream is dropped; new chunk waits until reset completes
     viewport.write(new Uint8Array([20]));
 
     terminal.flushNext();
@@ -307,6 +302,10 @@ describe("MemberTerminalDrawer controller", () => {
     callbacks: MemberTerminalCallbacks;
     closeCalls: number;
   };
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   function setupHarness(
     initialMember: Member | undefined = roomFixture().members[0],
@@ -392,33 +391,140 @@ describe("MemberTerminalDrawer controller", () => {
     };
   }
 
-  it("transitions connecting -> waiting -> streaming and handles error/disconnected/reconnect", async () => {
+  it("streams structured events without mounting xterm, tracks elapsed timer, and supports clear/overrides/modes", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-15T12:30:10.000Z"));
+
     const harness = setupHarness();
+    // Open drawer without any xterm hostElement -> still connects immediately in events mode
     harness.open.value = true;
-    harness.hostElement.value = fakeHostElement();
     await nextTick();
 
     expect(harness.connections).toHaveLength(1);
-    expect(harness.connections[0].target).toEqual({
-      roomId: "room-1",
-      channelId: "ch-1",
-      memberId: "frontend-worker",
-    });
+    expect(harness.terminals).toHaveLength(0);
+    expect(harness.controller.protocol.value).toBe("events");
     expect(harness.controller.status.value).toBe("connecting");
 
-    // Ready without bytes enters waiting state
     harness.connections[0].callbacks.onReady?.({
-      runtime: "antigravity",
+      protocol: "events",
+      runtime: "codex",
       sessionId: "session-frontend",
-      hasHistory: false,
+      hasHistory: true,
     });
     expect(harness.controller.status.value).toBe("waiting");
-    expect(harness.controller.resolvedRuntime.value).toBe("antigravity");
+    expect(harness.terminals).toHaveLength(0);
 
-    // First output chunk transitions to streaming and writes to xterm
-    harness.connections[0].callbacks.onOutput?.(new Uint8Array([0x68, 0x69]));
+    harness.connections[0].callbacks.onSnapshot?.([
+      {
+        seq: 1,
+        ts: "2026-12-15T12:30:05.000Z",
+        type: "turn_started",
+        turnId: "turn-1",
+        prompt: "Build web",
+      },
+      {
+        seq: 2,
+        ts: "2026-12-15T12:30:08.000Z",
+        type: "step_started",
+        turnId: "turn-1",
+        itemId: "step-1",
+        kind: "command",
+        title: "pnpm build",
+      },
+    ]);
+    await nextTick();
+
     expect(harness.controller.status.value).toBe("streaming");
     expect(harness.controller.hasOutput.value).toBe(true);
+    expect(harness.controller.turns.value).toHaveLength(1);
+    expect(harness.controller.activeOperation.value?.label).toBe("pnpm build");
+    expect(harness.controller.elapsedSeconds.value).toBe(2);
+
+    // Advances every second while active
+    vi.advanceTimersByTime(3000);
+    expect(harness.controller.elapsedSeconds.value).toBe(5);
+
+    // Expansion overrides & view/filter modes
+    const runningStep = harness.controller.turns.value[0].items[0];
+    expect(harness.controller.isItemExpanded(runningStep)).toBe(false);
+    harness.controller.toggleItemExpanded(runningStep);
+    expect(harness.controller.isItemExpanded(runningStep)).toBe(true);
+    harness.controller.collapseAll();
+    expect(harness.controller.isItemExpanded(runningStep)).toBe(false);
+    harness.controller.expandAll();
+    expect(harness.controller.isItemExpanded(runningStep)).toBe(true);
+    harness.controller.setViewMode("raw");
+    harness.controller.setFilterMode("concise");
+    expect(harness.controller.viewMode.value).toBe("raw");
+    expect(harness.controller.filterMode.value).toBe("concise");
+    expect(harness.controller.rawLogText.value).toContain("pnpm build");
+
+    // Finishing the step clears active operation and stops interval timer
+    harness.connections[0].callbacks.onEvent?.({
+      seq: 3,
+      ts: "2026-12-15T12:30:13.000Z",
+      type: "step_finished",
+      turnId: "turn-1",
+      itemId: "step-1",
+      kind: "command",
+      status: "completed",
+      exitCode: 0,
+    });
+    await nextTick();
+    expect(harness.controller.activeOperation.value).toBeNull();
+    expect(harness.controller.elapsedSeconds.value).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Clear resets local turns without closing socket; subsequent events continue flowing
+    harness.controller.clear();
+    expect(harness.connections[0].closeCalls).toBe(0);
+    expect(harness.controller.turns.value).toHaveLength(0);
+    expect(harness.controller.status.value).toBe("waiting");
+
+    harness.connections[0].callbacks.onEvent?.({
+      seq: 4,
+      ts: "2026-12-15T12:30:15.000Z",
+      type: "assistant_completed",
+      turnId: "turn-2",
+      itemId: "msg-2",
+      text: "New message after clear",
+    });
+    expect(harness.controller.turns.value).toHaveLength(1);
+    expect(harness.controller.status.value).toBe("streaming");
+    expect(harness.terminals).toHaveLength(0);
+
+    harness.scope.stop();
+  });
+
+  it("buffers early legacy ansi output until hostElement mounts and handles reconnect/error", async () => {
+    const harness = setupHarness();
+    harness.open.value = true;
+    await nextTick();
+
+    expect(harness.connections).toHaveLength(1);
+    expect(harness.terminals).toHaveLength(0);
+
+    // Legacy server replies with protocol="ansi" and sends bytes before hostElement mounts
+    harness.connections[0].callbacks.onReady?.({
+      protocol: "ansi",
+      runtime: "antigravity",
+      sessionId: "session-frontend",
+      hasHistory: true,
+    });
+    harness.connections[0].callbacks.onOutput?.(new Uint8Array([0x68, 0x69]));
+    expect(harness.controller.protocol.value).toBe("ansi");
+    expect(harness.controller.status.value).toBe("streaming");
+    expect(harness.controller.resolvedRuntime.value).toBe("antigravity");
+    expect(harness.terminals).toHaveLength(0);
+
+    // Mounting hostElement initializes xterm lazily and flushes buffered chunks in order
+    harness.hostElement.value = fakeHostElement();
+    await nextTick();
+    expect(harness.terminals).toHaveLength(1);
+    const writtenChunks = harness.terminals[0].writes
+      .filter((entry) => entry.data instanceof Uint8Array)
+      .map((entry) => Array.from(entry.data as Uint8Array));
+    expect(writtenChunks).toEqual([[0x68, 0x69]]);
 
     // Unexpected close enters disconnected state with reconnect key
     harness.connections[0].callbacks.onClose?.({
@@ -453,6 +559,14 @@ describe("MemberTerminalDrawer controller", () => {
 
     expect(harness.connections).toHaveLength(1);
     const firstConnection = harness.connections[0];
+    firstConnection.callbacks.onReady?.({
+      protocol: "ansi",
+      runtime: "codex",
+      sessionId: "session-frontend",
+      hasHistory: false,
+    });
+    await nextTick();
+    expect(harness.terminals).toHaveLength(1);
 
     // Switch to another member while drawer stays open
     harness.member.value = fixture.members[1];
@@ -485,10 +599,18 @@ describe("MemberTerminalDrawer controller", () => {
     harness.scope.stop();
   });
 
-  it("releases active socket, ResizeObserver and Terminal when scope unmounts while open", async () => {
+  it("releases active socket, ResizeObserver and Terminal when scope unmounts while open in ansi mode", async () => {
     const harness = setupHarness();
     harness.open.value = true;
     harness.hostElement.value = fakeHostElement();
+    await nextTick();
+
+    harness.connections[0].callbacks.onReady?.({
+      protocol: "ansi",
+      runtime: "codex",
+      sessionId: "session-frontend",
+      hasHistory: false,
+    });
     await nextTick();
 
     expect(harness.connections).toHaveLength(1);
@@ -502,10 +624,18 @@ describe("MemberTerminalDrawer controller", () => {
     expect(harness.terminals[0].disposed).toBe(true);
   });
 
-  it("initializes with the active document theme and updates live without reconnecting", async () => {
+  it("initializes legacy ansi xterm with active document theme and updates live without reconnecting", async () => {
     const harness = setupHarness(roomFixture().members[0], "light");
     harness.open.value = true;
     harness.hostElement.value = fakeHostElement();
+    await nextTick();
+
+    harness.connections[0].callbacks.onReady?.({
+      protocol: "ansi",
+      runtime: "codex",
+      sessionId: "session-frontend",
+      hasHistory: false,
+    });
     await nextTick();
 
     expect(harness.connections).toHaveLength(1);
@@ -516,7 +646,6 @@ describe("MemberTerminalDrawer controller", () => {
       attributeFilter: ["data-theme", "class"],
     });
 
-    // Stream some output before toggling themes
     harness.connections[0].callbacks.onOutput?.(new Uint8Array([0x6f, 0x6b]));
     expect(harness.controller.hasOutput.value).toBe(true);
     expect(harness.terminals[0].resetCalls).toBe(0);
@@ -542,10 +671,17 @@ describe("MemberTerminalDrawer controller", () => {
     await nextTick();
     expect(harness.themeObservers[0].disconnected).toBe(true);
 
-    // Reopening while document is dark initializes directly with the dark palette
+    // Reopening while document is dark initializes directly with the dark palette once ansi ready arrives
     harness.themeRoot.setTheme("dark");
     harness.open.value = true;
     harness.hostElement.value = fakeHostElement();
+    await nextTick();
+    harness.connections[1].callbacks.onReady?.({
+      protocol: "ansi",
+      runtime: "codex",
+      sessionId: "session-frontend",
+      hasHistory: false,
+    });
     await nextTick();
     expect(harness.terminals[1].options.theme).toEqual(DARK_TERMINAL_THEME);
 

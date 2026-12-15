@@ -11,13 +11,14 @@ import {
   readDocumentResolvedTheme,
   resolveReadonlyTerminalTheme,
   type MemberTerminalSocket,
+  type TerminalActivityEvent,
 } from "@/services/memberTerminal";
 import {
-  enableRemoteMode,
   activePeer,
-  selectDesktopPeer,
+  enableRemoteMode,
   onRemoteRevoked,
   resetRemoteContextForTest,
+  selectDesktopPeer,
 } from "@/services/remoteContext";
 import { desktopPeer } from "../fixtures/desktopPeer";
 
@@ -80,7 +81,7 @@ describe("memberTerminal service", () => {
       selectDesktopPeer(desktopPeer());
       client.connect();
       expect(sockets[0].url).toBe(
-        "ws://127.0.0.1/local/remote-proxy/peer%20%2F2/api/channel/ch/member/member/terminal/stream",
+        "ws://127.0.0.1/local/remote-proxy/peer%20%2F2/api/channel/ch/member/member/terminal/stream?format=events",
       );
       const oldClose = sockets[0].onclose;
       selectDesktopPeer(desktopPeer({ targetId: "other" }));
@@ -95,13 +96,26 @@ describe("memberTerminal service", () => {
       resetRemoteContextForTest();
     }
   });
-  it("builds ws and wss URLs with encoded channel and member IDs", () => {
+
+  it("builds ws and wss URLs with format=events by default and supports explicit ansi mode", () => {
     expect(
       buildMemberTerminalUrl("room-1", "ch/1", "member/a b", "http://localhost:9080/rooms/1"),
-    ).toBe("ws://localhost:9080/api/channel/ch%2F1/member/member%2Fa%20b/terminal/stream");
+    ).toBe(
+      "ws://localhost:9080/api/channel/ch%2F1/member/member%2Fa%20b/terminal/stream?format=events",
+    );
 
     expect(
       buildMemberTerminalUrl("room-1", "ch-2", "member-2", "https://conflua.example/rooms/1"),
+    ).toBe("wss://conflua.example/api/channel/ch-2/member/member-2/terminal/stream?format=events");
+
+    expect(
+      buildMemberTerminalUrl(
+        "room-1",
+        "ch-2",
+        "member-2",
+        "https://conflua.example/rooms/1",
+        "ansi",
+      ),
     ).toBe("wss://conflua.example/api/channel/ch-2/member/member-2/terminal/stream");
   });
 
@@ -200,9 +214,11 @@ describe("memberTerminal service", () => {
     expect(readDocumentResolvedTheme(null)).toBe("light");
   });
 
-  it("dispatches ready, binary output, pong, error and close frames", () => {
+  it("dispatches events-protocol ready, snapshot, event, pong, error and close frames", () => {
     const sockets: FakeSocket[] = [];
     const onReady = vi.fn();
+    const onSnapshot = vi.fn();
+    const onEvent = vi.fn();
     const onOutput = vi.fn();
     const onError = vi.fn();
     const onPong = vi.fn();
@@ -210,7 +226,7 @@ describe("memberTerminal service", () => {
 
     const client = connectMemberTerminal(
       { roomId: "room-1", channelId: "ch-1", memberId: "m-1" },
-      { onReady, onOutput, onError, onPong, onClose },
+      { onReady, onSnapshot, onEvent, onOutput, onError, onPong, onClose },
       {
         baseUrl: "http://127.0.0.1:9080/",
         createSocket: (url) => {
@@ -224,7 +240,9 @@ describe("memberTerminal service", () => {
     expect(sockets).toHaveLength(1);
     const socket = sockets[0];
     expect(socket.binaryType).toBe("arraybuffer");
-    expect(socket.url).toBe("ws://127.0.0.1:9080/api/channel/ch-1/member/m-1/terminal/stream");
+    expect(socket.url).toBe(
+      "ws://127.0.0.1:9080/api/channel/ch-1/member/m-1/terminal/stream?format=events",
+    );
 
     expect(client.ping("before-open")).toBe(false);
     socket.emitOpen();
@@ -234,26 +252,53 @@ describe("memberTerminal service", () => {
     socket.emitMessage(
       JSON.stringify({
         type: "ready",
-        runtime: "antigravity",
+        protocol: "events",
+        runtime: "codex",
         sessionId: "sess-1",
         hasHistory: true,
       }),
     );
     expect(onReady).toHaveBeenCalledWith({
-      runtime: "antigravity",
+      protocol: "events",
+      runtime: "codex",
       sessionId: "sess-1",
       hasHistory: true,
     });
 
-    const bytes = new Uint8Array([0x1b, 0x5b, 0x33, 0x32, 0x6d, 0x6f, 0x6b]);
-    socket.emitMessage(bytes.buffer);
-    expect(onOutput).toHaveBeenCalledTimes(1);
-    expect(Array.from(onOutput.mock.calls[0][0] as Uint8Array)).toEqual(Array.from(bytes));
+    const snapshotEvents: TerminalActivityEvent[] = [
+      {
+        seq: 1,
+        ts: "2026-12-15T12:30:00.000Z",
+        type: "turn_started",
+        turnId: "turn-1",
+        prompt: "Run tests",
+      },
+    ];
+    socket.emitMessage(
+      JSON.stringify({
+        type: "snapshot",
+        events: [...snapshotEvents, { seq: "bad", type: "turn_started" }],
+      }),
+    );
+    expect(onSnapshot).toHaveBeenCalledWith(snapshotEvents);
 
-    // Ignores empty binary buffers and malformed JSON frames safely
-    socket.emitMessage(new ArrayBuffer(0));
+    const liveEvent: TerminalActivityEvent = {
+      seq: 2,
+      ts: "2026-12-15T12:30:01.000Z",
+      type: "assistant_delta",
+      turnId: "turn-1",
+      itemId: "msg-1",
+      delta: "All green",
+    };
+    socket.emitMessage(JSON.stringify({ type: "event", event: liveEvent }));
+    expect(onEvent).toHaveBeenCalledWith(liveEvent);
+
+    // Ignores malformed event/snapshot payloads and malformed JSON safely
+    socket.emitMessage(JSON.stringify({ type: "event", event: { seq: 3, type: "unknown_type" } }));
+    socket.emitMessage(JSON.stringify({ type: "snapshot", events: "invalid" }));
     socket.emitMessage("{not-json");
-    expect(onOutput).toHaveBeenCalledTimes(1);
+    expect(onEvent).toHaveBeenCalledTimes(1);
+    expect(onSnapshot).toHaveBeenCalledTimes(1);
 
     socket.emitMessage(JSON.stringify({ type: "pong", nonce: "n-1" }));
     expect(onPong).toHaveBeenCalledWith("n-1");
@@ -276,16 +321,58 @@ describe("memberTerminal service", () => {
     });
   });
 
+  it("falls back to ansi protocol when legacy ready frame omits protocol and dispatches binary output", () => {
+    const sockets: FakeSocket[] = [];
+    const onReady = vi.fn();
+    const onOutput = vi.fn();
+
+    connectMemberTerminal(
+      { roomId: "room-1", channelId: "ch-1", memberId: "m-1" },
+      { onReady, onOutput },
+      {
+        baseUrl: "http://127.0.0.1:9080/",
+        createSocket: (url) => {
+          const socket = new FakeSocket(url);
+          sockets.push(socket);
+          return socket;
+        },
+      },
+    );
+
+    const socket = sockets[0];
+    socket.emitMessage(
+      JSON.stringify({
+        type: "ready",
+        runtime: "antigravity",
+        sessionId: "sess-legacy",
+        hasHistory: true,
+      }),
+    );
+    expect(onReady).toHaveBeenCalledWith({
+      protocol: "ansi",
+      runtime: "antigravity",
+      sessionId: "sess-legacy",
+      hasHistory: true,
+    });
+
+    const bytes = new Uint8Array([0x1b, 0x5b, 0x33, 0x32, 0x6d, 0x6f, 0x6b]);
+    socket.emitMessage(bytes.buffer);
+    socket.emitMessage(new ArrayBuffer(0));
+    expect(onOutput).toHaveBeenCalledTimes(1);
+    expect(Array.from(onOutput.mock.calls[0][0] as Uint8Array)).toEqual(Array.from(bytes));
+  });
+
   it("isolates stale socket callbacks across reconnects and idempotent close()", () => {
     const sockets: FakeSocket[] = [];
     const onReady = vi.fn();
     const onOutput = vi.fn();
+    const onEvent = vi.fn();
     const onError = vi.fn();
     const onClose = vi.fn();
 
     const client = createMemberTerminalClient(
       { roomId: "room-1", channelId: "ch-1", memberId: "m-1" },
-      { onReady, onOutput, onError, onClose },
+      { onReady, onOutput, onEvent, onError, onClose },
       {
         baseUrl: "http://localhost:9080/",
         createSocket: (url) => {
@@ -312,9 +399,21 @@ describe("memberTerminal service", () => {
     staleOnMessage?.({
       data: JSON.stringify({
         type: "ready",
+        protocol: "events",
         runtime: "codex",
         sessionId: "old",
         hasHistory: false,
+      }),
+    } as MessageEvent);
+    staleOnMessage?.({
+      data: JSON.stringify({
+        type: "event",
+        event: {
+          seq: 1,
+          ts: "2026-12-15T12:30:00.000Z",
+          type: "turn_started",
+          turnId: "stale-turn",
+        },
       }),
     } as MessageEvent);
     staleOnMessage?.({ data: new Uint8Array([65]).buffer } as MessageEvent);
@@ -322,6 +421,7 @@ describe("memberTerminal service", () => {
 
     expect(onReady).not.toHaveBeenCalled();
     expect(onOutput).not.toHaveBeenCalled();
+    expect(onEvent).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
 
     // Active socket still works normally
@@ -342,13 +442,13 @@ describe("memberTerminal service", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("appends ?device= in remote mode and closes on grant revocation", () => {
+  it("appends ?format=events&device= in remote mode and closes on grant revocation", () => {
     try {
       enableRemoteMode("pc-home-01");
       expect(
         buildMemberTerminalUrl("room-1", "ch-2", "member-2", "https://gate.example/rooms/1"),
       ).toBe(
-        "wss://gate.example/api/channel/ch-2/member/member-2/terminal/stream?device=pc-home-01",
+        "wss://gate.example/api/channel/ch-2/member/member-2/terminal/stream?format=events&device=pc-home-01",
       );
 
       const sockets: FakeSocket[] = [];

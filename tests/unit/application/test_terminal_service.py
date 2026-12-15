@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from conflua.application.dto.terminal import TurnStartedEvent
 from conflua.application.errors.terminal import (
     MemberTerminalUnsupportedError,
     TerminalCapacityExceededError,
@@ -33,6 +34,48 @@ def test_open_resolves_binding_and_runs_prepare_after_read_scope(
     assert opened.session_id == "frontend-worker-session"
     assert opened.subscription.initial_bytes == b"prepared"
     opened.subscription.close()
+
+
+def test_open_events_resolves_binding_prepares_and_shares_capacity(
+    room_scope: MagicMock, repositories: Mock, room_state: RoomState
+) -> None:
+    hub = SessionTerminalHub()
+    repositories.members.session_runtime.return_value = "codex"
+
+    def prepare(session_id: str) -> None:
+        assert (
+            room_scope.read.return_value.__exit__.call_count
+            == room_scope.read.return_value.__enter__.call_count
+        )
+        hub.seed_events_if_empty(session_id, [TurnStartedEvent(turn_id="t1", prompt="seeded")])
+
+    service = SessionTerminalService(
+        room_scope, hub, prepares={"codex": prepare}, max_subscriptions=2
+    )
+    args = (room_state.room.id, room_state.channel_id, "frontend-worker")
+    opened_events = service.open_events(*args)
+    assert opened_events.runtime == "codex"
+    assert opened_events.session_id == "frontend-worker-session"
+    assert len(opened_events.subscription.initial_events) == 1
+    assert opened_events.subscription.initial_events[0].seq == 1
+
+    opened_ansi = service.open(*args)
+    with pytest.raises(TerminalCapacityExceededError):
+        service.open_events(*args)
+
+    opened_events.subscription.close()
+    opened_events.subscription.close()
+    replacement = service.open_events(*args)
+    hub.append_event(opened_events.session_id, TurnStartedEvent(turn_id="t2", prompt="live"))
+    live = replacement.subscription.get(timeout=0)
+    assert live is not None
+    assert live.seq == 2
+
+    service.close_all()
+    assert replacement.subscription.get(timeout=0) is None
+    assert opened_ansi.subscription.get(timeout=0) is None
+    with pytest.raises(TerminalUnavailableError):
+        service.open_events(*args)
 
 
 def test_rejects_missing_deleted_human_unbound_and_unavailable_members(
