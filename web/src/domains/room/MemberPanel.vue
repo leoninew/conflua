@@ -244,6 +244,7 @@
                     {{ t(memberStatus(item.value.member).labelKey) }}
                   </span>
                   <DropdownMenuRoot
+                    v-if="!readonly"
                     :modal="false"
                     :open="openMenuKey === item._id"
                     @update:open="setRowMenuOpen(item._id, $event)"
@@ -282,32 +283,23 @@
                         @close-auto-focus="handleMenuCloseAutoFocus"
                       >
                         <DropdownMenuItem
-                          v-if="!readonly"
                           class="room-menu-action"
                           @select="handleMessageMember(item.value.member)"
                         >
                           <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
                         </DropdownMenuItem>
                         <DropdownMenuItem
+                          v-for="action in memberRowActions(item.value.member)"
+                          :key="action.key"
                           class="room-menu-action"
-                          @select="$emit('viewMemberDetails', item.value.member)"
+                          :class="{ 'room-menu-danger': action.tone === 'destructive' }"
+                          :disabled="action.disabled"
+                          @select="action.onClick"
                         >
-                          <AppIcon name="info" />{{ t("timeline.view") }}
+                          <AppSpinner v-if="action.loading" />
+                          <AppIcon v-else :name="action.icon" />
+                          <span>{{ action.label }}</span>
                         </DropdownMenuItem>
-                        <template v-if="!readonly">
-                          <DropdownMenuItem
-                            v-for="action in memberRowActions(item.value.member)"
-                            :key="action.key"
-                            class="room-menu-action"
-                            :class="{ 'room-menu-danger': action.tone === 'destructive' }"
-                            :disabled="action.disabled"
-                            @select="action.onClick"
-                          >
-                            <AppSpinner v-if="action.loading" />
-                            <AppIcon v-else :name="action.icon" />
-                            <span>{{ action.label }}</span>
-                          </DropdownMenuItem>
-                        </template>
                       </DropdownMenuContent>
                     </DropdownMenuPortal>
                   </DropdownMenuRoot>
@@ -379,6 +371,7 @@
   const props = defineProps<{
     readonly?: boolean;
     tapOpensMenu?: boolean;
+    openMenuOnMemberClick?: boolean;
     snapshot: RoomSnapshot;
     channelId?: string;
     members?: Member[];
@@ -541,7 +534,13 @@
 
   function selectTreeNode(node: PanelTreeNode): void {
     if (node.kind === "member" && node.member.kind === "agent") {
-      toggleRowMenu(node.key);
+      emit("viewMemberDetails", node.member);
+      if (props.openMenuOnMemberClick && !props.readonly) {
+        toggleRowMenu(node.key);
+      } else {
+        openMenuKey.value = null;
+        closedOnPointerDownKey = null;
+      }
       return;
     }
     if (props.tapOpensMenu && node.kind === "group" && !props.readonly) {

@@ -222,17 +222,28 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     };
   }
 
+  function syncComposerMemberTarget(memberId: string): void {
+    if (isArchivedChannel.value) {
+      return;
+    }
+    composer.value?.selectMember(memberId);
+    const isAgent = activeAgents.value.some((member) => member.id === memberId);
+    syncDraftTargetsWhenUnmounted(isAgent ? [memberId] : []);
+  }
+
   async function selectMember(memberId: string): Promise<void> {
-    if (selectedMemberId.value === memberId) {
+    if (
+      selectedMemberId.value === memberId &&
+      roomPanel.target.value?.kind === "member" &&
+      roomPanel.target.value.id === memberId
+    ) {
       roomPanel.selectMember(undefined);
       composer.value?.clearMemberSelection();
       syncDraftTargetsWhenUnmounted([]);
       return;
     }
     roomPanel.selectMember(memberId);
-    composer.value?.selectMember(memberId);
-    const isAgent = activeAgents.value.some((member) => member.id === memberId);
-    syncDraftTargetsWhenUnmounted(isAgent ? [memberId] : []);
+    syncComposerMemberTarget(memberId);
   }
 
   async function messageMember(member: Member): Promise<void> {
@@ -242,7 +253,8 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
   }
 
   function viewMemberDetails(member: Member): void {
-    roomPanel.inspectMember(member.id);
+    roomPanel.selectMember(member.id);
+    syncComposerMemberTarget(member.id);
     roomPanel.openDrawer();
   }
 

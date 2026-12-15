@@ -33,6 +33,7 @@
         <MemberPanel
           :key="composerScope"
           v-bind="memberPanelProps"
+          :open-menu-on-member-click="!compact"
           v-on="bindMemberPanelEvents(closeNavigation)"
         />
       </aside>
@@ -407,9 +408,12 @@
   );
 
   const mobileQuery = window.matchMedia("(max-width: 720px)");
+  const compactQuery = window.matchMedia("(max-width: 1024px)");
   const mobile = ref(mobileQuery.matches);
-  function syncMobileViewport(): void {
+  const compact = ref(compactQuery.matches);
+  function syncViewport(): void {
     mobile.value = mobileQuery.matches;
+    compact.value = compactQuery.matches;
   }
 
   const archivedChannels = computed(() =>
@@ -471,7 +475,6 @@
     defaultMainTabForViewport(mobile.value),
   );
   const {
-    selectedMemberId,
     selectedGroupId,
     target: detailTarget,
     message: detailMessage,
@@ -490,6 +493,9 @@
       ? activeMembers.value.find((member) => member.id === target.id)
       : undefined;
   });
+  const sidebarSelectedMemberId = computed(() =>
+    detailTarget.value?.kind === "member" ? detailTarget.value.id : undefined,
+  );
   const detailChannel = computed(() => {
     const target = detailTarget.value;
     return target?.kind === "channel" && currentRoomId.value
@@ -791,7 +797,7 @@
       treeOrder,
       snapshot,
       sending,
-      selectedMemberId,
+      selectedMemberId: sidebarSelectedMemberId,
       selectedGroupId,
       selectedDirectoryId,
       interruptingMemberIds,
@@ -825,13 +831,15 @@
   }
 
   onMounted(() => {
-    mobileQuery.addEventListener("change", syncMobileViewport);
+    mobileQuery.addEventListener("change", syncViewport);
+    compactQuery.addEventListener("change", syncViewport);
     void loadAppConfig();
     void dataSync.initialize();
   });
 
   onBeforeUnmount(() => {
-    mobileQuery.removeEventListener("change", syncMobileViewport);
+    mobileQuery.removeEventListener("change", syncViewport);
+    compactQuery.removeEventListener("change", syncViewport);
   });
 
   watch(isArchivedChannel, (archived) => {

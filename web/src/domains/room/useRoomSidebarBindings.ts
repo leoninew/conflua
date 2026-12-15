@@ -19,7 +19,7 @@ export type RoomSidebarBindingsOptions = {
   treeOrder: ReturnType<typeof useRoomResourceOrder>["treeOrder"];
   snapshot: ComputedRef<RoomSnapshot | undefined>;
   sending: Ref<boolean>;
-  selectedMemberId: Ref<string | undefined>;
+  selectedMemberId: Readonly<Ref<string | undefined>>;
   selectedGroupId: Ref<string | null | undefined>;
   selectedDirectoryId: ComputedRef<string | undefined>;
   interruptingMemberIds: ComputedRef<string[]>;
