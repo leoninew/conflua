@@ -3,8 +3,8 @@ from pathlib import Path
 
 from conflua.application.runtimes.ports import ClaudeRuntimeConfig, TerminalEventCallback
 from conflua.infrastructure.claude.driver import CACHE_SECONDS, ClaudeRuntimeAdapter
-from conflua.infrastructure.claude.terminal import ClaudeAnsiFormatter
-from conflua.infrastructure.terminal.hub import SessionTerminalHub
+from conflua.infrastructure.claude.terminal import ClaudeEventNormalizer
+from conflua.infrastructure.terminal.hub import MAX_SESSIONS, SessionTerminalHub
 
 
 def create_claude_adapter(
@@ -22,5 +22,9 @@ def create_claude_adapter(
     )
 
 
-def create_claude_terminal_formatter(hub: SessionTerminalHub) -> TerminalEventCallback:
-    return ClaudeAnsiFormatter(hub)
+def create_claude_terminal_normalizer(
+    hub: SessionTerminalHub,
+    *,
+    max_sessions: int = MAX_SESSIONS,
+) -> TerminalEventCallback:
+    return ClaudeEventNormalizer(hub, max_sessions=max_sessions)

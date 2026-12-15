@@ -8,7 +8,7 @@ import pytest
 
 from conflua.infrastructure.claude.errors import ClaudeConfigurationError
 from conflua.infrastructure.claude.protocol import ClaudeStreamClient, resolve_claude_command
-from conflua.infrastructure.claude.terminal import ClaudeAnsiFormatter
+from conflua.infrastructure.claude.terminal import ClaudeEventNormalizer
 from conflua.infrastructure.terminal import ansi
 from conflua.infrastructure.terminal.hub import SessionTerminalHub
 
@@ -114,22 +114,27 @@ def test_default_command_falls_back_to_local_bin(monkeypatch: pytest.MonkeyPatch
 
 def test_terminal_delta_tool_and_result() -> None:
     hub = SessionTerminalHub()
-    formatter = ClaudeAnsiFormatter(hub)
+    normalizer = ClaudeEventNormalizer(hub)
     for typ, field in (("thinking_delta", "thinking"), ("text_delta", "text")):
-        formatter("sid", "stream_event", {"event": {"delta": {"type": typ, field: "line\n"}}})
-    formatter(
+        normalizer("sid", "stream_event", {"event": {"delta": {"type": typ, field: "line\n"}}})
+    normalizer(
         "sid",
         "assistant",
         {
             "message": {
                 "content": [
-                    {"type": "tool_use", "name": "Read"},
+                    {
+                        "type": "tool_use",
+                        "id": "tu-1",
+                        "name": "Read",
+                        "input": {"file_path": "a.py"},
+                    },
                     {"type": "text", "text": "duplicate"},
                 ]
             }
         },
     )
-    formatter("sid", "result", {"is_error": True, "terminal_reason": "aborted_streaming"})
+    normalizer("sid", "result", {"is_error": True, "terminal_reason": "aborted_streaming"})
     data = hub.subscribe("sid").initial_bytes
     assert ansi.THOUGHT in data and data.count(b"line\r\n") == 2
     assert b"Read" in data and b"duplicate" not in data

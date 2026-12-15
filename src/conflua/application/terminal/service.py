@@ -1,8 +1,13 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from threading import Lock
+from typing import TypeVar
 
-from conflua.application.dto.terminal import OpenedMemberTerminal
+from conflua.application.dto.terminal import (
+    OpenedMemberActivityStream,
+    OpenedMemberTerminal,
+    TerminalActivityEvent,
+)
 from conflua.application.errors.terminal import (
     MemberTerminalUnsupportedError,
     TerminalCapacityExceededError,
@@ -10,6 +15,7 @@ from conflua.application.errors.terminal import (
 )
 from conflua.application.persistence import Repositories, resolve_active_channel
 from conflua.application.terminal.ports import (
+    TerminalEventSubscription,
     TerminalStreamHub,
     TerminalStreamPrepare,
     TerminalSubscription,
@@ -19,6 +25,8 @@ from conflua.domain.rooms.errors import RoomNotFoundError
 from conflua.domain.rooms.models import AgentRuntime
 
 DEFAULT_MAX_SUBSCRIPTIONS = 16
+
+_SubscriptionT = TypeVar("_SubscriptionT")
 
 
 @dataclass(frozen=True)
@@ -31,6 +39,25 @@ class _MemberSubscription:
         return self.subscription.initial_bytes
 
     def get(self, timeout: float | None = None) -> bytes | None:
+        return self.subscription.get(timeout)
+
+    def close(self) -> None:
+        try:
+            self.subscription.close()
+        finally:
+            self.release()
+
+
+@dataclass(frozen=True)
+class _MemberEventSubscription:
+    subscription: TerminalEventSubscription
+    release: Callable[[], None]
+
+    @property
+    def initial_events(self) -> tuple[TerminalActivityEvent, ...]:
+        return self.subscription.initial_events
+
+    def get(self, timeout: float | None = None) -> TerminalActivityEvent | None:
         return self.subscription.get(timeout)
 
     def close(self) -> None:
@@ -58,6 +85,28 @@ class SessionTerminalService:
         self._closed = False
 
     def open(self, room_id: str, channel_id: str, member_id: str) -> OpenedMemberTerminal:
+        session_id, runtime, subscription, release = self._open_stream(
+            room_id, channel_id, member_id, self._hub.subscribe
+        )
+        return OpenedMemberTerminal(session_id, runtime, _MemberSubscription(subscription, release))
+
+    def open_events(
+        self, room_id: str, channel_id: str, member_id: str
+    ) -> OpenedMemberActivityStream:
+        session_id, runtime, subscription, release = self._open_stream(
+            room_id, channel_id, member_id, self._hub.subscribe_events
+        )
+        return OpenedMemberActivityStream(
+            session_id, runtime, _MemberEventSubscription(subscription, release)
+        )
+
+    def _open_stream(
+        self,
+        room_id: str,
+        channel_id: str,
+        member_id: str,
+        subscribe: Callable[[str], _SubscriptionT],
+    ) -> tuple[str, AgentRuntime, _SubscriptionT, Callable[[], None]]:
         with self._transactions.read() as repos:
             room, channel = resolve_active_channel(repos, room_id, channel_id)
             member = repos.members.get_member(room.id, channel.id, member_id)
@@ -92,12 +141,12 @@ class SessionTerminalService:
             with self._lock:
                 if self._closed:
                     raise TerminalUnavailableError()
-                subscription = self._hub.subscribe(session_id)
+                subscription = subscribe(session_id)
         except BaseException:
             release()
             raise
 
-        return OpenedMemberTerminal(session_id, runtime, _MemberSubscription(subscription, release))
+        return session_id, runtime, subscription, release
 
     def close_all(self) -> None:
         with self._lock:

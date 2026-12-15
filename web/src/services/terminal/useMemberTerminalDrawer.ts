@@ -1,6 +1,22 @@
 import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from "vue";
 
 import type { AgentRuntime, Member } from "@/services/roomApi";
+import type { TerminalStreamProtocol } from "@/services/terminal/activityEvents";
+import {
+  applyActivityEvents,
+  createEmptyActivityStreamState,
+  formatTurnsAsRawLog,
+  isActivityItemExpanded,
+  reduceActivityEvent,
+  resolveActiveOperation,
+  type ActivityActiveOperation,
+  type ActivityBulkExpandState,
+  type ActivityFilterMode,
+  type ActivityItem,
+  type ActivityStreamState,
+  type ActivityTurn,
+  type ActivityViewMode,
+} from "@/services/terminal/activityStreamModel";
 import {
   canOpenMemberTerminal,
   connectMemberTerminal,
@@ -9,7 +25,10 @@ import {
   type MemberTerminalClient,
   type MemberTerminalTarget,
 } from "@/services/terminal/memberTerminalClient";
-import type { ReadonlyTerminalViewport } from "@/services/terminal/readonlyTerminalViewport";
+import {
+  MAX_TERMINAL_PENDING_BYTES,
+  type ReadonlyTerminalViewport,
+} from "@/services/terminal/readonlyTerminalViewport";
 import {
   readDocumentResolvedTheme,
   type ThemeDocumentRoot,
@@ -41,16 +60,32 @@ export type MemberTerminalDrawerDeps = {
   ) => MemberTerminalClient;
   themeRoot?: ThemeDocumentRoot | null;
   createMutationObserver?: (callback: () => void) => MutationObserverLike | undefined;
+  now?: () => number;
 };
 
 export type MemberTerminalDrawerController = {
   status: Ref<MemberTerminalStatus>;
+  protocol: Ref<TerminalStreamProtocol>;
+  viewMode: Ref<ActivityViewMode>;
+  filterMode: Ref<ActivityFilterMode>;
   errorCode: Ref<string | null>;
   errorMessage: Ref<string>;
   errorKey: ComputedRef<string>;
   hasOutput: Ref<boolean>;
   resolvedRuntime: ComputedRef<AgentRuntime | undefined>;
   isFullscreen: Ref<boolean>;
+  turns: ComputedRef<ActivityTurn[]>;
+  activeOperation: ComputedRef<ActivityActiveOperation | null>;
+  elapsedSeconds: Ref<number>;
+  rawLogText: ComputedRef<string>;
+  expandedOverrides: Ref<Map<string, boolean>>;
+  bulkExpandState: Ref<ActivityBulkExpandState>;
+  isItemExpanded: (item: ActivityItem) => boolean;
+  toggleItemExpanded: (item: ActivityItem) => void;
+  expandAll: () => void;
+  collapseAll: () => void;
+  setViewMode: (mode: ActivityViewMode) => void;
+  setFilterMode: (mode: ActivityFilterMode) => void;
   clear: () => void;
   reconnect: () => void;
   toggleFullscreen: () => void;
@@ -58,16 +93,25 @@ export type MemberTerminalDrawerController = {
   dispose: () => void;
 };
 
+const ELAPSED_TICK_INTERVAL_MS = 1000;
+
 export function useMemberTerminalDrawer(
   source: MemberTerminalDrawerSource,
   deps: MemberTerminalDrawerDeps,
 ): MemberTerminalDrawerController {
   const status = ref<MemberTerminalStatus>("idle");
+  const protocol = ref<TerminalStreamProtocol>("events");
+  const viewMode = ref<ActivityViewMode>("activity");
+  const filterMode = ref<ActivityFilterMode>("all");
   const errorCode = ref<string | null>(null);
   const errorMessage = ref("");
   const hasOutput = ref(false);
   const readyRuntime = ref<AgentRuntime>();
   const isFullscreen = ref(false);
+  const streamState = ref<ActivityStreamState>(createEmptyActivityStreamState());
+  const expandedOverrides = ref<Map<string, boolean>>(new Map());
+  const bulkExpandState = ref<ActivityBulkExpandState>("default");
+  const elapsedSeconds = ref(0);
 
   const errorKey = computed(() =>
     status.value === "disconnected"
@@ -75,12 +119,74 @@ export function useMemberTerminalDrawer(
       : memberTerminalErrorKey(errorCode.value),
   );
   const resolvedRuntime = computed(() => readyRuntime.value ?? source.runtime());
+  const turns = computed(() => streamState.value.turns);
+  const activeOperation = computed(() => resolveActiveOperation(streamState.value.turns));
+  const rawLogText = computed(() => formatTurnsAsRawLog(streamState.value.turns));
 
   let viewport: ReadonlyTerminalViewport | undefined;
+  let mountedHostElement: HTMLElement | null = null;
   let client: MemberTerminalClient | undefined;
   let themeObserver: MutationObserverLike | undefined;
   let appliedTheme: ResolvedTheme | undefined;
   let streamEpoch = 0;
+
+  const pendingAnsiChunks: Uint8Array[] = [];
+  let pendingAnsiBytes = 0;
+
+  let elapsedTimer: ReturnType<typeof setInterval> | undefined;
+  let trackedActiveOpId: string | null = null;
+  let trackedActiveOpFallbackStartMs = 0;
+
+  function nowMs(): number {
+    return (deps.now ?? Date.now)();
+  }
+
+  function clearPendingAnsi(): void {
+    pendingAnsiChunks.length = 0;
+    pendingAnsiBytes = 0;
+  }
+
+  function stopElapsedTimer(): void {
+    if (elapsedTimer !== undefined) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = undefined;
+    }
+    trackedActiveOpId = null;
+    trackedActiveOpFallbackStartMs = 0;
+    elapsedSeconds.value = 0;
+  }
+
+  function updateElapsedSeconds(op: ActivityActiveOperation | null): void {
+    if (!op) {
+      elapsedSeconds.value = 0;
+      return;
+    }
+    if (op.id !== trackedActiveOpId) {
+      trackedActiveOpId = op.id;
+      trackedActiveOpFallbackStartMs = nowMs();
+    }
+    const startMs = op.startedAtMs > 0 ? op.startedAtMs : trackedActiveOpFallbackStartMs;
+    elapsedSeconds.value = Math.max(0, Math.floor((nowMs() - startMs) / 1000));
+  }
+
+  function syncElapsedTimer(): void {
+    const op = activeOperation.value;
+    if (!source.open() || status.value !== "streaming" || !op) {
+      stopElapsedTimer();
+      return;
+    }
+    updateElapsedSeconds(op);
+    if (elapsedTimer === undefined) {
+      elapsedTimer = setInterval(() => {
+        const currentOp = activeOperation.value;
+        if (!source.open() || status.value !== "streaming" || !currentOp) {
+          stopElapsedTimer();
+          return;
+        }
+        updateElapsedSeconds(currentOp);
+      }, ELAPSED_TICK_INTERVAL_MS);
+    }
+  }
 
   function resolveThemeRoot(): ThemeDocumentRoot | null | undefined {
     if (deps.themeRoot !== undefined) {
@@ -137,17 +243,7 @@ export function useMemberTerminalDrawer(
     disconnectThemeObserver();
     viewport?.dispose();
     viewport = undefined;
-  }
-
-  function teardownAll(): void {
-    closeClient();
-    disposeViewport();
-    status.value = "idle";
-    errorCode.value = null;
-    errorMessage.value = "";
-    hasOutput.value = false;
-    readyRuntime.value = undefined;
-    isFullscreen.value = false;
+    mountedHostElement = null;
   }
 
   function ensureViewport(): ReadonlyTerminalViewport | undefined {
@@ -155,17 +251,88 @@ export function useMemberTerminalDrawer(
     if (!element) {
       return undefined;
     }
+    if (viewport && mountedHostElement !== element) {
+      disposeViewport();
+    }
     if (!viewport) {
       const initialTheme = readDocumentResolvedTheme(resolveThemeRoot());
       viewport = deps.createViewport(initialTheme);
       viewport.open(element);
+      mountedHostElement = element;
       observeThemeChanges();
     }
     return viewport;
   }
 
+  function flushPendingAnsi(): void {
+    if (!viewport || pendingAnsiChunks.length === 0) {
+      return;
+    }
+    const chunks = pendingAnsiChunks.splice(0, pendingAnsiChunks.length);
+    pendingAnsiBytes = 0;
+    for (const chunk of chunks) {
+      viewport.write(chunk);
+    }
+  }
+
+  function syncAnsiViewport(): void {
+    if (!source.open() || protocol.value !== "ansi") {
+      if (viewport) {
+        disposeViewport();
+      }
+      return;
+    }
+    const activeViewport = ensureViewport();
+    if (activeViewport) {
+      flushPendingAnsi();
+    }
+  }
+
+  function writeAnsiBytes(bytes: Uint8Array): void {
+    if (bytes.byteLength === 0) {
+      return;
+    }
+    const activeViewport = ensureViewport();
+    if (activeViewport) {
+      flushPendingAnsi();
+      activeViewport.write(bytes);
+      return;
+    }
+    if (pendingAnsiBytes + bytes.byteLength > MAX_TERMINAL_PENDING_BYTES) {
+      return;
+    }
+    const copy = new Uint8Array(bytes);
+    pendingAnsiChunks.push(copy);
+    pendingAnsiBytes += copy.byteLength;
+  }
+
+  function resetActivityState(): void {
+    streamState.value = createEmptyActivityStreamState();
+    expandedOverrides.value = new Map();
+    bulkExpandState.value = "default";
+    stopElapsedTimer();
+  }
+
+  function teardownAll(): void {
+    closeClient();
+    clearPendingAnsi();
+    disposeViewport();
+    resetActivityState();
+    status.value = "idle";
+    protocol.value = "events";
+    viewMode.value = "activity";
+    filterMode.value = "all";
+    errorCode.value = null;
+    errorMessage.value = "";
+    hasOutput.value = false;
+    readyRuntime.value = undefined;
+    isFullscreen.value = false;
+  }
+
   function startConnection(resetViewport: boolean): void {
     closeClient();
+    clearPendingAnsi();
+    resetActivityState();
 
     const member = source.member();
     const roomId = source.roomId();
@@ -183,9 +350,8 @@ export function useMemberTerminalDrawer(
       return;
     }
 
-    const activeViewport = ensureViewport();
-    if (resetViewport) {
-      activeViewport?.reset();
+    if (resetViewport && viewport) {
+      viewport.reset();
     }
 
     status.value = "connecting";
@@ -204,8 +370,47 @@ export function useMemberTerminalDrawer(
             return;
           }
           readyRuntime.value = info.runtime;
+          protocol.value = info.protocol;
+          if (info.protocol === "events") {
+            clearPendingAnsi();
+            if (viewport) {
+              disposeViewport();
+            }
+          } else {
+            syncAnsiViewport();
+          }
           if (!hasOutput.value) {
             status.value = "waiting";
+          }
+        },
+        onSnapshot(events) {
+          if (currentEpoch !== streamEpoch) {
+            return;
+          }
+          protocol.value = "events";
+          if (viewport) {
+            disposeViewport();
+          }
+          if (events.length > 0) {
+            streamState.value = applyActivityEvents(streamState.value, events);
+            if (streamState.value.turns.length > 0) {
+              hasOutput.value = true;
+              status.value = "streaming";
+            }
+          }
+        },
+        onEvent(event) {
+          if (currentEpoch !== streamEpoch) {
+            return;
+          }
+          protocol.value = "events";
+          if (viewport) {
+            disposeViewport();
+          }
+          streamState.value = reduceActivityEvent(streamState.value, event);
+          if (streamState.value.turns.length > 0) {
+            hasOutput.value = true;
+            status.value = "streaming";
           }
         },
         onOutput(bytes) {
@@ -213,9 +418,10 @@ export function useMemberTerminalDrawer(
             return;
           }
           if (bytes.byteLength > 0) {
+            protocol.value = "ansi";
             hasOutput.value = true;
             status.value = "streaming";
-            ensureViewport()?.write(bytes);
+            writeAnsiBytes(bytes);
           }
         },
         onError(code, message) {
@@ -248,14 +454,10 @@ export function useMemberTerminalDrawer(
         source.channelId(),
         source.member()?.id ?? "",
         source.member()?.sessionId ?? "",
-        source.hostElement.value,
       ] as const,
-    ([open, roomId, channelId, memberId, sessionId, host], previous) => {
+    ([open, roomId, channelId, memberId, sessionId], previous) => {
       if (!open) {
         teardownAll();
-        return;
-      }
-      if (!host) {
         return;
       }
       const prevOpen = previous?.[0] ?? false;
@@ -263,29 +465,100 @@ export function useMemberTerminalDrawer(
         ? `${previous[1]}:${previous[2]}:${previous[3]}:${previous[4]}`
         : "";
       const nextTargetKey = `${roomId}:${channelId}:${memberId}:${sessionId}`;
-      const hostChanged = previous?.[5] !== host;
 
-      if (hostChanged && viewport) {
-        disposeViewport();
-      }
-      if (!prevOpen || hostChanged || prevTargetKey !== nextTargetKey) {
+      if (!prevOpen || prevTargetKey !== nextTargetKey) {
         startConnection(prevOpen && prevTargetKey !== nextTargetKey);
       }
     },
     { immediate: true },
   );
 
+  watch(
+    () => [source.open(), protocol.value, source.hostElement.value] as const,
+    () => {
+      syncAnsiViewport();
+    },
+    { immediate: true },
+  );
+
+  watch(
+    () => [source.open(), status.value, activeOperation.value?.id ?? null] as const,
+    () => {
+      syncElapsedTimer();
+    },
+    { immediate: true },
+  );
+
   onScopeDispose(teardownAll);
+
+  function isItemExpanded(item: ActivityItem): boolean {
+    return isActivityItemExpanded(item, expandedOverrides.value, bulkExpandState.value);
+  }
+
+  function toggleItemExpanded(item: ActivityItem): void {
+    const current = isItemExpanded(item);
+    const next = new Map(expandedOverrides.value);
+    next.set(item.id, !current);
+    expandedOverrides.value = next;
+  }
+
+  function expandAll(): void {
+    expandedOverrides.value = new Map();
+    bulkExpandState.value = "expanded";
+  }
+
+  function collapseAll(): void {
+    expandedOverrides.value = new Map();
+    bulkExpandState.value = "collapsed";
+  }
+
+  function setViewMode(mode: ActivityViewMode): void {
+    viewMode.value = mode;
+  }
+
+  function setFilterMode(mode: ActivityFilterMode): void {
+    filterMode.value = mode;
+  }
 
   return {
     status,
+    protocol,
+    viewMode,
+    filterMode,
     errorCode,
     errorMessage,
     errorKey,
     hasOutput,
     resolvedRuntime,
     isFullscreen,
+    turns,
+    activeOperation,
+    elapsedSeconds,
+    rawLogText,
+    expandedOverrides,
+    bulkExpandState,
+    isItemExpanded,
+    toggleItemExpanded,
+    expandAll,
+    collapseAll,
+    setViewMode,
+    setFilterMode,
     clear() {
+      if (protocol.value === "events") {
+        streamState.value = {
+          turns: [],
+          lastSeq: streamState.value.lastSeq,
+        };
+        expandedOverrides.value = new Map();
+        bulkExpandState.value = "default";
+        stopElapsedTimer();
+        if (status.value === "streaming") {
+          hasOutput.value = false;
+          status.value = "waiting";
+        }
+        return;
+      }
+      clearPendingAnsi();
       viewport?.clear();
     },
     reconnect() {

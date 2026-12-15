@@ -9,8 +9,16 @@ import {
 } from "@/services/remoteContext";
 import type { AgentRuntime, Member } from "@/services/roomApi";
 import { isAgentRuntime } from "@/services/runtimeRegistry";
+import {
+  isTerminalStreamProtocol,
+  parseTerminalActivityEvent,
+  parseTerminalActivityEvents,
+  type TerminalActivityEvent,
+  type TerminalStreamProtocol,
+} from "@/services/terminal/activityEvents";
 
 export type MemberTerminalReady = {
+  protocol: TerminalStreamProtocol;
   runtime: AgentRuntime;
   sessionId: string;
   hasHistory: boolean;
@@ -25,6 +33,8 @@ export type MemberTerminalCloseInfo = {
 
 export type MemberTerminalCallbacks = {
   onReady?: (info: MemberTerminalReady) => void;
+  onSnapshot?: (events: TerminalActivityEvent[]) => void;
+  onEvent?: (event: TerminalActivityEvent) => void;
   onOutput?: (bytes: Uint8Array) => void;
   onError?: (code: string, message: string) => void;
   onPong?: (nonce: string) => void;
@@ -50,6 +60,7 @@ export type MemberTerminalTarget = {
 
 export type MemberTerminalOptions = {
   baseUrl?: string;
+  format?: TerminalStreamProtocol;
   createSocket?: (url: string) => MemberTerminalSocket;
 };
 
@@ -95,6 +106,7 @@ export function buildMemberTerminalUrl(
   channelId: string,
   memberId: string,
   baseUrl?: string,
+  format: TerminalStreamProtocol = "events",
 ): string {
   const originBase =
     baseUrl ?? (typeof window !== "undefined" ? window.location.href : "http://localhost/");
@@ -105,6 +117,9 @@ export function buildMemberTerminalUrl(
   );
   const url = new URL(path, originBase);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  if (format === "events") {
+    url.searchParams.set("format", "events");
+  }
   return resolveTargetWsUrl(url).toString();
 }
 
@@ -130,11 +145,28 @@ function parseControlFrame(
       typeof frame.sessionId === "string" &&
       typeof frame.hasHistory === "boolean"
     ) {
+      const protocol: TerminalStreamProtocol = isTerminalStreamProtocol(frame.protocol)
+        ? frame.protocol
+        : "ansi";
       callbacks.onReady?.({
+        protocol,
         runtime: frame.runtime,
         sessionId: frame.sessionId,
         hasHistory: frame.hasHistory,
       });
+    }
+    return;
+  }
+  if (frame.type === "snapshot") {
+    if (Array.isArray(frame.events)) {
+      callbacks.onSnapshot?.(parseTerminalActivityEvents(frame.events));
+    }
+    return;
+  }
+  if (frame.type === "event") {
+    const parsed = parseTerminalActivityEvent(frame.event);
+    if (parsed) {
+      callbacks.onEvent?.(parsed);
     }
     return;
   }
@@ -199,6 +231,7 @@ export function createMemberTerminalClient(
       target.channelId,
       target.memberId,
       options.baseUrl,
+      options.format ?? "events",
     );
     const socket = options.createSocket
       ? options.createSocket(url)

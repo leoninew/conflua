@@ -7,11 +7,15 @@ from conflua.infrastructure.codex.processes import (
     running_session_ids as running_codex_session_ids,
 )
 from conflua.infrastructure.codex.rpc import restart_codex_daemon as restart_codex_daemon
+from conflua.infrastructure.codex.terminal import (
+    CodexEventNormalizer as CodexEventNormalizer,
+)
 from conflua.infrastructure.codex.terminal import CodexTerminalBridge
 from conflua.infrastructure.terminal.hub import MAX_SESSION_BYTES, MAX_SESSIONS, SessionTerminalHub
 
 __all__ = [
     "CodexDriver",
+    "CodexEventNormalizer",
     "CodexTerminalBridge",
     "create_codex_driver",
     "create_codex_terminal_bridge",
