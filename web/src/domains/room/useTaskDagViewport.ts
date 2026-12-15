@@ -1,4 +1,14 @@
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComputedRef } from "vue";
+import {
+  computed,
+  getCurrentInstance,
+  nextTick,
+  onActivated,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+  type ComputedRef,
+} from "vue";
 
 import {
   buildTaskDagLayout,
@@ -30,6 +40,7 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
   const viewportSize = ref({ width: 0, height: 0 });
   const transform = ref<TaskDagTransform>({ x: 0, y: 0, scale: 1 });
   const hasFitted = ref(false);
+  const userAdjustedViewport = ref(false);
   const panning = ref(false);
   const draggingNodeId = ref<string | null>(null);
   const customPositions = ref<TaskDagPositions>({});
@@ -76,12 +87,20 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
   const zoomPercent = computed(() => Math.round(transform.value.scale * 100));
 
   function fitView(): void {
+    const viewport = viewportRef.value;
+    if (viewport && viewport.clientWidth > 0 && viewport.clientHeight > 0) {
+      viewportSize.value = {
+        width: viewport.clientWidth,
+        height: viewport.clientHeight,
+      };
+    }
     const { width, height } = viewportSize.value;
     if (!hasRenderableDag.value || width <= 0 || height <= 0) {
       return;
     }
     transform.value = computeFitTransform(dagLayout.value.bounds, width, height);
     hasFitted.value = true;
+    userAdjustedViewport.value = false;
   }
 
   function persistPositions(next: TaskDagPositions): void {
@@ -164,6 +183,7 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
         return;
       }
       dragMoved = true;
+      userAdjustedViewport.value = true;
       draggingNodeId.value = dragCandidateId;
     }
     const scale = transform.value.scale || 1;
@@ -298,6 +318,7 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
       geometry.midpoint,
       geometry.distance,
     );
+    userAdjustedViewport.value = true;
     event.preventDefault();
     event.stopPropagation();
   }
@@ -374,6 +395,7 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
       y: anchorY - worldY * clamped,
       scale: clamped,
     };
+    userAdjustedViewport.value = true;
   }
 
   function zoomBy(factor: number): void {
@@ -419,10 +441,15 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
     if (!panning.value || event.pointerId !== activePointerId) {
       return;
     }
+    const dx = event.clientX - panStartX;
+    const dy = event.clientY - panStartY;
+    if (dx !== 0 || dy !== 0) {
+      userAdjustedViewport.value = true;
+    }
     transform.value = {
       ...transform.value,
-      x: originX + (event.clientX - panStartX),
-      y: originY + (event.clientY - panStartY),
+      x: originX + dx,
+      y: originY + dy,
     };
   }
 
@@ -443,11 +470,14 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
     if (!viewport) {
       return;
     }
-    viewportSize.value = {
-      width: viewport.clientWidth,
-      height: viewport.clientHeight,
-    };
-    if (!hasFitted.value && hasRenderableDag.value) {
+    const width = viewport.clientWidth;
+    const height = viewport.clientHeight;
+    const changed = width !== viewportSize.value.width || height !== viewportSize.value.height;
+    viewportSize.value = { width, height };
+    if (width <= 0 || height <= 0 || !hasRenderableDag.value) {
+      return;
+    }
+    if (!hasFitted.value || (changed && !userAdjustedViewport.value)) {
       fitView();
     }
   }
@@ -461,6 +491,7 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
       const scope = storageScope.value;
       customPositions.value = scope ? loadTaskDagPositions(scope.roomId, scope.channelId) : {};
       hasFitted.value = false;
+      userAdjustedViewport.value = false;
       void nextTick(fitView);
     },
     { immediate: true },
@@ -473,35 +504,45 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
   });
 
   watch(
-    () => dagLayout.value.groups.length + dagLayout.value.nodes.length,
-    (count) => {
-      if (count === 0) {
+    () => {
+      const { groups, nodes, bounds } = dagLayout.value;
+      return `${groups.length + nodes.length}:${bounds.minX}:${bounds.minY}:${bounds.width}:${bounds.height}`;
+    },
+    () => {
+      if (!hasRenderableDag.value) {
         hasFitted.value = false;
+        userAdjustedViewport.value = false;
         return;
       }
-      if (!hasFitted.value) {
+      if (!hasFitted.value || !userAdjustedViewport.value) {
         fitView();
       }
     },
   );
 
-  onMounted(() => {
-    syncViewportSize();
-    const viewport = viewportRef.value;
-    if (viewport && typeof ResizeObserver !== "undefined") {
-      resizeObserver = new ResizeObserver(syncViewportSize);
-      resizeObserver.observe(viewport);
-    }
-  });
+  if (getCurrentInstance()) {
+    onMounted(() => {
+      syncViewportSize();
+      const viewport = viewportRef.value;
+      if (viewport && typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(syncViewportSize);
+        resizeObserver.observe(viewport);
+      }
+    });
 
-  onBeforeUnmount(() => {
-    clearDragState();
-    clearTouchState();
-    if (suppressPinchClickTimer !== undefined) {
-      window.clearTimeout(suppressPinchClickTimer);
-    }
-    resizeObserver?.disconnect();
-  });
+    onActivated(() => {
+      void nextTick(syncViewportSize);
+    });
+
+    onBeforeUnmount(() => {
+      clearDragState();
+      clearTouchState();
+      if (suppressPinchClickTimer !== undefined) {
+        window.clearTimeout(suppressPinchClickTimer);
+      }
+      resizeObserver?.disconnect();
+    });
+  }
 
   return {
     viewportRef,
@@ -513,6 +554,7 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
     hasCustomPositions,
     stageTransform,
     zoomPercent,
+    syncViewportSize,
     fitView,
     resetLayout,
     zoomBy,
