@@ -79,10 +79,21 @@ vi.mock("reka-ui", () => {
     DropdownMenuPortal: passthrough,
     DropdownMenuRoot: passthrough,
     DropdownMenuTrigger: passthrough,
+    TooltipArrow: passthrough,
+    TooltipContent: passthrough,
+    TooltipPortal: passthrough,
+    TooltipProvider: passthrough,
+    TooltipRoot: passthrough,
+    TooltipTrigger: passthrough,
     TreeItem: passthrough,
     TreeRoot,
   };
 });
+
+vi.mock("@/components/AppIcon.vue", () => ({
+  default: (props: { name: string }, { attrs }: SetupContext) =>
+    h("span", { ...attrs, "data-icon": props.name }),
+}));
 
 vi.mock("@/services/channelApi", () => ({
   archiveChannel: vi.fn(),
@@ -182,5 +193,65 @@ describe("ChannelBar archived channel menu", () => {
     expect(onEdit).toHaveBeenCalledWith(archivedChannel);
     expect(onUnarchive).not.toHaveBeenCalled();
     expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it("renders chat icon for archived regular channels and git-branch icon for archived worktree channels", async () => {
+    const i18n = createAppI18n("en");
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const defaultChannel = makeChannel({ id: "ch-default", name: "默认", isDefault: true });
+    const archivedRegular = makeChannel({
+      id: "ch-arch-regular",
+      name: "Archived Regular",
+      status: "archived",
+      workspaceKind: "existing",
+      archivedAt: "2026-12-01T00:00:00Z",
+    });
+    const archivedWorktree = makeChannel({
+      id: "ch-arch-wt",
+      name: "Archived Worktree",
+      status: "archived",
+      workspaceKind: "worktree",
+      workingPath: "D:/work/conflua-wt",
+      branch: "conflua/wt",
+      archivedAt: "2026-12-02T00:00:00Z",
+    });
+    useChannelsStore().byRoom[roomCacheKey("room-1", "channels")] = [
+      defaultChannel,
+      archivedRegular,
+      archivedWorktree,
+    ];
+    const customChannels = ref<Channel[]>([]);
+
+    const app = createSSRApp({
+      setup() {
+        return () =>
+          h(ChannelBar, {
+            roomId: "room-1",
+            defaultChannel,
+            channels: customChannels.value,
+            "onUpdate:channels": (next: Channel[]) => {
+              customChannels.value = next;
+            },
+            archivedChannels: [archivedRegular, archivedWorktree],
+            archivedTotal: 2,
+            channelId: archivedRegular.id,
+            disabled: false,
+          });
+      },
+    });
+    app.use(pinia);
+    app.use(i18n);
+
+    const html = await renderToString(app);
+
+    expect(html).toMatch(
+      /<span[^>]*data-icon="chat"[^>]*><\/span><span class="member-name"[^>]*>Archived Regular<\/span>/,
+    );
+    expect(html).toMatch(
+      /<span[^>]*data-icon="git-branch"[^>]*><\/span><span class="member-name"[^>]*>Archived Worktree<\/span>/,
+    );
+    expect(html).toContain("D:/work/conflua-wt");
+    expect(html).not.toContain('data-icon="archive"');
   });
 });

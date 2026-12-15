@@ -108,19 +108,24 @@
             :class="{ 'has-channel-menu': hasChannelMenu(item.value) }"
           >
             <AppTooltip
-              v-if="item.value.kind === 'custom' && isWorktreeChannel(item.value.channel)"
+              v-if="
+                (item.value.kind === 'custom' || item.value.kind === 'archived') &&
+                isWorktreeChannel(item.value.channel)
+              "
               :text="channelWorktreeTooltip(item.value.channel)"
             >
               <span
                 class="member-identity channel-tree-identity"
                 :aria-description="
-                  hasActivity(item.value.channel) ? t('navigation.newMessages') : undefined
+                  item.value.kind !== 'archived' && hasActivity(item.value.channel)
+                    ? t('navigation.newMessages')
+                    : undefined
                 "
               >
                 <AppIcon :name="channelNodeIcon(item.value)" class="member-marker" />
                 <span class="member-name">{{ channelNodeLabel(item.value) }}</span>
                 <span
-                  v-if="hasActivity(item.value.channel)"
+                  v-if="item.value.kind !== 'archived' && hasActivity(item.value.channel)"
                   class="navigation-message-dot"
                   aria-hidden="true"
                 />
@@ -130,7 +135,9 @@
               v-else
               class="member-identity channel-tree-identity"
               :aria-description="
-                hasActivity(item.value.channel) ? t('navigation.newMessages') : undefined
+                item.value.kind !== 'archived' && hasActivity(item.value.channel)
+                  ? t('navigation.newMessages')
+                  : undefined
               "
               :title="
                 item.value.kind === 'archived'
@@ -255,6 +262,7 @@
     channelIconName,
     channelWorktreeTooltip,
     isWorktreeChannel,
+    type ChannelIconName,
   } from "@/domains/channel/channelDisplay";
   import {
     ARCHIVED_ROOT_KEY,
@@ -425,12 +433,9 @@
 
   function channelNodeIcon(
     node: Extract<ChannelTreeNode, { kind: "default" | "custom" | "archived" }>,
-  ): "chat" | "hash" | "git-branch" | "archive" {
+  ): ChannelIconName {
     if (node.kind === "default") {
       return "chat";
-    }
-    if (node.kind === "archived") {
-      return "archive";
     }
     return channelIconName(node.channel);
   }
