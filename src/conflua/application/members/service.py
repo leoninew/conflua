@@ -385,6 +385,9 @@ class MemberService:
     def resume(self, room_id: str, member_id: str) -> ChangedMember:
         return self._sessions.resume(room_id, member_id)
 
+    def close_member_session(self, room_id: str, member_id: str) -> ChangedMember:
+        return self._sessions.close_member_session(room_id, member_id)
+
     def model_catalog(self, room_id: str, member_id: str) -> SessionModelCatalog:
         return self._sessions.model_catalog(room_id, member_id)
 

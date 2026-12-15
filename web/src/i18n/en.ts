@@ -488,6 +488,10 @@ export default {
     resumeOfflineMembers: "Resume offline members",
     resumeOfflineMembersCount: "Resume offline members ({count})",
     resumingMembers: "Resuming members...",
+    closeSession: "Close session",
+    closingSession: "Closing...",
+    closeSessionMember: "Close session for {name}",
+    closingSessionMember: "Closing session for {name}",
     available: "Idle",
     busy: "Busy",
     offline: "Offline",
@@ -553,6 +557,7 @@ export default {
     memberInterrupted: "Interrupted {name}'s current turn.",
     memberNotRunning: "{name} has no running turn to interrupt.",
     memberResumed: "Resumed {name}'s session.",
+    memberSessionClosed: "Closed {name}'s session.",
     membersResumed: "Resumed {count} members.",
     membersResumePartial: "Resumed {succeeded} members, {failed} failed.",
     membersResumeFailed: "Failed to resume {failed} members.",
@@ -620,6 +625,9 @@ export default {
     session_interrupt_unknown:
       "Interruption is unconfirmed. Check the session status before trying again.",
     memberResume: "Could not resume the member's session. Refresh and check its status.",
+    memberCloseSession: "Could not close the member's session. Refresh and check its status.",
+    member_close_session_unsupported: "This member does not support closing its session.",
+    member_busy: "This member is busy. Interrupt the active turn before closing its session.",
     memberResumeUnknown: "The resume result is unconfirmed. Refresh and check the session first.",
     memberResumeBindingChanged:
       "The original session may have resumed, but the member's binding changed. Refresh and check which session is bound.",

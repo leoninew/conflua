@@ -228,7 +228,8 @@
   color: hsl(var(--warning));
 }
 .sidebar-member-status[data-presence="offline"],
-.sidebar-member-status[data-presence="unknown"] {
+.sidebar-member-status[data-presence="unknown"],
+.sidebar-member-status[data-presence="closing"] {
   color: hsl(var(--muted-foreground));
 }
 .sidebar-member-status[data-presence="resuming"] {

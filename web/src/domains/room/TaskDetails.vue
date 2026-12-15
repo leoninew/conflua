@@ -3,7 +3,7 @@
     <header class="room-panel-heading message-details-heading">
       <h2 class="room-panel-title">{{ t("tasks.details") }}</h2>
       <div class="detail-panel-actions">
-        <DropdownMenuRoot v-if="task && !readonly">
+        <DropdownMenuRoot v-if="task && !readonly" :modal="false">
           <DropdownMenuTrigger as-child>
             <button
               type="button"
@@ -24,6 +24,13 @@
               :side-offset="4"
               :collision-padding="12"
             >
+              <DropdownMenuItem
+                class="room-menu-action"
+                :disabled="saving"
+                @select="emit('addSubtask', task.id)"
+              >
+                <AppIcon name="plus" />{{ t("tasks.newSubtask") }}
+              </DropdownMenuItem>
               <DropdownMenuItem
                 class="room-menu-action"
                 :disabled="saving"
@@ -165,6 +172,7 @@
   const emit = defineEmits<{
     collapse: [];
     openSourceMessage: [seq: number];
+    addSubtask: [parentId: string];
     edit: [task: Task];
     delete: [task: Task];
     create: [];

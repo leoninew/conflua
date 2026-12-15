@@ -111,6 +111,11 @@ def session_activity(info: SessionInfo) -> str:
     return _RUNTIME_ACTIVITY_TEMPLATES[runtime_key][info.status]
 
 
+def offline_session_activity(runtime: str | None) -> tuple[AgentRuntime, str]:
+    runtime_key: AgentRuntime = runtime if runtime in _KNOWN_RUNTIMES else "codex"
+    return runtime_key, _RUNTIME_ACTIVITY_TEMPLATES[runtime_key]["offline"]
+
+
 class MemberPresenceService:
     """Tracks and persists member session presence observations and refresh scans."""
 

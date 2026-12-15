@@ -147,6 +147,15 @@ def resume_member(
     return service.resume(room_id, member_id)
 
 
+@router.post("/member/{member_id}/close-session")
+def close_member_session(
+    member_id: str,
+    room_id: IndependentManagementRoomIdDependency,
+    service: MemberServiceDependency,
+) -> ChangedMember:
+    return service.close_member_session(room_id, member_id)
+
+
 @router.get("/member/{member_id}/model")
 def get_member_models(
     member_id: str,

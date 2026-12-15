@@ -24,6 +24,7 @@ export type RoomSidebarBindingsOptions = {
   selectedDirectoryId: ComputedRef<string | undefined>;
   interruptingMemberIds: ComputedRef<string[]>;
   resumingMemberIds: ComputedRef<string[]>;
+  closingSessionMemberIds: ComputedRef<string[]>;
   batchResuming: ComputedRef<boolean>;
   sessionNameMaxLength: Ref<number>;
   mutations: ReturnType<typeof useRoomResourceMutations>;
@@ -32,6 +33,7 @@ export type RoomSidebarBindingsOptions = {
   selectChannelFromMobile: (channelId: string) => Promise<void>;
   interruptMember: (member: Member) => Promise<void> | void;
   resumeMember: (member: Member) => Promise<void> | void;
+  closeMemberSession: (member: Member) => Promise<void> | void;
   resumeMembers: (members: Member[]) => Promise<void> | void;
   openMemberTerminal: (member: Member) => void;
   viewMemberDetails: (member: Member) => void;
@@ -80,6 +82,7 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
     selectedGroupId: options.selectedGroupId.value,
     interruptingMemberIds: options.interruptingMemberIds.value,
     resumingMemberIds: options.resumingMemberIds.value,
+    closingSessionMemberIds: options.closingSessionMemberIds.value,
     batchResuming: options.batchResuming.value,
     nameMaxLength: options.sessionNameMaxLength.value,
   }));
@@ -121,6 +124,7 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
       moveGroup: mutations.moveGroupToParent,
       interrupt: options.interruptMember,
       resume: options.resumeMember,
+      closeSession: options.closeMemberSession,
       resumeMembers: options.resumeMembers,
       openTerminal: closeAfter(options.openMemberTerminal),
       viewMemberDetails: options.viewMemberDetails,

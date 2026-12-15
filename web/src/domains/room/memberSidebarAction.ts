@@ -4,7 +4,7 @@ import type { Member } from "@/services/roomApi";
 export type MemberSidebarAction =
   "interrupt" | "edit-delete" | "resume-delete" | "delete" | undefined;
 
-export type MemberPendingPresence = "resuming" | "interrupting";
+export type MemberPendingPresence = "resuming" | "interrupting" | "closing";
 
 export type MemberStatusView = {
   presence: Member["presence"] | MemberPendingPresence;
@@ -12,11 +12,12 @@ export type MemberStatusView = {
   labelKey: string;
 };
 
-export type MemberRowActionKey = "terminal" | "interrupt" | "edit" | "resume" | "delete";
+export type MemberRowActionKey =
+  "terminal" | "interrupt" | "edit" | "resume" | "closeSession" | "delete";
 
 export type MemberRowActionDescriptor = {
   key: MemberRowActionKey;
-  icon: "terminal" | "stop" | "edit" | "refresh" | "trash";
+  icon: "terminal" | "stop" | "edit" | "refresh" | "power" | "trash";
   buttonClass: string;
   tone?: "primary" | "destructive";
   labelKey: string;
@@ -29,6 +30,7 @@ export type MemberRowActionOptions = {
   busy?: boolean;
   resumingMemberIds?: readonly string[];
   interruptingMemberIds?: readonly string[];
+  closingSessionMemberIds?: readonly string[];
 };
 
 export function memberSidebarAction(member: Member): MemberSidebarAction {
@@ -54,12 +56,16 @@ export function resolveMemberPendingPresence(
   memberId: string,
   resumingMemberIds: readonly string[] = [],
   interruptingMemberIds: readonly string[] = [],
+  closingSessionMemberIds: readonly string[] = [],
 ): MemberPendingPresence | undefined {
   if (resumingMemberIds.includes(memberId)) {
     return "resuming";
   }
   if (interruptingMemberIds.includes(memberId)) {
     return "interrupting";
+  }
+  if (closingSessionMemberIds.includes(memberId)) {
+    return "closing";
   }
   return undefined;
 }
@@ -68,13 +74,19 @@ export function resolveMemberStatusView(
   member: Pick<Member, "id" | "presence">,
   resumingMemberIds: readonly string[] = [],
   interruptingMemberIds: readonly string[] = [],
+  closingSessionMemberIds: readonly string[] = [],
 ): MemberStatusView {
-  const pending = resolveMemberPendingPresence(member.id, resumingMemberIds, interruptingMemberIds);
+  const pending = resolveMemberPendingPresence(
+    member.id,
+    resumingMemberIds,
+    interruptingMemberIds,
+    closingSessionMemberIds,
+  );
   const presence = pending ?? member.presence;
   return {
     presence,
     pending: Boolean(pending),
-    labelKey: `sidebar.${presence}`,
+    labelKey: pending === "closing" ? "sidebar.closingSession" : `sidebar.${presence}`,
   };
 }
 
@@ -85,6 +97,7 @@ export function buildMemberRowActions(
   const busy = Boolean(options.busy);
   const isResuming = options.resumingMemberIds?.includes(member.id) ?? false;
   const isInterrupting = options.interruptingMemberIds?.includes(member.id) ?? false;
+  const isClosing = options.closingSessionMemberIds?.includes(member.id) ?? false;
   const actions: MemberRowActionDescriptor[] = [];
 
   if (canOpenMemberTerminal(member)) {
@@ -94,7 +107,7 @@ export function buildMemberRowActions(
       buttonClass: "sidebar-member-terminal-button",
       labelKey: "terminal.open",
       ariaLabelKey: "terminal.openMember",
-      disabled: false,
+      disabled: isClosing,
     });
   }
 
@@ -113,16 +126,7 @@ export function buildMemberRowActions(
     return actions;
   }
 
-  if (sidebarAction === "edit-delete") {
-    actions.push({
-      key: "edit",
-      icon: "edit",
-      buttonClass: "sidebar-member-edit-button",
-      labelKey: "common.edit",
-      ariaLabelKey: "details.editMember",
-      disabled: busy,
-    });
-  } else if (sidebarAction === "resume-delete") {
+  if (sidebarAction === "resume-delete") {
     actions.push({
       key: "resume",
       icon: "refresh",
@@ -137,13 +141,36 @@ export function buildMemberRowActions(
 
   if (sidebarAction) {
     actions.push({
+      key: "edit",
+      icon: "edit",
+      buttonClass: "sidebar-member-edit-button",
+      labelKey: "common.edit",
+      ariaLabelKey: "details.editMember",
+      disabled: busy || isResuming || isClosing,
+    });
+  }
+
+  if (sidebarAction === "edit-delete" && Boolean(member.sessionId)) {
+    actions.push({
+      key: "closeSession",
+      icon: "power",
+      buttonClass: "sidebar-member-close-session-button",
+      labelKey: isClosing ? "sidebar.closingSession" : "sidebar.closeSession",
+      ariaLabelKey: isClosing ? "sidebar.closingSessionMember" : "sidebar.closeSessionMember",
+      disabled: busy || isClosing,
+      loading: isClosing,
+    });
+  }
+
+  if (sidebarAction) {
+    actions.push({
       key: "delete",
       icon: "trash",
       buttonClass: "sidebar-member-delete-button",
       tone: "destructive",
       labelKey: "common.delete",
       ariaLabelKey: "details.deleteMember",
-      disabled: busy || isResuming,
+      disabled: busy || isResuming || isClosing,
     });
   }
 

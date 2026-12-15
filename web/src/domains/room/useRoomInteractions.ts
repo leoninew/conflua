@@ -236,6 +236,7 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
   }
 
   async function messageMember(member: Member): Promise<void> {
+    drawerOpen.value = false;
     roomPanel.selectMember(member.id);
     await composerFocus.focusInChat({ kind: "member", id: member.id });
   }
@@ -274,6 +275,7 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
   }
 
   async function messageGroup(group: MemberGroup): Promise<void> {
+    drawerOpen.value = false;
     roomPanel.selectGroup(group);
     await composerFocus.focusInChat({ kind: "group", id: group.id });
   }

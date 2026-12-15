@@ -40,6 +40,7 @@ from conflua.application.members.presence import (
     _KNOWN_RUNTIMES,
     MemberPresenceService,
     active_bindings,
+    offline_session_activity,
     save_observation_and_emit,
     session_activity,
 )
@@ -492,6 +493,57 @@ class MemberSessionService:
                     member_id=member_id,
                     runtime=info.runtime,
                 ) from exc
+
+    def close_member_session(self, room_id: str, member_id: str) -> ChangedMember:
+        with self.scope.read() as repos:
+            room, channel = resolve_active_channel(repos, room_id, self.channel_id)
+            member = active_member(repos.members.list_members(room.id, channel.id), member_id)
+            if member.kind != "agent" or not member.session_id:
+                raise RoomConflictError(
+                    "该成员不支持关闭会话", code="member_close_session_unsupported"
+                )
+            if member.presence == "busy":
+                raise RoomConflictError(
+                    "该成员正在忙碌，请先打断再关闭会话", code="member_busy"
+                )
+            resolved_room_id = room.id
+            resolved_channel_id = channel.id
+            session_id = member.session_id
+            raw_runtime = repos.members.session_runtime(session_id)
+        with self.guard.session(session_id):
+            self.driver.close_session(session_id)
+            observed_at = datetime.now(UTC)
+            cutoff = observation_cutoff(observed_at, checkpoint=self._observation_checkpoint)
+            runtime_key, activity = offline_session_activity(raw_runtime)
+            with self.scope.write() as repos:
+                for (
+                    b_room_id,
+                    b_channel_id,
+                    b_member_id,
+                    _b_name,
+                    bound_session_id,
+                ) in self._active_bindings(repos):
+                    if same_session_id(bound_session_id, session_id):
+                        save_observation_and_emit(
+                            repos,
+                            room_id=b_room_id,
+                            channel_id=b_channel_id,
+                            member_id=b_member_id,
+                            session_id=bound_session_id,
+                            presence="offline",
+                            activity=activity,
+                            observed_at=observed_at,
+                            session_name=None,
+                            session_model=None,
+                            refresh_cutoff=cutoff,
+                            activity_source=runtime_key,
+                        )
+                members = repos.members.list_members(resolved_room_id, resolved_channel_id)
+                refreshed = next((item for item in members if item.id == member_id), member)
+                return ChangedMember(
+                    **refreshed.model_dump(),
+                    metadata=build_metadata(repos, resolved_room_id, resolved_channel_id),
+                )
 
     def _model_target(
         self, room_id: str, member_id: str, *, active_only: bool = False

@@ -74,14 +74,22 @@
         <section class="message-detail-section detail-object-summary">
           <div class="detail-section-header">
             <h3>{{ detailLabel }}</h3>
-            <DropdownMenuRoot v-if="!channel.isDefault">
+            <DropdownMenuRoot v-if="!readonly || !channel.isDefault" :modal="false">
               <DropdownMenuTrigger as-child>
                 <button
                   type="button"
                   class="icon-button detail-more-button"
                   :disabled="busy"
-                  :aria-label="t('channel.manage', { name: channel.name })"
-                  :title="t('channel.manage', { name: channel.name })"
+                  :aria-label="
+                    t('channel.manage', {
+                      name: channel.isDefault ? t('channel.default') : channel.name,
+                    })
+                  "
+                  :title="
+                    t('channel.manage', {
+                      name: channel.isDefault ? t('channel.default') : channel.name,
+                    })
+                  "
                 >
                   <AppIcon name="more" />
                 </button>
@@ -89,19 +97,39 @@
               <DropdownMenuPortal>
                 <DropdownMenuContent
                   class="room-switcher-menu"
-                  :aria-label="t('channel.manage', { name: channel.name })"
+                  :aria-label="
+                    t('channel.manage', {
+                      name: channel.isDefault ? t('channel.default') : channel.name,
+                    })
+                  "
                   side="bottom"
                   align="end"
                   :side-offset="4"
                   :collision-padding="12"
                 >
-                  <template v-if="readonly || channel.status === 'archived'">
+                  <template v-if="channel.isDefault">
+                    <DropdownMenuItem
+                      class="room-menu-action room-menu-danger"
+                      :disabled="busy"
+                      @select="$emit('clearChannel', channel)"
+                    >
+                      <AppIcon name="eraser" />{{ t("channel.clear") }}
+                    </DropdownMenuItem>
+                  </template>
+                  <template v-else-if="readonly || channel.status === 'archived'">
                     <DropdownMenuItem
                       class="room-menu-action"
                       :disabled="busy"
                       @select="$emit('unarchiveChannel', channel)"
                     >
                       <AppIcon name="refresh" />{{ t("channel.restoreAction") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="room-menu-action room-menu-danger"
+                      :disabled="busy"
+                      @select="$emit('deleteChannel', channel)"
+                    >
+                      <AppIcon name="trash" />{{ t("common.delete") }}
                     </DropdownMenuItem>
                   </template>
                   <template v-else>
@@ -113,20 +141,28 @@
                       <AppIcon name="edit" />{{ t("common.edit") }}
                     </DropdownMenuItem>
                     <DropdownMenuItem
+                      v-if="canArchiveChannel(channel, channelId)"
                       class="room-menu-action"
                       :disabled="busy"
                       @select="$emit('archiveChannel', channel)"
                     >
                       <AppIcon name="archive" />{{ t("channel.archive") }}
                     </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="room-menu-action"
+                      :disabled="busy"
+                      @select="$emit('clearChannel', channel)"
+                    >
+                      <AppIcon name="eraser" />{{ t("channel.clear") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="room-menu-action room-menu-danger"
+                      :disabled="busy"
+                      @select="$emit('deleteChannel', channel)"
+                    >
+                      <AppIcon name="trash" />{{ t("common.delete") }}
+                    </DropdownMenuItem>
                   </template>
-                  <DropdownMenuItem
-                    class="room-menu-action room-menu-danger"
-                    :disabled="busy"
-                    @select="$emit('deleteChannel', channel)"
-                  >
-                    <AppIcon name="trash" />{{ t("common.delete") }}
-                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenuPortal>
             </DropdownMenuRoot>
@@ -172,7 +208,11 @@
         <section class="message-detail-section detail-object-summary">
           <div class="detail-section-header">
             <h3>{{ detailLabel }}</h3>
-            <DropdownMenuRoot v-if="!readonly && member.kind === 'agent' && !member.deletedAt">
+            <DropdownMenuRoot
+              v-if="!readonly && member.kind === 'agent' && !member.deletedAt"
+              :modal="false"
+              @update:open="handleMemberMenuOpenChange"
+            >
               <DropdownMenuTrigger as-child>
                 <button
                   type="button"
@@ -192,20 +232,22 @@
                   align="end"
                   :side-offset="4"
                   :collision-padding="12"
+                  @close-auto-focus="handleMemberMenuCloseAutoFocus"
                 >
-                  <DropdownMenuItem
-                    class="room-menu-action"
-                    :disabled="busy"
-                    @select="$emit('editMember', member)"
-                  >
-                    <AppIcon name="edit" />{{ t("common.edit") }}
+                  <DropdownMenuItem class="room-menu-action" @select="handleMessageMember(member)">
+                    <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    class="room-menu-action room-menu-danger"
-                    :disabled="busy"
-                    @select="$emit('deleteMember', member)"
+                    v-for="action in memberActions"
+                    :key="action.key"
+                    class="room-menu-action"
+                    :class="{ 'room-menu-danger': action.tone === 'destructive' }"
+                    :disabled="action.disabled"
+                    @select="action.onClick"
                   >
-                    <AppIcon name="trash" />{{ t("common.delete") }}
+                    <AppSpinner v-if="action.loading" />
+                    <AppIcon v-else :name="action.icon" />
+                    <span>{{ action.label }}</span>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenuPortal>
@@ -225,8 +267,13 @@
             <template v-if="member.kind === 'agent'">
               <dt>{{ t("queue.status") }}</dt>
               <dd>
-                <span class="detail-presence" :data-presence="member.presence">
-                  {{ t(`sidebar.${member.presence}`) }}
+                <span
+                  class="detail-presence"
+                  :data-presence="memberStatusView.presence"
+                  :aria-busy="memberStatusView.pending || undefined"
+                >
+                  <AppSpinner v-if="memberStatusView.pending" class="detail-presence-spinner" />
+                  {{ t(memberStatusView.labelKey) }}
                 </span>
                 <p v-if="memberStatusHint" class="detail-presence-hint">
                   {{ memberStatusHint }}
@@ -331,14 +378,18 @@
         <section class="message-detail-section detail-object-summary">
           <div class="detail-section-header">
             <h3>{{ detailLabel }}</h3>
-            <DropdownMenuRoot v-if="group && !readonly">
+            <DropdownMenuRoot
+              v-if="!readonly"
+              :modal="false"
+              @update:open="handleMemberMenuOpenChange"
+            >
               <DropdownMenuTrigger as-child>
                 <button
                   type="button"
                   class="icon-button detail-more-button"
                   :disabled="busy"
-                  :aria-label="t('sidebar.manageGroup', { name: group.name })"
-                  :title="t('sidebar.manageGroup', { name: group.name })"
+                  :aria-label="t('sidebar.manageGroup', { name: folderDisplayName })"
+                  :title="t('sidebar.manageGroup', { name: folderDisplayName })"
                 >
                   <AppIcon name="more" />
                 </button>
@@ -346,33 +397,62 @@
               <DropdownMenuPortal>
                 <DropdownMenuContent
                   class="room-switcher-menu"
-                  :aria-label="t('sidebar.manageGroup', { name: group.name })"
+                  :aria-label="t('sidebar.manageGroup', { name: folderDisplayName })"
                   side="bottom"
                   align="end"
                   :side-offset="4"
                   :collision-padding="12"
+                  @close-auto-focus="handleMemberMenuCloseAutoFocus"
                 >
+                  <DropdownMenuItem
+                    v-if="group"
+                    class="room-menu-action"
+                    :disabled="busy"
+                    @select="handleMessageGroup(group)"
+                  >
+                    <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
+                  </DropdownMenuItem>
                   <DropdownMenuItem
                     class="room-menu-action"
                     :disabled="busy"
-                    @select="$emit('editGroup', group)"
+                    @select="$emit('addMemberToGroup', group ?? null)"
                   >
-                    <AppIcon name="edit" />{{ t("common.edit") }}
+                    <AppIcon name="plus" />{{
+                      t("sidebar.addMemberToGroup", { name: folderDisplayName })
+                    }}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    class="room-menu-action room-menu-danger"
-                    :disabled="busy"
-                    @select="$emit('deleteGroup', group)"
+                    class="room-menu-action"
+                    :disabled="busy || batchResuming || folderResumableMembers.length === 0"
+                    @select="handleResumeFolderMembers"
                   >
-                    <AppIcon name="trash" />{{ t("common.delete") }}
+                    <AppSpinner v-if="batchResuming" />
+                    <AppIcon v-else name="refresh" />
+                    <span>{{ folderResumeLabel }}</span>
                   </DropdownMenuItem>
+                  <template v-if="group">
+                    <DropdownMenuItem
+                      class="room-menu-action"
+                      :disabled="busy"
+                      @select="$emit('editGroup', group)"
+                    >
+                      <AppIcon name="edit" />{{ t("groups.edit") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="room-menu-action room-menu-danger"
+                      :disabled="busy"
+                      @select="$emit('deleteGroup', group)"
+                    >
+                      <AppIcon name="trash" />{{ t("common.delete") }}
+                    </DropdownMenuItem>
+                  </template>
                 </DropdownMenuContent>
               </DropdownMenuPortal>
             </DropdownMenuRoot>
           </div>
           <dl class="detail-message-meta">
             <dt>{{ t("details.name") }}</dt>
-            <dd>{{ group ? group.name : t("sidebar.allMembers") }}</dd>
+            <dd>{{ folderDisplayName }}</dd>
           </dl>
         </section>
       </template>
@@ -450,12 +530,14 @@
   import { computed, ref, useId } from "vue";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import AppSpinner from "@/components/AppSpinner.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import {
     channelIconName,
     channelWorktreeTooltip,
     isWorktreeChannel,
   } from "@/domains/channel/channelDisplay";
+  import { canArchiveChannel } from "@/domains/channel/useChannelArchive";
   import MemberRecipientButton from "@/domains/room/MemberRecipientButton.vue";
   import { deliveryStage } from "@/domains/room/deliveryStage";
   import { useI18n } from "vue-i18n";
@@ -464,8 +546,20 @@
     memberSessionName,
     memberSessionRuntime,
   } from "@/domains/room/memberSessionName";
+  import {
+    buildMemberRowActions,
+    resolveMemberStatusView,
+    type MemberRowActionKey,
+  } from "@/domains/room/memberSidebarAction";
   import { resolveMemberStatusHint } from "@/domains/room/memberStatusHint";
+  import {
+    buildPanelTree,
+    collectFolderMembers,
+    findPanelTreeNode,
+    groupNodeKey,
+  } from "@/domains/room/memberTree";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
+  import { isResumableMember } from "@/domains/room/useMemberResume";
   import {
     describeMemberModel,
     isModelEligibleMember,
@@ -497,7 +591,13 @@
       rootGroup?: boolean;
       channels?: Channel[];
       members: Member[];
+      groups?: MemberGroup[];
+      treeOrder?: string[];
       sessions: Session[];
+      interruptingMemberIds?: string[];
+      resumingMemberIds?: string[];
+      closingSessionMemberIds?: string[];
+      batchResuming?: boolean;
       busy?: boolean;
     }>(),
     {
@@ -507,6 +607,12 @@
       member: undefined,
       group: undefined,
       channels: () => [],
+      groups: () => [],
+      treeOrder: () => [],
+      interruptingMemberIds: () => [],
+      resumingMemberIds: () => [],
+      closingSessionMemberIds: () => [],
+      batchResuming: false,
       busy: false,
     },
   );
@@ -560,15 +666,134 @@
     deleteChannel: [channel: Channel];
     editChannel: [channel: Channel];
     archiveChannel: [channel: Channel];
+    clearChannel: [channel: Channel];
     unarchiveChannel: [channel: Channel];
     editMember: [member: Member];
     openTerminal: [member: Member];
+    messageMember: [member: Member];
+    interruptMember: [member: Member];
+    resumeMember: [member: Member];
+    closeMemberSession: [member: Member];
+    messageGroup: [group: MemberGroup];
+    addMemberToGroup: [group: MemberGroup | null];
+    resumeMembers: [members: Member[]];
     editGroup: [group: MemberGroup];
     deleteGroup: [group: MemberGroup];
     selectChannel: [channelId: string];
     selectMember: [memberId: string];
     deleteMember: [member: Member];
   }>();
+
+  let skipMemberMenuCloseAutoFocus = false;
+
+  function handleMemberMenuOpenChange(open: boolean): void {
+    if (open) {
+      skipMemberMenuCloseAutoFocus = false;
+    }
+  }
+
+  function handleMemberMenuCloseAutoFocus(event: Event): void {
+    if (!skipMemberMenuCloseAutoFocus) {
+      return;
+    }
+    skipMemberMenuCloseAutoFocus = false;
+    event.preventDefault();
+  }
+
+  function handleMessageMember(target: Member): void {
+    skipMemberMenuCloseAutoFocus = true;
+    emit("messageMember", target);
+  }
+
+  function handleMessageGroup(target: MemberGroup): void {
+    skipMemberMenuCloseAutoFocus = true;
+    emit("messageGroup", target);
+  }
+
+  const folderDisplayName = computed(() =>
+    props.group ? props.group.name : t("sidebar.allMembers"),
+  );
+  const activeAgents = computed(() =>
+    props.members.filter((item) => item.kind === "agent" && !item.deletedAt),
+  );
+  const folderResumableMembers = computed(() => {
+    if (!props.group && !props.rootGroup) {
+      return [];
+    }
+    const tree = buildPanelTree(props.groups, activeAgents.value, props.treeOrder);
+    const key = props.group ? groupNodeKey(props.group.id) : "root";
+    const node = findPanelTreeNode(tree, key);
+    if (!node || node.kind === "member") {
+      return [];
+    }
+    return collectFolderMembers(node).filter(isResumableMember);
+  });
+  const folderResumeLabel = computed(() => {
+    if (props.batchResuming) {
+      return t("sidebar.resumingMembers");
+    }
+    const count = folderResumableMembers.value.length;
+    return count > 0
+      ? t("sidebar.resumeOfflineMembersCount", { count })
+      : t("sidebar.resumeOfflineMembers");
+  });
+
+  function handleResumeFolderMembers(): void {
+    if (!folderResumableMembers.value.length) {
+      return;
+    }
+    emit("resumeMembers", folderResumableMembers.value);
+  }
+
+  const memberStatusView = computed(() =>
+    props.member
+      ? resolveMemberStatusView(
+          props.member,
+          props.resumingMemberIds,
+          props.interruptingMemberIds,
+          props.closingSessionMemberIds,
+        )
+      : { presence: "unknown" as const, pending: false, labelKey: "sidebar.unknown" },
+  );
+
+  function triggerMemberAction(key: MemberRowActionKey, target: Member): void {
+    switch (key) {
+      case "terminal":
+        emit("openTerminal", target);
+        return;
+      case "interrupt":
+        emit("interruptMember", target);
+        return;
+      case "edit":
+        emit("editMember", target);
+        return;
+      case "resume":
+        emit("resumeMember", target);
+        return;
+      case "closeSession":
+        emit("closeMemberSession", target);
+        return;
+      case "delete":
+        emit("deleteMember", target);
+    }
+  }
+
+  const memberActions = computed(() => {
+    const target = props.member;
+    if (!target) {
+      return [];
+    }
+    return buildMemberRowActions(target, {
+      busy: props.busy,
+      resumingMemberIds: props.resumingMemberIds,
+      interruptingMemberIds: props.interruptingMemberIds,
+      closingSessionMemberIds: props.closingSessionMemberIds,
+    }).map((action) => ({
+      ...action,
+      label: t(action.labelKey),
+      onClick: () => triggerMemberAction(action.key, target),
+    }));
+  });
   const tabIdPrefix = useId();
   const detailsTabId = `${tabIdPrefix}-details-tab`;
   const queueTabId = `${tabIdPrefix}-queue-tab`;

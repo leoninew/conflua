@@ -61,12 +61,17 @@ describe("member sidebar actions", () => {
     expect(canOpenMemberTerminal(offlineAntigravity)).toBe(false);
     expect(buildMemberRowActions(offlineCodex).map((item) => item.key)).toEqual([
       "resume",
+      "edit",
       "delete",
     ]);
     expect(buildMemberRowActions(offlineAntigravity).map((item) => item.key)).toEqual([
       "resume",
+      "edit",
       "delete",
     ]);
+    expect(
+      buildMemberRowActions({ ...members[0], presence: "available" }).map((item) => item.key),
+    ).toEqual(["terminal", "edit", "closeSession", "delete"]);
     expect(canOpenMemberTerminal({ ...members[0], sessionId: null })).toBe(false);
     expect(canOpenMemberTerminal({ ...members[0], deletedAt: "2026-11-29T00:00:00Z" })).toBe(false);
     expect(canOpenMemberTerminal(members[3])).toBe(false);
@@ -91,6 +96,15 @@ describe("member sidebar actions", () => {
       pendingAriaLabel: "Interrupting Agent",
       idleLabel: "Busy",
     },
+    {
+      action: "closeSession",
+      presence: "available",
+      pending: "closing",
+      locale: "zh-CN",
+      pendingLabel: "关闭中…",
+      pendingAriaLabel: "正在关闭 Agent 的会话",
+      idleLabel: "空闲",
+    },
   ] as const)("computes pending and cleared $action row status and actions", (scenario) => {
     const member: Member = {
       ...roomFixture().members[0],
@@ -102,12 +116,14 @@ describe("member sidebar actions", () => {
     const pendingOptions = {
       resumingMemberIds: scenario.action === "resume" ? [member.id] : [],
       interruptingMemberIds: scenario.action === "interrupt" ? [member.id] : [],
+      closingSessionMemberIds: scenario.action === "closeSession" ? [member.id] : [],
     };
 
     const pendingStatus = resolveMemberStatusView(
       member,
       pendingOptions.resumingMemberIds,
       pendingOptions.interruptingMemberIds,
+      pendingOptions.closingSessionMemberIds,
     );
     expect(pendingStatus.presence).toBe(scenario.pending);
     expect(pendingStatus.pending).toBe(true);

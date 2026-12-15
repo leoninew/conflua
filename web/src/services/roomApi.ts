@@ -666,6 +666,22 @@ export async function resumeRoomMember(
   return data;
 }
 
+export async function closeRoomMemberSession(
+  roomId: string,
+  memberId: string,
+  channelId: string,
+): Promise<ChangedMember> {
+  const { data } = await apiClient.post<ChangedMember>(
+    roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/close-session`),
+    undefined,
+    { timeout: HTTP_TIMEOUT_MS.runtime },
+  );
+  if (data?.id !== memberId || !data.metadata) {
+    throw new ApiClientError("Invalid member close-session receipt.", "contract_mismatch");
+  }
+  return data;
+}
+
 export async function updateRoomMember(
   roomId: string,
   memberId: string,

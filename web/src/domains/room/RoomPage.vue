@@ -216,6 +216,7 @@
         :name-max-length="sessionNameMaxLength"
         @collapse="collapse"
         @open-source-message="openSourceMessage"
+        @add-subtask="tasks.addSubtask"
         @edit="tasks.editTask"
         @delete="tasks.confirmTaskDelete"
         @create="tasks.openTaskDialog({ kind: 'create' })"
@@ -233,17 +234,31 @@
         :root-group="selectedGroupId === null"
         :channels="orderedActiveChannels"
         :members="orderedMembers"
+        :groups="orderedGroups"
+        :tree-order="treeOrder"
         :sessions="snapshot.sessions"
+        :interrupting-member-ids="interruptingMemberIds"
+        :resuming-member-ids="resumingMemberIds"
+        :closing-session-member-ids="closingSessionMemberIds"
+        :batch-resuming="batchResuming"
         :busy="sending || mutations.saving.value || mutations.clearing.value"
         @select-details-tab="roomPanel.selectDetailsTab"
         @close="roomPanel.closeDetails"
         @collapse="collapse"
         @edit-channel="mutations.editChannel"
         @archive-channel="mutations.openArchive"
+        @clear-channel="mutations.openClear"
         @unarchive-channel="mutations.openRestore"
         @delete-channel="mutations.openDelete({ kind: 'channel', node: $event })"
         @edit-member="mutations.editMember"
         @open-terminal="openMemberTerminal"
+        @message-member="messageMember"
+        @interrupt-member="interruptMember"
+        @resume-member="resumeMember"
+        @close-member-session="closeMemberSession"
+        @message-group="messageGroup"
+        @add-member-to-group="mutations.openMemberSetup($event?.id)"
+        @resume-members="resumeMembers"
         @edit-group="mutations.openMemberGroup($event)"
         @delete-group="mutations.openDelete({ kind: 'group', node: $event })"
         @select-channel="selectDetailChannel"
@@ -322,6 +337,7 @@
   import { useDelayedSkeleton } from "@/domains/room/useDelayedSkeleton";
   import { useMemberInterrupt } from "@/domains/room/useMemberInterrupt";
   import { useMemberResume } from "@/domains/room/useMemberResume";
+  import { useMemberSessionClose } from "@/domains/room/useMemberSessionClose";
   import { useMessageQueue } from "@/domains/room/useMessageQueue";
   import { useRoomCapabilities } from "@/domains/room/useRoomCapabilities";
   import { useRoomDataSync } from "@/domains/room/useRoomDataSync";
@@ -692,6 +708,18 @@
       roomsStore.syncMetadata(metadata, channelId);
     },
   );
+  const { closingSessionMemberIds, closeMemberSession } = useMemberSessionClose(
+    () => (active.value ? currentRoomId.value : undefined),
+    () => currentChannelId.value,
+    async (roomId, channelId, closed) => {
+      if (closed) {
+        dataSync.applyResourceChange(closed.metadata, channelId);
+        return;
+      }
+      const metadata = await dataSync.loadChannelMetadata(roomId, channelId, undefined, true);
+      roomsStore.syncMetadata(metadata, channelId);
+    },
+  );
 
   const interactions = useRoomInteractions({
     routeChannelId: () => props.channelId,
@@ -768,6 +796,7 @@
       selectedDirectoryId,
       interruptingMemberIds,
       resumingMemberIds,
+      closingSessionMemberIds,
       batchResuming,
       sessionNameMaxLength,
       mutations,
@@ -776,6 +805,7 @@
       selectChannelFromMobile,
       interruptMember,
       resumeMember,
+      closeMemberSession,
       resumeMembers,
       openMemberTerminal,
       viewMemberDetails,

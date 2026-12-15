@@ -389,6 +389,7 @@
     selectedGroupId?: string | null;
     interruptingMemberIds: string[];
     resumingMemberIds: string[];
+    closingSessionMemberIds?: string[];
     batchResuming?: boolean;
     nameMaxLength?: number;
   }>();
@@ -405,6 +406,7 @@
     moveGroup: [groupId: string, parentGroupId: string | null];
     interrupt: [member: Member];
     resume: [member: Member];
+    closeSession: [member: Member];
     resumeMembers: [members: Member[]];
     openTerminal: [member: Member];
     viewMemberDetails: [member: Member];
@@ -556,7 +558,7 @@
 
   type MemberRowAction = {
     key: MemberRowActionKey;
-    icon: "terminal" | "stop" | "edit" | "refresh" | "trash";
+    icon: "terminal" | "stop" | "edit" | "refresh" | "power" | "trash";
     buttonClass: string;
     tone?: "primary" | "destructive";
     label: string;
@@ -567,7 +569,12 @@
   };
 
   function memberStatus(member: Member): MemberStatusView {
-    return resolveMemberStatusView(member, props.resumingMemberIds, props.interruptingMemberIds);
+    return resolveMemberStatusView(
+      member,
+      props.resumingMemberIds,
+      props.interruptingMemberIds,
+      props.closingSessionMemberIds,
+    );
   }
 
   function triggerMemberRowAction(key: MemberRowActionKey, member: Member): void {
@@ -584,6 +591,9 @@
       case "resume":
         emit("resume", member);
         return;
+      case "closeSession":
+        emit("closeSession", member);
+        return;
       case "delete":
         emit("deleteMember", member);
     }
@@ -594,6 +604,7 @@
       busy: props.busy,
       resumingMemberIds: props.resumingMemberIds,
       interruptingMemberIds: props.interruptingMemberIds,
+      closingSessionMemberIds: props.closingSessionMemberIds,
     }).map((action) => ({
       key: action.key,
       icon: action.icon,
