@@ -233,3 +233,26 @@ adb kill-server
 ```
 
 （若 BlueStacks 安装在其他盘符，替换上述 `HD-Adb.exe` 路径即可。）
+
+### 5.3 已配对的无线设备在 `adb devices` 中看不到
+
+完成配对只表示电脑已获得该手机的调试授权，不会自动建立连接；手机切 Wi-Fi、息屏休眠或重新开关「无线调试」后，连接端口也会随机变化。无需重新执行 `adb pair`，按下面步骤重新连接即可：
+
+```bash
+# 1. 发现局域网内当前广播的无线调试地址（查看 _adb-tls-connect._tcp 条目）
+adb mdns services
+
+# 2. 使用输出的 <phone-ip>:<connect-port> 建立连接并确认状态为 device
+adb connect <phone-ip>:<connect-port>
+adb devices -l
+```
+
+若 `adb mdns services` 无输出，确认手机「无线调试」开关处于开启状态、手机与电脑接入同一局域网，且未开启会阻断局域网组播的代理或防火墙隔离；也可直接查看手机「无线调试」主页面的「IP 地址和端口」后手动执行 `adb connect`。
+
+### 5.4 `adb pair` 报 `error: protocol fault (couldn't read status message)` 或无响应
+
+该报错通常表示目标 `IP:端口` 不可达、端口类型用错或配对弹窗已失效，按顺序核对：
+
+1. **核对 IP 网段与拼写**：确认输入的 IP 与电脑当前局域网网段一致（例如 `192.168.31.x` 误输为 `192.168.21.x` 会导致连接超时报错）。可先执行 `adb mdns services` 核对手机在局域网中的真实 IP。
+2. **区分「配对端口」与「连接端口」**：`adb pair` 必须使用手机「无线调试 → 使用配对码配对设备」弹窗中显示的临时配对端口与 6 位配对码，且配对过程中保持该弹窗打开；配对完成后再改用「无线调试」主页面显示的连接端口执行 `adb connect`。
+3. **避免重复配对**：若该电脑此前已成功配对过此手机，直接按第 `5.3` 节执行 `adb mdns services` 与 `adb connect` 即可，无需反复 `adb pair`。
