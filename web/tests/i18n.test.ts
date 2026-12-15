@@ -53,6 +53,8 @@ describe("translations", () => {
     expect(i18n.global.t("peers.channel.lan")).toBe("LAN");
     expect(i18n.global.t("peers.channel.gate")).toBe("GATE");
     expect(i18n.global.t("remoteAccess.lanTitle")).toBe("LAN");
+    expect(i18n.global.t("remoteAccess.lanDisabledOption")).toBe("Disabled");
+    expect(i18n.global.t("remoteAccess.localAddressesTitle")).toBe("Connection addresses");
     expect(i18n.global.t("remoteAccess.source.lan")).toBe("LAN");
     expect(i18n.global.t("remoteAccess.source.gate")).toBe("GATE");
     expect(i18n.global.t("remoteAccess.authTitle")).toBe("Authorization");
@@ -71,6 +73,8 @@ describe("translations", () => {
     expect(i18n.global.t("peers.channel.lan")).toBe("局域网");
     expect(i18n.global.t("peers.channel.gate")).toBe("网关");
     expect(i18n.global.t("remoteAccess.lanTitle")).toBe("局域网");
+    expect(i18n.global.t("remoteAccess.lanDisabledOption")).toBe("不启用");
+    expect(i18n.global.t("remoteAccess.localAddressesTitle")).toBe("连接地址");
     expect(i18n.global.t("remoteAccess.source.lan")).toBe("局域网");
     expect(i18n.global.t("remoteAccess.source.gate")).toBe("网关");
     expect(i18n.global.t("remoteAccess.authTitle")).toBe("授权管理");

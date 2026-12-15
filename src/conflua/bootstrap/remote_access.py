@@ -198,7 +198,11 @@ def snapshot_to_bridge_dict(
     resolved_interfaces = active_lan_interfaces() if interfaces is None else interfaces
     config = snapshot.config
     hosts = [item.host for item in resolved_interfaces]
-    selected = config.lan_host if config.lan_host in hosts else None
+    selected = (
+        (config.lan_host if config.lan_host in hosts else next(iter(hosts), None))
+        if config.lan_enabled
+        else None
+    )
     addresses = [
         {
             "host": item.host,
@@ -532,6 +536,10 @@ def create_desktop_remote_access(
         )
         service.set_on_state_changed(bridge.notify_ui)
 
+        stored_remote = resolved_prefs.get_remote_access()
+        has_explicit_lan_enabled = (
+            stored_remote is not None and stored_remote.lan_enabled is not None
+        )
         existing = store.get_config()
         seed = settings.remote_access
         seed_secret = seed.device_secret.get_secret_value().strip() if seed.device_secret else ""
@@ -566,11 +574,11 @@ def create_desktop_remote_access(
                 device_secret=device_secret,
                 updated_at=datetime.now(UTC),
             )
-        if existing.lan_enabled and not existing.lan_host:
+        if not has_explicit_lan_enabled:
             store.save_lan_config(
-                enabled=False,
+                enabled=True,
                 port=existing.lan_port,
-                host="",
+                host=existing.lan_host,
                 server_device_id=server_device_id,
                 updated_at=datetime.now(UTC),
             )

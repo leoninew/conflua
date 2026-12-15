@@ -296,6 +296,18 @@ describe("DesktopPeerDialog, DesktopPeerPairingModal, and DesktopPeerModals cont
     modals.handlePairingSelected(undefined);
     expect(switchTarget).toHaveBeenCalledWith(undefined);
 
+    // 5. Local connection addresses modal opens and closes via modals controller without switching targets
+    switchTarget.mockClear();
+    expect(modals.localLabel.value).toBe("LOCAL-PC");
+    expect(modals.localAddressesOpen.value).toBe(false);
+    switcher.openLocalAddresses();
+    expect(modals.localAddressesOpen.value).toBe(true);
+    expect(modals.managing.value).toBe(false);
+    expect(modals.pairing.value).toBeUndefined();
+    modals.closeLocalAddresses();
+    expect(modals.localAddressesOpen.value).toBe(false);
+    expect(switchTarget).not.toHaveBeenCalled();
+
     app.unmount();
   });
 });

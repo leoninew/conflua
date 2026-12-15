@@ -18,6 +18,7 @@ interface DesktopPeerSwitcherState {
   liveStatuses: Ref<Record<string, DeviceLiveStatus>>;
   peersRevision: Ref<number>;
   managing: Ref<boolean>;
+  localAddressesOpen: Ref<boolean>;
   addNavigateOnSuccess: Ref<boolean>;
   pairing: Ref<RemotePeerTargetView | undefined>;
   pairingAutoStart: Ref<boolean>;
@@ -30,6 +31,8 @@ interface DesktopPeerSwitcherState {
   ) => Promise<RemotePeerTargetView | null>;
   notifyPeersChanged: () => void;
   openAddDialog: (options?: DesktopPeerNavigationOptions) => void;
+  openLocalAddresses: () => void;
+  closeLocalAddresses: () => void;
   openPairing: (
     target: RemotePeerTargetView,
     autoStart?: boolean,
@@ -52,6 +55,7 @@ export function provideDesktopPeerSwitcher(
   const liveStatuses = ref<Record<string, DeviceLiveStatus>>({});
   const peersRevision = ref(0);
   const managing = ref(false);
+  const localAddressesOpen = ref(false);
   const addNavigateOnSuccess = ref(true);
   const pairing = ref<RemotePeerTargetView>();
   const pairingAutoStart = ref(false);
@@ -129,6 +133,7 @@ export function provideDesktopPeerSwitcher(
         localLabel.value = "";
         targets.value = [];
         liveStatuses.value = {};
+        localAddressesOpen.value = false;
         return;
       }
       const controller = new AbortController();
@@ -176,6 +181,7 @@ export function provideDesktopPeerSwitcher(
     liveStatuses,
     peersRevision,
     managing,
+    localAddressesOpen,
     addNavigateOnSuccess,
     pairing,
     pairingAutoStart,
@@ -185,14 +191,27 @@ export function provideDesktopPeerSwitcher(
     probeTargetStatus,
     notifyPeersChanged,
     openAddDialog(options) {
+      localAddressesOpen.value = false;
       pairing.value = undefined;
       pairingAutoStart.value = false;
       pairingNavigateOnSuccess.value = true;
       addNavigateOnSuccess.value = options?.navigateOnSuccess ?? true;
       managing.value = true;
     },
+    openLocalAddresses() {
+      managing.value = false;
+      addNavigateOnSuccess.value = true;
+      pairing.value = undefined;
+      pairingAutoStart.value = false;
+      pairingNavigateOnSuccess.value = true;
+      localAddressesOpen.value = true;
+    },
+    closeLocalAddresses() {
+      localAddressesOpen.value = false;
+    },
     openPairing(target, autoStart = false, options) {
       managing.value = false;
+      localAddressesOpen.value = false;
       pairing.value = target;
       pairingAutoStart.value = autoStart;
       pairingNavigateOnSuccess.value = options?.navigateOnSuccess ?? true;
@@ -206,6 +225,7 @@ export function provideDesktopPeerSwitcher(
     },
     select(target) {
       managing.value = false;
+      localAddressesOpen.value = false;
       addNavigateOnSuccess.value = true;
       pairing.value = undefined;
       pairingAutoStart.value = false;

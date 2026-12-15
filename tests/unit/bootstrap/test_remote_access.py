@@ -1,4 +1,5 @@
 import json
+import socket
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
@@ -6,7 +7,12 @@ from unittest.mock import Mock
 from fastapi import FastAPI
 from pytest import MonkeyPatch
 
-from conflua.application.dto.remote_access import SERVER_DEVICE_ID_PATTERN, PendingPairing
+from conflua.application.dto.remote_access import (
+    SERVER_DEVICE_ID_PATTERN,
+    LanListenerStatus,
+    PendingPairing,
+    RemoteInstanceConfig,
+)
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.desktop import (
     DesktopExitBridge,
@@ -17,6 +23,28 @@ from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.remote_access import DesktopRemoteAccessBridge, create_desktop_remote_access
 from conflua.bootstrap.settings import Settings
 from conflua.infrastructure.remote_access.lan_network import LanInterface
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+class _StubLanListener:
+    def __init__(self) -> None:
+        self.applied: list[RemoteInstanceConfig] = []
+        self._status = LanListenerStatus()
+
+    def status(self) -> LanListenerStatus:
+        return self._status
+
+    def apply_config(self, config: RemoteInstanceConfig) -> None:
+        self.applied.append(config)
+        self._status = LanListenerStatus("listening") if config.lan_enabled else LanListenerStatus()
+
+    def close(self) -> None:
+        self._status = LanListenerStatus()
 
 
 def test_remote_access_settings_map_to_app_config(monkeypatch: MonkeyPatch) -> None:
@@ -94,18 +122,18 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
         assert default_gateway["url"] == "https://conflua.preflite.cn"
         assert initial == {
             "lan": {
-                "enabled": False,
+                "enabled": True,
                 "port": 9082,
                 "status": "disabled",
                 "lastError": None,
-                "selectedHost": None,
+                "selectedHost": "192.168.1.10",
                 "pairingUrl": None,
                 "addresses": [
                     {
                         "host": "192.168.1.10",
                         "label": "Wi-Fi",
                         "url": "http://192.168.1.10:9082",
-                        "preferred": False,
+                        "preferred": True,
                     },
                     {
                         "host": "10.0.0.1",
@@ -130,14 +158,20 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
             "grants": [],
         }
 
-        edited = bridge.remote_access_save_lan_config({"host": "10.0.0.1", "port": 9083})
+        lan_port = _free_port()
+        edited = bridge.remote_access_save_lan_config({"host": "10.0.0.1", "port": lan_port})
+        assert edited["lan"]["enabled"] is True
+        assert edited["lan"]["status"] == "listening"
         assert edited["lan"]["selectedHost"] == "10.0.0.1"
+        assert edited["lan"]["pairingUrl"] == f"http://10.0.0.1:{lan_port}"
+        assert edited["lan"]["addresses"][0]["preferred"] is False
         assert edited["lan"]["addresses"][1]["preferred"] is True
-        assert edited["lan"]["addresses"][1]["url"] == "http://10.0.0.1:9083"
+        assert edited["lan"]["addresses"][1]["url"] == f"http://10.0.0.1:{lan_port}"
         cleared_host = bridge.remote_access_save_lan_config({"host": ""})
         assert cleared_host["lan"]["enabled"] is False
         assert cleared_host["lan"]["selectedHost"] is None
-        assert bridge.remote_access_set_lan_enabled(False)["lan"]["port"] == 9083
+        assert cleared_host["lan"]["pairingUrl"] is None
+        assert bridge.remote_access_set_lan_enabled(False)["lan"]["port"] == lan_port
 
         # Auto-generated identity is saved in device.json (not preferences.json)
         # and hidden from public preferences
@@ -293,7 +327,7 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
     finally:
         runtime.close()
 
-    # Restarting does not load historically revoked grants or legacy unselected LAN access
+    # Restarting does not load historically revoked grants and keeps auto-selected LAN access
     prefs_path = tmp_path / "preferences.json"
     prefs_payload = json.loads(prefs_path.read_text(encoding="utf-8"))
     prefs_payload["remoteAccess"]["lanEnabled"] = True
@@ -309,8 +343,10 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
     try:
         restarted_state = restarted.bridge.remote_access_get_state()
         assert restarted_state["grants"] == []
-        assert restarted_state["lan"]["enabled"] is False
-        assert restarted_state["lan"]["selectedHost"] is None
+        assert restarted_state["lan"]["enabled"] is True
+        assert restarted_state["lan"]["selectedHost"] == "192.168.1.10"
+        assert restarted_state["lan"]["addresses"][0]["preferred"] is True
+        assert restarted_state["lan"]["addresses"][1]["preferred"] is False
     finally:
         restarted.close()
 
@@ -364,7 +400,9 @@ def test_desktop_remote_access_bridge_caches_lan_interfaces_with_ttl_and_refresh
         assert [item["host"] for item in refreshed["lan"]["addresses"]] == ["10.0.0.5"]
 
         current_interfaces = [LanInterface("192.168.1.30", "Wi-Fi")]
-        saved_lan = bridge.remote_access_save_lan_config({"host": "192.168.1.30", "port": 9082})
+        saved_lan = bridge.remote_access_save_lan_config(
+            {"host": "192.168.1.30", "port": _free_port()}
+        )
         assert calls == 4
         assert saved_lan["lan"]["selectedHost"] == "192.168.1.30"
         assert [item["host"] for item in saved_lan["lan"]["addresses"]] == ["192.168.1.30"]
@@ -413,3 +451,333 @@ def test_create_desktop_remote_access_preserves_disabled_and_deleted_default_gat
         assert [gw["url"] for gw in state["gateways"]] == ["https://custom.gate.example"]
     finally:
         restarted.close()
+
+
+def test_create_desktop_remote_access_enables_lan_by_default_and_listens_on_start(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.active_lan_interfaces",
+        lambda: [
+            LanInterface("192.168.1.10", "Wi-Fi"),
+            LanInterface("10.0.0.1", "VPN"),
+        ],
+    )
+    settings = load_settings()
+
+    # 1. Fresh state without preferences.json defaults to LAN enabled on default port 9082
+    fresh_root = tmp_path / "fresh"
+    fresh_root.mkdir()
+    runtime = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=fresh_root,
+        settings=settings,
+    )
+    stub_listener = _StubLanListener()
+    runtime.service.attach_lan_listener(stub_listener)
+    try:
+        runtime.start()
+        assert len(stub_listener.applied) == 1
+        assert stub_listener.applied[0].lan_enabled is True
+        assert stub_listener.applied[0].lan_port == 9082
+        assert stub_listener.applied[0].lan_host == ""
+
+        state = runtime.bridge.remote_access_get_state()
+        assert state["lan"]["enabled"] is True
+        assert state["lan"]["status"] == "listening"
+        assert state["lan"]["selectedHost"] == "192.168.1.10"
+        assert state["lan"]["pairingUrl"] == "http://192.168.1.10:9082"
+        assert state["lan"]["addresses"][0]["preferred"] is True
+        assert state["lan"]["addresses"][1]["preferred"] is False
+
+        persisted = json.loads((fresh_root / "preferences.json").read_text(encoding="utf-8"))
+        assert persisted["remoteAccess"]["lanEnabled"] is True
+        assert persisted["remoteAccess"]["lanHost"] == ""
+        assert persisted["remoteAccess"]["lanPort"] == 9082
+    finally:
+        runtime.close()
+
+    # 2. Real LanAccessListener starts listening on 0.0.0.0:<port> when lanEnabled is unset
+    live_root = tmp_path / "live"
+    live_root.mkdir()
+    live_port = _free_port()
+    (live_root / "preferences.json").write_text(
+        json.dumps({"remoteAccess": {"lanPort": live_port}}),
+        encoding="utf-8",
+    )
+    live_runtime = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=live_root,
+        settings=settings,
+    )
+    try:
+        live_runtime.start()
+        live_state = live_runtime.bridge.remote_access_get_state()
+        assert live_state["lan"]["enabled"] is True
+        assert live_state["lan"]["status"] == "listening"
+        assert live_state["lan"]["selectedHost"] == "192.168.1.10"
+        assert live_state["lan"]["pairingUrl"] == f"http://192.168.1.10:{live_port}"
+        assert live_state["lan"]["addresses"][0]["preferred"] is True
+        assert live_state["lan"]["addresses"][1]["preferred"] is False
+    finally:
+        live_runtime.close()
+
+
+def test_create_desktop_remote_access_enables_lan_when_gate_config_lacks_lan_enabled(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.active_lan_interfaces",
+        lambda: [
+            LanInterface("192.168.1.10", "Wi-Fi"),
+            LanInterface("10.0.0.1", "VPN"),
+        ],
+    )
+    prefs_path = tmp_path / "preferences.json"
+    prefs_path.write_text(
+        json.dumps(
+            {
+                "remoteAccess": {
+                    "enabled": False,
+                    "gateUrl": "https://gate.example",
+                    "gateways": [
+                        {"id": "gw-1", "label": "Gate", "url": "https://gate.example"},
+                    ],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    runtime = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=tmp_path,
+        settings=load_settings(),
+    )
+    try:
+        state = runtime.bridge.remote_access_get_state()
+        assert state["lan"]["enabled"] is True
+        assert state["lan"]["selectedHost"] == "192.168.1.10"
+        assert state["lan"]["addresses"][0]["preferred"] is True
+        assert state["config"]["enabled"] is False
+        assert state["config"]["gateUrl"] == "https://gate.example"
+
+        persisted = json.loads(prefs_path.read_text(encoding="utf-8"))
+        assert persisted["remoteAccess"]["lanEnabled"] is True
+        assert persisted["remoteAccess"]["lanHost"] == ""
+    finally:
+        runtime.close()
+
+
+def test_lan_remembers_selected_adapter_falls_back_when_offline_and_recovers(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    current_interfaces = [
+        LanInterface("192.168.1.10", "Wi-Fi"),
+        LanInterface("10.0.0.1", "VPN"),
+    ]
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.active_lan_interfaces",
+        lambda: list(current_interfaces),
+    )
+    settings = load_settings()
+    lan_port = _free_port()
+
+    first = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=tmp_path,
+        settings=settings,
+    )
+    try:
+        saved = first.bridge.remote_access_save_lan_config(
+            {"host": "10.0.0.1", "port": lan_port, "enabled": True}
+        )
+        assert saved["lan"]["enabled"] is True
+        assert saved["lan"]["status"] == "listening"
+        assert saved["lan"]["selectedHost"] == "10.0.0.1"
+        assert saved["lan"]["addresses"][1]["preferred"] is True
+        assert saved["lan"]["pairingUrl"] == f"http://10.0.0.1:{lan_port}"
+    finally:
+        first.close()
+
+    prefs_path = tmp_path / "preferences.json"
+    assert json.loads(prefs_path.read_text(encoding="utf-8"))["remoteAccess"]["lanHost"] == (
+        "10.0.0.1"
+    )
+
+    restarted = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=tmp_path,
+        settings=settings,
+    )
+    try:
+        restarted.start()
+        restored = restarted.bridge.remote_access_get_state()
+        assert restored["lan"]["enabled"] is True
+        assert restored["lan"]["status"] == "listening"
+        assert restored["lan"]["selectedHost"] == "10.0.0.1"
+        assert restored["lan"]["addresses"][1]["preferred"] is True
+        assert restored["lan"]["pairingUrl"] == f"http://10.0.0.1:{lan_port}"
+
+        # Remembered adapter goes offline -> falls back to top priority without overwriting lanHost
+        current_interfaces = [
+            LanInterface("192.168.1.10", "Wi-Fi"),
+            LanInterface("172.16.0.5", "Ethernet"),
+        ]
+        fallback = restarted.bridge.remote_access_refresh_state()
+        assert fallback["lan"]["enabled"] is True
+        assert fallback["lan"]["selectedHost"] == "192.168.1.10"
+        assert fallback["lan"]["addresses"][0]["preferred"] is True
+        assert fallback["lan"]["addresses"][1]["preferred"] is False
+        assert fallback["lan"]["pairingUrl"] == f"http://192.168.1.10:{lan_port}"
+        assert json.loads(prefs_path.read_text(encoding="utf-8"))["remoteAccess"]["lanHost"] == (
+            "10.0.0.1"
+        )
+
+        # No active adapters at all -> selectedHost and pairingUrl are None while staying enabled
+        current_interfaces = []
+        empty_state = restarted.bridge.remote_access_refresh_state()
+        assert empty_state["lan"]["enabled"] is True
+        assert empty_state["lan"]["selectedHost"] is None
+        assert empty_state["lan"]["pairingUrl"] is None
+        assert json.loads(prefs_path.read_text(encoding="utf-8"))["remoteAccess"]["lanHost"] == (
+            "10.0.0.1"
+        )
+
+        # Remembered adapter comes back online -> automatically re-selected
+        current_interfaces = [
+            LanInterface("192.168.1.10", "Wi-Fi"),
+            LanInterface("10.0.0.1", "VPN"),
+        ]
+        recovered = restarted.bridge.remote_access_refresh_state()
+        assert recovered["lan"]["enabled"] is True
+        assert recovered["lan"]["selectedHost"] == "10.0.0.1"
+        assert recovered["lan"]["addresses"][0]["preferred"] is False
+        assert recovered["lan"]["addresses"][1]["preferred"] is True
+        assert recovered["lan"]["pairingUrl"] == f"http://10.0.0.1:{lan_port}"
+    finally:
+        restarted.close()
+
+
+def test_lan_respects_explicit_disable_and_legacy_disabled_config_across_restarts(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.active_lan_interfaces",
+        lambda: [
+            LanInterface("192.168.1.10", "Wi-Fi"),
+            LanInterface("10.0.0.1", "VPN"),
+        ],
+    )
+    settings = load_settings()
+
+    # 1. Legacy preferences.json with explicit lanEnabled=false remains disabled on restart
+    legacy_root = tmp_path / "legacy"
+    legacy_root.mkdir()
+    legacy_prefs = legacy_root / "preferences.json"
+    legacy_prefs.write_text(
+        json.dumps({"remoteAccess": {"lanEnabled": False, "lanHost": ""}}),
+        encoding="utf-8",
+    )
+    legacy_runtime = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=legacy_root,
+        settings=settings,
+    )
+    try:
+        legacy_runtime.start()
+        legacy_state = legacy_runtime.bridge.remote_access_get_state()
+        assert legacy_state["lan"]["enabled"] is False
+        assert legacy_state["lan"]["status"] == "disabled"
+        assert legacy_state["lan"]["selectedHost"] is None
+        assert legacy_state["lan"]["pairingUrl"] is None
+        assert all(item["preferred"] is False for item in legacy_state["lan"]["addresses"])
+        assert (
+            json.loads(legacy_prefs.read_text(encoding="utf-8"))["remoteAccess"]["lanEnabled"]
+            is False
+        )
+    finally:
+        legacy_runtime.close()
+
+    # 2. Disabling via host="" persists disabled state across restarts
+    cleared_root = tmp_path / "cleared"
+    cleared_root.mkdir()
+    first_cleared = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=cleared_root,
+        settings=settings,
+    )
+    try:
+        first_cleared.bridge.remote_access_save_lan_config(
+            {"host": "10.0.0.1", "port": _free_port(), "enabled": True}
+        )
+        disabled = first_cleared.bridge.remote_access_save_lan_config({"host": ""})
+        assert disabled["lan"]["enabled"] is False
+        assert disabled["lan"]["selectedHost"] is None
+        assert disabled["lan"]["pairingUrl"] is None
+    finally:
+        first_cleared.close()
+
+    restarted_cleared = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=cleared_root,
+        settings=settings,
+    )
+    try:
+        restarted_cleared.start()
+        state = restarted_cleared.bridge.remote_access_get_state()
+        assert state["lan"]["enabled"] is False
+        assert state["lan"]["status"] == "disabled"
+        assert state["lan"]["selectedHost"] is None
+        assert state["lan"]["pairingUrl"] is None
+        assert all(item["preferred"] is False for item in state["lan"]["addresses"])
+    finally:
+        restarted_cleared.close()
+
+    # 3. Disabling via set_lan_enabled(False) hides selection and stays disabled across restarts
+    toggled_root = tmp_path / "toggled"
+    toggled_root.mkdir()
+    first_toggled = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=toggled_root,
+        settings=settings,
+    )
+    try:
+        first_toggled.bridge.remote_access_save_lan_config(
+            {"host": "10.0.0.1", "port": _free_port(), "enabled": True}
+        )
+        toggled_off = first_toggled.bridge.remote_access_set_lan_enabled(False)
+        assert toggled_off["lan"]["enabled"] is False
+        assert toggled_off["lan"]["selectedHost"] is None
+        assert toggled_off["lan"]["pairingUrl"] is None
+        assert all(item["preferred"] is False for item in toggled_off["lan"]["addresses"])
+    finally:
+        first_toggled.close()
+
+    restarted_toggled = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=toggled_root,
+        settings=settings,
+    )
+    try:
+        restarted_toggled.start()
+        state = restarted_toggled.bridge.remote_access_get_state()
+        assert state["lan"]["enabled"] is False
+        assert state["lan"]["status"] == "disabled"
+        assert state["lan"]["selectedHost"] is None
+        assert state["lan"]["pairingUrl"] is None
+        assert all(item["preferred"] is False for item in state["lan"]["addresses"])
+        raw_toggled = json.loads((toggled_root / "preferences.json").read_text(encoding="utf-8"))
+        assert raw_toggled["remoteAccess"]["lanEnabled"] is False
+        assert raw_toggled["remoteAccess"]["lanHost"] == "10.0.0.1"
+    finally:
+        restarted_toggled.close()

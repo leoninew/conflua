@@ -79,7 +79,11 @@ class RemoteConfigStore:
                 gate_url=gate_url,
                 server_device_id=identity.device_id if identity is not None else "",
                 device_secret=identity.device_secret if identity is not None else "",
-                lan_enabled=stored.lan_enabled if stored is not None else False,
+                lan_enabled=(
+                    bool(stored.lan_enabled)
+                    if stored is not None and stored.lan_enabled is not None
+                    else False
+                ),
                 lan_port=stored.lan_port if stored is not None else 9082,
                 lan_host=stored.lan_host if stored is not None else "",
                 gateways=_decode_gateways(stored, gate_url=gate_url) if stored is not None else (),

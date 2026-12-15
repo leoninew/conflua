@@ -164,12 +164,15 @@ export function useDesktopPeerModalsController() {
   const toasts = useToastsStore();
   const switcher = useDesktopPeerSwitcher();
   const {
+    localLabel,
     managing,
+    localAddressesOpen,
     addNavigateOnSuccess,
     pairing,
     pairingAutoStart,
     pairingNavigateOnSuccess,
     notifyPeersChanged,
+    closeLocalAddresses,
     openPairing,
     closePairing,
     select,
@@ -213,9 +216,12 @@ export function useDesktopPeerModalsController() {
   );
 
   return {
+    localLabel,
     managing,
+    localAddressesOpen,
     pairing,
     pairingAutoStart,
+    closeLocalAddresses,
     closePairing,
     handleAddClosed,
     handleAddPair,

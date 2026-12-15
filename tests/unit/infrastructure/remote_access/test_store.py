@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import sqlite3
@@ -701,3 +702,23 @@ def test_upsert_peer_merges_lan_by_server_device_id_and_reclaims_stale_endpoints
         assert lan_b.target_id not in remaining_ids
     finally:
         store.close()
+
+
+def test_config_store_maps_unset_and_explicit_lan_enabled_safely(tmp_path: Path) -> None:
+    for name, raw_remote, expected in (
+        ("unset", {"gateUrl": "https://gate.example"}, False),
+        ("explicit_false", {"lanEnabled": False, "lanHost": ""}, False),
+        ("explicit_true", {"lanEnabled": True, "lanHost": ""}, True),
+    ):
+        case_dir = tmp_path / name
+        case_dir.mkdir()
+        (case_dir / "preferences.json").write_text(
+            json.dumps({"remoteAccess": raw_remote}),
+            encoding="utf-8",
+        )
+        store = SqliteRemoteAccessStore(case_dir / "remote_access.db")
+        try:
+            config = store.get_config()
+            assert config.lan_enabled is expected
+        finally:
+            store.close()

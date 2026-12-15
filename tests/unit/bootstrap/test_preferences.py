@@ -390,3 +390,58 @@ def test_allowed_models_persist_and_clear_per_runtime(tmp_path: Path) -> None:
         "codex": {"path": "custom-codex", "permission": "workspace-write", "models": []},
         "antigravity": {"models": ["gemini-flash"]},
     }
+
+
+def test_stored_remote_access_preferences_distinguishes_unset_and_explicit_lan_enabled(
+    tmp_path: Path,
+) -> None:
+    unset_path = tmp_path / "unset.json"
+    unset_path.write_text(
+        json.dumps(
+            {
+                "remoteAccess": {
+                    "enabled": False,
+                    "gateUrl": "https://gate.example",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    unset_store = FilePreferencesStore(unset_path)
+    unset_remote = unset_store.get_remote_access()
+    assert unset_remote is not None
+    assert unset_remote.lan_enabled is None
+    # Updating unrelated preferences preserves unset lanEnabled without materializing False
+    unset_store.update(theme="dark")
+    unset_persisted = json.loads(unset_path.read_text(encoding="utf-8"))
+    assert "lanEnabled" not in unset_persisted["remoteAccess"]
+
+    disabled_path = tmp_path / "disabled.json"
+    disabled_path.write_text(
+        json.dumps(
+            {
+                "remoteAccess": {
+                    "lanEnabled": False,
+                    "lanHost": "",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    disabled_store = FilePreferencesStore(disabled_path)
+    disabled_remote = disabled_store.get_remote_access()
+    assert disabled_remote is not None
+    assert disabled_remote.lan_enabled is False
+    # exclude_none=True still persists explicit False
+    disabled_store.update(theme="light")
+    disabled_persisted = json.loads(disabled_path.read_text(encoding="utf-8"))
+    assert disabled_persisted["remoteAccess"]["lanEnabled"] is False
+
+    enabled_path = tmp_path / "enabled.json"
+    enabled_path.write_text(
+        json.dumps({"remoteAccess": {"lanEnabled": True, "lanHost": ""}}),
+        encoding="utf-8",
+    )
+    enabled_remote = FilePreferencesStore(enabled_path).get_remote_access()
+    assert enabled_remote is not None
+    assert enabled_remote.lan_enabled is True

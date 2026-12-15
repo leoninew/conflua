@@ -13,17 +13,26 @@
     @pair="handleAddPair"
     @connected="handleAddConnected"
   />
+  <LocalConnectionAddressDialog
+    :open="localAddressesOpen && !pairing && !managing"
+    :local-label="localLabel"
+    @close="closeLocalAddresses"
+  />
 </template>
 
 <script setup lang="ts">
   import DesktopPeerDialog from "./DesktopPeerDialog.vue";
   import DesktopPeerPairingModal from "./DesktopPeerPairingModal.vue";
   import { useDesktopPeerModalsController } from "./desktopPeerModals";
+  import LocalConnectionAddressDialog from "./LocalConnectionAddressDialog.vue";
 
   const {
+    localLabel,
     managing,
+    localAddressesOpen,
     pairing,
     pairingAutoStart,
+    closeLocalAddresses,
     closePairing,
     handleAddClosed,
     handleAddPair,

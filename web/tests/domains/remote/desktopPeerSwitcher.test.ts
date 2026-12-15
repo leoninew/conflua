@@ -145,6 +145,49 @@ describe("provideDesktopPeerSwitcher", () => {
     unmount();
   });
 
+  it("toggles localAddressesOpen mutually exclusively with add, pairing, select, and local disable", async () => {
+    const view = desktopPeer({ targetId: "peer-1", label: "Studio" });
+    vi.spyOn(apiClient, "get").mockResolvedValue({ data: { targets: [view], localLabel: "HOST" } });
+    const enabled = ref(true);
+    const desktopShell = ref(true);
+    const { state, unmount } = mountSwitcherHost(enabled, desktopShell);
+    await flushPromises();
+
+    expect(state.localAddressesOpen.value).toBe(false);
+
+    state.openAddDialog({ navigateOnSuccess: false });
+    state.openLocalAddresses();
+    expect(state.localAddressesOpen.value).toBe(true);
+    expect(state.managing.value).toBe(false);
+    expect(state.pairing.value).toBeUndefined();
+
+    state.openAddDialog();
+    expect(state.localAddressesOpen.value).toBe(false);
+    expect(state.managing.value).toBe(true);
+
+    state.openLocalAddresses();
+    state.openPairing(view, true);
+    expect(state.localAddressesOpen.value).toBe(false);
+    expect(state.pairing.value).toEqual(view);
+
+    state.openLocalAddresses();
+    expect(state.localAddressesOpen.value).toBe(true);
+    expect(state.pairing.value).toBeUndefined();
+
+    state.select(view);
+    expect(state.localAddressesOpen.value).toBe(false);
+
+    state.openLocalAddresses();
+    state.closeLocalAddresses();
+    expect(state.localAddressesOpen.value).toBe(false);
+
+    state.openLocalAddresses();
+    enabled.value = false;
+    await nextTick();
+    expect(state.localAddressesOpen.value).toBe(false);
+    unmount();
+  });
+
   it("probes shared peer liveStatuses, restores prior status on abort, and prunes removed targets", async () => {
     const peerA = desktopPeer({ targetId: "peer-a", label: "Office PC" });
     const peerB = desktopPeer({ targetId: "peer-b", label: "Home PC" });

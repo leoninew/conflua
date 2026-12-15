@@ -46,16 +46,27 @@
           :collision-padding="12"
           :aria-label="t('peers.switcher')"
         >
-          <DropdownMenuItem
-            class="peer-menu-item peer-menu-local"
-            :class="{ 'is-active': !activePeer }"
-            :aria-current="!activePeer ? 'true' : undefined"
-            :title="`${localDisplayName} · ${t('peers.localTag')}`"
-            @select="chooseLocal"
-          >
-            <AppIcon name="monitor" class="peer-menu-icon" />
-            <span class="peer-menu-label">{{ localDisplayName }}</span>
-          </DropdownMenuItem>
+          <div class="peer-menu-local-row">
+            <DropdownMenuItem
+              class="peer-menu-item peer-menu-local"
+              :class="{ 'is-active': !activePeer }"
+              :aria-current="!activePeer ? 'true' : undefined"
+              :title="`${localDisplayName} · ${t('peers.localTag')}`"
+              @select="chooseLocal"
+            >
+              <AppIcon name="monitor" class="peer-menu-icon" />
+              <span class="peer-menu-label">{{ localDisplayName }}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              v-if="remoteAccess.available.value"
+              class="peer-menu-local-action"
+              :aria-label="t('remoteAccess.localAddressesAction')"
+              :title="t('remoteAccess.localAddressesAction')"
+              @select="openAddresses"
+            >
+              <AppIcon name="link" class="peer-menu-local-action-icon" />
+            </DropdownMenuItem>
+          </div>
           <template v-if="deviceGroups.length > 0">
             <DropdownMenuSeparator class="peer-menu-separator" />
             <div class="peer-menu-list">
@@ -219,6 +230,7 @@
   } from "@/domains/remote/peerMenuGroups";
   import { formatEndpointTitle, peerStatusTone } from "@/domains/settings/unifiedDeviceTypes";
   import { describeApiError } from "@/services/api";
+  import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import { activePeer, syncActiveDesktopPeer } from "@/services/remoteContext";
   import {
     checkPeerAccess,
@@ -240,9 +252,11 @@
     pruneLiveStatuses,
     probeTargetStatus,
     openAddDialog,
+    openLocalAddresses,
     openPairing,
     select,
   } = useDesktopPeerSwitcher();
+  const remoteAccess = useRemoteAccessBridge();
   const toasts = useToastsStore();
   const connecting = ref(false);
   const localDisplayName = computed(() => localLabel.value || t("peers.local"));
@@ -306,6 +320,11 @@
   function chooseLocal() {
     emit("select");
     select();
+  }
+
+  function openAddresses() {
+    emit("select");
+    openLocalAddresses();
   }
 
   function add() {
@@ -422,9 +441,44 @@
       color 120ms ease,
       opacity 120ms ease;
   }
+  :global(.desktop-peer-menu .peer-menu-local-row) {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
   :global(.desktop-peer-menu .peer-menu-local) {
+    flex: 1 1 auto;
+    width: auto;
     min-height: 34px;
     padding: 6px 8px;
+  }
+  :global(.desktop-peer-menu .peer-menu-local-action) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: hsl(var(--muted-foreground));
+    cursor: pointer;
+    outline: none;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+  :global(.desktop-peer-menu .peer-menu-local-action:hover),
+  :global(.desktop-peer-menu .peer-menu-local-action[data-highlighted]) {
+    background: hsl(var(--muted) / 0.78);
+    color: hsl(var(--foreground));
+  }
+  :global(.desktop-peer-menu .peer-menu-local-action-icon) {
+    width: 15px;
+    height: 15px;
   }
   :global(.desktop-peer-menu .peer-menu-single) {
     padding: 6px 8px;
@@ -590,6 +644,10 @@
     :global(.desktop-peer-menu .peer-menu-local),
     :global(.desktop-peer-menu .peer-menu-single) {
       min-height: 44px;
+    }
+    :global(.desktop-peer-menu .peer-menu-local-action) {
+      width: 44px;
+      height: 44px;
     }
     :global(.desktop-peer-menu .peer-menu-endpoint) {
       min-height: 38px;

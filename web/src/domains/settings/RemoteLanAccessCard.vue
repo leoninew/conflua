@@ -36,9 +36,9 @@
           id="remote-lan-host"
           :label="t('remoteAccess.lanHost')"
           :placeholder="t('remoteAccess.selectHost')"
-          :model-value="lan.enabled && lan.selectedHost ? lan.selectedHost : NO_HOST"
+          :model-value="lan.enabled ? (lan.selectedHost ?? '') : NO_HOST"
           :options="hostOptions"
-          :disabled="busy || !lan.addresses.length"
+          :disabled="busy || (!lan.addresses.length && !lan.enabled)"
           @update:model-value="chooseHost"
         />
         <div class="setup-field">
@@ -110,7 +110,7 @@
   );
 
   const hostOptions = computed(() => [
-    { value: NO_HOST, label: t("remoteAccess.selectHost") },
+    { value: NO_HOST, label: t("remoteAccess.lanDisabledOption") },
     ...(lan.value?.addresses ?? []).map(({ host, label }) => ({
       value: host,
       label: label && label !== host ? `${host} · ${label}` : host,
