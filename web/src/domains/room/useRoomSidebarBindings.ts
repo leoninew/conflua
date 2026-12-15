@@ -35,8 +35,8 @@ export type RoomSidebarBindingsOptions = {
   viewMemberDetails: (member: Member) => void;
   selectMember: (memberId: string) => Promise<void>;
   selectGroup: (group: MemberGroup | null) => Promise<void>;
-  messageMemberFromMobile: (member: Member) => Promise<void>;
-  messageGroupFromMobile: (group: MemberGroup) => Promise<void>;
+  messageMember: (member: Member) => Promise<void>;
+  messageGroup: (group: MemberGroup) => Promise<void>;
 };
 
 function wrapBefore<Args extends unknown[]>(
@@ -135,12 +135,8 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
       addMemberToGroup: wrapBefore(closeNavigation, (group?: MemberGroup) =>
         mutations.openMemberSetup(group?.id),
       ),
-      ...(closeNavigation
-        ? {}
-        : {
-            messageMember: (member: Member) => void options.messageMemberFromMobile(member),
-            messageGroup: (group: MemberGroup) => void options.messageGroupFromMobile(group),
-          }),
+      messageMember: closeAfter((member: Member) => void options.messageMember(member)),
+      messageGroup: closeAfter((group: MemberGroup) => void options.messageGroup(group)),
     };
   }
 

@@ -235,7 +235,7 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     syncDraftTargetsWhenUnmounted(isAgent ? [memberId] : []);
   }
 
-  async function messageMemberFromMobile(member: Member): Promise<void> {
+  async function messageMember(member: Member): Promise<void> {
     roomPanel.selectMember(member.id);
     await composerFocus.focusInChat({ kind: "member", id: member.id });
   }
@@ -273,7 +273,7 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     }
   }
 
-  async function messageGroupFromMobile(group: MemberGroup): Promise<void> {
+  async function messageGroup(group: MemberGroup): Promise<void> {
     roomPanel.selectGroup(group);
     await composerFocus.focusInChat({ kind: "group", id: group.id });
   }
@@ -412,13 +412,13 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
   return {
     selectChannelFromMobile,
     selectMember,
-    messageMemberFromMobile,
+    messageMember,
     viewMemberDetails,
     openMemberTerminal,
     messageTerminalMember,
     selectChatMember,
     selectGroup,
-    messageGroupFromMobile,
+    messageGroup,
     selectMessage,
     selectQueueMessage,
     openSourceMessage,

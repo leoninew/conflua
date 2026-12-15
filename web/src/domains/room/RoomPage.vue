@@ -726,13 +726,13 @@
   const {
     selectChannelFromMobile,
     selectMember,
-    messageMemberFromMobile,
+    messageMember,
     viewMemberDetails,
     openMemberTerminal,
     messageTerminalMember,
     selectChatMember,
     selectGroup,
-    messageGroupFromMobile,
+    messageGroup,
     selectMessage,
     selectQueueMessage,
     openSourceMessage,
@@ -779,8 +779,8 @@
       viewMemberDetails,
       selectMember,
       selectGroup,
-      messageMemberFromMobile,
-      messageGroupFromMobile,
+      messageMember,
+      messageGroup,
     });
 
   async function loadAppConfig(): Promise<void> {

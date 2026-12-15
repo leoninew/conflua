@@ -1,0 +1,96 @@
+import { describe, expect, it, vi } from "vitest";
+import { computed, ref } from "vue";
+
+import { useRoomSidebarBindings } from "@/domains/room/useRoomSidebarBindings";
+import type { useRoomResourceMutations } from "@/domains/room/useRoomResourceMutations";
+import type { MemberGroup } from "@/services/roomApi";
+
+import { roomFixture } from "../../fixtures/room";
+
+function createBindingsHarness() {
+  const snapshot = roomFixture();
+  const member = snapshot.members[0]!;
+  const group: MemberGroup = { id: "group-1", name: "研发组", parentGroupId: null };
+  const messageMember = vi.fn(async () => {});
+  const messageGroup = vi.fn(async () => {});
+  const mutations = {
+    saving: ref(false),
+    clearing: ref(false),
+    archiving: ref(false),
+    editChannel: vi.fn(),
+    openArchive: vi.fn(),
+    openClear: vi.fn(),
+    openRestore: vi.fn(),
+    openDelete: vi.fn(),
+    openChannelCreate: vi.fn(),
+    moveMemberToGroup: vi.fn(),
+    moveGroupToParent: vi.fn(),
+    editMember: vi.fn(),
+    openMemberGroup: vi.fn(),
+    openMemberSetup: vi.fn(),
+  } as unknown as ReturnType<typeof useRoomResourceMutations>;
+
+  const rawTreeOrder = ref<string[]>([]);
+  const treeOrder = computed({
+    get: () => rawTreeOrder.value,
+    set: (value: string[]) => {
+      rawTreeOrder.value = value;
+    },
+  });
+
+  const bindings = useRoomSidebarBindings({
+    currentRoomId: ref(snapshot.room.id),
+    currentChannelId: ref("channel-1"),
+    defaultChannel: computed(() => undefined),
+    archivedChannels: computed(() => []),
+    archivedTotal: computed(() => 0),
+    isArchivedChannel: computed(() => false),
+    activeAgents: computed(() => snapshot.members.filter((item) => item.kind === "agent")),
+    orderedGroups: computed(() => [group]),
+    treeOrder,
+    snapshot: computed(() => snapshot),
+    sending: ref(false),
+    selectedMemberId: ref<string>(),
+    selectedGroupId: ref<string | null | undefined>(),
+    selectedDirectoryId: computed(() => undefined),
+    interruptingMemberIds: computed(() => []),
+    resumingMemberIds: computed(() => []),
+    sessionNameMaxLength: ref(24),
+    mutations,
+    moveChannel: vi.fn(),
+    selectChannelDesktop: vi.fn(async () => {}),
+    selectChannelFromMobile: vi.fn(async () => {}),
+    interruptMember: vi.fn(),
+    resumeMember: vi.fn(),
+    openMemberTerminal: vi.fn(),
+    viewMemberDetails: vi.fn(),
+    selectMember: vi.fn(async () => {}),
+    selectGroup: vi.fn(async () => {}),
+    messageMember,
+    messageGroup,
+  });
+
+  return { bindings, member, group, messageMember, messageGroup };
+}
+
+describe("useRoomSidebarBindings", () => {
+  it("binds messageMember and messageGroup for both desktop and mobile member panels", () => {
+    const { bindings, member, group, messageMember, messageGroup } = createBindingsHarness();
+    const closeNavigation = vi.fn();
+
+    const desktopEvents = bindings.bindMemberPanelEvents(closeNavigation);
+    desktopEvents.messageMember(member);
+    desktopEvents.messageGroup(group);
+
+    expect(messageMember).toHaveBeenCalledWith(member);
+    expect(messageGroup).toHaveBeenCalledWith(group);
+    expect(closeNavigation).toHaveBeenCalledTimes(2);
+
+    const mobileEvents = bindings.bindMemberPanelEvents();
+    mobileEvents.messageMember(member);
+    mobileEvents.messageGroup(group);
+
+    expect(messageMember).toHaveBeenCalledTimes(2);
+    expect(messageGroup).toHaveBeenCalledTimes(2);
+  });
+});
