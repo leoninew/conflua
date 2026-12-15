@@ -203,8 +203,7 @@
         const active = document.activeElement;
         previousFocus =
           active instanceof HTMLElement &&
-          (!active.matches(".sidebar-member-actions .sidebar-member-action-button") ||
-            active.matches(":focus-visible"))
+          (!active.matches(".sidebar-member-more-button") || active.matches(":focus-visible"))
             ? active
             : null;
       }

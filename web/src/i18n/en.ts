@@ -112,7 +112,14 @@ export default {
     lastUsedColumn: "Last used",
     noDevices: "No devices.",
     revoke: "Revoke",
+    revoking: "Revoking...",
+    manageDevice: "Manage authorization: {device}",
     revokeDeviceAria: "Revoke authorization for {device}",
+    revokeTitle: "Revoke {device}",
+    revokeConfirm:
+      "Revoke authorization for {device}? The device will need to pair again to reconnect.",
+    revokeAllChannelsConfirm:
+      "Revoke authorization for {device} across all channels (LAN and GATE)? The device will need to pair again to reconnect.",
     revokeAllChannelsHint:
       "Revoke authorization for this device across all channels (LAN and GATE)",
     grantStatus: { active: "Active", revoked: "Revoked" },

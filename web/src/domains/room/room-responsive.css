@@ -9,13 +9,6 @@
     flex-basis: 100%;
     max-width: none;
   }
-  .conversation-heading-tasks .conversation-title,
-  .task-heading-actions {
-    flex-basis: auto;
-  }
-  .task-heading-actions {
-    margin-inline-start: auto;
-  }
   .conversation-search {
     max-width: none;
   }
@@ -170,8 +163,7 @@
     padding: 6px 12px;
     gap: 6px;
   }
-  .conversation-title,
-  .conversation-heading-tasks .conversation-title {
+  .conversation-title {
     flex: 1 1 100%;
     min-height: 36px;
   }
@@ -198,7 +190,7 @@
   .conversation-title-actions {
     min-height: 36px;
   }
-  .task-heading-actions {
+  .task-create-toggle {
     display: none;
   }
   .composer-send-trigger {

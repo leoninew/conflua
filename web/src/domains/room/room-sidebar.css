@@ -284,15 +284,6 @@
   background: hsl(var(--destructive) / 0.12);
   color: hsl(var(--destructive));
 }
-.sidebar-member-actions {
-  position: absolute;
-  top: 50%;
-  right: 0;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  transform: translateY(-50%);
-}
 .sidebar-group-actions {
   display: inline-flex;
   align-items: center;
@@ -301,23 +292,24 @@
   flex-shrink: 0;
 }
 .sidebar-member-more-button {
-  display: none;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  color: hsl(var(--muted-foreground) / 0.72);
+  transition:
+    opacity 120ms ease,
+    background 150ms,
+    color 150ms;
 }
-.sidebar-action-tooltip {
-  max-width: min(240px, calc(100vw - 24px));
-  padding: 4px 8px;
-  border: 1px solid hsl(var(--border));
-  border-radius: var(--radius-sm);
-  background: hsl(var(--popover));
-  color: hsl(var(--popover-foreground));
-  font-size: var(--font-size-caption);
-  line-height: var(--line-height-caption);
-  font-weight: 400;
-  white-space: nowrap;
-  box-shadow: var(--shadow-md);
+.sidebar-member-more-button svg {
+  width: 15px;
+  height: 15px;
+}
+.sidebar-tree-item.is-active .sidebar-member-more-button {
+  color: hsl(var(--primary) / 0.85);
 }
 @media (hover: hover) and (pointer: fine) and (min-width: 721px) {
-  .sidebar-member-actions,
+  .sidebar-member-more-button:not([data-state="open"]),
   .sidebar-group-actions {
     opacity: 0;
     pointer-events: none;
@@ -328,11 +320,6 @@
     right: 4px;
     transform: translateY(-50%);
   }
-  .sidebar-tree-item:is(:hover, :has(.sidebar-member-action-button:focus-visible))
-    .sidebar-member-controls:has(.sidebar-member-actions)
-    .sidebar-member-status {
-    display: none;
-  }
   .sidebar-tree-item.is-folder:has(.sidebar-group-actions):is(
       :hover,
       :focus-within,
@@ -341,22 +328,14 @@
     .sidebar-tree-row {
     padding-right: 48px;
   }
-  .sidebar-tree-item:is(:hover, :has(.sidebar-member-action-button:focus-visible))
-    .sidebar-member-actions {
-    position: static;
-    transform: none;
-    opacity: 1;
-    pointer-events: auto;
-  }
+  .sidebar-tree-item:is(:hover, :focus-within, :has([data-state="open"]))
+    .sidebar-member-more-button,
   .sidebar-tree-item:is(:hover, :focus-within, :has([data-state="open"])) .sidebar-group-actions {
     opacity: 1;
     pointer-events: auto;
   }
 }
 @media (hover: none), (pointer: coarse), (max-width: 720px) {
-  .sidebar-member-actions {
-    display: none;
-  }
   .sidebar-member-more-button {
     display: inline-flex;
     width: 34px;
@@ -369,6 +348,9 @@
     transform: none;
     opacity: 1;
     pointer-events: auto;
+  }
+  .sidebar-group-actions:has(.sidebar-group-more-button) .sidebar-group-add-button {
+    display: none;
   }
   .sidebar-group-actions .sidebar-member-action-button {
     width: 34px;

@@ -72,8 +72,8 @@
               v-for="device in activeGrants"
               :key="device.key"
               :device="device"
-              :busy="busy"
-              @revoke="(grantId) => run(() => bridge.revoke(grantId))"
+              :busy="busy || revokingBusy"
+              @request-revoke="openRevokeDialog"
             />
           </ul>
           <p v-else class="remote-empty-text">
@@ -111,6 +111,31 @@
       <p v-if="actionError" class="field-error" role="alert">{{ actionError }}</p>
     </div>
   </SettingsCard>
+
+  <AppDialog
+    :open="Boolean(revokingDevice)"
+    :title="revokeDialogTitle"
+    :busy="revokingBusy"
+    @close="closeRevokeDialog"
+  >
+    <div class="setup-form">
+      <p>{{ revokeDialogPrompt }}</p>
+      <p v-if="revokeError" class="field-error" role="alert">{{ revokeError }}</p>
+      <footer class="dialog-actions">
+        <AppButton variant="secondary" :disabled="revokingBusy" @click="closeRevokeDialog">
+          {{ t("common.cancel") }}
+        </AppButton>
+        <AppButton
+          variant="warning"
+          :loading="revokingBusy"
+          :loading-label="t('remoteAccess.revoking')"
+          @click="confirmRevoke"
+        >
+          {{ t("remoteAccess.revoke") }}
+        </AppButton>
+      </footer>
+    </div>
+  </AppDialog>
 </template>
 
 <script setup lang="ts">
@@ -118,6 +143,7 @@
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
+  import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import { peerModeIcon } from "@/domains/remote/peerMenuGroups";
@@ -126,6 +152,7 @@
   import {
     aggregateDeviceGrants,
     resolveGrantDeviceIcon,
+    type AggregatedDeviceGrant,
     type RemoteAccessChannel,
   } from "@/domains/settings/remoteAuthGrants";
   import { useAsyncCardAction } from "@/domains/settings/useSettingsCardHelpers";
@@ -145,6 +172,59 @@
   );
   const revokedExpanded = ref(false);
   const { busy, actionError, run } = useAsyncCardAction();
+  const revokingDevice = ref<AggregatedDeviceGrant | null>(null);
+  const revokingBusy = ref(false);
+  const revokeError = ref("");
+  const revokeDialogTitle = computed(() =>
+    revokingDevice.value
+      ? t("remoteAccess.revokeTitle", { device: revokingDevice.value.deviceLabel })
+      : "",
+  );
+  const revokeDialogPrompt = computed(() => {
+    const device = revokingDevice.value;
+    if (!device) {
+      return "";
+    }
+    return t(
+      device.accessModes.length > 1
+        ? "remoteAccess.revokeAllChannelsConfirm"
+        : "remoteAccess.revokeConfirm",
+      { device: device.deviceLabel },
+    );
+  });
+
+  function openRevokeDialog(device: AggregatedDeviceGrant): void {
+    if (busy.value || revokingBusy.value) {
+      return;
+    }
+    revokeError.value = "";
+    revokingDevice.value = device;
+  }
+
+  function closeRevokeDialog(): void {
+    if (revokingBusy.value) {
+      return;
+    }
+    revokingDevice.value = null;
+    revokeError.value = "";
+  }
+
+  async function confirmRevoke(): Promise<void> {
+    const target = revokingDevice.value;
+    if (!target || revokingBusy.value) {
+      return;
+    }
+    revokingBusy.value = true;
+    revokeError.value = "";
+    try {
+      await bridge.revoke(target.revokeGrantId);
+      revokingDevice.value = null;
+    } catch (caught) {
+      revokeError.value = caught instanceof Error ? caught.message : String(caught);
+    } finally {
+      revokingBusy.value = false;
+    }
+  }
   const now = ref(Date.now());
   let timer: ReturnType<typeof setInterval> | undefined;
 

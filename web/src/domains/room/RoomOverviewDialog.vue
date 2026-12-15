@@ -278,8 +278,17 @@
     transition: opacity 120ms ease;
   }
   .project-overview-item:hover .project-overview-row-actions,
-  .project-overview-item:focus-within .project-overview-row-actions {
+  .project-overview-item:focus-within .project-overview-row-actions,
+  .project-overview-item:has([data-state="open"]) .project-overview-row-actions {
     opacity: 1;
+  }
+  .project-overview-row-btn {
+    width: 28px;
+    height: 28px;
+  }
+  .project-overview-row-btn svg {
+    width: 15px;
+    height: 15px;
   }
   @media (hover: none), (pointer: coarse) {
     .project-overview-item-path {
@@ -288,18 +297,10 @@
     .project-overview-row-actions {
       opacity: 1;
     }
-  }
-  .project-overview-row-btn {
-    width: 28px;
-    height: 28px;
-  }
-  .project-overview-row-btn svg {
-    width: 14px;
-    height: 14px;
-  }
-  .project-overview-row-btn.is-danger:hover {
-    color: hsl(var(--destructive));
-    background: hsl(var(--destructive) / 0.1);
+    .project-overview-row-btn {
+      width: 34px;
+      height: 34px;
+    }
   }
   .project-overview-drag-ghost {
     opacity: 0.35;

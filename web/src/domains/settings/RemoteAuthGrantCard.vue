@@ -34,7 +34,7 @@
       </template>
     </AppTooltip>
 
-    <div class="remote-auth-actions">
+    <div class="entity-card-actions remote-auth-actions">
       <div class="remote-auth-channels">
         <AppTooltip
           v-for="mode in device.accessModes"
@@ -46,29 +46,53 @@
           </span>
         </AppTooltip>
       </div>
-      <div class="remote-auth-status-slot">
-        <button
-          v-if="isActive"
-          type="button"
-          class="remote-text-link remote-text-link-danger"
-          :disabled="busy"
-          :aria-label="t('remoteAccess.revokeDeviceAria', { device: device.deviceLabel })"
-          :title="
-            device.accessModes.length > 1 ? t('remoteAccess.revokeAllChannelsHint') : undefined
-          "
-          @click="emit('revoke', device.revokeGrantId)"
-        >
-          {{ t("remoteAccess.revoke") }}
-        </button>
-        <span v-else class="remote-auth-revoked">
-          {{ t(`remoteAccess.grantStatus.${device.status}`) }}
-        </span>
-      </div>
+      <DropdownMenuRoot v-if="isActive" :modal="false">
+        <DropdownMenuTrigger as-child>
+          <button
+            type="button"
+            class="icon-button entity-card-more"
+            :disabled="busy"
+            :aria-label="t('remoteAccess.manageDevice', { device: device.deviceLabel })"
+            :title="t('remoteAccess.manageDevice', { device: device.deviceLabel })"
+            @click.stop
+          >
+            <AppIcon name="more" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal>
+          <DropdownMenuContent
+            class="room-switcher-menu"
+            :aria-label="t('remoteAccess.manageDevice', { device: device.deviceLabel })"
+            side="bottom"
+            align="end"
+            :side-offset="4"
+            :collision-padding="12"
+          >
+            <DropdownMenuItem
+              class="room-menu-action room-menu-danger"
+              :disabled="busy"
+              @select="emit('requestRevoke', device)"
+            >
+              <AppIcon name="trash" />{{ t("remoteAccess.revoke") }}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenuRoot>
+      <span v-else class="remote-auth-revoked">
+        {{ t(`remoteAccess.grantStatus.${device.status}`) }}
+      </span>
     </div>
   </li>
 </template>
 
 <script setup lang="ts">
+  import {
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal,
+    DropdownMenuRoot,
+    DropdownMenuTrigger,
+  } from "reka-ui";
   import { computed } from "vue";
   import { useI18n } from "vue-i18n";
 
@@ -88,7 +112,7 @@
   }>();
 
   const emit = defineEmits<{
-    revoke: [grantId: string];
+    requestRevoke: [device: AggregatedDeviceGrant];
   }>();
 
   const { t } = useI18n();
@@ -201,10 +225,7 @@
     color: hsl(var(--muted-foreground));
   }
   .remote-auth-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 12px;
-    flex: none;
+    gap: 8px;
   }
   .remote-auth-channels {
     display: inline-flex;
@@ -234,28 +255,10 @@
     width: 15px;
     height: 15px;
   }
-  .remote-auth-status-slot {
-    display: inline-flex;
-    align-items: center;
-    justify-content: flex-end;
-    min-width: 48px;
-    flex: none;
-  }
   .remote-auth-revoked {
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
     white-space: nowrap;
-  }
-  @media (max-width: 640px) {
-    .remote-auth-card {
-      flex-wrap: wrap;
-      gap: 6px 12px;
-    }
-    .remote-auth-actions {
-      width: 100%;
-      justify-content: space-between;
-      padding-left: 26px;
-    }
   }
 </style>

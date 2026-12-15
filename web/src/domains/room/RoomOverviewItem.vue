@@ -34,29 +34,48 @@
       </span>
     </button>
     <div class="project-overview-row-actions">
-      <button
-        type="button"
-        class="icon-button project-overview-row-btn"
-        :aria-label="`${t('navigation.edit')} ${room.name}`"
-        :title="t('navigation.edit')"
-        @click.stop="emit('edit')"
-      >
-        <AppIcon name="edit" />
-      </button>
-      <button
-        type="button"
-        class="icon-button project-overview-row-btn is-danger"
-        :aria-label="`${t('common.delete')} ${room.name}`"
-        :title="t('common.delete')"
-        @click.stop="emit('delete')"
-      >
-        <AppIcon name="trash" />
-      </button>
+      <DropdownMenuRoot>
+        <DropdownMenuTrigger as-child>
+          <button
+            type="button"
+            class="icon-button project-overview-row-btn"
+            :aria-label="t('navigation.manageRoom', { name: room.name })"
+            :title="t('navigation.manageRoom', { name: room.name })"
+            @click.stop
+          >
+            <AppIcon name="more" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal>
+          <DropdownMenuContent
+            class="room-switcher-menu"
+            :aria-label="t('navigation.manageRoom', { name: room.name })"
+            side="bottom"
+            align="end"
+            :side-offset="4"
+            :collision-padding="12"
+          >
+            <DropdownMenuItem class="room-menu-action" @select="emit('edit')">
+              <AppIcon name="edit" />{{ t("navigation.edit") }}
+            </DropdownMenuItem>
+            <DropdownMenuItem class="room-menu-action room-menu-danger" @select="emit('delete')">
+              <AppIcon name="trash" />{{ t("common.delete") }}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenuRoot>
     </div>
   </li>
 </template>
 
 <script setup lang="ts">
+  import {
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal,
+    DropdownMenuRoot,
+    DropdownMenuTrigger,
+  } from "reka-ui";
   import { computed } from "vue";
   import { useI18n } from "vue-i18n";
 

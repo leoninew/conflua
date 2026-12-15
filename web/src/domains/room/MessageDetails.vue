@@ -74,47 +74,62 @@
         <section class="message-detail-section detail-object-summary">
           <div class="detail-section-header">
             <h3>{{ detailLabel }}</h3>
-            <div v-if="!channel.isDefault" class="detail-heading-actions">
-              <template v-if="readonly || channel.status === 'archived'">
+            <DropdownMenuRoot v-if="!channel.isDefault">
+              <DropdownMenuTrigger as-child>
                 <button
                   type="button"
-                  class="detail-action-link"
+                  class="icon-button detail-more-button"
                   :disabled="busy"
-                  @click="$emit('unarchiveChannel', channel)"
+                  :aria-label="t('channel.manage', { name: channel.name })"
+                  :title="t('channel.manage', { name: channel.name })"
                 >
-                  {{ t("channel.restoreAction") }}
+                  <AppIcon name="more" />
                 </button>
-              </template>
-              <template v-else>
-                <button
-                  type="button"
-                  class="detail-action-link"
-                  :disabled="busy"
-                  :aria-label="t('details.editChannel', { name: channel.name })"
-                  @click="$emit('editChannel', channel)"
+              </DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent
+                  class="room-switcher-menu"
+                  :aria-label="t('channel.manage', { name: channel.name })"
+                  side="bottom"
+                  align="end"
+                  :side-offset="4"
+                  :collision-padding="12"
                 >
-                  {{ t("common.edit") }}
-                </button>
-                <button
-                  type="button"
-                  class="detail-action-link"
-                  :disabled="busy"
-                  :aria-label="t('channel.archiveNamed', { name: channel.name })"
-                  @click="$emit('archiveChannel', channel)"
-                >
-                  {{ t("channel.archive") }}
-                </button>
-              </template>
-              <button
-                type="button"
-                class="detail-action-link detail-delete-link"
-                :disabled="busy"
-                :aria-label="t('details.deleteChannel', { name: channel.name })"
-                @click="$emit('deleteChannel', channel)"
-              >
-                {{ t("common.delete") }}
-              </button>
-            </div>
+                  <template v-if="readonly || channel.status === 'archived'">
+                    <DropdownMenuItem
+                      class="room-menu-action"
+                      :disabled="busy"
+                      @select="$emit('unarchiveChannel', channel)"
+                    >
+                      <AppIcon name="refresh" />{{ t("channel.restoreAction") }}
+                    </DropdownMenuItem>
+                  </template>
+                  <template v-else>
+                    <DropdownMenuItem
+                      class="room-menu-action"
+                      :disabled="busy"
+                      @select="$emit('editChannel', channel)"
+                    >
+                      <AppIcon name="edit" />{{ t("common.edit") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="room-menu-action"
+                      :disabled="busy"
+                      @select="$emit('archiveChannel', channel)"
+                    >
+                      <AppIcon name="archive" />{{ t("channel.archive") }}
+                    </DropdownMenuItem>
+                  </template>
+                  <DropdownMenuItem
+                    class="room-menu-action room-menu-danger"
+                    :disabled="busy"
+                    @select="$emit('deleteChannel', channel)"
+                  >
+                    <AppIcon name="trash" />{{ t("common.delete") }}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
           </div>
           <dl class="detail-message-meta">
             <dt>{{ t("details.name") }}</dt>
@@ -157,29 +172,44 @@
         <section class="message-detail-section detail-object-summary">
           <div class="detail-section-header">
             <h3>{{ detailLabel }}</h3>
-            <div
-              v-if="!readonly && member.kind === 'agent' && !member.deletedAt"
-              class="detail-heading-actions"
-            >
-              <button
-                type="button"
-                class="detail-action-link"
-                :disabled="busy"
-                :aria-label="t('details.editMember', { name: member.name })"
-                @click="$emit('editMember', member)"
-              >
-                {{ t("common.edit") }}
-              </button>
-              <button
-                type="button"
-                class="detail-action-link detail-delete-link"
-                :disabled="busy"
-                :aria-label="t('details.deleteMember', { name: member.name })"
-                @click="$emit('deleteMember', member)"
-              >
-                {{ t("common.delete") }}
-              </button>
-            </div>
+            <DropdownMenuRoot v-if="!readonly && member.kind === 'agent' && !member.deletedAt">
+              <DropdownMenuTrigger as-child>
+                <button
+                  type="button"
+                  class="icon-button detail-more-button"
+                  :disabled="busy"
+                  :aria-label="t('sidebar.manageMember', { name: member.name })"
+                  :title="t('sidebar.manageMember', { name: member.name })"
+                >
+                  <AppIcon name="more" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent
+                  class="room-switcher-menu"
+                  :aria-label="t('sidebar.manageMember', { name: member.name })"
+                  side="bottom"
+                  align="end"
+                  :side-offset="4"
+                  :collision-padding="12"
+                >
+                  <DropdownMenuItem
+                    class="room-menu-action"
+                    :disabled="busy"
+                    @select="$emit('editMember', member)"
+                  >
+                    <AppIcon name="edit" />{{ t("common.edit") }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    class="room-menu-action room-menu-danger"
+                    :disabled="busy"
+                    @select="$emit('deleteMember', member)"
+                  >
+                    <AppIcon name="trash" />{{ t("common.delete") }}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
           </div>
           <dl class="detail-message-meta">
             <dt>{{ t("details.name") }}</dt>
@@ -301,26 +331,44 @@
         <section class="message-detail-section detail-object-summary">
           <div class="detail-section-header">
             <h3>{{ detailLabel }}</h3>
-            <div v-if="group && !readonly" class="detail-heading-actions">
-              <button
-                type="button"
-                class="detail-action-link"
-                :disabled="busy"
-                :aria-label="t('details.editGroup', { name: group.name })"
-                @click="$emit('editGroup', group)"
-              >
-                {{ t("common.edit") }}
-              </button>
-              <button
-                type="button"
-                class="detail-action-link detail-delete-link"
-                :disabled="busy"
-                :aria-label="t('details.deleteGroup', { name: group.name })"
-                @click="$emit('deleteGroup', group)"
-              >
-                {{ t("common.delete") }}
-              </button>
-            </div>
+            <DropdownMenuRoot v-if="group && !readonly">
+              <DropdownMenuTrigger as-child>
+                <button
+                  type="button"
+                  class="icon-button detail-more-button"
+                  :disabled="busy"
+                  :aria-label="t('sidebar.manageGroup', { name: group.name })"
+                  :title="t('sidebar.manageGroup', { name: group.name })"
+                >
+                  <AppIcon name="more" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent
+                  class="room-switcher-menu"
+                  :aria-label="t('sidebar.manageGroup', { name: group.name })"
+                  side="bottom"
+                  align="end"
+                  :side-offset="4"
+                  :collision-padding="12"
+                >
+                  <DropdownMenuItem
+                    class="room-menu-action"
+                    :disabled="busy"
+                    @select="$emit('editGroup', group)"
+                  >
+                    <AppIcon name="edit" />{{ t("common.edit") }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    class="room-menu-action room-menu-danger"
+                    :disabled="busy"
+                    @select="$emit('deleteGroup', group)"
+                  >
+                    <AppIcon name="trash" />{{ t("common.delete") }}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
           </div>
           <dl class="detail-message-meta">
             <dt>{{ t("details.name") }}</dt>
@@ -392,6 +440,13 @@
 
 <script setup lang="ts">
   import { copyText } from "@/utils/clipboard";
+  import {
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal,
+    DropdownMenuRoot,
+    DropdownMenuTrigger,
+  } from "reka-ui";
   import { computed, ref, useId } from "vue";
 
   import AppIcon from "@/components/AppIcon.vue";

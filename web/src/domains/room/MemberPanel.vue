@@ -141,10 +141,11 @@
                         align="end"
                         :side-offset="4"
                         :collision-padding="12"
+                        @close-auto-focus="handleMenuCloseAutoFocus"
                       >
                         <DropdownMenuItem
                           class="room-menu-action"
-                          @select="$emit('messageGroup', item.value.group)"
+                          @select="handleMessageGroup(item.value.group)"
                         >
                           <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
                         </DropdownMenuItem>
@@ -229,46 +230,6 @@
                     />
                     {{ t(memberStatus(item.value.member).labelKey) }}
                   </span>
-                  <span
-                    v-if="!readonly && memberRowActions(item.value.member).length"
-                    class="sidebar-member-actions"
-                  >
-                    <TooltipRoot
-                      v-for="action in memberRowActions(item.value.member)"
-                      :key="action.key"
-                      :disabled="Boolean(draggingKey)"
-                      ignore-non-keyboard-focus
-                    >
-                      <TooltipTrigger as-child>
-                        <button
-                          type="button"
-                          class="sidebar-member-action-button"
-                          :class="[action.buttonClass, action.tone ? `is-${action.tone}` : '']"
-                          :disabled="action.disabled"
-                          :aria-label="action.ariaLabel"
-                          :aria-busy="action.loading || undefined"
-                          @click.stop="action.onClick"
-                        >
-                          <AppSpinner v-if="action.loading" />
-                          <AppIcon v-else :name="action.icon" />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipPortal>
-                        <div class="app-tooltip-layer">
-                          <TooltipContent
-                            class="sidebar-action-tooltip"
-                            side="top"
-                            :side-offset="6"
-                            :collision-padding="12"
-                            :aria-label="action.label"
-                          >
-                            {{ action.label }}
-                            <TooltipArrow class="app-tooltip-arrow" />
-                          </TooltipContent>
-                        </div>
-                      </TooltipPortal>
-                    </TooltipRoot>
-                  </span>
                   <DropdownMenuRoot
                     :modal="false"
                     :open="openMenuKey === item._id"
@@ -305,11 +266,12 @@
                         align="end"
                         :side-offset="4"
                         :collision-padding="12"
+                        @close-auto-focus="handleMenuCloseAutoFocus"
                       >
                         <DropdownMenuItem
                           v-if="!readonly"
                           class="room-menu-action"
-                          @select="$emit('messageMember', item.value.member)"
+                          @select="handleMessageMember(item.value.member)"
                         >
                           <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
                         </DropdownMenuItem>
@@ -355,9 +317,6 @@
     DropdownMenuPortal,
     DropdownMenuRoot,
     DropdownMenuTrigger,
-    TooltipArrow,
-    TooltipContent,
-    TooltipPortal,
     TooltipProvider,
     TooltipRoot,
     TooltipTrigger,
@@ -511,6 +470,7 @@
 
   const openMenuKey = ref<string | null>(null);
   let closedOnPointerDownKey: string | null = null;
+  let skipMenuCloseAutoFocus = false;
 
   function recordOpenMenuPointerDown(key: string): void {
     closedOnPointerDownKey = openMenuKey.value === key ? key : null;
@@ -518,12 +478,31 @@
 
   function setRowMenuOpen(key: string, open: boolean): void {
     if (open) {
+      skipMenuCloseAutoFocus = false;
       openMenuKey.value = key;
       return;
     }
     if (openMenuKey.value === key) {
       openMenuKey.value = null;
     }
+  }
+
+  function handleMenuCloseAutoFocus(event: Event): void {
+    if (!skipMenuCloseAutoFocus) {
+      return;
+    }
+    skipMenuCloseAutoFocus = false;
+    event.preventDefault();
+  }
+
+  function handleMessageMember(member: Member): void {
+    skipMenuCloseAutoFocus = true;
+    emit("messageMember", member);
+  }
+
+  function handleMessageGroup(group: MemberGroup): void {
+    skipMenuCloseAutoFocus = true;
+    emit("messageGroup", group);
   }
 
   function toggleRowMenu(key: string): void {

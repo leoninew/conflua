@@ -90,18 +90,6 @@
 .conversation-search-actions {
   flex: 0 1 420px;
 }
-.task-heading-actions {
-  flex: 0 0 auto;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-.task-create-button {
-  flex-shrink: 0;
-  min-height: 36px;
-  padding: 5px 14px;
-  border: 1px solid hsl(var(--primary));
-  border-radius: 6px;
-}
 .conversation-search {
   display: flex;
   align-items: center;

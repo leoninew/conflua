@@ -1,8 +1,5 @@
 <template>
-  <header
-    class="room-panel-heading conversation-heading"
-    :class="{ 'conversation-heading-tasks': activeMainTab === 'tasks' }"
-  >
+  <header class="room-panel-heading conversation-heading">
     <div class="conversation-title">
       <TabsList class="conversation-tabs" :aria-label="t('room.mainTabs')">
         <template v-if="mobile">
@@ -30,6 +27,17 @@
           @click="emit('open-search')"
         >
           <AppIcon name="search" />
+        </button>
+        <button
+          v-if="activeMainTab === 'tasks' && !isArchivedChannel"
+          type="button"
+          class="icon-button task-create-toggle"
+          :disabled="taskCreateDisabled"
+          :aria-label="t('tasks.create')"
+          :title="t('tasks.create')"
+          @click="emit('create-task')"
+        >
+          <AppIcon name="plus" />
         </button>
         <AppButton
           variant="plain"
@@ -127,19 +135,6 @@
           </button>
         </div>
       </form>
-    </div>
-    <div
-      v-else-if="activeMainTab === 'tasks' && !isArchivedChannel"
-      class="conversation-actions task-heading-actions"
-    >
-      <AppButton
-        variant="primary"
-        class="task-create-button"
-        :disabled="taskCreateDisabled"
-        @click="emit('create-task')"
-      >
-        {{ t("tasks.create") }}
-      </AppButton>
     </div>
   </header>
 </template>

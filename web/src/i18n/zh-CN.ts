@@ -111,7 +111,13 @@ export default {
     lastUsedColumn: "最近使用",
     noDevices: "暂无设备。",
     revoke: "撤销",
+    revoking: "正在撤销…",
+    manageDevice: "管理授权：{device}",
     revokeDeviceAria: "撤销 {device} 的授权",
+    revokeTitle: "撤销 {device} 的授权",
+    revokeConfirm: "确定撤销「{device}」的授权吗？撤销后该设备需要重新配对才能访问。",
+    revokeAllChannelsConfirm:
+      "确定撤销「{device}」在所有通道（局域网与网关）的授权吗？撤销后该设备需要重新配对才能访问。",
     revokeAllChannelsHint: "撤销该设备在所有通道（局域网与网关）的授权",
     grantStatus: { active: "有效", revoked: "已撤销" },
   },

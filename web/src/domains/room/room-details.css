@@ -158,23 +158,19 @@
 }
 .detail-section-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 6px 12px;
 }
-.detail-heading-title {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-}
-.detail-heading-actions {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
+.detail-more-button {
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
-  gap: 8px;
-  white-space: nowrap;
+  color: hsl(var(--muted-foreground));
+}
+.detail-more-button svg {
+  width: 16px;
+  height: 16px;
 }
 .detail-action-link {
   padding: 0;
@@ -190,9 +186,6 @@
 }
 .detail-action-link:disabled {
   opacity: 0.45;
-}
-.detail-delete-link {
-  color: hsl(var(--destructive));
 }
 .message-details-content > .message-detail-section:not(:first-child) {
   margin-top: 24px;
