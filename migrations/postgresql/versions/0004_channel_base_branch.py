@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from alembic import op
+
 from conflua.infrastructure.persistence.migration_sql import execute_sql_file
 
 revision = "postgresql_channel_base_branch_20261215"
@@ -11,6 +13,8 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # Alembic creates version_num as varchar(32); this revision id is longer.
+    op.execute("ALTER TABLE public.alembic_version ALTER COLUMN version_num TYPE varchar(255)")
     sql_directory = Path(__file__).resolve().parents[1] / "sql/0004_channel_base_branch"
     execute_sql_file(sql_directory / "01_channel_base_branch.up.sql")
 
