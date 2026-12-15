@@ -227,7 +227,6 @@ describe("channel creation", () => {
       await nextTick();
       expect(fetchRoomWorktreeContext).toHaveBeenCalledOnce();
       expect(fetchRoomWorktreeContext).toHaveBeenCalledWith("room-1", expect.any(AbortSignal));
-      expect(creation.worktreeContextLoading.value).toBe(true);
 
       // Simulate user editing baseBranch before lazy load resolves.
       creation.baseBranch.value = " release/2.0 ";
@@ -245,7 +244,7 @@ describe("channel creation", () => {
       await Promise.resolve();
       await nextTick();
 
-      expect(creation.worktreeContextLoading.value).toBe(false);
+      expect(creation.worktreeContext.value?.branches).toEqual(["develop", "release/2.0"]);
       expect(creation.baseBranch.value).toBe(" release/2.0 ");
 
       creation.name.value = "Release";

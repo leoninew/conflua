@@ -624,8 +624,10 @@
   }
 
   .task-dag-group {
+    --dag-group-border: hsl(var(--muted-foreground) / 0.4);
+    --dag-group-border-strong: hsl(var(--muted-foreground) / 0.72);
     position: absolute;
-    border: 1px solid hsl(var(--border) / 0.85);
+    border: 1px solid var(--dag-group-border);
     border-radius: var(--radius-lg);
     overflow: hidden;
     background: color-mix(in srgb, hsl(var(--muted)) 58%, hsl(var(--card) / 0.6));
@@ -633,11 +635,37 @@
     transition:
       opacity 140ms ease,
       border-color 140ms ease,
+      box-shadow 140ms ease,
       background-color 140ms ease;
   }
 
+  .task-dag-group[data-status="in_progress"] {
+    --dag-group-border: hsl(var(--primary) / 0.55);
+    --dag-group-border-strong: hsl(var(--primary) / 0.88);
+  }
+
+  .task-dag-group[data-status="blocked"] {
+    --dag-group-border: hsl(var(--warning) / 0.6);
+    --dag-group-border-strong: hsl(var(--warning) / 0.9);
+  }
+
+  .task-dag-group[data-status="done"] {
+    --dag-group-border: hsl(var(--success) / 0.52);
+    --dag-group-border-strong: hsl(var(--success) / 0.85);
+  }
+
+  .task-dag-group[data-status="cancelled"] {
+    --dag-group-border: hsl(var(--muted-foreground) / 0.26);
+    --dag-group-border-strong: hsl(var(--muted-foreground) / 0.5);
+  }
+
+  .task-dag-group:has(> .task-dag-group-header:hover) {
+    border-color: var(--dag-group-border-strong);
+  }
+
   .task-dag-group.is-selected {
-    border-color: hsl(var(--primary) / 0.8);
+    border-color: var(--dag-group-border-strong);
+    box-shadow: 0 0 0 1px var(--dag-group-border-strong);
     background: color-mix(in srgb, hsl(var(--primary)) 7%, hsl(var(--muted) / 0.55));
   }
 
@@ -657,7 +685,7 @@
     width: 100%;
     padding: 0 14px;
     border: 0;
-    border-bottom: 1px solid hsl(var(--border) / 0.72);
+    border-bottom: 1px solid color-mix(in srgb, var(--dag-group-border) 75%, transparent);
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     background: hsl(var(--card) / 0.78);
     color: hsl(var(--foreground));
@@ -681,7 +709,7 @@
 
   .task-dag-group.is-selected .task-dag-group-header {
     background: var(--selection-background);
-    border-bottom-color: hsl(var(--primary) / 0.35);
+    border-bottom-color: var(--dag-group-border);
   }
 
   .task-dag-group-header.is-dimmed {
@@ -738,13 +766,15 @@
   }
 
   .task-dag-node {
+    --dag-node-border: hsl(var(--muted-foreground) / 0.45);
+    --dag-node-border-strong: hsl(var(--muted-foreground) / 0.78);
     position: absolute;
     display: flex;
     flex-direction: column;
     align-items: stretch;
     gap: 6px;
     padding: 9px 11px;
-    border: 1px solid hsl(var(--border));
+    border: 1px solid var(--dag-node-border);
     border-radius: 8px;
     background: hsl(var(--card));
     color: hsl(var(--card-foreground));
@@ -754,7 +784,28 @@
     transition:
       opacity 140ms ease,
       border-color 140ms ease,
+      box-shadow 140ms ease,
       background-color 140ms ease;
+  }
+
+  .task-dag-node[data-status="in_progress"] {
+    --dag-node-border: hsl(var(--primary) / 0.62);
+    --dag-node-border-strong: hsl(var(--primary));
+  }
+
+  .task-dag-node[data-status="blocked"] {
+    --dag-node-border: hsl(var(--warning) / 0.68);
+    --dag-node-border-strong: hsl(var(--warning));
+  }
+
+  .task-dag-node[data-status="done"] {
+    --dag-node-border: hsl(var(--success) / 0.58);
+    --dag-node-border-strong: hsl(var(--success));
+  }
+
+  .task-dag-node[data-status="cancelled"] {
+    --dag-node-border: hsl(var(--muted-foreground) / 0.28);
+    --dag-node-border-strong: hsl(var(--muted-foreground) / 0.55);
   }
 
   .task-dag-node.is-dragging {
@@ -763,22 +814,23 @@
   }
 
   .task-dag-node:hover {
-    border-color: hsl(var(--primary) / 0.65);
+    border-color: var(--dag-node-border-strong);
   }
 
   .task-dag-node:focus-visible {
-    border-color: hsl(var(--primary));
+    border-color: var(--dag-node-border-strong);
     outline: 1.5px solid hsl(var(--primary));
     outline-offset: -1.5px;
   }
 
   .task-dag-node.is-active {
-    border-color: hsl(var(--primary));
+    border-color: var(--dag-node-border-strong);
+    box-shadow: 0 0 0 1px var(--dag-node-border-strong);
     background: var(--selection-background);
   }
 
   .task-dag-node.is-lineage {
-    border-color: hsl(var(--primary) / 0.55);
+    border-color: var(--dag-node-border-strong);
   }
 
   .task-dag-node.is-filter-miss {

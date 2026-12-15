@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  deriveWorktreeSlug,
-  previewSiblingWorktreePath,
-  previewWorktreeBranchName,
-  validateWorktreeBaseBranch,
-  validateWorktreeName,
-} from "@/domains/channel/worktreeName";
+import { validateWorktreeBaseBranch, validateWorktreeName } from "@/domains/channel/worktreeName";
 
 describe("worktreeName", () => {
   it("validates optional ASCII slugs", () => {
@@ -53,25 +47,5 @@ describe("worktreeName", () => {
     ]) {
       expect(validateWorktreeBaseBranch(invalid), invalid).toBe("validation.worktreeBaseBranch");
     }
-  });
-
-  it("derives readable slugs, branch names, and sibling previews", () => {
-    const now = new Date("2026-12-05T03:00:00Z");
-    expect(deriveWorktreeSlug("1205 题目 AI-MCP", now)).toBe("1205-ai-mcp");
-    expect(deriveWorktreeSlug("题目录入优化", now)).toBe("wt-1205-1");
-    expect(previewWorktreeBranchName("题目录入", "AI-MCP", now)).toBe("conflua/ai-mcp");
-    expect(previewWorktreeBranchName("1205 AI-MCP", "", now)).toBe("conflua/1205-ai-mcp");
-    expect(previewWorktreeBranchName("题目录入优化", "", now)).toBe("conflua/wt-1205-1");
-    expect(
-      previewSiblingWorktreePath("D:\\SourceCodes\\mywork\\conflua", "题目录入", "AI-MCP", now),
-    ).toBe("D:/SourceCodes/mywork/conflua-ai-mcp");
-    expect(previewSiblingWorktreePath("/workspace/conflua", "1205 AI-MCP", "", now)).toBe(
-      "/workspace/conflua-1205-ai-mcp",
-    );
-    expect(previewSiblingWorktreePath("D:/", "API", "api", now)).toBeUndefined();
-    expect(previewSiblingWorktreePath("//server/share", "API", "api", now)).toBeUndefined();
-    expect(previewSiblingWorktreePath("//server/share/conflua", "API", "api", now)).toBe(
-      "//server/share/conflua-api",
-    );
   });
 });

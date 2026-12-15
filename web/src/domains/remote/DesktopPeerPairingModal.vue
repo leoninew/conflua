@@ -5,34 +5,40 @@
     :title="t('peers.pair', { name: target.label })"
     @close="leave(false)"
   >
-    <p v-if="target.status === 'revoked' && !error">{{ t("remote.revokedNotice") }}</p>
-    <p v-else-if="!requesting && !ticket && !error">
-      {{ t("peers.needsPairing", { name: target.label }) }}
-    </p>
-    <p v-if="requesting || (ticket && !error)">{{ t("peers.codeHint", { name: target.label }) }}</p>
-    <section v-if="requesting || ticket || error" aria-live="polite" class="peer-ticket">
-      <template v-if="ticket && !error"
-        ><span>{{ t("remote.confirmCodeLabel") }}</span
-        ><code>{{ ticket.confirmCode }}</code></template
-      >
-      <span v-if="!error">{{
-        t(
-          ticket
-            ? ticket.status === "approved"
-              ? "remote.claimingAccess"
-              : "remote.waitingApproval"
-            : "remote.requestingPairing",
-        )
-      }}</span>
-      <p v-else role="alert">{{ translateMessage(error) }}</p>
-    </section>
-    <div class="dialog-actions">
-      <AppButton variant="secondary" @click="leave(isRevokedActivePeer)">{{
-        t(isRevokedActivePeer ? "peers.backLocal" : "common.close")
-      }}</AppButton>
-      <AppButton v-if="!requesting && (!ticket || error)" @click="start">{{
-        t(error ? (ticket ? "remote.requestAgain" : "common.retry") : "remote.requestPairing")
-      }}</AppButton>
+    <div class="setup-form">
+      <div class="setup-form-content">
+        <p v-if="target.status === 'revoked' && !error">{{ t("remote.revokedNotice") }}</p>
+        <p v-else-if="!requesting && !ticket && !error">
+          {{ t("peers.needsPairing", { name: target.label }) }}
+        </p>
+        <p v-if="requesting || (ticket && !error)">
+          {{ t("peers.codeHint", { name: target.label }) }}
+        </p>
+        <section v-if="requesting || ticket || error" aria-live="polite" class="peer-ticket">
+          <template v-if="ticket && !error"
+            ><span>{{ t("remote.confirmCodeLabel") }}</span
+            ><code>{{ ticket.confirmCode }}</code></template
+          >
+          <span v-if="!error">{{
+            t(
+              ticket
+                ? ticket.status === "approved"
+                  ? "remote.claimingAccess"
+                  : "remote.waitingApproval"
+                : "remote.requestingPairing",
+            )
+          }}</span>
+          <p v-else role="alert">{{ translateMessage(error) }}</p>
+        </section>
+      </div>
+      <footer class="dialog-actions">
+        <AppButton variant="secondary" @click="leave(isRevokedActivePeer)">{{
+          t(isRevokedActivePeer ? "peers.backLocal" : "common.close")
+        }}</AppButton>
+        <AppButton v-if="!requesting && (!ticket || error)" @click="start">{{
+          t(error ? (ticket ? "remote.requestAgain" : "common.retry") : "remote.requestPairing")
+        }}</AppButton>
+      </footer>
     </div>
   </AppDialog>
 </template>
@@ -69,7 +75,6 @@
     justify-items: center;
     gap: 8px;
     padding: 16px;
-    margin-block: 12px;
     background: hsl(var(--muted));
     border-radius: var(--radius-md);
   }

@@ -182,8 +182,6 @@
   }
   .app-sheet-footer {
     flex-shrink: 0;
-    margin-top: 10px;
-    padding-top: 10px;
-    border-top: 1px solid hsl(var(--border));
+    margin-top: 12px;
   }
 </style>

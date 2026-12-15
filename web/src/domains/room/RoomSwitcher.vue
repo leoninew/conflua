@@ -67,6 +67,8 @@
                     class="icon-button project-tab-more"
                     :aria-label="t('navigation.manageRoom', { name: room.name })"
                     :title="t('navigation.manageRoom', { name: room.name })"
+                    @pointerdown="skipMenuCloseAutoFocus = true"
+                    @keydown="skipMenuCloseAutoFocus = false"
                     @click.stop
                   >
                     <AppIcon name="more" />
@@ -80,13 +82,14 @@
                     align="end"
                     :side-offset="6"
                     :collision-padding="12"
+                    @close-auto-focus="handleMenuCloseAutoFocus"
                   >
-                    <DropdownMenuItem class="room-menu-action" @select="startEdit(room)">
+                    <DropdownMenuItem class="room-menu-action" @select="handleEditRoom(room)">
                       <AppIcon name="edit" />{{ t("navigation.edit") }}
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       class="room-menu-action room-menu-danger"
-                      @select="startDelete(room)"
+                      @select="handleDeleteRoom(room)"
                     >
                       <AppIcon name="trash" />{{ t("common.delete") }}
                     </DropdownMenuItem>
@@ -249,12 +252,32 @@
     return roomHasActivity(room.id) ? `${room.name} · ${t("navigation.newMessages")}` : room.name;
   }
 
+  let skipMenuCloseAutoFocus = false;
+
   function setMenuOpen(roomId: string, open: boolean): void {
     if (open) {
       openMenuRoomId.value = roomId;
     } else if (openMenuRoomId.value === roomId) {
       openMenuRoomId.value = undefined;
     }
+  }
+
+  function handleMenuCloseAutoFocus(event: Event): void {
+    if (!skipMenuCloseAutoFocus) {
+      return;
+    }
+    skipMenuCloseAutoFocus = false;
+    event.preventDefault();
+  }
+
+  function handleEditRoom(room: Room): void {
+    skipMenuCloseAutoFocus = true;
+    startEdit(room);
+  }
+
+  function handleDeleteRoom(room: Room): void {
+    skipMenuCloseAutoFocus = true;
+    void startDelete(room);
   }
 
   function handleTabsWheel(event: WheelEvent): void {
@@ -443,7 +466,7 @@
     height: 13px;
   }
   .project-tab-item:hover .project-tab-more,
-  .project-tab-item:focus-within .project-tab-more,
+  .project-tab-item:has(:focus-visible) .project-tab-more,
   .project-tab-item.is-menu-open .project-tab-more {
     opacity: 1;
     pointer-events: auto;

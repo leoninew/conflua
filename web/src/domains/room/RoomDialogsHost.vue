@@ -21,35 +21,36 @@
     initial-focus="#task-confirm-cancel"
     @close="tasks.closeTaskDialog"
   >
-    <div class="setup-form-content">
-      <p>{{ t("tasks.deletePrompt", { title: tasks.taskDialog.value.task.title }) }}</p>
-      <p v-if="tasks.taskWriteError.value" class="field-error" role="alert">
-        {{ translateMessage(tasks.taskWriteError.value) }}
-      </p>
+    <div class="setup-form">
+      <div class="setup-form-content">
+        <p>{{ t("tasks.deletePrompt", { title: tasks.taskDialog.value.task.title }) }}</p>
+        <p v-if="tasks.taskWriteError.value" class="field-error" role="alert">
+          {{ translateMessage(tasks.taskWriteError.value) }}
+        </p>
+      </div>
+      <footer class="dialog-actions">
+        <AppButton
+          id="task-confirm-cancel"
+          variant="secondary"
+          :disabled="tasks.taskSaving.value"
+          @click="tasks.closeTaskDialog"
+        >
+          {{ t("common.cancel") }}
+        </AppButton>
+        <AppButton
+          variant="warning"
+          :loading="tasks.taskSaving.value"
+          @click="tasks.confirmTaskRemoval"
+        >
+          {{ t("common.delete") }}
+        </AppButton>
+      </footer>
     </div>
-    <footer class="dialog-actions">
-      <AppButton
-        id="task-confirm-cancel"
-        variant="secondary"
-        :disabled="tasks.taskSaving.value"
-        @click="tasks.closeTaskDialog"
-      >
-        {{ t("common.cancel") }}
-      </AppButton>
-      <AppButton
-        variant="warning"
-        :loading="tasks.taskSaving.value"
-        @click="tasks.confirmTaskRemoval"
-      >
-        {{ t("common.delete") }}
-      </AppButton>
-    </footer>
   </AppDialog>
   <ChannelCreateDialog
     :open="mutations.channelCreateOpen.value"
     :room-id="currentRoomId"
     :source-channel-id="currentChannelId"
-    :workspace-path="workspacePath"
     @close="mutations.closeChannelCreate"
     @created="mutations.openCreatedChannel"
   />
@@ -186,7 +187,6 @@
     isArchivedChannel: boolean;
     snapshot?: RoomSnapshot;
     room?: Pick<Room, "rawWorkspacePath" | "workspacePath">;
-    workspacePath?: string;
     workingPath?: string;
     orderedMembers: Member[];
     orderedGroups: MemberGroup[];

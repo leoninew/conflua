@@ -611,10 +611,9 @@
   .directory-picker-footer {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
     flex-shrink: 0;
-    padding-top: 10px;
-    border-top: 1px solid hsl(var(--border));
+    margin-top: 4px;
   }
 
   .directory-picker-current {
@@ -641,6 +640,7 @@
 
   .directory-picker-actions {
     display: flex;
+    align-items: center;
     justify-content: flex-end;
     gap: 10px;
   }

@@ -57,7 +57,7 @@
               :disabled="busy || step === 'unknown'"
               :invalid="!!baseBranchError"
               :clear-label="t('channel.clearWorktreeBaseBranch')"
-              :aria-describedby="baseBranchDescribedBy"
+              :aria-describedby="baseBranchError ? 'channel-worktree-base-branch-error' : undefined"
               autocomplete="off"
             />
             <datalist v-if="branchSuggestions.length" :id="baseBranchListId">
@@ -65,21 +65,6 @@
             </datalist>
             <p v-if="baseBranchError" id="channel-worktree-base-branch-error" class="field-error">
               {{ t(baseBranchError) }}
-            </p>
-            <p
-              v-else-if="worktreeContextLoading"
-              id="channel-worktree-base-branch-hint"
-              class="channel-preview"
-              role="status"
-            >
-              {{ t("channel.worktreeContextLoading") }}
-            </p>
-            <p
-              v-else-if="worktreeContextNotice"
-              id="channel-worktree-base-branch-hint"
-              class="channel-preview"
-            >
-              {{ worktreeContextNotice }}
             </p>
           </div>
           <div class="setup-field">
@@ -92,40 +77,12 @@
               :disabled="busy || step === 'unknown'"
               :invalid="!!worktreeNameError"
               :clear-label="t('channel.clearWorktreeName')"
-              :aria-describedby="
-                worktreeNameError
-                  ? 'channel-worktree-name-error'
-                  : hasWorktreePreview
-                    ? 'channel-worktree-preview'
-                    : undefined
-              "
+              :aria-describedby="worktreeNameError ? 'channel-worktree-name-error' : undefined"
               autocomplete="off"
             />
             <p v-if="worktreeNameError" id="channel-worktree-name-error" class="field-error">
               {{ t(worktreeNameError) }}
             </p>
-            <div
-              v-else-if="hasWorktreePreview"
-              id="channel-worktree-preview"
-              class="channel-preview"
-            >
-              <p v-if="worktreePreviewPath">
-                {{
-                  t(
-                    worktreeName.trim()
-                      ? "channel.worktreePreview"
-                      : "channel.worktreeEstimatedPreview",
-                    { path: worktreePreviewPath },
-                  )
-                }}
-              </p>
-              <p v-if="worktreePreviewBranch">
-                {{ t("channel.worktreeBranchPreview", { branch: worktreePreviewBranch }) }}
-              </p>
-              <p v-if="trimmedBaseBranch">
-                {{ t("channel.worktreeBaseBranchPreview", { baseBranch: trimmedBaseBranch }) }}
-              </p>
-            </div>
           </div>
         </template>
         <p v-if="error" class="field-error" role="alert">
@@ -166,8 +123,6 @@
   import { useChannelCreation } from "@/domains/channel/useChannelCreation";
   import {
     WORKTREE_NAME_MAX_LENGTH,
-    previewSiblingWorktreePath,
-    previewWorktreeBranchName,
     validateWorktreeBaseBranch,
     validateWorktreeName,
   } from "@/domains/channel/worktreeName";
@@ -176,7 +131,6 @@
     open: boolean;
     roomId?: string;
     sourceChannelId?: string;
-    workspacePath?: string;
   }>();
   const emit = defineEmits<{
     close: [];
@@ -195,8 +149,6 @@
     worktreeName,
     baseBranch,
     worktreeContext,
-    worktreeContextLoading,
-    worktreeContextError,
     step,
     channelId,
     error,
@@ -214,48 +166,7 @@
   const worktreeNameError = computed(() =>
     submitted.value && useWorktree.value ? validateWorktreeName(worktreeName.value) : undefined,
   );
-  const trimmedBaseBranch = computed(() => baseBranch.value.trim());
   const branchSuggestions = computed(() => worktreeContext.value?.branches ?? []);
-  const worktreeContextNotice = computed(() => {
-    const context = worktreeContext.value;
-    if (context?.errorCode === "worktree_repository_root_required") {
-      return t("channel.worktreeContextNotRepoRoot");
-    }
-    if (context?.errorCode === "worktree_git_unavailable") {
-      return t("channel.worktreeContextGitUnavailable");
-    }
-    if (context?.errorCode === "worktree_git_failed") {
-      return t("channel.worktreeContextGitFailed");
-    }
-    if (worktreeContextError.value) {
-      return t("channel.worktreeContextLoadFailed");
-    }
-    if (context && !context.currentBranch && context.headShortCommit) {
-      return t("channel.worktreeContextDetachedHead", { commit: context.headShortCommit });
-    }
-    return undefined;
-  });
-  const baseBranchDescribedBy = computed(() =>
-    baseBranchError.value
-      ? "channel-worktree-base-branch-error"
-      : worktreeContextLoading.value || worktreeContextNotice.value
-        ? "channel-worktree-base-branch-hint"
-        : undefined,
-  );
-  const worktreePreviewPath = computed(() =>
-    useWorktree.value
-      ? previewSiblingWorktreePath(props.workspacePath, name.value, worktreeName.value)
-      : undefined,
-  );
-  const worktreePreviewBranch = computed(() =>
-    useWorktree.value ? previewWorktreeBranchName(name.value, worktreeName.value) : undefined,
-  );
-  const hasWorktreePreview = computed(
-    () =>
-      Boolean(worktreePreviewPath.value) ||
-      Boolean(worktreePreviewBranch.value) ||
-      Boolean(trimmedBaseBranch.value),
-  );
 
   watch(
     () => props.open,
@@ -311,14 +222,6 @@
   .channel-worktree-option:focus-visible {
     outline: 2px solid hsl(var(--primary));
     outline-offset: 2px;
-  }
-  .channel-preview {
-    display: grid;
-    gap: 2px;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    word-break: break-all;
   }
   .channel-unknown {
     color: hsl(var(--warning));

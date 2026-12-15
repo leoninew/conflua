@@ -385,9 +385,9 @@
   }
   .local-address-footer {
     display: flex;
+    align-items: center;
     justify-content: flex-end;
-    padding-top: 8px;
-    border-top: 1px solid hsl(var(--border) / 0.7);
+    margin-top: 4px;
   }
   @media (hover: none), (pointer: coarse) {
     .local-address-endpoint-row {

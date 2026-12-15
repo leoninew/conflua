@@ -404,24 +404,9 @@ export default {
     worktreeBaseBranch: "Base branch",
     worktreeBaseBranchPlaceholder: "e.g. develop or origin/main (uses current HEAD if blank)",
     clearWorktreeBaseBranch: "Clear base branch",
-    worktreeContextLoading: "Loading Git branches from the project root...",
-    worktreeContextNotRepoRoot:
-      "The project workspace is not a Git repository root; branch suggestions are unavailable.",
-    worktreeContextGitUnavailable:
-      "Git is unavailable right now. Enter a base branch manually or leave blank to use HEAD.",
-    worktreeContextGitFailed:
-      "Could not read Git status from the project root. Enter a base branch manually or leave blank to use HEAD.",
-    worktreeContextLoadFailed:
-      "Could not load branch suggestions. Enter a base branch manually or leave blank to use HEAD.",
-    worktreeContextDetachedHead:
-      "The repository root is on a detached HEAD ({commit}). Keep it or enter a branch name.",
     worktreeName: "Worktree slug",
-    worktreeNamePlaceholder: "e.g. ai-mcp (auto-generated if blank)",
+    worktreeNamePlaceholder: "e.g. ai-mcp, sets folder & conflua/ branch (auto if blank)",
     clearWorktreeName: "Clear worktree slug",
-    worktreePreview: "Target path: {path}",
-    worktreeEstimatedPreview: "Estimated path: {path}",
-    worktreeBranchPreview: "New branch: {branch}",
-    worktreeBaseBranchPreview: "Base branch: {baseBranch}",
     worktreePreviewLoading: "Checking Git worktree status...",
     worktreeDirectoryAlreadyMissing:
       "The worktree directory is already missing. Removing it will prune stale Git worktree metadata.",

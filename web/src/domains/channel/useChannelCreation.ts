@@ -47,8 +47,6 @@ export function useChannelCreation(
   const baseBranch = ref("");
   const baseBranchTouched = ref(false);
   const worktreeContext = ref<RoomWorktreeContext>();
-  const worktreeContextLoading = ref(false);
-  const worktreeContextError = ref<string>();
   const step = ref<ChannelCreationStep>("form");
   const channelId = ref<string>();
   const error = ref<string>();
@@ -70,7 +68,6 @@ export function useChannelCreation(
   function abortWorktreeContext(): void {
     contextController?.abort();
     contextController = undefined;
-    worktreeContextLoading.value = false;
   }
 
   async function loadWorktreeContext(): Promise<void> {
@@ -81,8 +78,6 @@ export function useChannelCreation(
     abortWorktreeContext();
     const controller = new AbortController();
     contextController = controller;
-    worktreeContextLoading.value = true;
-    worktreeContextError.value = undefined;
     try {
       const context = await fetchRoomWorktreeContext(room, controller.signal);
       if (
@@ -100,16 +95,14 @@ export function useChannelCreation(
           assignBaseBranch(defaultBranch);
         }
       }
-    } catch (caught) {
+    } catch {
       if (controller.signal.aborted || contextController !== controller) {
         return;
       }
       worktreeContext.value = undefined;
-      worktreeContextError.value = errorKey(caught, "errors.worktree_git_unavailable");
     } finally {
       if (contextController === controller) {
         contextController = undefined;
-        worktreeContextLoading.value = false;
       }
     }
   }
@@ -127,7 +120,6 @@ export function useChannelCreation(
   watch([useWorktree, roomId], ([enabled, room], [prevEnabled, prevRoom]) => {
     if (!enabled) {
       abortWorktreeContext();
-      worktreeContextError.value = undefined;
       return;
     }
     if (step.value === "unknown") {
@@ -165,7 +157,6 @@ export function useChannelCreation(
     assignBaseBranch("");
     baseBranchTouched.value = false;
     worktreeContext.value = undefined;
-    worktreeContextError.value = undefined;
     step.value = "form";
     channelId.value = undefined;
     error.value = undefined;
@@ -276,8 +267,6 @@ export function useChannelCreation(
     baseBranch,
     baseBranchTouched,
     worktreeContext,
-    worktreeContextLoading,
-    worktreeContextError,
     step,
     channelId,
     error,

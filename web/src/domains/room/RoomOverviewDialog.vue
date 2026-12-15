@@ -318,9 +318,7 @@
   }
   .project-overview-footer {
     flex-shrink: 0;
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px solid hsl(var(--border));
+    margin-top: 14px;
   }
   .project-overview-create-btn {
     display: flex;

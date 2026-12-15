@@ -295,7 +295,6 @@
     :is-archived-channel="isArchivedChannel"
     :snapshot="snapshot"
     :room="currentRoom"
-    :workspace-path="workspacePath"
     :working-path="editingMemberWorkingPath"
     :ordered-members="orderedMembers"
     :ordered-groups="orderedGroups"
@@ -324,10 +323,7 @@
   import MessageQueue from "@/domains/room/MessageQueue.vue";
   import MessageTimeline from "@/domains/room/MessageTimeline.vue";
   import { createMessagePublication } from "@/domains/room/messagePublication";
-  import {
-    projectDisplayPath,
-    resolveChannelDisplayWorkingPath,
-  } from "@/domains/room/projectDisplay";
+  import { resolveChannelDisplayWorkingPath } from "@/domains/room/projectDisplay";
   import RoomComposer from "@/domains/room/RoomComposer.vue";
   import RoomConversationHeader from "@/domains/room/RoomConversationHeader.vue";
   import RoomDialogsHost from "@/domains/room/RoomDialogsHost.vue";
@@ -400,7 +396,6 @@
   const currentRoom = computed(
     () => snapshot.value?.room ?? roomsStore.rooms.find((room) => room.id === currentRoomId.value),
   );
-  const workspacePath = computed(() => projectDisplayPath(currentRoom.value));
   const editingMemberWorkingPath = computed(() =>
     resolveChannelDisplayWorkingPath({
       room: currentRoom.value,
