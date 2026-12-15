@@ -89,6 +89,7 @@ def new_channel(
     branch: str | None,
     base_commit: str | None,
     created_at: datetime,
+    base_branch: str | None = None,
 ) -> Channel:
     return Channel(
         id=channel_id,
@@ -99,6 +100,7 @@ def new_channel(
         is_default=False,
         workspace_kind="worktree" if use_worktree else "existing",
         branch=branch,
+        base_branch=base_branch,
         base_commit=base_commit,
         created_at=created_at,
     )

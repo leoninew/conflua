@@ -15,7 +15,7 @@ def worktree_commands() -> None:
 
 @worktree_commands.command(
     "create",
-    help="在主仓库同级目录创建 <repo>-<name> worktree（以当前 checkout HEAD 为起点）",
+    help="在主仓库同级目录创建 <repo>-<name> worktree（默认以当前 checkout HEAD 为起点）",
 )
 @click.argument("name")
 @click.option(
@@ -23,15 +23,22 @@ def worktree_commands() -> None:
     type=click.Path(exists=True, file_okay=False, resolve_path=True, path_type=Path),
     default=".",
     show_default=True,
-    help="目标 Git 仓库或已有 worktree 路径（支持任意子目录；基于该 checkout 的 HEAD 创建）",
+    help="目标 Git 仓库或已有 worktree 路径（支持任意子目录；默认基于该 checkout 的 HEAD 创建）",
 )
 @click.option(
     "--branch",
     default=None,
     help="可选分支名，默认为 conflua/<name>",
 )
-def worktree_create(name: str, repo: Path, branch: str | None) -> ApiResult:
+@click.option(
+    "--base-branch",
+    default=None,
+    help="可选基准分支或 Git 引用（默认取目标 checkout 当前 HEAD）",
+)
+def worktree_create(
+    name: str, repo: Path, branch: str | None, base_branch: str | None
+) -> ApiResult:
     return ApiResult(
-        create_sibling_worktree(name, repo=repo, branch=branch),
+        create_sibling_worktree(name, repo=repo, branch=branch, base_branch=base_branch),
         request_id=None,
     )

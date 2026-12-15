@@ -1,8 +1,65 @@
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from conflua.domain.rooms.models import Channel, ChannelListStatus
+
+type WorktreeContextErrorCode = Literal[
+    "worktree_git_unavailable",
+    "worktree_repository_root_required",
+    "worktree_git_failed",
+]
+type WorktreeBlockReason = Literal[
+    "worktree_dirty",
+    "worktree_identity_mismatch",
+    "worktree_git_unavailable",
+    "worktree_git_failed",
+]
+type BranchBlockReason = Literal[
+    "worktree_branch_missing",
+    "worktree_branch_switched",
+    "worktree_branch_in_use",
+    "worktree_git_unavailable",
+    "worktree_git_failed",
+]
+
+
+@dataclass(frozen=True)
+class WorktreeRepositoryContext:
+    is_git_repo: bool
+    is_repository_root: bool
+    current_branch: str | None = None
+    head_commit: str | None = None
+    head_short_commit: str | None = None
+    branches: tuple[str, ...] = ()
+    error_code: WorktreeContextErrorCode | None = None
+
+
+@dataclass(frozen=True)
+class ResolvedWorktreeBase:
+    base_branch: str | None
+    base_commit: str
+
+
+@dataclass(frozen=True)
+class WorktreeRemovalState:
+    directory_exists: bool
+    is_valid_worktree: bool
+    is_dirty: bool
+    uncommitted_changes_count: int
+    current_branch: str | None
+    branch_matches_channel: bool
+    branch_exists: bool
+    branch_checked_out_elsewhere: bool
+    unmerged_commit_count: int
+    is_branch_merged_or_unchanged: bool
+    can_remove_worktree: bool
+    worktree_block_reason: WorktreeBlockReason | None
+    can_delete_branch: bool
+    requires_force_delete_branch: bool
+    branch_block_reason: BranchBlockReason | None
+    branch_tip: str | None = None
 
 
 class ChannelRepository(Protocol):
@@ -85,6 +142,26 @@ class ChannelQueries(Protocol):
 
 class WorktreeDriver(Protocol):
     def inspect(self, source: str) -> str: ...
+    def context(self, source: str) -> WorktreeRepositoryContext: ...
+    def resolve_base(self, source: str, base_branch: str | None) -> ResolvedWorktreeBase: ...
     def available(self, source: str, path: str, branch: str) -> None: ...
     def create(self, source: str, path: str, branch: str, commit: str) -> None: ...
     def verify(self, source: str, path: str, branch: str, commit: str) -> None: ...
+    def preview_removal(
+        self,
+        source: str,
+        path: str,
+        *,
+        branch: str | None,
+        base_branch: str | None,
+        base_commit: str | None,
+    ) -> WorktreeRemovalState: ...
+    def remove_worktree(self, source: str, path: str) -> None: ...
+    def delete_branch(
+        self,
+        source: str,
+        branch: str,
+        *,
+        force: bool,
+        safe_verified_tip: str | None = None,
+    ) -> None: ...

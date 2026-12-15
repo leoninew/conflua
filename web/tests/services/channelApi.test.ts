@@ -10,6 +10,8 @@ import {
   fetchChannel,
   fetchChannelMessageHeadsSummary,
   fetchChannels,
+  fetchRoomWorktreeContext,
+  fetchWorktreeRemovalPreview,
   issueChannelId,
   unarchiveChannel,
   updateChannel,
@@ -94,6 +96,92 @@ describe("channel API", () => {
         method: "delete",
         url: "/api/channel/channel%2Fapi",
         params: { close_session: false },
+      }),
+    );
+
+    await expect(
+      deleteChannel("room/one", "channel/api", {
+        closeSession: false,
+        removeWorktree: true,
+        deleteBranch: true,
+        forceDeleteBranch: true,
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "delete",
+        url: "/api/channel/channel%2Fapi",
+        params: {
+          close_session: false,
+          remove_worktree: true,
+          delete_branch: true,
+          force_delete_branch: true,
+        },
+        timeout: HTTP_TIMEOUT_MS.batchRuntime,
+      }),
+    );
+  });
+
+  it("fetches room worktree context and channel worktree removal preview with escaped IDs", async () => {
+    const context = {
+      isGitRepo: true,
+      isRepositoryRoot: true,
+      currentBranch: "develop",
+      headCommit: "8b5c02f123",
+      headShortCommit: "8b5c02f",
+      branches: ["develop", "master", "origin/develop"],
+      errorCode: null,
+    };
+    const preview = {
+      channelId: "ch/wt",
+      workingPath: "D:/work/conflua-ai-mcp",
+      branch: "conflua/ai-mcp",
+      baseBranch: "develop",
+      baseCommit: "8b5c02f123",
+      directoryExists: true,
+      isValidWorktree: true,
+      isDirty: false,
+      uncommittedChangesCount: 0,
+      currentBranch: "conflua/ai-mcp",
+      branchMatchesChannel: true,
+      branchExists: true,
+      branchCheckedOutElsewhere: false,
+      unmergedCommitCount: 0,
+      isBranchMergedOrUnchanged: true,
+      canRemoveWorktree: true,
+      worktreeBlockReason: null,
+      canDeleteBranch: true,
+      requiresForceDeleteBranch: false,
+      branchBlockReason: null,
+    };
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: config.url?.includes("worktree-context") ? context : preview,
+      headers: { "content-type": "application/json" },
+      status: 200,
+      statusText: "OK",
+    }));
+    apiClient.defaults.adapter = adapter as AxiosAdapter;
+    const controller = new AbortController();
+
+    await expect(fetchRoomWorktreeContext("room/one", controller.signal)).resolves.toEqual(context);
+    expect(adapter).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "get",
+        url: "/api/room/room%2Fone/worktree-context",
+        signal: controller.signal,
+        timeout: HTTP_TIMEOUT_MS.fast,
+      }),
+    );
+
+    await expect(fetchWorktreeRemovalPreview("ch/wt", controller.signal)).resolves.toEqual(preview);
+    expect(adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "get",
+        url: "/api/channel/ch%2Fwt/worktree-removal-preview",
+        signal: controller.signal,
+        timeout: HTTP_TIMEOUT_MS.fast,
       }),
     );
   });

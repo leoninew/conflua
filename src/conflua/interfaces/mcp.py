@@ -29,8 +29,10 @@ READ_TOOLS = frozenset(
     {
         "preferences_get",
         "room_list",
+        "room_worktree_context",
         "channel_list",
         "channel_get",
+        "channel_worktree_removal_preview",
         "channel_skills",
         "member_tree",
         "member_catalog",
@@ -93,11 +95,13 @@ UNSCOPED_TOOLS = frozenset(
         "preferences_update",
         "preferences_apply_codex_proxy",
         "room_list",
+        "room_worktree_context",
         "room_create",
         "room_update",
         "room_delete",
         "channel_list",
         "channel_get",
+        "channel_worktree_removal_preview",
         "channel_create",
         "channel_archive",
         "channel_unarchive",
@@ -124,6 +128,8 @@ _STRICT_TOOLS = frozenset(
         "preferences_update",
         "preferences_apply_codex_proxy",
         "queue_clear",
+        "room_worktree_context",
+        "channel_worktree_removal_preview",
         "channel_archive",
         "channel_unarchive",
         "channel_delete",
@@ -211,8 +217,11 @@ _SERVER_INSTRUCTIONS = (
     "in your current channel with a copyable handoff prompt for the user to paste and "
     "@ the new member in NEW_CH. "
     "Never blindly retry unknown writes or *_partial errors: inspect error.channelId "
-    "(channel_get), publication_id (message_publication_get), session_get or member_tree "
-    "first. Do not infer task completion from queued, received or an empty queue. "
+    "(channel_get), publication_id (message_publication_get), session_get, member_tree, "
+    "sessionCloseFailures or worktreeCleanupFailure first. Before deleting a worktree "
+    "channel with remove_worktree=true, inspect channel_worktree_removal_preview first and "
+    "only pass force_delete_branch=true with explicit user confirmation. "
+    "Do not infer task completion from queued, received or an empty queue. "
     "Only pass clear_codex=true to queue_clear or confirmed=true to "
     "preferences_apply_codex_proxy when explicitly authorized by the user."
 )

@@ -44,6 +44,9 @@ def test_channel_mapping_retains_archive_and_worktree_metadata() -> None:
         is_default=False,
         status="archived",
         workspace_kind="worktree",
+        branch="conflua/work",
+        base_branch="develop",
+        base_commit="8b5c02f",
         created_at=timestamp,
         archived_at=timestamp,
         is_deleted=False,
@@ -54,3 +57,23 @@ def test_channel_mapping_retains_archive_and_worktree_metadata() -> None:
     assert channel.status == "archived"
     assert channel.archived_at == timestamp
     assert channel.working_path == "/worktree"
+    assert channel.branch == "conflua/work"
+    assert channel.base_branch == "develop"
+    assert channel.base_commit == "8b5c02f"
+
+    legacy_record = ChannelRecord(
+        id="0000000000125",
+        room_id="0000000000124",
+        name="Legacy worktree",
+        description="",
+        worktree_path="/worktree-legacy",
+        is_default=False,
+        status="active",
+        workspace_kind="worktree",
+        branch="conflua/legacy",
+        base_commit="8b5c02f",
+        created_at=timestamp,
+        is_deleted=False,
+    )
+    legacy_channel = channel_from_model(legacy_record, "/workspace")
+    assert legacy_channel.base_branch is None

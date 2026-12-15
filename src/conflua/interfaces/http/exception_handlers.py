@@ -367,8 +367,11 @@ def _session_close_partial_response(
     extra: Mapping[str, object],
     log_template: str,
     entity_id: str,
+    unknown_override: bool = False,
 ) -> JSONResponse:
-    unknown = any(isinstance(cause, SessionCloseUnknownError) for cause in failures.values())
+    unknown = unknown_override or any(
+        isinstance(cause, SessionCloseUnknownError) for cause in failures.values()
+    )
     serialized_failures = [
         {
             "sessionId": session_id,
@@ -441,17 +444,43 @@ async def channel_archive_partial_handler(
 async def channel_deletion_partial_handler(
     request: Request, exc: ChannelDeletionPartialError
 ) -> JSONResponse:
-    return _session_close_partial_response(
+    extra: dict[str, object] = {"outcome": "partial", "channelId": exc.channel_id}
+    worktree_failure = exc.worktree_cleanup_failure
+    if worktree_failure is not None:
+        extra["worktreeCleanupFailure"] = {
+            "stage": worktree_failure.stage,
+            "code": worktree_failure.code,
+            "message": worktree_failure.message,
+            "path": worktree_failure.path,
+            "branch": worktree_failure.branch,
+        }
+    response = _session_close_partial_response(
         request,
         code=exc.code,
         detail=str(exc),
         failures=exc.failures,
-        extra={"outcome": "partial", "channelId": exc.channel_id},
+        extra=extra,
         log_template=(
             "Channel deletion session close incomplete request_id=%s channel=%s session=%s code=%s"
         ),
         entity_id=exc.channel_id,
+        unknown_override=(
+            worktree_failure is not None and worktree_failure.code == "worktree_operation_uncertain"
+        ),
     )
+    if worktree_failure is not None:
+        get_logger(request).log(
+            logging.ERROR
+            if worktree_failure.code == "worktree_operation_uncertain"
+            else logging.WARNING,
+            "Channel deletion worktree cleanup incomplete "
+            "request_id=%s channel=%s stage=%s code=%s",
+            response.headers["X-Request-Id"],
+            exc.channel_id,
+            worktree_failure.stage,
+            worktree_failure.code,
+        )
+    return response
 
 
 async def room_deletion_partial_handler(

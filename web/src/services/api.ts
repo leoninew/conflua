@@ -64,9 +64,18 @@ export type ChannelArchivePartial = {
   sessionCloseFailures: SessionCloseFailure[];
 };
 
+export type WorktreeCleanupFailure = {
+  stage: "worktree" | "branch";
+  code: string;
+  message: string;
+  path?: string | null;
+  branch?: string | null;
+};
+
 export type ChannelDeletionPartial = {
   channelId: string;
   sessionCloseFailures: SessionCloseFailure[];
+  worktreeCleanupFailure?: WorktreeCleanupFailure;
 };
 
 export type RoomDeletionPartial = {
@@ -90,6 +99,7 @@ type ApiErrorBody = {
   channel?: unknown;
   roomId?: unknown;
   sessionCloseFailures?: unknown;
+  worktreeCleanupFailure?: unknown;
 };
 
 export class ApiClientError extends Error {
@@ -337,13 +347,7 @@ function normalizeApiError(caught: unknown): ApiClientError {
             sessionCloseFailures: data.sessionCloseFailures,
           }
         : undefined,
-    channelDeletionPartial:
-      data.code === "channel_delete_partial" &&
-      data.outcome === "partial" &&
-      typeof data.channelId === "string" &&
-      isNonEmptySessionCloseFailures(data.sessionCloseFailures)
-        ? { channelId: data.channelId, sessionCloseFailures: data.sessionCloseFailures }
-        : undefined,
+    channelDeletionPartial: parseChannelDeletionPartial(data),
     roomDeletionPartial:
       data.code === "room_delete_partial" &&
       data.outcome === "partial" &&
@@ -407,8 +411,61 @@ export function isSessionCloseFailure(value: unknown): value is SessionCloseFail
   );
 }
 
+export function isWorktreeCleanupFailure(value: unknown): value is WorktreeCleanupFailure {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const failure = value as Record<string, unknown>;
+  return (
+    (failure.stage === "worktree" || failure.stage === "branch") &&
+    typeof failure.code === "string" &&
+    failure.code.trim() !== "" &&
+    typeof failure.message === "string" &&
+    (failure.path === undefined || failure.path === null || typeof failure.path === "string") &&
+    (failure.branch === undefined || failure.branch === null || typeof failure.branch === "string")
+  );
+}
+
+function isSessionCloseFailures(value: unknown): value is SessionCloseFailure[] {
+  return Array.isArray(value) && value.every(isSessionCloseFailure);
+}
+
 function isNonEmptySessionCloseFailures(value: unknown): value is SessionCloseFailure[] {
-  return Array.isArray(value) && value.length > 0 && value.every(isSessionCloseFailure);
+  return isSessionCloseFailures(value) && value.length > 0;
+}
+
+function parseChannelDeletionPartial(data: ApiErrorBody): ChannelDeletionPartial | undefined {
+  if (
+    data.code !== "channel_delete_partial" ||
+    data.outcome !== "partial" ||
+    typeof data.channelId !== "string"
+  ) {
+    return undefined;
+  }
+  const sessionCloseFailures =
+    data.sessionCloseFailures === undefined
+      ? []
+      : isSessionCloseFailures(data.sessionCloseFailures)
+        ? data.sessionCloseFailures
+        : undefined;
+  if (sessionCloseFailures === undefined) {
+    return undefined;
+  }
+  let worktreeCleanupFailure: WorktreeCleanupFailure | undefined;
+  if (data.worktreeCleanupFailure !== undefined && data.worktreeCleanupFailure !== null) {
+    if (!isWorktreeCleanupFailure(data.worktreeCleanupFailure)) {
+      return undefined;
+    }
+    worktreeCleanupFailure = data.worktreeCleanupFailure;
+  }
+  if (sessionCloseFailures.length === 0 && worktreeCleanupFailure === undefined) {
+    return undefined;
+  }
+  return {
+    channelId: data.channelId,
+    sessionCloseFailures,
+    ...(worktreeCleanupFailure ? { worktreeCleanupFailure } : {}),
+  };
 }
 
 function isJsonContentType(contentType: string | undefined): boolean {

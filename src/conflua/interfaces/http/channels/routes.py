@@ -10,8 +10,10 @@ from conflua.application.dto.channels import (
     ChannelSnapshot,
     CreateChannel,
     IssuedChannelId,
+    RoomWorktreeContext,
     UnarchiveChannel,
     UpdateChannel,
+    WorktreeRemovalPreview,
 )
 from conflua.application.dto.rooms import (
     ChannelMessageHead,
@@ -51,6 +53,13 @@ def list_channels(
         room_id, status=status, keyword=keyword, limit=limit, offset=offset
     )
     return ChannelPage(channels=channels, total=total)
+
+
+@router.get("/room/{room_id}/worktree-context")
+def get_room_worktree_context(
+    room_id: ChannelId, service: ChannelServiceDependency
+) -> RoomWorktreeContext:
+    return service.worktree_context(room_id)
 
 
 @router.post("/room/{room_id}/channel/issue-id")
@@ -94,15 +103,34 @@ def update_channel(
     return service.update(room_id, channel_id, request)
 
 
+@router.get("/channel/{channel_id}/worktree-removal-preview")
+def get_worktree_removal_preview(
+    channel_id: ChannelId, service: ChannelServiceDependency
+) -> WorktreeRemovalPreview:
+    room_id = service.resolve_room_id(channel_id)
+    return service.preview_worktree_removal(room_id, channel_id)
+
+
 @router.delete("/channel/{channel_id}", status_code=204)
 def delete_channel(
     channel_id: ChannelId,
     service: ChannelArchiveServiceDependency,
     driver: SessionDriverDependency,
     close_session: bool = True,
+    remove_worktree: bool = False,
+    delete_branch: bool = False,
+    force_delete_branch: bool = False,
 ) -> None:
     room_id = service.resolve_room_id(channel_id)
-    service.delete(room_id, channel_id, close_session=close_session, driver=driver)
+    service.delete(
+        room_id,
+        channel_id,
+        close_session=close_session,
+        remove_worktree=remove_worktree,
+        delete_branch=delete_branch,
+        force_delete_branch=force_delete_branch,
+        driver=driver,
+    )
 
 
 @router.post("/channel/{channel_id}/archive")

@@ -45,3 +45,10 @@ def room_update(
 @click.pass_obj
 def room_delete(client: ConfluaClient, room_id: str, close_session: bool) -> ApiResult:
     return client.room_delete(room_id, close_session=close_session)
+
+
+@room_commands.command("worktree-context", help="查询聊天室主目录的 Git 仓库状态与可用基准分支")
+@click.argument("room_id")
+@click.pass_obj
+def room_worktree_context(client: ConfluaClient, room_id: str) -> ApiResult:
+    return client.room_worktree_context(room_id)

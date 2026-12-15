@@ -170,6 +170,11 @@ def test_check_database_revision_accepts_only_empty_or_head(revisions: list[str]
     with pytest.raises(RuntimeError, match=MIGRATION_HEAD):
         check_database_revision(connection, for_migration=True)
 
+    connection.scalars.return_value = ["sqlite_task_timing_20261203"]
+    check_database_revision(connection, for_migration=True)
+    with pytest.raises(RuntimeError, match=MIGRATION_HEAD):
+        check_database_revision(connection, for_migration=False)
+
     connection.scalars.return_value = [MIGRATION_HEAD]
     check_database_revision(connection, for_migration=False)
 

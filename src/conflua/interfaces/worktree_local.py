@@ -7,6 +7,7 @@ from conflua.application.channels.ports import WorktreeDriver
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
 from conflua.domain.rooms.rules import normalize_workspace_path
 from conflua.domain.rooms.worktrees import (
+    normalize_worktree_base_branch,
     normalize_worktree_branch_name,
     normalize_worktree_name,
     sibling_worktree_path,
@@ -37,8 +38,9 @@ def create_sibling_worktree(
     *,
     repo: Path,
     branch: str | None = None,
+    base_branch: str | None = None,
     git: LocalWorktreeDriver | None = None,
-) -> dict[str, str]:
+) -> dict[str, str | None]:
     driver = git or _default_worktree_driver()
     try:
         slug = normalize_worktree_name(name)
@@ -47,6 +49,10 @@ def create_sibling_worktree(
             if branch is not None
             else worktree_branch_name(slug)
         )
+        raw_base_branch = base_branch.strip() if base_branch else ""
+        explicit_base_branch = (
+            normalize_worktree_base_branch(raw_base_branch) if raw_base_branch else None
+        )
         top_level = driver.run(str(repo), "rev-parse", "--show-toplevel")
         checkout_root = normalize_workspace_path(str(Path(top_level).resolve()))
         common_dir = driver.run(
@@ -54,7 +60,8 @@ def create_sibling_worktree(
         )
         repo_root = _primary_repo_root(checkout_root, common_dir)
         target_path = sibling_worktree_path(repo_root, slug)
-        commit = driver.inspect(checkout_root)
+        resolved_base = driver.resolve_base(checkout_root, explicit_base_branch)
+        commit = resolved_base.base_commit
         driver.available(checkout_root, target_path, resolved_branch)
         driver.create(checkout_root, target_path, resolved_branch, commit)
         driver.verify(checkout_root, target_path, resolved_branch, commit)
@@ -68,5 +75,6 @@ def create_sibling_worktree(
         "sourceCheckout": checkout_root,
         "path": target_path,
         "branch": resolved_branch,
+        "baseBranch": resolved_base.base_branch,
         "baseCommit": commit,
     }

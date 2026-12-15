@@ -83,6 +83,8 @@ describe("translations", () => {
       "来自 iPhone 的配对请求",
     );
     expect(i18n.global.t("remoteAccess.dismissPendingNotice")).toBe("关闭配对提示");
+    expect(i18n.global.t("validation.worktreeBaseBranch")).toContain("@{");
     i18n.global.locale.value = "en";
+    expect(i18n.global.t("validation.worktreeBaseBranch")).toContain("@{");
   });
 });

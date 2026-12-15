@@ -25,7 +25,7 @@
             {{ t("forms.removeRoom") }}
           </template>
           <template v-else-if="target.kind === 'channel'">
-            {{ t(showChannelCloseCheck ? "forms.removeActiveChannel" : "forms.removeChannel") }}
+            {{ t(channelDeleteDetailKey) }}
           </template>
         </p>
         <AppCheckbox
@@ -45,14 +45,171 @@
         >
           {{ t("forms.removeRoomCloseSessions") }}
         </AppCheckbox>
-        <AppCheckbox
-          v-if="showChannelCloseCheck"
-          v-model="closeSession"
-          class="node-delete-check"
-          :disabled="saving || dialogLocked"
-        >
-          {{ t("channel.archiveCloseSessions") }}
-        </AppCheckbox>
+        <div v-if="showChannelCloseCheck" class="node-delete-option-group">
+          <AppCheckbox
+            v-model="closeSession"
+            class="node-delete-check"
+            :disabled="saving || dialogLocked || lockCloseSessionForWorktree"
+            :aria-describedby="lockCloseSessionForWorktree ? closeSessionLockHintId : undefined"
+          >
+            {{ t("channel.archiveCloseSessions") }}
+          </AppCheckbox>
+          <p
+            v-if="lockCloseSessionForWorktree"
+            :id="closeSessionLockHintId"
+            class="worktree-option-hint"
+          >
+            {{ t("channel.removeWorktreeLocksCloseSession") }}
+          </p>
+        </div>
+        <div v-if="isWorktreeChannelTarget" class="worktree-delete-section">
+          <div class="worktree-preview-card">
+            <p v-if="worktreePreviewLoading" class="worktree-preview-status" role="status">
+              {{ t("channel.worktreePreviewLoading") }}
+            </p>
+            <p v-else-if="worktreePreviewError" class="field-error" role="alert">
+              {{ translateMessage(worktreePreviewError) }}
+            </p>
+            <template v-else-if="worktreePreview">
+              <dl class="worktree-preview-meta">
+                <dt>{{ t("details.workingPath") }}</dt>
+                <dd>{{ worktreePreview.workingPath }}</dd>
+                <template v-if="worktreePreview.branch">
+                  <dt>{{ t("details.branch") }}</dt>
+                  <dd>{{ worktreePreview.branch }}</dd>
+                </template>
+              </dl>
+              <p v-if="!worktreePreview.directoryExists" class="worktree-option-hint">
+                {{ t("channel.worktreeDirectoryAlreadyMissing") }}
+              </p>
+              <p
+                v-if="worktreePreview.isDirty && worktreePreview.uncommittedChangesCount > 0"
+                class="worktree-warning-hint"
+              >
+                {{
+                  t("channel.worktreeDirtyWarning", {
+                    count: worktreePreview.uncommittedChangesCount,
+                  })
+                }}
+              </p>
+              <p
+                v-if="
+                  worktreePreview.directoryExists &&
+                  worktreePreview.branch &&
+                  !worktreePreview.branchMatchesChannel
+                "
+                class="worktree-warning-hint"
+              >
+                {{
+                  t("channel.worktreeBranchSwitchedNotice", {
+                    current: worktreePreview.currentBranch || t("channel.worktreeDetachedHead"),
+                    expected: worktreePreview.branch,
+                  })
+                }}
+              </p>
+              <p
+                v-if="worktreePreview.branchExists && worktreePreview.branchCheckedOutElsewhere"
+                class="worktree-warning-hint"
+              >
+                {{ t("channel.worktreeBranchInUseNotice") }}
+              </p>
+              <p
+                v-if="
+                  worktreePreview.branchExists &&
+                  !worktreePreview.isBranchMergedOrUnchanged &&
+                  worktreePreview.unmergedCommitCount > 0
+                "
+                class="worktree-warning-hint"
+              >
+                {{
+                  t("channel.worktreeUnmergedCommitsNotice", {
+                    count: worktreePreview.unmergedCommitCount,
+                  })
+                }}
+              </p>
+              <p
+                v-else-if="
+                  worktreePreview.branchExists &&
+                  worktreePreview.isBranchMergedOrUnchanged &&
+                  worktreePreview.canDeleteBranch
+                "
+                class="worktree-option-hint"
+              >
+                {{ t("channel.worktreeBranchMergedNotice") }}
+              </p>
+            </template>
+          </div>
+          <div class="node-delete-option-group">
+            <AppCheckbox
+              v-model="removeWorktree"
+              class="node-delete-check"
+              :disabled="saving || dialogLocked || !canRemoveWorktree"
+              :aria-describedby="removeWorktreeBlockHint ? removeWorktreeBlockHintId : undefined"
+            >
+              {{ t("channel.removeWorktreeOption") }}
+            </AppCheckbox>
+            <p
+              v-if="removeWorktreeBlockHint"
+              :id="removeWorktreeBlockHintId"
+              class="worktree-option-hint"
+            >
+              {{ removeWorktreeBlockHint }}
+            </p>
+          </div>
+          <div v-if="removeWorktree && worktreePreview" class="worktree-branch-options">
+            <p v-if="!worktreePreview.branchExists" class="worktree-option-hint">
+              {{ t("channel.worktreeBranchAlreadyMissing") }}
+            </p>
+            <AppCheckbox
+              v-else-if="
+                worktreePreview.canDeleteBranch && !worktreePreview.requiresForceDeleteBranch
+              "
+              v-model="deleteBranch"
+              class="node-delete-check"
+              :disabled="saving || dialogLocked"
+            >
+              {{
+                t("channel.deleteWorktreeBranchOption", {
+                  branch: worktreePreview.branch ?? "",
+                })
+              }}
+            </AppCheckbox>
+            <template
+              v-else-if="
+                worktreePreview.canDeleteBranch && worktreePreview.requiresForceDeleteBranch
+              "
+            >
+              <p :id="forceDeleteHintId" class="worktree-warning-hint">
+                {{
+                  t("channel.worktreeUnmergedBranchHint", {
+                    branch: worktreePreview.branch ?? "",
+                    count: worktreePreview.unmergedCommitCount,
+                  })
+                }}
+              </p>
+              <AppCheckbox
+                v-model="forceDeleteConfirmed"
+                class="node-delete-check"
+                :disabled="saving || dialogLocked"
+                :aria-describedby="forceDeleteHintId"
+              >
+                {{
+                  t("channel.forceDeleteWorktreeBranchOption", {
+                    branch: worktreePreview.branch ?? "",
+                  })
+                }}
+              </AppCheckbox>
+            </template>
+            <p v-else class="worktree-option-hint">
+              {{
+                t(resolveWorktreeBranchBlockReasonKey(worktreePreview.branchBlockReason), {
+                  branch: worktreePreview.branch ?? "",
+                  current: worktreePreview.currentBranch || t("channel.worktreeDetachedHead"),
+                })
+              }}
+            </p>
+          </div>
+        </div>
         <AppCheckbox
           v-if="target.kind === 'member' && sessionId"
           v-model="closeSession"
@@ -87,7 +244,10 @@
         :key="recoverySessionId"
         :session-id="recoverySessionId"
       />
-      <ul v-if="partialResult" class="grid max-h-48 gap-3 overflow-y-auto text-sm">
+      <ul
+        v-if="partialResult && partialResult.sessionCloseFailures.length"
+        class="grid max-h-48 gap-3 overflow-y-auto text-sm"
+      >
         <li v-for="failure in partialResult.sessionCloseFailures" :key="failure.sessionId">
           <SessionLookup :session-id="failure.sessionId" />
           <p v-if="failure.bindings.length">{{ t("forms.sessionBindings") }}</p>
@@ -103,6 +263,24 @@
           </ul>
         </li>
       </ul>
+      <div v-if="worktreeCleanupFailure" class="worktree-cleanup-failure text-sm">
+        <p class="worktree-cleanup-failure-title">
+          {{
+            t(
+              worktreeCleanupFailure.stage === "branch"
+                ? "channel.worktreeCleanupBranchFailedTitle"
+                : "channel.worktreeCleanupDirFailedTitle",
+            )
+          }}
+        </p>
+        <p>{{ t(resolveWorktreeCleanupFailureKey(worktreeCleanupFailure.code)) }}</p>
+        <p v-if="worktreeCleanupFailure.path" class="break-all">
+          {{ t("channel.worktreeCleanupPath", { path: worktreeCleanupFailure.path }) }}
+        </p>
+        <p v-if="worktreeCleanupFailure.branch" class="break-all">
+          {{ t("channel.worktreeCleanupBranch", { branch: worktreeCleanupFailure.branch }) }}
+        </p>
+      </div>
       <footer class="dialog-actions">
         <AppButton variant="secondary" :disabled="saving" @click="$emit('close')">{{
           t(dialogLocked ? "common.close" : "common.cancel")
@@ -134,9 +312,15 @@
   import SessionLookup from "@/domains/room/SessionLookup.vue";
   import {
     buildDeleteOptions,
+    canRemoveWorktreeFromPreview,
+    defaultBranchDeleteState,
     isDeleteConfirmBlocked,
     isDeleteDialogLocked,
+    resolveChannelDeleteDetailKey,
     resolveDeleteConfirmLabelKey,
+    resolveWorktreeBlockReasonKey,
+    resolveWorktreeBranchBlockReasonKey,
+    resolveWorktreeCleanupFailureKey,
   } from "@/domains/room/roomDeleteDialog";
   import type { DeleteOptions, DeleteTarget } from "@/domains/room/roomDeleteDialog";
   import { describeApiError } from "@/services/api";
@@ -146,6 +330,8 @@
     RoomDeletionPartial,
     SessionBinding,
   } from "@/services/api";
+  import { fetchWorktreeRemovalPreview } from "@/services/channelApi";
+  import type { WorktreeRemovalPreview } from "@/services/channelApi";
   import { fetchSessionBindings } from "@/services/roomApi";
 
   export type { DeleteOptions, DeleteTarget };
@@ -169,13 +355,39 @@
   const { t } = useI18n();
   const closeSession = ref(true);
   const confirmContents = ref(false);
+  const removeWorktree = ref(false);
+  const deleteBranch = ref(false);
+  const forceDeleteBranch = ref(false);
   const groupDeleteDetailsId = useId();
+  const closeSessionLockHintId = useId();
+  const removeWorktreeBlockHintId = useId();
+  const forceDeleteHintId = useId();
   const checking = ref(false);
   const checkError = ref<MessageDescriptor>();
   const previewBindings = ref<SessionBinding[]>([]);
+  const worktreePreview = ref<WorktreeRemovalPreview>();
+  const worktreePreviewLoading = ref(false);
+  const worktreePreviewError = ref<MessageDescriptor>();
   const sessionId = computed(() =>
     props.target?.kind === "member" ? props.target.node.sessionId : null,
   );
+  const isWorktreeChannelTarget = computed(
+    () => props.target?.kind === "channel" && props.target.node.workspaceKind === "worktree",
+  );
+  const canRemoveWorktree = computed(() =>
+    canRemoveWorktreeFromPreview(
+      worktreePreview.value,
+      worktreePreviewLoading.value,
+      worktreePreviewError.value,
+    ),
+  );
+  const forceDeleteConfirmed = computed({
+    get: () => deleteBranch.value && forceDeleteBranch.value,
+    set: (checked: boolean) => {
+      deleteBranch.value = checked;
+      forceDeleteBranch.value = checked;
+    },
+  });
   const blockingBindings = computed(() => {
     const target = props.target;
     return props.memberDeleted
@@ -190,32 +402,79 @@
         );
   });
 
+  watch(removeWorktree, (checked) => {
+    if (!checked) {
+      deleteBranch.value = false;
+      forceDeleteBranch.value = false;
+      return;
+    }
+    if (showChannelCloseCheck.value) {
+      closeSession.value = true;
+    }
+    const defaults = defaultBranchDeleteState(worktreePreview.value);
+    deleteBranch.value = defaults.deleteBranch;
+    forceDeleteBranch.value = defaults.forceDeleteBranch;
+  });
+
   watch(
     () => props.target,
-    async (_target, _previous, onCleanup) => {
+    async (target, _previous, onCleanup) => {
       const id = sessionId.value;
+      const worktreeChannelId =
+        target?.kind === "channel" && target.node.workspaceKind === "worktree"
+          ? target.node.id
+          : null;
       const controller = new AbortController();
       onCleanup(() => controller.abort());
       closeSession.value = true;
       confirmContents.value = false;
+      removeWorktree.value = false;
+      deleteBranch.value = false;
+      forceDeleteBranch.value = false;
       checking.value = !!id;
       checkError.value = undefined;
       previewBindings.value = [];
-      if (!id) {
-        return;
+      worktreePreview.value = undefined;
+      worktreePreviewError.value = undefined;
+      worktreePreviewLoading.value = !!worktreeChannelId;
+      if (id) {
+        try {
+          const bindings = await fetchSessionBindings(id, controller.signal);
+          if (!controller.signal.aborted) {
+            previewBindings.value = bindings;
+          }
+        } catch (caught) {
+          if (!controller.signal.aborted) {
+            checkError.value = describeApiError(caught, "errors.sessionBindingsLoad");
+          }
+        } finally {
+          if (!controller.signal.aborted) {
+            checking.value = false;
+          }
+        }
       }
-      try {
-        const bindings = await fetchSessionBindings(id, controller.signal);
-        if (!controller.signal.aborted) {
-          previewBindings.value = bindings;
-        }
-      } catch (caught) {
-        if (!controller.signal.aborted) {
-          checkError.value = describeApiError(caught, "errors.sessionBindingsLoad");
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          checking.value = false;
+      if (worktreeChannelId) {
+        try {
+          const preview = await fetchWorktreeRemovalPreview(worktreeChannelId, controller.signal);
+          if (
+            !controller.signal.aborted &&
+            props.target?.kind === "channel" &&
+            props.target.node.id === worktreeChannelId
+          ) {
+            worktreePreview.value = preview;
+          }
+        } catch (caught) {
+          if (
+            !controller.signal.aborted &&
+            props.target?.kind === "channel" &&
+            props.target.node.id === worktreeChannelId
+          ) {
+            worktreePreviewError.value = describeApiError(caught, "errors.worktreePreviewLoad");
+          }
+        } finally {
+          if (!controller.signal.aborted) {
+            worktreePreviewLoading.value = false;
+          }
         }
       }
     },
@@ -229,6 +488,9 @@
   const partialResult = computed(
     () => props.groupRemovalPartial ?? props.channelDeletionPartial ?? props.roomDeletionPartial,
   );
+  const worktreeCleanupFailure = computed(
+    () => props.channelDeletionPartial?.worktreeCleanupFailure,
+  );
   const partialStatusKey = computed(() =>
     props.roomDeletionPartial
       ? "notice.roomDeleted"
@@ -239,6 +501,27 @@
   const showChannelCloseCheck = computed(
     () => props.target?.kind === "channel" && props.target.node.status !== "archived",
   );
+  const lockCloseSessionForWorktree = computed(
+    () => showChannelCloseCheck.value && isWorktreeChannelTarget.value && removeWorktree.value,
+  );
+  const channelDeleteDetailKey = computed(() =>
+    resolveChannelDeleteDetailKey({
+      archived: props.target?.kind === "channel" && props.target.node.status === "archived",
+      removeWorktree: isWorktreeChannelTarget.value && removeWorktree.value,
+    }),
+  );
+  const removeWorktreeBlockHint = computed(() => {
+    if (!isWorktreeChannelTarget.value || worktreePreviewLoading.value || canRemoveWorktree.value) {
+      return undefined;
+    }
+    if (worktreePreviewError.value) {
+      return t("channel.worktreeRemoveDisabledPreviewFailed");
+    }
+    if (worktreePreview.value?.worktreeBlockReason) {
+      return t(resolveWorktreeBlockReasonKey(worktreePreview.value.worktreeBlockReason));
+    }
+    return undefined;
+  });
   const dialogLocked = computed(() =>
     isDeleteDialogLocked({
       locked: props.locked,
@@ -264,6 +547,10 @@
       checking: checking.value,
       checkError: checkError.value,
       blockingBindings: blockingBindings.value,
+      removeWorktree: removeWorktree.value,
+      worktreePreviewLoading: worktreePreviewLoading.value,
+      worktreePreviewError: worktreePreviewError.value,
+      worktreePreview: worktreePreview.value,
     }),
   );
   const confirmLabel = computed(() => {
@@ -275,7 +562,14 @@
     if (confirmBlocked.value) {
       return;
     }
-    emit("confirm", buildDeleteOptions(props.target, sessionId.value, closeSession.value));
+    emit(
+      "confirm",
+      buildDeleteOptions(props.target, sessionId.value, closeSession.value, {
+        removeWorktree: removeWorktree.value,
+        deleteBranch: deleteBranch.value,
+        forceDeleteBranch: forceDeleteBranch.value,
+      }),
+    );
   }
 </script>
 
@@ -311,5 +605,80 @@
   .node-delete-content :deep(.node-delete-check:focus-visible) {
     outline: 2px solid hsl(var(--primary));
     outline-offset: 2px;
+  }
+
+  .node-delete-option-group {
+    display: grid;
+    gap: 4px;
+  }
+
+  .worktree-delete-section {
+    display: grid;
+    gap: 10px;
+  }
+
+  .worktree-preview-card {
+    display: grid;
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 8px;
+    background: hsl(var(--muted) / 0.35);
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+
+  .worktree-preview-status {
+    color: hsl(var(--muted-foreground));
+  }
+
+  .worktree-preview-meta {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 4px 10px;
+    margin: 0;
+  }
+
+  .worktree-preview-meta dt {
+    color: hsl(var(--muted-foreground));
+  }
+
+  .worktree-preview-meta dd {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .worktree-option-hint {
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    overflow-wrap: anywhere;
+  }
+
+  .worktree-warning-hint {
+    color: hsl(var(--warning));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    overflow-wrap: anywhere;
+  }
+
+  .worktree-branch-options {
+    display: grid;
+    gap: 6px;
+    padding-left: 24px;
+  }
+
+  .worktree-cleanup-failure {
+    display: grid;
+    gap: 4px;
+    padding: 10px 12px;
+    border: 1px solid hsl(var(--destructive) / 0.35);
+    border-radius: 8px;
+    background: hsl(var(--destructive) / 0.08);
+  }
+
+  .worktree-cleanup-failure-title {
+    font-weight: 500;
   }
 </style>

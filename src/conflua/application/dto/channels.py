@@ -3,6 +3,11 @@ from typing import Annotated
 
 from pydantic import AfterValidator, ConfigDict, Field, field_validator
 
+from conflua.application.channels.ports import (
+    BranchBlockReason,
+    WorktreeBlockReason,
+    WorktreeContextErrorCode,
+)
 from conflua.application.dto.messages import MessagePage
 from conflua.application.dto.rooms import RoomMetadata
 from conflua.domain.identifiers import TSID_BODY, require_tsid
@@ -63,6 +68,40 @@ class CreateChannel(UpdateChannel):
     channel_id: ChannelId
     use_worktree: bool = False
     worktree_name: NulFreeText | None = None
+    base_branch: NulFreeText | None = None
+
+
+class RoomWorktreeContext(RoomModel):
+    is_git_repo: bool
+    is_repository_root: bool
+    current_branch: str | None = None
+    head_commit: str | None = None
+    head_short_commit: str | None = None
+    branches: list[str] = Field(default_factory=list)
+    error_code: WorktreeContextErrorCode | None = None
+
+
+class WorktreeRemovalPreview(RoomModel):
+    channel_id: str
+    working_path: str
+    branch: str | None = None
+    base_branch: str | None = None
+    base_commit: str | None = None
+    directory_exists: bool
+    is_valid_worktree: bool
+    is_dirty: bool
+    uncommitted_changes_count: int
+    current_branch: str | None = None
+    branch_matches_channel: bool
+    branch_exists: bool
+    branch_checked_out_elsewhere: bool
+    unmerged_commit_count: int
+    is_branch_merged_or_unchanged: bool
+    can_remove_worktree: bool
+    worktree_block_reason: WorktreeBlockReason | None = None
+    can_delete_branch: bool
+    requires_force_delete_branch: bool
+    branch_block_reason: BranchBlockReason | None = None
 
 
 class IssuedChannelId(RoomModel):
@@ -87,6 +126,9 @@ __all__ = [
     "ChannelPage",
     "ChannelSnapshot",
     "CreateChannel",
+    "IssuedChannelId",
+    "RoomWorktreeContext",
     "UnarchiveChannel",
     "UpdateChannel",
+    "WorktreeRemovalPreview",
 ]

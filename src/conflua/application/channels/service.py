@@ -1,12 +1,23 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
-from conflua.application.channels.ports import ChannelQueries, WorktreeDriver
-from conflua.application.dto.channels import CreateChannel, IssuedChannelId, UpdateChannel
+from conflua.application.channels.ports import (
+    ChannelQueries,
+    WorktreeDriver,
+    WorktreeRemovalState,
+)
+from conflua.application.dto.channels import (
+    CreateChannel,
+    IssuedChannelId,
+    RoomWorktreeContext,
+    UpdateChannel,
+    WorktreeRemovalPreview,
+)
 from conflua.application.errors.members import (
     ChannelArchivePartialError,
     ChannelDeletionPartialError,
     SessionCloseFailure,
+    WorktreeCleanupFailure,
 )
 from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
@@ -32,6 +43,7 @@ from conflua.domain.rooms.rules import (
 from conflua.domain.rooms.worktrees import (
     candidate_worktree_slugs,
     derive_worktree_slug,
+    normalize_worktree_base_branch,
     normalize_worktree_name,
     sibling_worktree_path,
     worktree_branch_name,
@@ -118,6 +130,60 @@ class ChannelService(ChannelQueries):
             repos.rooms.room(room_id)
         return IssuedChannelId(channel_id=new_tsid())
 
+    def worktree_context(self, room_id: str) -> RoomWorktreeContext:
+        with self.scope.read() as repos:
+            room = repos.rooms.room(room_id)
+            source = room.workspace_path
+        state = self.git.context(source)
+        return RoomWorktreeContext(
+            is_git_repo=state.is_git_repo,
+            is_repository_root=state.is_repository_root,
+            current_branch=state.current_branch,
+            head_commit=state.head_commit,
+            head_short_commit=state.head_short_commit,
+            branches=list(state.branches),
+            error_code=state.error_code,
+        )
+
+    def preview_worktree_removal(self, room_id: str, channel_id: str) -> WorktreeRemovalPreview:
+        with self.scope.read() as repos:
+            room = repos.rooms.room(room_id)
+            channel = repos.channels.channel(
+                room.id, channel_id, workspace_path=room.workspace_path
+            )
+            source = room.workspace_path
+        if channel.workspace_kind != "worktree":
+            raise RoomInputError("该频道不是 Git worktree 频道", code="channel_not_worktree")
+        state = self.git.preview_removal(
+            source,
+            channel.working_path,
+            branch=channel.branch,
+            base_branch=channel.base_branch,
+            base_commit=channel.base_commit,
+        )
+        return WorktreeRemovalPreview(
+            channel_id=channel.id,
+            working_path=channel.working_path,
+            branch=channel.branch,
+            base_branch=channel.base_branch,
+            base_commit=channel.base_commit,
+            directory_exists=state.directory_exists,
+            is_valid_worktree=state.is_valid_worktree,
+            is_dirty=state.is_dirty,
+            uncommitted_changes_count=state.uncommitted_changes_count,
+            current_branch=state.current_branch,
+            branch_matches_channel=state.branch_matches_channel,
+            branch_exists=state.branch_exists,
+            branch_checked_out_elsewhere=state.branch_checked_out_elsewhere,
+            unmerged_commit_count=state.unmerged_commit_count,
+            is_branch_merged_or_unchanged=state.is_branch_merged_or_unchanged,
+            can_remove_worktree=state.can_remove_worktree,
+            worktree_block_reason=state.worktree_block_reason,
+            can_delete_branch=state.can_delete_branch,
+            requires_force_delete_branch=state.requires_force_delete_branch,
+            branch_block_reason=state.branch_block_reason,
+        )
+
     def create(self, room_id: str, request: CreateChannel) -> Channel:
         channel_id = request.channel_id
         raw_worktree_name = request.worktree_name.strip() if request.worktree_name else ""
@@ -126,7 +192,16 @@ class ChannelService(ChannelQueries):
                 "仅在创建 worktree 时可指定短名",
                 code="worktree_name_requires_worktree",
             )
+        raw_base_branch = request.base_branch.strip() if request.base_branch else ""
+        if raw_base_branch and not request.use_worktree:
+            raise RoomInputError(
+                "仅在创建 worktree 时可指定基准分支",
+                code="worktree_base_branch_requires_worktree",
+            )
         explicit_slug = normalize_worktree_name(raw_worktree_name) if raw_worktree_name else None
+        explicit_base_branch = (
+            normalize_worktree_base_branch(raw_base_branch) if raw_base_branch else None
+        )
         with self.guard.room(room_id):
             with self.scope.read() as repos:
                 room = repos.rooms.room(room_id)
@@ -162,9 +237,12 @@ class ChannelService(ChannelQueries):
                             raise RoomConflictError("该目录已被使用", code="worktree_path_exists")
             path = normalize_workspace_path(source)
             branch: str | None = None
+            base_branch: str | None = None
             commit: str | None = None
             if request.use_worktree:
-                commit = self.git.inspect(source)
+                resolved_base = self.git.resolve_base(source, explicit_base_branch)
+                commit = resolved_base.base_commit
+                base_branch = resolved_base.base_branch
                 selected_path: str | None = None
                 selected_branch: str | None = None
                 last_conflict: RoomConflictError | None = None
@@ -234,6 +312,7 @@ class ChannelService(ChannelQueries):
                 working_path=path,
                 use_worktree=request.use_worktree,
                 branch=branch,
+                base_branch=base_branch,
                 base_commit=commit,
                 created_at=created_at,
             )
@@ -271,33 +350,208 @@ class ChannelService(ChannelQueries):
             self._record_directory_event(repos, room_id, channel_id)
             return updated
 
+    @staticmethod
+    def _validate_worktree_removal_preview(
+        preview: WorktreeRemovalState,
+        *,
+        branch_name: str | None,
+        delete_branch: bool,
+        force_delete_branch: bool,
+    ) -> None:
+        if not preview.can_remove_worktree:
+            reason = preview.worktree_block_reason
+            if reason == "worktree_dirty":
+                raise RoomConflictError(
+                    "Worktree 存在未提交或未跟踪改动，已拦截删除",
+                    code="worktree_dirty",
+                )
+            if reason == "worktree_identity_mismatch":
+                raise RoomConflictError(
+                    "Worktree 身份不匹配，已拦截删除",
+                    code="worktree_identity_mismatch",
+                )
+            if reason == "worktree_git_unavailable":
+                raise RoomInputError("无法完成 Git 操作", code="worktree_git_unavailable")
+            raise RoomInputError("Git 操作失败，请核对仓库状态", code="worktree_git_failed")
+
+        if delete_branch and preview.branch_exists:
+            if not preview.can_delete_branch:
+                branch_reason = preview.branch_block_reason
+                if branch_reason == "worktree_branch_switched":
+                    raise RoomConflictError(
+                        "Worktree 当前已切换到其他分支，已拦截删除频道分支",
+                        code="worktree_branch_switched",
+                    )
+                if branch_reason == "worktree_branch_in_use":
+                    raise RoomConflictError(
+                        "频道分支正在其他 worktree 中使用，无法删除",
+                        code="worktree_branch_in_use",
+                    )
+                if branch_reason == "worktree_git_unavailable":
+                    raise RoomInputError("无法完成 Git 操作", code="worktree_git_unavailable")
+                raise RoomInputError("Git 操作失败，请核对仓库状态", code="worktree_git_failed")
+            if preview.requires_force_delete_branch and not force_delete_branch:
+                raise RoomConflictError(
+                    f"分支 {branch_name or ''} 仍有 {preview.unmerged_commit_count} "
+                    "个未合并提交，请确认强制删除",
+                    code="worktree_branch_unmerged",
+                )
+
     def delete(
         self,
         room_id: str,
         channel_id: str,
         *,
         close_session: bool = True,
+        remove_worktree: bool = False,
+        delete_branch: bool = False,
+        force_delete_branch: bool = False,
         driver: SessionDriver | None = None,
     ) -> None:
-        session_ids: list[str] = []
-        with self.guard.room(room_id), self.scope.write() as repos:
-            room = repos.rooms.room(room_id)
-            existing = repos.channels.channel(
-                room.id, channel_id, workspace_path=room.workspace_path
+        if force_delete_branch and not delete_branch:
+            raise RoomInputError(
+                "强制删除分支需要先启用删除分支",
+                code="worktree_force_delete_requires_delete_branch",
             )
-            validate_channel_deletable(existing)
-            if repos.deliveries.has_submitting(room_id, channel_id=channel_id):
-                raise RoomConflictError("频道操作正在进行", code="channel_operation_busy")
-            if close_session and driver is not None and existing.status != "archived":
-                session_ids = self._active_channel_session_ids(repos, room.id, channel_id)
-            now = datetime.now(UTC)
-            repos.channels.mark_deleted(room_id, channel_id, now)
-            repos.members.mark_agents_deleted(room_id, channel_id=channel_id, deleted_at=now)
-            repos.deliveries.soft_delete_pending(room_id, channel_id=channel_id, deleted_at=now)
-            self._record_directory_event(repos, room_id, channel_id)
+        if delete_branch and not remove_worktree:
+            raise RoomInputError(
+                "删除分支需要先移除 Git worktree 目录",
+                code="worktree_delete_branch_requires_remove_worktree",
+            )
+
+        session_ids: list[str] = []
+        source: str | None = None
+        worktree_path: str | None = None
+        branch_name: str | None = None
+        should_delete_branch = False
+        safe_verified_tip: str | None = None
+
+        with self.guard.room(room_id):
+            if remove_worktree:
+                with self.scope.read() as repos:
+                    room = repos.rooms.room(room_id)
+                    existing = repos.channels.channel(
+                        room.id, channel_id, workspace_path=room.workspace_path
+                    )
+                    validate_channel_deletable(existing)
+                    if existing.workspace_kind != "worktree":
+                        raise RoomInputError(
+                            "该频道不是 Git worktree 频道", code="channel_not_worktree"
+                        )
+                    if repos.deliveries.has_submitting(room_id, channel_id=channel_id):
+                        raise RoomConflictError("频道操作正在进行", code="channel_operation_busy")
+                    if existing.status != "archived":
+                        active_sessions = self._active_channel_session_ids(
+                            repos, room.id, channel_id
+                        )
+                        if active_sessions and not close_session:
+                            raise RoomConflictError(
+                                "移除 Git worktree 目录前必须先关闭频道内关联会话",
+                                code="worktree_remove_requires_close_session",
+                            )
+                    source = room.workspace_path
+                    worktree_path = existing.working_path
+                    branch_name = existing.branch
+                    base_branch = existing.base_branch
+                    base_commit = existing.base_commit
+
+                preview = self.git.preview_removal(
+                    source,
+                    worktree_path,
+                    branch=branch_name,
+                    base_branch=base_branch,
+                    base_commit=base_commit,
+                )
+                self._validate_worktree_removal_preview(
+                    preview,
+                    branch_name=branch_name,
+                    delete_branch=delete_branch,
+                    force_delete_branch=force_delete_branch,
+                )
+                should_delete_branch = bool(delete_branch and preview.branch_exists and branch_name)
+                safe_verified_tip = (
+                    preview.branch_tip
+                    if (should_delete_branch and preview.is_branch_merged_or_unchanged)
+                    else None
+                )
+
+            with self.scope.write() as repos:
+                room = repos.rooms.room(room_id)
+                existing = repos.channels.channel(
+                    room.id, channel_id, workspace_path=room.workspace_path
+                )
+                validate_channel_deletable(existing)
+                if repos.deliveries.has_submitting(room_id, channel_id=channel_id):
+                    raise RoomConflictError("频道操作正在进行", code="channel_operation_busy")
+                if existing.status != "archived" and (
+                    remove_worktree or (close_session and driver is not None)
+                ):
+                    active_sessions = self._active_channel_session_ids(repos, room.id, channel_id)
+                    if remove_worktree and active_sessions and not close_session:
+                        raise RoomConflictError(
+                            "移除 Git worktree 目录前必须先关闭频道内关联会话",
+                            code="worktree_remove_requires_close_session",
+                        )
+                    if close_session and driver is not None:
+                        session_ids = active_sessions
+                now = datetime.now(UTC)
+                repos.channels.mark_deleted(room_id, channel_id, now)
+                repos.members.mark_agents_deleted(room_id, channel_id=channel_id, deleted_at=now)
+                repos.deliveries.soft_delete_pending(room_id, channel_id=channel_id, deleted_at=now)
+                self._record_directory_event(repos, room_id, channel_id)
+
         failures = self._close_unreferenced_channel_sessions(
             room_id, channel_id, session_ids, close_session=close_session, driver=driver
         )
+        if remove_worktree and source is not None and worktree_path is not None:
+            if failures:
+                raise ChannelDeletionPartialError(
+                    channel_id,
+                    failures,
+                    worktree_cleanup_failure=WorktreeCleanupFailure(
+                        stage="worktree",
+                        code="worktree_cleanup_skipped_session_open",
+                        message="由于部分关联会话未能关闭，已跳过移除 Worktree 目录和分支",
+                        path=worktree_path,
+                        branch=branch_name,
+                    ),
+                )
+            try:
+                self.git.remove_worktree(source, worktree_path)
+            except (RoomConflictError, RoomInputError) as exc:
+                raise ChannelDeletionPartialError(
+                    channel_id,
+                    failures,
+                    worktree_cleanup_failure=WorktreeCleanupFailure(
+                        stage="worktree",
+                        code=exc.code,
+                        message=str(exc),
+                        path=worktree_path,
+                        branch=branch_name,
+                    ),
+                ) from exc
+            if should_delete_branch and branch_name is not None:
+                try:
+                    self.git.delete_branch(
+                        source,
+                        branch_name,
+                        force=force_delete_branch,
+                        safe_verified_tip=safe_verified_tip,
+                    )
+                except (RoomConflictError, RoomInputError) as exc:
+                    raise ChannelDeletionPartialError(
+                        channel_id,
+                        failures,
+                        worktree_cleanup_failure=WorktreeCleanupFailure(
+                            stage="branch",
+                            code=exc.code,
+                            message=str(exc),
+                            path=worktree_path,
+                            branch=branch_name,
+                        ),
+                    ) from exc
+            return
+
         if failures:
             raise ChannelDeletionPartialError(channel_id, failures)
 

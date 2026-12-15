@@ -72,6 +72,7 @@ class ChannelRecord(SoftDelete, Base):
     status: Mapped[str] = mapped_column(Text, default="active", server_default="active")
     workspace_kind: Mapped[str] = mapped_column(Text)
     branch: Mapped[str | None] = mapped_column(Text)
+    base_branch: Mapped[str | None] = mapped_column(Text)
     base_commit: Mapped[str | None] = mapped_column(Text)
     archived_at: Mapped[datetime | None] = mapped_column(ISODateTime)
 

@@ -540,6 +540,91 @@ describe("apiClient", () => {
     ).toEqual({ key: "errors.channel_delete_partial", requestId: "req_channel_delete_partial" });
   });
 
+  it("parses channel_delete_partial with empty sessionCloseFailures when worktreeCleanupFailure is present", async () => {
+    const worktreeCleanupFailure = {
+      stage: "worktree" as const,
+      code: "worktree_remove_failed",
+      message: "directory locked",
+      path: "D:/project-ai-mcp",
+      branch: "conflua/ai-mcp",
+    };
+    const response = mockResponse(
+      {
+        code: "channel_delete_partial",
+        error: "Channel deleted, worktree cleanup failed.",
+        requestId: "req_wt_partial",
+        outcome: "partial",
+        channelId: "channel-wt",
+        sessionCloseFailures: [],
+        worktreeCleanupFailure,
+      },
+      409,
+      {
+        "content-type": "application/json",
+        "X-Request-Id": "req_wt_partial",
+      },
+    );
+    adapterMock.mockRejectedValueOnce(
+      new axios.AxiosError("Conflict", undefined, response.config, undefined, response),
+    );
+
+    await expect(
+      apiClient.delete("/api/channel/channel-wt", { params: { remove_worktree: true } }),
+    ).rejects.toMatchObject({
+      code: "channel_delete_partial",
+      outcome: "partial",
+      status: 409,
+      channelDeletionPartial: {
+        channelId: "channel-wt",
+        sessionCloseFailures: [],
+        worktreeCleanupFailure,
+      },
+    });
+
+    const emptyPartial = mockResponse(
+      {
+        code: "channel_delete_partial",
+        error: "Invalid empty partial.",
+        requestId: "req_wt_empty",
+        outcome: "partial",
+        channelId: "channel-wt",
+        sessionCloseFailures: [],
+      },
+      409,
+    );
+    adapterMock.mockRejectedValueOnce(
+      new axios.AxiosError("Conflict", undefined, emptyPartial.config, undefined, emptyPartial),
+    );
+
+    await expect(apiClient.delete("/api/channel/channel-wt")).rejects.toMatchObject({
+      code: "channel_delete_partial",
+      channelDeletionPartial: undefined,
+    });
+  });
+
+  it.each([
+    ["worktree_base_branch_requires_worktree", "基准分支", "Base branch"],
+    ["worktree_base_branch_invalid", "命名规范", "Invalid Git base branch"],
+    ["worktree_base_branch_not_found", "未找到", "not found"],
+    ["channel_not_worktree", "worktree", "worktree"],
+    ["worktree_dirty", "未提交", "uncommitted"],
+    ["worktree_branch_switched", "不一致", "different branch"],
+    ["worktree_branch_in_use", "占用", "another worktree"],
+    ["worktree_branch_unmerged", "未合并", "unmerged"],
+    ["worktree_remove_requires_close_session", "关闭", "closed"],
+    ["worktree_cleanup_skipped_session_open", "跳过", "skipped"],
+    ["worktree_remove_failed", "移除", "remove"],
+    ["worktree_branch_delete_failed", "分支", "branch"],
+  ])("localizes worktree error code %s in zh-CN and en", (code, zh, en) => {
+    const descriptor = describeApiError(
+      new ApiClientError("private", "http_error", { code, requestId: "req-wt" }),
+      "errors.remove",
+    );
+    expect(descriptor).toEqual({ key: `errors.${code}`, requestId: "req-wt" });
+    expect(createAppI18n("zh-CN").global.t(descriptor.key)).toContain(zh);
+    expect(createAppI18n("en").global.t(descriptor.key)).toContain(en);
+  });
+
   it("parses room_delete_partial payloads with roomId and close failures", async () => {
     const sessionCloseFailures = [
       {

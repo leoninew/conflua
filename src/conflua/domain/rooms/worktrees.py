@@ -42,27 +42,40 @@ def normalize_worktree_name(value: str) -> str:
     return normalized
 
 
-def normalize_worktree_branch_name(value: str) -> str:
-    branch = value.strip()
+def _normalize_git_ref_name(value: str, *, message: str, code: str) -> str:
+    ref = value.strip()
     if (
-        not branch
-        or branch == "@"
-        or branch.startswith(("/", ".", "-"))
-        or branch.endswith(("/", "."))
-        or "//" in branch
-        or ".." in branch
-        or "@{" in branch
-        or _BRANCH_FORBIDDEN_CHARS.search(branch) is not None
+        not ref
+        or ref == "@"
+        or ref.startswith(("/", ".", "-"))
+        or ref.endswith(("/", "."))
+        or "//" in ref
+        or ".." in ref
+        or "@{" in ref
+        or _BRANCH_FORBIDDEN_CHARS.search(ref) is not None
+        or any(char.isspace() for char in ref)
     ):
-        raise RoomInputError(
-            "Worktree 分支名不符合 Git 分支命名规范", code="worktree_branch_invalid"
-        )
-    for component in branch.split("/"):
+        raise RoomInputError(message, code=code)
+    for component in ref.split("/"):
         if not component or component.startswith(".") or component.endswith((".", ".lock")):
-            raise RoomInputError(
-                "Worktree 分支名不符合 Git 分支命名规范", code="worktree_branch_invalid"
-            )
-    return branch
+            raise RoomInputError(message, code=code)
+    return ref
+
+
+def normalize_worktree_branch_name(value: str) -> str:
+    return _normalize_git_ref_name(
+        value,
+        message="Worktree 分支名不符合 Git 分支命名规范",
+        code="worktree_branch_invalid",
+    )
+
+
+def normalize_worktree_base_branch(value: str) -> str:
+    return _normalize_git_ref_name(
+        value,
+        message="基准分支或引用不符合 Git 命名规范",
+        code="worktree_base_branch_invalid",
+    )
 
 
 def derive_worktree_slug(channel_name: str, *, now: datetime | None = None) -> str:

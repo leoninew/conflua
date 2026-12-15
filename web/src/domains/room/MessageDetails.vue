@@ -200,6 +200,22 @@
                   }}</span>
                 </AppTooltip>
               </dd>
+              <template v-if="channel.branch?.trim()">
+                <dt>{{ t("details.branch") }}</dt>
+                <dd class="detail-channel-working-path">
+                  <AppTooltip :text="channel.branch">
+                    <span tabindex="0">{{ channel.branch }}</span>
+                  </AppTooltip>
+                </dd>
+              </template>
+              <template v-if="channel.baseBranch?.trim()">
+                <dt>{{ t("details.baseBranch") }}</dt>
+                <dd class="detail-channel-working-path">
+                  <AppTooltip :text="channel.baseBranch">
+                    <span tabindex="0">{{ channel.baseBranch }}</span>
+                  </AppTooltip>
+                </dd>
+              </template>
             </template>
           </dl>
         </section>
