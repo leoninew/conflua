@@ -7,6 +7,7 @@ import {
   buildPanelTree,
   canDragPanelNode,
   canDropPanelNode,
+  collectFolderMembers,
   collectPanelFolderKeys,
   computePanelTreeGuides,
   dropTargetGroupId,
@@ -244,5 +245,28 @@ describe("memberTree", () => {
       "member:m1",
       "group:g2",
     ]);
+  });
+
+  it("collects members under root and nested folders in tree display order", () => {
+    const groups = [makeGroup("g1"), makeGroup("g1a", "g1"), makeGroup("g2")];
+    const members = [
+      makeMember("m1", "g1"),
+      makeMember("m2", "g1a"),
+      makeMember("m3", "g2"),
+      makeMember("m4"),
+    ];
+    const tree = buildPanelTree(groups, members);
+    const root = findPanelTreeNode(tree, "root");
+    const g1 = findPanelTreeNode(tree, "group:g1");
+    const g2 = findPanelTreeNode(tree, "group:g2");
+
+    expect(root?.kind === "root" && collectFolderMembers(root).map((m) => m.id)).toEqual([
+      "m2",
+      "m1",
+      "m3",
+      "m4",
+    ]);
+    expect(g1?.kind === "group" && collectFolderMembers(g1).map((m) => m.id)).toEqual(["m2", "m1"]);
+    expect(g2?.kind === "group" && collectFolderMembers(g2).map((m) => m.id)).toEqual(["m3"]);
   });
 });

@@ -116,7 +116,6 @@
                     <AppIcon name="plus" />
                   </button>
                   <DropdownMenuRoot
-                    v-if="item.value.kind === 'group'"
                     :modal="false"
                     :open="openMenuKey === item._id"
                     @update:open="setRowMenuOpen(item._id, $event)"
@@ -126,8 +125,8 @@
                         type="button"
                         class="sidebar-member-action-button sidebar-group-more-button"
                         :disabled="busy"
-                        :aria-label="t('sidebar.manageGroup', { name: item.value.group.name })"
-                        :title="t('sidebar.manageGroup', { name: item.value.group.name })"
+                        :aria-label="t('sidebar.manageGroup', { name: folderLabel(item.value) })"
+                        :title="t('sidebar.manageGroup', { name: folderLabel(item.value) })"
                         @click.stop
                       >
                         <AppIcon name="more" />
@@ -136,7 +135,7 @@
                     <DropdownMenuPortal>
                       <DropdownMenuContent
                         class="room-switcher-menu"
-                        :aria-label="t('sidebar.manageGroup', { name: item.value.group.name })"
+                        :aria-label="t('sidebar.manageGroup', { name: folderLabel(item.value) })"
                         side="bottom"
                         align="end"
                         :side-offset="4"
@@ -144,6 +143,7 @@
                         @close-auto-focus="handleMenuCloseAutoFocus"
                       >
                         <DropdownMenuItem
+                          v-if="item.value.kind === 'group'"
                           class="room-menu-action"
                           @select="handleMessageGroup(item.value.group)"
                         >
@@ -154,21 +154,34 @@
                           @select="addToFolder(item.value)"
                         >
                           <AppIcon name="plus" />{{
-                            t("sidebar.addMemberToGroup", { name: item.value.group.name })
+                            t("sidebar.addMemberToGroup", { name: folderLabel(item.value) })
                           }}
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           class="room-menu-action"
-                          @select="$emit('editGroup', item.value.group)"
+                          :disabled="
+                            busy || batchResuming || folderResumableMembers(item.value).length === 0
+                          "
+                          @select="resumeFolder(item.value)"
                         >
-                          <AppIcon name="edit" />{{ t("groups.edit") }}
+                          <AppSpinner v-if="batchResuming" />
+                          <AppIcon v-else name="refresh" />
+                          <span>{{ folderResumeLabel(item.value) }}</span>
                         </DropdownMenuItem>
-                        <DropdownMenuItem
-                          class="room-menu-action room-menu-danger"
-                          @select="$emit('deleteGroup', item.value.group)"
-                        >
-                          <AppIcon name="trash" />{{ t("common.delete") }}
-                        </DropdownMenuItem>
+                        <template v-if="item.value.kind === 'group'">
+                          <DropdownMenuItem
+                            class="room-menu-action"
+                            @select="$emit('editGroup', item.value.group)"
+                          >
+                            <AppIcon name="edit" />{{ t("groups.edit") }}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            class="room-menu-action room-menu-danger"
+                            @select="$emit('deleteGroup', item.value.group)"
+                          >
+                            <AppIcon name="trash" />{{ t("common.delete") }}
+                          </DropdownMenuItem>
+                        </template>
                       </DropdownMenuContent>
                     </DropdownMenuPortal>
                   </DropdownMenuRoot>
@@ -347,6 +360,7 @@
     buildPanelTree,
     canDragPanelNode,
     canDropPanelNode,
+    collectFolderMembers,
     collectPanelFolderKeys,
     computePanelTreeGuides,
     dropTargetGroupId,
@@ -357,6 +371,7 @@
     type PanelDropPlacement,
     type PanelTreeNode,
   } from "@/domains/room/memberTree";
+  import { isResumableMember } from "@/domains/room/useMemberResume";
   import type { Member, MemberGroup, RoomSnapshot } from "@/services/roomApi";
 
   const { t } = useI18n();
@@ -374,6 +389,7 @@
     selectedGroupId?: string | null;
     interruptingMemberIds: string[];
     resumingMemberIds: string[];
+    batchResuming?: boolean;
     nameMaxLength?: number;
   }>();
   const emit = defineEmits<{
@@ -389,6 +405,7 @@
     moveGroup: [groupId: string, parentGroupId: string | null];
     interrupt: [member: Member];
     resume: [member: Member];
+    resumeMembers: [members: Member[]];
     openTerminal: [member: Member];
     viewMemberDetails: [member: Member];
     editMember: [member: Member];
@@ -592,6 +609,30 @@
 
   function addToFolder(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): void {
     emit("addMemberToGroup", node.kind === "root" ? null : node.group);
+  }
+
+  function folderResumableMembers(
+    node: Extract<PanelTreeNode, { kind: "root" | "group" }>,
+  ): Member[] {
+    return collectFolderMembers(node).filter(isResumableMember);
+  }
+
+  function folderResumeLabel(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): string {
+    if (props.batchResuming) {
+      return t("sidebar.resumingMembers");
+    }
+    const count = folderResumableMembers(node).length;
+    return count > 0
+      ? t("sidebar.resumeOfflineMembersCount", { count })
+      : t("sidebar.resumeOfflineMembers");
+  }
+
+  function resumeFolder(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): void {
+    const members = folderResumableMembers(node);
+    if (!members.length) {
+      return;
+    }
+    emit("resumeMembers", members);
   }
 
   function handleTreeToggle(event: TreeItemToggleEvent<PanelTreeNode>): void {

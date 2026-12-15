@@ -96,7 +96,13 @@
             >
               <AppIcon name="info" />
               <span>{{ t("appMenu.about") }}</span>
-              <span v-if="appUpdate.hasUpdate.value" class="app-menu-item-dot" aria-hidden="true" />
+              <span
+                v-if="appUpdate.hasUpdate.value"
+                class="status-badge app-menu-update-badge"
+                data-tone="info"
+              >
+                {{ t("appUpdate.badgeHint") }}
+              </span>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenuPortal>
@@ -374,13 +380,10 @@
     box-shadow: 0 0 0 1.5px hsl(var(--background));
     pointer-events: none;
   }
-  .app-menu-item-dot {
+  .app-menu-update-badge {
     margin-left: auto;
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    background: hsl(var(--primary));
     flex: none;
+    white-space: nowrap;
   }
   .app-menu-trigger :deep(svg) {
     width: 20px;

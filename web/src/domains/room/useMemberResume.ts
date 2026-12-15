@@ -44,6 +44,15 @@ function describeResumeError(caught: unknown) {
   return describeApiError(caught, "errors.memberResume");
 }
 
+export function isResumableMember(member: Member): boolean {
+  return (
+    member.kind === "agent" &&
+    !member.deletedAt &&
+    Boolean(member.sessionId) &&
+    (member.presence === "offline" || member.presence === "unknown")
+  );
+}
+
 export function useMemberResume(
   roomId: () => string | undefined,
   channelId: () => string | undefined,
@@ -51,47 +60,51 @@ export function useMemberResume(
 ) {
   const toasts = useToastsStore();
   const pending = ref(new Map<string, { memberId: string; scope: string }>());
+  const batchScopes = ref(new Set<string>());
   const scope = () => JSON.stringify([roomId(), channelId()]);
   const resumingMemberIds = computed(() =>
     [...pending.value.values()]
       .filter((request) => request.scope === scope())
       .map((request) => request.memberId),
   );
+  const batchResuming = computed(() => batchScopes.value.has(scope()));
 
-  async function resumeMember(member: Member): Promise<void> {
-    const currentRoom = roomId();
-    const currentChannel = channelId();
-    if (
-      !currentRoom ||
-      !currentChannel ||
-      member.kind !== "agent" ||
-      member.deletedAt ||
-      !member.sessionId ||
-      (member.presence !== "offline" && member.presence !== "unknown")
-    ) {
-      return;
+  async function resumeSingle(
+    member: Member,
+    currentRoom: string,
+    currentChannel: string,
+    currentScope: string,
+    notify: boolean,
+  ): Promise<"resumed" | "failed" | "skipped"> {
+    if (!isResumableMember(member)) {
+      return "skipped";
     }
     const key = JSON.stringify([currentRoom, currentChannel, member.id]);
     if (pending.value.has(key)) {
-      return;
+      return "skipped";
     }
-    const currentScope = scope();
     pending.value.set(key, { memberId: member.id, scope: currentScope });
     let resumed: ChangedMember | undefined;
+    let outcome: "resumed" | "failed" = "resumed";
     try {
       resumed = await resumeRoomMember(currentRoom, member.id, currentChannel);
       if (scope() !== currentScope) {
-        return;
+        return outcome;
       }
-      toasts.success({
-        key: "notice.memberResumed",
-        params: { name: member.name },
-      });
+      if (notify) {
+        toasts.success({
+          key: "notice.memberResumed",
+          params: { name: member.name },
+        });
+      }
     } catch (caught) {
+      outcome = "failed";
       if (scope() !== currentScope) {
-        return;
+        return outcome;
       }
-      toasts.error(describeResumeError(caught));
+      if (notify) {
+        toasts.error(describeResumeError(caught));
+      }
     } finally {
       try {
         if (scope() === currentScope) {
@@ -105,7 +118,88 @@ export function useMemberResume(
         pending.value.delete(key);
       }
     }
+    return outcome;
   }
 
-  return { resumingMemberIds, resumeMember };
+  async function resumeMember(member: Member): Promise<void> {
+    const currentRoom = roomId();
+    const currentChannel = channelId();
+    if (!currentRoom || !currentChannel) {
+      return;
+    }
+    await resumeSingle(member, currentRoom, currentChannel, scope(), true);
+  }
+
+  async function resumeMembers(members: readonly Member[]): Promise<void> {
+    const currentRoom = roomId();
+    const currentChannel = channelId();
+    if (!currentRoom || !currentChannel) {
+      return;
+    }
+    const currentScope = scope();
+    if (batchScopes.value.has(currentScope)) {
+      return;
+    }
+    const seen = new Set<string>();
+    const targets: Member[] = [];
+    for (const member of members) {
+      if (seen.has(member.id) || !isResumableMember(member)) {
+        continue;
+      }
+      seen.add(member.id);
+      targets.push(member);
+    }
+    if (!targets.length) {
+      return;
+    }
+    if (targets.length === 1) {
+      await resumeSingle(targets[0], currentRoom, currentChannel, currentScope, true);
+      return;
+    }
+    batchScopes.value.add(currentScope);
+    let succeeded = 0;
+    let failed = 0;
+    try {
+      for (const member of targets) {
+        if (scope() !== currentScope) {
+          return;
+        }
+        const outcome = await resumeSingle(
+          member,
+          currentRoom,
+          currentChannel,
+          currentScope,
+          false,
+        );
+        if (outcome === "resumed") {
+          succeeded += 1;
+        } else if (outcome === "failed") {
+          failed += 1;
+        }
+      }
+    } finally {
+      batchScopes.value.delete(currentScope);
+    }
+    if (scope() !== currentScope) {
+      return;
+    }
+    if (succeeded > 0 && failed === 0) {
+      toasts.success({
+        key: "notice.membersResumed",
+        params: { count: succeeded },
+      });
+    } else if (succeeded > 0 && failed > 0) {
+      toasts.error({
+        key: "notice.membersResumePartial",
+        params: { succeeded, failed },
+      });
+    } else if (failed > 0) {
+      toasts.error({
+        key: "notice.membersResumeFailed",
+        params: { failed },
+      });
+    }
+  }
+
+  return { resumingMemberIds, batchResuming, resumeMember, resumeMembers };
 }

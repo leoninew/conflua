@@ -145,6 +145,23 @@ export function collectPanelFolderKeys(nodes: readonly PanelTreeNode[]): string[
   return keys;
 }
 
+export function collectFolderMembers(
+  node: Extract<PanelTreeNode, { kind: "root" | "group" }>,
+): Member[] {
+  const members: Member[] = [];
+  const visit = (list: readonly MemberTreeNode[]) => {
+    for (const child of list) {
+      if (child.kind === "member") {
+        members.push(child.member);
+      } else {
+        visit(child.children);
+      }
+    }
+  };
+  visit(node.children);
+  return members;
+}
+
 export function findPanelTreeNode(
   nodes: readonly PanelTreeNode[],
   key: string,

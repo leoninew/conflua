@@ -90,12 +90,26 @@
                     </span>
                   </span>
                   <span
-                    v-if="group.endpoints[0].liveStatus"
-                    class="device-status-dot peer-status-dot"
+                    v-if="group.endpoints[0].liveStatus === 'checking'"
+                    class="device-live-status peer-live-status"
+                    data-status="checking"
+                    aria-busy="true"
+                    aria-hidden="true"
+                  >
+                    <AppSpinner class="device-status-spinner" />
+                  </span>
+                  <span
+                    v-else-if="group.endpoints[0].liveStatus"
+                    class="device-live-status peer-live-status"
                     :data-status="group.endpoints[0].liveStatus"
                     :title="t(`peers.liveStatus.${group.endpoints[0].liveStatus}`)"
                     aria-hidden="true"
-                  />
+                  >
+                    <span class="device-status-dot" :data-status="group.endpoints[0].liveStatus" />
+                    <span class="device-live-status-label">
+                      {{ t(`peers.liveStatus.${group.endpoints[0].liveStatus}`) }}
+                    </span>
+                  </span>
                 </DropdownMenuItem>
                 <DropdownMenuGroup v-else class="peer-device-group">
                   <DropdownMenuLabel class="peer-device-group-header" :title="group.label">
@@ -128,12 +142,26 @@
                         </span>
                       </span>
                       <span
-                        v-if="ep.liveStatus"
-                        class="device-status-dot peer-status-dot"
+                        v-if="ep.liveStatus === 'checking'"
+                        class="device-live-status peer-live-status"
+                        data-status="checking"
+                        aria-busy="true"
+                        aria-hidden="true"
+                      >
+                        <AppSpinner class="device-status-spinner" />
+                      </span>
+                      <span
+                        v-else-if="ep.liveStatus"
+                        class="device-live-status peer-live-status"
                         :data-status="ep.liveStatus"
                         :title="t(`peers.liveStatus.${ep.liveStatus}`)"
                         aria-hidden="true"
-                      />
+                      >
+                        <span class="device-status-dot" :data-status="ep.liveStatus" />
+                        <span class="device-live-status-label">
+                          {{ t(`peers.liveStatus.${ep.liveStatus}`) }}
+                        </span>
+                      </span>
                     </DropdownMenuItem>
                   </div>
                 </DropdownMenuGroup>
@@ -178,6 +206,7 @@
   import { useRouter } from "vue-router";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import AppSpinner from "@/components/AppSpinner.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import {
     buildUnreachableToastMessage,
@@ -296,15 +325,16 @@
       endpoint.target.mode,
       endpoint.target.serverDeviceId,
     );
-    const statusText = endpoint.liveStatus
-      ? ` · ${t(`peers.liveStatus.${endpoint.liveStatus}`)}`
-      : "";
+    const statusText =
+      endpoint.liveStatus && endpoint.liveStatus !== "checking"
+        ? ` · ${t(`peers.liveStatus.${endpoint.liveStatus}`)}`
+        : "";
     return `${modeLabel} · ${address}${statusText}`;
   }
 
   function formatEndpointAriaLabel(label: string, endpoint: PeerMenuEndpoint): string {
     const parts = [label, t(`peers.channel.${endpoint.target.mode}`), endpoint.address];
-    if (endpoint.liveStatus) {
+    if (endpoint.liveStatus && endpoint.liveStatus !== "checking") {
       parts.push(t(`peers.liveStatus.${endpoint.liveStatus}`));
     }
     return parts.filter(Boolean).join(" · ");
@@ -358,8 +388,8 @@
     color: hsl(var(--primary));
   }
   :global(.room-switcher-menu.desktop-peer-menu) {
-    width: clamp(244px, calc(var(--reka-dropdown-menu-trigger-width, 218px) + 42px), 288px);
-    min-width: min(244px, calc(100vw - 24px));
+    width: clamp(256px, calc(var(--reka-dropdown-menu-trigger-width, 224px) + 48px), 308px);
+    min-width: min(256px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
     max-height: var(--reka-dropdown-menu-content-available-height);
     padding: 6px;
@@ -519,7 +549,7 @@
     font-size: var(--font-size-caption);
     line-height: 1.3;
   }
-  :global(.desktop-peer-menu .peer-status-dot) {
+  :global(.desktop-peer-menu .peer-live-status) {
     margin-left: auto;
   }
   :global(.desktop-peer-menu .peer-menu-separator) {

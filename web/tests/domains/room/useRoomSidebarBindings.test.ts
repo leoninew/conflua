@@ -13,6 +13,7 @@ function createBindingsHarness() {
   const group: MemberGroup = { id: "group-1", name: "研发组", parentGroupId: null };
   const messageMember = vi.fn(async () => {});
   const messageGroup = vi.fn(async () => {});
+  const resumeMembers = vi.fn(async () => {});
   const mutations = {
     saving: ref(false),
     clearing: ref(false),
@@ -55,6 +56,7 @@ function createBindingsHarness() {
     selectedDirectoryId: computed(() => undefined),
     interruptingMemberIds: computed(() => []),
     resumingMemberIds: computed(() => []),
+    batchResuming: computed(() => false),
     sessionNameMaxLength: ref(24),
     mutations,
     moveChannel: vi.fn(),
@@ -62,6 +64,7 @@ function createBindingsHarness() {
     selectChannelFromMobile: vi.fn(async () => {}),
     interruptMember: vi.fn(),
     resumeMember: vi.fn(),
+    resumeMembers,
     openMemberTerminal: vi.fn(),
     viewMemberDetails: vi.fn(),
     selectMember: vi.fn(async () => {}),
@@ -70,27 +73,32 @@ function createBindingsHarness() {
     messageGroup,
   });
 
-  return { bindings, member, group, messageMember, messageGroup };
+  return { bindings, member, group, messageMember, messageGroup, resumeMembers };
 }
 
 describe("useRoomSidebarBindings", () => {
-  it("binds messageMember and messageGroup for both desktop and mobile member panels", () => {
-    const { bindings, member, group, messageMember, messageGroup } = createBindingsHarness();
+  it("binds messageMember, messageGroup and resumeMembers for both desktop and mobile member panels", () => {
+    const { bindings, member, group, messageMember, messageGroup, resumeMembers } =
+      createBindingsHarness();
     const closeNavigation = vi.fn();
 
     const desktopEvents = bindings.bindMemberPanelEvents(closeNavigation);
     desktopEvents.messageMember(member);
     desktopEvents.messageGroup(group);
+    desktopEvents.resumeMembers([member]);
 
     expect(messageMember).toHaveBeenCalledWith(member);
     expect(messageGroup).toHaveBeenCalledWith(group);
+    expect(resumeMembers).toHaveBeenCalledWith([member]);
     expect(closeNavigation).toHaveBeenCalledTimes(2);
 
     const mobileEvents = bindings.bindMemberPanelEvents();
     mobileEvents.messageMember(member);
     mobileEvents.messageGroup(group);
+    mobileEvents.resumeMembers([member]);
 
     expect(messageMember).toHaveBeenCalledTimes(2);
     expect(messageGroup).toHaveBeenCalledTimes(2);
+    expect(resumeMembers).toHaveBeenCalledTimes(2);
   });
 });

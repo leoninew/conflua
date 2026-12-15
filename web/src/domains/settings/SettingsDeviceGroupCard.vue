@@ -15,6 +15,12 @@
     >
       <AppIcon name="monitor" class="settings-device-icon" />
       <span class="settings-device-name">{{ group.device.label }}</span>
+      <span
+        v-if="showLocalTag(group.device.label)"
+        class="status-badge settings-device-badge device-local-tag"
+      >
+        {{ t("peers.localTag") }}
+      </span>
     </button>
   </li>
 
@@ -40,6 +46,9 @@
       <span class="entity-card-meta">
         <span class="entity-card-name-row">
           <span class="settings-device-name" :title="group.label">{{ group.label }}</span>
+          <span class="status-badge settings-device-badge device-mode-label">
+            {{ t(`peers.channel.${group.endpoint.mode}`) }}
+          </span>
           <span
             v-if="
               group.endpoint.device.statusBadge &&
@@ -59,12 +68,29 @@
     <div class="entity-card-actions">
       <AppSpinner v-if="activeSwitchingId === group.endpoint.id" class="entity-card-spinner" />
       <span
+        v-else-if="group.endpoint.device.liveStatus === 'checking'"
+        class="device-live-status"
+        data-status="checking"
+        aria-busy="true"
+      >
+        <AppSpinner class="device-status-spinner" />
+      </span>
+      <span
         v-else-if="group.endpoint.device.liveStatus"
-        class="device-status-dot"
+        class="device-live-status"
         :data-status="group.endpoint.device.liveStatus"
         :title="t(`peers.liveStatus.${group.endpoint.device.liveStatus}`)"
         :aria-label="t(`peers.liveStatus.${group.endpoint.device.liveStatus}`)"
-      />
+      >
+        <span
+          class="device-status-dot"
+          :data-status="group.endpoint.device.liveStatus"
+          aria-hidden="true"
+        />
+        <span class="device-live-status-label">
+          {{ t(`peers.liveStatus.${group.endpoint.device.liveStatus}`) }}
+        </span>
+      </span>
       <DropdownMenuRoot v-if="hasDeviceRowMenu(group.endpoint.device)" :modal="false">
         <DropdownMenuTrigger as-child>
           <button
@@ -188,6 +214,9 @@
           @click="emit('select', ep.device)"
         >
           <AppIcon :name="ep.icon" class="settings-endpoint-icon" />
+          <span class="status-badge settings-device-badge device-mode-label">
+            {{ t(`peers.channel.${ep.mode}`) }}
+          </span>
           <span class="settings-endpoint-address">{{ ep.address }}</span>
           <span
             v-if="ep.device.statusBadge && ep.device.statusBadge !== 'authorized'"
@@ -200,12 +229,29 @@
         <div class="settings-device-endpoint-actions">
           <AppSpinner v-if="activeSwitchingId === ep.id" class="entity-card-spinner" />
           <span
+            v-else-if="ep.device.liveStatus === 'checking'"
+            class="device-live-status"
+            data-status="checking"
+            aria-busy="true"
+          >
+            <AppSpinner class="device-status-spinner" />
+          </span>
+          <span
             v-else-if="ep.device.liveStatus"
-            class="device-status-dot"
+            class="device-live-status"
             :data-status="ep.device.liveStatus"
             :title="t(`peers.liveStatus.${ep.device.liveStatus}`)"
             :aria-label="t(`peers.liveStatus.${ep.device.liveStatus}`)"
-          />
+          >
+            <span
+              class="device-status-dot"
+              :data-status="ep.device.liveStatus"
+              aria-hidden="true"
+            />
+            <span class="device-live-status-label">
+              {{ t(`peers.liveStatus.${ep.device.liveStatus}`) }}
+            </span>
+          </span>
           <DropdownMenuRoot v-if="ep.device.canRefresh || ep.device.canRemove" :modal="false">
             <DropdownMenuTrigger as-child>
               <button
@@ -294,6 +340,11 @@
     return props.activeSwitchingId === endpointId;
   }
 
+  function showLocalTag(label: string): boolean {
+    const trimmed = label.trim();
+    return Boolean(trimmed) && trimmed !== t("peers.local") && trimmed !== t("peers.localTag");
+  }
+
   function hasGroupHeaderMenu(group: Extract<SettingsDeviceGroup, { kind: "multi" }>): boolean {
     return group.primaryDevice.canRename || group.endpoints.some((ep) => ep.device.canRefresh);
   }
@@ -311,15 +362,16 @@
 
   function formatEndpointTooltip(endpoint: SettingsDeviceEndpoint): string {
     const modeLabel = t(`peers.channel.${endpoint.mode}`);
-    const statusText = endpoint.device.liveStatus
-      ? ` · ${t(`peers.liveStatus.${endpoint.device.liveStatus}`)}`
-      : "";
+    const statusText =
+      endpoint.device.liveStatus && endpoint.device.liveStatus !== "checking"
+        ? ` · ${t(`peers.liveStatus.${endpoint.device.liveStatus}`)}`
+        : "";
     return `${modeLabel} · ${endpoint.device.address}${statusText}`;
   }
 
   function formatEndpointAriaLabel(label: string, endpoint: SettingsDeviceEndpoint): string {
     const parts = [label, t(`peers.channel.${endpoint.mode}`), endpoint.address];
-    if (endpoint.device.liveStatus) {
+    if (endpoint.device.liveStatus && endpoint.device.liveStatus !== "checking") {
       parts.push(t(`peers.liveStatus.${endpoint.device.liveStatus}`));
     }
     return parts.filter(Boolean).join(" · ");

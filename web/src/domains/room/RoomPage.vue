@@ -680,7 +680,7 @@
       roomsStore.syncMetadata(metadata, channelId);
     },
   );
-  const { resumingMemberIds, resumeMember } = useMemberResume(
+  const { resumingMemberIds, batchResuming, resumeMember, resumeMembers } = useMemberResume(
     () => (active.value ? currentRoomId.value : undefined),
     () => currentChannelId.value,
     async (roomId, channelId, resumed) => {
@@ -768,6 +768,7 @@
       selectedDirectoryId,
       interruptingMemberIds,
       resumingMemberIds,
+      batchResuming,
       sessionNameMaxLength,
       mutations,
       moveChannel,
@@ -775,6 +776,7 @@
       selectChannelFromMobile,
       interruptMember,
       resumeMember,
+      resumeMembers,
       openMemberTerminal,
       viewMemberDetails,
       selectMember,

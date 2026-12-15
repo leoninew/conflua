@@ -24,10 +24,13 @@
             <span class="remote-pending-label">{{ pair.deviceLabel }}</span>
             <AppTooltip :text="t(`remoteAccess.source.${pair.accessMode}`)">
               <span
-                class="remote-channel-icon-wrap"
+                class="remote-channel-badge"
                 :aria-label="t(`remoteAccess.source.${pair.accessMode}`)"
               >
                 <AppIcon :name="channelIcon(pair.accessMode)" class="remote-channel-icon" />
+                <span class="remote-channel-label">
+                  {{ t(`remoteAccess.source.${pair.accessMode}`) }}
+                </span>
               </span>
             </AppTooltip>
             <span class="remote-pending-expires">{{
@@ -376,27 +379,6 @@
     width: 16px;
     height: 16px;
     color: hsl(var(--muted-foreground));
-  }
-  .remote-channel-icon-wrap {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    border-radius: var(--radius-xs);
-    color: hsl(var(--muted-foreground));
-    transition:
-      background-color 120ms ease,
-      color 120ms ease;
-  }
-  .remote-channel-icon-wrap:hover {
-    background: hsl(var(--muted));
-    color: hsl(var(--foreground));
-  }
-  .remote-channel-icon {
-    flex: none;
-    width: 15px;
-    height: 15px;
   }
   :global(.remote-auth-tooltip) {
     display: grid;

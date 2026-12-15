@@ -41,8 +41,9 @@
           :key="mode"
           :text="t(`remoteAccess.source.${mode}`)"
         >
-          <span class="remote-channel-icon-wrap" :aria-label="t(`remoteAccess.source.${mode}`)">
+          <span class="remote-channel-badge" :aria-label="t(`remoteAccess.source.${mode}`)">
             <AppIcon :name="channelIcon(mode)" class="remote-channel-icon" />
+            <span class="remote-channel-label">{{ t(`remoteAccess.source.${mode}`) }}</span>
           </span>
         </AppTooltip>
       </div>
@@ -233,27 +234,6 @@
     gap: 6px;
     flex: none;
     transition: opacity 120ms ease;
-  }
-  .remote-channel-icon-wrap {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    border-radius: var(--radius-xs);
-    color: hsl(var(--muted-foreground));
-    transition:
-      background-color 120ms ease,
-      color 120ms ease;
-  }
-  .remote-channel-icon-wrap:hover {
-    background: hsl(var(--muted));
-    color: hsl(var(--foreground));
-  }
-  .remote-channel-icon {
-    flex: none;
-    width: 15px;
-    height: 15px;
   }
   .remote-auth-revoked {
     color: hsl(var(--muted-foreground));
