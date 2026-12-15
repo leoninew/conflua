@@ -6,8 +6,6 @@ from conflua.domain.rooms.models import Channel, Room
 
 
 def validate_channel_editable(channel: Channel) -> None:
-    if channel.status == "archived":
-        raise RoomConflictError("频道已归档", code="channel_unavailable")
     if channel.is_default:
         raise RoomConflictError("默认频道不能编辑", code="default_channel_read_only")
 

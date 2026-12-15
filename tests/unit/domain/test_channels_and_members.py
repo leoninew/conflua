@@ -101,6 +101,16 @@ def test_unarchive_channel_and_active_guard_domain_invariants() -> None:
     assert unarchive_channel(active) == active
 
     archived = _channel(status="archived")
+    validate_channel_editable(archived)
+    edited_archived = rename_channel(archived, "Archived API", "Updated archived notes")
+    assert edited_archived.name == "Archived API"
+    assert edited_archived.description == "Updated archived notes"
+    assert edited_archived.status == "archived"
+    assert edited_archived.archived_at == NOW
+
+    with pytest.raises(RoomConflictError, match="频道已归档"):
+        require_active_channel(archived)
+
     restored = unarchive_channel(archived, existing_names=["默认", "Other"])
     assert restored.status == "active"
     assert restored.archived_at is None

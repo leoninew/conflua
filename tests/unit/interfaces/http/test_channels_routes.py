@@ -2,7 +2,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -13,12 +13,17 @@ from conflua.application.channels.ports import WorktreeDriver
 from conflua.application.channels.service import ChannelService
 from conflua.application.persistence import Repositories
 from conflua.application.transactions import OperationGuard, RepositoryScope
+from conflua.domain.identifiers import new_tsid
 from conflua.infrastructure.persistence.orm.base import Base
 from conflua.infrastructure.persistence.orm.dialect import create_sqlite_engine
 from conflua.infrastructure.persistence.repositories import SQLAlchemyRepositories
 from conflua.infrastructure.persistence.schema.models import ChannelRecord, RoomRecord
-from conflua.interfaces.http.channels.dependencies import get_channel_queries
+from conflua.interfaces.http.channels.dependencies import (
+    get_channel_queries,
+    get_channel_service,
+)
 from conflua.interfaces.http.channels.routes import router as channel_router
+from conflua.interfaces.http.exception_handlers import register_exception_handlers
 
 NOW = datetime(2026, 12, 9, 12, tzinfo=UTC)
 ROOM_ID = "0SF45S15802YH"
@@ -160,3 +165,89 @@ def test_list_channels_rejects_negative_offset(tmp_path: Path) -> None:
         )
         assert response.status_code == 422
         assert response.json()["detail"][0]["loc"] == ["query", "offset"]
+
+
+def test_patch_channel_updates_archived_channel_and_keeps_default_readonly(tmp_path: Path) -> None:
+    engine = create_sqlite_engine(URL.create("sqlite", database=":memory:"))
+    Base.metadata.create_all(engine)
+    default_id = new_tsid()
+    archived_id = new_tsid()
+    archived_at = NOW
+    try:
+        with Session(engine) as session:
+            session.add(
+                RoomRecord(
+                    id=ROOM_ID,
+                    name="Room 1",
+                    description="",
+                    workspace_path=str(tmp_path),
+                    raw_workspace_path=str(tmp_path),
+                )
+            )
+            session.flush()
+            session.add(
+                ChannelRecord(
+                    room_id=ROOM_ID,
+                    id=default_id,
+                    name="默认",
+                    is_default=True,
+                    status="active",
+                    workspace_kind="existing",
+                )
+            )
+            session.add(
+                ChannelRecord(
+                    room_id=ROOM_ID,
+                    id=archived_id,
+                    name="归档旧名",
+                    description="旧说明",
+                    is_default=False,
+                    status="archived",
+                    workspace_kind="existing",
+                    archived_at=archived_at,
+                )
+            )
+            session.flush()
+
+            service = ChannelService(
+                _EngineScope(session),
+                MagicMock(spec=OperationGuard),
+                Mock(spec=WorktreeDriver),
+                tmp_path,
+            )
+            app = FastAPI()
+            register_exception_handlers(app)
+            app.include_router(channel_router)
+            app.dependency_overrides[get_channel_queries] = lambda: service
+            app.dependency_overrides[get_channel_service] = lambda: service
+            with TestClient(app) as client:
+                before = client.get(f"/channel/{archived_id}")
+                assert before.status_code == 200
+                expected_archived_at = before.json()["archivedAt"]
+
+                updated = client.patch(
+                    f"/channel/{archived_id}",
+                    json={"name": "默认", "description": "已归档频道补充说明"},
+                )
+                assert updated.status_code == 200
+                body = updated.json()
+                assert body["id"] == archived_id
+                assert body["name"] == "默认"
+                assert body["description"] == "已归档频道补充说明"
+                assert body["status"] == "archived"
+                assert body["archivedAt"] == expected_archived_at
+
+                fetched = client.get(f"/channel/{archived_id}")
+                assert fetched.status_code == 200
+                assert fetched.json()["name"] == "默认"
+                assert fetched.json()["description"] == "已归档频道补充说明"
+                assert fetched.json()["status"] == "archived"
+
+                default_update = client.patch(
+                    f"/channel/{default_id}",
+                    json={"name": "新默认", "description": "不允许"},
+                )
+                assert default_update.status_code == 409
+                assert default_update.json()["code"] == "default_channel_read_only"
+    finally:
+        engine.dispose()

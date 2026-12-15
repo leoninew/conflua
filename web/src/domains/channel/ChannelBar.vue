@@ -207,6 +207,12 @@
                   <template v-else-if="item.value.kind === 'archived'">
                     <DropdownMenuItem
                       class="room-menu-action"
+                      @select="$emit('edit', item.value.channel)"
+                    >
+                      <AppIcon name="edit" />{{ t("common.edit") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="room-menu-action"
                       @select="$emit('unarchive', item.value.channel)"
                     >
                       <AppIcon name="refresh" />{{ t("channel.restoreAction") }}

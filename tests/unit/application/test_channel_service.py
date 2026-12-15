@@ -886,3 +886,82 @@ def test_channel_update_broadcasts_directory_event_to_all_active_channels(
         repositories.events.append.assert_any_call(
             room_state.room.id, target_channel_id, "room", "0000000000201"
         )
+
+
+def test_channel_update_allows_editing_archived_channel_even_with_active_name(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    tmp_path: Path,
+) -> None:
+    archived_at = datetime(2026, 12, 4, tzinfo=UTC)
+    archived = Channel(
+        id="channel-archived",
+        room_id=room_state.room.id,
+        name="API",
+        description="Old note",
+        working_path=room_state.working_path,
+        is_default=False,
+        status="archived",
+        workspace_kind="existing",
+        archived_at=archived_at,
+    )
+    repositories.channels.channel.side_effect = None
+    repositories.channels.channel.return_value = archived
+    repositories.channels.active_names.return_value = ["默认", "API"]
+    repositories.channels.active_channel_ids.return_value = {
+        (room_state.room.id, room_state.channel_id),
+    }
+
+    updated = ChannelService(
+        room_scope, operation_guard, Mock(spec=WorktreeDriver), tmp_path
+    ).update(
+        room_state.room.id,
+        "channel-archived",
+        UpdateChannel(name="API", description="Updated archived note"),
+    )
+
+    assert updated.name == "API"
+    assert updated.description == "Updated archived note"
+    assert updated.status == "archived"
+    assert updated.archived_at == archived_at
+    repositories.channels.active_names.assert_not_called()
+    repositories.channels.save.assert_called_once_with(updated)
+    repositories.events.append.assert_any_call(
+        room_state.room.id, "channel-archived", "room", "channel-archived"
+    )
+    repositories.events.append.assert_any_call(
+        room_state.room.id, room_state.channel_id, "room", "channel-archived"
+    )
+
+
+def test_channel_update_rejects_default_channel(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+    tmp_path: Path,
+) -> None:
+    default_channel = Channel(
+        id=room_state.channel_id,
+        room_id=room_state.room.id,
+        name="默认",
+        description="",
+        working_path=room_state.working_path,
+        is_default=True,
+        status="active",
+        workspace_kind="existing",
+    )
+    repositories.channels.channel.side_effect = None
+    repositories.channels.channel.return_value = default_channel
+
+    with pytest.raises(RoomConflictError) as error:
+        ChannelService(room_scope, operation_guard, Mock(spec=WorktreeDriver), tmp_path).update(
+            room_state.room.id,
+            room_state.channel_id,
+            UpdateChannel(name="Renamed", description="Nope"),
+        )
+
+    assert error.value.code == "default_channel_read_only"
+    repositories.channels.save.assert_not_called()

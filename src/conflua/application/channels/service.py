@@ -263,10 +263,11 @@ class ChannelService(ChannelQueries):
                 room.id, channel_id, workspace_path=room.workspace_path
             )
             updated = rename_channel(existing, request.name, request.description)
-            ensure_channel_name_available(
-                updated.name,
-                repos.channels.active_names(room_id, exclude_channel_id=channel_id),
-            )
+            if updated.status == "active":
+                ensure_channel_name_available(
+                    updated.name,
+                    repos.channels.active_names(room_id, exclude_channel_id=channel_id),
+                )
             repos.channels.save(updated)
             self._record_directory_event(repos, room_id, channel_id)
             return updated

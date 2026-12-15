@@ -492,9 +492,21 @@ export const useChannelsStore = defineStore("channels", () => {
       return;
     }
     bumpRoomVersion(key);
-    byRoom.value[key] = channels(roomId).map((candidate) =>
-      candidate.id === channelId ? updated : candidate,
-    );
+    if (updated.status === "archived") {
+      bumpArchivedVersion(key);
+    }
+    byRoom.value[key] = mergeChannels(channels(roomId), [updated]);
+    if (key in archivedByRoom.value) {
+      const existingArchived = archivedByRoom.value[key] ?? [];
+      if (existingArchived.some((candidate) => candidate.id === channelId)) {
+        archivedByRoom.value[key] = existingArchived.map((candidate) =>
+          candidate.id === channelId ? updated : candidate,
+        );
+      }
+    }
+    if (lookedUpByRoom.value[key]?.[channelId]) {
+      retainLookedUp(key, [updated]);
+    }
   }
 
   function applyDeleted(

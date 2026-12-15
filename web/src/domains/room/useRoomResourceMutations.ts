@@ -220,7 +220,6 @@ export function useRoomResourceMutations(options: RoomResourceMutationsOptions) 
   }
 
   function closeArchivedDialogs(): void {
-    channelMutations.editingChannel.value = undefined;
     memberMutations.editingMember.value = undefined;
     memberMutations.setupMode.value = undefined;
     groupMutations.groupDialogOpen.value = false;

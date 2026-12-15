@@ -120,6 +120,13 @@
                     <DropdownMenuItem
                       class="room-menu-action"
                       :disabled="busy"
+                      @select="$emit('editChannel', channel)"
+                    >
+                      <AppIcon name="edit" />{{ t("common.edit") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="room-menu-action"
+                      :disabled="busy"
                       @select="$emit('unarchiveChannel', channel)"
                     >
                       <AppIcon name="refresh" />{{ t("channel.restoreAction") }}

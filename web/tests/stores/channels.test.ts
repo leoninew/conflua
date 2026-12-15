@@ -732,4 +732,77 @@ describe("channel state", () => {
     expect(store.channel("room-1", "ch-1211")?.description).toBe("核对提交历史");
     expect(fetchArchivedChannels).not.toHaveBeenCalled();
   });
+
+  it("syncs archivedByRoom, lookedUpByRoom, and byRoom when updating an archived channel without reverting on reload", async () => {
+    const listedArchived = channel({
+      id: "arch-listed",
+      name: "Listed Archive",
+      description: "old listed desc",
+      isDefault: false,
+      status: "archived",
+      archivedAt: "2026-12-02T00:00:00Z",
+    });
+    const updatedListed: Channel = {
+      ...listedArchived,
+      name: "默认",
+      description: "updated listed desc",
+    };
+    const lookedUpArchived = channel({
+      id: "arch-deep",
+      name: "Deep Archive",
+      description: "old deep desc",
+      isDefault: false,
+      status: "archived",
+      archivedAt: "2026-01-01T00:00:00Z",
+    });
+    const updatedLookedUp: Channel = {
+      ...lookedUpArchived,
+      name: "Deep Archive Renamed",
+      description: "updated deep desc",
+    };
+
+    let resolveStaleBackfill!: (value: { channels: Channel[]; total: number }) => void;
+    const staleBackfill = new Promise<{ channels: Channel[]; total: number }>((resolve) => {
+      resolveStaleBackfill = resolve;
+    });
+
+    vi.mocked(fetchChannels).mockResolvedValue([channel()]);
+    vi.mocked(fetchArchivedChannels)
+      .mockResolvedValueOnce({ channels: [listedArchived], total: 2 })
+      .mockReturnValueOnce(staleBackfill);
+    vi.mocked(fetchChannel).mockResolvedValueOnce(lookedUpArchived);
+    vi.mocked(updateChannel)
+      .mockResolvedValueOnce(updatedListed)
+      .mockResolvedValueOnce(updatedLookedUp);
+
+    const store = useChannelsStore();
+    await store.load("room-1");
+    await store.loadArchived("room-1");
+    await store.lookup("room-1", lookedUpArchived.id);
+
+    // Start a refreshArchived in the background before updating the listed archived channel.
+    const pendingBackfill = store.refreshArchived("room-1");
+    await store.update("room-1", listedArchived.id, {
+      name: updatedListed.name,
+      description: updatedListed.description,
+    });
+    resolveStaleBackfill({ channels: [listedArchived], total: 2 });
+    await pendingBackfill;
+
+    expect(store.archivedChannels("room-1")).toEqual([updatedListed]);
+    expect(store.channel("room-1", listedArchived.id)).toEqual(updatedListed);
+
+    // Update the looked-up older archived channel (not present in archivedByRoom).
+    await store.update("room-1", lookedUpArchived.id, {
+      name: updatedLookedUp.name,
+      description: updatedLookedUp.description,
+    });
+    expect(store.channel("room-1", lookedUpArchived.id)).toEqual(updatedLookedUp);
+    expect(store.archivedChannels("room-1")).toEqual([updatedListed]);
+
+    // Reloading active channels must retain the updated looked-up archived channel.
+    await store.load("room-1", true);
+    expect(store.channel("room-1", lookedUpArchived.id)).toEqual(updatedLookedUp);
+    expect(store.channel("room-1", listedArchived.id)).toEqual(updatedListed);
+  });
 });
