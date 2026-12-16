@@ -534,7 +534,6 @@ export default {
     resuming: "Resuming...",
     resumingMember: "Resuming {name}",
     resumeOfflineMembers: "Resume offline members",
-    resumeOfflineMembersCount: "Resume offline members ({count})",
     resumingMembers: "Resuming members...",
     closeSession: "Close session",
     closingSession: "Closing...",

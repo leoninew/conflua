@@ -110,7 +110,7 @@
                     class="sidebar-member-action-button sidebar-group-add-button"
                     :disabled="busy"
                     :aria-label="t('sidebar.addMemberToGroup', { name: folderLabel(item.value) })"
-                    :title="t('sidebar.addMemberToGroup', { name: folderLabel(item.value) })"
+                    :title="t('sidebar.addMember')"
                     @click.stop="addToFolder(item.value)"
                   >
                     <AppIcon name="plus" />
@@ -153,9 +153,7 @@
                           class="room-menu-action"
                           @select="addToFolder(item.value)"
                         >
-                          <AppIcon name="plus" />{{
-                            t("sidebar.addMemberToGroup", { name: folderLabel(item.value) })
-                          }}
+                          <AppIcon name="plus" />{{ t("sidebar.addMember") }}
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           class="room-menu-action"
@@ -166,7 +164,7 @@
                         >
                           <AppSpinner v-if="batchResuming" />
                           <AppIcon v-else name="refresh" />
-                          <span>{{ folderResumeLabel(item.value) }}</span>
+                          <span>{{ folderResumeLabel }}</span>
                         </DropdownMenuItem>
                         <template v-if="item.value.kind === 'group'">
                           <DropdownMenuItem
@@ -630,15 +628,9 @@
     return collectFolderMembers(node).filter(isResumableMember);
   }
 
-  function folderResumeLabel(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): string {
-    if (props.batchResuming) {
-      return t("sidebar.resumingMembers");
-    }
-    const count = folderResumableMembers(node).length;
-    return count > 0
-      ? t("sidebar.resumeOfflineMembersCount", { count })
-      : t("sidebar.resumeOfflineMembers");
-  }
+  const folderResumeLabel = computed(() =>
+    props.batchResuming ? t("sidebar.resumingMembers") : t("sidebar.resumeOfflineMembers"),
+  );
 
   function resumeFolder(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): void {
     const members = folderResumableMembers(node);

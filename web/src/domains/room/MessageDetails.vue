@@ -440,9 +440,7 @@
                     :disabled="busy"
                     @select="$emit('addMemberToGroup', group ?? null)"
                   >
-                    <AppIcon name="plus" />{{
-                      t("sidebar.addMemberToGroup", { name: folderDisplayName })
-                    }}
+                    <AppIcon name="plus" />{{ t("sidebar.addMember") }}
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     class="room-menu-action"
@@ -751,15 +749,9 @@
     }
     return collectFolderMembers(node).filter(isResumableMember);
   });
-  const folderResumeLabel = computed(() => {
-    if (props.batchResuming) {
-      return t("sidebar.resumingMembers");
-    }
-    const count = folderResumableMembers.value.length;
-    return count > 0
-      ? t("sidebar.resumeOfflineMembersCount", { count })
-      : t("sidebar.resumeOfflineMembers");
-  });
+  const folderResumeLabel = computed(() =>
+    props.batchResuming ? t("sidebar.resumingMembers") : t("sidebar.resumeOfflineMembers"),
+  );
 
   function handleResumeFolderMembers(): void {
     if (!folderResumableMembers.value.length) {

@@ -517,7 +517,6 @@ export default {
     resuming: "恢复中…",
     resumingMember: "正在恢复 {name}",
     resumeOfflineMembers: "批量恢复成员",
-    resumeOfflineMembersCount: "批量恢复成员 ({count})",
     resumingMembers: "正在恢复成员…",
     closeSession: "关闭会话",
     closingSession: "关闭中…",
