@@ -42,6 +42,7 @@ Open your PC’s LAN URL or GATE link in a mobile browser and install it to your
 make deps      # Install dependencies
 make desktop   # Build Web assets and launch desktop app
 make install   # Install CLI and sync the Conflua plugin to local clients
+make uninstall # Uninstall CLI, plugins, and local marketplace registrations
 ```
 
 Headless server mode (`conflua serve` or `make webapi`) listens on `http://127.0.0.1:9081` by default. See [CLI Reference](../reference/cli.md#desktop-entry).

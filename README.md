@@ -62,7 +62,7 @@ make check     # 类型、lint 与格式检查
 make test      # 运行前后端单元测试
 ```
 
-打包与分发：`make binary`（当前平台桌面包）、`make gate-build`（Go Gate 网关）、`make android-build`（Android APK）、`make install`（安装 CLI 并同步插件）。提交规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+打包与分发：`make binary`（当前平台桌面包）、`make gate-build`（Go Gate 网关）、`make android-build`（Android APK）、`make install`（安装 CLI 并同步插件）、`make uninstall`（卸载 CLI、插件及市场注册）。提交规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 文档与许可证
 

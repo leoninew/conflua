@@ -13,12 +13,13 @@ RUFF_FORMAT_ARGS := $(if $(filter 1,$(fix)),.,--check .)
 WEB_LINT_SCRIPT := $(if $(filter 1,$(fix)),lint:fix,lint)
 WEB_FORMAT_SCRIPT := $(if $(filter 1,$(fix)),format:write,format)
 
-.PHONY: help deps install skill check test web doc desktop binary migrate webapi gate-test gate-build portal-build android-deps android-sync android-test android-build android-install
+.PHONY: help deps install uninstall skill check test web doc desktop binary migrate webapi gate-test gate-build portal-build android-deps android-sync android-test android-build android-install
 
 help:
 	@printf "Available targets:\n"
 	@printf "  make deps             Install locked backend and frontend dependencies\n"
 	@printf "  make install          Install CLI and publish the Conflua plugin to available clients\n"
+	@printf "  make uninstall        Uninstall CLI and remove the Conflua plugin and marketplace registrations\n"
 	@printf "  make skill            Overwrite files in installed Conflua plugin packages\n"
 	@printf "  make check [fix=1]    Check backend and frontend types, lint, and format; fix=1 applies fixes\n"
 	@printf "  make test             Run backend and frontend unit tests\n"
@@ -48,6 +49,10 @@ install:
 	conflua --version
 	uv run --locked --no-sync python scripts/agent.py apply
 	@printf "Restart your agent sessions to load the installed MCP and skills.\n"
+
+uninstall:
+	uv run --locked --no-sync python scripts/uninstall.py
+	@printf "Restart your agent sessions to drop the uninstalled MCP and skills.\n"
 
 skill:
 	uv run --no-project python scripts/refresh_plugin.py
