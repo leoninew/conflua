@@ -290,6 +290,13 @@
                           <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
                         </DropdownMenuItem>
                         <DropdownMenuItem
+                          v-if="tapOpensMenu"
+                          class="room-menu-action"
+                          @select="handleViewMemberDetails(item.value.member)"
+                        >
+                          <AppIcon name="info" />{{ t("timeline.view") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
                           v-for="action in memberRowActions(item.value.member)"
                           :key="action.key"
                           class="room-menu-action"
@@ -372,7 +379,6 @@
   const props = defineProps<{
     readonly?: boolean;
     tapOpensMenu?: boolean;
-    openMenuOnMemberClick?: boolean;
     snapshot: RoomSnapshot;
     channelId?: string;
     members?: Member[];
@@ -518,6 +524,11 @@
     emit("messageMember", member);
   }
 
+  function handleViewMemberDetails(member: Member): void {
+    skipMenuCloseAutoFocus = true;
+    emit("viewMemberDetails", member);
+  }
+
   function handleMessageGroup(group: MemberGroup): void {
     skipMenuCloseAutoFocus = true;
     emit("messageGroup", group);
@@ -535,13 +546,13 @@
 
   function selectTreeNode(node: PanelTreeNode): void {
     if (node.kind === "member" && node.member.kind === "agent") {
-      emit("viewMemberDetails", node.member);
-      if (props.openMenuOnMemberClick && !props.readonly) {
+      if (props.tapOpensMenu && !props.readonly) {
         toggleRowMenu(node.key);
-      } else {
-        openMenuKey.value = null;
-        closedOnPointerDownKey = null;
+        return;
       }
+      emit("viewMemberDetails", node.member);
+      openMenuKey.value = null;
+      closedOnPointerDownKey = null;
       return;
     }
     if (props.tapOpensMenu && node.kind === "group" && !props.readonly) {

@@ -33,7 +33,6 @@
         <MemberPanel
           :key="composerScope"
           v-bind="memberPanelProps"
-          :open-menu-on-member-click="!compact"
           v-on="bindMemberPanelEvents(closeNavigation)"
         />
       </aside>
@@ -415,12 +414,9 @@
   );
 
   const mobileQuery = window.matchMedia("(max-width: 720px)");
-  const compactQuery = window.matchMedia("(max-width: 1024px)");
   const mobile = ref(mobileQuery.matches);
-  const compact = ref(compactQuery.matches);
-  function syncViewport(): void {
+  function syncMobileViewport(): void {
     mobile.value = mobileQuery.matches;
-    compact.value = compactQuery.matches;
   }
 
   const archivedChannels = computed(() =>
@@ -838,15 +834,13 @@
   }
 
   onMounted(() => {
-    mobileQuery.addEventListener("change", syncViewport);
-    compactQuery.addEventListener("change", syncViewport);
+    mobileQuery.addEventListener("change", syncMobileViewport);
     void loadAppConfig();
     void dataSync.initialize();
   });
 
   onBeforeUnmount(() => {
-    mobileQuery.removeEventListener("change", syncViewport);
-    compactQuery.removeEventListener("change", syncViewport);
+    mobileQuery.removeEventListener("change", syncMobileViewport);
   });
 
   watch(isArchivedChannel, (archived) => {

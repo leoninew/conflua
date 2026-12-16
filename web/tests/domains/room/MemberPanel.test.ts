@@ -1,25 +1,104 @@
 import { createPinia, setActivePinia } from "pinia";
-import { beforeEach, describe, expect, it } from "vitest";
-import { createSSRApp, h } from "vue";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSSRApp, h, type SetupContext } from "vue";
 import { renderToString } from "vue/server-renderer";
 
-import MemberPanel from "@/domains/room/MemberPanel.vue";
 import { createAppI18n } from "@/i18n";
 
 import { roomFixture } from "../../fixtures/room";
 
-async function renderMemberPanel(readonly: boolean): Promise<string> {
+type CapturedTreeItem = {
+  id: string;
+  onSelect?: (event: { preventDefault: () => void }) => void;
+};
+
+type CapturedMenuItem = {
+  menuLabel?: string;
+  label: string;
+  onSelect?: () => void;
+};
+
+const capturedTreeItems: CapturedTreeItem[] = [];
+const capturedMenuItems: CapturedMenuItem[] = [];
+const capturedMenuOpenStates: boolean[] = [];
+let currentMenuLabel: string | undefined;
+
+vi.mock("reka-ui", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const passthrough = (_props: Record<string, unknown>, { slots }: SetupContext) =>
+    slots.default?.();
+
+  const TreeItem = (props: { value?: { key?: string } }, { attrs, slots }: SetupContext) => {
+    const id = String(props.value?.key ?? "");
+    const onSelect = attrs.onSelect as
+      ((event: { preventDefault: () => void }) => void) | undefined;
+    capturedTreeItems.push({ id, onSelect });
+    return h(
+      "div",
+      { class: attrs.class, "data-node-key": id },
+      slots.default?.({ isExpanded: true, handleToggle: () => {} }),
+    );
+  };
+
+  const DropdownMenuRoot = (props: { open?: boolean }, { slots }: SetupContext) => {
+    capturedMenuOpenStates.push(Boolean(props.open));
+    return h("div", { "data-menu-open": String(Boolean(props.open)) }, slots.default?.());
+  };
+
+  const DropdownMenuContent = (props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
+    const label = attrs["aria-label"] ?? props["aria-label"];
+    currentMenuLabel = typeof label === "string" ? label : undefined;
+    return h("div", slots.default?.());
+  };
+
+  const DropdownMenuItem = (_props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
+    const rendered = slots.default?.() ?? [];
+    const label = rendered
+      .map((vnode) => (typeof vnode.children === "string" ? vnode.children : ""))
+      .join("")
+      .trim();
+    const onSelect = attrs.onSelect as (() => void) | undefined;
+    capturedMenuItems.push({ menuLabel: currentMenuLabel, label, onSelect });
+    return h("button", { type: "button" }, rendered);
+  };
+
+  return {
+    ...actual,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal: passthrough,
+    DropdownMenuRoot,
+    DropdownMenuTrigger: passthrough,
+    TreeItem,
+  };
+});
+
+import MemberPanel from "@/domains/room/MemberPanel.vue";
+
+async function renderMemberPanel(
+  options: {
+    readonly?: boolean;
+    tapOpensMenu?: boolean;
+    onViewMemberDetails?: ReturnType<typeof vi.fn>;
+  } = {},
+): Promise<string> {
+  capturedTreeItems.length = 0;
+  capturedMenuItems.length = 0;
+  capturedMenuOpenStates.length = 0;
+  currentMenuLabel = undefined;
   const snapshot = roomFixture();
   snapshot.members[1]!.presence = "offline";
   const app = createSSRApp({
     render: () =>
       h(MemberPanel, {
-        readonly,
+        readonly: options.readonly ?? false,
+        tapOpensMenu: options.tapOpensMenu ?? false,
         snapshot,
         channelId: "channel-1",
         busy: false,
         interruptingMemberIds: [],
         resumingMemberIds: [],
+        onViewMemberDetails: options.onViewMemberDetails,
       }),
   });
   app.use(createPinia());
@@ -32,8 +111,12 @@ describe("MemberPanel presence visibility", () => {
     setActivePinia(createPinia());
   });
 
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
   it("renders agent member status labels in active channels", async () => {
-    const html = await renderMemberPanel(false);
+    const html = await renderMemberPanel({ readonly: false });
     expect(html).toContain("前端 Worker");
     expect(html).toContain("后端 Worker");
     expect(html).toContain("sidebar-member-status");
@@ -43,7 +126,7 @@ describe("MemberPanel presence visibility", () => {
   });
 
   it("omits agent member status labels in archived readonly channels", async () => {
-    const html = await renderMemberPanel(true);
+    const html = await renderMemberPanel({ readonly: true });
     expect(html).toContain("前端 Worker");
     expect(html).toContain("后端 Worker");
     expect(html).not.toContain("sidebar-member-status");
@@ -51,5 +134,68 @@ describe("MemberPanel presence visibility", () => {
     expect(html).not.toContain("忙碌");
     expect(html).not.toContain("离线");
     expect(html).not.toContain("空闲");
+  });
+});
+
+describe("MemberPanel member node click behavior", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("opens member details directly on desktop clicks and omits view-details from the row menu", async () => {
+    const onViewMemberDetails = vi.fn();
+    await renderMemberPanel({ tapOpensMenu: false, onViewMemberDetails });
+
+    const memberItem = capturedTreeItems.find((item) => item.id === "member:frontend-worker");
+    expect(memberItem?.onSelect).toBeTypeOf("function");
+
+    const frontendMenuItems = capturedMenuItems.filter((item) =>
+      item.menuLabel?.includes("前端 Worker"),
+    );
+    expect(frontendMenuItems.some((item) => item.label === "发消息")).toBe(true);
+    expect(frontendMenuItems.some((item) => item.label === "查看详情")).toBe(false);
+    expect(capturedMenuOpenStates.every((open) => !open)).toBe(true);
+
+    memberItem!.onSelect!({ preventDefault: vi.fn() });
+
+    expect(onViewMemberDetails).toHaveBeenCalledOnce();
+    expect(onViewMemberDetails.mock.calls[0]?.[0]).toMatchObject({ id: "frontend-worker" });
+  });
+
+  it("opens the row action menu instead of details on mobile tap and exposes view-details inside the menu", async () => {
+    const onViewMemberDetails = vi.fn();
+    await renderMemberPanel({ tapOpensMenu: true, onViewMemberDetails });
+
+    const memberItem = capturedTreeItems.find((item) => item.id === "member:frontend-worker");
+    expect(memberItem?.onSelect).toBeTypeOf("function");
+
+    memberItem!.onSelect!({ preventDefault: vi.fn() });
+    expect(onViewMemberDetails).not.toHaveBeenCalled();
+
+    const viewDetailsItem = capturedMenuItems.find(
+      (item) => item.menuLabel?.includes("前端 Worker") && item.label === "查看详情",
+    );
+    expect(viewDetailsItem).toBeDefined();
+    viewDetailsItem!.onSelect?.();
+
+    expect(onViewMemberDetails).toHaveBeenCalledOnce();
+    expect(onViewMemberDetails.mock.calls[0]?.[0]).toMatchObject({ id: "frontend-worker" });
+  });
+
+  it("still opens member details on mobile tap when the channel is archived readonly", async () => {
+    const onViewMemberDetails = vi.fn();
+    await renderMemberPanel({ readonly: true, tapOpensMenu: true, onViewMemberDetails });
+
+    const memberItem = capturedTreeItems.find((item) => item.id === "member:frontend-worker");
+    expect(memberItem?.onSelect).toBeTypeOf("function");
+
+    memberItem!.onSelect!({ preventDefault: vi.fn() });
+
+    expect(onViewMemberDetails).toHaveBeenCalledOnce();
+    expect(onViewMemberDetails.mock.calls[0]?.[0]).toMatchObject({ id: "frontend-worker" });
   });
 });
