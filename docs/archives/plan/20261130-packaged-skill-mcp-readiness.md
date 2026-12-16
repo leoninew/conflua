@@ -128,3 +128,4 @@ T01（单一入口、托管路径与 CI 冒烟） ──▶ T02（插件/Marketp
 ## User review notes / 用户审查记录
 
 - 2026-11-30：方案修订 2 已吸收 `开发1`（`seq: 52`、`seq: 57`）审阅意见；用户在 `seq: 58` 确认采用 **方案 1**，并在 `seq: 60` 授权进入 **Implementation**。本计划及 `T01`–`T03` 均已置为 `Accepted`，并登记派发 `T01`。用户在 `seq: 65` 再次明确「开发1」辅助「架构」完成本任务、「开发2」接手另案文档工作。
+- 2026-12-16（后续修订说明）：原第 3 节中的「同版搬迁不自动覆写」与「`agy` 单次 `plugin install`」「Codex 删除原市场根直接失败」已由活跃计划 [20261216-desktop-plugin-sync-hardening.md](../../plan/20261216-desktop-plugin-sync-hardening.md) 修订覆盖：同版本下仅当检测到已安装插件 MCP 绝对路径在磁盘上已失效时触发自愈修复，且为 `agy` 补充 Windows 目录锁重试与原地文件同步回退。

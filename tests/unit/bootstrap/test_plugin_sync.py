@@ -2,6 +2,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest.mock import Mock, call
 
@@ -341,3 +342,679 @@ def test_missing_client_does_not_create_stage_or_log_warning(
 
     assert list(tmp_path.iterdir()) == []
     assert caplog.records == []
+
+
+def test_host_cli_run_includes_bounded_stderr_and_falls_back_to_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = sync.HostCli("agy", "agy", tmp_path, {}, deadline=1000.0)
+    monkeypatch.setattr(sync, "monotonic", lambda: 100.0)
+
+    long_stderr = "\n  line one   detail  \n\nline two\nline three " + ("x" * 320) + "\nline four\n"
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        Mock(return_value=subprocess.CompletedProcess([], 1, stdout="ignored", stderr=long_stderr)),
+    )
+    with pytest.raises(RuntimeError) as exc_info:
+        host.run("plugin", "install", str(tmp_path))
+    message = str(exc_info.value)
+    prefix = "plugin install " + str(tmp_path) + " exited with status 1: "
+    assert message.startswith(prefix)
+    detail = message.removeprefix(prefix)
+    assert len(detail) == sync.OUTPUT_SUMMARY_LIMIT
+    assert detail.startswith("line one detail | line two | line three ")
+    assert detail.endswith("...")
+    assert "line four" not in detail
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        Mock(
+            return_value=subprocess.CompletedProcess(
+                [], 2, stdout="  stdout line 1\nstdout line 2\n", stderr="   \n\t "
+            )
+        ),
+    )
+    with pytest.raises(
+        RuntimeError, match=r"plugin list exited with status 2: stdout line 1 \| stdout line 2$"
+    ):
+        host.run("plugin", "list")
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        Mock(return_value=subprocess.CompletedProcess([], 3, stdout="", stderr="")),
+    )
+    with pytest.raises(RuntimeError, match=r"^plugin list exited with status 3$"):
+        host.run("plugin", "list")
+
+
+def test_agy_windows_lock_retries_and_succeeds_without_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    in_place = Mock()
+    monkeypatch.setattr(sync, "_sync_directory_in_place", in_place)
+
+    host = Mock()
+    host.name = "agy"
+    host.deadline = 1000.0
+    monkeypatch.setattr(sync, "monotonic", lambda: 100.0)
+    host.query.side_effect = [
+        [installed("0.1.0", enabled=True)],
+        [installed(__version__, enabled=True)],
+        [installed(__version__, enabled=True)],
+    ]
+    host.run.side_effect = [
+        "",
+        RuntimeError("plugin install exited with status 1: rename Access is denied."),
+        "",
+    ]
+
+    sync._sync_host(host, resource_root(), tmp_path / "plugin-stage", tmp_path / "conflua.exe")
+
+    assert sleeps == [0.25]
+    in_place.assert_not_called()
+    assert host.run.call_count == 3
+
+
+def test_agy_windows_lock_falls_back_to_in_place_sync_and_preserves_disabled_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    monkeypatch.setattr(sync, "monotonic", lambda: 100.0)
+
+    resources = resource_root()
+    target = tmp_path / "plugins" / "conflua"
+    shutil.copytree(resources / sync.PLUGIN, target)
+    manifest_file = target / ".antigravity-plugin" / "plugin.json"
+    manifest_data = json.loads(manifest_file.read_bytes())
+    manifest_data["version"] = "0.1.0"
+    manifest_file.write_text(json.dumps(manifest_data), encoding="utf-8")
+    stale_dir = target / "stale-dir" / "nested"
+    stale_dir.mkdir(parents=True)
+    stale_file = stale_dir / "old.txt"
+    stale_file.write_text("stale", encoding="utf-8")
+
+    unchanged_file = target / "skills" / "conflua" / "SKILL.md"
+    assert unchanged_file.is_file()
+    replace_targets: list[Path] = []
+    original_replace = Path.replace
+
+    def track_replace(self: Path, dest: Path) -> Path:
+        replace_targets.append(dest)
+        return original_replace(self, dest)
+
+    monkeypatch.setattr(Path, "replace", track_replace)
+
+    host = Mock()
+    host.name = "agy"
+    host.deadline = 1000.0
+    old_record = {**installed("0.1.0", enabled=False), "path": str(target)}
+    host.query.side_effect = [
+        [old_record],
+        [{**installed(__version__, enabled=True), "path": str(target)}],
+        [{**installed(__version__, enabled=False), "path": str(target)}],
+    ]
+
+    def run_side_effect(*args: str) -> str:
+        if args[:2] == ("plugin", "install"):
+            raise RuntimeError(
+                "plugin install exited with status 1: "
+                "The process cannot access the file because it is being used by another process."
+            )
+        return ""
+
+    host.run.side_effect = run_side_effect
+
+    with caplog.at_level("WARNING"):
+        sync._sync_host(host, resources, tmp_path / "plugin-stage", tmp_path / "conflua.exe")
+
+    assert sleeps == [0.25, 0.5, 0.75]
+    assert json.loads(manifest_file.read_bytes())["version"] == __version__
+    assert not stale_file.exists()
+    assert not (target / "stale-dir").exists()
+    assert manifest_file in replace_targets
+    assert unchanged_file not in replace_targets
+    assert "syncing" in caplog.text and "in place" in caplog.text
+    assert host.run.call_args_list[-1] == call("plugin", "disable", "conflua")
+
+
+def test_agy_windows_lock_skips_retries_when_deadline_budget_is_exhausted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    monkeypatch.setattr(sync, "monotonic", lambda: 100.0)
+
+    resources = resource_root()
+    target = tmp_path / "plugins" / "conflua"
+    shutil.copytree(resources / sync.PLUGIN, target)
+    manifest_file = target / ".antigravity-plugin" / "plugin.json"
+    manifest_data = json.loads(manifest_file.read_bytes())
+    manifest_data["version"] = "0.1.0"
+    manifest_file.write_text(json.dumps(manifest_data), encoding="utf-8")
+
+    host = sync.HostCli("agy", "agy", tmp_path, {}, deadline=100.3)
+    run_calls: list[tuple[str, ...]] = []
+
+    def fake_run(self: sync.HostCli, *args: str, reserve: float = 0) -> str:
+        run_calls.append(args)
+        if args[:2] == ("plugin", "install"):
+            raise RuntimeError("plugin install exited with status 1: Access is denied")
+        return ""
+
+    monkeypatch.setattr(sync.HostCli, "run", fake_run)
+    monkeypatch.setattr(
+        sync.HostCli,
+        "query",
+        Mock(
+            side_effect=[
+                [{**installed("0.1.0", enabled=True), "path": str(target)}],
+                [{**installed(__version__, enabled=True), "path": str(target)}],
+                [{**installed(__version__, enabled=True), "path": str(target)}],
+            ]
+        ),
+    )
+
+    sync._sync_host(host, resources, tmp_path / "plugin-stage", tmp_path / "conflua.exe")
+
+    assert sleeps == []
+    assert sum(1 for args in run_calls if args[:2] == ("plugin", "install")) == 1
+    assert json.loads(manifest_file.read_bytes())["version"] == __version__
+
+
+@pytest.mark.parametrize(
+    ("platform", "error_msg", "target_kind"),
+    [
+        ("linux", "plugin install exited with status 1: Access is denied", "valid"),
+        ("win32", "plugin install exited with status 1: invalid manifest", "valid"),
+        ("win32", "plugin install exited with status 1: Access is denied", "wrong_name"),
+        ("win32", "plugin install exited with status 1: Access is denied", "relative"),
+        ("win32", "plugin install exited with status 1: Access is denied", "missing_manifest"),
+        ("win32", "plugin install exited with status 1: Access is denied", "other_plugin"),
+        ("win32", "plugin install exited with status 1: Access is denied", "link"),
+    ],
+)
+def test_agy_windows_lock_rejects_unsafe_targets_and_non_windows_platforms(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    error_msg: str,
+    target_kind: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    monkeypatch.setattr(sync, "monotonic", lambda: 100.0)
+
+    resources = resource_root()
+    if target_kind == "wrong_name":
+        target = tmp_path / "plugins" / "not-conflua"
+    else:
+        target = tmp_path / "plugins" / "conflua"
+    shutil.copytree(resources / sync.PLUGIN, target)
+    manifest_file = target / ".antigravity-plugin" / "plugin.json"
+    if target_kind == "missing_manifest":
+        manifest_file.unlink()
+    elif target_kind == "other_plugin":
+        manifest_file.write_text(
+            json.dumps({"name": "other", "version": "0.1.0"}), encoding="utf-8"
+        )
+    else:
+        data = json.loads(manifest_file.read_bytes())
+        data["version"] = "0.1.0"
+        manifest_file.write_text(json.dumps(data), encoding="utf-8")
+
+    if target_kind == "link":
+        monkeypatch.setattr(sync, "_is_link_or_junction", lambda p: p == target)
+
+    reported_path = "plugins/conflua" if target_kind == "relative" else str(target)
+    host = Mock()
+    host.name = "agy"
+    host.deadline = 1000.0
+    host.query.return_value = [{**installed("0.1.0", enabled=True), "path": reported_path}]
+
+    def run_side_effect(*args: str) -> str:
+        if args[:2] == ("plugin", "install"):
+            raise RuntimeError(error_msg)
+        return ""
+
+    host.run.side_effect = run_side_effect
+
+    with pytest.raises(RuntimeError, match="exited with status 1"):
+        sync._sync_host(host, resources, tmp_path / "plugin-stage", tmp_path / "conflua.exe")
+
+    if manifest_file.exists() and target_kind != "other_plugin":
+        assert json.loads(manifest_file.read_bytes())["version"] == "0.1.0"
+
+
+def test_sync_directory_in_place_retries_transient_permission_error_and_blocks_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+
+    source = tmp_path / "src"
+    dest = tmp_path / "dest"
+    source.mkdir()
+    dest.mkdir()
+    (source / "a.txt").write_text("new-a", encoding="utf-8")
+    (dest / "a.txt").write_text("old-a", encoding="utf-8")
+    (dest / "stale.txt").write_text("stale", encoding="utf-8")
+
+    original_replace = Path.replace
+    attempts = {"replace": 0}
+
+    def flaky_replace(self: Path, target: Path) -> Path:
+        attempts["replace"] += 1
+        if attempts["replace"] == 1:
+            raise PermissionError("locked once")
+        return original_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky_replace)
+
+    sync._sync_directory_in_place(source, dest)
+
+    assert attempts["replace"] == 2
+    assert sleeps == [0.15]
+    assert (dest / "a.txt").read_text(encoding="utf-8") == "new-a"
+    assert not (dest / "stale.txt").exists()
+
+    linked_file = dest / "a.txt"
+    monkeypatch.setattr(sync, "_is_link_or_junction", lambda p: p == linked_file)
+    with pytest.raises(RuntimeError, match="Refusing to overwrite linked plugin file"):
+        sync._sync_directory_in_place(source, dest)
+
+
+def test_same_version_stale_mcp_path_repairs_claude_and_preserves_disabled_state(
+    tmp_path: Path,
+) -> None:
+    resources = resource_root()
+    executable = tmp_path / "new-app" / "conflua.exe"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    missing_old_exe = tmp_path / "deleted-app" / "conflua.exe"
+
+    host = Mock()
+    host.name = "claude"
+    old_plugin = {
+        "id": sync.SELECTOR,
+        "version": __version__,
+        "folderVersion": __version__,
+        "scope": "user",
+        "enabled": False,
+        "mcpServers": {"conflua": {"command": str(missing_old_exe), "args": ["mcp"]}},
+    }
+    host.query.side_effect = [
+        [old_plugin],
+        [{"name": sync.MARKETPLACE, "source": "directory", "path": str(resources)}],
+        [{**old_plugin, "mcpServers": {"conflua": {"command": str(executable), "args": ["mcp"]}}}],
+    ]
+    stage_root = tmp_path / "plugin-stage"
+
+    sync._sync_host(host, resources, stage_root, executable)
+
+    (stage,) = stage_root.iterdir()
+    assert host.run.call_args_list == [
+        call("plugin", "marketplace", "add", str(stage), "--scope", "user"),
+        call("plugin", "uninstall", sync.SELECTOR, "--scope", "user"),
+        call("plugin", "install", sync.SELECTOR, "--scope", "user"),
+        call("plugin", "disable", sync.SELECTOR, "--scope", "user"),
+    ]
+
+
+def test_same_version_stale_mcp_path_repairs_claude_via_folder_mcp_fallback(
+    tmp_path: Path,
+) -> None:
+    executable = tmp_path / "new-app" / "conflua.exe"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+
+    old_folder = tmp_path / "old-folder"
+    mcp_file = old_folder / ".claude-plugin" / "mcp.json"
+    mcp_file.parent.mkdir(parents=True)
+    mcp_file.write_text(
+        json.dumps(
+            {"mcpServers": {"conflua": {"command": str(tmp_path / "gone" / "conflua.exe")}}}
+        ),
+        encoding="utf-8",
+    )
+
+    assert sync._needs_same_version_mcp_repair(
+        "claude",
+        {"id": sync.SELECTOR, "readFromFolder": str(old_folder)},
+        executable,
+    )
+
+
+@pytest.mark.parametrize("missing_source_dir", [False, True])
+def test_same_version_stale_mcp_path_repairs_codex_and_preserves_disabled_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing_source_dir: bool
+) -> None:
+    resources = resource_root()
+    executable = tmp_path / "new-app" / "conflua.exe"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+
+    old_source = tmp_path / "old-stage" / sync.PLUGIN
+    if not missing_source_dir:
+        mcp_file = old_source / ".codex-plugin" / "mcp.json"
+        mcp_file.parent.mkdir(parents=True)
+        mcp_file.write_text(
+            json.dumps(
+                {"mcpServers": {"conflua": {"command": str(tmp_path / "deleted" / "conflua.exe")}}}
+            ),
+            encoding="utf-8",
+        )
+
+    host = Mock()
+    host.name = "codex"
+    host.command_timeout = sync.COMMAND_TIMEOUT
+    old_record = {
+        **installed(__version__, enabled=False),
+        "source": {"source": "local", "path": str(old_source)},
+    }
+    host.query.side_effect = [
+        {"installed": [old_record]},
+        {"marketplaces": [{"name": sync.MARKETPLACE, "root": str(tmp_path / "deleted-old-root")}]},
+        {"installed": [installed(__version__, enabled=False)]},
+    ]
+    edit = Mock()
+    monkeypatch.setattr(sync, "_codex_edit", edit)
+    stage_root = tmp_path / "plugin-stage"
+
+    sync._sync_host(host, resources, stage_root, executable)
+
+    (stage,) = stage_root.iterdir()
+    assert edit.call_args_list == [
+        call(host, f"marketplaces.{sync.MARKETPLACE}.source", str(stage)),
+        call(host, f"plugins.{sync.SELECTOR}.enabled", False),
+    ]
+    host.run.assert_called_once_with(
+        "plugin", "add", sync.SELECTOR, "--json", reserve=2 * sync.COMMAND_TIMEOUT
+    )
+
+
+@pytest.mark.parametrize("missing_install_dir", [False, True])
+def test_same_version_stale_mcp_path_repairs_grok_and_preserves_disabled_state(
+    tmp_path: Path, missing_install_dir: bool
+) -> None:
+    resources = resource_root()
+    executable = tmp_path / "new-app" / "conflua.exe"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+
+    grok_home = tmp_path / "grok-home"
+    grok_home.mkdir()
+    config_toml = grok_home / "config.toml"
+    config_toml.write_text('[plugins]\nenabled = []\ndisabled = ["conflua"]\n', encoding="utf-8")
+    old_install_path = grok_home / "installed-plugins" / "repo-old"
+    if not missing_install_dir:
+        mcp_file = old_install_path / ".claude-plugin" / "mcp.json"
+        mcp_file.parent.mkdir(parents=True)
+        mcp_file.write_text(
+            json.dumps(
+                {"mcpServers": {"conflua": {"command": str(tmp_path / "deleted" / "conflua.exe")}}}
+            ),
+            encoding="utf-8",
+        )
+
+    stage_root = tmp_path / "plugin-stage"
+    new_plugin = sync._stage(resources, stage_root, executable, __version__) / sync.PLUGIN
+    host = Mock()
+    host.name = "grok"
+    old_record = {
+        "name": "conflua",
+        "version": __version__,
+        "status": "installed",
+        "path": str(old_install_path),
+        "source": str(tmp_path / "old-stage" / sync.PLUGIN),
+    }
+    new_record = {
+        "name": "conflua",
+        "version": __version__,
+        "status": "installed",
+        "path": str(grok_home / "installed-plugins" / "repo-new"),
+        "source": str(new_plugin),
+    }
+    host.query.side_effect = [[old_record], [new_record]]
+
+    sync._sync_host(host, resources, stage_root, executable)
+
+    assert host.run.call_args_list == [
+        call("plugin", "validate", str(new_plugin)),
+        call("plugin", "uninstall", "conflua", "--confirm", "--keep-data"),
+        call("plugin", "install", str(new_plugin), "--trust"),
+        call("plugin", "disable", "conflua"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("host_name", "version", "command_kind"),
+    [
+        ("claude", __version__, "bare"),
+        ("claude", __version__, "existing"),
+        ("claude", "99.0.0", "missing"),
+        ("codex", __version__, "bare"),
+        ("codex", __version__, "existing"),
+        ("grok", __version__, "bare"),
+        ("grok", __version__, "existing"),
+        ("agy", __version__, "missing"),
+    ],
+)
+def test_same_version_stays_read_only_when_repair_is_not_warranted(
+    tmp_path: Path, host_name: sync.Host, version: str, command_kind: str
+) -> None:
+    executable = tmp_path / "current" / "conflua.exe"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+
+    existing_other = tmp_path / "other-valid" / "conflua.exe"
+    existing_other.parent.mkdir(parents=True)
+    existing_other.touch()
+
+    command = {
+        "bare": "conflua",
+        "existing": str(existing_other),
+        "missing": str(tmp_path / "deleted" / "conflua.exe"),
+    }[command_kind]
+
+    record: dict[str, object] = installed(version)
+    if host_name == "claude":
+        record.update(
+            id=sync.SELECTOR,
+            scope="user",
+            mcpServers={"conflua": {"command": command, "args": ["mcp"]}},
+        )
+    elif host_name == "codex":
+        plugin_dir = tmp_path / "codex-plugin"
+        mcp_file = plugin_dir / ".codex-plugin" / "mcp.json"
+        mcp_file.parent.mkdir(parents=True)
+        mcp_file.write_text(
+            json.dumps({"mcpServers": {"conflua": {"command": command}}}), encoding="utf-8"
+        )
+        record["source"] = {"source": "local", "path": str(plugin_dir)}
+    elif host_name == "grok":
+        plugin_dir = tmp_path / "grok-plugin"
+        mcp_file = plugin_dir / ".claude-plugin" / "mcp.json"
+        mcp_file.parent.mkdir(parents=True)
+        mcp_file.write_text(
+            json.dumps({"mcpServers": {"conflua": {"command": command}}}), encoding="utf-8"
+        )
+        record["path"] = str(plugin_dir)
+
+    host = Mock()
+    host.name = host_name
+    host.query.return_value = {"installed": [record]} if host_name == "codex" else [record]
+    stage_root = tmp_path / "plugin-stage"
+
+    sync._sync_host(host, resource_root(), stage_root, executable)
+
+    host.run.assert_not_called()
+    assert not stage_root.exists()
+
+
+def test_codex_allows_repointing_when_old_stage_directory_was_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = Mock()
+    host.name = "codex"
+    host.command_timeout = sync.COMMAND_TIMEOUT
+    missing_old = tmp_path / "deleted-old-stage"
+    host.query.return_value = {
+        "marketplaces": [{"name": sync.MARKETPLACE, "root": str(missing_old)}]
+    }
+    edit = Mock()
+    monkeypatch.setattr(sync, "_codex_edit", edit)
+    stage = (tmp_path / "new-stage").resolve()
+
+    sync._codex_install(host, stage, True)
+
+    edit.assert_called_once_with(host, f"marketplaces.{sync.MARKETPLACE}.source", str(stage))
+    host.run.assert_called_once_with("plugin", "add", sync.SELECTOR, "--json")
+
+
+def test_codex_heals_missing_marketplace_when_plugin_list_fails_and_refuses_existing_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resources = resource_root()
+    executable = tmp_path / "app" / "conflua.exe"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    missing_stage = tmp_path / "deleted-stage"
+    (codex_home / "config.toml").write_text(
+        f"[marketplaces.{sync.MARKETPLACE}]\nsource_type = \"local\"\nsource = '{missing_stage}'\n",
+        encoding="utf-8",
+    )
+
+    host = sync.HostCli(
+        "codex", "codex", tmp_path, {"CODEX_HOME": str(codex_home)}, deadline=1000.0
+    )
+    monkeypatch.setattr(sync, "monotonic", lambda: 100.0)
+    stage_root = tmp_path / "plugin-stage"
+    expected_stage = sync._stage(resources, stage_root, executable, __version__)
+
+    query_mock = Mock(
+        side_effect=[
+            RuntimeError("plugin list --marketplace exited with status 1: missing manifest"),
+            {"installed": [installed(__version__, enabled=False)]},
+            {"marketplaces": [{"name": sync.MARKETPLACE, "root": str(expected_stage)}]},
+            {"installed": [installed(__version__, enabled=False)]},
+        ]
+    )
+    run_mock = Mock(return_value="{}")
+    edit_mock = Mock()
+    monkeypatch.setattr(sync.HostCli, "query", query_mock)
+    monkeypatch.setattr(sync.HostCli, "run", run_mock)
+    monkeypatch.setattr(sync, "_codex_edit", edit_mock)
+
+    sync._sync_host(host, resources, stage_root, executable)
+
+    assert edit_mock.call_args_list == [
+        call(host, f"marketplaces.{sync.MARKETPLACE}.source", str(expected_stage)),
+        call(host, f"plugins.{sync.SELECTOR}.enabled", False),
+    ]
+    run_mock.assert_called_once_with(
+        "plugin", "add", sync.SELECTOR, "--json", reserve=2 * sync.COMMAND_TIMEOUT
+    )
+
+    # Existing custom directory must NOT be healed/overwritten
+    existing_dir = tmp_path / "existing-custom-market"
+    existing_dir.mkdir()
+    (codex_home / "config.toml").write_text(
+        f"[marketplaces.{sync.MARKETPLACE}]\nsource_type = \"local\"\nsource = '{existing_dir}'\n",
+        encoding="utf-8",
+    )
+    edit_mock.reset_mock()
+    monkeypatch.setattr(
+        sync.HostCli,
+        "query",
+        Mock(side_effect=RuntimeError("plugin list --marketplace exited with status 1: broken")),
+    )
+    with pytest.raises(RuntimeError, match="broken"):
+        sync._sync_host(host, resources, stage_root, executable)
+    edit_mock.assert_not_called()
+
+
+def test_grok_preserves_disabled_state_and_verifies_after_install(tmp_path: Path) -> None:
+    resources = resource_root()
+    executable = tmp_path / "conflua.exe"
+    stage_root = tmp_path / "plugin-stage"
+    plugin = sync._stage(resources, stage_root, executable, __version__) / sync.PLUGIN
+
+    # Case 1: disabled via Grok config.toml (real CLI behavior)
+    grok_home = tmp_path / "grok-home"
+    grok_home.mkdir()
+    config_toml = grok_home / "config.toml"
+    config_toml.write_text('[plugins]\nenabled = []\ndisabled = ["conflua"]\n', encoding="utf-8")
+    inst_path = grok_home / "installed-plugins" / "repo-a"
+    inst_path.mkdir(parents=True)
+
+    host = Mock()
+    host.name = "grok"
+    host.query.side_effect = [
+        [
+            {
+                "name": "conflua",
+                "version": "0.1.0",
+                "status": "installed",
+                "path": str(inst_path),
+                "source": str(resources / sync.PLUGIN),
+            }
+        ],
+        [
+            {
+                "name": "conflua",
+                "version": __version__,
+                "status": "installed",
+                "path": str(inst_path),
+                "source": str(plugin),
+            }
+        ],
+    ]
+
+    def run_and_toggle(*args: str) -> str:
+        if args[:2] == ("plugin", "install"):
+            config_toml.write_text(
+                '[plugins]\nenabled = ["conflua"]\ndisabled = ["conflua"]\n', encoding="utf-8"
+            )
+        elif args == ("plugin", "disable", "conflua"):
+            config_toml.write_text(
+                '[plugins]\nenabled = []\ndisabled = ["conflua"]\n', encoding="utf-8"
+            )
+        return ""
+
+    host.run.side_effect = run_and_toggle
+    sync._sync_host(host, resources, stage_root, executable)
+    assert host.run.call_args_list == [
+        call("plugin", "validate", str(plugin)),
+        call("plugin", "uninstall", "conflua", "--confirm", "--keep-data"),
+        call("plugin", "install", str(plugin), "--trust"),
+        call("plugin", "disable", "conflua"),
+    ]
+
+    # Case 2: verification fails if disabled state is not restored after install
+    host_bad = Mock()
+    host_bad.name = "grok"
+    host_bad.query.side_effect = [
+        [
+            {
+                "name": "conflua",
+                "version": "0.1.0",
+                "status": "disabled",
+                "source": str(resources / sync.PLUGIN),
+            }
+        ],
+        [{"name": "conflua", "version": __version__, "enabled": True, "source": str(plugin)}],
+    ]
+    with pytest.raises(RuntimeError, match="version and enabled state"):
+        sync._sync_host(host_bad, resources, stage_root, executable)

@@ -81,3 +81,4 @@ Accepted（2026-11-30 `seq: 48` 用户授权进入 Plan，并明确 `help/` 文�
 ## User review notes / 用户审查记录
 
 - 2026-11-30：用户在 `seq: 44` 明确两项决策，在 `seq: 48`–`49` 要求进入 Plan 并明确暂不管文档重写、由「架构」负责协作与验收、「开发1」辅助。本 Intent 已置为 `Accepted`。
+- 2026-12-16（后续修订索引）：本案于 2026-12-14 归档。Conflua 频道 `0SHQWAJKG02B9` `seq: 31`–`33` 对四端启动插件同步机制实机核查后，确认新增后续强化变更 [20261216-desktop-plugin-sync-hardening.md](../../intent/20261216-desktop-plugin-sync-hardening.md)（补充 `agy` Windows 目录锁回退、子进程 `stderr` 诊断、同版本失效 MCP 路径自愈、Codex 缺失旧市场目录容错与 Grok 禁用态保留；同时注明按 2026-12-07 决策 `agy` 插件仅分发 Skill、托管会话由 ACP 动态注入 MCP）。

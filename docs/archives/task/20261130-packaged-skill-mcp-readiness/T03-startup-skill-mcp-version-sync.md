@@ -96,3 +96,4 @@ Accepted
 
 - 已知边界：若 Codex 原市场根已删除，`plugin list --json` 本身可能失败。启动同步记录异常并跳过该宿主。同版本搬迁按修订 2 规则保留已安装配置，需升级或手动刷新 MCP 路径。
 - 待仲裁事项：隔离 `agy` 新会话验收尚缺。其余实施证据由架构审查。下游影响为整体 A03 验收仍需补齐 `agy` 会话证据。其他未完成项无。
+- 2026-12-16 后续演进：该任务后续已扩展支持 Claude Code / Grok Build，并于 2026-12-16 依据频道 `0SHQWAJKG02B9` `seq: 31`–`33` 实机审计开启续作子任务 [T01-plugin-sync-reliability-fixes.md](../../../task/20261216-desktop-plugin-sync-hardening/T01-plugin-sync-reliability-fixes.md)，修复 `agy` Windows 锁冲突升级失败、`stderr` 日志丢失、同版本失效 MCP 路径自愈、Codex 缺失 `old_stage` 容错与 Grok 禁用态保留。
