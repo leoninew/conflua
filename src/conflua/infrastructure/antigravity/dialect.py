@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from types import MappingProxyType
 from typing import Any
 
 from conflua.application.dto.preferences import AntigravityPermission
@@ -25,6 +26,14 @@ from conflua.infrastructure.antigravity.models import (
     resolve_flat_model_variant,
 )
 from conflua.infrastructure.runtimes.network import child_environment
+
+ANTIGRAVITY_CHILD_ENV: Mapping[str, str] = MappingProxyType(
+    {
+        # Prevent `agy` from spawning a detached `--bg-updater` process that opens a
+        # visible Windows console when invoking `agy --version` under GUI hosts.
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+    }
+)
 
 
 def permission_launch_options(permission: AntigravityPermission) -> tuple[list[str], str | None]:
@@ -181,6 +190,7 @@ class AntigravityDialect:
         if not command or not command[0].strip():
             raise AcpConfigurationError("Antigravity ACP command cannot be blank")
         launch = resolve_acp_command([command[0], "models"], runtime_label=self.display_name)
+        merged_env = {**ANTIGRAVITY_CHILD_ENV, **(env or {})}
         completed = subprocess.run(
             launch,
             stdin=subprocess.DEVNULL,
@@ -190,7 +200,7 @@ class AntigravityDialect:
             errors="replace",
             timeout=timeout,
             check=False,
-            env=child_environment(env),
+            env=child_environment(merged_env),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if completed.returncode != 0:

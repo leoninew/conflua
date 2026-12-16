@@ -188,5 +188,14 @@ def test_antigravity_dialect_load_cli_models_forwards_proxy_env(
     assert len(models) == 1
     assert models[0].model_id == "gemini-4-neon"
     env = run.call_args.kwargs["env"]
+    assert env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
     assert env["HTTPS_PROXY"] == env["https_proxy"] == proxy
     assert env["NO_PROXY"] == "localhost"
+    assert run.call_args.kwargs["stdin"] == subprocess.DEVNULL
+    assert run.call_args.kwargs["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    run.reset_mock()
+    AntigravityDialect().load_cli_models(["agy", "acp", "--stdio"], 5.0)
+    default_env = run.call_args.kwargs["env"]
+    assert default_env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+    assert default_env["NO_PROXY"] == "localhost"

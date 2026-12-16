@@ -339,3 +339,30 @@ def test_preview_and_cleanup_handle_switched_in_use_identity_and_missing_idempot
 
     driver.remove_worktree(str(repo), str(missing_path))
     driver.delete_branch(str(repo), "conflua/already-deleted", force=False)
+
+
+def test_git_worktrees_suppresses_windows_console_for_run_and_raw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, object]] = []
+    no_window_flag = 0x08000000
+
+    def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append({"args": args, **kwargs})
+        return subprocess.CompletedProcess(args, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", no_window_flag, raising=False)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    driver = GitWorktrees(timeout_seconds=12.0)
+    assert driver.run(str(tmp_path), "rev-parse", "--show-toplevel") == "ok"
+    raw = driver._run_raw(str(tmp_path), "status", "--porcelain=v1")
+    assert raw.returncode == 0
+
+    assert len(calls) == 2
+    for call in calls:
+        assert call["stdin"] == subprocess.DEVNULL
+        assert call["creationflags"] == no_window_flag
+        assert call["capture_output"] is True
+        assert call["check"] is False
+    assert calls[1]["timeout"] == 12.0

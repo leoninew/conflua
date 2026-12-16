@@ -390,6 +390,25 @@ def test_host_cli_run_includes_bounded_stderr_and_falls_back_to_stdout(
         host.run("plugin", "list")
 
 
+def test_host_cli_run_disables_agy_auto_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AGY_CLI_DISABLE_AUTO_UPDATE", raising=False)
+    monkeypatch.setattr(sync, "monotonic", lambda: 100.0)
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="[]", stderr=""))
+    monkeypatch.setattr(subprocess, "run", run)
+
+    agy_host = sync.HostCli("agy", "agy", tmp_path, {}, deadline=1000.0)
+    agy_host.run("plugin", "list")
+    assert run.call_args.kwargs["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+    assert run.call_args.kwargs["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    run.reset_mock()
+    codex_host = sync.HostCli("codex", "codex", tmp_path, {}, deadline=1000.0)
+    codex_host.run("plugin", "list")
+    assert run.call_args.kwargs["env"] is None
+
+
 def test_agy_windows_lock_retries_and_succeeds_without_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

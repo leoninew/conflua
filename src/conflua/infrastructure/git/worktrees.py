@@ -18,20 +18,32 @@ class GitWorktrees:
         self._timeout_seconds = timeout_seconds
 
     @staticmethod
+    def _run_subprocess(
+        source: str,
+        *arguments: str,
+        timeout_seconds: float,
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", source, *arguments],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_seconds,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+    @staticmethod
     def run(
         source: str,
         *arguments: str,
         timeout_seconds: float = GIT_WORKTREE_TIMEOUT_SECONDS,
     ) -> str:
         try:
-            result = subprocess.run(
-                ["git", "-C", source, *arguments],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_seconds,
-                check=False,
+            result = GitWorktrees._run_subprocess(
+                source, *arguments, timeout_seconds=timeout_seconds
             )
         except subprocess.TimeoutExpired as exc:
             raise RoomConflictError(
@@ -47,15 +59,7 @@ class GitWorktrees:
         return self.run(source, *arguments, timeout_seconds=self._timeout_seconds)
 
     def _run_raw(self, source: str, *arguments: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["git", "-C", source, *arguments],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=self._timeout_seconds,
-            check=False,
-        )
+        return self._run_subprocess(source, *arguments, timeout_seconds=self._timeout_seconds)
 
     def _require_repository_root(self, source: str) -> None:
         root = self._run(source, "rev-parse", "--show-toplevel")

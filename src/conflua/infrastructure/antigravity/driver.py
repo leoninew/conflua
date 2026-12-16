@@ -13,6 +13,7 @@ from conflua.infrastructure.acp.adapter import (
 )
 from conflua.infrastructure.acp.rpc import AcpRpcClient
 from conflua.infrastructure.antigravity.dialect import (
+    ANTIGRAVITY_CHILD_ENV,
     AntigravityDialect,
     permission_launch_options,
 )
@@ -78,5 +79,5 @@ class AntigravityRuntimeAdapter(AcpRuntimeAdapter):
             worker_command=tuple(worker_command),
             timeout=config.timeout,
             acp_mode=acp_mode,
-            env=https_proxy_overrides(config.https_proxy),
+            env={**ANTIGRAVITY_CHILD_ENV, **https_proxy_overrides(config.https_proxy)},
         )

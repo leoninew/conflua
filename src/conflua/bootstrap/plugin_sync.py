@@ -22,6 +22,7 @@ from time import monotonic
 from typing import Any, Literal
 
 from conflua.application.runtimes.ports import AgentRuntimeConfigProvider
+from conflua.infrastructure.antigravity.dialect import ANTIGRAVITY_CHILD_ENV
 from conflua.infrastructure.claude.protocol import resolve_claude_command
 from conflua.infrastructure.codex.rpc import resolve_codex_command, write_codex_config
 from conflua.infrastructure.runtimes.hosted import resolve_frozen_cli_executable
@@ -102,10 +103,11 @@ class HostCli:
         return command
 
     def run(self, *args: str, reserve: float = 0) -> str:
+        env_overrides = {**ANTIGRAVITY_CHILD_ENV, **self.env} if self.name == "agy" else self.env
         completed = subprocess.run(
             self.command(*args),
             cwd=self.cwd,
-            env=child_environment(self.env),
+            env=child_environment(env_overrides),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

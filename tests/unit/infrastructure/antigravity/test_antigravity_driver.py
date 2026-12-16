@@ -190,7 +190,15 @@ def test_create_session_injects_mcp_env_system_prompt_mode_and_model(tmp_path: P
         assert not alloc_rpc.is_alive
         assert worker_rpc.is_alive
         assert "--sandbox" in worker_rpc.command
-        assert alloc_rpc.env == worker_rpc.env == {"HTTPS_PROXY": proxy, "https_proxy": proxy}
+        assert (
+            alloc_rpc.env
+            == worker_rpc.env
+            == {
+                "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+                "HTTPS_PROXY": proxy,
+                "https_proxy": proxy,
+            }
+        )
 
         resume_calls = [params for method, params in worker_rpc.calls if method == "session/resume"]
         assert len(resume_calls) == 1
