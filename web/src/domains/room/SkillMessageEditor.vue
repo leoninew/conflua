@@ -32,6 +32,7 @@
     type MemberMentionRange,
   } from "@/domains/room/composerMemberMention";
   import { composerQueryAt, type ComposerQuery } from "@/domains/room/composerQuery";
+  import { prepareHardBreakVerticalNavigation } from "@/domains/room/editorVerticalNavigation";
   import { createImageUploads } from "@/domains/room/messageImageUploads";
   import { formatSkillReference } from "@/domains/room/inlineSkills";
   import {
@@ -347,6 +348,7 @@
           }
           return true;
         }
+        prepareHardBreakVerticalNavigation(view, event);
         return false;
       },
       handlePaste(view, event) {
