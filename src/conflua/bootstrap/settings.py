@@ -69,6 +69,7 @@ class DatabaseSettings(BaseModel):
     url: SecretStr = Field(
         default_factory=lambda: SecretStr("sqlite+pysqlite:///./data/conflua.db")
     )
+    auto_migrate: bool = True
     connect_timeout: int = Field(default=5, ge=1, le=300)
     pool_recycle_seconds: int = Field(default=1800, ge=60, le=86400)
     sqlite_busy_timeout_ms: int = Field(default=30000, ge=1000, le=300000)

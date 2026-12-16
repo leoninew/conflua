@@ -20,6 +20,7 @@ static:
 # Database and local storage
 database:
   url: sqlite+pysqlite:///./data/conflua.db
+  auto_migrate: true
   connect_timeout: 5
   pool_recycle_seconds: 1800
   sqlite_busy_timeout_ms: 30000

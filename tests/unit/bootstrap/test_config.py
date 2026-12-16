@@ -6,7 +6,7 @@ from pytest import MonkeyPatch
 
 from conflua.application.config import DispatchConfig
 from conflua.bootstrap.config import load_settings
-from conflua.bootstrap.settings import DispatchSettings
+from conflua.bootstrap.settings import DatabaseSettings, DispatchSettings
 
 CONFIG_FILE = Path(__file__).parents[3] / "config" / "conflua.yaml"
 
@@ -58,6 +58,27 @@ def test_default_config_declares_data_directory(tmp_path: Path, monkeypatch: Mon
     monkeypatch.delenv("CONFLUA_DATA__DIRECTORY")
 
     assert load_settings(tmp_path, default_config=CONFIG_FILE).data.directory == Path("data")
+
+
+def test_database_auto_migrate_defaults_and_environment_override(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CONFLUA_DATABASE__AUTO_MIGRATE", raising=False)
+    assert DatabaseSettings().auto_migrate is True
+    assert load_settings(tmp_path, default_config=CONFIG_FILE).database.auto_migrate is True
+
+    monkeypatch.setenv("CONFLUA_DATABASE__AUTO_MIGRATE", "false")
+    load_settings.cache_clear()
+    assert load_settings(tmp_path, default_config=CONFIG_FILE).database.auto_migrate is False
+
+    monkeypatch.setenv("CONFLUA_DATABASE__AUTO_MIGRATE", "true")
+    load_settings.cache_clear()
+    assert load_settings(tmp_path, default_config=CONFIG_FILE).database.auto_migrate is True
+
+    monkeypatch.setenv("CONFLUA_DATABASE__AUTO_MIGRATE", "not-a-bool")
+    load_settings.cache_clear()
+    with pytest.raises(ValueError, match="database.auto_migrate"):
+        load_settings(tmp_path, default_config=CONFIG_FILE)
 
 
 @pytest.mark.parametrize(

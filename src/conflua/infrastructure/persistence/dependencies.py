@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 from typing import cast
 
@@ -32,6 +33,9 @@ __all__ = [
 ]
 
 
+logger = logging.getLogger(__name__)
+
+
 def _resolve_sqlite_target(url: URL) -> tuple[Path, URL] | None:
     if not url.database or url.database == ":memory:":
         return None
@@ -59,6 +63,7 @@ def create_database(
 def open_database_from_url(
     url: URL,
     *,
+    auto_migrate: bool = True,
     sqlite_busy_timeout_ms: int = 30000,
     postgresql_lock_timeout_seconds: int = 30,
     connect_timeout: int = 10,
@@ -69,9 +74,20 @@ def open_database_from_url(
         target = _resolve_sqlite_target(url)
         if target is not None:
             db_path, resolved_url = target
-            return create_database(
+            if auto_migrate:
+                logger.info("Database migration started backend=%s", backend)
+                database = create_database(
+                    db_path,
+                    url=resolved_url,
+                    sqlite_busy_timeout_ms=sqlite_busy_timeout_ms,
+                    postgresql_lock_timeout_seconds=postgresql_lock_timeout_seconds,
+                )
+                logger.info("Database migration completed backend=%s", backend)
+                return database
+            return Database(
                 db_path,
                 url=resolved_url,
+                schema_check=check_database_revision,
                 sqlite_busy_timeout_ms=sqlite_busy_timeout_ms,
                 postgresql_lock_timeout_seconds=postgresql_lock_timeout_seconds,
             )
@@ -91,6 +107,18 @@ def open_database_from_url(
         if backend == "postgresql"
         else create_engine(url, hide_parameters=True)
     )
+    if auto_migrate and backend == "postgresql":
+        try:
+            logger.info("Database migration started backend=%s", backend)
+            with engine.connect() as connection:
+                run_postgresql_migrations(
+                    connection,
+                    lock_timeout_seconds=postgresql_lock_timeout_seconds,
+                )
+            logger.info("Database migration completed backend=%s", backend)
+        except BaseException:
+            engine.dispose()
+            raise
     return Database(
         engine=engine,
         schema_check=check_database_revision,
@@ -102,6 +130,7 @@ def migrate_database_from_url(
     url: URL,
     *,
     sqlite_busy_timeout_ms: int = 30000,
+    postgresql_lock_timeout_seconds: int = 30,
     connect_timeout: int = 10,
     pool_recycle_seconds: int = 1800,
 ) -> None:
@@ -131,7 +160,10 @@ def migrate_database_from_url(
     )
     try:
         with engine.connect() as connection:
-            run_postgresql_migrations(connection)
+            run_postgresql_migrations(
+                connection,
+                lock_timeout_seconds=postgresql_lock_timeout_seconds,
+            )
     finally:
         engine.dispose()
 

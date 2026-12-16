@@ -25,14 +25,20 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     connection = context.config.attributes.get("connection")
     if connection is None:
-        raise RuntimeError("Run `python -m conflua.migrate` with PostgreSQL settings")
+        raise RuntimeError(
+            "Run `conflua migrate` or `python -m conflua.migrate` with PostgreSQL settings"
+        )
+    raw_lock_timeout = context.config.attributes.get("postgresql_lock_timeout_seconds")
     context.configure(
         connection=connection,
         version_table_schema=POSTGRESQL_SCHEMA,
         transactional_ddl=True,
     )
     with context.begin_transaction():
-        acquire_postgresql_write_lock(connection)
+        if isinstance(raw_lock_timeout, int) and not isinstance(raw_lock_timeout, bool):
+            acquire_postgresql_write_lock(connection, lock_timeout_seconds=raw_lock_timeout)
+        else:
+            acquire_postgresql_write_lock(connection)
         check_database_revision(connection, for_migration=True)
         context.run_migrations()
 

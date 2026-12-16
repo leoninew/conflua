@@ -283,6 +283,44 @@ def test_postgresql_env_locks_before_checking_and_migrating(
     assert order.mock_calls[2] == call.check(connection, for_migration=True)
 
 
+def test_postgresql_env_forwards_custom_lock_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order = Mock()
+    connection = order.connection
+    context = _alembic_context(
+        offline=False,
+        attributes={"connection": connection, "postgresql_lock_timeout_seconds": 15},
+    )
+    context.run_migrations = order.run_migrations
+    monkeypatch.setattr(alembic, "context", context)
+    monkeypatch.setattr(migrations, "check_database_revision", order.check)
+
+    runpy.run_path(str(POSTGRESQL_ENV))
+
+    assert order.mock_calls[0] == call.connection.exec_driver_sql("SET LOCAL lock_timeout = '15s'")
+    assert order.mock_calls[2] == call.check(connection, for_migration=True)
+
+
+def test_run_postgresql_migrations_sets_lock_timeout_attribute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upgrade = Mock()
+    monkeypatch.setattr(alembic.command, "upgrade", upgrade)
+    connection = MagicMock()
+
+    migrations.run_postgresql_migrations(
+        connection,
+        revision="postgresql_task_timing_20261203",
+        lock_timeout_seconds=12,
+    )
+
+    config, revision = upgrade.call_args.args
+    assert revision == "postgresql_task_timing_20261203"
+    assert config.attributes["connection"] is connection
+    assert config.attributes["postgresql_lock_timeout_seconds"] == 12
+
+
 def test_postgresql_env_offline_renders_lock_without_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

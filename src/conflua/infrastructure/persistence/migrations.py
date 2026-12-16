@@ -62,7 +62,9 @@ def check_database_revision(connection: Connection, *, for_migration: bool = Fal
     if not objects:
         if for_migration:
             return
-        raise RuntimeError("Room database is not migrated; run `python -m conflua.migrate`")
+        raise RuntimeError(
+            "Room database is not migrated; run `conflua migrate` or `python -m conflua.migrate`"
+        )
     if "alembic_version" in objects:
         version = table("alembic_version", column("version_num", Text), schema=schema)
         revisions = list(connection.scalars(select(version.c.version_num)))
@@ -131,7 +133,14 @@ def run_migrations(
     command.upgrade(config, revision)
 
 
-def run_postgresql_migrations(connection: Connection, *, resources: Path | None = None) -> None:
+def run_postgresql_migrations(
+    connection: Connection,
+    *,
+    resources: Path | None = None,
+    revision: str = "head",
+    lock_timeout_seconds: int = 30,
+) -> None:
     config = _configuration("postgresql", resources=resources)
     config.attributes["connection"] = connection
-    command.upgrade(config, "head")
+    config.attributes["postgresql_lock_timeout_seconds"] = lock_timeout_seconds
+    command.upgrade(config, revision)

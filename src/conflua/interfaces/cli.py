@@ -19,6 +19,7 @@ from conflua.interfaces.cmds.image import image_commands
 from conflua.interfaces.cmds.mcp import mcp_server
 from conflua.interfaces.cmds.member import member_commands
 from conflua.interfaces.cmds.message import message_commands
+from conflua.interfaces.cmds.migrate import migrate_command
 from conflua.interfaces.cmds.preferences import preferences_commands
 from conflua.interfaces.cmds.queue import queue_commands
 from conflua.interfaces.cmds.room import room_commands
@@ -92,6 +93,7 @@ def _resolve_base_url(base_url: str | None) -> str:
         codex_commands,
         agy_commands,
         worktree_commands,
+        migrate_command,
         room_commands,
         channel_commands,
         member_commands,
@@ -159,7 +161,7 @@ def cli(
         opener=cast(RequestOpener | None, context.obj),
         session_id=session_id,
         channel_id=channel_id,
-        validate_url=context.invoked_subcommand not in {"codex", "agy", "worktree"},
+        validate_url=context.invoked_subcommand not in {"codex", "agy", "worktree", "migrate"},
     )
 
 

@@ -2,6 +2,14 @@
 
 使用 SQL-first Alembic，配置入口为仓库根目录的 `alembic.ini`。
 
+## 启动自动迁移与手工入口
+
+- **启动自动迁移（默认开启）**：`config/conflua.yaml` 中 `database.auto_migrate` 默认为 `true`。无论是 SQLite 还是 PostgreSQL，服务或桌面端启动时都会自动将空库或受支持的旧 revision 升级到当前 head，并在迁移完成后复核 revision。PostgreSQL 自动迁移在事务级写锁 `pg_advisory_xact_lock` 与 `database.postgresql_lock_timeout_seconds` 约束下执行，幂等且防并发。
+- **关闭自动迁移（运维分离模式）**：若需要将迁移账号与运行账号分离，或在上线前手工管控 schema 变更，可设置环境变量 `CONFLUA_DATABASE__AUTO_MIGRATE=false`（或配置 `database.auto_migrate: false`）。关闭后，服务和桌面端启动不再执行迁移，仅校验 revision；遇到空库、缺库或低版本库时会拒绝启动且不修改库结构。
+- **手工迁移 CLI 入口**：
+  - `conflua migrate`（支持 `-o json` / `text`，仅输出后端与状态，不泄露凭据）：同时兼容桌面端打包制品与开发态。Windows 桌面包可使用 `conflua.com migrate` 或 `_internal\conflua-cli.exe migrate`（macOS 使用 `Conflua.app/Contents/MacOS/conflua migrate`），冻结态自动读取 `~/.conflua/.env` 与打包内 `resources/config/conflua.yaml`；开发态可设置 `CONFLUA_PROFILE` 选择对应 `.env.<profile>`。
+  - `python -m conflua.migrate`（仓库内可用 `make migrate`）：源码与容器镜像入口，沿用当前工作目录的 `config/conflua.yaml` 与 `.env.<profile>`。
+
 ## SQLite 初始化或升级
 
 在仓库根目录运行，默认使用 `dev`，可追加 `profile=<名称>` 覆盖。目标数据库取自对应环境的 `database.url`：
@@ -15,18 +23,20 @@ PowerShell 等价命令：
 ```powershell
 $env:CONFLUA_PROFILE = 'dev'
 uv run --locked python -m conflua.migrate
+# 或使用 CLI 入口：
+conflua migrate
 ```
 
-默认数据库为 `sqlite+pysqlite:///./data/conflua.db`（对应工作目录下的 `data/conflua.db`）。服务启动和显式迁移都可将空库，以及处于 `relax_session_runtime_20261129`、`sqlite_channel_tasks_20261202` 或 `sqlite_task_timing_20261203` 的数据库升级到 `sqlite_channel_base_branch_20261215`。升级前备份。不要用 `alembic stamp` 绕过版本检查。
+默认数据库为 `sqlite+pysqlite:///./data/conflua.db`（对应工作目录下的 `data/conflua.db`）。开启 `database.auto_migrate` 时的启动流程和显式迁移都可将空库，以及处于 `relax_session_runtime_20261129`、`sqlite_channel_tasks_20261202` 或 `sqlite_task_timing_20261203` 的数据库升级到 `sqlite_channel_base_branch_20261215`。升级前备份。不要用 `alembic stamp` 绕过版本检查。
 
 ## PostgreSQL 服务端
 
-单个 Conflua 服务进程使用一个专用 PostgreSQL 库的 `public` schema。要求 PostgreSQL 16 及以上版本，已在 PostgreSQL 16.14 和 18.6 验证。桌面版默认使用 SQLite。首次部署使用空库，`public` 的空库检查会忽略扩展所属对象，例如 `pg_stat_statements` 扩展创建的视图。切换配置会连接新的数据集，已有 SQLite 数据的搬迁需要单独安排。服务会在输入校验时拦截消息正文、实体名称、描述及检索词中的 `NUL`（`\x00`）字节并返回 HTTP `422`。数据库写入锁等待超时时返回 HTTP `503`，错误码为 `database_busy`。
+单个 Conflua 服务进程使用一个专用 PostgreSQL 库的 `public` schema。要求 PostgreSQL 16 及以上版本，已在 PostgreSQL 16.14 和 18.6 验证。桌面版默认使用 SQLite，也可通过 `~/.conflua/.env` 配置 PostgreSQL DSN。首次部署使用空库，`public` 的空库检查会忽略扩展所属对象，例如 `pg_stat_statements` 扩展创建的视图。切换配置会连接新的数据集，已有 SQLite 数据的搬迁需要单独安排。服务会在输入校验时拦截消息正文、实体名称、描述及检索词中的 `NUL`（`\x00`）字节并返回 HTTP `422`。数据库写入锁等待超时时返回 HTTP `503`，错误码为 `database_busy`。
 
-1. 创建专用库。迁移账号需要连接数据库、在 `public` 中创建并管理表、约束、索引及序列。运行账号需要连接数据库、使用 `public`、读取 `alembic_version`、读写业务表并使用序列。迁移和运行可以使用不同账号。
+1. 创建专用库。迁移账号需要连接数据库、在 `public` 中创建并管理表、约束、索引及序列。运行账号需要连接数据库、使用 `public`、读取 `alembic_version`、读写业务表并使用序列。迁移和运行可以使用不同账号；若采用分离账号，请在运行环境设置 `CONFLUA_DATABASE__AUTO_MIGRATE=false`。
 2. 通过部署环境的机密配置传入 `CONFLUA_DATABASE__URL`，使用带驱动前缀和数据库名的完整 SQLAlchemy URL（`postgresql+psycopg://user:password@host:5432/dbname`），按部署需要设置 `sslmode`。默认使用 PostgreSQL 直连。经过 PgBouncer 等连接池时，确认池能够接收并应用连接启动参数 `options`，其中包含 `-c search_path=public`。PgBouncer 事务模式下若无法保留这一设置，请使用直连。设置 `CONFLUA_DATA__DIRECTORY` 为服务进程可写的持久目录，默认使用当前工作目录的 `data/`。
-3. 从仓库根目录运行 `uv run --locked --extra postgres python -m conflua.migrate`。可重复执行。运行 `uv run --locked --extra postgres python -m conflua.server` 启动。服务在启动后台任务前检查 revision。遇到未知 revision 时，核对目标库、服务版本和备份，再决定升级或恢复。
-4. `Dockerfile` 和 `Dockerfile.cn` 的镜像都带驱动和迁移资源。先用相同的网络、环境变量和卷执行镜像命令 `python -m conflua.migrate`，再以默认命令启动服务。将本地数据持久卷挂至 `/app/data` 并允许容器用户 UID `10001` 写入。房间工作区和 Agent CLI、登录凭据及运行时连接仍需在服务进程内可用。
+3. 默认情况下（`database.auto_migrate=true`），直接运行 `uv run --locked --extra postgres python -m conflua.server` 或启动桌面端即会自动升级并复核 revision。若关闭自动迁移，先使用迁移账号运行 `uv run --locked --extra postgres python -m conflua.migrate`（或 `conflua migrate`，可重复执行），再启动服务。遇到未知 revision 时，核对目标库、服务版本和备份，再决定升级或恢复。
+4. `Dockerfile` 和 `Dockerfile.cn` 的镜像都带驱动和迁移资源。账号分离或需独立发布步骤时，可先设置 `CONFLUA_DATABASE__AUTO_MIGRATE=false` 并用相同的网络、环境变量和卷执行镜像命令 `python -m conflua.migrate`，再以默认命令启动服务。将本地数据持久卷挂至 `/app/data` 并允许容器用户 UID `10001` 写入。房间工作区和 Agent CLI、登录凭据及运行时连接仍需在服务进程内可用。
 
 ### 配套备份与恢复
 

@@ -14,6 +14,7 @@ from conflua import desktop
         (False, "win32", [], None, False),
         (True, "win32", [], None, False),
         (True, "win32", ["mcp"], ["mcp"], True),
+        (True, "win32", ["migrate"], ["migrate"], True),
         (True, "darwin", [], None, False),
         (True, "darwin", ["-psn_0_123"], None, False),
         (True, "darwin", ["-psn_0_123", "--help"], ["--help"], False),

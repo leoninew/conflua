@@ -63,15 +63,20 @@ def test_app_settings_follow_profile_in_dev_and_use_user_env_when_frozen(
     )
     user_root = tmp_path / "user"
     user_root.mkdir()
-    (user_root / ".env").write_text("CONFLUA_SERVER__PORT=19282\n", encoding="utf-8")
+    (user_root / ".env").write_text(
+        "CONFLUA_SERVER__PORT=19282\nCONFLUA_DATABASE__AUTO_MIGRATE=false\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("CONFLUA_PROFILE", "dev")
     monkeypatch.delenv("CONFLUA_DATABASE__URL", raising=False)
+    monkeypatch.delenv("CONFLUA_DATABASE__AUTO_MIGRATE", raising=False)
     monkeypatch.delenv("CONFLUA_DATA__DIRECTORY", raising=False)
     monkeypatch.delenv("CONFLUA_REMOTE_ACCESS__VISIBLE", raising=False)
 
     dev_settings = paths.load_app_settings(user_root=user_root, resources=resources)
     assert dev_settings.profile == "dev"
     assert dev_settings.server.port == 19181
+    assert dev_settings.database.auto_migrate is True
     assert dev_settings.remote_access.visible is True
     assert dev_settings.data.directory == (resources / "dev-data").resolve()
 
@@ -79,6 +84,7 @@ def test_app_settings_follow_profile_in_dev_and_use_user_env_when_frozen(
     frozen_settings = paths.load_app_settings(user_root=user_root, resources=resources)
     assert frozen_settings.profile == "app"
     assert frozen_settings.server.port == 19282
+    assert frozen_settings.database.auto_migrate is False
     assert frozen_settings.remote_access.visible is False
     assert frozen_settings.data.directory == (user_root / "data").resolve()
 

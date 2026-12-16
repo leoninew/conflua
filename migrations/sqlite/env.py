@@ -18,7 +18,9 @@ def database_url() -> str:
         return configured
     url = load_settings().database.sqlalchemy_url()
     if url.get_backend_name() != "sqlite":
-        raise RuntimeError("Run `python -m conflua.migrate` with PostgreSQL settings")
+        raise RuntimeError(
+            "Run `conflua migrate` or `python -m conflua.migrate` with PostgreSQL settings"
+        )
     if url.database and url.database != ":memory:":
         url = url.set(database=Path(url.database).expanduser().resolve().as_posix())
     return url.render_as_string(hide_password=False)
