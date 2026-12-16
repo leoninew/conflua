@@ -221,6 +221,28 @@ def test_observation_checkpoints_only_signal_resource_changes(session: Session) 
     assert observe(299) == (False, False)
     assert observe(304, presence="busy") == (False, False)
 
+    archived_at = NOW + timedelta(seconds=310)
+    assert members.save_observation(
+        "room",
+        "archive",
+        "archived-worker",
+        "archived-worker",
+        "offline",
+        "共享 Codex 会话离线",
+        archived_at,
+        None,
+        refresh_cutoff=archived_at - timedelta(seconds=30),
+        activity_source="codex",
+    ) == (True, True)
+    archived_member = members.get_member("room", "archive", "archived-worker")
+    archived_session = next(
+        row for row in members.list_sessions("room", "archive") if row.id == "archived-worker"
+    )
+    assert archived_member is not None
+    assert archived_member.presence == "offline"
+    assert archived_member.activity == "共享 Codex 会话离线"
+    assert archived_session.presence == "offline"
+
 
 def test_message_heads_windows_and_updates_are_scoped(session: Session) -> None:
     rows = (

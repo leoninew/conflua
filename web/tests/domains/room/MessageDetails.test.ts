@@ -5,6 +5,7 @@ import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
 import type { Channel } from "@/services/channelApi";
+import type { Member } from "@/services/roomApi";
 
 type CapturedMenuItem = {
   label: string;
@@ -188,5 +189,52 @@ describe("MessageDetails channel worktree metadata", () => {
     expect(html).not.toContain("工作目录");
     expect(html).not.toContain("分支");
     expect(html).not.toContain("基准分支");
+  });
+});
+
+describe("MessageDetails member presence visibility", () => {
+  const agentMember: Member = {
+    id: "m-arch",
+    kind: "agent",
+    sessionId: "session-arch",
+    groupId: null,
+    name: "架构",
+    initials: "架构",
+    presence: "available",
+    activity: "Antigravity 会话空闲",
+    activitySource: "antigravity",
+    observedAt: null,
+    deletedAt: null,
+  };
+
+  async function renderMemberDetails(readonly: boolean): Promise<string> {
+    const app = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          readonly,
+          roomId: "room-1",
+          channelId: "ch-1",
+          member: agentMember,
+          members: [agentMember],
+          sessions: [],
+        }),
+    });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+    return renderToString(app);
+  }
+
+  it("shows live member presence in active channels", async () => {
+    const html = await renderMemberDetails(false);
+    expect(html).toContain("detail-presence");
+    expect(html).toContain("状态");
+    expect(html).toContain("空闲");
+  });
+
+  it("hides member presence in archived readonly channels", async () => {
+    const html = await renderMemberDetails(true);
+    expect(html).toContain("架构");
+    expect(html).not.toContain("detail-presence");
+    expect(html).not.toContain("空闲");
   });
 });

@@ -38,6 +38,7 @@
   const props = defineProps<{
     roomId: string;
     channelId?: string;
+    readonly?: boolean;
     member: Member;
     runtime?: AgentRuntime;
     sessionName?: string;
@@ -84,7 +85,9 @@
     }
     return effort.state === "loading" ? t("common.loading") : t("models.unknown");
   });
-  const statusHint = computed(() => resolveMemberStatusHint(props.member, t));
+  const statusHint = computed(() =>
+    props.readonly ? undefined : resolveMemberStatusHint(props.member, t),
+  );
   const fields = computed(() => [
     { label: t("setup.agentRuntime"), value: runtimeText.value },
     {

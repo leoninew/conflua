@@ -267,7 +267,9 @@ class MemberSessionService:
         session_ids: Sequence[str] | Iterable[str],
         *,
         member_ids: Mapping[str, str] | None = None,
+        record_offline: bool = False,
     ) -> dict[str, SessionCloseFailure]:
+        closed: dict[str, datetime] = {}
         failures: dict[str, SessionCloseFailure] = {}
         for session_id in dict.fromkeys(session_ids):
             member_id = member_ids.get(session_id, "") if member_ids else ""
@@ -277,7 +279,57 @@ class MemberSessionService:
                 continue
             except (SessionCloseRejectedError, SessionCloseUnknownError) as exc:
                 failures[session_id] = exc
+            else:
+                closed[session_id] = datetime.now(UTC)
+        if record_offline and closed and self.channel_id is not None:
+            self._record_closed_sessions_offline(room_id, self.channel_id, closed)
         return failures
+
+    def _record_closed_sessions_offline(
+        self,
+        room_id: str,
+        channel_id: str,
+        closed: Mapping[str, datetime],
+    ) -> None:
+        closed_by_canonical = {
+            canonical_session_id(session_id): observed_at
+            for session_id, observed_at in closed.items()
+        }
+        with self.scope.write() as repos:
+            matched: list[tuple[str, str, str, datetime]] = []
+            for member in repos.members.list_members(room_id, channel_id):
+                if member.kind != "agent" or not member.session_id:
+                    continue
+                observed_at = closed_by_canonical.get(canonical_session_id(member.session_id))
+                if observed_at is not None:
+                    matched.append(
+                        (member.id, member.session_id, member.activity_source, observed_at)
+                    )
+            if not matched:
+                return
+            runtimes = repos.members.session_runtimes(
+                [session_id for _, session_id, _, _ in matched]
+            )
+            for member_id, session_id, fallback_runtime, observed_at in matched:
+                runtime_key, activity = offline_session_activity(
+                    runtimes.get(session_id) or fallback_runtime
+                )
+                save_observation_and_emit(
+                    repos,
+                    room_id=room_id,
+                    channel_id=channel_id,
+                    member_id=member_id,
+                    session_id=session_id,
+                    presence="offline",
+                    activity=activity,
+                    observed_at=observed_at,
+                    session_name=None,
+                    session_model=None,
+                    refresh_cutoff=observation_cutoff(
+                        observed_at, checkpoint=self._observation_checkpoint
+                    ),
+                    activity_source=runtime_key,
+                )
 
     def _close_after_removal(self, room_id: str, member_id: str, session_id: str) -> ClosedSession:
         try:

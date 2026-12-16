@@ -374,9 +374,10 @@ class MemberService:
         session_ids: Sequence[str] | Iterable[str],
         *,
         member_ids: Mapping[str, str] | None = None,
+        record_offline: bool = False,
     ) -> dict[str, SessionCloseFailure]:
         return self._sessions.close_unreferenced_sessions(
-            room_id, session_ids, member_ids=member_ids
+            room_id, session_ids, member_ids=member_ids, record_offline=record_offline
         )
 
     def interrupt(self, room_id: str, member_id: str) -> MemberInterruptResult:

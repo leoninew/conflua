@@ -306,6 +306,11 @@ def test_channel_archive_closes_only_unreferenced_sessions_outside_lock_and_tx(
             activity="",
         ),
     ]
+    repositories.members.session_runtimes.return_value = {
+        only_api_session: "antigravity",
+        expired_session: "codex",
+    }
+    repositories.members.save_observation.return_value = (True, True)
     closed: list[str] = []
 
     def close_session(session_id: str) -> ClosedSession:
@@ -332,6 +337,29 @@ def test_channel_archive_closes_only_unreferenced_sessions_outside_lock_and_tx(
     operation_guard.session.assert_any_call(only_api_session)
     operation_guard.session.assert_any_call(shared_session)
     operation_guard.session.assert_any_call(expired_session)
+    assert [
+        (
+            call.args[1],
+            call.args[2],
+            call.args[3],
+            call.args[4],
+            call.kwargs["activity_source"],
+        )
+        for call in repositories.members.save_observation.call_args_list
+    ] == [
+        ("channel-api", "m-only-1", only_api_session, "offline", "antigravity"),
+        ("channel-api", "m-only-2", only_api_session, "offline", "antigravity"),
+        ("channel-api", "m-missing", expired_session, "offline", "codex"),
+    ]
+    repositories.events.append.assert_any_call(
+        room_state.room.id, "channel-api", "member", "m-only-1"
+    )
+    repositories.events.append.assert_any_call(
+        room_state.room.id, "channel-api", "member", "m-only-2"
+    )
+    repositories.events.append.assert_any_call(
+        room_state.room.id, "channel-api", "member", "m-missing"
+    )
 
 
 def test_channel_archive_skips_closing_sessions_when_disabled_or_already_archived(
@@ -365,6 +393,7 @@ def test_channel_archive_skips_closing_sessions_when_disabled_or_already_archive
     )
     assert result.status == "archived"
     session_driver.close_session.assert_not_called()
+    repositories.members.save_observation.assert_not_called()
 
     archived_channel = Channel(
         id="channel-api",
@@ -389,6 +418,7 @@ def test_channel_archive_skips_closing_sessions_when_disabled_or_already_archive
     assert repeated == archived_channel
     repositories.channels.save.assert_not_called()
     session_driver.close_session.assert_not_called()
+    repositories.members.save_observation.assert_not_called()
 
 
 def test_channel_archive_raises_partial_error_when_session_close_fails(
@@ -398,12 +428,23 @@ def test_channel_archive_raises_partial_error_when_session_close_fails(
     operation_guard: MagicMock,
     tmp_path: Path,
 ) -> None:
+    closed_session = "0194f1c1-3333-7000-8000-000000000003"
     rejected_session = "0194f1c1-4444-7000-8000-000000000004"
     unknown_session = "0194f1c1-5555-7000-8000-000000000005"
     git_driver = Mock(spec=WorktreeDriver)
     session_driver = Mock(spec=SessionDriver)
     repositories.members.list_members.side_effect = None
     repositories.members.list_members.return_value = [
+        Member(
+            id="m-0",
+            kind="agent",
+            session_id=closed_session,
+            name="Worker 0",
+            initials="W0",
+            presence="available",
+            activity="",
+            activity_source="antigravity",
+        ),
         Member(
             id="m-1",
             kind="agent",
@@ -423,8 +464,11 @@ def test_channel_archive_raises_partial_error_when_session_close_fails(
             activity="",
         ),
     ]
+    repositories.members.session_runtimes.return_value = {closed_session: "antigravity"}
 
     def close_session(session_id: str) -> ClosedSession:
+        if session_id == closed_session:
+            return ClosedSession(session_id=session_id, status="closed")
         if session_id == rejected_session:
             raise SessionCloseRejectedError("rejected", session_id=session_id)
         raise SessionCloseUnknownError("unknown", session_id=session_id)
@@ -446,6 +490,10 @@ def test_channel_archive_raises_partial_error_when_session_close_fails(
     assert isinstance(caught.value.failures[rejected_session], SessionCloseRejectedError)
     assert isinstance(caught.value.failures[unknown_session], SessionCloseUnknownError)
     repositories.channels.save.assert_called_once_with(caught.value.channel)
+    assert [
+        (call.args[1], call.args[2], call.args[3], call.args[4], call.kwargs["activity_source"])
+        for call in repositories.members.save_observation.call_args_list
+    ] == [("channel-api", "m-0", closed_session, "offline", "antigravity")]
 
 
 def test_channel_list_routes_status_filter_to_repository(

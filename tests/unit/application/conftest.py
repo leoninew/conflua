@@ -163,6 +163,7 @@ def repositories(room_state: RoomState) -> Mock:
     ]
     members.save_members.side_effect = save_members
     members.save_sessions.side_effect = save_sessions
+    members.session_runtimes.return_value = {}
     members.save_observation.return_value = (False, False)
 
     groups = Mock(spec=GroupRepository)

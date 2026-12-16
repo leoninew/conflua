@@ -287,7 +287,7 @@
                 @select="$emit('selectMember', $event)"
               />
             </dd>
-            <template v-if="member.kind === 'agent'">
+            <template v-if="!readonly && member.kind === 'agent'">
               <dt>{{ t("queue.status") }}</dt>
               <dd>
                 <span

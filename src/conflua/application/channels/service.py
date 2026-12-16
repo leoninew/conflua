@@ -602,7 +602,12 @@ class ChannelService(ChannelQueries):
                 repos.channels.save(archived)
                 self._record_directory_event(repos, room_id, channel_id)
         failures = self._close_unreferenced_channel_sessions(
-            room_id, channel_id, session_ids, close_session=close_session, driver=driver
+            room_id,
+            channel_id,
+            session_ids,
+            close_session=close_session,
+            driver=driver,
+            record_offline=True,
         )
         if failures:
             raise ChannelArchivePartialError(archived, failures)
@@ -628,8 +633,11 @@ class ChannelService(ChannelQueries):
         *,
         close_session: bool,
         driver: SessionDriver | None,
+        record_offline: bool = False,
     ) -> dict[str, SessionCloseFailure]:
         if not (close_session and session_ids and driver is not None):
             return {}
         members = MemberService(self.scope, self.guard, driver, channel_id=channel_id)
-        return members.close_unreferenced_sessions(room_id, session_ids)
+        return members.close_unreferenced_sessions(
+            room_id, session_ids, record_offline=record_offline
+        )

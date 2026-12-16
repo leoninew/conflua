@@ -215,6 +215,7 @@
                       v-if="open && !draggingKey && !openMenuKey"
                       :room-id="snapshot.room.id"
                       :channel-id="readonly ? undefined : channelId"
+                      :readonly="readonly"
                       :member="item.value.member"
                       :runtime="
                         memberSessionRuntime(item.value.member, snapshot.members, snapshot.sessions)
@@ -229,7 +230,10 @@
                     />
                   </TooltipRoot>
                 </span>
-                <span v-if="item.value.member.kind === 'agent'" class="sidebar-member-controls">
+                <span
+                  v-if="!readonly && item.value.member.kind === 'agent'"
+                  class="sidebar-member-controls"
+                >
                   <span
                     class="sidebar-item-meta sidebar-member-status"
                     :data-presence="memberStatus(item.value.member).presence"
@@ -242,7 +246,6 @@
                     {{ t(memberStatus(item.value.member).labelKey) }}
                   </span>
                   <DropdownMenuRoot
-                    v-if="!readonly"
                     :modal="false"
                     :open="openMenuKey === item._id"
                     @update:open="setRowMenuOpen(item._id, $event)"
