@@ -586,3 +586,45 @@ def test_unhosted_antigravity_sessions_report_offline_and_resume_explicitly(tmp_
         assert len(launched) == worker_count_after_first
     finally:
         adapter.close()
+
+
+def test_close_session_on_removal_skips_acp_spawn_when_offline_and_closes_live_worker(
+    tmp_path: Path,
+) -> None:
+    launched: list[ScriptedAcpRpc] = []
+    offline_id = "66666666-6666-6666-6666-666666666666"
+    rows: list[dict[str, Any]] = [
+        {"sessionId": offline_id, "title": "Offline Chat", "cwd": str(tmp_path)}
+    ]
+
+    def factory(command: Sequence[str], timeout: float, **kwargs: Any) -> ScriptedAcpRpc:
+        client = ScriptedAcpRpc(command, timeout, sessions_list=rows, **kwargs)
+        launched.append(client)
+        return client
+
+    adapter = AntigravityRuntimeAdapter(
+        ["agy"],
+        10.0,
+        conflua_url="http://127.0.0.1:9081",
+        rpc_factory=factory,  # type: ignore[arg-type]
+    )
+    try:
+        # Warm summary cache first.
+        assert adapter.find_session(offline_id) is not None
+        assert len(launched) == 1
+
+        # Removal close on an offline session spawns zero ACP subprocesses and keeps cache warm.
+        closed = adapter.close_session_on_removal(offline_id)
+        assert closed.session_id == offline_id and closed.status == "closed"
+        assert len(launched) == 1
+        assert adapter.find_session(offline_id) is not None
+        assert len(launched) == 1
+
+        # Removal close on a live worker closes the worker process.
+        adapter.resume_session(offline_id, cwd=str(tmp_path))
+        live_rpc = launched[-1]
+        assert live_rpc.is_alive
+        assert adapter.close_session_on_removal(offline_id).status == "closed"
+        assert not live_rpc.is_alive
+    finally:
+        adapter.close()

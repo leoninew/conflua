@@ -223,9 +223,11 @@
         {{ t("forms.removeConfirm", { kind, name: target?.node.name ?? "" }) }}
       </p>
       <p v-else role="status">{{ t("notice.memberDeleted") }}</p>
-      <p v-if="checking" role="status">{{ t("common.loading") }}</p>
-      <p v-if="checkError" class="field-error" role="alert">{{ translateMessage(checkError) }}</p>
-      <div v-if="blockingBindings.length" class="text-sm">
+      <p v-if="closeSession && checking" role="status">{{ t("common.loading") }}</p>
+      <p v-if="closeSession && checkError" class="field-error" role="alert">
+        {{ translateMessage(checkError) }}
+      </p>
+      <div v-if="(memberDeleted || closeSession) && blockingBindings.length" class="text-sm">
         <p>{{ t("forms.sessionBindings") }}</p>
         <ul class="grid max-h-32 gap-1 overflow-y-auto break-all">
           <li
@@ -314,6 +316,7 @@
     buildDeleteOptions,
     canRemoveWorktreeFromPreview,
     defaultBranchDeleteState,
+    defaultCloseSessionState,
     isDeleteConfirmBlocked,
     isDeleteDialogLocked,
     resolveChannelDeleteDetailKey,
@@ -365,6 +368,7 @@
   const checking = ref(false);
   const checkError = ref<MessageDescriptor>();
   const previewBindings = ref<SessionBinding[]>([]);
+  const previewBindingsSessionId = ref<string | null>(null);
   const worktreePreview = ref<WorktreeRemovalPreview>();
   const worktreePreviewLoading = ref(false);
   const worktreePreviewError = ref<MessageDescriptor>();
@@ -419,40 +423,24 @@
   watch(
     () => props.target,
     async (target, _previous, onCleanup) => {
-      const id = sessionId.value;
       const worktreeChannelId =
         target?.kind === "channel" && target.node.workspaceKind === "worktree"
           ? target.node.id
           : null;
       const controller = new AbortController();
       onCleanup(() => controller.abort());
-      closeSession.value = true;
+      closeSession.value = defaultCloseSessionState(target);
       confirmContents.value = false;
       removeWorktree.value = false;
       deleteBranch.value = false;
       forceDeleteBranch.value = false;
-      checking.value = !!id;
+      checking.value = false;
       checkError.value = undefined;
       previewBindings.value = [];
+      previewBindingsSessionId.value = null;
       worktreePreview.value = undefined;
       worktreePreviewError.value = undefined;
       worktreePreviewLoading.value = !!worktreeChannelId;
-      if (id) {
-        try {
-          const bindings = await fetchSessionBindings(id, controller.signal);
-          if (!controller.signal.aborted) {
-            previewBindings.value = bindings;
-          }
-        } catch (caught) {
-          if (!controller.signal.aborted) {
-            checkError.value = describeApiError(caught, "errors.sessionBindingsLoad");
-          }
-        } finally {
-          if (!controller.signal.aborted) {
-            checking.value = false;
-          }
-        }
-      }
       if (worktreeChannelId) {
         try {
           const preview = await fetchWorktreeRemovalPreview(worktreeChannelId, controller.signal);
@@ -475,6 +463,41 @@
           if (!controller.signal.aborted) {
             worktreePreviewLoading.value = false;
           }
+        }
+      }
+    },
+    { immediate: true },
+  );
+
+  watch(
+    () => [props.target, sessionId.value, closeSession.value] as const,
+    async ([, id, shouldClose], _previous, onCleanup) => {
+      if (!id || !shouldClose) {
+        checking.value = false;
+        checkError.value = undefined;
+        return;
+      }
+      if (previewBindingsSessionId.value === id) {
+        checking.value = false;
+        return;
+      }
+      const controller = new AbortController();
+      onCleanup(() => controller.abort());
+      checking.value = true;
+      checkError.value = undefined;
+      try {
+        const bindings = await fetchSessionBindings(id, controller.signal);
+        if (!controller.signal.aborted && sessionId.value === id) {
+          previewBindings.value = bindings;
+          previewBindingsSessionId.value = id;
+        }
+      } catch (caught) {
+        if (!controller.signal.aborted && sessionId.value === id) {
+          checkError.value = describeApiError(caught, "errors.sessionBindingsLoad");
+        }
+      } finally {
+        if (!controller.signal.aborted && sessionId.value === id) {
+          checking.value = false;
         }
       }
     },

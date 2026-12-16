@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from threading import Lock
+from typing import cast
 
 from conflua.application.dto.capabilities import McpCatalog, SkillCatalog
 from conflua.application.dto.delivery import (
@@ -187,6 +188,13 @@ class RuntimeRouter:
 
     def close_session(self, thread_id: str) -> ClosedSession:
         return self._adapter_for_session(thread_id).close_session(thread_id)
+
+    def close_session_on_removal(self, thread_id: str) -> ClosedSession:
+        adapter = self._adapter_for_session(thread_id)
+        close_on_removal = getattr(adapter, "close_session_on_removal", None)
+        if callable(close_on_removal):
+            return cast(ClosedSession, close_on_removal(thread_id))
+        return adapter.close_session(thread_id)
 
     def rename_session(self, session_id: str, name: str) -> SessionInfo:
         return self._adapter_for_session(session_id).rename_session(session_id, name)

@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Protocol, cast
 
 from conflua.application.dto.members import (
     ChangedMember,
@@ -249,7 +249,9 @@ class MemberSessionService:
         except SessionCreationRejectedError as exc:
             raise RoomConflictError(str(exc), code=exc.code) from exc
 
-    def close_session(self, session_id: str) -> ClosedSession:
+    def _close_unreferenced_session(
+        self, session_id: str, *, on_removal: bool = False
+    ) -> ClosedSession:
         session_id = canonical_session_id(session_id)
         with self.guard.session(session_id):
             bindings = self.session_bindings(session_id)
@@ -259,7 +261,14 @@ class MemberSessionService:
                     session_id=session_id,
                     bindings=bindings,
                 )
+            if on_removal:
+                close_on_removal = getattr(self.driver, "close_session_on_removal", None)
+                if callable(close_on_removal):
+                    return cast(ClosedSession, close_on_removal(session_id))
             return self.driver.close_session(session_id)
+
+    def close_session(self, session_id: str) -> ClosedSession:
+        return self._close_unreferenced_session(session_id, on_removal=False)
 
     def close_unreferenced_sessions(
         self,
@@ -333,7 +342,7 @@ class MemberSessionService:
 
     def _close_after_removal(self, room_id: str, member_id: str, session_id: str) -> ClosedSession:
         try:
-            return self.close_session(session_id)
+            return self._close_unreferenced_session(session_id, on_removal=True)
         except SessionCloseRejectedError as exc:
             if exc.code != "session_not_found":
                 raise

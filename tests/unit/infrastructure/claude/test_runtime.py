@@ -455,3 +455,31 @@ def test_projects_scan_skips_claude_internal_command_tags_for_session_name(tmp_p
     sessions = {info.id: info for info in store.list_sessions("d:/projects/repo")}
     assert sessions[sid_with_prompt].name == "just hi"
     assert sessions[sid_command_only].name == "未命名会话"
+
+
+def test_claude_close_session_on_removal_skips_disk_scan_when_offline(
+    tmp_path: Path,
+    config: ClaudeRuntimeConfig,
+    launches: dict[str, list[FakeClaudeLaunch]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = ClaudeRuntimeAdapter(config_provider=lambda: config, conflua_url="http://server")
+    try:
+        called = False
+
+        def fail_find(_session_id: str) -> None:
+            nonlocal called
+            called = True
+            raise AssertionError("find_session should not be called for offline removal close")
+
+        monkeypatch.setattr(adapter, "find_session", fail_find)
+        closed = adapter.close_session_on_removal("offline-claude-session")
+        assert closed.session_id == "offline-claude-session" and closed.status == "closed"
+        assert not called
+
+        created = adapter.create_session(str(tmp_path), "group/ds")
+        assert created.id in adapter.active_worker_session_ids()
+        assert adapter.close_session_on_removal(created.id).status == "closed"
+        assert created.id not in adapter.active_worker_session_ids()
+    finally:
+        adapter.close()

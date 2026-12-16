@@ -11,6 +11,7 @@ from conflua.application.errors.delivery import InputHistoryUnavailableError
 from conflua.application.errors.members import (
     CodexUnavailableError,
     SessionCloseRejectedError,
+    SessionCloseUnknownError,
     SessionCreationRejectedError,
     SessionCreationUnknownError,
     SessionNotFoundError,
@@ -707,11 +708,33 @@ def test_close_session_rejects_when_session_is_still_loaded(
         CodexDriver(["unused"], 1).close_session("live-id")
 
     assert caught.value.code == "session_close_rejected"
+    assert [request.args[0] for request in history_rpc.call.call_args_list] == [
+        "thread/archive",
+        "thread/loaded/list",
+    ]
     assert any(
         "Codex rejected thread/archive" in record.getMessage()
         and "cannot archive" in record.getMessage()
         for record in caplog.records
     )
+
+
+def test_close_session_confirm_short_circuits_when_thread_remains_loaded(
+    history_rpc: Mock,
+) -> None:
+    history_rpc.call.side_effect = [
+        {},
+        {"data": ["still-loaded"], "nextCursor": None},
+    ]
+
+    with pytest.raises(SessionCloseUnknownError) as caught:
+        CodexDriver(["unused"], 1).close_session("still-loaded")
+
+    assert caught.value.code == "session_close_unconfirmed"
+    assert [request.args[0] for request in history_rpc.call.call_args_list] == [
+        "thread/archive",
+        "thread/loaded/list",
+    ]
 
 
 def test_close_session_classifies_loaded_unpersisted_session_without_rollout_as_not_found(

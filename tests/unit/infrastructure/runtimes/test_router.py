@@ -353,3 +353,27 @@ def test_runtime_router_find_session_probes_registered_adapters() -> None:
 
     with pytest.raises(ValueError):
         RuntimeRouter({}, default_runtime="codex")
+
+
+def test_runtime_router_close_session_on_removal_prefers_fast_path_with_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex = _FakeCodexAdapter()
+    agy = _FakeAntigravityAdapter()
+    close_codex = Mock(return_value=ClosedSession(session_id="codex-1", status="closed"))
+    close_agy_removal = Mock(return_value=ClosedSession(session_id="agy-1", status="closed"))
+    close_agy_direct = Mock(return_value=ClosedSession(session_id="agy-1", status="closed"))
+    monkeypatch.setattr(codex, "close_session", close_codex)
+    monkeypatch.setattr(agy, "close_session_on_removal", close_agy_removal, raising=False)
+    monkeypatch.setattr(agy, "close_session", close_agy_direct)
+    router = RuntimeRouter(
+        {"codex": codex, "antigravity": agy},
+        runtime_lookup=lambda sid: "antigravity" if sid == "agy-1" else "codex",
+    )
+
+    assert router.close_session_on_removal("agy-1").status == "closed"
+    close_agy_removal.assert_called_once_with("agy-1")
+    close_agy_direct.assert_not_called()
+
+    assert router.close_session_on_removal("codex-1").status == "closed"
+    close_codex.assert_called_once_with("codex-1")

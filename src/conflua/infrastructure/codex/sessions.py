@@ -268,14 +268,23 @@ def _handle_close_rejection(
     *,
     max_name_length: int,
 ) -> ClosedSession:
+    no_rollout = "no rollout found" in str(exc).lower()
     try:
         loaded = has_loaded_thread(rpc, thread_id)
-        unarchived = has_thread_history(
-            rpc, thread_id, max_name_length=max_name_length, archived=False
-        )
-        archived = has_thread_history(
-            rpc, thread_id, max_name_length=max_name_length, archived=True
-        )
+        if loaded and not no_rollout:
+            unarchived = False
+            archived = False
+        else:
+            unarchived = has_thread_history(
+                rpc, thread_id, max_name_length=max_name_length, archived=False
+            )
+            archived = (
+                False
+                if unarchived
+                else has_thread_history(
+                    rpc, thread_id, max_name_length=max_name_length, archived=True
+                )
+            )
     except Exception as check_exc:
         raise SessionCloseRejectedError(
             "Codex 拒绝关闭会话",
@@ -290,7 +299,7 @@ def _handle_close_rejection(
             session_id=thread_id,
             code="session_not_found",
         ) from exc
-    if not unarchived and not archived and "no rollout found" in str(exc).lower():
+    if not unarchived and not archived and no_rollout:
         logger.warning(
             "Codex loaded session has no persisted rollout during close session=%s reason=%s",
             thread_id,
@@ -310,10 +319,12 @@ def _handle_close_rejection(
 
 def _confirm_closed(rpc: CodexRpc, thread_id: str, *, max_name_length: int) -> ClosedSession:
     try:
-        archived = has_thread_history(
-            rpc, thread_id, max_name_length=max_name_length, archived=True
-        )
         loaded = has_loaded_thread(rpc, thread_id)
+        archived = (
+            False
+            if loaded
+            else has_thread_history(rpc, thread_id, max_name_length=max_name_length, archived=True)
+        )
     except Exception as exc:
         raise SessionCloseUnknownError(
             "已发出关闭请求，但无法确认会话已卸载；请先查询原会话，不要重复关闭",

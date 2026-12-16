@@ -798,3 +798,37 @@ def test_binding_changes_emit_session_event_to_other_active_channels_only(
     assert repositories.events.append.call_args_list == [
         call("conflua", "channel-api", "session", SESSION_ID),
     ]
+
+
+def test_remove_member_uses_close_session_on_removal_when_supported(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+) -> None:
+    for member in room_state.members:
+        if member.id == "frontend-worker":
+            member.session_id = SESSION_ID
+    driver = Mock()
+    driver.list_sessions.return_value = []
+    driver.close_session_on_removal.return_value = ClosedSession(
+        session_id=SESSION_ID, status="closed"
+    )
+    driver.close_session.return_value = ClosedSession(session_id=SESSION_ID, status="closed")
+    repositories.members.all_active_bindings.side_effect = None
+    repositories.members.all_active_bindings.return_value = []
+
+    service = MemberService(room_scope, operation_guard, driver)
+    result = service.remove_member(
+        "conflua",
+        "frontend-worker",
+        RemoveMemberRequest(close_session=True, expected_session_id=SESSION_ID),
+    )
+
+    assert result.session_close == ClosedSession(session_id=SESSION_ID, status="closed")
+    driver.close_session_on_removal.assert_called_once_with(SESSION_ID)
+    driver.close_session.assert_not_called()
+
+    # Direct close_session still calls driver.close_session.
+    service.close_session(SESSION_ID)
+    driver.close_session.assert_called_once_with(SESSION_ID)

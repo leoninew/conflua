@@ -478,6 +478,24 @@ class AcpRuntimeAdapter:
             finally:
                 self._invalidate_summary_cache()
 
+    def close_session_on_removal(self, session_id: str) -> ClosedSession:
+        with self._session_lock(session_id):
+            with self._lock:
+                worker = self._workers.pop(session_id, None)
+                self._worker_launch_keys.pop(session_id, None)
+            if worker is None:
+                return ClosedSession(session_id=session_id, status="closed")
+            try:
+                worker.close(close_remote=True)
+                return ClosedSession(session_id=session_id, status="closed")
+            except Exception as exc:
+                raise SessionCloseUnknownError(
+                    f"{self._dialect.display_name} 会话关闭结果待确认，请先查询原会话",
+                    session_id=session_id,
+                ) from exc
+            finally:
+                self._invalidate_summary_cache()
+
     def inspect(self, session_id: str) -> SessionInfo:
         info = self.find_session(session_id)
         if info is None:

@@ -323,6 +323,14 @@ class ClaudeRuntimeAdapter:
                 )
         return ClosedSession(session_id=session_id, status="closed")
 
+    def close_session_on_removal(self, session_id: str) -> ClosedSession:
+        with self._lifecycle:
+            with self._lock:
+                entry = self._workers.pop(session_id, None)
+            if entry:
+                entry[1].client.close()
+        return ClosedSession(session_id=session_id, status="closed")
+
     def interrupt(self, session_id: str) -> MemberInterruptResult:
         worker = self._live(session_id)
         if not worker:

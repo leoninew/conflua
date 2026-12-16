@@ -36,6 +36,13 @@ export type WorktreeDeleteSelection = {
   forceDeleteBranch: boolean;
 };
 
+export function defaultCloseSessionState(target: DeleteTarget | undefined): boolean {
+  if (target?.kind === "member") {
+    return target.node.presence !== "offline";
+  }
+  return true;
+}
+
 export function canRemoveWorktreeFromPreview(
   preview: WorktreeRemovalPreview | undefined,
   loading: boolean,

@@ -5,6 +5,7 @@ import {
   buildDeleteOptions,
   canRemoveWorktreeFromPreview,
   defaultBranchDeleteState,
+  defaultCloseSessionState,
   isDeleteConfirmBlocked,
   isDeleteDialogLocked,
   resolveChannelDeleteDetailKey,
@@ -86,6 +87,34 @@ describe("RoomDeleteDialog logic", () => {
     expect(buildDeleteOptions(groupTarget, null, true)).toEqual({ closeSession: false });
     expect(buildDeleteOptions(memberTarget, "sess-1", true)).toEqual({ closeSession: true });
     expect(buildDeleteOptions(memberTarget, "sess-1", false)).toEqual({ closeSession: false });
+
+    expect(defaultCloseSessionState(roomTarget)).toBe(true);
+    expect(defaultCloseSessionState(channelTarget)).toBe(true);
+    expect(defaultCloseSessionState(groupTarget)).toBe(true);
+    expect(
+      defaultCloseSessionState({
+        kind: "member",
+        node: { ...fixture.members[1], presence: "offline" },
+      }),
+    ).toBe(false);
+    expect(
+      defaultCloseSessionState({
+        kind: "member",
+        node: { ...fixture.members[1], presence: "available" },
+      }),
+    ).toBe(true);
+    expect(
+      defaultCloseSessionState({
+        kind: "member",
+        node: { ...fixture.members[1], presence: "busy" },
+      }),
+    ).toBe(true);
+    expect(
+      defaultCloseSessionState({
+        kind: "member",
+        node: { ...fixture.members[1], presence: "unknown" },
+      }),
+    ).toBe(true);
 
     expect(resolveDeleteConfirmLabelKey(roomTarget, null, true)).toBe("forms.confirmDelete");
     expect(resolveDeleteConfirmLabelKey(roomTarget, null, false)).toBe("forms.confirmDelete");
