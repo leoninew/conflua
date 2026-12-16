@@ -208,6 +208,10 @@ export default {
     deleteMember: "Delete member: {name}",
     editGroup: "Edit group: {name}",
     deleteGroup: "Delete group: {name}",
+    manageMessage: "Manage message #{seq}",
+    deleteMessageTitle: "Delete message #{seq}",
+    deleteMessagePrompt:
+      "This only removes the message from Conflua history and pending delivery queues. Content already delivered to agent sessions will not be recalled.",
     collapse: "Collapse right panel",
     codex: "Session",
     codexSessionId: "ID",
@@ -611,6 +615,7 @@ export default {
     membersResumePartial: "Resumed {succeeded} members, {failed} failed.",
     membersResumeFailed: "Failed to resume {failed} members.",
     published: "Message published.",
+    messageDeleted: "Message deleted.",
     copied: "Message copied.",
     copyFailed: "Could not copy the message. Try again or copy it manually.",
     codexIdCopied: "Session ID copied.",
@@ -999,8 +1004,7 @@ export default {
     language: "Language",
     autoReadTitle: "Auto read aloud",
     autoReadEnable: "Enable auto read aloud",
-    autoReadHint:
-      "Automatically read new agent messages aloud in the active chat room and show a speaker action on message bubbles.",
+    autoReadHint: "Automatically read new agent messages aloud in the active chat room.",
     agents: "Agents",
     codexSection: "Codex",
     antigravitySection: "Antigravity",

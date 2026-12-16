@@ -83,6 +83,10 @@ export function useRoomMessageSync(options: RoomMessageSyncOptions) {
       }
     } catch (caught) {
       if (version === options.getLoadVersion()) {
+        if (caught instanceof ApiClientError && caught.status === 404) {
+          roomPanel.closeDetails();
+          return;
+        }
         toasts.error(describeApiError(caught, "errors.detailLoad"));
       }
     }

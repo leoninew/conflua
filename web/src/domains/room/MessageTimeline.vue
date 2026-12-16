@@ -136,7 +136,7 @@
                       <AppIcon name="reply" />
                     </button>
                     <button
-                      v-if="speech.autoReadEnabled.value"
+                      v-if="speech.isSupported()"
                       type="button"
                       class="message-speak icon-button"
                       :class="{ 'is-active': speech.speakingMessageId.value === message.id }"
@@ -158,7 +158,9 @@
                       "
                       @click.stop="toggleSpeakMessage(message)"
                     >
-                      <AppIcon name="volume" />
+                      <AppIcon
+                        :name="speech.speakingMessageId.value === message.id ? 'stop' : 'volume'"
+                      />
                     </button>
                   </div>
                 </div>

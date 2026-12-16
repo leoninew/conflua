@@ -263,7 +263,8 @@ export type MessageQuery = {
 };
 export type RoomEvent = {
   eventId: number;
-  kind: "room" | "member" | "session" | "message" | "delivery" | "clear" | "task";
+  kind:
+    "room" | "member" | "session" | "message" | "message_deleted" | "delivery" | "clear" | "task";
   entityId: string;
   messageId: string | null;
 };
@@ -557,6 +558,16 @@ export async function postRoomMessage(
     message,
   );
   return data;
+}
+
+export async function deleteRoomMessage(
+  roomId: string,
+  messageId: string,
+  channelId: string,
+): Promise<void> {
+  await apiClient.delete(
+    roomResourcePath(roomId, channelId, `/message/${encodeURIComponent(messageId)}`),
+  );
 }
 
 export async function addRoomMember(

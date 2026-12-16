@@ -177,6 +177,7 @@ def repositories(room_state: RoomState) -> Mock:
     messages.select_window.return_value = ([], False, False)
     messages.select_around_window.return_value = ([], False, False)
     messages.visible_message_ids.return_value = []
+    messages.mark_deleted.return_value = False
     messages.mark_deleted_by_channel.return_value = 0
 
     deliveries = Mock(spec=DeliveryRepository)
@@ -184,6 +185,7 @@ def repositories(room_state: RoomState) -> Mock:
     deliveries.by_messages.return_value = {}
     deliveries.has_submitting.return_value = False
     deliveries.soft_delete_active.return_value = []
+    deliveries.soft_delete_by_message.return_value = 0
     deliveries.codex_queue_targets.return_value = []
 
     events = Mock(spec=EventRepository)

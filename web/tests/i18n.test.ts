@@ -84,7 +84,11 @@ describe("translations", () => {
     );
     expect(i18n.global.t("remoteAccess.dismissPendingNotice")).toBe("关闭配对提示");
     expect(i18n.global.t("validation.worktreeBaseBranch")).toContain("@{");
+    expect(i18n.global.t("settings.autoReadHint")).not.toContain("朗读按钮");
+    expect(i18n.global.t("details.deleteMessageTitle", { seq: 7 })).toBe("删除消息 #7");
     i18n.global.locale.value = "en";
     expect(i18n.global.t("validation.worktreeBaseBranch")).toContain("@{");
+    expect(i18n.global.t("settings.autoReadHint")).not.toContain("speaker action");
+    expect(i18n.global.t("details.deleteMessageTitle", { seq: 7 })).toBe("Delete message #7");
   });
 });

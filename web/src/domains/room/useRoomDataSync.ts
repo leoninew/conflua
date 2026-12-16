@@ -214,6 +214,9 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     currentChannelId,
     isArchivedChannel,
     replyTo,
+    cancelReply: options.cancelReply,
+    getDraftReplyMessageId: () =>
+      requestScope.value ? drafts.value[requestScope.value]?.replyToMessageId : undefined,
     filters: options.filters,
     roomPanel,
     messageQueue,

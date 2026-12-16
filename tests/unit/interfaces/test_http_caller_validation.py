@@ -237,6 +237,7 @@ def test_management_and_collaboration_routes_wire_expected_caller_scopes() -> No
         "publish_message",
         "get_publication",
         "create_message",
+        "delete_message",
         "create_task",
     }
     for name in collaboration_routes:

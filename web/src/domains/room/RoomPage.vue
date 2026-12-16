@@ -131,7 +131,12 @@
             :skeleton-visible="skeletonVisible"
             :refreshing="dataSync.loading.value && dataSync.messagesCurrent.value"
             :searching="false"
-            :busy="sending || mutations.saving.value || mutations.clearing.value"
+            :busy="
+              sending ||
+              mutations.saving.value ||
+              mutations.clearing.value ||
+              messageDelete.deleting.value
+            "
             :interrupting-member-ids="interruptingMemberIds"
             :resuming-member-ids="resumingMemberIds"
             :closing-session-member-ids="closingSessionMemberIds"
@@ -253,7 +258,12 @@
         :resuming-member-ids="resumingMemberIds"
         :closing-session-member-ids="closingSessionMemberIds"
         :batch-resuming="batchResuming"
-        :busy="sending || mutations.saving.value || mutations.clearing.value"
+        :busy="
+          sending ||
+          mutations.saving.value ||
+          mutations.clearing.value ||
+          messageDelete.deleting.value
+        "
         @select-details-tab="roomPanel.selectDetailsTab"
         @close="roomPanel.closeDetails"
         @collapse="collapse"
@@ -276,6 +286,7 @@
         @select-channel="selectDetailChannel"
         @select-member="selectChatMember($event)"
         @delete-member="mutations.openDelete({ kind: 'member', node: $event })"
+        @delete-message="messageDelete.open"
       >
         <template #queue>
           <MessageQueue
@@ -312,6 +323,7 @@
     :interrupting-member-ids="interruptingMemberIds"
     :tasks="tasks"
     :mutations="mutations"
+    :message-delete="messageDelete"
     @interrupt-member="interruptMember"
     @message-terminal-member="messageTerminalMember"
   />
@@ -346,6 +358,7 @@
   import { useMemberInterrupt } from "@/domains/room/useMemberInterrupt";
   import { useMemberResume } from "@/domains/room/useMemberResume";
   import { useMemberSessionClose } from "@/domains/room/useMemberSessionClose";
+  import { useMessageDelete } from "@/domains/room/useMessageDelete";
   import { useMessageQueue } from "@/domains/room/useMessageQueue";
   import { useRoomCapabilities } from "@/domains/room/useRoomCapabilities";
   import { useRoomDataSync } from "@/domains/room/useRoomDataSync";
@@ -647,9 +660,11 @@
     onBeforeOpenRoom: () => {
       mutations.closeChannelCreate();
       mutations.clearRoomDeleteState();
+      messageDelete.reset();
     },
     onBeforeOpenChannel: () => {
       mutations.resetChannelScopedState();
+      messageDelete.reset();
     },
     onPauseReads: () => {
       mutations.abortSessionReads();
@@ -689,6 +704,18 @@
     selectMember: (memberId) => interactions.selectMember(memberId),
     selectGroup: (group) => interactions.selectGroup(group),
     closeTerminalForMember: (memberId) => dialogsHost.value?.closeTerminalForMember(memberId),
+  });
+
+  const messageDelete = useMessageDelete({
+    currentRoomId,
+    currentChannelId,
+    isArchivedChannel,
+    replyTo,
+    getDraftReplyMessageId: () =>
+      requestScope.value ? drafts.value[requestScope.value]?.replyToMessageId : undefined,
+    cancelReply: () => interactions.cancelReply(),
+    roomPanel,
+    messageQueue,
   });
 
   const skeletonVisible = useDelayedSkeleton(
@@ -852,6 +879,7 @@
     messageQueue.reset();
     tasks.clearTaskDialog();
     mutations.closeArchivedDialogs();
+    messageDelete.reset();
   });
 </script>
 

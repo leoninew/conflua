@@ -44,6 +44,9 @@ class MessageRepository(Protocol):
         keyword: str | None = None,
         limit: int = 50,
     ) -> tuple[list[Message], bool, bool]: ...
+    def mark_deleted(
+        self, room_id: str, channel_id: str, message_id: str, deleted_at: datetime
+    ) -> bool: ...
     def mark_deleted_by_channel(
         self, room_id: str, channel_id: str, deleted_at: datetime
     ) -> int: ...

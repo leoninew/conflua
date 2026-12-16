@@ -88,7 +88,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 | --- | --- | --- |
 | 聊天室增改查删 | `room_list/create/update` / `room_worktree_context(room_id)` / `room_delete(room_id, close_session=...)` | `conflua room list/create/update/delete` / `conflua room worktree-context ROOM` |
 | 频道生命周期 | `channel_list(room_id, status=active\|archived\|all, keyword, limit)` / `channel_get/create/update/clear` / `channel_worktree_removal_preview(channel_id)` / `channel_delete(..., remove_worktree=..., delete_branch=..., force_delete_branch=...)` / `channel_archive/unarchive` | `conflua channel list/get/create [--base-branch]/update/worktree-preview/delete [--remove-worktree --delete-branch --force-delete-branch]/clear/archive/unarchive` |
-| 上下文与消息 | `member_catalog` / `member_context(message_id\|message_seq\|keyword\|before_seq\|after_seq, limit)` / `message_list` / `message_get` | `conflua member catalog/context` / `conflua message list/get/updates` |
+| 上下文与消息 | `member_catalog` / `member_context(message_id\|message_seq\|keyword\|before_seq\|after_seq, limit)` / `message_list` / `message_get` | `conflua member catalog/context` / `conflua message list/get/updates/delete` |
 | 发布 / 找回 / 传图 | `message_publish(..., capabilities=...)` / `message_publication_get` / `image_upload(file_path, channel_id)` | `conflua message publish [--mention/--group/--skill/--mcp-server]` / `image upload` |
 | 投递队列 | `queue_list` / `queue_clear(clear_codex=...)` / `queue_delete(message_id\|message_seq)` | `conflua queue list/clear [--clear-codex]/delete` |
 | 频道任务 | `task_list` / `task_get` / `task_create` / `task_update` / `task_delete` | `conflua task list/get/create/update/delete/clear` |

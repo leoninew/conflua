@@ -9,7 +9,9 @@ import type {
 
 export function queueChangedSince(events: RoomEvent[], after: number): boolean {
   return events.some(
-    (event) => event.eventId > after && (event.kind === "delivery" || event.kind === "clear"),
+    (event) =>
+      event.eventId > after &&
+      (event.kind === "delivery" || event.kind === "clear" || event.kind === "message_deleted"),
   );
 }
 
@@ -31,9 +33,29 @@ export async function loadRoomEventUpdates(
   retainedIds: Set<string>,
   signal?: AbortSignal,
   options?: RoomEventUpdateOptions,
-): Promise<{ state: RoomActivity | RoomMetadata | undefined; messages: RoomMessage[] }> {
+): Promise<{
+  state: RoomActivity | RoomMetadata | undefined;
+  messages: RoomMessage[];
+  deletedMessageIds: string[];
+}> {
+  const deletedMessageIds = [
+    ...new Set(
+      events.flatMap((event) => {
+        if (event.kind !== "message_deleted") {
+          return [];
+        }
+        const targetId = event.messageId ?? event.entityId;
+        return targetId ? [targetId] : [];
+      }),
+    ),
+  ];
+  const deletedSet = new Set(deletedMessageIds);
   const messageIds = [
-    ...new Set(events.flatMap((event) => (event.messageId ? [event.messageId] : []))),
+    ...new Set(
+      events.flatMap((event) =>
+        event.messageId && !deletedSet.has(event.messageId) ? [event.messageId] : [],
+      ),
+    ),
   ];
   const metadataEventId = options?.metadataEventId ?? 0;
   const activityEventId = options?.activityEventId ?? 0;
@@ -65,5 +87,5 @@ export async function loadRoomEventUpdates(
         )
       : Promise.resolve([]),
   ]);
-  return { state, messages };
+  return { state, messages, deletedMessageIds };
 }

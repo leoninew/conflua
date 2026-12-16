@@ -282,6 +282,22 @@ export const useRoomsStore = defineStore("rooms", () => {
     snapshot.messages = orderedMessages([...snapshot.messages, ...updates]);
   }
 
+  function removeMessages(roomId: string, messageIds: readonly string[], channelId: string): void {
+    if (!messageIds.length) {
+      return;
+    }
+    const scope = snapshotScope(roomId, channelId);
+    const snapshot = snapshots.value[scope];
+    if (!snapshot) {
+      return;
+    }
+    const removed = new Set(messageIds);
+    const remaining = snapshot.messages.filter((message) => !removed.has(message.id));
+    if (remaining.length !== snapshot.messages.length) {
+      snapshot.messages = remaining;
+    }
+  }
+
   function metadataVersion(roomId: string, channelId: string): number {
     return metadataVersions[snapshotScope(roomId, channelId)] ?? 0;
   }
@@ -313,6 +329,7 @@ export const useRoomsStore = defineStore("rooms", () => {
     prependPage,
     appendPage,
     applyMessages,
+    removeMessages,
     reset,
   };
 });

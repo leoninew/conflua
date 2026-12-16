@@ -11,6 +11,7 @@ import {
   deleteQueueMessage,
   deleteRoom,
   deleteRoomMemberGroup,
+  deleteRoomMessage,
   fetchRoom,
   fetchRoomEvents,
   fetchRoomMessage,
@@ -330,6 +331,26 @@ describe("room API", () => {
         method: "post",
         url: "/api/channel/channel-default/message",
         data: JSON.stringify(request),
+      }),
+    );
+  });
+
+  it("deletes a single message using escaped channel and message identities", async () => {
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: "",
+      headers: {},
+      status: 204,
+      statusText: "No Content",
+    }));
+
+    await expect(
+      deleteRoomMessage("room/one", "message/one", "channel/two"),
+    ).resolves.toBeUndefined();
+    expect(adapterMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "delete",
+        url: "/api/channel/channel%2Ftwo/message/message%2Fone",
       }),
     );
   });

@@ -385,6 +385,22 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
         selected = list(reversed(older_records[:older_take])) + list(newer_records[:newer_take])
         return self._hydrate(room_id, channel_id, selected), has_more, has_newer
 
+    def mark_deleted(
+        self, room_id: str, channel_id: str, message_id: str, deleted_at: datetime
+    ) -> bool:
+        removed = self.scalar_synchronized(
+            update(MessageRecord)
+            .where(
+                MessageRecord.room_id == room_id,
+                MessageRecord.channel_id == channel_id,
+                MessageRecord.id == message_id,
+                (MessageRecord.is_deleted == false()),
+            )
+            .values(is_deleted=True, deleted_at=deleted_at, updated_at=deleted_at)
+            .returning(MessageRecord.id)
+        )
+        return removed is not None
+
     def mark_deleted_by_channel(self, room_id: str, channel_id: str, deleted_at: datetime) -> int:
         removed = self.scalars_synchronized(
             update(MessageRecord)

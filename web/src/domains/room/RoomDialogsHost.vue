@@ -47,6 +47,41 @@
       </footer>
     </div>
   </AppDialog>
+  <AppDialog
+    v-if="messageDelete.target.value"
+    :open="true"
+    :busy="messageDelete.deleting.value"
+    :title="t('details.deleteMessageTitle', { seq: messageDelete.target.value.seq })"
+    initial-focus="#message-confirm-cancel"
+    @close="messageDelete.close"
+  >
+    <div class="setup-form">
+      <div class="setup-form-content">
+        <p>{{ t("details.deleteMessagePrompt") }}</p>
+        <p v-if="messageDelete.error.value" class="field-error" role="alert">
+          {{ translateMessage(messageDelete.error.value) }}
+        </p>
+      </div>
+      <footer class="dialog-actions">
+        <AppButton
+          id="message-confirm-cancel"
+          variant="secondary"
+          :disabled="messageDelete.deleting.value"
+          @click="messageDelete.close"
+        >
+          {{ t("common.cancel") }}
+        </AppButton>
+        <AppButton
+          variant="warning"
+          :loading="messageDelete.deleting.value"
+          :loading-label="t('forms.deleting')"
+          @click="messageDelete.confirm"
+        >
+          {{ t("common.delete") }}
+        </AppButton>
+      </footer>
+    </div>
+  </AppDialog>
   <ChannelCreateDialog
     :open="mutations.channelCreateOpen.value"
     :room-id="currentRoomId"
@@ -171,6 +206,7 @@
   import RoomDeleteDialog from "@/domains/room/RoomDeleteDialog.vue";
   import RoomSetupDialog from "@/domains/room/RoomSetupDialog.vue";
   import TaskEditDialog from "@/domains/room/TaskEditDialog.vue";
+  import type { useMessageDelete } from "@/domains/room/useMessageDelete";
   import type { useRoomResourceMutations } from "@/domains/room/useRoomResourceMutations";
   import type { useRoomTasks } from "@/domains/room/useRoomTasks";
   import { translateMessage } from "@/i18n";
@@ -195,6 +231,7 @@
     interruptingMemberIds: string[];
     tasks: ReturnType<typeof useRoomTasks>;
     mutations: ReturnType<typeof useRoomResourceMutations>;
+    messageDelete: ReturnType<typeof useMessageDelete>;
   }>();
 
   const emit = defineEmits<{

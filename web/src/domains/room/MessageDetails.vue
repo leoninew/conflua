@@ -479,7 +479,40 @@
       </template>
       <template v-else-if="message">
         <section v-if="sender" class="message-detail-section">
-          <h3>{{ t("queue.message") }}</h3>
+          <div class="detail-section-header">
+            <h3>{{ t("queue.message") }}</h3>
+            <DropdownMenuRoot v-if="!readonly" :modal="false">
+              <DropdownMenuTrigger as-child>
+                <button
+                  type="button"
+                  class="icon-button detail-more-button"
+                  :disabled="busy"
+                  :aria-label="t('details.manageMessage', { seq: message.seq })"
+                  :title="t('details.manageMessage', { seq: message.seq })"
+                >
+                  <AppIcon name="more" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent
+                  class="room-switcher-menu"
+                  :aria-label="t('details.manageMessage', { seq: message.seq })"
+                  side="bottom"
+                  align="end"
+                  :side-offset="4"
+                  :collision-padding="12"
+                >
+                  <DropdownMenuItem
+                    class="room-menu-action room-menu-danger"
+                    :disabled="busy"
+                    @select="$emit('deleteMessage', message)"
+                  >
+                    <AppIcon name="trash" />{{ t("common.delete") }}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
+          </div>
           <dl class="detail-message-meta">
             <dt>{{ t("details.sequence") }}</dt>
             <dd>#{{ message.seq }}</dd>
@@ -703,6 +736,7 @@
     selectChannel: [channelId: string];
     selectMember: [memberId: string];
     deleteMember: [member: Member];
+    deleteMessage: [message: RoomMessage];
   }>();
 
   let skipMemberMenuCloseAutoFocus = false;

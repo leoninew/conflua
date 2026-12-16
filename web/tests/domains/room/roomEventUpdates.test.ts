@@ -63,6 +63,7 @@ describe("event update queries", () => {
     ["member", false],
     ["session", false],
     ["message", false],
+    ["message_deleted", true],
     ["clear", true],
   ] as const)("marks queue changes for %s: %s", (kind, expected) => {
     const events = [{ eventId: 11, kind, entityId: "entity", messageId: null }];
@@ -106,7 +107,7 @@ describe("event update queries", () => {
       undefined,
       { metadataEventId: 12, activityEventId: 12 },
     );
-    expect(result).toEqual({ state: undefined, messages: [] });
+    expect(result).toEqual({ state: undefined, messages: [], deletedMessageIds: [] });
     expect(fetchRoomMetadata).not.toHaveBeenCalled();
     expect(fetchRoomActivity).not.toHaveBeenCalled();
     expect(fetchRoomMessageUpdates).not.toHaveBeenCalled();
@@ -130,6 +131,52 @@ describe("event update queries", () => {
     expect(fetchRoomMetadata).not.toHaveBeenCalled();
     expect(fetchRoomActivity).toHaveBeenCalledOnce();
     expect(fetchRoomMessageUpdates).toHaveBeenCalledOnce();
+  });
+
+  it("extracts deletedMessageIds, excludes them from message update queries, and still refreshes activity", async () => {
+    const events: RoomEvent[] = [
+      { eventId: 11, kind: "message", entityId: "msg-removed", messageId: "msg-removed" },
+      { eventId: 12, kind: "message_deleted", entityId: "msg-removed", messageId: "msg-removed" },
+      { eventId: 13, kind: "message_deleted", entityId: "msg-fallback", messageId: null },
+      { eventId: 14, kind: "message", entityId: "msg-live", messageId: "msg-live" },
+    ];
+    const result = await loadRoomEventUpdates(
+      "room",
+      "channel",
+      events,
+      {},
+      new Set(["msg-removed", "msg-live"]),
+    );
+
+    expect(result.deletedMessageIds).toEqual(["msg-removed", "msg-fallback"]);
+    expect(fetchRoomActivity).toHaveBeenCalledOnce();
+    expect(fetchRoomMessageUpdates).toHaveBeenCalledOnce();
+    expect(fetchRoomMessageUpdates).toHaveBeenCalledWith(
+      "room",
+      {
+        messageIds: ["msg-live"],
+        retainedIds: ["msg-live"],
+        memberId: undefined,
+        keyword: undefined,
+      },
+      undefined,
+      "channel",
+    );
+  });
+
+  it("skips fetchRoomMessageUpdates when batch contains only message_deleted events", async () => {
+    const result = await loadRoomEventUpdates(
+      "room",
+      "channel",
+      [{ eventId: 20, kind: "message_deleted", entityId: "msg-1", messageId: "msg-1" }],
+      {},
+      new Set(["msg-1"]),
+    );
+
+    expect(result.deletedMessageIds).toEqual(["msg-1"]);
+    expect(result.messages).toEqual([]);
+    expect(fetchRoomMessageUpdates).not.toHaveBeenCalled();
+    expect(fetchRoomActivity).toHaveBeenCalledOnce();
   });
 
   it("propagates a failed batch so the caller does not advance its event cursor", async () => {

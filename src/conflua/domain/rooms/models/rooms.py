@@ -11,7 +11,9 @@ AGENT_RUNTIMES: tuple[AgentRuntime, ...] = ("codex", "antigravity", "grok", "cla
 type ChannelStatus = Literal["active", "archived"]
 type ChannelListStatus = Literal["active", "archived", "all"]
 CHANNEL_LIST_STATUSES: tuple[ChannelListStatus, ...] = ("active", "archived", "all")
-RoomChangeKind = Literal["room", "member", "session", "message", "delivery", "clear", "task"]
+RoomChangeKind = Literal[
+    "room", "member", "session", "message", "message_deleted", "delivery", "clear", "task"
+]
 
 
 class Room(RoomModel):

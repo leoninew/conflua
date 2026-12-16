@@ -518,4 +518,24 @@ describe("room state", () => {
     expect(updated.hasNewer).toBe(false);
     expect(updated.nextAfterSeq).toBeNull();
   });
+
+  it("removes deleted messages in place for the target channel only", () => {
+    const store = useRoomsStore();
+    const initial = roomFixture();
+    const otherChannel = roomFixture();
+    store.sync(initial, "channel-default");
+    store.sync(otherChannel, "channel-other");
+
+    store.removeMessages(initial.room.id, ["msg-0001"], "channel-default");
+
+    const updated = store.snapshots[store.snapshotKey(initial.room.id, "channel-default")]!;
+    const untouched = store.snapshots[store.snapshotKey(initial.room.id, "channel-other")]!;
+    expect(updated.messages.map((message) => message.id)).toEqual(["msg-0002"]);
+    expect(untouched.messages.map((message) => message.id)).toEqual(["msg-0001", "msg-0002"]);
+
+    // Removing missing IDs or unknown channels is a safe no-op
+    store.removeMessages(initial.room.id, ["non-existent"], "channel-default");
+    store.removeMessages(initial.room.id, ["msg-0002"], "missing-channel");
+    expect(updated.messages.map((message) => message.id)).toEqual(["msg-0002"]);
+  });
 });

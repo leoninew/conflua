@@ -149,3 +149,24 @@ def message_publication_get(
     client: ConfluaClient, publication_id: str, as_member: str | None
 ) -> ApiResult:
     return client.message_publication_get(publication_id, as_member)
+
+
+@message_commands.command(
+    "delete",
+    help=(
+        "删除单条消息（按消息 ID 或 --message-seq，"
+        "仅移除 Conflua 记录与未完成投递，不撤回智能体会话上下文）"
+    ),
+)
+@click.argument("message_id", required=False)
+@channel_id_option
+@click.option("--message-seq", type=click.IntRange(min=1), help="按频道内消息序号指定消息")
+@click.pass_obj
+def message_delete(
+    client: ConfluaClient,
+    message_id: str | None,
+    message_seq: int | None,
+) -> ApiResult:
+    if message_seq is None:
+        return client.message_delete(message_id)
+    return client.message_delete(message_id, message_seq=message_seq)

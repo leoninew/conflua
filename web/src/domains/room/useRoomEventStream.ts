@@ -15,6 +15,8 @@ export type RoomEventStreamOptions = {
   currentChannelId: Ref<string | undefined>;
   isArchivedChannel: ComputedRef<boolean>;
   replyTo: Ref<RoomMessage | undefined>;
+  cancelReply: () => void;
+  getDraftReplyMessageId?: () => string | undefined;
   filters: () => MessageQuery;
   roomPanel: ReturnType<typeof useRoomPanel>;
   messageQueue: ReturnType<typeof useMessageQueue>;
@@ -110,7 +112,7 @@ export function useRoomEventStream(options: RoomEventStreamOptions) {
         if (replyTo.value) {
           retainedIds.add(replyTo.value.id);
         }
-        const { state, messages } = await loadRoomEventUpdates(
+        const { state, messages, deletedMessageIds } = await loadRoomEventUpdates(
           roomId,
           channelId,
           events,
@@ -148,6 +150,23 @@ export function useRoomEventStream(options: RoomEventStreamOptions) {
         const wasAtEnd = timeline.value?.isAtEnd();
         const previousLast = current.messages.at(-1);
         const previousSeq = previousLast?.seq ?? 0;
+        if (deletedMessageIds.length > 0) {
+          const deletedSet = new Set(deletedMessageIds);
+          roomsStore.removeMessages(roomId, deletedMessageIds, channelId);
+          if (speech.speakingMessageId.value && deletedSet.has(speech.speakingMessageId.value)) {
+            speech.stopSpeech();
+          }
+          const activeReplyId = replyTo.value?.id ?? options.getDraftReplyMessageId?.();
+          if (activeReplyId && deletedSet.has(activeReplyId)) {
+            options.cancelReply();
+          }
+          if (
+            roomPanel.target.value?.kind === "message" &&
+            deletedSet.has(roomPanel.target.value.message.id)
+          ) {
+            roomPanel.closeDetails();
+          }
+        }
         roomsStore.applyMessages(roomId, messages, options.filters(), channelId);
         roomPanel.syncMessages(messages);
         const updatedReply = messages.find((message) => message.id === replyTo.value?.id);

@@ -145,6 +145,21 @@ class MessageService:
                 raise RoomNotFoundError("发布记录不存在", code="publication_not_found")
             return enrich_messages(repos, room.id, channel.id, [message])[0].model_copy(deep=True)
 
+    def delete_message(self, room_id: str, message_id: str) -> None:
+        with self.scope.write() as repos:
+            room, channel = resolve_active_channel(repos, room_id, self.channel_id)
+            now = datetime.now(UTC)
+            if not repos.messages.mark_deleted(room.id, channel.id, message_id, now):
+                raise RoomNotFoundError("消息不存在", code="message_not_found")
+            repos.deliveries.soft_delete_by_message(room.id, channel.id, message_id, now)
+            repos.events.append(
+                room.id,
+                channel.id,
+                "message_deleted",
+                message_id,
+                message_id=message_id,
+            )
+
     def _clear_scoped_queue(
         self,
         repos: Repositories,

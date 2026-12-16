@@ -288,6 +288,7 @@ export function useSpeechPlayback() {
   return {
     autoReadEnabled: readonly(autoReadEnabled),
     speakingMessageId: readonly(speakingMessageId),
+    isSupported: isSpeechPlaybackSupported,
     setAutoReadEnabled,
     enqueueMessageSpeech,
     toggleMessageSpeech,

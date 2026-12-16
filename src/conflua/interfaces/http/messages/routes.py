@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query
+from fastapi import APIRouter, Path, Query, Response
 
 from conflua.application.dto.messages import CreateMessage, MessagePage, MessageUpdatesQuery
 from conflua.domain.rooms.models import Message
@@ -82,6 +82,16 @@ def get_message(
     output: MessageOutputDependency,
 ) -> Message:
     return output.message(room_id, queries.message(room_id, message_id))
+
+
+@router.delete("/message/{message_id}", status_code=204)
+def delete_message(
+    message_id: str,
+    room_id: RequestRoomIdDependency,
+    service: MessageServiceDependency,
+) -> Response:
+    service.delete_message(room_id, message_id)
+    return Response(status_code=204)
 
 
 @router.get("/publication/{publication_id}")

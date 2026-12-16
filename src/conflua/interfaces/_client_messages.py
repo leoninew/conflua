@@ -375,6 +375,16 @@ class _MessagesTasksMixin:
         assert message_id is not None
         return self.request("GET", f"{self._channel_path()}/message/{_segment(message_id)}")
 
+    def message_delete(
+        self,
+        message_id: str | None = None,
+        *,
+        message_seq: int | None = None,
+    ) -> ApiResult:
+        """Delete one message and its unfinished Conflua deliveries without recalling sessions."""
+        target_id = self._message_id(message_id, message_seq)
+        return self.request("DELETE", f"{self._channel_path()}/message/{_segment(target_id)}")
+
     def message_publish(
         self,
         publication_id: str,

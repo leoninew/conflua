@@ -196,6 +196,22 @@ class SQLAlchemyDeliveryRepository(SQLAlchemyRepository):
             )
         )
 
+    def soft_delete_by_message(
+        self, room_id: str, channel_id: str, message_id: str, deleted_at: datetime
+    ) -> int:
+        removed = self.scalars_synchronized(
+            update(DeliveryRecord)
+            .where(
+                DeliveryRecord.room_id == room_id,
+                DeliveryRecord.channel_id == channel_id,
+                DeliveryRecord.message_id == message_id,
+                (DeliveryRecord.is_deleted == false()),
+            )
+            .values(is_deleted=True, deleted_at=deleted_at, updated_at=deleted_at)
+            .returning(DeliveryRecord.id)
+        )
+        return len(removed)
+
     def soft_delete_by_channel(self, room_id: str, channel_id: str, deleted_at: datetime) -> None:
         self.execute_synchronized(
             update(DeliveryRecord)

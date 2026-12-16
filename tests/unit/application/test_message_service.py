@@ -7,7 +7,7 @@ from conflua.application.delivery.ports import QueueDriver
 from conflua.application.dto.messages import CodexQueueTarget, CreateMessage
 from conflua.application.messages.service import MessageService
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError, RoomNotFoundError
-from conflua.domain.rooms.models import Message, RoomState
+from conflua.domain.rooms.models import Channel, Message, RoomState
 
 
 @pytest.fixture
@@ -245,3 +245,65 @@ def test_publication_resolves_reply_to_message_seq_and_rejects_missing_seq(
             ),
             member_id="frontend-worker",
         )
+
+
+def test_delete_message_soft_deletes_message_deliveries_and_appends_event(
+    room_scope: MagicMock, repositories: Mock
+) -> None:
+    repositories.messages.mark_deleted.return_value = True
+    repositories.deliveries.soft_delete_by_message.return_value = 2
+
+    MessageService(room_scope).delete_message("conflua", "message-one")
+
+    repositories.messages.mark_deleted.assert_called_once_with(
+        "conflua", "channel-default", "message-one", ANY
+    )
+    deleted_at = repositories.messages.mark_deleted.call_args.args[3]
+    repositories.deliveries.soft_delete_by_message.assert_called_once_with(
+        "conflua", "channel-default", "message-one", deleted_at
+    )
+    repositories.events.append.assert_called_once_with(
+        "conflua",
+        "channel-default",
+        "message_deleted",
+        "message-one",
+        message_id="message-one",
+    )
+
+
+def test_delete_message_rejects_missing_message_without_deleting_deliveries_or_events(
+    room_scope: MagicMock, repositories: Mock
+) -> None:
+    repositories.messages.mark_deleted.return_value = False
+
+    with pytest.raises(RoomNotFoundError, match="消息不存在") as exc_info:
+        MessageService(room_scope).delete_message("conflua", "missing")
+
+    assert exc_info.value.code == "message_not_found"
+    repositories.deliveries.soft_delete_by_message.assert_not_called()
+    repositories.events.append.assert_not_called()
+
+
+def test_delete_message_rejects_archived_channel(room_scope: MagicMock, repositories: Mock) -> None:
+    repositories.channels.channel.side_effect = None
+    repositories.channels.channel.return_value = Channel(
+        id="channel-archived",
+        room_id="conflua",
+        name="归档频道",
+        description="",
+        working_path="d:/project",
+        is_default=False,
+        status="archived",
+        workspace_kind="existing",
+        archived_at=datetime.now(UTC),
+    )
+
+    with pytest.raises(RoomConflictError) as exc_info:
+        MessageService(room_scope, channel_id="channel-archived").delete_message(
+            "conflua", "message-one"
+        )
+
+    assert exc_info.value.code == "channel_archived"
+    repositories.messages.mark_deleted.assert_not_called()
+    repositories.deliveries.soft_delete_by_message.assert_not_called()
+    repositories.events.append.assert_not_called()

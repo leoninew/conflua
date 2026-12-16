@@ -5,7 +5,7 @@ import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
 import type { Channel } from "@/services/channelApi";
-import type { Member } from "@/services/roomApi";
+import type { Member, RoomMessage } from "@/services/roomApi";
 
 type CapturedMenuItem = {
   label: string;
@@ -236,5 +236,103 @@ describe("MessageDetails member presence visibility", () => {
     expect(html).toContain("架构");
     expect(html).not.toContain("detail-presence");
     expect(html).not.toContain("空闲");
+  });
+});
+
+describe("MessageDetails message action menu", () => {
+  const sender: Member = {
+    id: "m-user",
+    kind: "human",
+    sessionId: null,
+    groupId: null,
+    name: "用户",
+    initials: "用户",
+    presence: "available",
+    activity: "",
+    activitySource: "human",
+    observedAt: null,
+    deletedAt: null,
+  };
+  const message: RoomMessage = {
+    id: "msg-42",
+    publicationId: "pub-42",
+    seq: 42,
+    senderId: sender.id,
+    senderName: sender.name,
+    content: "Hello message",
+    mentionedMemberIds: [],
+    recipientIds: [],
+    replyToMessageId: null,
+    createdAt: "2026-12-16T08:00:00Z",
+    deliveries: [],
+  };
+
+  beforeEach(() => {
+    capturedItems.length = 0;
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("renders the ... menu with Delete in active channels, respects busy, and emits deleteMessage", async () => {
+    const i18n = createAppI18n("zh-CN");
+    const onDeleteMessage = vi.fn();
+
+    const mountWithBusy = async (busy: boolean) => {
+      capturedItems.length = 0;
+      const app = createSSRApp({
+        render: () =>
+          h(MessageDetails, {
+            readonly: false,
+            roomId: "room-1",
+            channelId: "ch-1",
+            message,
+            members: [sender],
+            sessions: [],
+            busy,
+            onDeleteMessage,
+          }),
+      });
+      app.use(createPinia());
+      app.use(i18n);
+      return renderToString(app);
+    };
+
+    const html = await mountWithBusy(false);
+    expect(html).toContain("detail-section-header");
+    expect(html).toContain("detail-more-button");
+    expect(html).toContain(i18n.global.t("details.manageMessage", { seq: 42 }));
+    expect(capturedItems.map((item) => item.label)).toEqual([i18n.global.t("common.delete")]);
+    expect(capturedItems[0]!.disabled).toBe(false);
+
+    capturedItems[0]!.onSelect?.();
+    expect(onDeleteMessage).toHaveBeenCalledOnce();
+    expect(onDeleteMessage).toHaveBeenCalledWith(message);
+
+    await mountWithBusy(true);
+    expect(capturedItems[0]!.disabled).toBe(true);
+  });
+
+  it("hides the ... menu in archived readonly channels", async () => {
+    const app = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          readonly: true,
+          roomId: "room-1",
+          channelId: "ch-arch",
+          message,
+          members: [sender],
+          sessions: [],
+        }),
+    });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+    const html = await renderToString(app);
+
+    expect(html).toContain("#42");
+    expect(html).not.toContain("detail-more-button");
+    expect(capturedItems).toHaveLength(0);
   });
 });
