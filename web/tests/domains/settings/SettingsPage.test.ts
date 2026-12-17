@@ -189,12 +189,18 @@ describe("SettingsPage single-agent focus view", () => {
     pcApp.use(createAppI18n("zh-CN"));
     const pcHtml = await renderToString(pcApp);
 
+    expect(pcHtml).toContain('href="#settings-alerts"');
+    expect(pcHtml).toContain('id="settings-alerts"');
     expect(pcHtml).toContain('href="#settings-shortcuts"');
     expect(pcHtml).toContain('id="settings-shortcuts"');
+    const autoReadIndex = pcHtml.indexOf('id="settings-auto-read"');
+    const alertsIndex = pcHtml.indexOf('id="settings-alerts"');
     const userNameIndex = pcHtml.indexOf('id="settings-user-name"');
     const shortcutsIndex = pcHtml.indexOf('id="settings-shortcuts"');
     const aboutIndex = pcHtml.indexOf('id="settings-about"');
-    expect(userNameIndex).toBeGreaterThan(-1);
+    expect(autoReadIndex).toBeGreaterThan(-1);
+    expect(alertsIndex).toBeGreaterThan(autoReadIndex);
+    expect(userNameIndex).toBeGreaterThan(alertsIndex);
     expect(shortcutsIndex).toBeGreaterThan(userNameIndex);
     expect(aboutIndex).toBeGreaterThan(shortcutsIndex);
 
@@ -216,5 +222,77 @@ describe("SettingsPage single-agent focus view", () => {
 
     expect(mobileHtml).not.toContain('href="#settings-shortcuts"');
     expect(mobileHtml).not.toContain('id="settings-shortcuts"');
+  });
+
+  it("shows the desktop shell nav item and card only in desktop shell on non-mobile viewports", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/settings", component: SettingsPage }],
+    });
+    await router.push("/settings#settings-desktop-shell");
+    await router.isReady();
+
+    // Regular browser (no pywebview bridge) hides desktop shell card
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+    const browserApp = createSSRApp({
+      render: () => h(SettingsPage),
+    });
+    browserApp.use(pinia);
+    browserApp.use(router);
+    browserApp.use(createAppI18n("zh-CN"));
+    const browserHtml = await renderToString(browserApp);
+    expect(browserHtml).not.toContain('href="#settings-desktop-shell"');
+    expect(browserHtml).not.toContain('id="settings-desktop-shell"');
+
+    // Desktop shell (pywebview api present) + PC viewport shows desktop shell nav item and card
+    vi.stubGlobal("window", {
+      pywebview: { api: {} },
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+    const desktopApp = createSSRApp({
+      render: () => h(SettingsPage),
+    });
+    desktopApp.use(pinia);
+    desktopApp.use(router);
+    desktopApp.use(createAppI18n("zh-CN"));
+    const desktopHtml = await renderToString(desktopApp);
+    expect(desktopHtml).toContain('href="#settings-desktop-shell"');
+    expect(desktopHtml).toContain('id="settings-desktop-shell"');
+    const shortcutsIndex = desktopHtml.indexOf('id="settings-shortcuts"');
+    const desktopShellIndex = desktopHtml.indexOf('id="settings-desktop-shell"');
+    const aboutIndex = desktopHtml.indexOf('id="settings-about"');
+    expect(desktopShellIndex).toBeGreaterThan(shortcutsIndex);
+    expect(aboutIndex).toBeGreaterThan(desktopShellIndex);
+
+    // Desktop shell on mobile viewport hides desktop shell nav item and card
+    vi.stubGlobal("window", {
+      pywebview: { api: {} },
+      matchMedia: () => ({
+        matches: true,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+    const mobileDesktopApp = createSSRApp({
+      render: () => h(SettingsPage),
+    });
+    mobileDesktopApp.use(pinia);
+    mobileDesktopApp.use(router);
+    mobileDesktopApp.use(createAppI18n("zh-CN"));
+    const mobileDesktopHtml = await renderToString(mobileDesktopApp);
+    expect(mobileDesktopHtml).not.toContain('href="#settings-desktop-shell"');
+    expect(mobileDesktopHtml).not.toContain('id="settings-desktop-shell"');
   });
 });

@@ -65,6 +65,25 @@
         />
       </template>
     </header>
+    <div
+      v-if="showGlobalNetworkBanner"
+      class="app-network-banner"
+      :class="`is-${globalNetworkBannerKind}`"
+      role="status"
+      aria-live="polite"
+    >
+      <AppIcon
+        :name="globalNetworkBannerKind === 'offline' ? 'wifi-off' : 'check'"
+        class="app-network-banner-icon"
+      />
+      <span>{{
+        t(
+          globalNetworkBannerKind === "offline"
+            ? "connection.offlineBanner"
+            : "connection.reconnectedBanner",
+        )
+      }}</span>
+    </div>
     <div v-if="visiblePendingPairing && !mobileClient" class="pairing-alert" role="status">
       <span class="pairing-alert-content">
         <span>{{
@@ -142,7 +161,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from "vue";
+  import { computed, nextTick, onBeforeUnmount, onMounted, onScopeDispose, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import {
     RouterLink,
@@ -187,13 +206,19 @@
   import { initAppUpdate } from "@/services/appUpdate";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
   import {
+    initAndroidAlertBridge,
     isAndroidShell,
     notifyAndroidAppReady,
     onAndroidClientPreferencesChanged,
+    registerAndroidTargetNavigationHandler,
   } from "@/services/capacitorShell";
   import { syncCurrentClientPreferencesToAndroid } from "@/services/clientPreferences";
+  import { initDesktopShellUnreadBridge } from "@/services/desktopShellUx";
+  import { useDocumentTitle } from "@/services/documentTitle";
   import { provideShortcutsHelp, useKeyboardShortcut } from "@/services/keyboardShortcuts";
+  import { publishUnreadSummary } from "@/services/messageAlerts";
   import { useBackHandler } from "@/services/mobileBack";
+  import { onNetworkReconnect, useNetworkStatus } from "@/services/networkStatus";
   import { initRemoteAccessBridge, useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import {
     activePeer,
@@ -205,8 +230,11 @@
     useRemoteContext,
   } from "@/services/remoteContext";
   import type { RemotePeerTargetView } from "@/services/remotePeersApi";
+  import { initUiZoom } from "@/services/uiZoom";
+  import { useChannelsStore } from "@/stores/channels";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { usePreferencesStore } from "@/stores/preferences";
+  import { useRoomsStore } from "@/stores/rooms";
 
   const { t } = useI18n();
   const currentRoute = useRoute();
@@ -216,7 +244,10 @@
     () => !!activePeer.value && activePeer.value.status !== "authorized",
   );
   const preferences = usePreferencesStore();
+  const roomsStore = useRoomsStore();
+  const channelsStore = useChannelsStore();
   const activity = useNavigationActivity();
+  const network = useNetworkStatus();
   const remote = useRemoteContext();
   const remoteAccess = useRemoteAccessBridge();
   const { visiblePairing: visiblePendingPairing, dismiss: dismissPendingPairing } =
@@ -306,6 +337,74 @@
   const showRemoteHostButton = computed(
     () => remote.accessMode.value !== "local" || isAndroidShell(),
   );
+  const globalNetworkBannerKind = computed<"offline" | "reconnected" | null>(() => {
+    if (!network.isOnline.value) {
+      return "offline";
+    }
+    if (network.reconnectedRecently.value) {
+      return "reconnected";
+    }
+    return null;
+  });
+  const showGlobalNetworkBanner = computed(
+    () =>
+      (!showRoomNavigation.value || isSecondaryHeader.value) &&
+      globalNetworkBannerKind.value !== null,
+  );
+
+  function firstRouteParam(value: string | string[] | undefined): string | undefined {
+    return typeof value === "string" ? value : Array.isArray(value) ? value[0] : undefined;
+  }
+
+  const activeTitleRoomName = computed(() => {
+    if (!canRunWorkspaceSession.value || !isWorkspaceRouteName(currentRoute.name)) {
+      return undefined;
+    }
+    const routeRoomId = firstRouteParam(currentRoute.params.roomId);
+    if (routeRoomId) {
+      return roomsStore.rooms.find((room) => room.id === routeRoomId)?.name;
+    }
+    const routeChannelId = firstRouteParam(currentRoute.params.channelId);
+    if (routeChannelId) {
+      const matched = roomsStore.rooms.find((room) =>
+        Boolean(channelsStore.channel(room.id, routeChannelId)),
+      );
+      if (matched) {
+        return matched.name;
+      }
+    }
+    const preferredId = roomsStore.preferredRoomId();
+    return preferredId ? roomsStore.rooms.find((room) => room.id === preferredId)?.name : undefined;
+  });
+
+  useDocumentTitle(() => ({
+    pageTitle: isSecondaryHeader.value ? secondaryHeaderTitle.value : undefined,
+    roomName: isSecondaryHeader.value ? undefined : activeTitleRoomName.value,
+    hasUnread: activity.unread.size > 0,
+  }));
+
+  watch(
+    () => activity.unread,
+    (unread) => {
+      let unreadChannelCount = 0;
+      for (const channels of unread.values()) {
+        unreadChannelCount += channels.size;
+      }
+      publishUnreadSummary({
+        hasUnread: unreadChannelCount > 0,
+        unreadRoomCount: unread.size,
+        unreadChannelCount,
+      });
+    },
+    { immediate: true },
+  );
+
+  const stopNetworkReconnect = onNetworkReconnect(() => {
+    activity.wake({ minIntervalMs: 0 });
+  });
+  onBeforeUnmount(() => {
+    stopNetworkReconnect();
+  });
   const showHeaderDeviceSwitcher = computed(() =>
     shouldShowHeaderDeviceSwitcher({
       isSettingsRoute: isSettingsRoute.value,
@@ -509,10 +608,22 @@
     }, 200);
   }
 
+  let stopUiZoom: (() => void) | undefined;
+  let stopDesktopShellUnreadBridge: (() => void) | undefined;
+  let stopAndroidAlertBridge: (() => void) | undefined;
+  let stopAndroidNavigationHandler: (() => void) | undefined;
+
   onMounted(() => {
     mobileQuery.addEventListener("change", syncMobileViewport);
     window.addEventListener("pywebviewready", updateDesktopShell);
     updateDesktopShell();
+    stopUiZoom = initUiZoom();
+    stopDesktopShellUnreadBridge = initDesktopShellUnreadBridge();
+    stopAndroidAlertBridge = initAndroidAlertBridge();
+    stopAndroidNavigationHandler = registerAndroidTargetNavigationHandler((safePath) => {
+      void router.push(safePath);
+      return true;
+    });
     initAppUpdate();
     syncCurrentClientPreferencesToAndroid();
     stopAndroidPreferencesListener = onAndroidClientPreferencesChanged((detail) => {
@@ -532,6 +643,16 @@
         mobileWebSplashTimer = setTimeout(dismissMobileWebSplash, remaining);
       }
     });
+  });
+  onBeforeUnmount(() => {
+    stopUiZoom?.();
+    stopUiZoom = undefined;
+    stopDesktopShellUnreadBridge?.();
+    stopDesktopShellUnreadBridge = undefined;
+    stopAndroidAlertBridge?.();
+    stopAndroidAlertBridge = undefined;
+    stopAndroidNavigationHandler?.();
+    stopAndroidNavigationHandler = undefined;
   });
   onScopeDispose(() => {
     mobileQuery.removeEventListener("change", syncMobileViewport);
@@ -633,6 +754,28 @@
   }
   .app-header {
     flex-shrink: 0;
+  }
+  .app-network-banner {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 16px;
+    border-bottom: 1px solid hsl(var(--warning) / 0.25);
+    background: hsl(var(--warning) / 0.1);
+    color: hsl(var(--warning));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .app-network-banner.is-reconnected {
+    border-bottom-color: hsl(var(--primary) / 0.25);
+    background: hsl(var(--primary) / 0.08);
+    color: hsl(var(--primary));
+  }
+  .app-network-banner-icon {
+    flex: none;
+    width: 14px;
+    height: 14px;
   }
   .app-header-slash {
     color: hsl(var(--muted-foreground) / 0.55);

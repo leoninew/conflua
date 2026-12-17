@@ -26,9 +26,23 @@
           </ul>
         </template>
         <template v-else>
-          <p>{{ t("desktopExit.confirm", { count: activeSessionCount }) }}</p>
-          <AppCheckbox v-model="closeSessions" class="node-delete-check" :disabled="busy">
-            {{ t("desktopExit.closeSessions") }}
+          <p v-if="activeSessionCount === 0 && canMinimizeToTray">
+            {{ t("desktopExit.closePrompt") }}
+          </p>
+          <template v-else>
+            <p>{{ t("desktopExit.confirm", { count: activeSessionCount }) }}</p>
+            <AppCheckbox v-model="closeSessions" class="node-delete-check" :disabled="busy">
+              {{ t("desktopExit.closeSessions") }}
+            </AppCheckbox>
+          </template>
+          <AppCheckbox
+            v-if="canMinimizeToTray"
+            v-model="rememberChoice"
+            class="node-delete-check"
+            data-testid="desktop-exit-remember"
+            :disabled="busy"
+          >
+            {{ t("desktopExit.rememberChoice") }}
           </AppCheckbox>
           <p v-if="error" class="field-error" role="alert">{{ translateMessage(error) }}</p>
         </template>
@@ -47,14 +61,26 @@
         >
           {{ t("desktopExit.forceExit") }}
         </AppButton>
-        <AppButton
-          v-else
-          :loading="confirming"
-          :loading-label="t('desktopExit.exiting')"
-          @click="confirmExit"
-        >
-          {{ t("desktopExit.confirmAction") }}
-        </AppButton>
+        <template v-else>
+          <AppButton
+            v-if="canMinimizeToTray"
+            variant="secondary"
+            data-testid="desktop-exit-minimize"
+            :loading="minimizing"
+            :disabled="busy"
+            @click="minimizeToTray"
+          >
+            {{ t("desktopExit.minimizeToTray") }}
+          </AppButton>
+          <AppButton
+            :loading="confirming"
+            :disabled="busy"
+            :loading-label="t('desktopExit.exiting')"
+            @click="confirmExit"
+          >
+            {{ t("desktopExit.confirmAction") }}
+          </AppButton>
+        </template>
       </footer>
     </div>
   </AppDialog>
@@ -75,9 +101,12 @@
   const {
     open,
     activeSessionCount,
+    canMinimizeToTray,
+    rememberChoice,
     closeSessions,
     confirming,
     forcing,
+    minimizing,
     busy,
     error,
     failures,
@@ -86,6 +115,7 @@
     unmount,
     confirmExit,
     forceExit,
+    minimizeToTray,
     cancel,
   } = useDesktopExitDialog();
 

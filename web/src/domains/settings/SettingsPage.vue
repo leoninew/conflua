@@ -51,8 +51,13 @@
           <AppearanceSettingsCard section-id="settings-appearance" local />
           <LanguageSettingsCard section-id="settings-language" local />
           <AutoReadSettingsCard section-id="settings-auto-read" />
+          <AlertSettingsCard section-id="settings-alerts" />
           <UserNameSettingsCard section-id="settings-user-name" local />
           <ShortcutsSettingsCard v-if="showShortcutsCard" section-id="settings-shortcuts" />
+          <DesktopShellSettingsCard
+            v-if="showDesktopShellCard"
+            section-id="settings-desktop-shell"
+          />
           <AboutSettingsCard section-id="settings-about" />
         </div>
 
@@ -100,8 +105,10 @@
   import { useOptionalDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import AboutSettingsCard from "@/domains/settings/AboutSettingsCard.vue";
   import AgentSettingsCard from "@/domains/settings/AgentSettingsCard.vue";
+  import AlertSettingsCard from "@/domains/settings/AlertSettingsCard.vue";
   import AppearanceSettingsCard from "@/domains/settings/AppearanceSettingsCard.vue";
   import AutoReadSettingsCard from "@/domains/settings/AutoReadSettingsCard.vue";
+  import DesktopShellSettingsCard from "@/domains/settings/DesktopShellSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
   import RemoteAuthSettingsCard from "@/domains/settings/RemoteAuthSettingsCard.vue";
   import RemoteGatewaysCard from "@/domains/settings/RemoteGatewaysCard.vue";
@@ -117,6 +124,7 @@
   import UserNameSettingsCard from "@/domains/settings/UserNameSettingsCard.vue";
   import { isAndroidShell } from "@/services/capacitorShell";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
+  import { isDesktopShell } from "@/services/remoteContext";
   import type { AgentRuntime } from "@/services/roomApi";
   import { AGENT_RUNTIMES, isAgentRuntime } from "@/services/runtimeRegistry";
   import { useAgentSetupStore } from "@/stores/agentSetup";
@@ -135,11 +143,19 @@
       ? window.matchMedia("(max-width: 720px)")
       : undefined;
   const mobile = ref(mobileQuery?.matches ?? false);
+  const desktopShell = ref(isDesktopShell());
   const showShortcutsCard = computed(() => !mobile.value && !isAndroidShell());
+  const showDesktopShellCard = computed(
+    () => (desktopShell.value || isDesktopShell()) && !mobile.value,
+  );
   const pageRoot = useTemplateRef<HTMLElement>("pageRoot");
 
   function syncMobileViewport(): void {
     mobile.value = mobileQuery?.matches ?? false;
+  }
+
+  function updateDesktopShell(): void {
+    desktopShell.value = isDesktopShell();
   }
 
   const activeGroup = ref<SettingsGroupId>("general");
@@ -194,9 +210,13 @@
         { id: "appearance", label: "settings.appearanceTitle" },
         { id: "language", label: "settings.language" },
         { id: "auto-read", label: "settings.autoReadTitle" },
+        { id: "alerts", label: "alerts.navLabel", icon: "bell" },
         { id: "user-name", label: "settings.userName" },
         ...(showShortcutsCard.value
           ? [{ id: "shortcuts", label: "shortcuts.settings.navLabel", icon: "keyboard" as const }]
+          : []),
+        ...(showDesktopShellCard.value
+          ? [{ id: "desktop-shell", label: "desktopShell.navLabel", icon: "monitor" as const }]
           : []),
         { id: "about", label: "appMenu.about" },
       ],
@@ -416,7 +436,9 @@
       return;
     }
     syncMobileViewport();
+    updateDesktopShell();
     mobileQuery?.addEventListener?.("change", syncMobileViewport);
+    window.addEventListener("pywebviewready", updateDesktopShell);
     scrollTarget = findScrollContainer(pageRoot.value) ?? window;
     scrollTarget.addEventListener("scroll", onScroll, { passive: true });
     updateBackToTopVisibility();
@@ -427,6 +449,9 @@
 
   onBeforeUnmount(() => {
     mobileQuery?.removeEventListener?.("change", syncMobileViewport);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pywebviewready", updateDesktopShell);
+    }
     scrollTarget?.removeEventListener("scroll", onScroll);
     if (scrollFrame) {
       cancelAnimationFrame(scrollFrame);

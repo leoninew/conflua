@@ -8,6 +8,7 @@ export const DEFAULT_EXIT_FORCE_TIMEOUT_MS = 3000;
 
 export type DesktopExitRequest = {
   activeSessionCount: number;
+  canMinimizeToTray?: boolean;
 };
 
 export type DesktopExitResult = {
@@ -20,16 +21,18 @@ export type DesktopExitDialogOptions = {
 };
 
 export type PyWebViewExitApi = {
-  confirm_exit?: (closeSessions: boolean) => Promise<unknown> | unknown;
+  confirm_exit?: (closeSessions: boolean, rememberExit?: boolean) => Promise<unknown> | unknown;
   force_exit?: () => Promise<unknown> | unknown;
   cancel_exit?: () => Promise<unknown> | unknown;
+  minimize_to_tray?: (remember?: boolean) => Promise<unknown> | unknown;
 };
 
 declare global {
   interface PyWebViewApi {
-    confirm_exit?: (closeSessions: boolean) => Promise<unknown> | unknown;
+    confirm_exit?: (closeSessions: boolean, rememberExit?: boolean) => Promise<unknown> | unknown;
     force_exit?: () => Promise<unknown> | unknown;
     cancel_exit?: () => Promise<unknown> | unknown;
+    minimize_to_tray?: (remember?: boolean) => Promise<unknown> | unknown;
   }
 
   interface Window {
@@ -76,7 +79,11 @@ export function registerDesktopExitHandler(
   }
   const listener = (payload: DesktopExitRequest): boolean => {
     const count = normalizeActiveSessionCount(payload?.activeSessionCount);
-    return handler({ activeSessionCount: count }) !== false;
+    const next: DesktopExitRequest = { activeSessionCount: count };
+    if (payload && "canMinimizeToTray" in payload) {
+      next.canMinimizeToTray = Boolean(payload.canMinimizeToTray);
+    }
+    return handler(next) !== false;
   };
   window.__confluaRequestDesktopExit = listener;
   return () => {
@@ -86,12 +93,38 @@ export function registerDesktopExitHandler(
   };
 }
 
-export async function confirmDesktopExit(closeSessions: boolean): Promise<DesktopExitResult> {
+export async function confirmDesktopExit(
+  closeSessions: boolean,
+  rememberExit?: boolean,
+): Promise<DesktopExitResult> {
   const api = getPyWebViewApi();
   if (typeof api?.confirm_exit !== "function") {
     throw new Error("Desktop exit bridge is unavailable.");
   }
-  return parseDesktopExitResult(await api.confirm_exit(closeSessions));
+  const raw =
+    rememberExit === true
+      ? await api.confirm_exit(closeSessions, true)
+      : await api.confirm_exit(closeSessions);
+  return parseDesktopExitResult(raw);
+}
+
+export async function minimizeDesktopToTray(remember = false): Promise<boolean> {
+  const api = getPyWebViewApi();
+  if (typeof api?.minimize_to_tray !== "function") {
+    return false;
+  }
+  const result = await api.minimize_to_tray(Boolean(remember));
+  if (!result || typeof result !== "object" || Array.isArray(result)) {
+    throw new Error("Invalid minimize to tray response.");
+  }
+  const status = (result as Record<string, unknown>).status;
+  if (status === "minimized") {
+    return true;
+  }
+  if (status === "unsupported") {
+    return false;
+  }
+  throw new Error("Invalid minimize to tray status.");
 }
 
 export async function forceDesktopExit(): Promise<DesktopExitResult> {
@@ -124,10 +157,13 @@ export function useDesktopExitDialog(options: DesktopExitDialogOptions = {}) {
   const forceTimeoutMs = options.forceTimeoutMs ?? DEFAULT_EXIT_FORCE_TIMEOUT_MS;
   const open = ref(false);
   const activeSessionCount = ref(0);
+  const canMinimizeToTray = ref(false);
+  const rememberChoice = ref(false);
   const closeSessions = ref(false);
   const confirming = ref(false);
   const forcing = ref(false);
-  const busy = computed(() => confirming.value || forcing.value);
+  const minimizing = ref(false);
+  const busy = computed(() => confirming.value || forcing.value || minimizing.value);
   const error = ref<MessageDescriptor | null>(null);
   const failures = ref<SessionCloseFailure[]>([]);
   const allowForceExit = ref(false);
@@ -143,17 +179,22 @@ export function useDesktopExitDialog(options: DesktopExitDialogOptions = {}) {
 
   function requestExit(payload: DesktopExitRequest): boolean {
     const count = normalizeActiveSessionCount(payload?.activeSessionCount);
+    const allowTray = Boolean(payload?.canMinimizeToTray);
     if (open.value) {
       if (!busy.value && !allowForceExit.value) {
         activeSessionCount.value = count;
+        canMinimizeToTray.value = allowTray;
       }
       return true;
     }
     clearForceTimer();
     activeSessionCount.value = count;
+    canMinimizeToTray.value = allowTray;
+    rememberChoice.value = false;
     closeSessions.value = false;
     confirming.value = false;
     forcing.value = false;
+    minimizing.value = false;
     error.value = null;
     failures.value = [];
     allowForceExit.value = false;
@@ -174,7 +215,13 @@ export function useDesktopExitDialog(options: DesktopExitDialogOptions = {}) {
   }
 
   async function confirmExit(): Promise<void> {
-    if (!open.value || confirming.value || forcing.value || allowForceExit.value) {
+    if (
+      !open.value ||
+      confirming.value ||
+      forcing.value ||
+      minimizing.value ||
+      allowForceExit.value
+    ) {
       return;
     }
     clearForceTimer();
@@ -187,7 +234,10 @@ export function useDesktopExitDialog(options: DesktopExitDialogOptions = {}) {
       }
     }, forceTimeoutMs);
     try {
-      const result = await confirmDesktopExit(closeSessions.value);
+      const result = await confirmDesktopExit(
+        closeSessions.value,
+        rememberChoice.value ? true : undefined,
+      );
       clearForceTimer();
       if (!open.value || forcing.value) {
         return;
@@ -237,12 +287,44 @@ export function useDesktopExitDialog(options: DesktopExitDialogOptions = {}) {
     }
   }
 
+  async function minimizeToTray(): Promise<void> {
+    if (!open.value || busy.value || !canMinimizeToTray.value) {
+      return;
+    }
+    clearForceTimer();
+    minimizing.value = true;
+    error.value = null;
+    try {
+      const minimized = await minimizeDesktopToTray(rememberChoice.value);
+      if (!open.value) {
+        return;
+      }
+      if (minimized) {
+        open.value = false;
+        canMinimizeToTray.value = false;
+        rememberChoice.value = false;
+        failures.value = [];
+        allowForceExit.value = false;
+      } else {
+        error.value = { key: "desktopExit.exitFailed" };
+      }
+    } catch (caught) {
+      if (open.value) {
+        error.value = describeApiError(caught, "desktopExit.exitFailed");
+      }
+    } finally {
+      minimizing.value = false;
+    }
+  }
+
   function cancel(): void {
     if (busy.value) {
       return;
     }
     clearForceTimer();
     open.value = false;
+    canMinimizeToTray.value = false;
+    rememberChoice.value = false;
     error.value = null;
     failures.value = [];
     allowForceExit.value = false;
@@ -252,9 +334,12 @@ export function useDesktopExitDialog(options: DesktopExitDialogOptions = {}) {
   return {
     open,
     activeSessionCount,
+    canMinimizeToTray,
+    rememberChoice,
     closeSessions,
     confirming,
     forcing,
+    minimizing,
     busy,
     error,
     failures,
@@ -264,6 +349,7 @@ export function useDesktopExitDialog(options: DesktopExitDialogOptions = {}) {
     unmount,
     confirmExit,
     forceExit,
+    minimizeToTray,
     cancel,
   };
 }

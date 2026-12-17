@@ -3,6 +3,7 @@
     <AppearanceSettingsCard section-id="client-settings-appearance" local-only />
     <LanguageSettingsCard section-id="client-settings-language" local-only />
     <AutoReadSettingsCard section-id="client-settings-auto-read" />
+    <AlertSettingsCard section-id="settings-alerts" />
 
     <SettingsCard :title="t('remote.deviceLabel')" section-id="client-settings-device-label">
       <form class="client-device-form" novalidate @submit.prevent="saveDeviceLabel">
@@ -57,6 +58,7 @@
   import AppButton from "@/components/AppButton.vue";
   import AppInput from "@/components/AppInput.vue";
   import { useClientDeviceLabelForm } from "@/domains/remote/clientDeviceLabelForm";
+  import AlertSettingsCard from "@/domains/settings/AlertSettingsCard.vue";
   import AppearanceSettingsCard from "@/domains/settings/AppearanceSettingsCard.vue";
   import AutoReadSettingsCard from "@/domains/settings/AutoReadSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
@@ -81,15 +83,18 @@
   }
 
   async function syncTargetHash(hash: string | undefined): Promise<void> {
+    if (typeof document === "undefined") {
+      return;
+    }
     if (
-      hash !== "#settings-shortcuts" ||
-      !showShortcutsCard.value ||
-      typeof document === "undefined"
+      hash !== "#settings-alerts" &&
+      (hash !== "#settings-shortcuts" || !showShortcutsCard.value)
     ) {
       return;
     }
+    const targetId = hash.slice(1);
     await nextTick();
-    const section = document.getElementById("settings-shortcuts");
+    const section = document.getElementById(targetId);
     if (!section) {
       return;
     }

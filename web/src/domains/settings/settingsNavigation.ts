@@ -14,8 +14,10 @@ const GENERAL_MAP: Record<string, { sectionId: string; elementId: string }> = {
   "#settings-appearance": { sectionId: "appearance", elementId: "settings-appearance" },
   "#settings-language": { sectionId: "language", elementId: "settings-language" },
   "#settings-auto-read": { sectionId: "auto-read", elementId: "settings-auto-read" },
+  "#settings-alerts": { sectionId: "alerts", elementId: "settings-alerts" },
   "#settings-user-name": { sectionId: "user-name", elementId: "settings-user-name" },
   "#settings-shortcuts": { sectionId: "shortcuts", elementId: "settings-shortcuts" },
+  "#settings-desktop-shell": { sectionId: "desktop-shell", elementId: "settings-desktop-shell" },
   "#settings-about": { sectionId: "about", elementId: "settings-about" },
   "#settings-app-update": { sectionId: "about", elementId: "settings-about" },
 };

@@ -24,6 +24,11 @@ describe("resolveSettingsHash", () => {
       sectionId: "auto-read",
       elementId: "settings-auto-read",
     });
+    expect(resolveSettingsHash("#settings-alerts", false)).toEqual({
+      group: "general",
+      sectionId: "alerts",
+      elementId: "settings-alerts",
+    });
     expect(resolveSettingsHash("#settings-user-name", false)).toEqual({
       group: "general",
       sectionId: "user-name",
@@ -33,6 +38,11 @@ describe("resolveSettingsHash", () => {
       group: "general",
       sectionId: "shortcuts",
       elementId: "settings-shortcuts",
+    });
+    expect(resolveSettingsHash("#settings-desktop-shell", false)).toEqual({
+      group: "general",
+      sectionId: "desktop-shell",
+      elementId: "settings-desktop-shell",
     });
     expect(resolveSettingsHash("#settings-about", true)).toEqual({
       group: "general",
