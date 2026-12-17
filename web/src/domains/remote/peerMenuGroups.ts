@@ -98,7 +98,8 @@ export function buildPeerMenuGroups(
   activeTargetId: string | undefined,
   liveStatuses: Readonly<Record<string, DeviceLiveStatus>>,
 ): PeerMenuDeviceGroup[] {
-  return groupEndpointsByDevice<RemotePeerTargetView, PeerMenuEndpoint>(targets, {
+  const visibleTargets = targets.filter((target) => target.status !== "revoked");
+  return groupEndpointsByDevice<RemotePeerTargetView, PeerMenuEndpoint>(visibleTargets, {
     getServerDeviceId: (target) => target.serverDeviceId,
     getFallbackKey: (target) => `target:${target.targetId}`,
     getLabel: (target) => target.label,

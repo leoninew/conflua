@@ -82,7 +82,11 @@ vi.mock("reka-ui", async (importOriginal) => {
 
 import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
 import { createAppI18n } from "@/i18n";
-import { clearShortcutBinding, resetKeyboardShortcutsForTest } from "@/services/keyboardShortcuts";
+import {
+  clearShortcutBinding,
+  resetKeyboardShortcutsForTest,
+  setShortcutBinding,
+} from "@/services/keyboardShortcuts";
 import { resetRemoteContextForTest } from "@/services/remoteContext";
 
 async function makeRouter() {
@@ -136,9 +140,62 @@ describe("DesktopPeerSwitcher component", () => {
       expect(html).toContain('title="切换设备 · Workstation (本机) (Ctrl + J)"');
       expect(html).toContain('aria-keyshortcuts="Control+J"');
       expect("loop" in (contentPropsList[0] ?? {})).toBe(true);
+      expect(typeof contentPropsList[0]?.onKeydown).toBe("function");
+      expect(typeof contentPropsList[0]?.onPointermove).toBe("function");
+      expect(String(contentPropsList[0]?.class ?? "")).not.toContain("is-keyboard-nav");
+
+      if (!rail) {
+        const triggerMatch = html.match(
+          /<button[^>]*class="remote-instance-button"[\s\S]*?<\/button>/,
+        );
+        expect(triggerMatch?.[0]).toBeTruthy();
+        const triggerHtml = triggerMatch![0];
+        // Left icon uses ArrowLeftRight (.remote-instance-icon), not activeIcon (monitor)
+        expect(triggerHtml).toContain("lucide-arrow-left-right");
+        expect(triggerHtml).toContain("remote-instance-icon");
+        expect(triggerHtml).not.toContain("lucide-monitor");
+        // Right action renders Ctrl + J keycaps without ArrowLeftRight
+        expect(triggerHtml).toMatch(/class="remote-instance-shortcut-kbd"[^>]*>Ctrl<\/kbd>/);
+        expect(triggerHtml).toMatch(/class="remote-instance-shortcut-kbd"[^>]*>J<\/kbd>/);
+        expect(triggerHtml).not.toContain("remote-instance-action-label");
+      } else {
+        // Rail trigger keeps activeIcon (monitor)
+        const railMatch = html.match(/<button[^>]*desktop-peer-rail-trigger[\s\S]*?<\/button>/);
+        expect(railMatch?.[0]).toContain("lucide-monitor");
+        expect(railMatch?.[0]).not.toContain("remote-instance-shortcut-kbd");
+      }
     }
 
-    // Cancelled shortcut omits empty parens and aria-keyshortcuts
+    // Drawer trigger renders action label without shortcut keycaps
+    const drawerApp = createSSRApp({
+      render: () => h(DesktopPeerSwitcher, { inDrawer: true }),
+    });
+    drawerApp.use(createPinia());
+    drawerApp.use(router);
+    drawerApp.use(createAppI18n("zh-CN"));
+    const drawerHtml = await renderToString(drawerApp);
+    expect(drawerHtml).toContain("remote-instance-action-label");
+    expect(drawerHtml).not.toContain("remote-instance-shortcut-kbd");
+
+    // Customized shortcut updates keycaps reactively
+    setShortcutBinding("switch-device", {
+      code: "KeyD",
+      keyFallback: "d",
+      mod: true,
+      shift: true,
+    });
+    const customApp = createSSRApp({
+      render: () => h(DesktopPeerSwitcher),
+    });
+    customApp.use(createPinia());
+    customApp.use(router);
+    customApp.use(createAppI18n("zh-CN"));
+    const customHtml = await renderToString(customApp);
+    expect(customHtml).toMatch(/class="remote-instance-shortcut-kbd"[^>]*>Ctrl<\/kbd>/);
+    expect(customHtml).toMatch(/class="remote-instance-shortcut-kbd"[^>]*>Shift<\/kbd>/);
+    expect(customHtml).toMatch(/class="remote-instance-shortcut-kbd"[^>]*>D<\/kbd>/);
+
+    // Cancelled shortcut omits empty parens, aria-keyshortcuts, keycaps, and empty action wrapper
     clearShortcutBinding("switch-device");
     const cancelledApp = createSSRApp({
       render: () => h(DesktopPeerSwitcher),
@@ -150,6 +207,8 @@ describe("DesktopPeerSwitcher component", () => {
     expect(cancelledHtml).toContain('title="切换设备 · Workstation (本机)"');
     expect(cancelledHtml).not.toContain("()");
     expect(cancelledHtml).not.toContain("aria-keyshortcuts");
+    expect(cancelledHtml).not.toContain("remote-instance-shortcut-kbd");
+    expect(cancelledHtml).not.toContain("remote-instance-action");
   });
 
   it("toggles menu with switch-device shortcut, highlights current/first item, and restores focus on close", async () => {
@@ -301,9 +360,43 @@ describe("DesktopPeerSwitcher component", () => {
     keydownHandlers.forEach((fn) => fn(shortcutEvent));
     await nextTick();
     expect(exposed!.menuOpen).toBe(true);
+    expect(exposed!.keyboardNavActive).toBe(false);
+
+    // Arrow / Home / End activate keyboard nav outline; pointer move and close reset it
+    exposed!.handleMenuKeydown({
+      key: "Tab",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      isComposing: false,
+    } as KeyboardEvent);
+    expect(exposed!.keyboardNavActive).toBe(false);
+
+    exposed!.handleMenuKeydown({
+      key: "ArrowDown",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      isComposing: false,
+    } as KeyboardEvent);
+    expect(exposed!.keyboardNavActive).toBe(true);
+
+    exposed!.handleMenuPointerMove();
+    expect(exposed!.keyboardNavActive).toBe(false);
+
+    exposed!.handleMenuKeydown({
+      key: "End",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      isComposing: false,
+    } as KeyboardEvent);
+    expect(exposed!.keyboardNavActive).toBe(true);
+
     keydownHandlers.forEach((fn) => fn(shortcutEvent));
     await nextTick();
     expect(exposed!.menuOpen).toBe(false);
+    expect(exposed!.keyboardNavActive).toBe(false);
     const cancelCloseEvent = { preventDefault: vi.fn() } as unknown as Event;
     exposed!.handleCloseAutoFocus(cancelCloseEvent);
     expect(cancelCloseEvent.preventDefault).toHaveBeenCalledOnce();

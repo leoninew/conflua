@@ -113,6 +113,51 @@
   height: 14px;
 }
 
+.remote-instance-shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.remote-instance-shortcut-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius-xs);
+  background: hsl(var(--muted) / 0.85);
+  color: hsl(var(--muted-foreground));
+  font-family: inherit;
+  font-size: var(--font-size-micro);
+  line-height: 1;
+  font-weight: 500;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+.remote-instance-button:hover:not(:disabled) .remote-instance-shortcut-kbd,
+.remote-instance-button[data-state="open"] .remote-instance-shortcut-kbd {
+  color: hsl(var(--foreground));
+}
+
+.remote-instance-button.is-remote .remote-instance-shortcut-kbd {
+  border-color: hsl(var(--primary) / 0.24);
+  background: hsl(var(--card) / 0.82);
+  color: hsl(var(--primary) / 0.85);
+}
+
+.remote-instance-button.is-remote:hover:not(:disabled) .remote-instance-shortcut-kbd,
+.remote-instance-button.is-remote[data-state="open"] .remote-instance-shortcut-kbd {
+  border-color: hsl(var(--primary) / 0.36);
+  color: hsl(var(--primary));
+}
+
 .device-live-status {
   display: inline-flex;
   align-items: center;

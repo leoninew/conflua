@@ -32,22 +32,40 @@
         :aria-label="`${t('peers.switcher')} · ${activeDisplayName}`"
         :aria-keyshortcuts="switchDeviceAriaKeyshortcuts"
       >
-        <AppIcon :name="activeIcon" class="remote-instance-icon" />
+        <ArrowLeftRight
+          class="remote-instance-icon"
+          :size="15"
+          :stroke-width="1.8"
+          aria-hidden="true"
+        />
         <span class="remote-instance-id">{{ activeDisplayName }}</span>
-        <span class="remote-instance-action">
-          <span class="remote-instance-action-label">{{ t("peers.switcher") }}</span>
-          <ArrowLeftRight :size="14" :stroke-width="1.8" aria-hidden="true" />
+        <span v-if="inDrawer || switchDeviceShortcutKeys.length > 0" class="remote-instance-action">
+          <span v-if="inDrawer" class="remote-instance-action-label">{{
+            t("peers.switcher")
+          }}</span>
+          <span v-else class="remote-instance-shortcut-keys" aria-hidden="true">
+            <kbd
+              v-for="(key, index) in switchDeviceShortcutKeys"
+              :key="`${index}:${key}`"
+              class="remote-instance-shortcut-kbd"
+            >
+              {{ key }}
+            </kbd>
+          </span>
         </span>
       </DropdownMenuTrigger>
       <DropdownMenuPortal :disabled="inDrawer">
         <DropdownMenuContent
           class="room-switcher-menu desktop-peer-menu"
+          :class="{ 'is-keyboard-nav': keyboardNavActive }"
           :side="rail ? 'right' : 'top'"
           :align="rail ? 'end' : 'start'"
           :side-offset="8"
           :collision-padding="12"
           :aria-label="t('peers.switcher')"
           loop
+          @keydown="handleMenuKeydown"
+          @pointermove="handleMenuPointerMove"
           @open-auto-focus="handleOpenAutoFocus"
           @close-auto-focus="handleCloseAutoFocus"
         >
@@ -217,7 +235,7 @@
     DropdownMenuSeparator,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, onActivated, onDeactivated, onScopeDispose, ref } from "vue";
+  import { computed, onActivated, onDeactivated, onScopeDispose, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import { useRouter } from "vue-router";
 
@@ -237,6 +255,7 @@
   import { describeApiError } from "@/services/api";
   import {
     formatAriaKeyshortcuts,
+    formatShortcutKeys,
     formatShortcutText,
     useKeyboardShortcut,
   } from "@/services/keyboardShortcuts";
@@ -271,13 +290,16 @@
   const toasts = useToastsStore();
   const connecting = ref(false);
   const menuOpen = ref(false);
+  const keyboardNavActive = ref(false);
   const keepAliveActive = ref(true);
+  const KEYBOARD_NAV_KEYS = new Set(["ArrowUp", "ArrowDown", "Home", "End"]);
   let openedByShortcut = false;
   let suppressCloseAutoFocus = false;
   let previousFocus: HTMLElement | null = null;
   const localDisplayName = computed(() => localLabel.value || t("peers.local"));
   const activeDisplayName = computed(() => activePeer.value?.label ?? localDisplayName.value);
   const activeIcon = computed(() => peerModeIcon(activePeer.value?.mode));
+  const switchDeviceShortcutKeys = computed(() => formatShortcutKeys("switch-device"));
   const switchDeviceShortcutText = computed(() => formatShortcutText("switch-device"));
   const switchDeviceAriaKeyshortcuts = computed(() => formatAriaKeyshortcuts("switch-device"));
   const baseTriggerTitle = computed(() => {
@@ -308,7 +330,13 @@
     openedByShortcut = false;
     suppressCloseAutoFocus = false;
     previousFocus = null;
+    keyboardNavActive.value = false;
     menuOpen.value = false;
+  });
+  watch(menuOpen, (open) => {
+    if (!open) {
+      keyboardNavActive.value = false;
+    }
   });
   onScopeDispose(() => {
     controller.abort();
@@ -317,8 +345,24 @@
   });
 
   function handleMenuOpenChange(open: boolean): void {
+    keyboardNavActive.value = false;
     menuOpen.value = open;
     void refreshMenu(open);
+  }
+
+  function handleMenuKeydown(event: KeyboardEvent): void {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) {
+      return;
+    }
+    if (KEYBOARD_NAV_KEYS.has(event.key)) {
+      keyboardNavActive.value = true;
+    }
+  }
+
+  function handleMenuPointerMove(): void {
+    if (keyboardNavActive.value) {
+      keyboardNavActive.value = false;
+    }
   }
 
   function toggleMenuByShortcut(): void {
@@ -403,7 +447,9 @@
         probeRequest = new AbortController();
         const probeSignal = probeRequest.signal;
         for (const item of directory.targets) {
-          void probeTargetStatus(item.targetId, probeSignal);
+          if (item.status !== "revoked") {
+            void probeTargetStatus(item.targetId, probeSignal);
+          }
         }
       }
     } catch (error) {
@@ -501,6 +547,9 @@
 
   defineExpose({
     menuOpen,
+    keyboardNavActive,
+    handleMenuKeydown,
+    handleMenuPointerMove,
     handleOpenAutoFocus,
     handleCloseAutoFocus,
     chooseLocal,
@@ -614,6 +663,10 @@
   :global(.desktop-peer-menu .peer-menu-item.is-active:hover),
   :global(.desktop-peer-menu .peer-menu-item[data-highlighted].is-active) {
     background: color-mix(in srgb, hsl(var(--primary)) 16%, hsl(var(--card)));
+  }
+  :global(.desktop-peer-menu.is-keyboard-nav [data-highlighted]) {
+    outline: 1.5px dashed hsl(var(--primary));
+    outline-offset: -2px;
   }
   :global(.desktop-peer-menu .peer-menu-item.is-offline) {
     opacity: 0.62;

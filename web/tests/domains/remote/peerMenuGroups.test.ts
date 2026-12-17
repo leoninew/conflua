@@ -35,7 +35,7 @@ describe("peerMenuGroups", () => {
       mode: "gate",
       baseUrl: "https://conflua.preflite.cn",
       serverDeviceId: "workstation-1",
-      status: "revoked",
+      status: "unpaired",
     });
     const multiLan = desktopPeer({
       targetId: "peer-multi-lan",
@@ -85,8 +85,64 @@ describe("peerMenuGroups", () => {
       address: "conflua.preflite.cn",
       isActive: true,
       liveStatus: "checking",
-      statusBadge: "revoked",
+      statusBadge: "unpaired",
     });
+  });
+
+  it("excludes revoked endpoints and omits device groups whose endpoints are all revoked", () => {
+    const activeLan = desktopPeer({
+      targetId: "peer-active-lan",
+      label: "Workstation",
+      mode: "lan",
+      baseUrl: "http://10.126.126.2:9082",
+      serverDeviceId: "workstation-1",
+      status: "authorized",
+    });
+    const unpairedGate = desktopPeer({
+      targetId: "peer-unpaired-gate",
+      label: "Workstation",
+      mode: "gate",
+      baseUrl: "https://conflua.preflite.cn",
+      serverDeviceId: "workstation-1",
+      status: "unpaired",
+    });
+    const revokedLan = desktopPeer({
+      targetId: "peer-revoked-lan",
+      label: "Workstation",
+      mode: "lan",
+      baseUrl: "http://10.126.126.3:9082",
+      serverDeviceId: "workstation-1",
+      status: "revoked",
+    });
+    const revokedOnlyDeviceA = desktopPeer({
+      targetId: "peer-revoked-only-1",
+      label: "Old Laptop",
+      mode: "lan",
+      baseUrl: "http://10.126.126.9:9082",
+      serverDeviceId: "old-laptop",
+      status: "revoked",
+    });
+    const revokedOnlyDeviceB = desktopPeer({
+      targetId: "peer-revoked-only-2",
+      label: "Old Laptop",
+      mode: "gate",
+      baseUrl: "https://gate.example.com",
+      serverDeviceId: "old-laptop",
+      status: "revoked",
+    });
+
+    const groups = buildPeerMenuGroups(
+      [revokedOnlyDeviceA, activeLan, revokedLan, unpairedGate, revokedOnlyDeviceB],
+      undefined,
+      {},
+    );
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].id).toBe("device:workstation-1");
+    expect(groups[0].endpoints.map((ep) => ep.id)).toEqual([
+      "peer-active-lan",
+      "peer-unpaired-gate",
+    ]);
   });
 
   it("keeps targets without serverDeviceId as separate groups", () => {
