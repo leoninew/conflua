@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  channelDescriptionTooltip,
   channelIconName,
   channelWorktreeTooltip,
   isWorktreeChannel,
@@ -42,5 +43,16 @@ describe("channel display helpers", () => {
     ).toBeUndefined();
     expect(channelWorktreeTooltip(undefined)).toBeUndefined();
     expect(channelWorktreeTooltip(null)).toBeUndefined();
+  });
+
+  it("returns trimmed channel description tooltip only when non-empty", () => {
+    expect(channelDescriptionTooltip({ description: "Release coordination" })).toBe(
+      "Release coordination",
+    );
+    expect(channelDescriptionTooltip({ description: "  Worktree notes  " })).toBe("Worktree notes");
+    expect(channelDescriptionTooltip({ description: "   " })).toBeUndefined();
+    expect(channelDescriptionTooltip({ description: "" })).toBeUndefined();
+    expect(channelDescriptionTooltip(undefined)).toBeUndefined();
+    expect(channelDescriptionTooltip(null)).toBeUndefined();
   });
 });

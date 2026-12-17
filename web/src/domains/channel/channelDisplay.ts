@@ -12,6 +12,14 @@ export function channelIconName(channel?: Pick<Channel, "workspaceKind"> | null)
   return isWorktreeChannel(channel) ? "git-branch" : "chat";
 }
 
+/** Returns the trimmed channel description for sidebar tooltips, or undefined when empty. */
+export function channelDescriptionTooltip(
+  channel?: Pick<Channel, "description"> | null,
+): string | undefined {
+  const description = channel?.description?.trim();
+  return description || undefined;
+}
+
 /** Returns the full directory path tooltip for a worktree channel, or undefined otherwise. */
 export function channelWorktreeTooltip(
   channel?: Pick<Channel, "workspaceKind" | "workingPath"> | null,

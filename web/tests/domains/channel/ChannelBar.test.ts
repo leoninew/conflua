@@ -251,7 +251,91 @@ describe("ChannelBar archived channel menu", () => {
     expect(html).toMatch(
       /<span[^>]*data-icon="git-branch"[^>]*><\/span><span class="member-name"[^>]*>Archived Worktree<\/span>/,
     );
-    expect(html).toContain("D:/work/conflua-wt");
+    expect(html).not.toContain("D:/work/conflua-wt");
     expect(html).not.toContain('data-icon="archive"');
+  });
+
+  it("renders unified description tooltips without native title or worktree path across channel kinds", async () => {
+    const i18n = createAppI18n("en");
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const defaultChannel = makeChannel({
+      id: "ch-default",
+      name: "默认",
+      description: "Main room channel",
+      isDefault: true,
+    });
+    const customRegular = makeChannel({
+      id: "ch-custom-regular",
+      name: "Regular Topic",
+      description: "Regular channel description",
+      workspaceKind: "existing",
+    });
+    const customWorktree = makeChannel({
+      id: "ch-custom-wt",
+      name: "Feature Worktree",
+      description: "Worktree channel description",
+      workspaceKind: "worktree",
+      workingPath: "D:/work/conflua-feature",
+      branch: "conflua/feature",
+    });
+    const emptyWorktree = makeChannel({
+      id: "ch-empty-wt",
+      name: "No Desc Worktree",
+      description: "   ",
+      workspaceKind: "worktree",
+      workingPath: "D:/work/conflua-empty",
+      branch: "conflua/empty",
+    });
+    const archivedWorktree = makeChannel({
+      id: "ch-arch-wt",
+      name: "Archived Worktree",
+      description: "Archived worktree summary",
+      status: "archived",
+      workspaceKind: "worktree",
+      workingPath: "D:/work/conflua-wt",
+      branch: "conflua/wt",
+      archivedAt: "2026-12-02T00:00:00Z",
+    });
+    useChannelsStore().byRoom[roomCacheKey("room-1", "channels")] = [
+      defaultChannel,
+      customRegular,
+      customWorktree,
+      emptyWorktree,
+      archivedWorktree,
+    ];
+    const customChannels = ref<Channel[]>([customRegular, customWorktree, emptyWorktree]);
+
+    const app = createSSRApp({
+      setup() {
+        return () =>
+          h(ChannelBar, {
+            roomId: "room-1",
+            defaultChannel,
+            channels: customChannels.value,
+            "onUpdate:channels": (next: Channel[]) => {
+              customChannels.value = next;
+            },
+            archivedChannels: [archivedWorktree],
+            archivedTotal: 1,
+            channelId: archivedWorktree.id,
+            disabled: false,
+          });
+      },
+    });
+    app.use(pinia);
+    app.use(i18n);
+
+    const html = await renderToString(app);
+
+    expect(html).toContain("Main room channel");
+    expect(html).toContain("Regular channel description");
+    expect(html).toContain("Worktree channel description");
+    expect(html).toContain("Archived worktree summary");
+    expect(html).not.toContain("D:/work/conflua-feature");
+    expect(html).not.toContain("D:/work/conflua-empty");
+    expect(html).not.toContain("D:/work/conflua-wt");
+    expect(html).not.toMatch(/class="member-identity channel-tree-identity"[^>]*\stitle=/);
+    expect(html.match(/channel-tree-tooltip-layer/g)).toHaveLength(4);
   });
 });
