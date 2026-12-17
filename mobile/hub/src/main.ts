@@ -6,6 +6,8 @@ import {
   renameDeviceAction,
   retryNoticeAction,
   savePreferences,
+  scanQrAction,
+  setBackgroundKeepAliveAction,
 } from "./actions.ts";
 import { detectSystemLocale, normalizeLanguage, normalizeTheme } from "./i18n.ts";
 import { renderDeviceList, renderNoticeBanner, renderSwitchErrorBanner } from "./renderDevices.ts";
@@ -56,6 +58,10 @@ function applyStaticCopy(): void {
   searchInput.setAttribute("aria-label", t("searchDevices"));
   byId("btn-clear-device-search").setAttribute("aria-label", t("clearDeviceSearch"));
   byId("btn-list-add-text").textContent = t("addDevice");
+  byId("btn-list-scan-qr-text").textContent = t("scanQr");
+  byId("btn-list-scan-qr").setAttribute("aria-label", t("scanQrAriaLabel"));
+  byId("btn-add-scan-qr-text").textContent = t("scanQr");
+  byId("btn-add-scan-qr").setAttribute("aria-label", t("scanQrAriaLabel"));
   byId("add-title").textContent = t("titleAdd");
   byId("label-origin").textContent = t("labelOrigin");
   byId<HTMLInputElement>("input-origin").placeholder = t("originPlaceholder");
@@ -85,6 +91,10 @@ function applyStaticCopy(): void {
   byId("settings-autoread-title").textContent = t("autoReadTitle");
   byId("auto-read-label").textContent = t("autoReadEnable");
   byId("auto-read-hint").textContent = t("autoReadHint");
+
+  byId("settings-keepalive-title").textContent = t("keepAliveTitle");
+  byId("background-keepalive-label").textContent = t("keepAliveEnable");
+  byId("background-keepalive-hint").textContent = t("keepAliveHint");
 
   byId("settings-devicelabel-title").textContent = t("deviceLabelTitle");
   byId<HTMLInputElement>("input-device-label").placeholder =
@@ -300,6 +310,60 @@ function registerWindowHooks(): void {
     byId<HTMLInputElement>("input-origin").focus();
   };
 
+  window.applyScannedDeviceAddress = function (address) {
+    setAddModalBusy(false);
+    state.openMenuId = null;
+    closeRenameModal();
+    closeDeleteModal();
+    closeChangelogModal();
+    if (state.view !== "connections") {
+      state.view = "connections";
+      state.enteredSettingsFromConnections = false;
+    }
+    const modalAdd = byId("modal-add");
+    if (modalAdd.classList.contains("hidden")) {
+      byId<HTMLInputElement>("input-label").value = "";
+      modalAdd.classList.remove("hidden");
+    }
+    byId<HTMLInputElement>("input-origin").value =
+      typeof address === "string" ? address.trim() : "";
+    renderAll();
+    submitAdd({
+      onClearSwitchError: renderSwitchErrorBanner,
+      onInvalidAddress: (missingServerDeviceId) =>
+        window.showInvalidDeviceAddress(missingServerDeviceId),
+    });
+  };
+
+  window.showQrScanError = function (code, message) {
+    setAddModalBusy(false);
+    state.openMenuId = null;
+    closeRenameModal();
+    closeDeleteModal();
+    closeChangelogModal();
+    if (state.view !== "connections") {
+      state.view = "connections";
+      state.enteredSettingsFromConnections = false;
+    }
+    const modalAdd = byId("modal-add");
+    if (modalAdd.classList.contains("hidden")) {
+      byId<HTMLInputElement>("input-origin").value = "";
+      byId<HTMLInputElement>("input-label").value = "";
+      modalAdd.classList.remove("hidden");
+    }
+    renderAll();
+    const trimmedMessage = typeof message === "string" ? message.trim() : "";
+    let resolved = trimmedMessage;
+    if (!resolved) {
+      if (code === "camera_permission_denied") resolved = t("qrScanPermissionDenied");
+      else if (code === "camera_unavailable") resolved = t("qrScanCameraUnavailable");
+      else if (code === "missing_server_device_id") resolved = t("errPairingLink");
+      else resolved = t("qrScanErrorGeneric");
+    }
+    showAddModalError(resolved);
+    byId<HTMLInputElement>("input-origin").focus();
+  };
+
   window.updateAppUpdateState = function (snapshot) {
     applyUpdateSnapshot(snapshot);
     renderHeader();
@@ -404,9 +468,22 @@ function bindEventListeners(): void {
     searchInput.focus();
   });
 
+  byId("btn-list-scan-qr").addEventListener("click", (e) => {
+    e.stopPropagation();
+    state.openMenuId = null;
+    scanQrAction();
+  });
+
   byId("btn-list-add").addEventListener("click", (e) => {
     e.stopPropagation();
     openAddModal(renderDeviceList);
+  });
+
+  byId("btn-add-scan-qr").addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!state.addingDevice) {
+      scanQrAction();
+    }
   });
 
   byId("btn-add-cancel").addEventListener("click", () => closeAddModal(false));
@@ -492,6 +569,13 @@ function bindEventListeners(): void {
     state.autoReadAloud = !state.autoReadAloud;
     renderSettingsView();
     savePreferences();
+  });
+
+  byId("btn-background-keepalive").addEventListener("click", () => {
+    const next = !state.backgroundKeepAlive;
+    state.backgroundKeepAlive = next;
+    renderSettingsView();
+    setBackgroundKeepAliveAction(next);
   });
 
   const deviceLabelInput = byId<HTMLInputElement>("input-device-label");

@@ -199,6 +199,32 @@ final class LocalHubPage extends WebView {
         evaluateJavascript("window.showInvalidDeviceAddress(" + missingServerDeviceId + ")", null);
     }
 
+    void applyScannedDeviceAddress(String normalizedAddress) {
+        if (!pageReady || normalizedAddress == null || normalizedAddress.trim().isEmpty()) {
+            return;
+        }
+        evaluateJavascript(buildApplyScannedDeviceAddressScript(normalizedAddress.trim()), null);
+    }
+
+    void showQrScanError(String errorCode, String message) {
+        if (!pageReady) {
+            return;
+        }
+        evaluateJavascript(buildShowQrScanErrorScript(errorCode, message), null);
+    }
+
+    static String buildApplyScannedDeviceAddressScript(String normalizedAddress) {
+        String safe = normalizedAddress != null ? normalizedAddress.trim() : "";
+        return "window.applyScannedDeviceAddress(" + SimpleJson.quote(safe) + ")";
+    }
+
+    static String buildShowQrScanErrorScript(String errorCode, String message) {
+        return "window.showQrScanError("
+            + SimpleJson.quote(errorCode != null ? errorCode : "") + ","
+            + SimpleJson.quote(message != null ? message : "")
+            + ")";
+    }
+
     void applyClientPreferences(ServerProfiles profiles) {
         if (!pageReady || profiles == null) {
             return;
@@ -285,6 +311,7 @@ final class LocalHubPage extends WebView {
             + "\"language\":" + SimpleJson.quote(profiles.language()) + ","
             + "\"locale\":" + SimpleJson.quote(profiles.locale()) + ","
             + "\"autoReadAloud\":" + profiles.autoReadAloud() + ","
+            + "\"backgroundKeepAlive\":" + profiles.backgroundKeepAlive() + ","
             + "\"deviceLabel\":" + SimpleJson.quote(profiles.clientDeviceLabel()) + ","
             + "\"devices\":" + profiles.devicesJson() + ","
             + "\"activeDeviceId\":" + SimpleJson.quote(profiles.activeDeviceId()) + ","

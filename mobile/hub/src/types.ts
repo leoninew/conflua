@@ -46,6 +46,7 @@ export interface ClientPreferencesPayload {
   language?: string;
   locale?: string;
   autoReadAloud?: boolean;
+  backgroundKeepAlive?: boolean;
   deviceLabel?: string;
 }
 
@@ -59,6 +60,7 @@ export interface ShowHubPayload {
   language?: string;
   locale?: string;
   autoReadAloud?: boolean;
+  backgroundKeepAlive?: boolean;
   deviceLabel?: string;
   devices?: HubDevice[];
   activeDeviceId?: string;
@@ -100,6 +102,7 @@ export interface HubState {
   locale: LocaleCode;
   systemLocale: LocaleCode;
   autoReadAloud: boolean;
+  backgroundKeepAlive: boolean;
   deviceLabel: string;
   deviceLabelFeedback: DeviceLabelFeedback | null;
   deviceLabelFeedbackTimer: ReturnType<typeof setTimeout> | null;
@@ -135,6 +138,8 @@ declare global {
     showDeviceActionResult: (detail: DeviceActionResultDetail | null | undefined) => void;
     setDeviceActionPending: (deviceId: string | null | undefined) => void;
     showInvalidDeviceAddress: (missingServerDeviceId: boolean) => void;
+    applyScannedDeviceAddress: (address: string) => void;
+    showQrScanError: (code?: string, message?: string) => void;
     updateAppUpdateState: (snapshot: unknown) => void;
     __confluaPanelBack: () => boolean;
   }

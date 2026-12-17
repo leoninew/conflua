@@ -8,6 +8,8 @@ final class ActivityTransitionExtras {
     static final String EXTRA_TRANSITION_CURTAIN = "cn.preflite.conflua.EXTRA_TRANSITION_CURTAIN";
     static final String EXTRA_INITIAL_VIEW = "cn.preflite.conflua.EXTRA_INITIAL_VIEW";
     static final String EXTRA_TARGET_ENTRY_PATH = "cn.preflite.conflua.EXTRA_TARGET_ENTRY_PATH";
+    static final String EXTRA_NOTIFICATION_DEVICE_ID =
+        "cn.preflite.conflua.EXTRA_NOTIFICATION_DEVICE_ID";
     static final String EXTRA_PROVISIONAL_MODE = "cn.preflite.conflua.EXTRA_PROVISIONAL_MODE";
     static final String EXTRA_PROVISIONAL_ORIGIN = "cn.preflite.conflua.EXTRA_PROVISIONAL_ORIGIN";
     static final String EXTRA_PROVISIONAL_SERVER_DEVICE_ID =
@@ -155,5 +157,31 @@ final class ActivityTransitionExtras {
         String raw = intent.getStringExtra(EXTRA_TARGET_ENTRY_PATH);
         intent.removeExtra(EXTRA_TARGET_ENTRY_PATH);
         return DeviceTargetRoutePolicy.sanitizeTargetEntryPath(raw);
+    }
+
+    static void writeNotificationTarget(Intent intent, String deviceId, String targetPath) {
+        if (intent == null) {
+            return;
+        }
+        String trimmedId = deviceId != null ? deviceId.trim() : "";
+        if (!trimmedId.isEmpty()) {
+            intent.putExtra(EXTRA_NOTIFICATION_DEVICE_ID, trimmedId);
+        } else {
+            intent.removeExtra(EXTRA_NOTIFICATION_DEVICE_ID);
+        }
+        writeTargetEntryPath(intent, targetPath);
+    }
+
+    static String consumeNotificationDeviceId(Intent intent) {
+        if (intent == null || !intent.hasExtra(EXTRA_NOTIFICATION_DEVICE_ID)) {
+            return null;
+        }
+        String raw = intent.getStringExtra(EXTRA_NOTIFICATION_DEVICE_ID);
+        intent.removeExtra(EXTRA_NOTIFICATION_DEVICE_ID);
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 }

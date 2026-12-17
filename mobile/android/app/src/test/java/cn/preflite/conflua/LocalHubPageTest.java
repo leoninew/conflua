@@ -56,6 +56,7 @@ public final class LocalHubPageTest {
         assertEquals("system", payload.get("language"));
         assertNotNull(payload.get("locale"));
         assertEquals(Boolean.FALSE, payload.get("autoReadAloud"));
+        assertEquals(Boolean.FALSE, payload.get("backgroundKeepAlive"));
         assertEquals("", payload.get("deviceLabel"));
         assertTrue(payload.get("devices") instanceof List<?>);
         assertEquals(0, ((List<?>) payload.get("devices")).size());
@@ -70,6 +71,7 @@ public final class LocalHubPageTest {
     public void buildsSettingsPayloadWithNoticeAndPreferences() {
         ServerProfiles profiles = new ServerProfiles(new MemoryStore());
         profiles.syncClientPreferences("dark", "en", "en", true, "My Pixel");
+        profiles.setBackgroundKeepAlive(true);
         DeviceRecords.DeviceSelection dev = profiles.addOrMergeDeviceEndpoint(
             "gate", "https://conflua.preflite.cn", "desk_01", "Workstation", true, true
         );
@@ -101,6 +103,7 @@ public final class LocalHubPageTest {
         assertEquals("en", payload.get("language"));
         assertEquals("en", payload.get("locale"));
         assertEquals(Boolean.TRUE, payload.get("autoReadAloud"));
+        assertEquals(Boolean.TRUE, payload.get("backgroundKeepAlive"));
         assertEquals("My Pixel", payload.get("deviceLabel"));
         assertEquals(dev.device.id, payload.get("activeDeviceId"));
         assertEquals(dev.endpoint.id, payload.get("activeEndpointId"));
@@ -119,5 +122,26 @@ public final class LocalHubPageTest {
 
         assertEquals("connections", LocalHubPage.normalizeView("unexpected"));
         assertEquals("settings", LocalHubPage.normalizeView("settings"));
+    }
+
+    @Test
+    public void buildsQrScanBridgeScriptsSafely() {
+        assertEquals(
+            "window.applyScannedDeviceAddress(\"https://conflua.preflite.cn/remote/pair?device=Work_01\")",
+            LocalHubPage.buildApplyScannedDeviceAddressScript(
+                "  https://conflua.preflite.cn/remote/pair?device=Work_01  "
+            )
+        );
+        assertEquals(
+            "window.showQrScanError(\"camera_permission_denied\",\"Camera permission required\")",
+            LocalHubPage.buildShowQrScanErrorScript(
+                "camera_permission_denied",
+                "Camera permission required"
+            )
+        );
+        assertEquals(
+            "window.showQrScanError(\"\",\"\")",
+            LocalHubPage.buildShowQrScanErrorScript(null, null)
+        );
     }
 }

@@ -34,7 +34,7 @@ public final class AndroidShellBridgeTest {
     }
 
     @Test
-    public void exposesExact20JavascriptInterfaceMethods() {
+    public void exposesExact30JavascriptInterfaceMethods() {
         Set<String> expected = new HashSet<>(Arrays.asList(
             "getShellInfo",
             "syncDeviceEndpointState",
@@ -55,7 +55,17 @@ public final class AndroidShellBridgeTest {
             "installAppUpdate",
             "getDeviceIdentity",
             "signDevicePairingProof",
-            "signDeviceAuthChallenge"
+            "signDeviceAuthChallenge",
+            "getNotificationPermissionState",
+            "requestNotificationPermission",
+            "notifyIncomingMessage",
+            "isBackgroundKeepAliveEnabled",
+            "setBackgroundKeepAlive",
+            "saveImageToGallery",
+            "shareImage",
+            "consumePendingShare",
+            "isVoiceInputSupported",
+            "startVoiceInput"
         ));
         Set<String> actual = new HashSet<>();
         for (Method method : AndroidShellBridge.class.getDeclaredMethods()) {
@@ -63,7 +73,7 @@ public final class AndroidShellBridgeTest {
                 actual.add(method.getName());
             }
         }
-        assertEquals(20, actual.size());
+        assertEquals(30, actual.size());
         assertEquals(expected, actual);
     }
 
@@ -191,5 +201,221 @@ public final class AndroidShellBridgeTest {
         );
         assertTrue(unavailableConnect.contains("\"ok\":false"));
         assertTrue(unavailableConnect.contains("\"error\":\"unavailable\""));
+    }
+
+    @Test
+    public void exposesNotificationAndBackgroundKeepAliveBridgeMethodsSafely() {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        final String[] lastNotifiedPayload = { null };
+        AndroidShellBridge bridge = new AndroidShellBridge(new AndroidShellBridge.Host() {
+            @Override
+            public String shellInfoJson() {
+                return profiles.buildShellInfoJson("1.0", "Android");
+            }
+
+            @Override
+            public ServerProfiles profiles() {
+                return profiles;
+            }
+
+            @Override
+            public DeviceConnectionController connectionController() {
+                return null;
+            }
+
+            @Override
+            public DeviceIdentityStore ensureDeviceIdentityStore() {
+                return null;
+            }
+
+            @Override
+            public AndroidSpeechBridge ensureSpeechBridge() {
+                return null;
+            }
+
+            @Override
+            public AndroidSpeechBridge currentSpeechBridge() {
+                return null;
+            }
+
+            @Override
+            public AppUpdateManager ensureUpdateManager() {
+                return null;
+            }
+
+            @Override
+            public DeviceConnectionController.ProvisionalEndpoint activeProvisionalAdd() {
+                return null;
+            }
+
+            @Override
+            public void clearProvisionalAdd() {}
+
+            @Override
+            public void refreshOfflineProfiles() {}
+
+            @Override
+            public void applyAppearanceToShellViews() {}
+
+            @Override
+            public void notifyAppReady() {}
+
+            @Override
+            public void openConnections() {}
+
+            @Override
+            public void openConnectionsWithNotice(String deviceId, String errorCode, String message) {}
+
+            @Override
+            public void openClientSettings() {}
+
+            @Override
+            public void logWarning(String message) {}
+
+            @Override
+            public String getNotificationPermissionState() {
+                return "prompt";
+            }
+
+            @Override
+            public String requestNotificationPermission() {
+                return "{\"ok\":true,\"permission\":\"prompt\",\"pending\":true}";
+            }
+
+            @Override
+            public boolean notifyIncomingMessage(String payloadJson) {
+                lastNotifiedPayload[0] = payloadJson;
+                return AndroidNotificationHelper.parseIncomingPayload(payloadJson) != null;
+            }
+
+            @Override
+            public boolean setBackgroundKeepAlive(boolean enabled) {
+                profiles.setBackgroundKeepAlive(enabled);
+                return profiles.backgroundKeepAlive();
+            }
+        });
+
+        assertEquals("prompt", bridge.getNotificationPermissionState());
+        assertEquals(
+            "{\"ok\":true,\"permission\":\"prompt\",\"pending\":true}",
+            bridge.requestNotificationPermission()
+        );
+        assertEquals(Boolean.FALSE, bridge.isBackgroundKeepAliveEnabled());
+        assertEquals(Boolean.TRUE, bridge.setBackgroundKeepAlive(true));
+        assertEquals(Boolean.TRUE, bridge.isBackgroundKeepAliveEnabled());
+        assertEquals(Boolean.FALSE, bridge.setBackgroundKeepAlive(false));
+        assertEquals(Boolean.FALSE, bridge.isBackgroundKeepAliveEnabled());
+
+        assertEquals(Boolean.FALSE, bridge.notifyIncomingMessage("{\"channelId\":\"\"}"));
+        assertEquals(
+            Boolean.TRUE,
+            bridge.notifyIncomingMessage("{\"channelId\":\"ch_01\",\"seq\":7,\"preview\":\"hi\"}")
+        );
+        assertNotNull(lastNotifiedPayload[0]);
+    }
+
+    @Test
+    public void exposesMediaShareAndVoiceBridgeMethodsSafely() {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        AndroidShellBridge bridge = new AndroidShellBridge(new AndroidShellBridge.Host() {
+            @Override
+            public String shellInfoJson() {
+                return profiles.buildShellInfoJson("1.0", "Android");
+            }
+
+            @Override
+            public ServerProfiles profiles() {
+                return profiles;
+            }
+
+            @Override
+            public DeviceConnectionController connectionController() {
+                return null;
+            }
+
+            @Override
+            public DeviceIdentityStore ensureDeviceIdentityStore() {
+                return null;
+            }
+
+            @Override
+            public AndroidSpeechBridge ensureSpeechBridge() {
+                return null;
+            }
+
+            @Override
+            public AndroidSpeechBridge currentSpeechBridge() {
+                return null;
+            }
+
+            @Override
+            public AppUpdateManager ensureUpdateManager() {
+                return null;
+            }
+
+            @Override
+            public DeviceConnectionController.ProvisionalEndpoint activeProvisionalAdd() {
+                return null;
+            }
+
+            @Override
+            public void clearProvisionalAdd() {}
+
+            @Override
+            public void refreshOfflineProfiles() {}
+
+            @Override
+            public void applyAppearanceToShellViews() {}
+
+            @Override
+            public void notifyAppReady() {}
+
+            @Override
+            public void openConnections() {}
+
+            @Override
+            public void openConnectionsWithNotice(String deviceId, String errorCode, String message) {}
+
+            @Override
+            public void openClientSettings() {}
+
+            @Override
+            public void logWarning(String message) {}
+
+            @Override
+            public String saveImageToGallery(String base64Data, String mimeType, String fileName) {
+                return "{\"ok\":true}";
+            }
+
+            @Override
+            public String shareImage(String base64Data, String mimeType, String fileName) {
+                return "{\"ok\":true}";
+            }
+
+            @Override
+            public String consumePendingShare() {
+                return "{\"id\":\"share-1\",\"text\":\"hi\",\"images\":[]}";
+            }
+
+            @Override
+            public boolean isVoiceInputSupported() {
+                return true;
+            }
+
+            @Override
+            public String startVoiceInput(String requestId, String lang) {
+                if ("throw".equals(requestId)) {
+                    throw new IllegalStateException("boom");
+                }
+                return "{\"ok\":true,\"pending\":true}";
+            }
+        });
+
+        assertEquals("{\"ok\":true}", bridge.saveImageToGallery("AQ==", "image/png", "a.png"));
+        assertEquals("{\"ok\":true}", bridge.shareImage("AQ==", "image/png", "a.png"));
+        assertEquals("{\"id\":\"share-1\",\"text\":\"hi\",\"images\":[]}", bridge.consumePendingShare());
+        assertEquals(Boolean.TRUE, bridge.isVoiceInputSupported());
+        assertEquals("{\"ok\":true,\"pending\":true}", bridge.startVoiceInput("voice-1", "zh-CN"));
+        assertEquals("{\"ok\":false,\"error\":\"launch_failed\"}", bridge.startVoiceInput("throw", "zh-CN"));
     }
 }

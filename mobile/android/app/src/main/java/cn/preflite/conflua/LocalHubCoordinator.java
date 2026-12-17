@@ -53,6 +53,12 @@ final class LocalHubCoordinator {
         void dispatchClientPreferencesChangedToWebView();
 
         void openExternal(Uri url);
+
+        void startQrScan();
+
+        default boolean setBackgroundKeepAlive(boolean enabled) {
+            return false;
+        }
     }
 
     private final Activity activity;
@@ -141,6 +147,23 @@ final class LocalHubCoordinator {
             localHub.showProfiles(profiles);
             localHub.showActionResult(detailJson);
         }
+    }
+
+    void applyScannedAddress(String normalizedAddress) {
+        if (!isUiAlive()
+            || localHub == null
+            || normalizedAddress == null
+            || normalizedAddress.trim().isEmpty()) {
+            return;
+        }
+        localHub.applyScannedDeviceAddress(normalizedAddress.trim());
+    }
+
+    void showQrScanError(String errorCode, String message) {
+        if (!isUiAlive() || localHub == null) {
+            return;
+        }
+        localHub.showQrScanError(errorCode, message);
     }
 
     void markEndpointOnline(String endpointId) {
@@ -599,6 +622,14 @@ final class LocalHubCoordinator {
             case "/open-github" -> host.openExternal(
                 Uri.parse("https://github.com/" + GitHubReleaseUpdateChecker.GITHUB_REPO)
             );
+            case "/scan-qr" -> host.startQrScan();
+            case "/set-background-keep-alive" -> {
+                boolean enabled = parseBoolParam(url.getQueryParameter("enabled"));
+                host.setBackgroundKeepAlive(enabled);
+                if (localHub != null) {
+                    localHub.applyClientPreferences(profiles);
+                }
+            }
             default -> {}
         }
     }

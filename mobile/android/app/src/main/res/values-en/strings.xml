@@ -13,4 +13,22 @@
     <string name="gateway_probe_http_error">Target device returned HTTP %1$d and cannot be reached.</string>
     <string name="gateway_probe_ssl_error">The target device HTTPS certificate could not be verified.</string>
     <string name="gateway_probe_unreachable">Target device is unreachable. Check the network or address and try again.</string>
+    <string name="camera_permission_required">Camera permission is required to scan QR codes. You can also enter the device address manually.</string>
+    <string name="qr_scanner_title">Scan QR to connect</string>
+    <string name="qr_scanner_hint">Align the QR code from Conflua Desktop Settings → Connection inside the frame</string>
+    <string name="qr_scanner_invalid_code">Not a Conflua device QR code. Scan the QR code shown in Desktop Settings → Connection.</string>
+    <string name="qr_scanner_camera_unavailable">Unable to open the camera. Please enter the device address manually.</string>
+    <string name="qr_scanner_close">Close</string>
+    <string name="qr_scanner_torch_on">Turn on flashlight</string>
+    <string name="qr_scanner_torch_off">Turn off flashlight</string>
+    <string name="notification_channel_messages_name">Message notifications</string>
+    <string name="notification_channel_messages_desc">Alerts for new messages and mentions in Conflua channels</string>
+    <string name="notification_channel_keep_alive_name">Background connection</string>
+    <string name="notification_channel_keep_alive_desc">Silent status notification shown while background connection is enabled</string>
+    <string name="notification_new_message">New message received</string>
+    <string name="keep_alive_notification_title">Conflua background connection active</string>
+    <string name="keep_alive_notification_body">Keeping live message connection active</string>
+    <string name="keep_alive_notification_stop">Stop</string>
+    <string name="share_image_chooser_title">Share image</string>
+    <string name="voice_input_prompt">Speak now…</string>
 </resources>

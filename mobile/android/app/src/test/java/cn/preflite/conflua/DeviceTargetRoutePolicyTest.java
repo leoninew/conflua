@@ -139,4 +139,85 @@ public final class DeviceTargetRoutePolicyTest {
         );
         assertNull(DeviceTargetRoutePolicy.buildEntryUrl(null, targetWithRepo));
     }
+
+    @Test
+    public void buildsSanitizesAndRejectsUnsafeChannelPaths() {
+        assertTrue(DeviceTargetRoutePolicy.isValidChannelId("0SCH_01-abc"));
+        assertFalse(DeviceTargetRoutePolicy.isValidChannelId(null));
+        assertFalse(DeviceTargetRoutePolicy.isValidChannelId(""));
+        assertFalse(DeviceTargetRoutePolicy.isValidChannelId("a".repeat(65)));
+        assertFalse(DeviceTargetRoutePolicy.isValidChannelId("../ch"));
+        assertFalse(DeviceTargetRoutePolicy.isValidChannelId("ch/1"));
+        assertFalse(DeviceTargetRoutePolicy.isValidChannelId("ch?x=1"));
+
+        assertEquals(
+            "/channel/0SCH_01",
+            DeviceTargetRoutePolicy.buildSafeChannelMessagePath("0SCH_01", 0)
+        );
+        assertEquals(
+            "/channel/0SCH_01",
+            DeviceTargetRoutePolicy.buildSafeChannelMessagePath("0SCH_01", -5)
+        );
+        assertEquals(
+            "/channel/0SCH_01?seq=42",
+            DeviceTargetRoutePolicy.buildSafeChannelMessagePath("0SCH_01", 42)
+        );
+        assertNull(DeviceTargetRoutePolicy.buildSafeChannelMessagePath("../bad", 42));
+        assertNull(DeviceTargetRoutePolicy.buildSafeChannelMessagePath("0SCH_01", 1_000_000_000_000_000_000L));
+
+        assertEquals(
+            "/channel/ch_1",
+            DeviceTargetRoutePolicy.sanitizeTargetEntryPath("/channel/ch_1")
+        );
+        assertEquals(
+            "/channel/ch_1?seq=123",
+            DeviceTargetRoutePolicy.sanitizeTargetEntryPath("/channel/ch_1?seq=123")
+        );
+
+        String[] unsafeChannelPaths = {
+            "/channel/",
+            "/channel/ch_1/extra",
+            "/channel/ch_1?",
+            "/channel/ch_1?seq=",
+            "/channel/ch_1?seq=0",
+            "/channel/ch_1?seq=-1",
+            "/channel/ch_1?seq=01",
+            "/channel/ch_1?seq=abc",
+            "/channel/ch_1?seq=12&device=evil",
+            "/channel/ch_1?other=12",
+            "/channel/ch_1?seq=12#frag",
+            "/channel/ch_1?seq=12\n",
+            "/channel/../ch_1?seq=12",
+            "/channel/ch_1//?seq=12"
+        };
+        for (String unsafe : unsafeChannelPaths) {
+            assertNull(unsafe, DeviceTargetRoutePolicy.sanitizeTargetEntryPath(unsafe));
+        }
+
+        DeviceRecords.EndpointRecord lan = new DeviceRecords.EndpointRecord(
+            "lan-id", "lan", "http://192.168.1.20:9082", "desk_01", 1L, "authorized"
+        );
+        DeviceRecords.EndpointRecord gate = new DeviceRecords.EndpointRecord(
+            "gate-id", "gate", "https://conflua.preflite.cn", "desk_01", 1L, "authorized"
+        );
+        String channelMsgPath = DeviceTargetRoutePolicy.buildSafeChannelMessagePath("ch_01", 88);
+        String channelOnlyPath = DeviceTargetRoutePolicy.buildSafeChannelMessagePath("ch_01", 0);
+
+        assertEquals(
+            "http://192.168.1.20:9082/channel/ch_01?seq=88",
+            DeviceTargetRoutePolicy.buildEntryUrl(lan, channelMsgPath)
+        );
+        assertEquals(
+            "https://conflua.preflite.cn/channel/ch_01?seq=88&device=desk_01",
+            DeviceTargetRoutePolicy.buildEntryUrl(gate, channelMsgPath)
+        );
+        assertEquals(
+            "https://conflua.preflite.cn/channel/ch_01?device=desk_01",
+            DeviceTargetRoutePolicy.buildEntryUrl(gate, channelOnlyPath)
+        );
+        assertEquals(
+            "https://conflua.preflite.cn/?device=desk_01",
+            DeviceTargetRoutePolicy.buildEntryUrl(gate, "/channel/ch_01?seq=1&device=hijack")
+        );
+    }
 }

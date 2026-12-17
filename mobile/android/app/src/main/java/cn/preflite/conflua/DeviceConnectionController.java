@@ -248,7 +248,26 @@ final class DeviceConnectionController {
         return enqueueDeviceRequest("connect_project", device.id, null, true, false, targetPath);
     }
 
+    String connectDeviceTarget(String deviceId, String rawTargetEntryPath) {
+        String trimmedDeviceId = deviceId == null ? "" : deviceId.trim();
+        DeviceRecords.DeviceRecord device = trimmedDeviceId.isEmpty()
+            ? profiles.activeDevice()
+            : profiles.findDeviceByIdOrServerDeviceId(trimmedDeviceId);
+        if (device == null || device.endpoints.isEmpty()) {
+            return errorJson("not_found");
+        }
+        String safePath = DeviceTargetRoutePolicy.sanitizeTargetEntryPath(rawTargetEntryPath);
+        if (safePath == null) {
+            return errorJson("invalid_target_route");
+        }
+        return enqueueDeviceRequest("connect_target", device.id, null, true, false, safePath);
+    }
+
     String connectDeviceForStartup(String deviceId) {
+        return connectDeviceForStartup(deviceId, null);
+    }
+
+    String connectDeviceForStartup(String deviceId, String rawTargetEntryPath) {
         DeviceRecords.DeviceRecord device = profiles.getDevice(deviceId);
         if (device == null || device.endpoints.isEmpty()) {
             host.runOnUiThread(() -> {
@@ -265,7 +284,8 @@ final class DeviceConnectionController {
             });
             return errorJson("not_found");
         }
-        return enqueueDeviceRequest("startup", deviceId, null, true, false, null);
+        String safeTargetPath = DeviceTargetRoutePolicy.sanitizeTargetEntryPath(rawTargetEntryPath);
+        return enqueueDeviceRequest("startup", deviceId, null, true, false, safeTargetPath);
     }
 
     boolean onLocalNetworkPermissionResult(boolean granted) {

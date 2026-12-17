@@ -36,6 +36,42 @@ public final class AndroidShellBridge {
         void openClientSettings();
 
         void logWarning(String message);
+
+        default String getNotificationPermissionState() {
+            return "unsupported";
+        }
+
+        default String requestNotificationPermission() {
+            return "{\"ok\":true,\"permission\":\"unsupported\",\"pending\":false}";
+        }
+
+        default boolean notifyIncomingMessage(String payloadJson) {
+            return false;
+        }
+
+        default boolean setBackgroundKeepAlive(boolean enabled) {
+            return false;
+        }
+
+        default String saveImageToGallery(String base64Data, String mimeType, String fileName) {
+            return "{\"ok\":false,\"error\":\"save_failed\"}";
+        }
+
+        default String shareImage(String base64Data, String mimeType, String fileName) {
+            return "{\"ok\":false,\"error\":\"share_failed\"}";
+        }
+
+        default String consumePendingShare() {
+            return "";
+        }
+
+        default boolean isVoiceInputSupported() {
+            return false;
+        }
+
+        default String startVoiceInput(String requestId, String lang) {
+            return "{\"ok\":false,\"error\":\"unsupported\"}";
+        }
     }
 
     private final Host host;
@@ -292,5 +328,107 @@ public final class AndroidShellBridge {
     @JavascriptInterface
     public void openClientSettings() {
         host.openClientSettings();
+    }
+
+    @JavascriptInterface
+    public String getNotificationPermissionState() {
+        try {
+            return host.getNotificationPermissionState();
+        } catch (RuntimeException error) {
+            host.logWarning("getNotificationPermissionState failed: " + error.getClass().getSimpleName());
+            return "unsupported";
+        }
+    }
+
+    @JavascriptInterface
+    public String requestNotificationPermission() {
+        try {
+            return host.requestNotificationPermission();
+        } catch (RuntimeException error) {
+            host.logWarning("requestNotificationPermission failed: " + error.getClass().getSimpleName());
+            return "{\"ok\":true,\"permission\":\"unsupported\",\"pending\":false}";
+        }
+    }
+
+    @JavascriptInterface
+    public boolean notifyIncomingMessage(String payloadJson) {
+        try {
+            return host.notifyIncomingMessage(payloadJson);
+        } catch (RuntimeException error) {
+            host.logWarning("notifyIncomingMessage failed: " + error.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public boolean isBackgroundKeepAliveEnabled() {
+        try {
+            ServerProfiles profiles = host.profiles();
+            return profiles != null && profiles.backgroundKeepAlive();
+        } catch (RuntimeException error) {
+            host.logWarning("isBackgroundKeepAliveEnabled failed: " + error.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public boolean setBackgroundKeepAlive(boolean enabled) {
+        try {
+            return host.setBackgroundKeepAlive(enabled);
+        } catch (RuntimeException error) {
+            host.logWarning("setBackgroundKeepAlive failed: " + error.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public String saveImageToGallery(String base64Data, String mimeType, String fileName) {
+        try {
+            return host.saveImageToGallery(base64Data, mimeType, fileName);
+        } catch (RuntimeException error) {
+            host.logWarning("saveImageToGallery failed: " + error.getClass().getSimpleName());
+            return "{\"ok\":false,\"error\":\"save_failed\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public String shareImage(String base64Data, String mimeType, String fileName) {
+        try {
+            return host.shareImage(base64Data, mimeType, fileName);
+        } catch (RuntimeException error) {
+            host.logWarning("shareImage failed: " + error.getClass().getSimpleName());
+            return "{\"ok\":false,\"error\":\"share_failed\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public String consumePendingShare() {
+        try {
+            String result = host.consumePendingShare();
+            return result != null ? result : "";
+        } catch (RuntimeException error) {
+            host.logWarning("consumePendingShare failed: " + error.getClass().getSimpleName());
+            return "";
+        }
+    }
+
+    @JavascriptInterface
+    public boolean isVoiceInputSupported() {
+        try {
+            return host.isVoiceInputSupported();
+        } catch (RuntimeException error) {
+            host.logWarning("isVoiceInputSupported failed: " + error.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public String startVoiceInput(String requestId, String lang) {
+        try {
+            return host.startVoiceInput(requestId, lang);
+        } catch (RuntimeException error) {
+            host.logWarning("startVoiceInput failed: " + error.getClass().getSimpleName());
+            return "{\"ok\":false,\"error\":\"launch_failed\"}";
+        }
     }
 }

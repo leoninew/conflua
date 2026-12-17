@@ -121,6 +121,16 @@ export function openGithubAction(): void {
   sendAction("/open-github");
 }
 
+export function scanQrAction(): void {
+  sendAction("/scan-qr");
+}
+
+export function setBackgroundKeepAliveAction(enabled: boolean): void {
+  sendAction("/set-background-keep-alive", {
+    enabled: enabled ? "1" : "0",
+  });
+}
+
 export function checkForUpdateAction(): void {
   sendAction("/update-check");
 }

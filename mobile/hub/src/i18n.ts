@@ -9,6 +9,11 @@ export const TEXT = {
     closeLabel: "关闭",
     settingsLabel: "设置",
     addDevice: "添加设备",
+    scanQr: "扫一扫",
+    scanQrAriaLabel: "扫描桌面端二维码添加设备",
+    qrScanErrorGeneric: "无法完成扫码，请手动输入设备地址。",
+    qrScanPermissionDenied: "未授予相机权限，您仍可手动输入设备地址连接。",
+    qrScanCameraUnavailable: "相机当前不可用，请手动输入设备地址。",
     searchDevices: "搜索设备",
     searchDevicesPlaceholder: "搜索设备名或地址…",
     clearDeviceSearch: "清空设备搜索",
@@ -66,6 +71,9 @@ export const TEXT = {
     autoReadTitle: "自动朗读",
     autoReadEnable: "启用自动朗读",
     autoReadHint: "在当前聊天室收到智能体新消息时自动朗读内容，并在消息气泡右上角显示朗读按钮。",
+    keepAliveTitle: "后台保持连接",
+    keepAliveEnable: "启用后台保持连接",
+    keepAliveHint: "默认关闭。开启后将显示常驻通知以尽量保持后台消息接收，会增加耗电；可随时在此或通知栏点击「停止」关闭。",
     deviceLabelTitle: "设备名称",
     clearDeviceLabel: "清空设备名称",
     deviceLabelHint: "用于发起配对时的默认设备名称，留空使用系统默认名称。",
@@ -112,6 +120,13 @@ export const TEXT = {
     closeLabel: "Close",
     settingsLabel: "Settings",
     addDevice: "Add device",
+    scanQr: "Scan QR",
+    scanQrAriaLabel: "Scan desktop QR code to add device",
+    qrScanErrorGeneric: "Unable to scan QR code. Please enter the device address manually.",
+    qrScanPermissionDenied:
+      "Camera permission was denied. You can still enter the device address manually.",
+    qrScanCameraUnavailable:
+      "Camera is unavailable. Please enter the device address manually.",
     searchDevices: "Search devices",
     searchDevicesPlaceholder: "Search device name or address...",
     clearDeviceSearch: "Clear device search",
@@ -174,6 +189,10 @@ export const TEXT = {
     autoReadEnable: "Enable auto read aloud",
     autoReadHint:
       "Automatically read new agent messages aloud in the active chat room and show a speaker action on message bubbles.",
+    keepAliveTitle: "Background connection",
+    keepAliveEnable: "Keep connection in background",
+    keepAliveHint:
+      "Off by default. Shows a persistent notification to help keep messages arriving in the background, which uses more battery. You can stop it anytime here or from the notification.",
     deviceLabelTitle: "Device label",
     clearDeviceLabel: "Clear device label",
     deviceLabelHint:

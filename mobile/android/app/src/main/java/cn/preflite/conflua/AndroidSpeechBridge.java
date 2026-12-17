@@ -1,9 +1,14 @@
 package cn.preflite.conflua;
 
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 final class AndroidSpeechBridge {
@@ -222,5 +227,68 @@ final class AndroidSpeechBridge {
     static String buildStateEventDetailJson(String utteranceId, String state) {
         return "{\"utteranceId\":" + SimpleJson.quote(utteranceId)
             + ",\"state\":" + SimpleJson.quote(state) + "}";
+    }
+
+    static boolean isSpeechInputSupported(Context context) {
+        if (context == null) {
+            return false;
+        }
+        PackageManager pm = context.getPackageManager();
+        if (pm == null) {
+            return false;
+        }
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        return intent.resolveActivity(pm) != null;
+    }
+
+    static Intent createSpeechInputIntent(String rawLang, String prompt) {
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(
+            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+            RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+        );
+        Locale locale = resolveLocale(rawLang);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag());
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        if (prompt != null && !prompt.trim().isEmpty()) {
+            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, prompt.trim());
+        }
+        return intent;
+    }
+
+    static String extractFirstSpeechResult(Intent data) {
+        if (data == null) {
+            return null;
+        }
+        return extractFirstNonEmpty(data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS));
+    }
+
+    static String extractFirstNonEmpty(List<String> matches) {
+        if (matches == null || matches.isEmpty()) {
+            return null;
+        }
+        for (String candidate : matches) {
+            if (candidate != null) {
+                String trimmed = candidate.trim();
+                if (!trimmed.isEmpty()) {
+                    return trimmed;
+                }
+            }
+        }
+        return null;
+    }
+
+    static String buildVoiceInputEventDetailJson(
+        String requestId,
+        String status,
+        String text,
+        String error
+    ) {
+        return "{\"requestId\":" + SimpleJson.quote(requestId != null ? requestId : "")
+            + ",\"status\":" + SimpleJson.quote(status != null ? status : "")
+            + ",\"text\":" + SimpleJson.quote(text != null ? text : "")
+            + ",\"error\":" + SimpleJson.quote(error != null ? error : "")
+            + "}";
     }
 }

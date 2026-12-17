@@ -31,6 +31,7 @@ export function setAddModalBusy(busy: boolean): void {
   state.addingDevice = Boolean(busy);
   byId<HTMLInputElement>("input-origin").disabled = state.addingDevice;
   byId<HTMLInputElement>("input-label").disabled = state.addingDevice;
+  byId<HTMLButtonElement>("btn-add-scan-qr").disabled = state.addingDevice;
   byId<HTMLButtonElement>("btn-add-cancel").disabled = state.addingDevice;
   byId<HTMLButtonElement>("btn-add-save").disabled = state.addingDevice;
   byId("btn-add-save").textContent = state.addingDevice ? t("connecting") : t("save");

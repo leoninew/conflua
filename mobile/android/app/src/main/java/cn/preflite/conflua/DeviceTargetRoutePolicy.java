@@ -14,14 +14,22 @@ final class DeviceTargetRoutePolicy {
     static final int MAX_TARGET_ENTRY_PATH_LENGTH = 1024;
 
     private static final String ROOM_PREFIX = "/room/";
+    private static final String CHANNEL_PREFIX = "/channel/";
     private static final String REPO_QUERY_PREFIX = "repo=";
+    private static final String SEQ_QUERY_PREFIX = "seq=";
     private static final Pattern SAFE_ROOM_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
+    private static final Pattern SAFE_CHANNEL_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
+    private static final Pattern SAFE_SEQ = Pattern.compile("^[1-9][0-9]{0,17}$");
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
 
     private DeviceTargetRoutePolicy() {}
 
     static boolean isValidRoomId(String roomId) {
         return roomId != null && SAFE_ROOM_ID.matcher(roomId).matches();
+    }
+
+    static boolean isValidChannelId(String channelId) {
+        return channelId != null && SAFE_CHANNEL_ID.matcher(channelId).matches();
     }
 
     static boolean isValidRepositoryKey(String repositoryKey) {
@@ -52,6 +60,20 @@ final class DeviceTargetRoutePolicy {
         return sanitizeTargetEntryPath(ROOM_PREFIX + roomId + "?" + REPO_QUERY_PREFIX + encodeQueryValue(repositoryKey));
     }
 
+    static String buildSafeChannelMessagePath(String channelId, long seq) {
+        if (!isValidChannelId(channelId)) {
+            return null;
+        }
+        if (seq <= 0) {
+            return CHANNEL_PREFIX + channelId;
+        }
+        String seqStr = Long.toString(seq);
+        if (!SAFE_SEQ.matcher(seqStr).matches()) {
+            return null;
+        }
+        return sanitizeTargetEntryPath(CHANNEL_PREFIX + channelId + "?" + SEQ_QUERY_PREFIX + seqStr);
+    }
+
     static String sanitizeTargetEntryPath(String rawPath) {
         if (rawPath == null
             || rawPath.isEmpty()
@@ -65,6 +87,9 @@ final class DeviceTargetRoutePolicy {
             || rawPath.contains("//")
             || rawPath.contains("..")) {
             return null;
+        }
+        if (rawPath.startsWith(CHANNEL_PREFIX)) {
+            return sanitizeChannelEntryPath(rawPath);
         }
         if (!rawPath.startsWith(ROOM_PREFIX)) {
             return null;
@@ -95,6 +120,32 @@ final class DeviceTargetRoutePolicy {
             return null;
         }
         String canonical = ROOM_PREFIX + roomId + "?" + REPO_QUERY_PREFIX + encodeQueryValue(decodedRepo);
+        return canonical.length() <= MAX_TARGET_ENTRY_PATH_LENGTH ? canonical : null;
+    }
+
+    private static String sanitizeChannelEntryPath(String rawPath) {
+        int queryIndex = rawPath.indexOf('?');
+        if (queryIndex >= 0 && rawPath.indexOf('?', queryIndex + 1) >= 0) {
+            return null;
+        }
+        String channelId = queryIndex < 0
+            ? rawPath.substring(CHANNEL_PREFIX.length())
+            : rawPath.substring(CHANNEL_PREFIX.length(), queryIndex);
+        if (!isValidChannelId(channelId)) {
+            return null;
+        }
+        if (queryIndex < 0) {
+            return CHANNEL_PREFIX + channelId;
+        }
+        String query = rawPath.substring(queryIndex + 1);
+        if (query.isEmpty() || query.indexOf('&') >= 0 || !query.startsWith(SEQ_QUERY_PREFIX)) {
+            return null;
+        }
+        String seqVal = query.substring(SEQ_QUERY_PREFIX.length());
+        if (!SAFE_SEQ.matcher(seqVal).matches()) {
+            return null;
+        }
+        String canonical = CHANNEL_PREFIX + channelId + "?" + SEQ_QUERY_PREFIX + seqVal;
         return canonical.length() <= MAX_TARGET_ENTRY_PATH_LENGTH ? canonical : null;
     }
 

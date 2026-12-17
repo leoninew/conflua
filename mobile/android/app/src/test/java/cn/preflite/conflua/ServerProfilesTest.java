@@ -368,4 +368,31 @@ public class ServerProfilesTest {
             ServerProfiles.webViewProfileForOrigin("http://192.168.1.50:9082")
         );
     }
+
+    @Test
+    public void defaultsBackgroundKeepAliveToFalseAndPersistsIndependentOfClientPrefsSync() {
+        MemoryStore store = new MemoryStore();
+        ServerProfiles profiles = new ServerProfiles(store);
+
+        assertFalse(profiles.backgroundKeepAlive());
+        assertTrue(profiles.buildShellInfoJson("1.0", "Android").contains("\"backgroundKeepAlive\":false"));
+        assertTrue(profiles.buildClientPreferencesEventJson().contains("\"backgroundKeepAlive\":false"));
+
+        assertTrue(profiles.setBackgroundKeepAlive(true));
+        assertFalse(profiles.setBackgroundKeepAlive(true));
+        assertTrue(profiles.backgroundKeepAlive());
+
+        // WebView syncClientPreferences must preserve backgroundKeepAlive.
+        assertTrue(profiles.syncClientPreferences("dark", "zh-CN", "zh-CN", false, "Phone"));
+        assertTrue(profiles.backgroundKeepAlive());
+
+        ServerProfiles reloaded = new ServerProfiles(store);
+        assertTrue(reloaded.backgroundKeepAlive());
+        assertTrue(reloaded.buildShellInfoJson("1.0", "Android").contains("\"backgroundKeepAlive\":true"));
+
+        // Simulate out-of-band update by ConnectionKeepAliveService stop action.
+        store.data.put("background_keep_alive", "false");
+        assertTrue(reloaded.reloadBackgroundKeepAliveFromStore());
+        assertFalse(reloaded.backgroundKeepAlive());
+    }
 }

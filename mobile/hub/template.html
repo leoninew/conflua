@@ -92,13 +92,32 @@
       </div>
 
       <footer class="connections-footer">
-        <button id="btn-list-add" type="button" class="btn btn-primary connections-add-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 5v14" />
-            <path d="M5 12h14" />
-          </svg>
-          <span id="btn-list-add-text">添加设备</span>
-        </button>
+        <div class="connections-footer-actions">
+          <button id="btn-list-scan-qr" type="button" class="btn connections-scan-btn" aria-label="扫描桌面端二维码添加设备">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect width="5" height="5" x="3" y="3" rx="1" />
+              <rect width="5" height="5" x="16" y="3" rx="1" />
+              <rect width="5" height="5" x="3" y="16" rx="1" />
+              <path d="M21 16h-3a2 2 0 0 0-2 2v3" />
+              <path d="M21 21v.01" />
+              <path d="M12 7v3a2 2 0 0 1-2 2H7" />
+              <path d="M3 12h.01" />
+              <path d="M12 3h.01" />
+              <path d="M12 16v.01" />
+              <path d="M16 12h1" />
+              <path d="M21 12v.01" />
+              <path d="M12 21v-1" />
+            </svg>
+            <span id="btn-list-scan-qr-text">扫一扫</span>
+          </button>
+          <button id="btn-list-add" type="button" class="btn btn-primary connections-add-btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 5v14" />
+              <path d="M5 12h14" />
+            </svg>
+            <span id="btn-list-add-text">添加设备</span>
+          </button>
+        </div>
       </footer>
     </main>
 
@@ -173,6 +192,23 @@
           </button>
           <p id="auto-read-hint" class="field-hint">
             在当前聊天室收到智能体新消息时自动朗读内容，并在消息气泡右上角显示朗读按钮。
+          </p>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="settings-keepalive-title">
+        <header class="settings-section-header">
+          <h2 id="settings-keepalive-title" class="settings-section-title">后台保持连接</h2>
+        </header>
+        <div class="settings-section-body">
+          <button id="btn-background-keepalive" type="button" class="toggle-row" role="switch" aria-checked="false">
+            <span class="toggle-switch" aria-hidden="true">
+              <span class="toggle-switch-thumb"></span>
+            </span>
+            <span id="background-keepalive-label">启用后台保持连接</span>
+          </button>
+          <p id="background-keepalive-hint" class="field-hint">
+            默认关闭。开启后将显示常驻通知以尽量保持后台消息接收，会增加耗电；可随时在此或通知栏点击「停止」关闭。
           </p>
         </div>
       </section>
@@ -257,7 +293,26 @@
         <h2 id="add-title" class="modal-title">添加设备</h2>
 
         <div class="field">
-          <label id="label-origin" for="input-origin">设备地址</label>
+          <div class="field-label-row">
+            <label id="label-origin" for="input-origin">设备地址</label>
+            <button id="btn-add-scan-qr" type="button" class="field-action-btn" aria-label="扫描桌面端二维码添加设备">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="5" height="5" x="3" y="3" rx="1" />
+                <rect width="5" height="5" x="16" y="3" rx="1" />
+                <rect width="5" height="5" x="3" y="16" rx="1" />
+                <path d="M21 16h-3a2 2 0 0 0-2 2v3" />
+                <path d="M21 21v.01" />
+                <path d="M12 7v3a2 2 0 0 1-2 2H7" />
+                <path d="M3 12h.01" />
+                <path d="M12 3h.01" />
+                <path d="M12 16v.01" />
+                <path d="M16 12h1" />
+                <path d="M21 12v.01" />
+                <path d="M12 21v-1" />
+              </svg>
+              <span id="btn-add-scan-qr-text">扫一扫</span>
+            </button>
+          </div>
           <input
             id="input-origin"
             class="input"

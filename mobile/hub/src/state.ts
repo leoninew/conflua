@@ -31,6 +31,7 @@ export const state: HubState = {
   locale: initialSystemLocale,
   systemLocale: initialSystemLocale,
   autoReadAloud: false,
+  backgroundKeepAlive: false,
   deviceLabel: "",
   deviceLabelFeedback: null,
   deviceLabelFeedbackTimer: null,
@@ -161,6 +162,7 @@ export function applyHubPayload(
   state.deviceLabelFeedback = null;
 
   state.autoReadAloud = Boolean(payload.autoReadAloud);
+  state.backgroundKeepAlive = Boolean(payload.backgroundKeepAlive);
   state.deviceLabel =
     typeof payload.deviceLabel === "string" ? payload.deviceLabel.trim().slice(0, 64) : "";
   state.appUpdate = parseAppUpdateSnapshot(payload.appUpdate);
@@ -186,6 +188,9 @@ export function applyClientPreferencesPayload(
   }
   if (typeof prefs.autoReadAloud === "boolean") {
     state.autoReadAloud = prefs.autoReadAloud;
+  }
+  if (typeof prefs.backgroundKeepAlive === "boolean") {
+    state.backgroundKeepAlive = prefs.backgroundKeepAlive;
   }
   if (typeof prefs.deviceLabel === "string") {
     state.deviceLabel = prefs.deviceLabel.trim().slice(0, 64);

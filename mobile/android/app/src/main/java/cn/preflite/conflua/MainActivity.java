@@ -2,7 +2,11 @@ package cn.preflite.conflua;
 
 import android.Manifest;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -23,6 +27,8 @@ import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -33,6 +39,7 @@ import com.getcapacitor.CapConfig;
 import com.getcapacitor.MessageHandler;
 import java.io.IOException;
 import java.util.Collections;
+import java.util.Map;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -40,6 +47,7 @@ public class MainActivity extends BridgeActivity {
     private static final String TAG = "ConfluaMainActivity";
     private static final String PREFERENCES = "conflua_android";
     private static final String IDENTITY_PREFERENCES = "conflua_device_identity";
+    private static final String KEY_NOTIFICATION_PERMISSION_ASKED = "notification_permission_asked";
     private static final long EXIT_WINDOW_MS = 2000;
     private static final String HANDLE_BACK =
         "typeof window.__confluaHandleBack === 'function' ? window.__confluaHandleBack() : false";
@@ -77,6 +85,61 @@ public class MainActivity extends BridgeActivity {
     private boolean backInProgress;
     private AndroidSpeechBridge speechBridge;
     private AppUpdateManager updateManager;
+    private volatile boolean appInForeground;
+    private boolean keepAliveReceiverRegistered;
+    private final Object voiceLock = new Object();
+    private String pendingVoiceRequestId;
+
+    private final ActivityResultLauncher<Intent> voiceInputLauncher =
+        registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                String requestId;
+                synchronized (voiceLock) {
+                    requestId = pendingVoiceRequestId;
+                    pendingVoiceRequestId = null;
+                }
+                if (requestId == null || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (result.getResultCode() == RESULT_OK) {
+                    String text = AndroidSpeechBridge.extractFirstSpeechResult(result.getData());
+                    if (text != null) {
+                        dispatchVoiceInputEvent(requestId, "result", text, "");
+                    } else {
+                        dispatchVoiceInputEvent(requestId, "error", "", "no_match");
+                    }
+                } else if (result.getResultCode() == RESULT_CANCELED) {
+                    dispatchVoiceInputEvent(requestId, "cancelled", "", "");
+                } else {
+                    dispatchVoiceInputEvent(requestId, "error", "", "recognition_failed");
+                }
+            }
+        );
+
+    private final BroadcastReceiver keepAliveStoppedReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (isFinishing() || isDestroyed() || profiles == null) {
+                return;
+            }
+            profiles.reloadBackgroundKeepAliveFromStore();
+            applyAppearanceToShellViews();
+            dispatchClientPreferencesChangedToWebView();
+        }
+    };
+
+    private final ActivityResultLauncher<String> notificationPermissionLauncher =
+        registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(),
+            granted -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                String resolved = granted ? getNotificationPermissionState() : "denied";
+                dispatchNotificationPermissionToWebView(resolved);
+            }
+        );
 
     private final ActivityResultLauncher<Intent> installPermissionLauncher =
         registerForActivityResult(
@@ -111,6 +174,57 @@ public class MainActivity extends BridgeActivity {
                     getString(R.string.local_network_permission_required),
                     true
                 );
+            }
+        }
+    );
+
+    private final ActivityResultLauncher<String> cameraPermissionLauncher = registerForActivityResult(
+        new ActivityResultContracts.RequestPermission(),
+        granted -> {
+            if (isFinishing() || isDestroyed() || localHubCoordinator == null) {
+                return;
+            }
+            if (granted) {
+                launchQrScannerActivity();
+            } else {
+                localHubCoordinator.showQrScanError(
+                    QrScannerActivity.ERROR_CAMERA_PERMISSION_DENIED,
+                    getString(R.string.camera_permission_required)
+                );
+            }
+        }
+    );
+
+    private final ActivityResultLauncher<Intent> qrScannerLauncher = registerForActivityResult(
+        new ActivityResultContracts.StartActivityForResult(),
+        result -> {
+            if (isFinishing() || isDestroyed() || localHubCoordinator == null) {
+                return;
+            }
+            Intent data = result.getData();
+            if (result.getResultCode() == RESULT_OK && data != null) {
+                String rawScanned = data.getStringExtra(QrScannerActivity.EXTRA_SCANNED_ADDRESS);
+                QrPayloadParser.ParseResult parsed = QrPayloadParser.parseScannedPayload(rawScanned);
+                if (parsed.ok) {
+                    localHubCoordinator.applyScannedAddress(parsed.normalizedAddress);
+                } else {
+                    localHubCoordinator.showQrScanError(parsed.errorCode, null);
+                }
+                return;
+            }
+            if (data != null) {
+                String scanError = data.getStringExtra(QrScannerActivity.EXTRA_SCAN_ERROR);
+                if (QrScannerActivity.ERROR_CAMERA_PERMISSION_DENIED.equals(scanError)) {
+                    localHubCoordinator.showQrScanError(
+                        QrScannerActivity.ERROR_CAMERA_PERMISSION_DENIED,
+                        getString(R.string.camera_permission_required)
+                    );
+                } else if (scanError != null && !scanError.isEmpty()) {
+                    localHubCoordinator.showQrScanError(
+                        scanError,
+                        getString(R.string.qr_scanner_camera_unavailable)
+                    );
+                }
             }
         }
     );
@@ -169,8 +283,14 @@ public class MainActivity extends BridgeActivity {
         );
         activeProvisionalAdd = ActivityTransitionExtras.consumeProvisional(getIntent());
         pendingTargetEntryPath = ActivityTransitionExtras.consumeTargetEntryPath(getIntent());
+        String pendingNotificationDeviceId =
+            ActivityTransitionExtras.consumeNotificationDeviceId(getIntent());
+        ingestIncomingShareIntent(getIntent(), false);
         gateOrigin = activeProvisionalAdd != null ? activeProvisionalAdd.origin : profiles.activeOrigin();
         applySystemBarAppearance(profiles.theme());
+        AndroidNotificationHelper.ensureChannels(this);
+        registerKeepAliveStoppedReceiver();
+        syncKeepAliveServiceState();
 
         ServerWebView webView = findViewById(com.getcapacitor.android.R.id.webview);
         webView.setBackgroundColor(surfaceColorForTheme(profiles.theme()));
@@ -247,7 +367,15 @@ public class MainActivity extends BridgeActivity {
             }
             return;
         }
-        connectionController.connectDeviceForStartup(profiles.activeDeviceId());
+        String startupDeviceId = profiles.activeDeviceId();
+        if (pendingNotificationDeviceId != null) {
+            DeviceRecords.DeviceRecord notifDevice =
+                profiles.findDeviceByIdOrServerDeviceId(pendingNotificationDeviceId);
+            if (notifDevice != null && !notifDevice.endpoints.isEmpty()) {
+                startupDeviceId = notifDevice.id;
+            }
+        }
+        connectionController.connectDeviceForStartup(startupDeviceId, pendingTargetEntryPath);
     }
 
     private String currentTargetEntryUrl() {
@@ -448,13 +576,15 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void dispatchClientPreferencesChangedToWebView() {
-        if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
-            return;
-        }
-        String script =
-            "window.dispatchEvent(new CustomEvent(\"conflua-client-preferences-changed\",{detail:"
-                + profiles.buildClientPreferencesEventJson() + "}))";
-        bridge.getWebView().evaluateJavascript(script, null);
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
+                return;
+            }
+            String script =
+                "window.dispatchEvent(new CustomEvent(\"conflua-client-preferences-changed\",{detail:"
+                    + profiles.buildClientPreferencesEventJson() + "}))";
+            bridge.getWebView().evaluateJavascript(script, null);
+        });
     }
 
     private void dispatchProjectSwitchResultToWebView(String detailJson) {
@@ -693,9 +823,31 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        appInForeground = true;
+        if (profiles != null && profiles.reloadBackgroundKeepAliveFromStore()) {
+            applyAppearanceToShellViews();
+            dispatchClientPreferencesChangedToWebView();
+        }
+    }
+
+    @Override
     public void onPause() {
+        appInForeground = false;
         super.onPause();
         flushCookies();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent == null) {
+            return;
+        }
+        setIntent(intent);
+        ingestIncomingShareIntent(intent, true);
+        handleIncomingNotificationIntent(intent);
     }
 
     @Override
@@ -722,6 +874,7 @@ public class MainActivity extends BridgeActivity {
         if (localHubCoordinator != null) {
             localHubCoordinator.destroy();
         }
+        unregisterKeepAliveStoppedReceiver();
         super.onDestroy();
     }
 
@@ -730,6 +883,294 @@ public class MainActivity extends BridgeActivity {
             startActivity(new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE));
         } catch (ActivityNotFoundException error) {
             Toast.makeText(this, R.string.no_external_browser, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void startQrScan() {
+        if (isFinishing() || isDestroyed() || localHubCoordinator == null) {
+            return;
+        }
+        if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            localHubCoordinator.showQrScanError(
+                QrScannerActivity.ERROR_CAMERA_UNAVAILABLE,
+                getString(R.string.qr_scanner_camera_unavailable)
+            );
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            launchQrScannerActivity();
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA);
+        }
+    }
+
+    private void registerKeepAliveStoppedReceiver() {
+        if (keepAliveReceiverRegistered) {
+            return;
+        }
+        ContextCompat.registerReceiver(
+            this,
+            keepAliveStoppedReceiver,
+            new IntentFilter(ConnectionKeepAliveService.ACTION_KEEP_ALIVE_STOPPED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        );
+        keepAliveReceiverRegistered = true;
+    }
+
+    private void unregisterKeepAliveStoppedReceiver() {
+        if (!keepAliveReceiverRegistered) {
+            return;
+        }
+        keepAliveReceiverRegistered = false;
+        try {
+            unregisterReceiver(keepAliveStoppedReceiver);
+        } catch (IllegalArgumentException ignored) {
+            // Receiver already unregistered.
+        }
+    }
+
+    private void syncKeepAliveServiceState() {
+        if (profiles == null) {
+            return;
+        }
+        if (profiles.backgroundKeepAlive()) {
+            if (!ConnectionKeepAliveService.start(this)) {
+                profiles.setBackgroundKeepAlive(false);
+            }
+        } else {
+            ConnectionKeepAliveService.stop(this);
+        }
+    }
+
+    private boolean setBackgroundKeepAliveEnabled(boolean enabled) {
+        if (profiles == null) {
+            return false;
+        }
+        if (enabled) {
+            AndroidNotificationHelper.ensureChannels(this);
+            profiles.setBackgroundKeepAlive(true);
+            if (!ConnectionKeepAliveService.start(this)) {
+                profiles.setBackgroundKeepAlive(false);
+            }
+            if (profiles.backgroundKeepAlive() && "prompt".equals(getNotificationPermissionState())) {
+                requestNotificationPermission();
+            }
+        } else {
+            profiles.setBackgroundKeepAlive(false);
+            ConnectionKeepAliveService.stop(this);
+        }
+        applyAppearanceToShellViews();
+        dispatchClientPreferencesChangedToWebView();
+        return profiles.backgroundKeepAlive();
+    }
+
+    private String getNotificationPermissionState() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return NotificationManagerCompat.from(this).areNotificationsEnabled()
+                ? "granted"
+                : "denied";
+        }
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            return NotificationManagerCompat.from(this).areNotificationsEnabled()
+                ? "granted"
+                : "denied";
+        }
+        SharedPreferences prefs = getSharedPreferences(PREFERENCES, MODE_PRIVATE);
+        if (shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+            || prefs.getBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, false)) {
+            return "denied";
+        }
+        return "prompt";
+    }
+
+    private String requestNotificationPermission() {
+        String current = getNotificationPermissionState();
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || "granted".equals(current)) {
+            return "{\"ok\":true,\"permission\":" + SimpleJson.quote(current) + ",\"pending\":false}";
+        }
+        getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, true)
+            .apply();
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+            }
+        });
+        return "{\"ok\":true,\"permission\":" + SimpleJson.quote(current) + ",\"pending\":true}";
+    }
+
+    private void dispatchNotificationPermissionToWebView(String permission) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
+                return;
+            }
+            String script =
+                "window.dispatchEvent(new CustomEvent(\"conflua-android-notification-permission\",{detail:{permission:"
+                    + SimpleJson.quote(permission) + "}}))";
+            bridge.getWebView().evaluateJavascript(script, null);
+        });
+    }
+
+    private boolean notifyIncomingMessage(String payloadJson) {
+        if (appInForeground || isFinishing() || isDestroyed()) {
+            return false;
+        }
+        AndroidNotificationHelper.NotificationPayload payload =
+            AndroidNotificationHelper.parseIncomingPayload(payloadJson);
+        if (payload == null) {
+            return false;
+        }
+        String fallbackDeviceId = profiles != null ? profiles.activeDeviceId() : null;
+        return AndroidNotificationHelper.showMessageNotification(this, payload, fallbackDeviceId);
+    }
+
+    private void handleIncomingNotificationIntent(Intent intent) {
+        if (intent == null || profiles == null || connectionController == null) {
+            return;
+        }
+        String rawDeviceId = ActivityTransitionExtras.consumeNotificationDeviceId(intent);
+        String safeTargetPath = ActivityTransitionExtras.consumeTargetEntryPath(intent);
+        if (safeTargetPath == null) {
+            return;
+        }
+        DeviceRecords.DeviceRecord targetDevice = (rawDeviceId != null && !rawDeviceId.isEmpty())
+            ? profiles.findDeviceByIdOrServerDeviceId(rawDeviceId)
+            : profiles.activeDevice();
+        if (targetDevice == null || targetDevice.endpoints.isEmpty()) {
+            if (localHubCoordinator != null) {
+                localHubCoordinator.openConnections(false, false, sessionLoaded);
+            }
+            return;
+        }
+        boolean sameActiveDevice = targetDevice.id.equals(profiles.activeDeviceId());
+        if (sameActiveDevice
+            && sessionLoaded
+            && localHubCoordinator.failedUrl() == null
+            && bridge != null
+            && bridge.getWebView() != null) {
+            if (localHubCoordinator != null && localHubCoordinator.isVisible()) {
+                localHubCoordinator.dismiss(false);
+            }
+            String script =
+                "typeof window.__confluaNavigateTargetPath === 'function' ? window.__confluaNavigateTargetPath("
+                    + SimpleJson.quote(safeTargetPath) + ") : false";
+            bridge.getWebView().evaluateJavascript(script, result -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (!"true".equals(result)) {
+                    connectionController.connectDeviceTarget(targetDevice.id, safeTargetPath);
+                }
+            });
+            return;
+        }
+        connectionController.connectDeviceTarget(targetDevice.id, safeTargetPath);
+    }
+
+    private void ingestIncomingShareIntent(Intent intent, boolean notifyIfReady) {
+        if (intent == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (!AndroidShareIntake.shared().ingestIntent(this, intent)) {
+            return;
+        }
+        if (notifyIfReady
+            && sessionLoaded
+            && bridge != null
+            && bridge.getWebView() != null) {
+            if (localHubCoordinator != null
+                && localHubCoordinator.isVisible()
+                && localHubCoordinator.failedUrl() == null
+                && activeProvisionalAdd == null) {
+                localHubCoordinator.dismiss(false);
+            }
+            dispatchShareReceivedToWebView();
+        }
+    }
+
+    private void dispatchShareReceivedToWebView() {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
+                return;
+            }
+            bridge.getWebView().evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent(\"conflua-android-share-received\"))",
+                null
+            );
+        });
+    }
+
+    private String startVoiceInput(String requestId, String lang) {
+        String normalizedId = AndroidSpeechBridge.normalizeUtteranceId(requestId);
+        if (normalizedId == null) {
+            return "{\"ok\":false,\"error\":\"launch_failed\"}";
+        }
+        if (!AndroidSpeechBridge.isSpeechInputSupported(this)) {
+            return "{\"ok\":false,\"error\":\"unsupported\"}";
+        }
+        synchronized (voiceLock) {
+            if (pendingVoiceRequestId != null) {
+                return "{\"ok\":false,\"error\":\"busy\"}";
+            }
+            pendingVoiceRequestId = normalizedId;
+        }
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                synchronized (voiceLock) {
+                    if (normalizedId.equals(pendingVoiceRequestId)) {
+                        pendingVoiceRequestId = null;
+                    }
+                }
+                return;
+            }
+            try {
+                voiceInputLauncher.launch(
+                    AndroidSpeechBridge.createSpeechInputIntent(
+                        lang,
+                        getString(R.string.voice_input_prompt)
+                    )
+                );
+            } catch (ActivityNotFoundException | SecurityException error) {
+                synchronized (voiceLock) {
+                    if (normalizedId.equals(pendingVoiceRequestId)) {
+                        pendingVoiceRequestId = null;
+                    }
+                }
+                dispatchVoiceInputEvent(normalizedId, "error", "", "launch_failed");
+            }
+        });
+        return "{\"ok\":true,\"pending\":true}";
+    }
+
+    private void dispatchVoiceInputEvent(
+        String requestId,
+        String status,
+        String text,
+        String error
+    ) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
+                return;
+            }
+            String detailJson = AndroidSpeechBridge.buildVoiceInputEventDetailJson(
+                requestId, status, text, error
+            );
+            String script =
+                "window.dispatchEvent(new CustomEvent(\"conflua-android-voice-input\",{detail:"
+                    + detailJson + "}))";
+            bridge.getWebView().evaluateJavascript(script, null);
+        });
+    }
+
+    private void launchQrScannerActivity() {
+        try {
+            qrScannerLauncher.launch(new Intent(this, QrScannerActivity.class));
+        } catch (ActivityNotFoundException | SecurityException error) {
+            localHubCoordinator.showQrScanError(
+                QrScannerActivity.ERROR_CAMERA_UNAVAILABLE,
+                getString(R.string.qr_scanner_camera_unavailable)
+            );
         }
     }
 
@@ -820,6 +1261,25 @@ public class MainActivity extends BridgeActivity {
 
         @Override
         public void dispatchActionResult(String detailJson) {
+            if (localHubCoordinator != null && !localHubCoordinator.isVisible()) {
+                Map<String, Object> detail = SimpleJson.parseObject(detailJson);
+                if (detail != null
+                    && "connect_target".equals(detail.get("action"))
+                    && Boolean.FALSE.equals(detail.get("ok"))) {
+                    Object devObj = detail.get("device");
+                    String devId = devObj instanceof Map<?, ?>
+                        ? String.valueOf(((Map<?, ?>) devObj).get("id"))
+                        : "";
+                    String error = detail.get("error") instanceof String
+                        ? (String) detail.get("error")
+                        : "device_offline";
+                    String message = detail.get("message") instanceof String
+                        ? (String) detail.get("message")
+                        : null;
+                    localHubCoordinator.openConnectionsWithNotice(devId, error, message);
+                    return;
+                }
+            }
             localHubCoordinator.dispatchActionResult(detailJson);
         }
 
@@ -992,6 +1452,55 @@ public class MainActivity extends BridgeActivity {
         public void logWarning(String message) {
             Log.w(TAG, message);
         }
+
+        @Override
+        public String getNotificationPermissionState() {
+            return MainActivity.this.getNotificationPermissionState();
+        }
+
+        @Override
+        public String requestNotificationPermission() {
+            return MainActivity.this.requestNotificationPermission();
+        }
+
+        @Override
+        public boolean notifyIncomingMessage(String payloadJson) {
+            return MainActivity.this.notifyIncomingMessage(payloadJson);
+        }
+
+        @Override
+        public boolean setBackgroundKeepAlive(boolean enabled) {
+            return MainActivity.this.setBackgroundKeepAliveEnabled(enabled);
+        }
+
+        @Override
+        public String saveImageToGallery(String base64Data, String mimeType, String fileName) {
+            return AndroidMediaHelper.saveImageToGallery(
+                MainActivity.this, base64Data, mimeType, fileName
+            );
+        }
+
+        @Override
+        public String shareImage(String base64Data, String mimeType, String fileName) {
+            return AndroidMediaHelper.shareImage(
+                MainActivity.this, base64Data, mimeType, fileName
+            );
+        }
+
+        @Override
+        public String consumePendingShare() {
+            return AndroidShareIntake.shared().consumePendingShareJson();
+        }
+
+        @Override
+        public boolean isVoiceInputSupported() {
+            return AndroidSpeechBridge.isSpeechInputSupported(MainActivity.this);
+        }
+
+        @Override
+        public String startVoiceInput(String requestId, String lang) {
+            return MainActivity.this.startVoiceInput(requestId, lang);
+        }
     }
 
     private final class HubCoordinatorHost implements LocalHubCoordinator.Host {
@@ -1090,6 +1599,16 @@ public class MainActivity extends BridgeActivity {
         @Override
         public void openExternal(Uri url) {
             MainActivity.this.openExternal(url);
+        }
+
+        @Override
+        public void startQrScan() {
+            MainActivity.this.startQrScan();
+        }
+
+        @Override
+        public boolean setBackgroundKeepAlive(boolean enabled) {
+            return MainActivity.this.setBackgroundKeepAliveEnabled(enabled);
         }
     }
 }

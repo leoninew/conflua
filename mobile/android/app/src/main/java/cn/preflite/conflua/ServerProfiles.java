@@ -516,6 +516,22 @@ final class ServerProfiles {
         return preferences.clientPrefsSynced();
     }
 
+    synchronized boolean backgroundKeepAlive() {
+        return preferences.backgroundKeepAlive();
+    }
+
+    synchronized boolean setBackgroundKeepAlive(boolean enabled) {
+        if (!preferences.setBackgroundKeepAlive(enabled)) {
+            return false;
+        }
+        persist();
+        return true;
+    }
+
+    synchronized boolean reloadBackgroundKeepAliveFromStore() {
+        return preferences.reloadBackgroundKeepAlive(store);
+    }
+
     synchronized boolean syncClientPreferences(
         String rawTheme,
         String rawLanguage,

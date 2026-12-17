@@ -213,6 +213,8 @@ export function renderSettingsView(): void {
   }
   const autoBtn = byId("btn-auto-read");
   autoBtn.setAttribute("aria-checked", state.autoReadAloud ? "true" : "false");
+  const keepAliveBtn = byId("btn-background-keepalive");
+  keepAliveBtn.setAttribute("aria-checked", state.backgroundKeepAlive ? "true" : "false");
   updateDeviceLabelControls();
   renderDeviceLabelFeedback();
   renderUpdateSection();

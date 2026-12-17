@@ -12,6 +12,7 @@ final class ClientPreferencesStore {
     private static final String KEY_AUTO_READ_ALOUD = "auto_read_aloud";
     private static final String KEY_CLIENT_DEVICE_LABEL = "client_device_label";
     private static final String KEY_CLIENT_PREFS_SYNCED = "client_prefs_synced";
+    private static final String KEY_BACKGROUND_KEEP_ALIVE = "background_keep_alive";
 
     private String theme;
     private String locale;
@@ -19,6 +20,7 @@ final class ClientPreferencesStore {
     private boolean autoReadAloud;
     private String clientDeviceLabel;
     private boolean clientPrefsSynced;
+    private boolean backgroundKeepAlive;
 
     ClientPreferencesStore(ServerProfiles.Store store) {
         this.theme = normalizeTheme(store.getString(KEY_UI_THEME, "system"));
@@ -27,6 +29,7 @@ final class ClientPreferencesStore {
         this.autoReadAloud = "true".equalsIgnoreCase(store.getString(KEY_AUTO_READ_ALOUD, "false"));
         this.clientDeviceLabel = sanitizeClientDeviceLabel(store.getString(KEY_CLIENT_DEVICE_LABEL, ""));
         this.clientPrefsSynced = "true".equalsIgnoreCase(store.getString(KEY_CLIENT_PREFS_SYNCED, "false"));
+        this.backgroundKeepAlive = "true".equalsIgnoreCase(store.getString(KEY_BACKGROUND_KEEP_ALIVE, "false"));
     }
 
     String theme() {
@@ -51,6 +54,27 @@ final class ClientPreferencesStore {
 
     boolean clientPrefsSynced() {
         return clientPrefsSynced;
+    }
+
+    boolean backgroundKeepAlive() {
+        return backgroundKeepAlive;
+    }
+
+    boolean setBackgroundKeepAlive(boolean enabled) {
+        if (backgroundKeepAlive == enabled) {
+            return false;
+        }
+        backgroundKeepAlive = enabled;
+        return true;
+    }
+
+    boolean reloadBackgroundKeepAlive(ServerProfiles.Store store) {
+        boolean stored = "true".equalsIgnoreCase(store.getString(KEY_BACKGROUND_KEEP_ALIVE, "false"));
+        if (stored == backgroundKeepAlive) {
+            return false;
+        }
+        backgroundKeepAlive = stored;
+        return true;
     }
 
     boolean sync(
@@ -92,6 +116,7 @@ final class ClientPreferencesStore {
         values.put(KEY_AUTO_READ_ALOUD, Boolean.toString(autoReadAloud));
         values.put(KEY_CLIENT_DEVICE_LABEL, clientDeviceLabel);
         values.put(KEY_CLIENT_PREFS_SYNCED, Boolean.toString(clientPrefsSynced));
+        values.put(KEY_BACKGROUND_KEEP_ALIVE, Boolean.toString(backgroundKeepAlive));
     }
 
     String buildPreferencesJson() {
@@ -100,7 +125,8 @@ final class ClientPreferencesStore {
             + "\"theme\":" + SimpleJson.quote(theme) + ","
             + "\"language\":" + SimpleJson.quote(language) + ","
             + "\"autoReadAloud\":" + autoReadAloud + ","
-            + "\"deviceLabel\":" + SimpleJson.quote(clientDeviceLabel)
+            + "\"deviceLabel\":" + SimpleJson.quote(clientDeviceLabel) + ","
+            + "\"backgroundKeepAlive\":" + backgroundKeepAlive
             + "}";
     }
 
@@ -110,7 +136,8 @@ final class ClientPreferencesStore {
             + "\"language\":" + SimpleJson.quote(language) + ","
             + "\"locale\":" + SimpleJson.quote(locale) + ","
             + "\"autoReadAloud\":" + autoReadAloud + ","
-            + "\"deviceLabel\":" + SimpleJson.quote(clientDeviceLabel)
+            + "\"deviceLabel\":" + SimpleJson.quote(clientDeviceLabel) + ","
+            + "\"backgroundKeepAlive\":" + backgroundKeepAlive
             + "}";
     }
 
