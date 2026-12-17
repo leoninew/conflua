@@ -109,6 +109,21 @@
         >
           <AppIcon name="plus" />
         </button>
+        <AppTooltip
+          :text="t('navigation.openProjectSwitcher')"
+          :shortcut="switchProjectShortcutKeys"
+        >
+          <button
+            type="button"
+            class="room-navigation-action project-switcher-overview"
+            :aria-label="t('navigation.openProjectSwitcher')"
+            :aria-keyshortcuts="switchProjectAriaKeyshortcuts"
+            :aria-expanded="overviewOpen"
+            @click="overviewOpen = true"
+          >
+            <AppIcon name="layout-grid" />
+          </button>
+        </AppTooltip>
       </div>
       <p v-else-if="loading" class="room-navigation-state" role="status">
         {{ t("common.loading") }}
@@ -174,6 +189,7 @@
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import AppTooltip from "@/components/AppTooltip.vue";
   import MobileRoomPicker from "@/domains/room/MobileRoomPicker.vue";
   import { projectDisplayPath } from "@/domains/room/projectDisplay";
   import RoomDeleteDialog from "@/domains/room/RoomDeleteDialog.vue";
@@ -184,6 +200,11 @@
     scrollActiveRoomTabIntoView,
   } from "@/domains/room/roomTabNavigation";
   import { useRoomCrud } from "@/domains/room/useRoomCrud";
+  import {
+    formatAriaKeyshortcuts,
+    formatShortcutKeys,
+    useKeyboardShortcut,
+  } from "@/services/keyboardShortcuts";
   import type { Room } from "@/services/roomApi";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useRoomsStore } from "@/stores/rooms";
@@ -302,35 +323,30 @@
     { immediate: true },
   );
 
-  function handleGlobalKeydown(event: KeyboardEvent): void {
-    if (
-      (event.metaKey || event.ctrlKey) &&
-      !event.altKey &&
-      !event.shiftKey &&
-      event.key.toLowerCase() === "k"
-    ) {
-      if (loading.value || loadFailed.value) {
-        return;
-      }
-      event.preventDefault();
-      if (mobile.value) {
-        mobilePicker.value?.openSheet();
-      } else if (rooms.value.length > 0) {
+  const switchProjectShortcutKeys = computed(() => formatShortcutKeys("switch-project"));
+  const switchProjectAriaKeyshortcuts = computed(() => formatAriaKeyshortcuts("switch-project"));
+
+  useKeyboardShortcut(
+    "switch-project",
+    () => {
+      if (rooms.value.length > 0) {
         overviewOpen.value = !overviewOpen.value;
       } else {
         void startCreate();
       }
-    }
-  }
+    },
+    {
+      enabled: () => !mobile.value && !loading.value && !loadFailed.value,
+      allowWhenModalOpen: () => overviewOpen.value,
+    },
+  );
 
   onMounted(() => {
     mobileQuery?.addEventListener("change", syncViewport);
-    window.addEventListener("keydown", handleGlobalKeydown);
     void load();
   });
   onBeforeUnmount(() => {
     mobileQuery?.removeEventListener("change", syncViewport);
-    window.removeEventListener("keydown", handleGlobalKeydown);
   });
 </script>
 
@@ -486,13 +502,15 @@
   .project-tab-drag-chosen {
     cursor: pointer;
   }
-  .project-switcher-add {
+  .project-switcher-add,
+  .project-switcher-overview {
     width: 30px;
     height: 30px;
     border: 0;
     border-radius: var(--radius-sm);
   }
-  .project-switcher-add:hover {
+  .project-switcher-add:hover,
+  .project-switcher-overview:hover {
     background: hsl(var(--muted));
     color: hsl(var(--foreground));
   }

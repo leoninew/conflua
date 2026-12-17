@@ -52,6 +52,7 @@
           <LanguageSettingsCard section-id="settings-language" local />
           <AutoReadSettingsCard section-id="settings-auto-read" />
           <UserNameSettingsCard section-id="settings-user-name" local />
+          <ShortcutsSettingsCard v-if="showShortcutsCard" section-id="settings-shortcuts" />
           <AboutSettingsCard section-id="settings-about" />
         </div>
 
@@ -107,12 +108,14 @@
   import RemoteHostsSettingsCard from "@/domains/settings/RemoteHostsSettingsCard.vue";
   import RemoteLanAccessCard from "@/domains/settings/RemoteLanAccessCard.vue";
   import SettingsNav, { type SettingsNavGroup } from "@/domains/settings/SettingsNav.vue";
+  import ShortcutsSettingsCard from "@/domains/settings/ShortcutsSettingsCard.vue";
   import { resolveSettingsHash, type SettingsGroupId } from "@/domains/settings/settingsNavigation";
   import {
     findScrollContainer,
     resolveScrollActiveSection,
   } from "@/domains/settings/settingsScrollSpy";
   import UserNameSettingsCard from "@/domains/settings/UserNameSettingsCard.vue";
+  import { isAndroidShell } from "@/services/capacitorShell";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import type { AgentRuntime } from "@/services/roomApi";
   import { AGENT_RUNTIMES, isAgentRuntime } from "@/services/runtimeRegistry";
@@ -127,7 +130,17 @@
   const hasConnectionGroup = computed(
     () => remoteAccess.available.value || showRemoteHostsCard.value,
   );
+  const mobileQuery =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 720px)")
+      : undefined;
+  const mobile = ref(mobileQuery?.matches ?? false);
+  const showShortcutsCard = computed(() => !mobile.value && !isAndroidShell());
   const pageRoot = useTemplateRef<HTMLElement>("pageRoot");
+
+  function syncMobileViewport(): void {
+    mobile.value = mobileQuery?.matches ?? false;
+  }
 
   const activeGroup = ref<SettingsGroupId>("general");
   const agentsSetupLoadedOnce = ref(false);
@@ -182,6 +195,9 @@
         { id: "language", label: "settings.language" },
         { id: "auto-read", label: "settings.autoReadTitle" },
         { id: "user-name", label: "settings.userName" },
+        ...(showShortcutsCard.value
+          ? [{ id: "shortcuts", label: "shortcuts.settings.navLabel", icon: "keyboard" as const }]
+          : []),
         { id: "about", label: "appMenu.about" },
       ],
     },
@@ -399,6 +415,8 @@
     if (typeof window === "undefined") {
       return;
     }
+    syncMobileViewport();
+    mobileQuery?.addEventListener?.("change", syncMobileViewport);
     scrollTarget = findScrollContainer(pageRoot.value) ?? window;
     scrollTarget.addEventListener("scroll", onScroll, { passive: true });
     updateBackToTopVisibility();
@@ -408,6 +426,7 @@
   });
 
   onBeforeUnmount(() => {
+    mobileQuery?.removeEventListener?.("change", syncMobileViewport);
     scrollTarget?.removeEventListener("scroll", onScroll);
     if (scrollFrame) {
       cancelAnimationFrame(scrollFrame);

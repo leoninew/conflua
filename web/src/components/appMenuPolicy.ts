@@ -8,6 +8,7 @@ export interface AppMenuVisibility {
   showBackLocalItem: boolean;
   showSettingsItem: boolean;
   settingsTarget: AppMenuSettingsTarget;
+  showShortcutsItem: boolean;
   showHelpItem: boolean;
   showAboutItem: boolean;
 }
@@ -30,6 +31,7 @@ export function resolveAppMenuVisibility(options: {
       showBackLocalItem: false,
       showSettingsItem: false,
       settingsTarget: "client-settings",
+      showShortcutsItem: false,
       showHelpItem: false,
       showAboutItem: false,
     };
@@ -44,6 +46,7 @@ export function resolveAppMenuVisibility(options: {
       showBackLocalItem: isPeerControlled,
       showSettingsItem: canOpenClientSettings,
       settingsTarget: canOpenClientSettings ? "client-settings" : null,
+      showShortcutsItem: true,
       showHelpItem: true,
       showAboutItem: true,
     };
@@ -56,6 +59,7 @@ export function resolveAppMenuVisibility(options: {
     showBackLocalItem: false,
     showSettingsItem: options.sessionReady,
     settingsTarget: options.sessionReady ? "preferences" : null,
+    showShortcutsItem: true,
     showHelpItem: true,
     showAboutItem: true,
   };

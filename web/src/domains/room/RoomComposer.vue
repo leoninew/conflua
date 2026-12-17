@@ -697,6 +697,14 @@
     }
   }
 
+  function focus(): void {
+    if (props.collapsible && !expanded.value) {
+      expand();
+      return;
+    }
+    editor.value?.focus();
+  }
+
   function reset(): void {
     history.reset();
     query.value = undefined;
@@ -729,6 +737,7 @@
   }
 
   defineExpose({
+    focus,
     reset,
     quote,
     expand,

@@ -122,6 +122,11 @@
     <DesktopPeerModals v-if="desktopPeersEnabled" />
     <AppToasts />
     <DesktopExitDialog />
+    <ShortcutsHelpDialog
+      v-if="!mobileClient"
+      v-model:open="shortcutsHelpOpen"
+      @close="shortcutsHelpOpen = false"
+    />
     <div
       v-if="mobileWebSplash"
       class="mobile-splash-overlay"
@@ -149,8 +154,10 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppMenu from "@/components/AppMenu.vue";
+  import { resolveAppMenuVisibility } from "@/components/appMenuPolicy";
   import AppToasts from "@/components/AppToasts.vue";
   import DesktopExitDialog from "@/components/DesktopExitDialog.vue";
+  import ShortcutsHelpDialog from "@/components/ShortcutsHelpDialog.vue";
   import { useVisualViewport } from "@/composables/useVisualViewport";
   import DesktopPeerModals from "@/domains/remote/DesktopPeerModals.vue";
   import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
@@ -185,6 +192,7 @@
     onAndroidClientPreferencesChanged,
   } from "@/services/capacitorShell";
   import { syncCurrentClientPreferencesToAndroid } from "@/services/clientPreferences";
+  import { provideShortcutsHelp, useKeyboardShortcut } from "@/services/keyboardShortcuts";
   import { useBackHandler } from "@/services/mobileBack";
   import { initRemoteAccessBridge, useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import {
@@ -273,6 +281,14 @@
       (isConnectionsRoute.value && canRunWorkspaceSession.value),
   );
   const mobileClient = computed(() => !desktopShell.value && (isAndroidShell() || mobile.value));
+  const shortcutsHelpOpen = ref(false);
+  provideShortcutsHelp({
+    open: () => {
+      if (!mobileClient.value) {
+        shortcutsHelpOpen.value = true;
+      }
+    },
+  });
   const mobileWebSplash = ref(claimMobileWebColdSplash());
   const mobileWebSplashFading = ref(false);
   let mobileWebSplashTimer: ReturnType<typeof setTimeout> | undefined;
@@ -364,6 +380,53 @@
     () =>
       canRunWorkspaceSession.value ||
       (remoteReady.value && remote.remoteMode.value && !desktopShell.value),
+  );
+
+  const settingsShortcutTarget = computed(
+    () =>
+      resolveAppMenuVisibility({
+        isRemoteControlled: Boolean(activePeer.value) || remote.accessMode.value !== "local",
+        isPeerControlled: Boolean(activePeer.value),
+        sessionReady: canRunWorkspaceSession.value,
+        isMobileClient: mobileClient.value,
+        isDesktopShell: desktopShell.value,
+      }).settingsTarget,
+  );
+
+  useKeyboardShortcut(
+    "show-shortcuts",
+    () => {
+      shortcutsHelpOpen.value = !shortcutsHelpOpen.value;
+    },
+    {
+      enabled: () => !mobileClient.value && showAppMenu.value,
+      allowWhenModalOpen: () => shortcutsHelpOpen.value,
+    },
+  );
+
+  useKeyboardShortcut(
+    "open-settings",
+    () => {
+      if (isSettingsRoute.value || isClientSettingsRoute.value) {
+        if (showSecondaryBackButton.value) {
+          leaveSecondaryPage();
+          return;
+        }
+        return false;
+      }
+      const target = settingsShortcutTarget.value;
+      if (!target) {
+        return false;
+      }
+      void router.push({ name: target });
+    },
+    {
+      enabled: () =>
+        !mobileClient.value &&
+        (isSettingsRoute.value || isClientSettingsRoute.value
+          ? showSecondaryBackButton.value
+          : Boolean(settingsShortcutTarget.value)),
+    },
   );
 
   function keepAliveKey(route: RouteLocationNormalizedLoaded): string {
@@ -490,6 +553,7 @@
     [() => currentRoute.name, mobileClient],
     ([name, isMobile]) => {
       if (isMobile) {
+        shortcutsHelpOpen.value = false;
         preferences.syncClientAppearance();
       }
       if (isMobile && name === "preferences") {

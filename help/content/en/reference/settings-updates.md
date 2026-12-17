@@ -10,11 +10,32 @@ Where settings take effect, how in-app updates work, and where Conflua stores yo
 - **Mobile Settings**: Tapping the gear icon only edits **phone-local preferences** (theme, language, voice read-aloud, default pairing label, and updates) and never affects any host PC.
 
 Desktop Settings has three sections:
-1. **General**: Theme, language, Auto Read Aloud, your display name in channels, and **About & Updates**.
+1. **General**: Theme, language, Auto Read Aloud, your display name in channels, PC **Keyboard Shortcuts**, and **About & Updates**.
 2. **Connection**: LAN adapter & port (clear adapter to stop LAN listening), GATE relays, connected remote PCs, and **Authorization**.
 3. **Agents**: Executable path, permission policy, allowed model list, and proxy for Codex, Antigravity, Grok Build, and Claude Code.
 
 ![Desktop Settings sidebar sections alongside About and Update available notice](../../illustrations/desktop-settings-general-en.png)
+
+## PC Keyboard Shortcuts
+
+Desktop and PC browsers include default shortcuts for frequent navigation and workspace actions (in the composer, `Enter` sends and `Shift + Enter` inserts a newline while `Ctrl/Cmd` combinations stay active; mobile viewports and Android shell do not activate PC shortcuts):
+
+| Action | Windows / Linux | macOS | Notes |
+| --- | --- | --- | --- |
+| Switch project | `Ctrl + K` | `⌘ + K` | Opens project overview with search and `↑ / ↓`, `Enter` selection |
+| Switch device (global) | `Ctrl + J` | `⌘ + J` | Opens the bottom-left device menu in place with `↑ / ↓`, `Enter` selection |
+| Shuttle project across devices | `Ctrl + Shift + K` | `⌘ + ⇧ + K` | Opens the same-repository shuttle menu when another device is available |
+| Previous / next channel | `Ctrl + [` / `Ctrl + ]` | `⌘ + [` / `⌘ + ]` | Cycles through active channels in the current project |
+| Focus message input | `Ctrl + I` | `⌘ + I` | Switches back from Tasks to Chat before focusing |
+| Search messages | `Ctrl + F` | `⌘ + F` | Opens and selects the search input; `Enter` / `Shift + Enter` steps matches when unchanged |
+| Switch Chat / Tasks tab | `Alt + 1` / `Alt + 2` | `⌥ + 1` / `⌥ + 2` | Switches between Chat and Tasks |
+| Toggle left sidebar | `Ctrl + B` | `⌘ + B` | Collapses or expands the left navigation panel |
+| Toggle right details panel | `Ctrl + \` | `⌘ + \` | Collapses or expands the right panel (or compact drawer) |
+| Open / leave Settings | `Ctrl + ,` | `⌘ + ,` | Toggles between the workspace and Settings |
+| Keyboard shortcuts help | `Ctrl + /` | `⌘ + /` | Opens the live reference dialog (also available in the top-right menu) |
+
+- **Customize or disable**: Open **Settings → General → Keyboard Shortcuts** (or Client Settings in a remote PC browser) to record a new combo (with inline conflict replacement), press `Backspace / Delete` or click **Disable** to unset a binding, reset a single item, or restore all defaults.
+- **Storage scope**: Custom shortcut bindings are stored locally on the current PC client and never overwrite remote hosts.
 
 ## In-App Updates
 

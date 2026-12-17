@@ -74,9 +74,26 @@
               v-if="menuVisibility.showSettingsItem"
               class="room-menu-action"
               :disabled="settingsDisabled"
+              :aria-keyshortcuts="settingsAriaKeyshortcuts"
               @select="openSettings"
             >
-              <AppIcon name="settings" />{{ t("settings.title") }}
+              <AppIcon name="settings" />
+              <span>{{ t("settings.title") }}</span>
+              <span v-if="settingsShortcutText" class="app-menu-shortcut" aria-hidden="true">
+                {{ settingsShortcutText }}
+              </span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              v-if="menuVisibility.showShortcutsItem"
+              class="room-menu-action"
+              :aria-keyshortcuts="helpAriaKeyshortcuts"
+              @select="openShortcutsHelp"
+            >
+              <AppIcon name="keyboard" />
+              <span>{{ t("shortcuts.menuItem") }}</span>
+              <span v-if="helpShortcutText" class="app-menu-shortcut" aria-hidden="true">
+                {{ helpShortcutText }}
+              </span>
             </DropdownMenuItem>
             <DropdownMenuItem v-if="menuVisibility.showHelpItem" as-child>
               <a
@@ -151,6 +168,11 @@
     isAndroidShell,
     openAndroidClientSettings,
   } from "@/services/capacitorShell";
+  import {
+    formatAriaKeyshortcuts,
+    formatShortcutText,
+    useOptionalShortcutsHelp,
+  } from "@/services/keyboardShortcuts";
   import { activePeer, isDesktopShell, useRemoteContext } from "@/services/remoteContext";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
@@ -173,6 +195,11 @@
   const remote = useRemoteContext();
   const appUpdate = useAppUpdate();
   const peerSwitcher = useOptionalDesktopPeerSwitcher();
+  const shortcutsHelp = useOptionalShortcutsHelp();
+  const settingsShortcutText = computed(() => formatShortcutText("open-settings"));
+  const settingsAriaKeyshortcuts = computed(() => formatAriaKeyshortcuts("open-settings"));
+  const helpShortcutText = computed(() => formatShortcutText("show-shortcuts"));
+  const helpAriaKeyshortcuts = computed(() => formatAriaKeyshortcuts("show-shortcuts"));
   const menuTriggerLabel = computed(() =>
     appUpdate.hasUpdate.value
       ? `${t("appMenu.title")} (${t("appUpdate.badgeHint")})`
@@ -354,6 +381,12 @@
     aboutOpen.value = true;
     aboutInfoRef.value?.refresh();
   }
+
+  function openShortcutsHelp(): void {
+    closeMenu();
+    suppressCloseAutoFocus = true;
+    shortcutsHelp?.open();
+  }
 </script>
 
 <style scoped>
@@ -385,12 +418,22 @@
     flex: none;
     white-space: nowrap;
   }
+  .app-menu-shortcut {
+    margin-left: auto;
+    padding-left: 16px;
+    flex: none;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    white-space: nowrap;
+  }
   .app-menu-trigger :deep(svg) {
     width: 20px;
     height: 20px;
   }
   .app-menu-content {
-    min-width: 172px;
+    min-width: 196px;
+    max-width: min(280px, calc(100vw - 24px));
   }
   @media (max-width: 720px) {
     .app-menu-theme-trigger {

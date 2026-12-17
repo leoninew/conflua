@@ -92,6 +92,7 @@ describe("SettingsPage single-agent focus view", () => {
 
   afterEach(() => {
     resetRemoteContextForTest();
+    vi.unstubAllGlobals();
     vi.resetAllMocks();
   });
 
@@ -160,5 +161,60 @@ describe("SettingsPage single-agent focus view", () => {
     );
     const codexNavMatch = html.match(/href="#settings-codex"[\s\S]*?<\/a>/);
     expect(codexNavMatch?.[0]).not.toContain("settings-index-hint");
+  });
+
+  it("shows the shortcuts nav item and card on PC viewports and hides them on mobile viewports", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/settings", component: SettingsPage }],
+    });
+    await router.push("/settings#settings-shortcuts");
+    await router.isReady();
+
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+
+    const pcApp = createSSRApp({
+      render: () => h(SettingsPage),
+    });
+    pcApp.use(pinia);
+    pcApp.use(router);
+    pcApp.use(createAppI18n("zh-CN"));
+    const pcHtml = await renderToString(pcApp);
+
+    expect(pcHtml).toContain('href="#settings-shortcuts"');
+    expect(pcHtml).toContain('id="settings-shortcuts"');
+    const userNameIndex = pcHtml.indexOf('id="settings-user-name"');
+    const shortcutsIndex = pcHtml.indexOf('id="settings-shortcuts"');
+    const aboutIndex = pcHtml.indexOf('id="settings-about"');
+    expect(userNameIndex).toBeGreaterThan(-1);
+    expect(shortcutsIndex).toBeGreaterThan(userNameIndex);
+    expect(aboutIndex).toBeGreaterThan(shortcutsIndex);
+
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: true,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+
+    const mobileApp = createSSRApp({
+      render: () => h(SettingsPage),
+    });
+    mobileApp.use(pinia);
+    mobileApp.use(router);
+    mobileApp.use(createAppI18n("zh-CN"));
+    const mobileHtml = await renderToString(mobileApp);
+
+    expect(mobileHtml).not.toContain('href="#settings-shortcuts"');
+    expect(mobileHtml).not.toContain('id="settings-shortcuts"');
   });
 });

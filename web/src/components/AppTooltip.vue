@@ -1,5 +1,5 @@
 <template>
-  <TooltipProvider v-if="text || slots.content" :delay-duration="200">
+  <TooltipProvider v-if="text || shortcutKeys.length > 0 || slots.content" :delay-duration="200">
     <TooltipRoot v-model:open="open">
       <TooltipTrigger as-child><slot /></TooltipTrigger>
       <TooltipPortal>
@@ -10,7 +10,21 @@
             :side-offset="6"
             :collision-padding="12"
           >
-            <slot name="content">{{ text }}</slot>
+            <slot name="content">
+              <span v-if="shortcutKeys.length > 0" class="app-tooltip-shortcut-row">
+                <span v-if="text">{{ text }}</span>
+                <span class="app-tooltip-keys" aria-hidden="true">
+                  <kbd
+                    v-for="(key, index) in shortcutKeys"
+                    :key="`${index}:${key}`"
+                    class="app-tooltip-kbd"
+                  >
+                    {{ key }}
+                  </kbd>
+                </span>
+              </span>
+              <template v-else>{{ text }}</template>
+            </slot>
             <TooltipArrow class="app-tooltip-arrow" />
           </TooltipContent>
         </div>
@@ -29,11 +43,25 @@
     TooltipRoot,
     TooltipTrigger,
   } from "reka-ui";
-  import { useSlots } from "vue";
+  import { computed, useSlots } from "vue";
 
-  defineProps<{ text?: string }>();
+  const props = defineProps<{
+    text?: string;
+    shortcut?: string | readonly string[];
+  }>();
   const open = defineModel<boolean | undefined>("open");
   const slots = useSlots();
+
+  const shortcutKeys = computed<string[]>(() => {
+    if (!props.shortcut) {
+      return [];
+    }
+    if (typeof props.shortcut === "string") {
+      const trimmed = props.shortcut.trim();
+      return trimmed ? [trimmed] : [];
+    }
+    return props.shortcut.map((key) => key.trim()).filter(Boolean);
+  });
 </script>
 
 <style>
@@ -54,6 +82,36 @@
     font-weight: 400;
     overflow-wrap: anywhere;
     box-shadow: var(--shadow-md);
+  }
+
+  .app-tooltip-shortcut-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .app-tooltip-keys {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+
+  .app-tooltip-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-xs);
+    background: hsl(var(--muted) / 0.85);
+    color: hsl(var(--muted-foreground));
+    font-family: inherit;
+    font-size: var(--font-size-micro);
+    line-height: 1;
+    font-weight: 500;
   }
 
   .app-tooltip-arrow {

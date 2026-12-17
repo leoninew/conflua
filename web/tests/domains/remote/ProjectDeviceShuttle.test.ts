@@ -1,14 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h, ref, type SetupContext } from "vue";
+import {
+  createRenderer,
+  createSSRApp,
+  h,
+  nextTick,
+  ref,
+  ssrContextKey,
+  type Ref,
+  type SetupContext,
+} from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import type { ShuttleDeviceEntry } from "@/domains/remote/projectShuttle";
 import type { ProjectShuttleState } from "@/domains/remote/useProjectShuttle";
 import { createAppI18n } from "@/i18n";
+import { clearShortcutBinding, resetKeyboardShortcutsForTest } from "@/services/keyboardShortcuts";
 
 let currentShuttle: ProjectShuttleState | undefined;
 let openChangeHandlers: Array<(open: boolean) => void> = [];
 let selectedHandlers: Array<() => void> = [];
+let contentPropsList: Array<Record<string, unknown>> = [];
+let rootPropsList: Array<Record<string, unknown>> = [];
 let tooltipRenderCount = 0;
 
 vi.mock("@/domains/remote/useProjectShuttle", async (importOriginal) => {
@@ -22,6 +34,7 @@ vi.mock("@/domains/remote/useProjectShuttle", async (importOriginal) => {
 vi.mock("@/components/AppTooltip.vue", () => ({
   default: {
     name: "AppTooltip",
+    props: ["text", "shortcut"],
     setup(_props: Record<string, unknown>, { slots }: SetupContext) {
       tooltipRenderCount += 1;
       return () => slots.default?.();
@@ -34,7 +47,8 @@ vi.mock("reka-ui", async (importOriginal) => {
   const passthrough = (_props: Record<string, unknown>, { slots }: SetupContext) =>
     slots.default?.();
 
-  const DropdownMenuRoot = (_props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
+  const DropdownMenuRoot = (props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
+    rootPropsList.push({ ...props, ...attrs });
     const handler = attrs["onUpdate:open"];
     if (typeof handler === "function") {
       openChangeHandlers.push(handler as (open: boolean) => void);
@@ -44,6 +58,11 @@ vi.mock("reka-ui", async (importOriginal) => {
 
   const DropdownMenuTrigger = (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
     h("button", { type: "button", ...attrs }, slots.default?.());
+
+  const DropdownMenuContent = (props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
+    contentPropsList.push({ ...props, ...attrs });
+    return slots.default?.();
+  };
 
   const DropdownMenuItem = (_props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
     if (typeof attrs.onSelect === "function") {
@@ -57,7 +76,7 @@ vi.mock("reka-ui", async (importOriginal) => {
     DropdownMenuRoot,
     DropdownMenuTrigger,
     DropdownMenuPortal: passthrough,
-    DropdownMenuContent: passthrough,
+    DropdownMenuContent,
     DropdownMenuSeparator: () => h("hr"),
     DropdownMenuGroup: passthrough,
     DropdownMenuLabel: passthrough,
@@ -143,10 +162,19 @@ describe("ProjectDeviceShuttle", () => {
     currentShuttle = undefined;
     openChangeHandlers = [];
     selectedHandlers = [];
+    contentPropsList = [];
+    rootPropsList = [];
     tooltipRenderCount = 0;
+    resetKeyboardShortcutsForTest();
+    vi.stubGlobal("navigator", {
+      platform: "Win32",
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    });
   });
 
   afterEach(() => {
+    resetKeyboardShortcutsForTest();
+    vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
 
@@ -163,7 +191,9 @@ describe("ProjectDeviceShuttle", () => {
     // Must not wrap DropdownMenuTrigger in AppTooltip, which shadows DropdownMenu's PopperRoot.
     expect(tooltipRenderCount).toBe(0);
     expect(html).toContain("icon-button project-shuttle-trigger");
-    expect(html).toContain('title="同项目设备 · leoninew/dotrack"');
+    expect(html).toContain('title="同项目设备 · leoninew/dotrack (Ctrl + Shift + K)"');
+    expect(html).toContain('aria-keyshortcuts="Control+Shift+K"');
+    expect("loop" in (contentPropsList[0] ?? {})).toBe(true);
     expect(html).not.toContain("project-shuttle-trigger-label");
     expect(html).not.toContain("project-shuttle-trigger-count");
     expect(html).not.toContain("跨设备");
@@ -256,5 +286,176 @@ describe("ProjectDeviceShuttle", () => {
     singleDeviceExpandedApp.use(createAppI18n("zh-CN"));
     const singleDeviceExpandedHtml = await renderToString(singleDeviceExpandedApp);
     expect(singleDeviceExpandedHtml).toContain("is-details-only");
+  });
+
+  it("omits empty shortcut suffix when cancelled and keeps mobile trigger free of PC shortcut", async () => {
+    currentShuttle = makeShuttleState(sampleEntries);
+    clearShortcutBinding("shuttle-project-device");
+
+    const desktopApp = createSSRApp({
+      render: () => h(ProjectDeviceShuttle, { variant: "desktop" }),
+    });
+    desktopApp.use(createAppI18n("zh-CN"));
+    const desktopHtml = await renderToString(desktopApp);
+    expect(desktopHtml).toContain('title="同项目设备 · leoninew/dotrack"');
+    expect(desktopHtml).not.toContain("()");
+    expect(desktopHtml).not.toContain("aria-keyshortcuts");
+
+    resetKeyboardShortcutsForTest();
+    const mobileApp = createSSRApp({
+      render: () => h(ProjectDeviceShuttle, { variant: "mobile" }),
+    });
+    mobileApp.use(createAppI18n("zh-CN"));
+    const mobileHtml = await renderToString(mobileApp);
+    expect(mobileHtml).not.toContain("Ctrl + Shift + K");
+    expect(mobileHtml).not.toContain("aria-keyshortcuts");
+  });
+
+  it("toggles desktop menu via shortcut, ignores single-device projects, and manages focus", async () => {
+    let keydownHandlers: Array<(event: KeyboardEvent) => void> = [];
+    const previousFocus = {
+      isConnected: true,
+      focus: vi.fn(),
+    } as unknown as HTMLElement;
+
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      addEventListener: (type: string, handler: (event: KeyboardEvent) => void) => {
+        if (type === "keydown") {
+          keydownHandlers.push(handler);
+        }
+      },
+      removeEventListener: (type: string, handler: (event: KeyboardEvent) => void) => {
+        if (type === "keydown") {
+          keydownHandlers = keydownHandlers.filter((item) => item !== handler);
+        }
+      },
+    });
+    vi.stubGlobal("HTMLElement", class {});
+    Object.setPrototypeOf(
+      previousFocus,
+      (globalThis as unknown as { HTMLElement: { prototype: object } }).HTMLElement.prototype,
+    );
+    vi.stubGlobal("document", {
+      activeElement: previousFocus,
+      querySelector: () => null,
+    });
+
+    const shuttle = makeShuttleState(sampleEntries);
+    currentShuttle = shuttle;
+
+    interface MockNode {
+      tag: string;
+      parent: MockNode | null;
+      children: MockNode[];
+    }
+    const renderer = createRenderer<MockNode, MockNode>({
+      patchProp: () => undefined,
+      insert: (child, parent) => {
+        child.parent = parent;
+        parent.children.push(child);
+      },
+      remove: () => undefined,
+      createElement: (tag): MockNode => ({ tag, parent: null, children: [] }),
+      createText: (): MockNode => ({ tag: "#text", parent: null, children: [] }),
+      createComment: (): MockNode => ({ tag: "#comment", parent: null, children: [] }),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      parentNode: (node) => node.parent,
+      nextSibling: () => null,
+    });
+
+    const ShuttleMount = {
+      ...ProjectDeviceShuttle,
+      render: () => null,
+    } as unknown as typeof ProjectDeviceShuttle;
+    let exposed: InstanceType<typeof ProjectDeviceShuttle> | null = null;
+    const container: MockNode = { tag: "root", parent: null, children: [] };
+    const app = renderer.createApp({
+      render: () =>
+        h(ShuttleMount, {
+          variant: "desktop",
+          ref: (instance: unknown) => {
+            exposed = instance as InstanceType<typeof ProjectDeviceShuttle> | null;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(createAppI18n("zh-CN"));
+    app.mount(container);
+
+    // Single-device project ignores shortcut
+    (shuttle.visible as unknown as Ref<boolean>).value = false;
+    const ignoredEvent = {
+      code: "KeyK",
+      key: "K",
+      ctrlKey: true,
+      shiftKey: true,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 0,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+    keydownHandlers.forEach((fn) => fn(ignoredEvent));
+    expect(ignoredEvent.preventDefault).not.toHaveBeenCalled();
+
+    // Multi-device project opens menu on Ctrl+Shift+K
+    (shuttle.visible as unknown as Ref<boolean>).value = true;
+    const openEvent = {
+      code: "KeyK",
+      key: "K",
+      ctrlKey: true,
+      shiftKey: true,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 0,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+    keydownHandlers.forEach((fn) => fn(openEvent));
+    await nextTick();
+    expect(openEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(exposed!.desktopMenuOpen).toBe(true);
+    expect(shuttle.refreshOnOpen).toHaveBeenCalledOnce();
+
+    // Focuses current item on open-auto-focus and restores previousFocus on close-auto-focus
+    const activeItem = { focus: vi.fn() } as unknown as HTMLElement;
+    const menuEl = {
+      querySelector: vi.fn((selector: string) =>
+        selector.includes('aria-current="true"') ? activeItem : null,
+      ),
+    } as unknown as HTMLElement;
+    Object.setPrototypeOf(
+      menuEl,
+      (globalThis as unknown as { HTMLElement: { prototype: object } }).HTMLElement.prototype,
+    );
+    const openFocusEvent = {
+      target: menuEl,
+      currentTarget: menuEl,
+      preventDefault: vi.fn(),
+    } as unknown as Event;
+    exposed!.handleDesktopOpenAutoFocus(openFocusEvent);
+    expect(openFocusEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(activeItem.focus).toHaveBeenCalledOnce();
+
+    // Pressing shortcut again closes menu and restores previous focus on close-auto-focus
+    keydownHandlers.forEach((fn) => fn(openEvent));
+    await nextTick();
+    expect(exposed!.desktopMenuOpen).toBe(false);
+    const closeFocusEvent = { preventDefault: vi.fn() } as unknown as Event;
+    exposed!.handleDesktopCloseAutoFocus(closeFocusEvent);
+    expect(closeFocusEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(previousFocus.focus).toHaveBeenCalledOnce();
+
+    app.unmount();
   });
 });

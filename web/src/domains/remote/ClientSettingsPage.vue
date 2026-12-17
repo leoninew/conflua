@@ -31,6 +31,8 @@
       </form>
     </SettingsCard>
 
+    <ShortcutsSettingsCard v-if="showShortcutsCard" section-id="settings-shortcuts" />
+
     <SettingsCard :title="t('appMenu.about')" section-id="client-settings-about">
       <AboutInfoContent ref="aboutInfoRef" show-changelog />
     </SettingsCard>
@@ -38,8 +40,18 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onActivated, ref, useId } from "vue";
+  import {
+    computed,
+    nextTick,
+    onActivated,
+    onBeforeUnmount,
+    onMounted,
+    ref,
+    useId,
+    watch,
+  } from "vue";
   import { useI18n } from "vue-i18n";
+  import { useRoute } from "vue-router";
 
   import AboutInfoContent from "@/components/AboutInfoContent.vue";
   import AppButton from "@/components/AppButton.vue";
@@ -49,10 +61,44 @@
   import AutoReadSettingsCard from "@/domains/settings/AutoReadSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
+  import ShortcutsSettingsCard from "@/domains/settings/ShortcutsSettingsCard.vue";
+  import { isAndroidShell } from "@/services/capacitorShell";
   import { useToastsStore } from "@/stores/toasts";
 
   const { t } = useI18n();
+  const route = useRoute();
   const toasts = useToastsStore();
+
+  const mobileQuery =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 720px)")
+      : undefined;
+  const mobile = ref(mobileQuery?.matches ?? false);
+  const showShortcutsCard = computed(() => !mobile.value && !isAndroidShell());
+
+  function syncMobileViewport(): void {
+    mobile.value = mobileQuery?.matches ?? false;
+  }
+
+  async function syncTargetHash(hash: string | undefined): Promise<void> {
+    if (
+      hash !== "#settings-shortcuts" ||
+      !showShortcutsCard.value ||
+      typeof document === "undefined"
+    ) {
+      return;
+    }
+    await nextTick();
+    const section = document.getElementById("settings-shortcuts");
+    if (!section) {
+      return;
+    }
+    const heading = section.querySelector<HTMLElement>(
+      ":scope > .settings-card-header h2[tabindex='-1']",
+    );
+    (heading ?? section).focus({ preventScroll: true });
+    section.scrollIntoView?.({ block: "start" });
+  }
 
   const deviceForm = useClientDeviceLabelForm();
   const deviceLabelError = computed(() =>
@@ -75,10 +121,34 @@
     });
   }
 
+  onMounted(() => {
+    syncMobileViewport();
+    mobileQuery?.addEventListener?.("change", syncMobileViewport);
+    if (route?.hash) {
+      void syncTargetHash(route.hash);
+    }
+  });
+
+  onBeforeUnmount(() => {
+    mobileQuery?.removeEventListener?.("change", syncMobileViewport);
+  });
+
   onActivated(() => {
+    syncMobileViewport();
     deviceForm.syncFromStorage();
     aboutInfoRef.value?.refresh();
+    if (route?.hash) {
+      void syncTargetHash(route.hash);
+    }
   });
+
+  watch(
+    [() => route?.hash, showShortcutsCard],
+    ([hash]) => {
+      void syncTargetHash(hash);
+    },
+    { immediate: true },
+  );
 </script>
 
 <style scoped>

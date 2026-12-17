@@ -29,6 +29,11 @@ describe("resolveSettingsHash", () => {
       sectionId: "user-name",
       elementId: "settings-user-name",
     });
+    expect(resolveSettingsHash("#settings-shortcuts", false)).toEqual({
+      group: "general",
+      sectionId: "shortcuts",
+      elementId: "settings-shortcuts",
+    });
     expect(resolveSettingsHash("#settings-about", true)).toEqual({
       group: "general",
       sectionId: "about",

@@ -12,12 +12,18 @@
       >
         <AppSpinner class="project-shuttle-trigger-icon" />
       </button>
-      <DropdownMenuRoot v-else :modal="false" @update:open="handleDesktopOpenChange">
+      <DropdownMenuRoot
+        v-else
+        :modal="false"
+        :open="desktopMenuOpen"
+        @update:open="handleDesktopOpenChange"
+      >
         <DropdownMenuTrigger
           class="icon-button project-shuttle-trigger"
           :disabled="Boolean(shuttle.switchingKey.value)"
           :title="triggerTitle"
           :aria-label="triggerAriaLabel"
+          :aria-keyshortcuts="shuttleAriaKeyshortcuts"
         >
           <AppSpinner
             v-if="Boolean(shuttle.switchingKey.value)"
@@ -39,6 +45,9 @@
             :side-offset="6"
             :collision-padding="12"
             :aria-label="t('shuttle.menuAria')"
+            loop
+            @open-auto-focus="handleDesktopOpenAutoFocus"
+            @close-auto-focus="handleDesktopCloseAutoFocus"
           >
             <div
               class="project-shuttle-repo-header"
@@ -389,7 +398,7 @@
     DropdownMenuSeparator,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, ref } from "vue";
+  import { computed, onActivated, onDeactivated, ref } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -398,19 +407,40 @@
   import AppTooltip from "@/components/AppTooltip.vue";
   import type { ShuttleDeviceEntry, ShuttleRoomItem } from "@/domains/remote/projectShuttle";
   import { useOptionalProjectShuttle } from "@/domains/remote/useProjectShuttle";
+  import {
+    formatAriaKeyshortcuts,
+    formatShortcutText,
+    useKeyboardShortcut,
+  } from "@/services/keyboardShortcuts";
 
-  defineProps<{
+  const props = defineProps<{
     variant: "desktop" | "mobile";
   }>();
 
   const { t } = useI18n();
   const shuttle = useOptionalProjectShuttle();
   const sheetOpen = ref(false);
+  const desktopMenuOpen = ref(false);
+  const keepAliveActive = ref(true);
+  let openedByShortcut = false;
+  let suppressCloseAutoFocus = false;
+  let previousFocus: HTMLElement | null = null;
 
-  const triggerTitle = computed(() => {
+  const shuttleShortcutText = computed(() =>
+    props.variant === "desktop" ? formatShortcutText("shuttle-project-device") : "",
+  );
+  const shuttleAriaKeyshortcuts = computed(() =>
+    props.variant === "desktop" ? formatAriaKeyshortcuts("shuttle-project-device") : undefined,
+  );
+  const baseTriggerTitle = computed(() => {
     const repo = shuttle?.repositoryShortName.value;
     return repo ? `${t("shuttle.title")} · ${repo}` : t("shuttle.title");
   });
+  const triggerTitle = computed(() =>
+    shuttleShortcutText.value
+      ? `${baseTriggerTitle.value} (${shuttleShortcutText.value})`
+      : baseTriggerTitle.value,
+  );
 
   const triggerAriaLabel = computed(() =>
     t("shuttle.buttonAria", { count: shuttle?.deviceCount.value ?? 0 }),
@@ -437,11 +467,84 @@
     return parts.join(" · ");
   }
 
+  onActivated(() => {
+    keepAliveActive.value = true;
+  });
+  onDeactivated(() => {
+    keepAliveActive.value = false;
+    openedByShortcut = false;
+    suppressCloseAutoFocus = false;
+    previousFocus = null;
+    desktopMenuOpen.value = false;
+  });
+
   function handleDesktopOpenChange(open: boolean): void {
+    desktopMenuOpen.value = open;
     if (open) {
       shuttle?.refreshOnOpen();
     }
   }
+
+  function toggleDesktopMenuByShortcut(): void {
+    if (desktopMenuOpen.value) {
+      handleDesktopOpenChange(false);
+      return;
+    }
+    openedByShortcut = true;
+    suppressCloseAutoFocus = false;
+    previousFocus =
+      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    handleDesktopOpenChange(true);
+  }
+
+  function handleDesktopOpenAutoFocus(event: Event): void {
+    if (!openedByShortcut) {
+      return;
+    }
+    const contentEl =
+      event.target instanceof HTMLElement
+        ? event.target
+        : event.currentTarget instanceof HTMLElement
+          ? event.currentTarget
+          : null;
+    if (!contentEl) {
+      return;
+    }
+    const targetItem =
+      contentEl.querySelector<HTMLElement>(
+        '[data-reka-collection-item][aria-current="true"]:not([data-disabled])',
+      ) ?? contentEl.querySelector<HTMLElement>("[data-reka-collection-item]:not([data-disabled])");
+    if (targetItem) {
+      event.preventDefault();
+      targetItem.focus();
+    }
+  }
+
+  function handleDesktopCloseAutoFocus(event: Event): void {
+    const wasShortcut = openedByShortcut;
+    const restoreTarget = previousFocus;
+    openedByShortcut = false;
+    previousFocus = null;
+    if (suppressCloseAutoFocus) {
+      suppressCloseAutoFocus = false;
+      event.preventDefault();
+      return;
+    }
+    if (wasShortcut && restoreTarget?.isConnected) {
+      event.preventDefault();
+      restoreTarget.focus();
+    }
+  }
+
+  useKeyboardShortcut("shuttle-project-device", toggleDesktopMenuByShortcut, {
+    enabled: () =>
+      props.variant === "desktop" &&
+      keepAliveActive.value &&
+      Boolean(shuttle?.visible.value && !shuttle.switchingKey.value),
+    allowWhenModalOpen: () => desktopMenuOpen.value,
+  });
 
   function openMobileSheet(): void {
     sheetOpen.value = true;
@@ -452,6 +555,8 @@
     if (!shuttle || room.isCurrentRoom) {
       return;
     }
+    suppressCloseAutoFocus = true;
+    desktopMenuOpen.value = false;
     void shuttle.shuttleTo(entry, room);
   }
 
@@ -471,6 +576,13 @@
       sheetOpen.value = false;
     }
   }
+
+  defineExpose({
+    desktopMenuOpen,
+    handleDesktopOpenAutoFocus,
+    handleDesktopCloseAutoFocus,
+    handleSelect,
+  });
 </script>
 
 <style scoped>

@@ -85,6 +85,9 @@ export function useRoomSearch(options: RoomSearchOptions) {
   }
 
   async function openSearch(): Promise<void> {
+    if (options.activeMainTab.value !== "chat") {
+      options.activeMainTab.value = "chat";
+    }
     searchOpen.value = true;
     if (keyword.value) {
       resultsOpen.value = true;
@@ -261,6 +264,27 @@ export function useRoomSearch(options: RoomSearchOptions) {
     }
   }
 
+  const canStepOnEnter = computed(
+    () =>
+      Boolean(keyword.value) &&
+      searchText.value.trim() === keyword.value &&
+      results.value.length > 0 &&
+      !loading.value,
+  );
+
+  async function submitOrStepSearch(delta: -1 | 1 = 1): Promise<void> {
+    if (options.isBusy()) {
+      return;
+    }
+    if (canStepOnEnter.value) {
+      await stepResult(delta);
+      return;
+    }
+    if (delta > 0) {
+      await submitSearch();
+    }
+  }
+
   watch(searchText, (value) => {
     if (options.active.value && !value.trim() && keyword.value) {
       keyword.value = "";
@@ -308,6 +332,8 @@ export function useRoomSearch(options: RoomSearchOptions) {
     handleSearchFocusOutOutside,
     closeSearch,
     submitSearch,
+    submitOrStepSearch,
+    canStepOnEnter,
     loadMoreResults,
     viewContext,
     stepResult,

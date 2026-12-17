@@ -11,7 +11,7 @@
     </button>
   </AppTooltip>
   <div v-else class="desktop-peer-menubar" :class="{ 'is-rail': rail }">
-    <DropdownMenuRoot :modal="false" @update:open="refreshMenu">
+    <DropdownMenuRoot :modal="false" :open="menuOpen" @update:open="handleMenuOpenChange">
       <DropdownMenuTrigger
         v-if="rail"
         class="icon-button room-panel-restore desktop-peer-rail-trigger"
@@ -19,6 +19,7 @@
         :disabled="connecting"
         :title="triggerTitle"
         :aria-label="`${t('peers.switcher')} · ${activeDisplayName}`"
+        :aria-keyshortcuts="switchDeviceAriaKeyshortcuts"
       >
         <AppIcon :name="activeIcon" />
       </DropdownMenuTrigger>
@@ -29,6 +30,7 @@
         :disabled="connecting"
         :title="triggerTitle"
         :aria-label="`${t('peers.switcher')} · ${activeDisplayName}`"
+        :aria-keyshortcuts="switchDeviceAriaKeyshortcuts"
       >
         <AppIcon :name="activeIcon" class="remote-instance-icon" />
         <span class="remote-instance-id">{{ activeDisplayName }}</span>
@@ -45,6 +47,9 @@
           :side-offset="8"
           :collision-padding="12"
           :aria-label="t('peers.switcher')"
+          loop
+          @open-auto-focus="handleOpenAutoFocus"
+          @close-auto-focus="handleCloseAutoFocus"
         >
           <div class="peer-menu-local-row">
             <DropdownMenuItem
@@ -212,7 +217,7 @@
     DropdownMenuSeparator,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, onScopeDispose, ref } from "vue";
+  import { computed, onActivated, onDeactivated, onScopeDispose, ref } from "vue";
   import { useI18n } from "vue-i18n";
   import { useRouter } from "vue-router";
 
@@ -230,6 +235,11 @@
   } from "@/domains/remote/peerMenuGroups";
   import { formatEndpointTitle, peerStatusTone } from "@/domains/settings/unifiedDeviceTypes";
   import { describeApiError } from "@/services/api";
+  import {
+    formatAriaKeyshortcuts,
+    formatShortcutText,
+    useKeyboardShortcut,
+  } from "@/services/keyboardShortcuts";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import { activePeer, syncActiveDesktopPeer } from "@/services/remoteContext";
   import {
@@ -240,11 +250,12 @@
   import { useToastsStore } from "@/stores/toasts";
   import { useDesktopPeerSwitcher } from "./desktopPeerSwitcher";
 
-  defineProps<{ inDrawer?: boolean; rail?: boolean; headerIcon?: boolean }>();
+  const props = defineProps<{ inDrawer?: boolean; rail?: boolean; headerIcon?: boolean }>();
   const emit = defineEmits<{ select: [] }>();
   const { t } = useI18n();
   const router = useRouter();
   const {
+    available,
     localLabel,
     targets,
     liveStatuses,
@@ -259,10 +270,17 @@
   const remoteAccess = useRemoteAccessBridge();
   const toasts = useToastsStore();
   const connecting = ref(false);
+  const menuOpen = ref(false);
+  const keepAliveActive = ref(true);
+  let openedByShortcut = false;
+  let suppressCloseAutoFocus = false;
+  let previousFocus: HTMLElement | null = null;
   const localDisplayName = computed(() => localLabel.value || t("peers.local"));
   const activeDisplayName = computed(() => activePeer.value?.label ?? localDisplayName.value);
   const activeIcon = computed(() => peerModeIcon(activePeer.value?.mode));
-  const triggerTitle = computed(() => {
+  const switchDeviceShortcutText = computed(() => formatShortcutText("switch-device"));
+  const switchDeviceAriaKeyshortcuts = computed(() => formatAriaKeyshortcuts("switch-device"));
+  const baseTriggerTitle = computed(() => {
     if (activePeer.value) {
       return `${t("peers.switcher")} · ${activePeer.value.label} (${t(`peers.channel.${activePeer.value.mode}`)})`;
     }
@@ -270,6 +288,11 @@
       ? `${t("peers.switcher")} · ${localLabel.value} (${t("peers.localTag")})`
       : t("peers.switcher");
   });
+  const triggerTitle = computed(() =>
+    switchDeviceShortcutText.value
+      ? `${baseTriggerTitle.value} (${switchDeviceShortcutText.value})`
+      : baseTriggerTitle.value,
+  );
 
   const deviceGroups = computed(() =>
     buildPeerMenuGroups(targets.value, activePeer.value?.targetId, liveStatuses.value),
@@ -277,10 +300,84 @@
   const controller = new AbortController();
   let listRequest: AbortController | undefined;
   let probeRequest: AbortController | undefined;
+  onActivated(() => {
+    keepAliveActive.value = true;
+  });
+  onDeactivated(() => {
+    keepAliveActive.value = false;
+    openedByShortcut = false;
+    suppressCloseAutoFocus = false;
+    previousFocus = null;
+    menuOpen.value = false;
+  });
   onScopeDispose(() => {
     controller.abort();
     listRequest?.abort();
     probeRequest?.abort();
+  });
+
+  function handleMenuOpenChange(open: boolean): void {
+    menuOpen.value = open;
+    void refreshMenu(open);
+  }
+
+  function toggleMenuByShortcut(): void {
+    if (menuOpen.value) {
+      handleMenuOpenChange(false);
+      return;
+    }
+    openedByShortcut = true;
+    suppressCloseAutoFocus = false;
+    previousFocus =
+      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    handleMenuOpenChange(true);
+  }
+
+  function handleOpenAutoFocus(event: Event): void {
+    if (!openedByShortcut) {
+      return;
+    }
+    const contentEl =
+      event.target instanceof HTMLElement
+        ? event.target
+        : event.currentTarget instanceof HTMLElement
+          ? event.currentTarget
+          : null;
+    if (!contentEl) {
+      return;
+    }
+    const targetItem =
+      contentEl.querySelector<HTMLElement>(
+        '[data-reka-collection-item][aria-current="true"]:not([data-disabled])',
+      ) ?? contentEl.querySelector<HTMLElement>("[data-reka-collection-item]:not([data-disabled])");
+    if (targetItem) {
+      event.preventDefault();
+      targetItem.focus();
+    }
+  }
+
+  function handleCloseAutoFocus(event: Event): void {
+    const wasShortcut = openedByShortcut;
+    const restoreTarget = previousFocus;
+    openedByShortcut = false;
+    previousFocus = null;
+    if (suppressCloseAutoFocus) {
+      suppressCloseAutoFocus = false;
+      event.preventDefault();
+      return;
+    }
+    if (wasShortcut && restoreTarget?.isConnected) {
+      event.preventDefault();
+      restoreTarget.focus();
+    }
+  }
+
+  useKeyboardShortcut("switch-device", toggleMenuByShortcut, {
+    enabled: () =>
+      !props.headerIcon && keepAliveActive.value && (available?.value ?? true) && !connecting.value,
+    allowWhenModalOpen: () => menuOpen.value,
   });
 
   async function refreshMenu(open: boolean) {
@@ -318,21 +415,29 @@
   }
 
   function chooseLocal() {
+    suppressCloseAutoFocus = true;
+    menuOpen.value = false;
     emit("select");
     select();
   }
 
   function openAddresses() {
+    suppressCloseAutoFocus = true;
+    menuOpen.value = false;
     emit("select");
     openLocalAddresses();
   }
 
   function add() {
+    suppressCloseAutoFocus = true;
+    menuOpen.value = false;
     emit("select");
     openAddDialog({ navigateOnSuccess: true });
   }
 
   function openConnectionsPage() {
+    suppressCloseAutoFocus = true;
+    menuOpen.value = false;
     emit("select");
     void router.push({ name: "preferences", hash: "#settings-remote-hosts" });
   }
@@ -363,6 +468,7 @@
     if (connecting.value) {
       return;
     }
+    suppressCloseAutoFocus = true;
     connecting.value = true;
     const { signal } = controller;
     try {
@@ -376,6 +482,7 @@
         return;
       }
       setLiveStatus(target.targetId, "online");
+      menuOpen.value = false;
       emit("select");
       if (state === "authorized") {
         select(verified);
@@ -391,6 +498,13 @@
       connecting.value = false;
     }
   }
+
+  defineExpose({
+    menuOpen,
+    handleOpenAutoFocus,
+    handleCloseAutoFocus,
+    chooseLocal,
+  });
 </script>
 
 <style scoped>

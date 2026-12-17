@@ -4,7 +4,7 @@ Each **Project** points to one folder on a host computer, and each **Channel** g
 
 ## Switching & Managing Projects
 
-- **Quick switch**: Click the top-left Project switcher or press `Cmd/Ctrl + K` to search by name or path, drag to reorder, rename, or delete inline.
+- **Quick switch**: Click the **All Projects** icon next to `+` in the top bar or press `Cmd/Ctrl + K` to search by name or path, select with `↑ / ↓` and `Enter`, drag to reorder, rename, or delete inline. Use `Cmd/Ctrl + [` / `]` to cycle active channels in the current project, or press `Cmd/Ctrl + /` for the full PC shortcuts guide.
 - **Picking folders**: On local desktop, Conflua opens your native OS folder picker. On mobile, Web, or while controlling a remote PC, it opens a built-in folder browser for the remote PC (and auto-fills an empty Project name from the chosen folder).
 - **Remembers where you left off**: Each device remembers its last Project, active channel, and **Chat / Tasks** tab per Project.
 

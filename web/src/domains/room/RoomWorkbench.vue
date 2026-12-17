@@ -27,11 +27,12 @@
             @mousedown.stop
             @touchstart.stop
           />
-          <AppTooltip :text="t('sidebar.openNavigation')">
+          <AppTooltip :text="t('sidebar.openNavigation')" :shortcut="leftSidebarShortcutKeys">
             <button
               type="button"
               class="icon-button room-panel-restore"
               :aria-label="t('sidebar.openLeft')"
+              :aria-keyshortcuts="leftSidebarAriaKeyshortcuts"
               aria-controls="room-navigation-panel"
               :aria-expanded="false"
               @click="restoreNavigation"
@@ -49,11 +50,12 @@
               @mousedown.stop
               @touchstart.stop
             />
-            <AppTooltip :text="t('sidebar.collapseLeft')">
+            <AppTooltip :text="t('sidebar.collapseLeft')" :shortcut="leftSidebarShortcutKeys">
               <button
                 type="button"
                 class="icon-button room-panel-collapse"
                 :aria-label="t('sidebar.collapseLeft')"
+                :aria-keyshortcuts="leftSidebarAriaKeyshortcuts"
                 aria-controls="room-navigation-panel"
                 :aria-expanded="true"
                 @mousedown.stop
@@ -95,11 +97,12 @@
         collapsible
       >
         <div v-if="isCollapsed" class="room-panel-rail">
-          <AppTooltip :text="t('sidebar.openDetails')">
+          <AppTooltip :text="t('sidebar.openDetails')" :shortcut="rightPanelShortcutKeys">
             <button
               type="button"
               class="icon-button room-panel-restore"
               :aria-label="t('sidebar.openRight')"
+              :aria-keyshortcuts="rightPanelAriaKeyshortcuts"
               aria-controls="room-details-panel"
               :aria-expanded="false"
               @click="restoreDetails"
@@ -113,11 +116,12 @@
             <slot name="details" :collapse="collapseDetails" />
           </div>
           <div class="room-panel-footer">
-            <AppTooltip :text="t('sidebar.collapseRight')">
+            <AppTooltip :text="t('sidebar.collapseRight')" :shortcut="rightPanelShortcutKeys">
               <button
                 type="button"
                 class="icon-button room-panel-collapse"
                 :aria-label="t('sidebar.collapseRight')"
+                :aria-keyshortcuts="rightPanelAriaKeyshortcuts"
                 aria-controls="room-details-panel"
                 :aria-expanded="true"
                 @mousedown.stop
@@ -171,6 +175,7 @@
   import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
   import { setDesktopSidebarMounted } from "@/domains/room/desktopSidebarState";
   import { isAndroidShell } from "@/services/capacitorShell";
+  import { formatAriaKeyshortcuts, formatShortcutKeys } from "@/services/keyboardShortcuts";
   import { useBackHandler } from "@/services/mobileBack";
   import { useRemoteContext } from "@/services/remoteContext";
   import { usePanelPreferencesStore } from "@/stores/panelPreferences";
@@ -183,6 +188,7 @@
   }>();
   const emit = defineEmits<{
     collapseDetails: [];
+    toggleDetails: [];
     detailsVisibilityChange: [visible: boolean];
   }>();
   const initialNavigationWidth = 280;
@@ -196,6 +202,19 @@
   const compact = ref(compactQuery.matches);
   const showRemoteHostButton = computed(
     () => remote.accessMode.value !== "local" || isAndroidShell(),
+  );
+  const desktopShortcutsEnabled = computed(() => !mobile.value && !isAndroidShell());
+  const leftSidebarShortcutKeys = computed(() =>
+    desktopShortcutsEnabled.value ? formatShortcutKeys("toggle-left-sidebar") : [],
+  );
+  const leftSidebarAriaKeyshortcuts = computed(() =>
+    desktopShortcutsEnabled.value ? formatAriaKeyshortcuts("toggle-left-sidebar") : undefined,
+  );
+  const rightPanelShortcutKeys = computed(() =>
+    desktopShortcutsEnabled.value ? formatShortcutKeys("toggle-right-panel") : [],
+  );
+  const rightPanelAriaKeyshortcuts = computed(() =>
+    desktopShortcutsEnabled.value ? formatAriaKeyshortcuts("toggle-right-panel") : undefined,
   );
   const detailsVisible = computed(() =>
     compact.value
@@ -271,6 +290,37 @@
   function restoreDetails(): void {
     detailsPanel.value?.resize(initialDetailsWidth);
   }
+
+  function toggleNavigation(): void {
+    if (mobile.value) {
+      return;
+    }
+    if (navigationPanel.value?.isCollapsed) {
+      restoreNavigation();
+    } else {
+      navigationPanel.value?.collapse();
+    }
+  }
+
+  function toggleDetails(): void {
+    if (mobile.value) {
+      return;
+    }
+    if (compact.value) {
+      emit("toggleDetails");
+      return;
+    }
+    if (detailsPanel.value?.isCollapsed) {
+      restoreDetails();
+    } else {
+      detailsPanel.value?.collapse();
+    }
+  }
+
+  defineExpose({
+    toggleNavigation,
+    toggleDetails,
+  });
 
   watch(
     () => props.detailsOpen,

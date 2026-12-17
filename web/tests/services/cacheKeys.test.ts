@@ -118,6 +118,7 @@ describe("cacheKeys", () => {
     expect(clientCacheKey("language")).toBe("conflua:client:language");
     expect(clientCacheKey("device-label")).toBe("conflua:client:device-label");
     expect(clientCacheKey("auto-read-aloud")).toBe("conflua:client:auto-read-aloud");
+    expect(clientCacheKey("keyboard-shortcuts")).toBe("conflua:client:keyboard-shortcuts");
 
     expect(remoteCacheKey("instances")).toBe("conflua:remote:instances");
     expect(remoteCacheKey("current-instance")).toBe("conflua:remote:current-instance");

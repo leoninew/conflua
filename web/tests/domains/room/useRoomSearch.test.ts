@@ -129,4 +129,79 @@ describe("useRoomSearch", () => {
       scope.stop();
     }
   });
+
+  it("switches from tasks to chat on openSearch and steps matches on unchanged Enter / Shift+Enter", async () => {
+    const onRefreshRoom = vi.fn().mockResolvedValue(undefined);
+    const onJumpToMessage = vi.fn().mockResolvedValue(undefined);
+    const focusInput = vi.fn();
+    const activeMainTab = ref<RoomMainTab>("tasks");
+
+    vi.mocked(fetchRoomMessages)
+      .mockResolvedValueOnce({
+        messages: [message(20, "first hit"), message(10, "second hit")],
+        hasMore: false,
+        nextBeforeSeq: null,
+        hasNewer: false,
+      })
+      .mockResolvedValueOnce({
+        messages: [message(30, "new hit")],
+        hasMore: false,
+        nextBeforeSeq: null,
+        hasNewer: false,
+      });
+
+    const scope = effectScope();
+    const search = scope.run(() =>
+      useRoomSearch({
+        active: ref(true),
+        activeMainTab,
+        isArchivedChannel: ref(false),
+        roomId: () => "room-1",
+        channelId: () => "chan-1",
+        isBusy: () => false,
+        focusInput,
+        onRefreshRoom,
+        onJumpToMessage,
+      }),
+    )!;
+
+    try {
+      await search.openSearch();
+      expect(activeMainTab.value).toBe("chat");
+      expect(search.searchExpanded.value).toBe(true);
+      expect(focusInput).toHaveBeenCalledOnce();
+
+      search.searchText.value = "hit";
+      await search.submitOrStepSearch(1);
+      expect(fetchRoomMessages).toHaveBeenCalledTimes(1);
+      expect(search.canStepOnEnter.value).toBe(true);
+      expect(search.activeResultId.value).toBeUndefined();
+
+      // Unchanged keyword + existing results: Enter steps forward, Shift+Enter steps backward
+      await search.submitOrStepSearch(1);
+      expect(search.activeResultId.value).toBe("m-20");
+      expect(fetchRoomMessages).toHaveBeenCalledTimes(1);
+
+      await search.submitOrStepSearch(1);
+      expect(search.activeResultId.value).toBe("m-10");
+      expect(fetchRoomMessages).toHaveBeenCalledTimes(1);
+
+      await search.submitOrStepSearch(-1);
+      expect(search.activeResultId.value).toBe("m-20");
+      expect(fetchRoomMessages).toHaveBeenCalledTimes(1);
+
+      // Changed keyword disables stepping and executes a new search on Enter
+      search.searchText.value = "new";
+      expect(search.canStepOnEnter.value).toBe(false);
+      await search.submitOrStepSearch(-1);
+      expect(fetchRoomMessages).toHaveBeenCalledTimes(1);
+
+      await search.submitOrStepSearch(1);
+      expect(fetchRoomMessages).toHaveBeenCalledTimes(2);
+      expect(search.keyword.value).toBe("new");
+      expect(search.results.value.map((item) => item.seq)).toEqual([30]);
+    } finally {
+      scope.stop();
+    }
+  });
 });

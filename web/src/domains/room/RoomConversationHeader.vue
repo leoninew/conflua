@@ -9,8 +9,30 @@
           t("sidebar.members")
         }}</TabsTrigger>
       </template>
-      <TabsTrigger value="chat" class="conversation-tab">{{ t("room.title") }}</TabsTrigger>
-      <TabsTrigger value="tasks" class="conversation-tab">{{ t("tasks.panel") }}</TabsTrigger>
+      <AppTooltip
+        :text="chatTabShortcutKeys.length > 0 ? t('room.title') : undefined"
+        :shortcut="chatTabShortcutKeys"
+      >
+        <TabsTrigger
+          value="chat"
+          class="conversation-tab"
+          :aria-keyshortcuts="chatTabAriaKeyshortcuts"
+        >
+          {{ t("room.title") }}
+        </TabsTrigger>
+      </AppTooltip>
+      <AppTooltip
+        :text="tasksTabShortcutKeys.length > 0 ? t('tasks.panel') : undefined"
+        :shortcut="tasksTabShortcutKeys"
+      >
+        <TabsTrigger
+          value="tasks"
+          class="conversation-tab"
+          :aria-keyshortcuts="tasksTabAriaKeyshortcuts"
+        >
+          {{ t("tasks.panel") }}
+        </TabsTrigger>
+      </AppTooltip>
     </TabsList>
     <div
       v-if="activeMainTab === 'chat' && searchExpanded"
@@ -44,7 +66,7 @@
             :aria-label="t('room.search')"
             autocomplete="off"
             @update:model-value="emit('update:searchText', $event)"
-            @keydown.escape="emit('close-search')"
+            @keydown="onSearchKeydown"
           />
         </div>
         <div class="conversation-search-nav">
@@ -102,17 +124,22 @@
       class="conversation-title-actions"
       :class="{ 'is-details-only': !hasPrimaryAction }"
     >
-      <button
+      <AppTooltip
         v-if="activeMainTab === 'chat' && !searchExpanded"
-        type="button"
-        class="icon-button search-toggle"
-        :aria-label="t('room.openSearch')"
-        :title="t('room.openSearch')"
-        aria-expanded="false"
-        @click="emit('open-search')"
+        :text="t('room.openSearch')"
+        :shortcut="searchShortcutKeys"
       >
-        <AppIcon name="search" />
-      </button>
+        <button
+          type="button"
+          class="icon-button search-toggle"
+          :aria-label="t('room.openSearch')"
+          :aria-keyshortcuts="searchAriaKeyshortcuts"
+          aria-expanded="false"
+          @click="emit('open-search')"
+        >
+          <AppIcon name="search" />
+        </button>
+      </AppTooltip>
       <button
         v-if="activeMainTab === 'tasks' && !isArchivedChannel"
         type="button"
@@ -125,16 +152,18 @@
         <AppIcon name="plus" />
       </button>
       <ProjectDeviceShuttle v-if="!mobile" variant="desktop" />
-      <AppButton
-        variant="plain"
-        class="icon-button details-toggle"
-        :aria-label="t('sidebar.openRight')"
-        :title="t('sidebar.openDetails')"
-        :aria-expanded="drawerOpen"
-        @click="emit('open-drawer')"
-      >
-        <AppIcon name="panel-right-open" />
-      </AppButton>
+      <AppTooltip :text="t('sidebar.openDetails')" :shortcut="detailsShortcutKeys">
+        <AppButton
+          variant="plain"
+          class="icon-button details-toggle"
+          :aria-label="t('sidebar.openRight')"
+          :aria-keyshortcuts="detailsAriaKeyshortcuts"
+          :aria-expanded="drawerOpen"
+          @click="emit('open-drawer')"
+        >
+          <AppIcon name="panel-right-open" />
+        </AppButton>
+      </AppTooltip>
     </div>
   </header>
 </template>
@@ -147,9 +176,12 @@
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
+  import AppTooltip from "@/components/AppTooltip.vue";
   import ProjectDeviceShuttle from "@/domains/remote/ProjectDeviceShuttle.vue";
   import { useOptionalProjectShuttle } from "@/domains/remote/useProjectShuttle";
   import type { RoomMainTab } from "@/domains/room/useRoomPanel";
+  import { isAndroidShell } from "@/services/capacitorShell";
+  import { formatAriaKeyshortcuts, formatShortcutKeys } from "@/services/keyboardShortcuts";
 
   const props = defineProps<{
     mobile: boolean;
@@ -162,6 +194,7 @@
     searchHasMore: boolean;
     searchActiveIndex: number;
     searchText: string;
+    searchKeyword?: string;
     searchDisabled: boolean;
     drawerOpen: boolean;
     isArchivedChannel: boolean;
@@ -203,6 +236,32 @@
     return `${current} / ${props.searchResultCount}${suffix}`;
   });
 
+  const desktopShortcutsEnabled = computed(() => !props.mobile && !isAndroidShell());
+  const chatTabShortcutKeys = computed(() =>
+    desktopShortcutsEnabled.value ? formatShortcutKeys("switch-tab-chat") : [],
+  );
+  const chatTabAriaKeyshortcuts = computed(() =>
+    desktopShortcutsEnabled.value ? formatAriaKeyshortcuts("switch-tab-chat") : undefined,
+  );
+  const tasksTabShortcutKeys = computed(() =>
+    desktopShortcutsEnabled.value ? formatShortcutKeys("switch-tab-tasks") : [],
+  );
+  const tasksTabAriaKeyshortcuts = computed(() =>
+    desktopShortcutsEnabled.value ? formatAriaKeyshortcuts("switch-tab-tasks") : undefined,
+  );
+  const searchShortcutKeys = computed(() =>
+    desktopShortcutsEnabled.value ? formatShortcutKeys("search-messages") : [],
+  );
+  const searchAriaKeyshortcuts = computed(() =>
+    desktopShortcutsEnabled.value ? formatAriaKeyshortcuts("search-messages") : undefined,
+  );
+  const detailsShortcutKeys = computed(() =>
+    desktopShortcutsEnabled.value ? formatShortcutKeys("toggle-right-panel") : [],
+  );
+  const detailsAriaKeyshortcuts = computed(() =>
+    desktopShortcutsEnabled.value ? formatAriaKeyshortcuts("toggle-right-panel") : undefined,
+  );
+
   function onSearchFocusOut(event: FocusEvent): void {
     const nextFocus = event.relatedTarget;
     if (nextFocus instanceof Node && searchForm.value?.contains(nextFocus)) {
@@ -211,9 +270,43 @@
     emit("search-focus-out-outside");
   }
 
-  function focusSearchInput(): void {
-    searchForm.value?.querySelector<HTMLInputElement>("input[type='search']")?.focus();
+  function onSearchKeydown(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229) {
+      return;
+    }
+    if (event.key === "Escape") {
+      emit("close-search");
+      return;
+    }
+    if (event.key !== "Enter" || event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    const canStep =
+      props.searchActive &&
+      props.searchKeyword !== undefined &&
+      props.searchText.trim() === props.searchKeyword &&
+      props.searchResultCount > 0 &&
+      !props.searchLoading &&
+      !props.searchDisabled;
+    if (canStep) {
+      event.preventDefault();
+      emit("step-search-result", event.shiftKey ? -1 : 1);
+    }
   }
 
-  defineExpose({ focusSearchInput });
+  function focusSearchInput(): void {
+    const input = searchForm.value?.querySelector<HTMLInputElement>("input[type='search']");
+    if (!input) {
+      return;
+    }
+    input.focus();
+    if (input.value) {
+      input.select();
+    }
+  }
+
+  defineExpose({
+    focusSearchInput,
+    focusSearch: focusSearchInput,
+  });
 </script>

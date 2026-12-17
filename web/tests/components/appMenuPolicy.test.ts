@@ -19,6 +19,7 @@ describe("resolveAppMenuVisibility", () => {
       showBackLocalItem: false,
       showSettingsItem: true,
       settingsTarget: "preferences",
+      showShortcutsItem: true,
       showHelpItem: true,
       showAboutItem: true,
     });
@@ -42,6 +43,7 @@ describe("resolveAppMenuVisibility", () => {
         showBackLocalItem: true,
         showSettingsItem: false,
         settingsTarget: null,
+        showShortcutsItem: true,
         showHelpItem: true,
         showAboutItem: true,
       });
@@ -65,6 +67,7 @@ describe("resolveAppMenuVisibility", () => {
       showBackLocalItem: false,
       showSettingsItem: true,
       settingsTarget: "client-settings",
+      showShortcutsItem: true,
       showHelpItem: true,
       showAboutItem: true,
     });
@@ -85,6 +88,7 @@ describe("resolveAppMenuVisibility", () => {
       showBackLocalItem: false,
       showSettingsItem: true,
       settingsTarget: "client-settings",
+      showShortcutsItem: true,
       showHelpItem: true,
       showAboutItem: true,
     });
@@ -107,6 +111,7 @@ describe("resolveAppMenuVisibility", () => {
         showBackLocalItem: false,
         showSettingsItem: false,
         settingsTarget: "client-settings",
+        showShortcutsItem: false,
         showHelpItem: false,
         showAboutItem: false,
       });

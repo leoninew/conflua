@@ -1,5 +1,9 @@
 <template>
-  <li class="project-overview-item" :class="{ 'is-current': active }">
+  <li
+    class="project-overview-item"
+    :class="{ 'is-current': active, 'is-highlighted': highlighted }"
+    :data-highlighted="highlighted ? 'true' : undefined"
+  >
     <button
       v-if="draggable"
       type="button"
@@ -13,8 +17,11 @@
       <AppIcon name="grip" />
     </button>
     <button
+      :id="choiceId"
       type="button"
+      role="option"
       class="project-overview-choice"
+      :aria-selected="highlighted || active ? 'true' : 'false'"
       :aria-current="active ? 'page' : undefined"
       :title="displayPath"
       :aria-keyshortcuts="draggable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined"
@@ -88,6 +95,8 @@
     active: boolean;
     hasActivity: boolean;
     draggable?: boolean;
+    highlighted?: boolean;
+    choiceId?: string;
   }>();
 
   const emit = defineEmits<{

@@ -16,16 +16,20 @@
           :placeholder="t('navigation.searchProjectsPlaceholder')"
           :aria-label="t('navigation.searchProjects')"
           :clear-label="t('navigation.clearProjectSearch')"
+          :aria-controls="filteredRooms.length ? listboxId : undefined"
+          :aria-activedescendant="activeDescendantId"
           autocomplete="off"
-          @keydown.enter.prevent="selectFirstFilteredRoom"
+          @keydown="handleSearchKeydown"
         />
       </div>
 
-      <div v-if="filteredRooms.length" class="project-overview-list-wrap">
+      <div v-if="filteredRooms.length" ref="listWrapRef" class="project-overview-list-wrap">
         <VueDraggable
           v-if="canDragReorder"
+          :id="listboxId"
           v-model="draggableRooms"
           tag="ul"
+          role="listbox"
           class="project-overview-list"
           draggable=".project-overview-item"
           handle=".project-overview-grip"
@@ -34,25 +38,33 @@
           :animation="150"
         >
           <RoomOverviewItem
-            v-for="room in rooms"
+            v-for="(room, index) in rooms"
             :key="room.id"
+            :choice-id="optionId(room.id)"
+            :data-overview-index="index"
             :room="room"
             :active="activeRoomId === room.id"
+            :highlighted="highlightedIndex === index"
             :has-activity="hasActivity(room.id)"
             draggable
+            @mouseenter="highlightedIndex = index"
             @select="selectFromOverview(room)"
             @edit="openEditFromOverview(room)"
             @delete="openDeleteFromOverview(room)"
             @move="(delta) => emit('move', room.id, delta)"
           />
         </VueDraggable>
-        <ul v-else class="project-overview-list">
+        <ul v-else :id="listboxId" role="listbox" class="project-overview-list">
           <RoomOverviewItem
-            v-for="room in filteredRooms"
+            v-for="(room, index) in filteredRooms"
             :key="room.id"
+            :choice-id="optionId(room.id)"
+            :data-overview-index="index"
             :room="room"
             :active="activeRoomId === room.id"
+            :highlighted="highlightedIndex === index"
             :has-activity="hasActivity(room.id)"
+            @mouseenter="highlightedIndex = index"
             @select="selectFromOverview(room)"
             @edit="openEditFromOverview(room)"
             @delete="openDeleteFromOverview(room)"
@@ -74,7 +86,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, ref, watch } from "vue";
+  import { computed, nextTick, ref, useId, watch } from "vue";
   import { VueDraggable } from "vue-draggable-plus";
   import { useI18n } from "vue-i18n";
 
@@ -103,7 +115,10 @@
   }>();
 
   const { t } = useI18n();
+  const listboxId = useId();
   const searchQuery = ref("");
+  const highlightedIndex = ref(-1);
+  const listWrapRef = ref<HTMLElement>();
 
   const filteredRooms = computed(() => filterProjects(props.rooms, searchQuery.value));
   const canDragReorder = computed(
@@ -114,11 +129,90 @@
     set: (next: Room[]) => emit("update:rooms", next),
   });
 
+  function optionId(roomId: string): string {
+    return `${listboxId}-option-${roomId}`;
+  }
+
+  function resolveInitialHighlightedIndex(
+    list: Room[],
+    activeRoomId: string | undefined,
+    query: string,
+  ): number {
+    if (list.length === 0) {
+      return -1;
+    }
+    if (query.trim().length === 0 && activeRoomId) {
+      const activeIdx = list.findIndex((room) => room.id === activeRoomId);
+      if (activeIdx !== -1) {
+        return activeIdx;
+      }
+    }
+    return 0;
+  }
+
+  const highlightedRoom = computed(() =>
+    highlightedIndex.value >= 0 && highlightedIndex.value < filteredRooms.value.length
+      ? filteredRooms.value[highlightedIndex.value]
+      : undefined,
+  );
+  const activeDescendantId = computed(() =>
+    props.open && highlightedRoom.value ? optionId(highlightedRoom.value.id) : undefined,
+  );
+
+  function scrollHighlightedIntoView(): void {
+    const container = listWrapRef.value;
+    if (!container || highlightedIndex.value < 0) {
+      return;
+    }
+    const target = container.querySelector<HTMLElement>(
+      `[data-overview-index="${highlightedIndex.value}"]`,
+    );
+    target?.scrollIntoView?.({ block: "nearest" });
+  }
+
   watch(
     () => props.open,
     (open) => {
       if (open) {
         searchQuery.value = "";
+        highlightedIndex.value = resolveInitialHighlightedIndex(
+          props.rooms,
+          props.activeRoomId,
+          "",
+        );
+        void nextTick(scrollHighlightedIntoView);
+      } else {
+        highlightedIndex.value = -1;
+      }
+    },
+    { immediate: true },
+  );
+
+  watch(searchQuery, (query) => {
+    if (!props.open) {
+      return;
+    }
+    highlightedIndex.value = resolveInitialHighlightedIndex(
+      filteredRooms.value,
+      props.activeRoomId,
+      query,
+    );
+  });
+
+  watch(
+    () => filteredRooms.value.length,
+    (count) => {
+      if (!props.open) {
+        return;
+      }
+      if (count === 0) {
+        highlightedIndex.value = -1;
+      } else if (highlightedIndex.value < 0 || highlightedIndex.value >= count) {
+        highlightedIndex.value = resolveInitialHighlightedIndex(
+          filteredRooms.value,
+          props.activeRoomId,
+          searchQuery.value,
+        );
       }
     },
   );
@@ -128,10 +222,42 @@
     emit("select", room);
   }
 
-  function selectFirstFilteredRoom(): void {
-    const first = filteredRooms.value[0];
-    if (first) {
-      selectFromOverview(first);
+  function moveHighlight(delta: -1 | 1): void {
+    const count = filteredRooms.value.length;
+    if (count === 0) {
+      highlightedIndex.value = -1;
+      return;
+    }
+    const current = highlightedIndex.value;
+    highlightedIndex.value =
+      current < 0 ? (delta > 0 ? 0 : count - 1) : (current + delta + count) % count;
+    void nextTick(scrollHighlightedIntoView);
+  }
+
+  function selectHighlightedRoom(): void {
+    const target = highlightedRoom.value ?? filteredRooms.value[0];
+    if (target) {
+      selectFromOverview(target);
+    }
+  }
+
+  function handleSearchKeydown(event: KeyboardEvent): void {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) {
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveHighlight(1);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveHighlight(-1);
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      selectHighlightedRoom();
     }
   }
 
@@ -184,11 +310,15 @@
     padding: 2px 4px;
     border-radius: 6px;
   }
-  .project-overview-item:hover {
+  .project-overview-item:hover,
+  .project-overview-item.is-highlighted {
     background: hsl(var(--muted) / 0.7);
   }
   .project-overview-item.is-current {
     background: var(--selection-background);
+  }
+  .project-overview-item.is-current.is-highlighted {
+    background: color-mix(in srgb, hsl(var(--primary)) 16%, hsl(var(--card)));
   }
   .project-overview-grip {
     display: inline-flex;
@@ -253,7 +383,8 @@
     line-height: var(--line-height-caption);
   }
   .project-overview-item:hover .project-overview-item-path,
-  .project-overview-item:focus-within .project-overview-item-path {
+  .project-overview-item:focus-within .project-overview-item-path,
+  .project-overview-item.is-highlighted .project-overview-item-path {
     display: block;
   }
   .project-overview-status {

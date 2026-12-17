@@ -19,8 +19,10 @@
   </div>
   <RoomWorkbench
     v-else
+    ref="workbench"
     :details-open="drawerOpen"
     @collapse-details="drawerOpen = false"
+    @toggle-details="drawerOpen = !drawerOpen"
     @details-visibility-change="detailsVisible = $event"
   >
     <template #sidebar="{ closeNavigation }">
@@ -52,6 +54,7 @@
           :search-result-count="search.results.value.length"
           :search-has-more="search.hasMore.value"
           :search-active-index="search.activeResultIndex.value"
+          :search-keyword="search.keyword.value"
           :search-disabled="
             dataSync.loading.value ||
             dataSync.refreshingSessions.value ||
@@ -338,6 +341,7 @@
   import AppIcon from "@/components/AppIcon.vue";
   import ChannelBar from "@/domains/channel/ChannelBar.vue";
   import { draftScope } from "@/domains/channel/channelRoutes";
+  import { stepActiveChannelId } from "@/domains/channel/channelSelection";
   import { useChannelOrder } from "@/domains/channel/useChannelOrder";
   import MemberPanel from "@/domains/room/MemberPanel.vue";
   import MessageDetails from "@/domains/room/MessageDetails.vue";
@@ -380,6 +384,7 @@
     fetchAppInfo,
     normalizeSessionNameMaxLength,
   } from "@/services/appInfoApi";
+  import { useKeyboardShortcut } from "@/services/keyboardShortcuts";
   import { fetchRoomSessions, type RoomMessage } from "@/services/roomApi";
   import { useChannelsStore } from "@/stores/channels";
   import { useRoomsStore } from "@/stores/rooms";
@@ -579,10 +584,15 @@
   const sending = ref(false);
   const replyTo = ref<RoomMessage>();
   const sessionNameMaxLength = ref(DEFAULT_SESSION_NAME_MAX_LENGTH);
+  const workbench = ref<InstanceType<typeof RoomWorkbench>>();
   const conversationHeader = ref<InstanceType<typeof RoomConversationHeader>>();
   const dialogsHost = ref<InstanceType<typeof RoomDialogsHost>>();
   const composer = ref<InstanceType<typeof RoomComposer>>();
-  const composerFocus = useComposerFocus({ activeMainTab, composer });
+  const composerFocus = useComposerFocus({
+    activeMainTab,
+    composer,
+    readonly: isArchivedChannel,
+  });
   const timeline = ref<InstanceType<typeof MessageTimeline>>();
 
   const { drafts, open: openDraft, finish: finishDraft } = useRoomDraft();
@@ -850,6 +860,91 @@
       messageMember,
       messageGroup,
     });
+
+  function stepChannel(delta: -1 | 1): boolean {
+    const nextId = stepActiveChannelId(orderedActiveChannels.value, currentChannelId.value, delta);
+    if (!nextId || nextId === currentChannelId.value) {
+      return false;
+    }
+    void dataSync.selectChannel(nextId);
+    return true;
+  }
+
+  const workbenchShortcutsEnabled = () => active.value && !mobile.value && Boolean(snapshot.value);
+
+  useKeyboardShortcut(
+    "focus-composer",
+    () => {
+      void composerFocus.focusEditorInChat();
+    },
+    {
+      enabled: () => workbenchShortcutsEnabled() && !isArchivedChannel.value,
+    },
+  );
+
+  useKeyboardShortcut(
+    "search-messages",
+    () => {
+      void search.openSearch();
+    },
+    {
+      enabled: workbenchShortcutsEnabled,
+    },
+  );
+
+  useKeyboardShortcut("prev-channel", () => stepChannel(-1), {
+    enabled: () => workbenchShortcutsEnabled() && orderedActiveChannels.value.length >= 2,
+  });
+
+  useKeyboardShortcut("next-channel", () => stepChannel(1), {
+    enabled: () => workbenchShortcutsEnabled() && orderedActiveChannels.value.length >= 2,
+  });
+
+  useKeyboardShortcut(
+    "switch-tab-chat",
+    () => {
+      activeMainTab.value = "chat";
+    },
+    {
+      enabled: workbenchShortcutsEnabled,
+    },
+  );
+
+  useKeyboardShortcut(
+    "switch-tab-tasks",
+    () => {
+      activeMainTab.value = "tasks";
+    },
+    {
+      enabled: workbenchShortcutsEnabled,
+    },
+  );
+
+  useKeyboardShortcut(
+    "toggle-left-sidebar",
+    () => {
+      workbench.value?.toggleNavigation();
+    },
+    {
+      enabled: workbenchShortcutsEnabled,
+    },
+  );
+
+  useKeyboardShortcut(
+    "toggle-right-panel",
+    () => {
+      workbench.value?.toggleDetails();
+    },
+    {
+      enabled: workbenchShortcutsEnabled,
+      allowWhenModalOpen: () =>
+        drawerOpen.value &&
+        typeof document !== "undefined" &&
+        document.querySelector(
+          '[role="dialog"][data-state="open"]:not(.model-popover):not(.room-details-drawer)',
+        ) === null,
+    },
+  );
 
   async function loadAppConfig(): Promise<void> {
     try {
