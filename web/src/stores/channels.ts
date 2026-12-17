@@ -2,6 +2,7 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 
 import { createChannelSelectionStorage } from "@/domains/channel/channelSelection";
+import { createRoomMainTabStorage } from "@/domains/room/useRoomPanel";
 import { roomCacheKey } from "@/services/cacheKeys";
 import { ApiClientError, describeApiError } from "@/services/api";
 import type { MessageDescriptor } from "@/i18n";
@@ -48,6 +49,7 @@ function sortArchived(items: Channel[]): Channel[] {
 
 export const useChannelsStore = defineStore("channels", () => {
   const selectionStorage = createChannelSelectionStorage();
+  const mainTabStorage = createRoomMainTabStorage();
   const byRoom = ref<Record<string, Channel[]>>({});
   const archivedByRoom = ref<Record<string, Channel[]>>({});
   const archivedTotals = ref<Record<string, number>>({});
@@ -394,10 +396,7 @@ export const useChannelsStore = defineStore("channels", () => {
         if (selected) {
           recent.value[selectionKey] = selected;
         } else {
-          delete recent.value[selectionKey];
-          if (stored) {
-            selectionStorage.remove(roomId);
-          }
+          clearSelection(roomId, Boolean(stored));
         }
         return result;
       })
@@ -416,6 +415,14 @@ export const useChannelsStore = defineStore("channels", () => {
       });
     pending.set(key, request);
     return request;
+  }
+
+  function clearSelection(roomId: string, clearStorage = true): void {
+    delete recent.value[roomCacheKey(roomId, "selected-channel")];
+    if (clearStorage) {
+      selectionStorage.remove(roomId);
+      mainTabStorage.remove(roomId);
+    }
   }
 
   function remember(roomId: string, channelId: string): void {
@@ -438,11 +445,18 @@ export const useChannelsStore = defineStore("channels", () => {
     return recent.value[roomCacheKey(roomId, "selected-channel")] ?? selectionStorage.load(roomId);
   }
 
-  function entryChannelId(roomId: string): string | undefined {
+  function cachedActiveChannelId(roomId: string): string | undefined {
     const preferred = preferredChannel(roomId);
+    if (!preferred) {
+      return undefined;
+    }
+    return activeChannels(roomId).find((item) => item.id === preferred)?.id;
+  }
+
+  function entryChannelId(roomId: string): string | undefined {
     const available = activeChannels(roomId);
     return (
-      available.find((item) => item.id === preferred)?.id ??
+      cachedActiveChannelId(roomId) ??
       available.find((item) => item.isDefault)?.id ??
       available[0]?.id
     );
@@ -533,9 +547,8 @@ export const useChannelsStore = defineStore("channels", () => {
         void refreshArchived(roomId);
       }
     }
-    if (wasSelected) {
-      delete recent.value[roomCacheKey(roomId, "selected-channel")];
-      selectionStorage.remove(roomId);
+    if (wasSelected || preferredChannel(roomId) === channelId) {
+      clearSelection(roomId);
     }
   }
 
@@ -597,8 +610,7 @@ export const useChannelsStore = defineStore("channels", () => {
       }
     }
     if (preferredChannel(roomId) === channelId) {
-      delete recent.value[roomCacheKey(roomId, "selected-channel")];
-      selectionStorage.remove(roomId);
+      clearSelection(roomId);
     }
   }
 
@@ -730,12 +742,14 @@ export const useChannelsStore = defineStore("channels", () => {
     channel,
     resolveChannelId,
     preferredChannel,
+    cachedActiveChannelId,
     entryChannelId,
     load,
     loadArchived,
     refreshArchived,
     loadMoreArchived,
     searchArchived,
+    clearSelection,
     remember,
     retainArchived,
     create,

@@ -846,4 +846,63 @@ describe("channel state", () => {
     expect(store.channel("room-1", lookedUpArchived.id)).toEqual(updatedLookedUp);
     expect(store.channel("room-1", listedArchived.id)).toEqual(updatedListed);
   });
+
+  it("clears both selected-channel and main-tab caches when the cached channel is deleted or archived", async () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => void values.delete(key),
+      },
+    });
+    const selectedKey = roomCacheKey("room-1", "selected-channel");
+    const mainTabKey = roomCacheKey("room-1", "main-tab");
+    const target = channel({ id: "channel-api", isDefault: false });
+    const other = channel({ id: "channel-other", isDefault: false });
+    const store = useChannelsStore();
+
+    // 1. Deleting the cached channel clears both caches; deleting another channel preserves them.
+    store.byRoom[roomCacheKey("room-1", "channels")] = [channel(), target, other];
+    store.remember("room-1", target.id);
+    values.set(mainTabKey, JSON.stringify("chat"));
+    vi.mocked(deleteChannel).mockResolvedValue();
+
+    await store.remove("room-1", other.id);
+    expect(values.get(selectedKey)).toBe(JSON.stringify(target.id));
+    expect(values.get(mainTabKey)).toBe(JSON.stringify("chat"));
+
+    await store.remove("room-1", target.id);
+    expect(values.get(selectedKey)).toBeUndefined();
+    expect(values.get(mainTabKey)).toBeUndefined();
+    expect(store.preferredChannel("room-1")).toBeUndefined();
+
+    // 2. Archiving the cached channel clears both caches; archiving another channel preserves them.
+    store.byRoom[roomCacheKey("room-1", "channels")] = [channel(), target, other];
+    store.remember("room-1", target.id);
+    values.set(mainTabKey, JSON.stringify("chat"));
+    vi.mocked(archiveChannel)
+      .mockResolvedValueOnce({ ...other, status: "archived", archivedAt: "2026-12-17T00:00:00Z" })
+      .mockResolvedValueOnce({ ...target, status: "archived", archivedAt: "2026-12-17T00:00:00Z" });
+
+    await store.archive("room-1", other.id, other.name);
+    expect(values.get(selectedKey)).toBe(JSON.stringify(target.id));
+    expect(values.get(mainTabKey)).toBe(JSON.stringify("chat"));
+
+    await store.archive("room-1", target.id, target.name);
+    expect(values.get(selectedKey)).toBeUndefined();
+    expect(values.get(mainTabKey)).toBeUndefined();
+    expect(store.preferredChannel("room-1")).toBeUndefined();
+
+    // 3. Remote deletion or archiving detected during load() clears both caches.
+    store.byRoom[roomCacheKey("room-1", "channels")] = [channel(), target];
+    store.remember("room-1", target.id);
+    values.set(mainTabKey, JSON.stringify("chat"));
+    vi.mocked(fetchChannels).mockResolvedValueOnce([channel()]);
+
+    await store.load("room-1", true);
+    expect(values.get(selectedKey)).toBeUndefined();
+    expect(values.get(mainTabKey)).toBeUndefined();
+    expect(store.cachedActiveChannelId("room-1")).toBeUndefined();
+  });
 });

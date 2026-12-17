@@ -119,6 +119,7 @@ export type RoomDataSyncOptions = {
   openDraft: (scope: string) => void;
   withoutMainTabPersist: (fn: () => void) => void;
   loadMainTab: (roomId: string) => RoomMainTab | undefined;
+  removeMainTab?: (roomId: string) => void;
   roomPanel: ReturnType<typeof useRoomPanel>;
   messageQueue: ReturnType<typeof useMessageQueue>;
   queueCursor: ReturnType<ReturnType<typeof useMessageQueue>["followEvents"]>;
@@ -167,6 +168,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
   let activatedBefore = false;
   let loadVersion = 0;
   let initializationVersion = 0;
+  let pendingOpenRoomReplace: { channelId: string; version: number } | undefined;
   let queryController: AbortController | undefined;
   let refreshController: AbortController | undefined;
   const metadataLoader = createRoomMetadataLoader(fetchRoomMetadata);
@@ -494,6 +496,15 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     if (version !== loadVersion || !active.value) {
       return;
     }
+    const isProjectEntryCacheMiss =
+      !requestedChannelId && !channelsStore.cachedActiveChannelId(roomId);
+    if (isProjectEntryCacheMiss) {
+      channelsStore.clearSelection(roomId);
+      options.removeMainTab?.(roomId);
+      options.withoutMainTabPersist(() => {
+        roomPanel.reset(defaultMainTabForViewport(mobile.value));
+      });
+    }
     let channelId = requestedChannelId
       ? channelsStore.resolveChannelId(roomId, requestedChannelId)
       : channelsStore.entryChannelId(roomId);
@@ -519,15 +530,35 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     const requestedSeq = readSeqQuery(currentRoute.query);
     const hasRepoQuery = Boolean(readRepoQuery(currentRoute.query));
     const hasSeqParam = Object.prototype.hasOwnProperty.call(currentRoute.query, "seq");
-    if (requestedChannelId !== route.params.channelId || hasRepoQuery || hasSeqParam) {
-      const cleanedQuery = stripSeqQuery(currentRoute.query);
+    const shouldReplaceRoute =
+      requestedChannelId !== route.params.channelId || hasRepoQuery || hasSeqParam;
+    const cleanedQuery = shouldReplaceRoute ? stripSeqQuery(currentRoute.query) : undefined;
+    if (cleanedQuery) {
       delete cleanedQuery.repo;
-      void router.replace({
-        ...route,
-        ...(Object.keys(cleanedQuery).length ? { query: cleanedQuery } : {}),
-      });
     }
-    await openChannel(roomId, channelId, false, requestedSeq);
+    const openChannelPromise = openChannel(roomId, channelId, false, requestedSeq, {
+      rememberSelection: !(isProjectEntryCacheMiss && mobile.value),
+    });
+    let replacePromise: Promise<unknown> | undefined;
+    if (shouldReplaceRoute) {
+      const replaceToken = { channelId, version: loadVersion };
+      pendingOpenRoomReplace = replaceToken;
+      replacePromise = router
+        .replace({
+          ...route,
+          ...(cleanedQuery && Object.keys(cleanedQuery).length ? { query: cleanedQuery } : {}),
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          void nextTick().then(() => {
+            if (pendingOpenRoomReplace === replaceToken) {
+              pendingOpenRoomReplace = undefined;
+            }
+          });
+        });
+    }
+    await openChannelPromise;
+    await replacePromise;
   }
 
   async function focusRequestedSeqMessage(
@@ -605,6 +636,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     channelId: string,
     showDetails = false,
     explicitSeq?: number,
+    openOptions?: { rememberSelection?: boolean },
   ): Promise<void> {
     const requestedSeq = explicitSeq ?? readSeqQuery(currentRoute.query);
     if (
@@ -617,7 +649,9 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     options.resetSearch();
     currentChannelId.value = channelId;
     queueCursor.reset();
-    channelsStore.remember(roomId, channelId);
+    if (openOptions?.rememberSelection !== false) {
+      channelsStore.remember(roomId, channelId);
+    }
     channelsStore.retainArchived(roomId, channelId);
     cancelQueries();
     const scope = roomsStore.snapshotKey(roomId, channelId);
@@ -656,6 +690,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
       return;
     }
     if (channelId === currentChannelId.value) {
+      channelsStore.remember(roomId, channelId);
       roomPanel.selectChannel(channelId);
       return;
     }
@@ -814,6 +849,14 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
           channelsStore.loadedRooms[roomCacheKey(currentRoomId.value, "channels")] &&
           channelsStore.resolveChannelId(currentRoomId.value, channelId)
         ) {
+          if (
+            pendingOpenRoomReplace &&
+            pendingOpenRoomReplace.channelId === channelId &&
+            pendingOpenRoomReplace.version !== loadVersion
+          ) {
+            pendingOpenRoomReplace = undefined;
+            return;
+          }
           if (channelId !== currentChannelId.value) {
             void openChannel(currentRoomId.value, channelId);
           }

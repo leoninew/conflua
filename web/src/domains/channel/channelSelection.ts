@@ -34,26 +34,49 @@ export function stepActiveChannelId(
   return active[nextIndex]?.id;
 }
 
-export function createChannelSelectionStorage(storage: JSONStorage | null = browserStorage()) {
+export function createChannelSelectionStorage(storage?: JSONStorage | null) {
+  function resolveStorage(): JSONStorage | null {
+    try {
+      return storage === undefined ? browserStorage() : storage;
+    } catch {
+      return null;
+    }
+  }
+
   return {
     load(roomId: string): string | undefined {
-      if (!storage) {
+      const target = resolveStorage();
+      if (!target || !roomId) {
         return undefined;
       }
       const selected = readJSON<unknown>(
-        storage,
+        target,
         roomCacheKey(roomId, "selected-channel"),
         undefined,
       );
       return typeof selected === "string" && selected ? selected : undefined;
     },
     save(roomId: string, channelId: string): void {
-      if (storage) {
-        writeJSON(storage, roomCacheKey(roomId, "selected-channel"), channelId);
+      const target = resolveStorage();
+      if (!target || !roomId) {
+        return;
+      }
+      try {
+        writeJSON(target, roomCacheKey(roomId, "selected-channel"), channelId);
+      } catch {
+        // Keep the current session usable when browser storage is unavailable.
       }
     },
     remove(roomId: string): void {
-      storage?.removeItem(roomCacheKey(roomId, "selected-channel"));
+      const target = resolveStorage();
+      if (!target || !roomId) {
+        return;
+      }
+      try {
+        target.removeItem(roomCacheKey(roomId, "selected-channel"));
+      } catch {
+        // Keep the current session usable when browser storage is unavailable.
+      }
     },
   };
 }

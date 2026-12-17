@@ -749,6 +749,7 @@
     openDraft,
     withoutMainTabPersist,
     loadMainTab: (roomId) => mainTabStorage.load(roomId),
+    removeMainTab: (roomId) => mainTabStorage.remove(roomId),
     roomPanel,
     messageQueue,
     queueCursor,

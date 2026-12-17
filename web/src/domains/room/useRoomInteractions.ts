@@ -33,6 +33,7 @@ import type {
   RoomSnapshot,
 } from "@/services/roomApi";
 import { useSpeechPlayback } from "@/services/speechPlayback";
+import { useChannelsStore } from "@/stores/channels";
 import { useNavigationActivity } from "@/stores/navigationActivity";
 import { useRoomsStore } from "@/stores/rooms";
 import { useToastsStore } from "@/stores/toasts";
@@ -79,6 +80,7 @@ export type RoomInteractionsOptions = {
 
 export function useRoomInteractions(options: RoomInteractionsOptions) {
   const speech = useSpeechPlayback();
+  const channelsStore = useChannelsStore();
   const activity = useNavigationActivity();
   const toasts = useToastsStore();
   const roomsStore = useRoomsStore();
@@ -153,10 +155,13 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
   watch(
     activeMainTab,
     (tab) => {
-      if (options.isMainTabPersistSuspended() || !currentRoomId.value) {
+      if (options.isMainTabPersistSuspended() || !currentRoomId.value || isArchivedChannel.value) {
         return;
       }
       options.saveMainTab(currentRoomId.value, tab);
+      if (tab !== "channels" && currentChannelId.value) {
+        channelsStore.remember(currentRoomId.value, currentChannelId.value);
+      }
     },
     { flush: "sync" },
   );
