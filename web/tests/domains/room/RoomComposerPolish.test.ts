@@ -373,6 +373,125 @@ describe("RoomComposer polish & room draft badges", () => {
     app.unmount();
   });
 
+  it("handles composer recipient clicks as single-select by default and multi-select with Ctrl/Meta", async () => {
+    const renderer = createMockRenderer();
+    const container: MockNode = { tag: "root", props: {}, parent: null, children: [] };
+    const draft = ref({ content: "", mentionedMemberIds: ["m-1"] as string[] });
+    const members = [
+      {
+        id: "m-1",
+        name: "产品",
+        kind: "agent" as const,
+        sessionId: "sess-1",
+        groupId: null,
+        initials: "产",
+        presence: "available" as const,
+        activity: "",
+        activitySource: "codex" as const,
+        observedAt: null,
+        deletedAt: null,
+      },
+      {
+        id: "m-2",
+        name: "前端",
+        kind: "agent" as const,
+        sessionId: "sess-2",
+        groupId: null,
+        initials: "前",
+        presence: "available" as const,
+        activity: "",
+        activitySource: "codex" as const,
+        observedAt: null,
+        deletedAt: null,
+      },
+    ];
+
+    let setupState: Record<string, unknown> | undefined;
+    const ComposerForMount = {
+      ...RoomComposer,
+      ssrRender: undefined,
+      render() {
+        return h("div");
+      },
+    } as unknown as typeof RoomComposer;
+
+    const app = renderer.createApp({
+      render: () =>
+        h(ComposerForMount, {
+          roomId: "room-1",
+          channelId: "chan-1",
+          members,
+          sessions: [],
+          sending: false,
+          draft: draft.value,
+          "onUpdate:draft": (next: { content: string; mentionedMemberIds: string[] }) => {
+            draft.value = next;
+          },
+          onVnodeMounted: (vnode) => {
+            setupState = (vnode.component as unknown as { setupState?: Record<string, unknown> })
+              ?.setupState;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+    app.mount(container);
+
+    const onRecipientClick = setupState!.onRecipientClick as (id: string, e: MouseEvent) => void;
+    expect(onRecipientClick).toBeTypeOf("function");
+
+    // Plain click on another member switches selection exclusively to it
+    onRecipientClick("m-2", { ctrlKey: false, metaKey: false } as MouseEvent);
+    await nextTick();
+    expect(draft.value.mentionedMemberIds).toEqual(["m-2"]);
+
+    // Ctrl+click adds another member without clearing existing selection
+    onRecipientClick("m-1", { ctrlKey: true, metaKey: false } as MouseEvent);
+    await nextTick();
+    expect(draft.value.mentionedMemberIds).toEqual(["m-2", "m-1"]);
+
+    // Ctrl+click on an already selected member deselects only that member
+    onRecipientClick("m-2", { ctrlKey: true, metaKey: false } as MouseEvent);
+    await nextTick();
+    expect(draft.value.mentionedMemberIds).toEqual(["m-1"]);
+
+    // Meta+click (macOS Cmd) also adds to selection
+    onRecipientClick("m-2", { ctrlKey: false, metaKey: true } as MouseEvent);
+    await nextTick();
+    expect(draft.value.mentionedMemberIds).toEqual(["m-1", "m-2"]);
+
+    // Plain click on one of multiple selected members narrows selection to just that member
+    onRecipientClick("m-1", { ctrlKey: false, metaKey: false } as MouseEvent);
+    await nextTick();
+    expect(draft.value.mentionedMemberIds).toEqual(["m-1"]);
+
+    // Plain click on the sole selected member deselects it
+    onRecipientClick("m-1", { ctrlKey: false, metaKey: false } as MouseEvent);
+    await nextTick();
+    expect(draft.value.mentionedMemberIds).toEqual([]);
+
+    app.unmount();
+
+    // SSR verifies checked/unchecked button attributes match selection state
+    const ssrApp = createSSRApp({
+      render: () =>
+        h(RoomComposer, {
+          roomId: "room-1",
+          channelId: "chan-1",
+          members,
+          sessions: [],
+          sending: false,
+          draft: { content: "", mentionedMemberIds: ["m-1"] },
+        }),
+    });
+    ssrApp.use(createPinia());
+    ssrApp.use(createAppI18n("zh-CN"));
+    const html = await renderToString(ssrApp);
+    expect(html).toContain('data-state="checked" aria-pressed="true" aria-label="产品"');
+    expect(html).toContain('data-state="unchecked" aria-pressed="false" aria-label="前端"');
+  });
+
   it("shows draft badges in RoomSwitcher and RoomOverviewItem only for inactive rooms with unsent drafts", async () => {
     const saved = new Map<string, string>();
     const storage = {

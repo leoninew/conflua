@@ -7,6 +7,21 @@ function isComposerRecipient(member: Member): boolean {
   return member.kind === "agent" && !member.deletedAt && Boolean(member.sessionId);
 }
 
+export function toggleRecipientClick(
+  currentIds: readonly string[],
+  memberId: string,
+  options?: { multiSelect?: boolean },
+): string[] {
+  const isSelected = currentIds.includes(memberId);
+  if (options?.multiSelect) {
+    return isSelected ? currentIds.filter((id) => id !== memberId) : [...currentIds, memberId];
+  }
+  if (isSelected && currentIds.length === 1) {
+    return [];
+  }
+  return [memberId];
+}
+
 export function createComposerRouting(members: readonly Member[], groups: readonly MemberGroup[]) {
   const eligibleMembers = members.filter(isComposerRecipient);
   const eligibleIds = new Set(eligibleMembers.map(({ id }) => id));

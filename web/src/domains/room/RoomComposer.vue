@@ -69,18 +69,22 @@
         <fieldset class="composer-routing" :disabled="sending">
           <legend class="sr-only">{{ t("composer.routing") }}</legend>
           <div class="routing-row">
-            <AppCheckboxGroup
-              v-model="routingMemberIds"
-              class="routing-options"
+            <div
+              class="app-checkbox-group routing-options"
+              role="group"
               :aria-label="t('composer.mentions')"
-              :disabled="sending"
+              :aria-disabled="sending || undefined"
             >
-              <AppCheckbox
+              <button
                 v-for="member in agentMembers"
                 :key="member.id"
-                class="recipient-choice"
-                :value="member.id"
+                type="button"
+                class="app-checkbox recipient-choice"
+                :data-state="selectedRecipientIds.has(member.id) ? 'checked' : 'unchecked'"
+                :aria-pressed="selectedRecipientIds.has(member.id)"
                 :aria-label="member.name"
+                :disabled="sending"
+                @click="onRecipientClick(member.id, $event)"
               >
                 <MemberIdentity
                   :member="member"
@@ -88,8 +92,8 @@
                   :runtime="memberSessionRuntime(member, members, sessions)"
                   appearance="text"
                 />
-              </AppCheckbox>
-            </AppCheckboxGroup>
+              </button>
+            </div>
             <button
               v-if="isExpandedCollapsible"
               type="button"
@@ -252,8 +256,6 @@
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
-  import AppCheckbox from "@/components/AppCheckbox.vue";
-  import AppCheckboxGroup from "@/components/AppCheckboxGroup.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import CapabilityTags from "@/domains/room/CapabilityTags.vue";
@@ -271,7 +273,7 @@
   } from "@/domains/room/composerCollapse";
   import { createComposerHistory, humanHistoryMessages } from "@/domains/room/composerHistory";
   import type { ComposerQuery } from "@/domains/room/composerQuery";
-  import { createComposerRouting } from "@/domains/room/composerRecipients";
+  import { createComposerRouting, toggleRecipientClick } from "@/domains/room/composerRecipients";
   import { evaluateComposerValidation } from "@/domains/room/composerValidation";
   import RoomModelPicker from "@/domains/room/RoomModelPicker.vue";
   import { modelTarget } from "@/domains/room/useSessionModels";
@@ -366,15 +368,20 @@
   const routing = computed(() => createComposerRouting(props.members, props.groups));
   const agentMembers = computed(() => routing.value.eligibleMembers);
   const resolvedRouting = computed(() => routing.value.resolve(draft.value));
-  const routingMemberIds = computed({
-    get: () => resolvedRouting.value.recipientIds,
-    set: (memberIds) => {
-      draft.value = {
-        ...draft.value,
-        ...routing.value.editMembers(draft.value, memberIds),
-      };
-    },
-  });
+  const selectedRecipientIds = computed(() => new Set(resolvedRouting.value.recipientIds));
+
+  function onRecipientClick(memberId: string, event: MouseEvent): void {
+    if (!props.ready || props.sending) {
+      return;
+    }
+    const nextMemberIds = toggleRecipientClick(resolvedRouting.value.recipientIds, memberId, {
+      multiSelect: event.ctrlKey || event.metaKey,
+    });
+    draft.value = {
+      ...draft.value,
+      ...routing.value.editMembers(draft.value, nextMemberIds),
+    };
+  }
   const attempted = ref(false);
   const insertionTooLong = ref(false);
   let capabilityRoomId = props.roomId;

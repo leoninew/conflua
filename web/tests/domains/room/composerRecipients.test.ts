@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createComposerRouting } from "@/domains/room/composerRecipients";
+import { createComposerRouting, toggleRecipientClick } from "@/domains/room/composerRecipients";
 
 import { roomFixture } from "../../fixtures/room";
 
@@ -123,5 +123,34 @@ describe("composer routing", () => {
         "frontend-worker",
       ),
     ).toBeUndefined();
+  });
+
+  it("replaces selection on plain click, clears when re-clicking the sole member, and toggles individually with Ctrl/Cmd", () => {
+    // Plain click: select one, switch to another (deselects previous), narrow multi-select, or deselect sole item
+    expect(toggleRecipientClick([], "frontend-worker")).toEqual(["frontend-worker"]);
+    expect(toggleRecipientClick(["frontend-worker"], "backend-worker")).toEqual(["backend-worker"]);
+    expect(toggleRecipientClick(["frontend-worker", "backend-worker"], "frontend-worker")).toEqual([
+      "frontend-worker",
+    ]);
+    expect(toggleRecipientClick(["frontend-worker", "backend-worker"], "test-worker")).toEqual([
+      "test-worker",
+    ]);
+    expect(toggleRecipientClick(["frontend-worker"], "frontend-worker")).toEqual([]);
+
+    // Ctrl/Cmd multi-select: keeps existing selection and toggles only the clicked member
+    expect(toggleRecipientClick([], "frontend-worker", { multiSelect: true })).toEqual([
+      "frontend-worker",
+    ]);
+    expect(
+      toggleRecipientClick(["frontend-worker"], "backend-worker", { multiSelect: true }),
+    ).toEqual(["frontend-worker", "backend-worker"]);
+    expect(
+      toggleRecipientClick(["frontend-worker", "backend-worker"], "frontend-worker", {
+        multiSelect: true,
+      }),
+    ).toEqual(["backend-worker"]);
+    expect(
+      toggleRecipientClick(["backend-worker"], "backend-worker", { multiSelect: true }),
+    ).toEqual([]);
   });
 });
