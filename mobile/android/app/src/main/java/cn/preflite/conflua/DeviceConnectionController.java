@@ -41,6 +41,8 @@ final class DeviceConnectionController {
 
         void dispatchActionResult(String detailJson);
 
+        default void dispatchProjectSwitchResult(String detailJson) {}
+
         void onStartupProbeFailed(
             String deviceId,
             String deviceLabel,
@@ -120,6 +122,7 @@ final class DeviceConnectionController {
         final boolean connectNow;
         final boolean fromPanel;
         final boolean skipLocalNetwork;
+        final String targetEntryPath;
 
         DeviceRequest(
             long generation,
@@ -129,7 +132,8 @@ final class DeviceConnectionController {
             String endpointId,
             boolean connectNow,
             boolean fromPanel,
-            boolean skipLocalNetwork
+            boolean skipLocalNetwork,
+            String targetEntryPath
         ) {
             this.generation = generation;
             this.requestId = requestId;
@@ -139,11 +143,20 @@ final class DeviceConnectionController {
             this.connectNow = connectNow;
             this.fromPanel = fromPanel;
             this.skipLocalNetwork = skipLocalNetwork;
+            this.targetEntryPath = targetEntryPath;
         }
 
         DeviceRequest withoutLocalNetwork() {
             return new DeviceRequest(
-                generation, requestId, action, deviceId, endpointId, connectNow, fromPanel, true
+                generation,
+                requestId,
+                action,
+                deviceId,
+                endpointId,
+                connectNow,
+                fromPanel,
+                true,
+                targetEntryPath
             );
         }
     }
@@ -211,7 +224,28 @@ final class DeviceConnectionController {
         if (endpointId == null && device.endpoints.size() == 1) {
             endpointId = device.endpoints.get(0).id;
         }
-        return enqueueDeviceRequest("connect", deviceId, endpointId, true, true);
+        return enqueueDeviceRequest("connect", deviceId, endpointId, true, true, null);
+    }
+
+    String connectDeviceProject(String deviceId, String roomId, String repositoryKey) {
+        String trimmedDeviceId = deviceId == null ? "" : deviceId.trim();
+        DeviceRecords.DeviceRecord device = trimmedDeviceId.isEmpty()
+            ? null
+            : profiles.getDevice(trimmedDeviceId);
+        if (device == null || device.endpoints.isEmpty()) {
+            return errorJson("not_found");
+        }
+        if (!DeviceTargetRoutePolicy.isValidRoomId(roomId)) {
+            return errorJson("invalid_room_id");
+        }
+        if (!DeviceTargetRoutePolicy.isValidRepositoryKey(repositoryKey)) {
+            return errorJson("invalid_repository_key");
+        }
+        String targetPath = DeviceTargetRoutePolicy.buildSafeProjectPath(roomId, repositoryKey);
+        if (targetPath == null) {
+            return errorJson("invalid_target_route");
+        }
+        return enqueueDeviceRequest("connect_project", device.id, null, true, false, targetPath);
     }
 
     String connectDeviceForStartup(String deviceId) {
@@ -231,7 +265,7 @@ final class DeviceConnectionController {
             });
             return errorJson("not_found");
         }
-        return enqueueDeviceRequest("startup", deviceId, null, true, false);
+        return enqueueDeviceRequest("startup", deviceId, null, true, false, null);
     }
 
     boolean onLocalNetworkPermissionResult(boolean granted) {
@@ -298,11 +332,20 @@ final class DeviceConnectionController {
         String deviceId,
         String endpointId,
         boolean connectNow,
-        boolean fromPanel
+        boolean fromPanel,
+        String targetEntryPath
     ) {
         long generation = requestGeneration.incrementAndGet();
         DeviceRequest request = new DeviceRequest(
-            generation, "device-" + generation, action, deviceId, endpointId, connectNow, fromPanel, false
+            generation,
+            "device-" + generation,
+            action,
+            deviceId,
+            endpointId,
+            connectNow,
+            fromPanel,
+            false,
+            targetEntryPath
         );
         host.runOnUiThread(() -> {
             if (!host.isUiAlive() || generation != requestGeneration.get()) {
@@ -323,6 +366,10 @@ final class DeviceConnectionController {
                 runDeviceRequest(request);
             }
         });
+        if ("connect_project".equals(action)) {
+            return "{\"ok\":true,\"pending\":true,\"requestId\":"
+                + SimpleJson.quote(request.requestId) + "}";
+        }
         DeviceRecords.DeviceRecord device = profiles.getDevice(deviceId);
         DeviceRecords.EndpointRecord endpoint = device != null && endpointId != null
             ? device.endpoint(endpointId)
@@ -492,6 +539,15 @@ final class DeviceConnectionController {
             return;
         }
         DeviceRecords.DeviceSelection selected = profiles.selectEndpoint(current.id, currentEndpoint.id);
+        if (selected == null) {
+            deliverDeviceFailure(
+                request, "device_offline", host.deviceOfflineMessage(), false, candidates
+            );
+            return;
+        }
+        if (request.targetEntryPath != null) {
+            selected = selected.withTargetEntryPath(request.targetEntryPath);
+        }
         host.applyActivation(selected);
     }
 
@@ -529,6 +585,20 @@ final class DeviceConnectionController {
                 message,
                 permissionDenied
             );
+            return;
+        }
+        if ("connect_project".equals(request.action)) {
+            String resolvedDeviceId = device != null
+                ? device.id
+                : (request.deviceId != null ? request.deviceId : "");
+            String detail = buildProjectSwitchResultDetailJson(
+                request.requestId,
+                false,
+                resolvedDeviceId,
+                error,
+                message
+            );
+            host.dispatchProjectSwitchResult(detail);
             return;
         }
         DeviceRecords.EndpointRecord endpoint = device != null ? device.endpoint(request.endpointId) : null;
@@ -587,6 +657,20 @@ final class DeviceConnectionController {
             + ",\"device\":" + (device != null ? device.toJson() : "null")
             + ",\"endpoint\":" + (endpoint != null ? endpoint.toJson() : "null")
             + ",\"shellInfo\":" + (shellInfo != null ? shellInfo : "null") + "}";
+    }
+
+    static String buildProjectSwitchResultDetailJson(
+        String requestId,
+        boolean ok,
+        String deviceId,
+        String error,
+        String message
+    ) {
+        return "{\"requestId\":" + SimpleJson.quote(requestId)
+            + ",\"ok\":" + ok
+            + ",\"deviceId\":" + SimpleJson.quote(deviceId)
+            + ",\"error\":" + SimpleJson.quote(error)
+            + ",\"message\":" + SimpleJson.quote(message) + "}";
     }
 
     static String errorJson(String code) {

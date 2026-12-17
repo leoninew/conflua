@@ -53,6 +53,7 @@
         </nav>
         <div v-else class="app-navigation-spacer" />
         <template v-if="showHeaderDeviceSwitcher">
+          <ProjectDeviceShuttle v-if="mobile" variant="mobile" />
           <DesktopPeerSwitcher v-if="peerSwitcher.available.value" header-icon />
           <RemoteInstanceButton v-else-if="showRemoteHostButton" header-icon />
         </template>
@@ -153,10 +154,15 @@
   import { useVisualViewport } from "@/composables/useVisualViewport";
   import DesktopPeerModals from "@/domains/remote/DesktopPeerModals.vue";
   import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
-  import { provideDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
+  import {
+    provideDesktopPeerSwitcher,
+    type PeerSwitchDestination,
+  } from "@/domains/remote/desktopPeerSwitcher";
   import { usePendingPairingAlert } from "@/domains/remote/pendingPairingAlert";
+  import ProjectDeviceShuttle from "@/domains/remote/ProjectDeviceShuttle.vue";
   import { claimMobileWebColdSplash } from "@/domains/remote/remoteNavigation";
   import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
+  import { provideProjectShuttle } from "@/domains/remote/useProjectShuttle";
   import {
     isWorkspaceRouteName,
     resolveSecondaryBackTarget,
@@ -235,6 +241,7 @@
     () => remoteReady.value && remote.accessMode.value === "local",
   );
   const peerSwitcher = provideDesktopPeerSwitcher(desktopPeersEnabled, desktopShell, switchTarget);
+  provideProjectShuttle({ canRunWorkspaceSession, peerSwitcher });
   const desktopSidebarMounted = useDesktopSidebarMounted();
   const isRemoteRoute = computed(
     () => currentRoute.name === "remote-picker" || currentRoute.name === "remote-pair",
@@ -383,14 +390,32 @@
     return `room-workbench${instanceSuffix}`;
   }
 
-  async function switchTarget(target?: RemotePeerTargetView) {
-    if (switching.value || (activePeerId.value === target?.targetId && !peerBlocked.value)) {
+  async function switchTarget(target?: RemotePeerTargetView, destination?: PeerSwitchDestination) {
+    if (switching.value) {
+      return;
+    }
+    if (activePeerId.value === target?.targetId && !peerBlocked.value) {
+      if (destination?.roomId) {
+        await router.push({
+          name: "room-entry",
+          params: { roomId: destination.roomId },
+          query: destination.repositoryKey ? { repo: destination.repositoryKey } : {},
+        });
+      }
       return;
     }
     switching.value = true;
     try {
       await nextTick();
-      await router.replace({ name: "room" });
+      if (destination?.roomId) {
+        await router.replace({
+          name: "room-entry",
+          params: { roomId: destination.roomId },
+          query: destination.repositoryKey ? { repo: destination.repositoryKey } : {},
+        });
+      } else {
+        await router.replace({ name: "room" });
+      }
       selectDesktopPeer(target);
     } finally {
       switching.value = false;

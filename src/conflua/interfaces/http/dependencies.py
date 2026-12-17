@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, Request, Response, status
 from starlette.requests import HTTPConnection
 
 from conflua.application.config import AppConfig, LimitsConfig, LoggingConfig, SessionConfig
+from conflua.application.remote_access.peer_projects import RemotePeerProjectsService
 from conflua.application.remote_access.peer_service import RemotePeerService
 from conflua.application.remote_access.ports import RemotePeerProxyPort
 from conflua.interfaces.http.dto import HttpDependencies
@@ -135,6 +136,16 @@ def get_remote_peers(request: Request, response: Response) -> RemotePeerService:
 
 
 RemotePeersDependency = Annotated[RemotePeerService, Depends(get_remote_peers)]
+
+
+def get_remote_peer_projects(request: Request, response: Response) -> RemotePeerProjectsService:
+    response.headers["Cache-Control"] = "no-store"
+    return cast(RemotePeerProjectsService, request.app.state.remote_peer_projects)
+
+
+RemotePeerProjectsDependency = Annotated[
+    RemotePeerProjectsService, Depends(get_remote_peer_projects)
+]
 
 
 def get_remote_proxy(connection: HTTPConnection) -> RemotePeerProxyPort:

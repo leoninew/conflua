@@ -10,7 +10,7 @@ import {
   type Ref,
 } from "vue";
 import { useI18n } from "vue-i18n";
-import { useRoute, useRouter } from "vue-router";
+import { useRoute, useRouter, type LocationQuery, type LocationQueryRaw } from "vue-router";
 
 import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
 import { messageQueryKey } from "@/domains/room/roomMessageQuery";
@@ -35,6 +35,7 @@ import {
   type Member,
   type MessageDraft,
   type MessageQuery,
+  type Room,
   type RoomMessage,
   type RoomMetadata,
   type RoomSnapshot,
@@ -52,6 +53,47 @@ export function channelRoute(_roomId: string, channelId: string) {
     name: "channel",
     params: { channelId },
   };
+}
+
+export function readRepoQuery(query: LocationQuery): string | undefined {
+  const raw = Array.isArray(query.repo) ? query.repo[0] : query.repo;
+  if (typeof raw !== "string") {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function stripRepoQuery(query: LocationQuery): LocationQueryRaw {
+  const next: LocationQueryRaw = { ...query };
+  delete next.repo;
+  return next;
+}
+
+export type RequestedRoomResolution =
+  | { kind: "matched"; roomId: string }
+  | { kind: "rematched"; roomId: string }
+  | { kind: "fallback"; roomId: string | undefined }
+  | { kind: "passthrough"; roomId: string };
+
+export function resolveRequestedRoomId(options: {
+  requestedRoomId: string;
+  repoQuery?: string;
+  rooms: readonly Room[];
+  entryRoomId: () => string | undefined;
+}): RequestedRoomResolution {
+  if (options.rooms.some((room) => room.id === options.requestedRoomId)) {
+    return { kind: "matched", roomId: options.requestedRoomId };
+  }
+  const repo = options.repoQuery?.trim();
+  if (!repo) {
+    return { kind: "passthrough", roomId: options.requestedRoomId };
+  }
+  const matchedByRepo = options.rooms.find((room) => room.repositoryKey?.trim() === repo);
+  if (matchedByRepo) {
+    return { kind: "rematched", roomId: matchedByRepo.id };
+  }
+  return { kind: "fallback", roomId: options.entryRoomId() };
 }
 
 export type RoomDataSyncOptions = {
@@ -313,6 +355,37 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
       }
       const routeProps = options.getProps();
       if (routeProps.roomId) {
+        const resolution = resolveRequestedRoomId({
+          requestedRoomId: routeProps.roomId,
+          repoQuery: readRepoQuery(currentRoute.query),
+          rooms: roomsStore.rooms,
+          entryRoomId: () => roomsStore.entryRoomId(),
+        });
+        if (resolution.kind === "rematched") {
+          await router.replace({
+            name: "room-entry",
+            params: { roomId: resolution.roomId },
+            query: stripRepoQuery(currentRoute.query),
+          });
+          return;
+        }
+        if (resolution.kind === "fallback") {
+          toasts.info({ key: "shuttle.fallbackToast" });
+          if (resolution.roomId) {
+            await router.replace({
+              name: "room-entry",
+              params: { roomId: resolution.roomId },
+              query: stripRepoQuery(currentRoute.query),
+            });
+          } else {
+            await router.replace({
+              name: "room",
+              query: stripRepoQuery(currentRoute.query),
+            });
+            loading.value = false;
+          }
+          return;
+        }
         await openRoom(routeProps.roomId, routeProps.channelId);
       } else if (routeProps.channelId) {
         await openDirectChannel(routeProps.channelId);
@@ -395,7 +468,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
       return;
     }
     const route = channelRoute(roomId, channelId);
-    if (requestedChannelId !== route.params.channelId) {
+    if (requestedChannelId !== route.params.channelId || readRepoQuery(currentRoute.query)) {
       void router.replace(route);
     }
     await openChannel(roomId, channelId);
@@ -587,6 +660,11 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
         !channelsStore.loadedRooms[roomCacheKey(roomId, "channels")]
       ) {
         if (roomId) {
+          const repoQuery = readRepoQuery(currentRoute.query);
+          if (repoQuery && !roomsStore.rooms.some((room) => room.id === roomId)) {
+            void initialize();
+            return;
+          }
           void openRoom(roomId, channelId);
         }
         return;

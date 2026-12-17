@@ -7,11 +7,18 @@ import {
   type RemotePeerTargetView,
 } from "@/services/remotePeersApi";
 
-export interface DesktopPeerNavigationOptions {
-  navigateOnSuccess?: boolean;
+export interface PeerSwitchDestination {
+  roomId: string;
+  repositoryKey?: string;
 }
 
-interface DesktopPeerSwitcherState {
+export interface DesktopPeerNavigationOptions {
+  navigateOnSuccess?: boolean;
+  roomId?: string;
+  repositoryKey?: string;
+}
+
+export interface DesktopPeerSwitcherState {
   available: Ref<boolean>;
   localLabel: Ref<string>;
   targets: Ref<RemotePeerTargetView[]>;
@@ -23,6 +30,7 @@ interface DesktopPeerSwitcherState {
   pairing: Ref<RemotePeerTargetView | undefined>;
   pairingAutoStart: Ref<boolean>;
   pairingNavigateOnSuccess: Ref<boolean>;
+  pairingDestination: Ref<PeerSwitchDestination | undefined>;
   setLiveStatus: (targetId: string, status: DeviceLiveStatus) => void;
   pruneLiveStatuses: (validTargetIds: Iterable<string>) => void;
   probeTargetStatus: (
@@ -39,7 +47,7 @@ interface DesktopPeerSwitcherState {
     options?: DesktopPeerNavigationOptions,
   ) => void;
   closePairing: () => void;
-  select: (target?: RemotePeerTargetView) => void;
+  select: (target?: RemotePeerTargetView, destination?: PeerSwitchDestination) => void;
 }
 
 const key: InjectionKey<DesktopPeerSwitcherState> = Symbol("desktop peer switcher");
@@ -60,6 +68,7 @@ export function provideDesktopPeerSwitcher(
   const pairing = ref<RemotePeerTargetView>();
   const pairingAutoStart = ref(false);
   const pairingNavigateOnSuccess = ref(true);
+  const pairingDestination = ref<PeerSwitchDestination>();
   function setLiveStatus(targetId: string, status: DeviceLiveStatus) {
     liveStatuses.value = {
       ...liveStatuses.value,
@@ -186,6 +195,7 @@ export function provideDesktopPeerSwitcher(
     pairing,
     pairingAutoStart,
     pairingNavigateOnSuccess,
+    pairingDestination,
     setLiveStatus,
     pruneLiveStatuses,
     probeTargetStatus,
@@ -195,6 +205,7 @@ export function provideDesktopPeerSwitcher(
       pairing.value = undefined;
       pairingAutoStart.value = false;
       pairingNavigateOnSuccess.value = true;
+      pairingDestination.value = undefined;
       addNavigateOnSuccess.value = options?.navigateOnSuccess ?? true;
       managing.value = true;
     },
@@ -204,6 +215,7 @@ export function provideDesktopPeerSwitcher(
       pairing.value = undefined;
       pairingAutoStart.value = false;
       pairingNavigateOnSuccess.value = true;
+      pairingDestination.value = undefined;
       localAddressesOpen.value = true;
     },
     closeLocalAddresses() {
@@ -215,23 +227,34 @@ export function provideDesktopPeerSwitcher(
       pairing.value = target;
       pairingAutoStart.value = autoStart;
       pairingNavigateOnSuccess.value = options?.navigateOnSuccess ?? true;
+      const roomId = options?.roomId?.trim();
+      const repositoryKey = options?.repositoryKey?.trim();
+      pairingDestination.value = roomId
+        ? { roomId, ...(repositoryKey ? { repositoryKey } : {}) }
+        : undefined;
       notifyPeersChanged();
     },
     closePairing() {
       pairing.value = undefined;
       pairingAutoStart.value = false;
       pairingNavigateOnSuccess.value = true;
+      pairingDestination.value = undefined;
       notifyPeersChanged();
     },
-    select(target) {
+    select(target, destination) {
       managing.value = false;
       localAddressesOpen.value = false;
       addNavigateOnSuccess.value = true;
       pairing.value = undefined;
       pairingAutoStart.value = false;
       pairingNavigateOnSuccess.value = true;
+      pairingDestination.value = undefined;
       notifyPeersChanged();
-      switchTarget(target);
+      if (destination) {
+        switchTarget(target, destination);
+      } else {
+        switchTarget(target);
+      }
     },
   };
   provide(key, state);

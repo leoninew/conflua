@@ -72,6 +72,7 @@ public class MainActivity extends BridgeActivity {
     private boolean pageLoadFailed;
     private String gateOrigin;
     private volatile DeviceConnectionController.ProvisionalEndpoint activeProvisionalAdd;
+    private volatile String pendingTargetEntryPath;
     private long lastRootBackAt = -1;
     private boolean backInProgress;
     private AndroidSpeechBridge speechBridge;
@@ -101,6 +102,8 @@ public class MainActivity extends BridgeActivity {
                 localHubCoordinator.dismiss();
                 startServer();
             } else {
+                pendingTargetEntryPath = null;
+                ActivityTransitionExtras.clearTargetEntryPath(getIntent());
                 localHubCoordinator.setLocalNetworkPermissionDenied(true);
                 localHubCoordinator.showWithError(
                     gateOrigin != null ? gateOrigin : profiles.activeOrigin(),
@@ -165,6 +168,7 @@ public class MainActivity extends BridgeActivity {
             new GatewayReachabilityProbe()
         );
         activeProvisionalAdd = ActivityTransitionExtras.consumeProvisional(getIntent());
+        pendingTargetEntryPath = ActivityTransitionExtras.consumeTargetEntryPath(getIntent());
         gateOrigin = activeProvisionalAdd != null ? activeProvisionalAdd.origin : profiles.activeOrigin();
         applySystemBarAppearance(profiles.theme());
 
@@ -218,6 +222,7 @@ public class MainActivity extends BridgeActivity {
         String initialView = ActivityTransitionExtras.consumeInitialView(getIntent());
         boolean hasProvisionalTarget = activeProvisionalAdd != null;
         if (!hasProvisionalTarget && (!profiles.hasDevices() || profiles.activeDevice() == null)) {
+            pendingTargetEntryPath = null;
             localHubCoordinator.show(initialView != null ? initialView : "connections", false, null);
             return;
         }
@@ -225,6 +230,7 @@ public class MainActivity extends BridgeActivity {
             || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
             || !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             activeProvisionalAdd = null;
+            pendingTargetEntryPath = null;
             localHubCoordinator.showWithError(
                 gateOrigin,
                 "webview_update_required",
@@ -246,7 +252,18 @@ public class MainActivity extends BridgeActivity {
 
     private String currentTargetEntryUrl() {
         DeviceConnectionController.ProvisionalEndpoint provisional = activeProvisionalAdd;
-        return provisional != null ? provisional.entryUrl() : profiles.activeEntryUrl();
+        if (provisional != null) {
+            return provisional.entryUrl();
+        }
+        String targetPath = pendingTargetEntryPath;
+        pendingTargetEntryPath = null;
+        if (targetPath != null) {
+            DeviceRecords.EndpointRecord activeEndpoint = profiles.activeEndpoint();
+            if (activeEndpoint != null) {
+                return DeviceTargetRoutePolicy.buildEntryUrl(activeEndpoint, targetPath);
+            }
+        }
+        return profiles.activeEntryUrl();
     }
 
     private boolean needsLocalNetworkPermission(String origin) {
@@ -272,6 +289,7 @@ public class MainActivity extends BridgeActivity {
             });
         } catch (IOException | IllegalArgumentException failure) {
             activeProvisionalAdd = null;
+            pendingTargetEntryPath = null;
             localHubCoordinator.showWithError(
                 origin,
                 "webview_policy_failed",
@@ -439,6 +457,18 @@ public class MainActivity extends BridgeActivity {
         bridge.getWebView().evaluateJavascript(script, null);
     }
 
+    private void dispatchProjectSwitchResultToWebView(String detailJson) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
+                return;
+            }
+            String script =
+                "window.dispatchEvent(new CustomEvent(\"conflua-device-project-switch-result\",{detail:"
+                    + detailJson + "}))";
+            bridge.getWebView().evaluateJavascript(script, null);
+        });
+    }
+
     private void applyDeviceActivation(DeviceRecords.DeviceSelection selection) {
         if (selection == null
             || isFinishing()
@@ -449,6 +479,9 @@ public class MainActivity extends BridgeActivity {
         }
         activeProvisionalAdd = null;
         ActivityTransitionExtras.clearProvisional(getIntent());
+        String safeTargetPath = DeviceTargetRoutePolicy.sanitizeTargetEntryPath(selection.targetEntryPath);
+        pendingTargetEntryPath = null;
+        ActivityTransitionExtras.clearTargetEntryPath(getIntent());
         loadTimeout.cancel();
         if (selection.endpoint != null) {
             localHubCoordinator.markEndpointOnline(selection.endpoint.id);
@@ -456,10 +489,14 @@ public class MainActivity extends BridgeActivity {
         boolean sameOrigin = selection.endpoint.origin.equals(gateOrigin);
         if (!sameOrigin) {
             flushCookies();
-            beginCrossOriginRecreate(null);
+            beginCrossOriginRecreate(null, safeTargetPath);
             return;
         }
-        beginSameOriginNavigation(profiles.activeEntryUrl());
+        pendingTargetEntryPath = safeTargetPath;
+        String entryUrl = safeTargetPath != null
+            ? DeviceTargetRoutePolicy.buildEntryUrl(selection.endpoint, safeTargetPath)
+            : profiles.activeEntryUrl();
+        beginSameOriginNavigation(entryUrl);
     }
 
     private void applyProvisionalActivation(DeviceConnectionController.ProvisionalEndpoint provisional) {
@@ -470,11 +507,13 @@ public class MainActivity extends BridgeActivity {
             || bridge.getWebView() == null) {
             return;
         }
+        pendingTargetEntryPath = null;
+        ActivityTransitionExtras.clearTargetEntryPath(getIntent());
         loadTimeout.cancel();
         boolean sameOrigin = provisional.origin.equals(gateOrigin);
         if (!sameOrigin) {
             flushCookies();
-            beginCrossOriginRecreate(provisional);
+            beginCrossOriginRecreate(provisional, null);
             return;
         }
         activeProvisionalAdd = provisional;
@@ -482,12 +521,22 @@ public class MainActivity extends BridgeActivity {
         beginSameOriginNavigation(provisional.entryUrl());
     }
 
-    private void beginCrossOriginRecreate(DeviceConnectionController.ProvisionalEndpoint provisional) {
+    private void beginCrossOriginRecreate(
+        DeviceConnectionController.ProvisionalEndpoint provisional,
+        String targetEntryPath
+    ) {
         boolean dark = isDarkAppearance(profiles.theme());
         coldSplash.showTransitionCurtain(this, dark, false, null);
         localHubCoordinator.dismiss(false);
         if (provisional != null) {
             ActivityTransitionExtras.writeProvisional(getIntent(), provisional);
+        } else {
+            ActivityTransitionExtras.clearProvisional(getIntent());
+        }
+        if (targetEntryPath != null) {
+            ActivityTransitionExtras.writeTargetEntryPath(getIntent(), targetEntryPath);
+        } else {
+            ActivityTransitionExtras.clearTargetEntryPath(getIntent());
         }
         ActivityTransitionExtras.markSkipStartupProbe(getIntent());
         ActivityTransitionExtras.markTransitionCurtain(getIntent());
@@ -509,6 +558,7 @@ public class MainActivity extends BridgeActivity {
                 startServer();
                 return;
             }
+            pendingTargetEntryPath = null;
             loadTimeout.start(entryUrl);
             WebView webView = bridge.getWebView();
             if (entryUrl.equals(webView.getUrl())) {
@@ -774,6 +824,11 @@ public class MainActivity extends BridgeActivity {
         }
 
         @Override
+        public void dispatchProjectSwitchResult(String detailJson) {
+            MainActivity.this.dispatchProjectSwitchResultToWebView(detailJson);
+        }
+
+        @Override
         public void onStartupProbeFailed(
             String deviceId,
             String deviceLabel,
@@ -835,6 +890,11 @@ public class MainActivity extends BridgeActivity {
         }
 
         @Override
+        public DeviceConnectionController connectionController() {
+            return connectionController;
+        }
+
+        @Override
         public DeviceIdentityStore ensureDeviceIdentityStore() {
             return MainActivity.this.ensureDeviceIdentityStore();
         }
@@ -888,7 +948,9 @@ public class MainActivity extends BridgeActivity {
                 }
                 boolean wasProvisional = activeProvisionalAdd != null;
                 activeProvisionalAdd = null;
+                pendingTargetEntryPath = null;
                 ActivityTransitionExtras.clearProvisional(getIntent());
+                ActivityTransitionExtras.clearTargetEntryPath(getIntent());
                 boolean originMatchesActive = profiles.hasActiveEndpoint()
                     && gateOrigin != null
                     && gateOrigin.equals(profiles.activeOrigin());
@@ -903,7 +965,9 @@ public class MainActivity extends BridgeActivity {
                     return;
                 }
                 activeProvisionalAdd = null;
+                pendingTargetEntryPath = null;
                 ActivityTransitionExtras.clearProvisional(getIntent());
+                ActivityTransitionExtras.clearTargetEntryPath(getIntent());
                 sessionLoaded = false;
                 localHubCoordinator.openConnectionsWithNotice(deviceId, errorCode, message);
             });
@@ -964,7 +1028,9 @@ public class MainActivity extends BridgeActivity {
         @Override
         public void clearProvisionalAdd() {
             activeProvisionalAdd = null;
+            pendingTargetEntryPath = null;
             ActivityTransitionExtras.clearProvisional(getIntent());
+            ActivityTransitionExtras.clearTargetEntryPath(getIntent());
         }
 
         @Override

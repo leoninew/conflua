@@ -24,6 +24,13 @@ Desktop gives you two convenient entry points:
 - **One card per PC**: Adding both LAN and GATE addresses for the same computer automatically groups them under one device card with live online status.
 - **Pair once, switch freely**: Once two PCs have paired over either LAN or GATE, adding the other channel authenticates automatically using stored device credentials—no second 6-digit code needed ([LAN, GATE & Device Security](./networking-security.md)).
 
+### Cross-Device Project Shuttle
+
+When multiple PCs have cloned the same Git repository (matched by normalized remote URL regardless of SSH vs. HTTPS):
+
+- Once Conflua detects the same repository on **2 or more devices**, a compact shuttle button appears next to the **top-right search button in the chat panel** (hidden for single-device projects).
+- Open it to view every device holding that project along with live status (multiple checkouts on the same PC show their trailing directory path). Picking a device switches straight to the **same project** on that PC and restores its last active channel—no need to switch devices first and hunt for the project again.
+
 ![Desktop bottom-left device switcher showing LAN and GATE channels grouped under one remote PC](../../illustrations/desktop-multipc-switcher-en.png)
 
 ![Controlling a remote PC workspace with the highlighted remote device pill and Back to local PC menu item](../../illustrations/desktop-multipc-remote-en.png)

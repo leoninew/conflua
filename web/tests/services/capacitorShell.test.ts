@@ -3,22 +3,29 @@ import { computed } from "vue";
 
 import {
   ANDROID_CLIENT_PREFERENCES_CHANGED_EVENT,
+  ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT,
   canOpenAndroidLocalHub,
   canSyncAndroidDeviceEndpointState,
+  canUseAndroidDeviceProjects,
+  connectAndroidDeviceProject,
   getAndroidClientPreferences,
   getAndroidDeviceIdentity,
+  getAndroidDeviceProjectsIndex,
   getAndroidShellInfo,
   isAndroidShell,
   notifyAndroidAppReady,
   onAndroidClientPreferencesChanged,
+  onAndroidDeviceProjectSwitchResult,
   openAndroidClientSettings,
   openAndroidConnections,
   openAndroidConnectionsWithNotice,
   parseAndroidClientPreferencesChanged,
+  parseAndroidDeviceProjectSwitchResult,
   signAndroidDeviceAuthChallenge,
   signAndroidDevicePairingProof,
   syncAndroidClientPreferences,
   syncAndroidDeviceEndpointState,
+  syncAndroidDeviceProjects,
 } from "@/services/capacitorShell";
 
 describe("Android shell bridge", () => {
@@ -393,5 +400,151 @@ describe("Android shell bridge", () => {
       },
     });
     expect(getAndroidDeviceIdentity()).toBeNull();
+  });
+
+  it("handles Android device project index bridge and degrades gracefully on older shells", () => {
+    // Older Android shell without the 3 new project shuttle methods
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ apiVersion: 6, platform: "android", devices: [] }),
+      },
+    });
+    expect(canUseAndroidDeviceProjects()).toBe(false);
+    expect(
+      syncAndroidDeviceProjects("dev-1", [
+        {
+          id: "r1",
+          name: "Conflua",
+          workspacePath: "/work/conflua",
+          repositoryKey: "github.com/preflite/conflua",
+        },
+      ]),
+    ).toEqual({ ok: false, error: "unavailable" });
+    expect(getAndroidDeviceProjectsIndex()).toBeNull();
+    expect(connectAndroidDeviceProject("dev-2", "r2", "github.com/preflite/conflua")).toEqual({
+      ok: false,
+      error: "unavailable",
+    });
+
+    const syncDeviceProjects = vi.fn(() => JSON.stringify({ ok: true }));
+    const getDeviceProjectsIndex = vi.fn(() =>
+      JSON.stringify({
+        ok: true,
+        devices: [
+          {
+            deviceId: "dev-1",
+            serverDeviceId: "pc-1",
+            label: "Home PC",
+            isActive: true,
+            projects: [
+              {
+                id: "r1",
+                name: "Conflua",
+                workspacePath: "D:/work/conflua",
+                repositoryKey: "github.com/preflite/conflua",
+              },
+              { id: "r-invalid", name: "NoRepo", workspacePath: "D:/tmp", repositoryKey: "" },
+            ],
+          },
+        ],
+      }),
+    );
+    const connectDeviceProject = vi.fn(() =>
+      JSON.stringify({ ok: true, pending: true, requestId: "device-req-1" }),
+    );
+    const listeners = new Map<string, Set<(event: Event) => void>>();
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ apiVersion: 6, platform: "android", devices: [] }),
+        syncDeviceProjects,
+        getDeviceProjectsIndex,
+        connectDeviceProject,
+      },
+      addEventListener: (type: string, fn: (event: Event) => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: (event: Event) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    });
+
+    expect(canUseAndroidDeviceProjects()).toBe(true);
+    expect(
+      syncAndroidDeviceProjects("dev-1", [
+        {
+          id: "r1",
+          name: "Conflua",
+          workspacePath: "D:/work/conflua",
+          repositoryKey: "github.com/preflite/conflua",
+        },
+        { id: "r-empty", name: "Local", workspacePath: "D:/local", repositoryKey: "  " },
+      ]),
+    ).toEqual({ ok: true });
+    expect(syncDeviceProjects).toHaveBeenCalledWith(
+      "dev-1",
+      JSON.stringify([
+        {
+          id: "r1",
+          name: "Conflua",
+          workspacePath: "D:/work/conflua",
+          repositoryKey: "github.com/preflite/conflua",
+        },
+      ]),
+    );
+
+    expect(getAndroidDeviceProjectsIndex()).toEqual({
+      ok: true,
+      devices: [
+        {
+          deviceId: "dev-1",
+          serverDeviceId: "pc-1",
+          label: "Home PC",
+          isActive: true,
+          projects: [
+            {
+              id: "r1",
+              name: "Conflua",
+              workspacePath: "D:/work/conflua",
+              repositoryKey: "github.com/preflite/conflua",
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(connectAndroidDeviceProject("dev-2", "r2", "github.com/preflite/conflua")).toEqual({
+      ok: true,
+      pending: true,
+      requestId: "device-req-1",
+    });
+    expect(connectDeviceProject).toHaveBeenCalledWith("dev-2", "r2", "github.com/preflite/conflua");
+
+    const events: unknown[] = [];
+    const off = onAndroidDeviceProjectSwitchResult((detail) => events.push(detail));
+    for (const fn of listeners.get(ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT) ?? []) {
+      fn({
+        detail: {
+          requestId: "device-req-1",
+          ok: false,
+          deviceId: "dev-2",
+          error: "device_offline",
+          message: "Offline",
+        },
+      } as CustomEvent);
+    }
+    expect(events).toEqual([
+      {
+        requestId: "device-req-1",
+        ok: false,
+        deviceId: "dev-2",
+        error: "device_offline",
+        message: "Offline",
+      },
+    ]);
+    expect(parseAndroidDeviceProjectSwitchResult(null)).toBeNull();
+    off();
+    expect(listeners.get(ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT)?.size).toBe(0);
   });
 });

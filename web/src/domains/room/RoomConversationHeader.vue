@@ -17,6 +17,11 @@
         v-if="activeMainTab === 'chat' || activeMainTab === 'tasks'"
         class="conversation-title-actions"
       >
+        <ProjectDeviceShuttle
+          v-if="!mobile"
+          variant="desktop"
+          :compact="activeMainTab === 'chat' && searchExpanded"
+        />
         <button
           v-if="activeMainTab === 'chat' && !searchExpanded"
           type="button"
@@ -147,6 +152,7 @@
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
+  import ProjectDeviceShuttle from "@/domains/remote/ProjectDeviceShuttle.vue";
   import type { RoomMainTab } from "@/domains/room/useRoomPanel";
 
   const props = defineProps<{

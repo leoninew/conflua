@@ -9,13 +9,14 @@ from conflua.application.dto.rooms import (
 )
 from conflua.application.persistence import (
     Repositories,
+    attach_repository_key,
     build_activity,
     build_metadata,
     enrich_messages,
     resolve_active_channel,
     resolve_channel,
 )
-from conflua.application.rooms.ports import RoomQueries
+from conflua.application.rooms.ports import RepositoryKeyResolver, RoomQueries
 from conflua.application.transactions import RepositoryScope
 from conflua.domain.rooms.errors import RoomInputError, RoomNotFoundError
 from conflua.domain.rooms.groups import validate_member_tree
@@ -37,17 +38,27 @@ def _validate_cursor_args(
 
 class RoomReader(RoomQueries):
     def __init__(
-        self, scope: RepositoryScope[Repositories], *, channel_id: str | None = None
+        self,
+        scope: RepositoryScope[Repositories],
+        *,
+        channel_id: str | None = None,
+        repository_resolver: RepositoryKeyResolver | None = None,
     ) -> None:
         self.scope = scope
         self.channel_id = channel_id
+        self._repository_resolver = repository_resolver
 
     def for_channel(self, channel_id: str) -> "RoomReader":
-        return RoomReader(self.scope, channel_id=channel_id)
+        return RoomReader(
+            self.scope,
+            channel_id=channel_id,
+            repository_resolver=self._repository_resolver,
+        )
 
     def rooms(self) -> list[Room]:
         with self.scope.read() as repos:
-            return repos.rooms.rooms()
+            rooms = repos.rooms.rooms()
+        return [attach_repository_key(room, self._repository_resolver) for room in rooms]
 
     def require_active_channel(self, room_id: str) -> None:
         with self.scope.read() as repos:
@@ -106,7 +117,12 @@ class RoomReader(RoomQueries):
 
     def metadata(self, room_id: str) -> RoomMetadata:
         with self.scope.read() as repos:
-            return build_metadata(repos, room_id, self.channel_id)
+            return build_metadata(
+                repos,
+                room_id,
+                self.channel_id,
+                repository_resolver=self._repository_resolver,
+            )
 
     def activity(self, room_id: str) -> RoomActivity:
         with self.scope.read() as repos:
@@ -134,7 +150,12 @@ class RoomReader(RoomQueries):
     ) -> RoomSnapshot:
         _validate_cursor_args(before_seq, after_seq, around_seq)
         with self.scope.read() as repos:
-            metadata = build_metadata(repos, room_id, self.channel_id)
+            metadata = build_metadata(
+                repos,
+                room_id,
+                self.channel_id,
+                repository_resolver=self._repository_resolver,
+            )
             page = self._page_in_scope(
                 repos,
                 room_id,

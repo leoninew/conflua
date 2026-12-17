@@ -52,6 +52,7 @@ from conflua.application.persistence import (
     resolve_channel,
     session_joined_channels,
 )
+from conflua.application.rooms.ports import RepositoryKeyResolver
 from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError, RoomNotFoundError
 from conflua.domain.rooms.members import (
@@ -135,6 +136,7 @@ class MemberSessionService:
         allowed_models_provider: Callable[[AgentRuntime], Sequence[str]] | None = None,
         session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH,
         observation_checkpoint: timedelta = OBSERVATION_CHECKPOINT,
+        repository_resolver: RepositoryKeyResolver | None = None,
     ) -> None:
         self.scope = scope
         self.guard = guard
@@ -145,6 +147,7 @@ class MemberSessionService:
         self.allowed_models_provider = allowed_models_provider
         self._session_name_max_length = session_name_max_length
         self._observation_checkpoint = observation_checkpoint
+        self._repository_resolver = repository_resolver
 
     @staticmethod
     def _metadata[T](read: Callable[[], T]) -> T:
@@ -538,7 +541,12 @@ class MemberSessionService:
                     )
                     return ChangedMember(
                         **refreshed.model_dump(),
-                        metadata=build_metadata(repos, resolved_room_id, resolved_channel_id),
+                        metadata=build_metadata(
+                            repos,
+                            resolved_room_id,
+                            resolved_channel_id,
+                            repository_resolver=self._repository_resolver,
+                        ),
                     )
             except MemberResumeConflictError:
                 raise
@@ -601,7 +609,12 @@ class MemberSessionService:
                 refreshed = next((item for item in members if item.id == member_id), member)
                 return ChangedMember(
                     **refreshed.model_dump(),
-                    metadata=build_metadata(repos, resolved_room_id, resolved_channel_id),
+                    metadata=build_metadata(
+                        repos,
+                        resolved_room_id,
+                        resolved_channel_id,
+                        repository_resolver=self._repository_resolver,
+                    ),
                 )
 
     def _model_target(

@@ -171,6 +171,7 @@ export function useDesktopPeerModalsController() {
     pairing,
     pairingAutoStart,
     pairingNavigateOnSuccess,
+    pairingDestination,
     notifyPeersChanged,
     closeLocalAddresses,
     openPairing,
@@ -199,8 +200,13 @@ export function useDesktopPeerModalsController() {
   }
 
   function handlePairingSelected(target: RemotePeerTargetView | undefined): void {
+    const destination = target ? pairingDestination.value : undefined;
     if (!target || pairingNavigateOnSuccess.value) {
-      select(target);
+      if (destination) {
+        select(target, destination);
+      } else {
+        select(target);
+      }
       return;
     }
     closePairing();

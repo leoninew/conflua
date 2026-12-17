@@ -4,7 +4,7 @@ import asyncio
 import logging
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal, Protocol
@@ -115,6 +115,27 @@ class RemotePeerService:
         self._max_drafts = max_drafts
         self._monotonic = monotonic_fn
         self._drafts: dict[str, _PeerDraft] = {}
+        self._delete_listeners: list[Callable[[Sequence[str], str], None]] = []
+
+    def add_delete_listener(self, listener: Callable[[Sequence[str], str], None]) -> None:
+        if listener not in self._delete_listeners:
+            self._delete_listeners.append(listener)
+
+    def _notify_deleted(self, cleared_ids: Sequence[str], server_device_id: str = "") -> None:
+        if not cleared_ids:
+            return
+        for listener in tuple(self._delete_listeners):
+            listener(cleared_ids, server_device_id)
+
+    def list_raw_targets(self) -> list[RemotePeerTarget]:
+        return self._store.list_peers()
+
+    def local_server_device_id(self) -> str:
+        try:
+            identity = self._device_identity.get_or_create()
+        except OSError:
+            return ""
+        return identity.device_id or ""
 
     def list_targets(self) -> list[RemotePeerTargetView]:
         return [RemotePeerTargetView.from_target(peer) for peer in self._store.list_peers()]
@@ -270,6 +291,7 @@ class RemotePeerService:
         )
         for cleared_id in cleared_ids:
             self._client.clear(cleared_id)
+        self._notify_deleted(cleared_ids)
 
     async def prepare_target(
         self, request: CreatePeerRequest
@@ -464,11 +486,13 @@ class RemotePeerService:
             self._client.clear(target_id)
             return
         try:
+            target = await asyncio.to_thread(self._store.get_peer, target_id)
             cleared_ids = await asyncio.to_thread(self._store.delete_peer_scope, target_id, scope)
         except PeerNotFoundError as exc:
             raise PeerError(404, "peer_not_found") from exc
         for cleared_id in cleared_ids:
             self._client.clear(cleared_id)
+        self._notify_deleted(cleared_ids, target.server_device_id)
 
     def mark_revoked(self, target: RemotePeerTarget) -> RemotePeerTarget:
         return self._save_peer_access(

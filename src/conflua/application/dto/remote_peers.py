@@ -15,6 +15,7 @@ from conflua.application.dto.remote_access import (
 
 PeerStatus = Literal["unpaired", "authorized", "revoked"]
 AccessState = Literal["unpaired", "authorized", "revoked", "offline"]
+PeerLiveStatus = Literal["online", "offline", "unauthorized"]
 _AUTHORITY = re.compile(r"(?:\[[a-fA-F0-9:.]+\]|[^:@%\[\]]+)(?::[0-9]+)?")
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
@@ -159,6 +160,40 @@ class PeerGrant:
     server_device_id: str
     grant_id: str
     token: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class PeerProjectRoomView:
+    id: str
+    name: str
+    workspacePath: str
+    rawWorkspacePath: str
+    repositoryKey: str | None
+
+
+@dataclass(frozen=True)
+class LocalDeviceProjectsView:
+    serverDeviceId: str
+    label: str
+    rooms: list[PeerProjectRoomView]
+
+
+@dataclass(frozen=True)
+class PeerDeviceProjectsView:
+    deviceKey: str
+    serverDeviceId: str
+    label: str
+    liveStatus: PeerLiveStatus
+    preferredTargetId: str
+    targetIds: list[str]
+    rooms: list[PeerProjectRoomView]
+    syncedAt: str | None
+
+
+@dataclass(frozen=True)
+class PeerProjectsResponse:
+    localDevice: LocalDeviceProjectsView
+    peers: list[PeerDeviceProjectsView]
 
 
 def resolve_existing_device_label(

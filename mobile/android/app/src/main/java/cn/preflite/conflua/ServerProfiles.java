@@ -21,6 +21,7 @@ final class ServerProfiles {
 
     private final Store store;
     private final ClientPreferencesStore preferences;
+    private final DeviceProjectIndexStore projectIndex;
     private final Map<String, DeviceRecords.DeviceRecord> devices = new LinkedHashMap<>();
     private String activeDeviceId;
     private String activeEndpointId;
@@ -33,6 +34,7 @@ final class ServerProfiles {
     ServerProfiles(Store store) {
         this.store = store;
         this.preferences = new ClientPreferencesStore(store);
+        this.projectIndex = new DeviceProjectIndexStore(store);
         String storedBootstrap = DeviceRecords.normalizeBootstrapOrigin(
             store.getString(KEY_BOOTSTRAP_ORIGIN, null)
         );
@@ -78,6 +80,7 @@ final class ServerProfiles {
                 activeEndpointId = first.endpoints.get(0).id;
             }
         }
+        projectIndex.retainDevices(devices.keySet());
         persist();
     }
 
@@ -179,6 +182,7 @@ final class ServerProfiles {
             }
             devices.put(merged.id, merged);
             devices.remove(endpointOwner.id);
+            projectIndex.mergeDevices(merged.id, endpointOwner.id);
             if (endpointOwner.id.equals(activeDeviceId)) {
                 activeDeviceId = merged.id;
             }
@@ -351,6 +355,7 @@ final class ServerProfiles {
             return "cannot_remove_active";
         }
         devices.remove(deviceId);
+        projectIndex.removeDevice(deviceId);
         persist();
         return null;
     }
@@ -367,6 +372,7 @@ final class ServerProfiles {
         remaining.removeIf(endpoint -> endpoint.id.equals(endpointId));
         if (remaining.isEmpty()) {
             devices.remove(device.id);
+            projectIndex.removeDevice(device.id);
         } else {
             devices.put(device.id, new DeviceRecords.DeviceRecord(
                 device.id, device.serverDeviceId, device.label, device.labelCustomized, device.lastUsedAt, remaining
@@ -403,6 +409,9 @@ final class ServerProfiles {
             );
         }
         devices.put(merged.id, merged);
+        if (!merged.id.equals(incoming.id)) {
+            projectIndex.mergeDevices(merged.id, incoming.id);
+        }
         mergeMatchingDevices(merged);
     }
 
@@ -428,6 +437,7 @@ final class ServerProfiles {
             merged = DeviceRecords.withLabel(merged, label, custom);
             devices.put(merged.id, merged);
             devices.remove(other.id);
+            projectIndex.mergeDevices(merged.id, other.id);
             if (other.id.equals(activeDeviceId)) {
                 activeDeviceId = merged.id;
             }
@@ -435,6 +445,7 @@ final class ServerProfiles {
         }
         if (!canonicalId.equals(target.id)) {
             devices.remove(target.id);
+            projectIndex.mergeDevices(canonicalId, target.id);
             if (target.id.equals(activeDeviceId)) {
                 activeDeviceId = canonicalId;
             }
@@ -519,6 +530,64 @@ final class ServerProfiles {
         return true;
     }
 
+    synchronized String syncDeviceProjects(String deviceIdOrServerDeviceId, String projectsJson) {
+        List<DeviceProjectIndexStore.ProjectRecord> parsed =
+            DeviceProjectIndexStore.parseProjectsJson(projectsJson);
+        if (parsed == null) {
+            return "invalid_projects_json";
+        }
+        DeviceRecords.DeviceRecord target = resolveDeviceForProjectSync(deviceIdOrServerDeviceId);
+        if (target == null) {
+            return "not_found";
+        }
+        projectIndex.replaceDeviceProjects(target.id, parsed);
+        persist();
+        return null;
+    }
+
+    synchronized List<DeviceProjectIndexStore.ProjectRecord> getDeviceProjects(String deviceId) {
+        return projectIndex.getDeviceProjects(deviceId);
+    }
+
+    synchronized String buildDeviceProjectsIndexJson() {
+        StringBuilder json = new StringBuilder("{\"ok\":true,\"devices\":[");
+        int index = 0;
+        for (DeviceRecords.DeviceRecord device : devices.values()) {
+            if (index > 0) {
+                json.append(',');
+            }
+            index++;
+            json.append("{\"deviceId\":").append(SimpleJson.quote(device.id))
+                .append(",\"serverDeviceId\":").append(SimpleJson.quote(device.serverDeviceId))
+                .append(",\"label\":").append(SimpleJson.quote(device.label))
+                .append(",\"isActive\":").append(device.id.equals(activeDeviceId))
+                .append(",\"projects\":")
+                .append(DeviceProjectIndexStore.projectsToJson(projectIndex.getDeviceProjects(device.id)))
+                .append('}');
+        }
+        return json.append("]}").toString();
+    }
+
+    private DeviceRecords.DeviceRecord resolveDeviceForProjectSync(String deviceIdOrServerDeviceId) {
+        if (deviceIdOrServerDeviceId == null || deviceIdOrServerDeviceId.trim().isEmpty()) {
+            return activeDevice();
+        }
+        String trimmed = deviceIdOrServerDeviceId.trim();
+        DeviceRecords.DeviceRecord byId = getDevice(trimmed);
+        if (byId != null) {
+            return byId;
+        }
+        DeviceRecords.DeviceRecord byServerDeviceId = findDeviceByServerDeviceId(trimmed);
+        if (byServerDeviceId != null) {
+            return byServerDeviceId;
+        }
+        DeviceRecords.DeviceRecord active = activeDevice();
+        if (active != null && active.serverDeviceId.isEmpty()) {
+            return active;
+        }
+        return null;
+    }
+
     synchronized String buildShellInfoJson(String appVersion, String deviceLabel) {
         DeviceRecords.DeviceRecord device = activeDevice();
         DeviceRecords.EndpointRecord endpoint = activeEndpoint();
@@ -548,6 +617,7 @@ final class ServerProfiles {
         values.put(KEY_ACTIVE_ENDPOINT_ID, activeEndpointId == null ? "" : activeEndpointId);
         values.put(KEY_BOOTSTRAP_ORIGIN, bootstrapOrigin);
         preferences.writeTo(values);
+        projectIndex.writeTo(values);
         store.save(values, LegacyGatewayMigrator.LEGACY_KEYS);
     }
 

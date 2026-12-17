@@ -14,11 +14,13 @@ from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import (
     Repositories,
+    attach_repository_key,
     build_metadata,
     load_room_state,
     resolve_active_channel,
     save_room_state,
 )
+from conflua.application.rooms.ports import RepositoryKeyResolver
 from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.identifiers import new_tsid
 from conflua.domain.rooms.errors import RoomConflictError
@@ -35,13 +37,20 @@ class RoomService:
         guard: OperationGuard,
         *,
         channel_id: str | None = None,
+        repository_resolver: RepositoryKeyResolver | None = None,
     ) -> None:
         self.scope = scope
         self.guard = guard
         self.channel_id = channel_id
+        self._repository_resolver = repository_resolver
 
     def create_room(self, request: CreateRoom) -> Room:
         workspace_path = normalize_workspace_path(request.workspace_path)
+        repository_key = (
+            self._repository_resolver.resolve(workspace_path)
+            if self._repository_resolver is not None
+            else None
+        )
         with self.scope.write() as repos:
             existing_paths = [
                 *repos.rooms.workspace_paths(),
@@ -54,6 +63,7 @@ class RoomService:
                 workspace_path=workspace_path,
                 raw_workspace_path=request.workspace_path,
                 description="",
+                repository_key=repository_key,
             )
             state = new_room_state(
                 room,
@@ -155,7 +165,12 @@ class RoomService:
             return ClearedRoom(
                 removed_messages=removed_messages,
                 removed_members=removed_members,
-                metadata=build_metadata(repos, room_id, state.channel_id),
+                metadata=build_metadata(
+                    repos,
+                    room_id,
+                    state.channel_id,
+                    repository_resolver=self._repository_resolver,
+                ),
             )
 
     def update_room(self, room_id: str, request: UpdateRoom) -> Room:
@@ -173,4 +188,5 @@ class RoomService:
                 state.room.workspace_path = workspace_path
             state.room.name = request.name
             save_room_state(repos, state, original)
-            return state.room.model_copy(deep=True)
+            updated = state.room.model_copy(deep=True)
+        return attach_repository_key(updated, self._repository_resolver)

@@ -74,6 +74,17 @@ export default {
     codeHint: "在 {name} 上打开「设置 → 连接」，核对下方确认码并批准请求。",
     needsPairing: "重新配对后即可继续在 {name} 上工作。",
   },
+  shuttle: {
+    title: "同项目设备",
+    buttonLabel: "跨设备",
+    buttonAria: "在其他设备上打开同一项目（共 {count} 台设备）",
+    menuAria: "同项目设备列表",
+    current: "当前",
+    unauthorized: "需配对",
+    fallbackToast: "目标设备未找到对应项目，已切换至默认项目。",
+    permissionDenied: "需要局域网权限才能连接 {name}。",
+    sslError: "无法验证 {name} 的安全证书。",
+  },
   remoteAccess: {
     authTitle: "授权管理",
     refreshAdapters: "刷新网卡",

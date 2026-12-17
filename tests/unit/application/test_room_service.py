@@ -326,3 +326,27 @@ def test_room_clear_checks_room_existence_before_contacting_codex(
 
     driver.list_sessions.assert_not_called()
     room_scope.write.assert_not_called()
+
+
+def test_room_service_create_and_update_inject_repository_key(
+    room_state: RoomState,
+    room_scope: MagicMock,
+    repositories: Mock,
+    operation_guard: MagicMock,
+) -> None:
+    resolver = Mock()
+    resolver.resolve.side_effect = lambda path: (
+        "github.com/preflite/conflua" if path == "D:/Work/conflua" else "github.com/preflite/other"
+    )
+    service = RoomService(room_scope, operation_guard, repository_resolver=resolver)
+
+    created = service.create_room(CreateRoom(name="Conflua", workspace_path="D:/Work/conflua"))
+    assert created.repository_key == "github.com/preflite/conflua"
+    assert created.model_dump(by_alias=True)["repositoryKey"] == "github.com/preflite/conflua"
+
+    updated = service.update_room(
+        room_state.room.id,
+        UpdateRoom(name="Other", workspace_path="D:/Work/other"),
+    )
+    assert updated.repository_key == "github.com/preflite/other"
+    assert updated.model_dump(by_alias=True)["repositoryKey"] == "github.com/preflite/other"

@@ -102,11 +102,26 @@ final class DeviceRecords {
         final DeviceRecord device;
         final EndpointRecord endpoint;
         final boolean originChanged;
+        final String targetEntryPath;
 
         DeviceSelection(DeviceRecord device, EndpointRecord endpoint, boolean originChanged) {
+            this(device, endpoint, originChanged, null);
+        }
+
+        DeviceSelection(
+            DeviceRecord device,
+            EndpointRecord endpoint,
+            boolean originChanged,
+            String targetEntryPath
+        ) {
             this.device = device;
             this.endpoint = endpoint;
             this.originChanged = originChanged;
+            this.targetEntryPath = targetEntryPath;
+        }
+
+        DeviceSelection withTargetEntryPath(String targetEntryPath) {
+            return new DeviceSelection(device, endpoint, originChanged, targetEntryPath);
         }
     }
 

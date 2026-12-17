@@ -7,6 +7,7 @@ final class ActivityTransitionExtras {
     static final String EXTRA_SKIP_STARTUP_PROBE = "cn.preflite.conflua.EXTRA_SKIP_STARTUP_PROBE";
     static final String EXTRA_TRANSITION_CURTAIN = "cn.preflite.conflua.EXTRA_TRANSITION_CURTAIN";
     static final String EXTRA_INITIAL_VIEW = "cn.preflite.conflua.EXTRA_INITIAL_VIEW";
+    static final String EXTRA_TARGET_ENTRY_PATH = "cn.preflite.conflua.EXTRA_TARGET_ENTRY_PATH";
     static final String EXTRA_PROVISIONAL_MODE = "cn.preflite.conflua.EXTRA_PROVISIONAL_MODE";
     static final String EXTRA_PROVISIONAL_ORIGIN = "cn.preflite.conflua.EXTRA_PROVISIONAL_ORIGIN";
     static final String EXTRA_PROVISIONAL_SERVER_DEVICE_ID =
@@ -127,5 +128,32 @@ final class ActivityTransitionExtras {
 
     static String parseInitialView(String rawView) {
         return LocalHubPage.normalizeView(rawView);
+    }
+
+    static void writeTargetEntryPath(Intent intent, String targetPath) {
+        if (intent == null) {
+            return;
+        }
+        String safePath = DeviceTargetRoutePolicy.sanitizeTargetEntryPath(targetPath);
+        if (safePath != null) {
+            intent.putExtra(EXTRA_TARGET_ENTRY_PATH, safePath);
+        } else {
+            intent.removeExtra(EXTRA_TARGET_ENTRY_PATH);
+        }
+    }
+
+    static void clearTargetEntryPath(Intent intent) {
+        if (intent != null) {
+            intent.removeExtra(EXTRA_TARGET_ENTRY_PATH);
+        }
+    }
+
+    static String consumeTargetEntryPath(Intent intent) {
+        if (intent == null || !intent.hasExtra(EXTRA_TARGET_ENTRY_PATH)) {
+            return null;
+        }
+        String raw = intent.getStringExtra(EXTRA_TARGET_ENTRY_PATH);
+        intent.removeExtra(EXTRA_TARGET_ENTRY_PATH);
+        return DeviceTargetRoutePolicy.sanitizeTargetEntryPath(raw);
     }
 }

@@ -16,7 +16,7 @@ from conflua.application.dto.rooms import (
 )
 from conflua.application.members.ports import GroupRepository, MemberRepository
 from conflua.application.messages.ports import MessageRepository
-from conflua.application.rooms.ports import EventRepository, RoomRepository
+from conflua.application.rooms.ports import EventRepository, RepositoryKeyResolver, RoomRepository
 from conflua.application.tasks.ports import TaskRepository
 from conflua.domain.rooms.channels import require_active_channel
 from conflua.domain.rooms.models import Channel, Member, Message, Room, RoomChangeKind, RoomState
@@ -177,10 +177,26 @@ def build_activity(repos: Repositories, room_id: str, channel_id: str) -> RoomAc
     )
 
 
+def attach_repository_key(
+    room: Room, repository_resolver: RepositoryKeyResolver | None = None
+) -> Room:
+    if repository_resolver is None:
+        return room
+    repository_key = repository_resolver.resolve(room.workspace_path)
+    if room.repository_key == repository_key:
+        return room
+    return room.model_copy(update={"repository_key": repository_key})
+
+
 def build_metadata(
-    repos: Repositories, room_id: str, channel_id: str | None = None
+    repos: Repositories,
+    room_id: str,
+    channel_id: str | None = None,
+    *,
+    repository_resolver: RepositoryKeyResolver | None = None,
 ) -> RoomMetadata:
     state = load_room_state(repos, room_id, channel_id)
+    room = attach_repository_key(state.room, repository_resolver)
     activity = build_activity(repos, room_id, state.channel_id)
     groups = [
         MemberGroupNode.model_validate(group)
@@ -203,7 +219,7 @@ def build_metadata(
         for session in state.sessions
     ]
     return RoomMetadata(
-        room=state.room,
+        room=room,
         groups=groups,
         members=state.members,
         sessions=sessions,

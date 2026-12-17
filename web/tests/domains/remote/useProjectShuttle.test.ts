@@ -1,0 +1,539 @@
+import { createPinia, setActivePinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRenderer, h, ref } from "vue";
+import { createMemoryHistory, createRouter, type Router } from "vue-router";
+
+import {
+  provideDesktopPeerSwitcher,
+  type DesktopPeerSwitcherState,
+} from "@/domains/remote/desktopPeerSwitcher";
+import {
+  provideProjectShuttle,
+  useProjectShuttle,
+  type ProjectShuttleState,
+} from "@/domains/remote/useProjectShuttle";
+import { createAppI18n } from "@/i18n";
+import { ApiClientError } from "@/services/api";
+import { ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT } from "@/services/capacitorShell";
+import {
+  enableRemoteMode,
+  markAuthorized,
+  rememberInstance,
+  resetRemoteContextForTest,
+} from "@/services/remoteContext";
+import { useRoomsStore } from "@/stores/rooms";
+import { useToastsStore } from "@/stores/toasts";
+import { desktopPeer } from "../../fixtures/desktopPeer";
+
+const listPeerDirectoryMock = vi.fn();
+const fetchPeerProjectsIndexMock = vi.fn();
+const checkPeerAccessMock = vi.fn();
+const fetchRoomsForGateDeviceMock = vi.fn();
+const checkGateAccessMock = vi.fn();
+
+vi.mock("@/services/remotePeersApi", async () => {
+  const actual = await vi.importActual<Record<string, unknown>>("@/services/remotePeersApi");
+  return {
+    ...actual,
+    listPeerDirectory: (...args: unknown[]) => listPeerDirectoryMock(...args),
+    fetchPeerProjectsIndex: (...args: unknown[]) => fetchPeerProjectsIndexMock(...args),
+    checkPeerAccess: (...args: unknown[]) => checkPeerAccessMock(...args),
+  };
+});
+
+vi.mock("@/services/roomApi", async () => {
+  const actual = await vi.importActual<Record<string, unknown>>("@/services/roomApi");
+  return {
+    ...actual,
+    fetchRoomsForGateDevice: (...args: unknown[]) => fetchRoomsForGateDeviceMock(...args),
+  };
+});
+
+vi.mock("@/services/pairingApi", async () => {
+  const actual = await vi.importActual<Record<string, unknown>>("@/services/pairingApi");
+  return {
+    ...actual,
+    checkGateAccess: (...args: unknown[]) => checkGateAccessMock(...args),
+  };
+});
+
+const noopNode = () => ({});
+const { createApp } = createRenderer({
+  patchProp: () => {},
+  insert: () => {},
+  remove: () => {},
+  createElement: noopNode,
+  createText: noopNode,
+  createComment: noopNode,
+  setText: () => {},
+  setElementText: () => {},
+  parentNode: () => null,
+  nextSibling: () => null,
+});
+
+function memoryStorage(): Storage {
+  const values = new Map<string, string>();
+  return {
+    get length() {
+      return values.size;
+    },
+    key: (index) => [...values.keys()][index] ?? null,
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => void values.set(key, value),
+    removeItem: (key) => void values.delete(key),
+    clear: () => values.clear(),
+  };
+}
+
+function flushPromises() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function createTestRouter(): Router {
+  const dummy = { render: () => null };
+  return createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/", name: "room", component: dummy },
+      { path: "/room/:roomId", name: "room-entry", component: dummy, props: true },
+      { path: "/channel/:channelId", name: "channel", component: dummy, props: true },
+      { path: "/remote/pair", name: "remote-pair", component: dummy },
+    ],
+  });
+}
+
+function mountShuttleHost(options: {
+  router: Router;
+  withDesktopSwitcher?: boolean;
+  switchTarget?: DesktopPeerSwitcherState["select"];
+}) {
+  let peerSwitcher: DesktopPeerSwitcherState | undefined;
+  let shuttle!: ProjectShuttleState;
+
+  const child = {
+    setup() {
+      shuttle = useProjectShuttle();
+      return () => null;
+    },
+  };
+  const app = createApp({
+    setup() {
+      if (options.withDesktopSwitcher) {
+        peerSwitcher = provideDesktopPeerSwitcher(
+          ref(true),
+          ref(true),
+          options.switchTarget ?? vi.fn(),
+        );
+      }
+      provideProjectShuttle({
+        canRunWorkspaceSession: ref(true),
+        peerSwitcher,
+      });
+      return () => h(child);
+    },
+  });
+  app.use(createAppI18n("en"));
+  app.use(options.router);
+  app.mount({});
+  return {
+    get peerSwitcher() {
+      return peerSwitcher!;
+    },
+    get shuttle() {
+      return shuttle;
+    },
+    unmount: () => app.unmount(),
+  };
+}
+
+describe("useProjectShuttle", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    resetRemoteContextForTest();
+    listPeerDirectoryMock.mockReset();
+    fetchPeerProjectsIndexMock.mockReset();
+    checkPeerAccessMock.mockReset();
+    fetchRoomsForGateDeviceMock.mockReset();
+    checkGateAccessMock.mockReset();
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: memoryStorage(),
+      location: { pathname: "/", search: "", origin: "https://gate.example.com" },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+  });
+
+  afterEach(() => {
+    resetRemoteContextForTest();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("handles desktop authorized switch, pairing redirect with destination, offline toast, and same-device copy switch", async () => {
+    const peerMac = desktopPeer({
+      targetId: "peer-mac-1",
+      label: "MacBook Pro",
+      serverDeviceId: "dev-mac",
+      status: "authorized",
+    });
+    const peerLinux = desktopPeer({
+      targetId: "peer-linux-1",
+      label: "Linux Box",
+      serverDeviceId: "dev-linux",
+      status: "unpaired",
+      hasGrant: false,
+    });
+    listPeerDirectoryMock.mockResolvedValue({
+      targets: [peerMac, peerLinux],
+      localLabel: "HOME-PC",
+    });
+    fetchPeerProjectsIndexMock.mockResolvedValue({
+      localDevice: {
+        serverDeviceId: "dev-local",
+        label: "HOME-PC",
+        rooms: [
+          {
+            id: "r-local-1",
+            name: "Conflua",
+            workspacePath: "D:/work/conflua",
+            rawWorkspacePath: "D:\\work\\conflua",
+            repositoryKey: "github.com/preflite/conflua",
+          },
+          {
+            id: "r-local-2",
+            name: "Conflua Alt",
+            workspacePath: "D:/work/conflua-alt",
+            rawWorkspacePath: "D:\\work\\conflua-alt",
+            repositoryKey: "github.com/preflite/conflua",
+          },
+        ],
+      },
+      peers: [
+        {
+          deviceKey: "device:dev-mac",
+          serverDeviceId: "dev-mac",
+          label: "MacBook Pro",
+          liveStatus: "online",
+          preferredTargetId: "peer-mac-1",
+          targetIds: ["peer-mac-1"],
+          rooms: [
+            {
+              id: "r-mac-1",
+              name: "Conflua",
+              workspacePath: "/Users/me/conflua",
+              rawWorkspacePath: "/Users/me/conflua",
+              repositoryKey: "github.com/preflite/conflua",
+            },
+          ],
+          syncedAt: "2026-12-17T01:00:00Z",
+        },
+        {
+          deviceKey: "device:dev-linux",
+          serverDeviceId: "dev-linux",
+          label: "Linux Box",
+          liveStatus: "unauthorized",
+          preferredTargetId: "peer-linux-1",
+          targetIds: ["peer-linux-1"],
+          rooms: [
+            {
+              id: "r-linux-1",
+              name: "Conflua",
+              workspacePath: "/srv/conflua",
+              rawWorkspacePath: "/srv/conflua",
+              repositoryKey: "github.com/preflite/conflua",
+            },
+          ],
+          syncedAt: "2026-12-17T01:00:00Z",
+        },
+      ],
+    });
+
+    const router = createTestRouter();
+    await router.push({ name: "room-entry", params: { roomId: "r-local-1" } });
+    await router.isReady();
+    const pushSpy = vi.spyOn(router, "push");
+
+    const roomsStore = useRoomsStore();
+    roomsStore.rooms = [
+      {
+        id: "r-local-1",
+        name: "Conflua",
+        workspacePath: "D:/work/conflua",
+        rawWorkspacePath: "D:\\work\\conflua",
+        description: "",
+        repositoryKey: "github.com/preflite/conflua",
+      },
+      {
+        id: "r-local-2",
+        name: "Conflua Alt",
+        workspacePath: "D:/work/conflua-alt",
+        rawWorkspacePath: "D:\\work\\conflua-alt",
+        description: "",
+        repositoryKey: "github.com/preflite/conflua",
+      },
+    ];
+    roomsStore.recentRoomId = "r-local-1";
+
+    const switchTarget = vi.fn();
+    const host = mountShuttleHost({ router, withDesktopSwitcher: true, switchTarget });
+    await flushPromises();
+
+    expect(host.shuttle.mode.value).toBe("desktop");
+    expect(host.shuttle.visible.value).toBe(true);
+    expect(host.shuttle.deviceCount.value).toBe(3);
+
+    // 1. Same device, second local checkout navigates directly via router
+    const localEntry = host.shuttle.entries.value.find((e) => e.key === "local")!;
+    expect(await host.shuttle.shuttleTo(localEntry, localEntry.rooms[1])).toBe(true);
+    expect(pushSpy).toHaveBeenCalledWith({
+      name: "room-entry",
+      params: { roomId: "r-local-2" },
+    });
+
+    // 2. Authorized peer switches with destination
+    const macEntry = host.shuttle.entries.value.find((e) => e.key === "device:dev-mac")!;
+    checkPeerAccessMock.mockResolvedValueOnce({ state: "authorized", target: peerMac });
+    expect(await host.shuttle.shuttleTo(macEntry, macEntry.rooms[0])).toBe(true);
+    expect(switchTarget).toHaveBeenCalledWith(peerMac, {
+      roomId: "r-mac-1",
+      repositoryKey: "github.com/preflite/conflua",
+    });
+
+    // 3. Unpaired peer opens pairing modal with destination preserved
+    const linuxEntry = host.shuttle.entries.value.find((e) => e.key === "device:dev-linux")!;
+    checkPeerAccessMock.mockResolvedValueOnce({ state: "unpaired", target: peerLinux });
+    expect(await host.shuttle.shuttleTo(linuxEntry, linuxEntry.rooms[0])).toBe(true);
+    expect(host.peerSwitcher.pairing.value).toEqual(peerLinux);
+    expect(host.peerSwitcher.pairingDestination.value).toEqual({
+      roomId: "r-linux-1",
+      repositoryKey: "github.com/preflite/conflua",
+    });
+
+    // 4. Offline peer shows unreachable toast and stays on current page
+    const toasts = useToastsStore();
+    checkPeerAccessMock.mockResolvedValueOnce({ state: "offline", target: peerMac });
+    expect(await host.shuttle.shuttleTo(macEntry, macEntry.rooms[0])).toBe(false);
+    expect(toasts.items.at(-1)).toMatchObject({
+      tone: "error",
+      message: { key: "remote.unreachableToast", params: { device: "MacBook Pro" } },
+    });
+
+    host.unmount();
+  });
+
+  it("syncs Android projects, calls connectDeviceProject, and handles failure events", async () => {
+    const listeners = new Map<string, Set<(event: Event) => void>>();
+    const syncDeviceProjects = vi.fn(() => JSON.stringify({ ok: true }));
+    const connectDeviceProject = vi.fn(() =>
+      JSON.stringify({ ok: true, pending: true, requestId: "req-and-1" }),
+    );
+    const getDeviceProjectsIndex = vi.fn(() =>
+      JSON.stringify({
+        ok: true,
+        devices: [
+          {
+            deviceId: "and-1",
+            serverDeviceId: "pc-1",
+            label: "Home PC",
+            isActive: true,
+            projects: [
+              {
+                id: "r-1",
+                name: "Conflua",
+                workspacePath: "D:/work/conflua",
+                repositoryKey: "github.com/preflite/conflua",
+              },
+            ],
+          },
+          {
+            deviceId: "and-2",
+            serverDeviceId: "pc-2",
+            label: "Office Mac",
+            isActive: false,
+            projects: [
+              {
+                id: "r-2",
+                name: "Conflua",
+                workspacePath: "/Users/me/conflua",
+                repositoryKey: "github.com/preflite/conflua",
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    vi.stubGlobal("window", {
+      localStorage: memoryStorage(),
+      sessionStorage: memoryStorage(),
+      location: { pathname: "/room/r-1", search: "", origin: "https://gate.example.com" },
+      __confluaAndroidShell: {
+        getShellInfo: () =>
+          JSON.stringify({
+            apiVersion: 6,
+            platform: "android",
+            appVersion: "1.5.0",
+            deviceLabel: "Pixel",
+            activeDeviceId: "and-1",
+            activeEndpointId: "ep-1",
+            devices: [],
+            deviceCount: 2,
+            canScanQr: false,
+          }),
+        syncDeviceProjects,
+        getDeviceProjectsIndex,
+        connectDeviceProject,
+      },
+      addEventListener: (type: string, fn: (event: Event) => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: (event: Event) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    });
+
+    const router = createTestRouter();
+    await router.push({ name: "room-entry", params: { roomId: "r-1" } });
+    await router.isReady();
+
+    const roomsStore = useRoomsStore();
+    roomsStore.rooms = [
+      {
+        id: "r-1",
+        name: "Conflua",
+        workspacePath: "D:/work/conflua",
+        rawWorkspacePath: "D:\\work\\conflua",
+        description: "",
+        repositoryKey: "github.com/preflite/conflua",
+      },
+    ];
+    roomsStore.recentRoomId = "r-1";
+
+    const host = mountShuttleHost({ router });
+    await flushPromises();
+
+    expect(host.shuttle.mode.value).toBe("android");
+    expect(syncDeviceProjects).toHaveBeenCalledTimes(1);
+    expect(host.shuttle.visible.value).toBe(true);
+
+    const targetEntry = host.shuttle.entries.value.find((e) => e.key === "android:and-2")!;
+    expect(await host.shuttle.shuttleTo(targetEntry, targetEntry.rooms[0])).toBe(true);
+    expect(connectDeviceProject).toHaveBeenCalledWith(
+      "and-2",
+      "r-2",
+      "github.com/preflite/conflua",
+    );
+    expect(host.shuttle.switchingKey.value).toBe("android:and-2");
+
+    // Simulate native failure event
+    for (const fn of listeners.get(ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT) ?? []) {
+      fn({
+        detail: {
+          requestId: "req-and-1",
+          ok: false,
+          deviceId: "and-2",
+          error: "device_offline",
+          message: "Offline",
+        },
+      } as CustomEvent);
+    }
+
+    const toasts = useToastsStore();
+    expect(host.shuttle.switchingKey.value).toBeNull();
+    expect(toasts.items.at(-1)).toMatchObject({
+      tone: "error",
+      message: { key: "remote.unreachableToast", params: { device: "Office Mac" } },
+    });
+
+    host.unmount();
+  });
+
+  it("queries sibling Gate devices and routes authorized or unpaired targets with ?repo=", async () => {
+    enableRemoteMode("pc-home-01");
+    markAuthorized("pc-home-01", "Home PC");
+    rememberInstance("pc-work-02", "Office Mac");
+    rememberInstance("pc-lab-03", "Lab PC");
+
+    fetchRoomsForGateDeviceMock.mockImplementation(async (deviceId: string) => {
+      if (deviceId === "pc-work-02") {
+        return [
+          {
+            id: "r-work-1",
+            name: "Conflua",
+            workspacePath: "/Users/me/conflua",
+            rawWorkspacePath: "/Users/me/conflua",
+            description: "",
+            repositoryKey: "github.com/preflite/conflua",
+          },
+        ];
+      }
+      throw new ApiClientError("Revoked", "http_error", { code: "grant_revoked", status: 401 });
+    });
+
+    const router = createTestRouter();
+    await router.push({
+      name: "room-entry",
+      params: { roomId: "r-home-1" },
+      query: { device: "pc-home-01" },
+    });
+    await router.isReady();
+    const pushSpy = vi.spyOn(router, "push");
+
+    const roomsStore = useRoomsStore();
+    roomsStore.rooms = [
+      {
+        id: "r-home-1",
+        name: "Conflua",
+        workspacePath: "D:/work/conflua",
+        rawWorkspacePath: "D:\\work\\conflua",
+        description: "",
+        repositoryKey: "github.com/preflite/conflua",
+      },
+    ];
+    roomsStore.recentRoomId = "r-home-1";
+
+    const host = mountShuttleHost({ router });
+    await flushPromises();
+
+    expect(host.shuttle.mode.value).toBe("gate");
+    expect(fetchRoomsForGateDeviceMock).toHaveBeenCalledWith("pc-work-02", expect.any(AbortSignal));
+    expect(host.shuttle.visible.value).toBe(true);
+
+    const workEntry = host.shuttle.entries.value.find((e) => e.key === "device:pc-work-02")!;
+    // Unpaired routes to /remote/pair with encoded redirect carrying ?repo=
+    checkGateAccessMock.mockResolvedValueOnce({ state: "unpaired", serverDeviceId: "pc-work-02" });
+    expect(await host.shuttle.shuttleTo(workEntry, workEntry.rooms[0])).toBe(true);
+    expect(pushSpy).toHaveBeenLastCalledWith({
+      name: "remote-pair",
+      query: {
+        device: "pc-work-02",
+        redirect: "/room/r-work-1?repo=github.com%2Fpreflite%2Fconflua",
+      },
+    });
+
+    // Return to workspace route and verify authorized direct shuttle
+    await router.push({
+      name: "room-entry",
+      params: { roomId: "r-home-1" },
+      query: { device: "pc-home-01" },
+    });
+    checkGateAccessMock.mockResolvedValueOnce({
+      state: "authorized",
+      serverDeviceId: "pc-work-02",
+    });
+    expect(await host.shuttle.shuttleTo(workEntry, workEntry.rooms[0])).toBe(true);
+    expect(pushSpy).toHaveBeenLastCalledWith({
+      name: "room-entry",
+      params: { roomId: "r-work-1" },
+      query: {
+        device: "pc-work-02",
+        repo: "github.com/preflite/conflua",
+      },
+    });
+
+    host.unmount();
+  });
+});

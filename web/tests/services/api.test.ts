@@ -9,11 +9,13 @@ import {
   activePeer,
   enableLanMode,
   enableRemoteMode,
+  markAuthorized,
   onRemoteRevoked,
   resetRemoteContextForTest,
   selectDesktopPeer,
+  useRemoteContext,
 } from "@/services/remoteContext";
-import { fetchSessionModels } from "@/services/roomApi";
+import { fetchRoomsForGateDevice, fetchSessionModels } from "@/services/roomApi";
 import { desktopPeer } from "../fixtures/desktopPeer";
 
 const adapterMock = vi.fn();
@@ -767,4 +769,42 @@ describe("apiClient", () => {
       unsubscribe();
     }
   });
+
+  it.each(["grant_revoked", "grant_missing"] as const)(
+    "sends explicit X-Conflua-Device on fetchRoomsForGateDevice and never revokes the active device on 401 %s",
+    async (code) => {
+      enableRemoteMode("pc-active-01");
+      markAuthorized("pc-active-01", "Active PC");
+      const remote = useRemoteContext();
+      const revoked = vi.fn();
+      const unsubscribe = onRemoteRevoked(revoked);
+
+      adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => {
+        const response = mockResponse(
+          { code, error: "Unauthorized for sibling device", requestId: `req_sibling_${code}` },
+          401,
+        );
+        response.config = config;
+        throw new axios.AxiosError("Unauthorized", undefined, config, undefined, response);
+      });
+
+      try {
+        await expect(fetchRoomsForGateDevice("pc-sibling-02")).rejects.toMatchObject({
+          kind: "http_error",
+          status: 401,
+          code,
+        });
+        const sentConfig = adapterMock.mock.calls[0][0] as InternalAxiosRequestConfig;
+        expect(sentConfig.url).toBe("/api/room");
+        expect(axios.AxiosHeaders.from(sentConfig.headers).get(DEVICE_HEADER)).toBe(
+          "pc-sibling-02",
+        );
+        expect(revoked).not.toHaveBeenCalled();
+        expect(remote.serverDeviceId.value).toBe("pc-active-01");
+        expect(remote.authState.value).toBe("authorized");
+      } finally {
+        unsubscribe();
+      }
+    },
+  );
 });

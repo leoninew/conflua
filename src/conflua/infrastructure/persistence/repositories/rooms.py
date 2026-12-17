@@ -41,7 +41,9 @@ class SQLAlchemyRoomRepository(SQLAlchemyRepository):
         return self.scalars(statement)
 
     def insert(self, room: Room) -> None:
-        self.add(RoomRecord(**room.model_dump(exclude={"archived_at"})), flush=True)
+        self.add(
+            RoomRecord(**room.model_dump(exclude={"archived_at", "repository_key"})), flush=True
+        )
 
     def update(self, room: Room) -> None:
         self.execute_synchronized(

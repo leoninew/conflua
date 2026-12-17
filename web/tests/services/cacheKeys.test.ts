@@ -122,6 +122,7 @@ describe("cacheKeys", () => {
     expect(remoteCacheKey("instances")).toBe("conflua:remote:instances");
     expect(remoteCacheKey("current-instance")).toBe("conflua:remote:current-instance");
     expect(remoteCacheKey("lan-label")).toBe("conflua:remote:lan-label");
+    expect(remoteCacheKey("project-index")).toBe("conflua:remote:project-index");
 
     expect(mobileSessionCacheKey("splash-shown")).toBe("conflua:mobile:splash-shown");
 

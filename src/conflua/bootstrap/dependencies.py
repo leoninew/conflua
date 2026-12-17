@@ -22,7 +22,10 @@ from conflua.infrastructure.agent_setup.runner import (
 )
 from conflua.infrastructure.claude.dependencies import create_claude_terminal_normalizer
 from conflua.infrastructure.codex.dependencies import CodexDriver, create_codex_terminal_bridge
-from conflua.infrastructure.git.dependencies import create_git_worktrees
+from conflua.infrastructure.git.dependencies import (
+    create_git_repository_resolver,
+    create_git_worktrees,
+)
 from conflua.infrastructure.images.dependencies import create_image_store
 from conflua.infrastructure.persistence.dependencies import (
     Database,
@@ -100,6 +103,7 @@ def create_http_dependencies(
     scope = create_repository_scope(database)
     git_timeout = config.git.worktree_timeout_seconds if config is not None else 30.0
     git = create_git_worktrees(timeout_seconds=git_timeout)
+    repository_resolver = create_git_repository_resolver()
     image_store = create_image_store(
         paths.rooms,
         max_bytes=config.limits.image_max_bytes if config is not None else None,
@@ -131,6 +135,7 @@ def create_http_dependencies(
         session_name_max_length=(
             config.session.name_max_length if config is not None else session_name_max_length
         ),
+        repository_resolver=repository_resolver,
         logging=(
             config.logging
             if config is not None

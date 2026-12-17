@@ -53,6 +53,7 @@ describe("cacheStorage", () => {
     const localSelectedRoom = appCacheKey("selected-room", { kind: "local" });
     const clientTheme = clientCacheKey("theme");
     const remoteInstances = remoteCacheKey("instances");
+    const projectIndexKey = remoteCacheKey("project-index");
 
     local.setItem(targetSelectedRoom, JSON.stringify("r1"));
     local.setItem(targetRoomOrder, JSON.stringify(["r1", "r2"]));
@@ -63,6 +64,13 @@ describe("cacheStorage", () => {
     local.setItem(localSelectedRoom, JSON.stringify("r-local"));
     local.setItem(clientTheme, JSON.stringify("dark"));
     local.setItem(remoteInstances, "[]");
+    local.setItem(
+      projectIndexKey,
+      JSON.stringify({
+        "pc-home-01": [{ id: "r1", name: "Conflua", workspacePath: "/a", repositoryKey: "g/r" }],
+        "pc-work-02": [{ id: "r2", name: "Conflua", workspacePath: "/b", repositoryKey: "g/r" }],
+      }),
+    );
 
     removeDeviceCacheStorage(targetScope);
 
@@ -78,6 +86,12 @@ describe("cacheStorage", () => {
     expect(local.getItem(localSelectedRoom)).toBe(JSON.stringify("r-local"));
     expect(local.getItem(clientTheme)).toBe(JSON.stringify("dark"));
     expect(local.getItem(remoteInstances)).toBe("[]");
+    expect(JSON.parse(local.getItem(projectIndexKey) ?? "{}")).toEqual({
+      "pc-work-02": [{ id: "r2", name: "Conflua", workspacePath: "/b", repositoryKey: "g/r" }],
+    });
+
+    removeDeviceCacheStorage(otherScope);
+    expect(local.getItem(projectIndexKey)).toBeNull();
   });
 
   it("removes all keys for a target desktop peer (with encoded ID) and ignores empty IDs", () => {

@@ -7,6 +7,7 @@ import re
 import secrets
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import httpx2 as httpx
 
@@ -19,12 +20,20 @@ from conflua.application.dto.remote_peers import (
     PeerError,
     PeerGrant,
     PeerPairingTicket,
+    PeerProjectRoomView,
     RemotePeerTarget,
 )
 from conflua.application.remote_access.ports import DeviceIdentityPort, DeviceIdentityStorePort
+from conflua.infrastructure.remote_access.peer_proxy import (
+    credential_cookie,
+    is_grant_error,
+    peer_url,
+)
 
 _SEGMENT = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 _TOKEN = re.compile(r"[a-zA-Z0-9_.~+/=-]{1,2048}")
+_ROOMS_RESPONSE_LIMIT = 2 * 1024 * 1024
+_ERROR_RESPONSE_LIMIT = 16384
 LAN_ACCESS_TIMEOUT_SECONDS = 3.0
 GATE_ACCESS_TIMEOUT_SECONDS = 8.0
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 15.0
@@ -277,6 +286,100 @@ class RemotePeerClient:
     async def check_access(self, target: RemotePeerTarget) -> tuple[AccessState, str]:
         state, server_device_id, _ = await self.probe_access(target)
         return state, server_device_id
+
+    async def fetch_rooms(
+        self, target: RemotePeerTarget, *, timeout_seconds: float | None = None
+    ) -> list[PeerProjectRoomView]:
+        cookie_header = credential_cookie(target)
+        url = peer_url(target, "room", b"")
+        headers = {
+            "Origin": target.base_url,
+            "Accept-Encoding": "identity",
+            "Cookie": cookie_header,
+        }
+        if target.mode == "gate":
+            headers["X-Conflua-Device"] = target.server_device_id
+        effective_timeout = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else (
+                LAN_ACCESS_TIMEOUT_SECONDS if target.mode == "lan" else GATE_ACCESS_TIMEOUT_SECONDS
+            )
+        )
+        try:
+            async with (
+                asyncio.timeout(effective_timeout),
+                httpx.AsyncClient(
+                    cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=())),
+                    transport=self._transport,
+                    follow_redirects=False,
+                    trust_env=False,
+                    timeout=effective_timeout,
+                ) as client,
+                client.stream("GET", url, headers=headers) as response,
+            ):
+                encoding = response.headers.get("Content-Encoding", "identity").lower()
+                if response.status_code == 401:
+                    if encoding not in {"identity", "gzip", "deflate"}:
+                        raise PeerError(502, "peer_request_rejected")
+                    error_body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(error_body) + len(chunk) > _ERROR_RESPONSE_LIMIT:
+                            raise PeerError(502, "peer_request_rejected")
+                        error_body.extend(chunk)
+                    if is_grant_error(error_body, "identity"):
+                        raise PeerError(401, "grant_revoked")
+                    raise PeerError(502, "peer_request_rejected")
+                if not response.is_success:
+                    raise PeerError(502, "peer_request_rejected")
+                if encoding != "identity":
+                    raise PeerError(502, "invalid_peer_response")
+                content = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(content) + len(chunk) > _ROOMS_RESPONSE_LIMIT:
+                        raise PeerError(502, "invalid_peer_response")
+                    content.extend(chunk)
+                payload = json.loads(content)
+                if not isinstance(payload, list):
+                    raise PeerError(502, "invalid_peer_response")
+                rooms: list[PeerProjectRoomView] = []
+                for item in payload:
+                    if not isinstance(item, dict):
+                        continue
+                    room_id = item.get("id")
+                    if not isinstance(room_id, str) or not room_id.strip():
+                        continue
+                    name = item.get("name")
+                    workspace_path = item.get("workspacePath")
+                    raw_workspace_path = item.get("rawWorkspacePath")
+                    raw_repo_key = item.get("repositoryKey")
+                    resolved_workspace = workspace_path if isinstance(workspace_path, str) else ""
+                    resolved_raw_workspace = (
+                        raw_workspace_path
+                        if isinstance(raw_workspace_path, str)
+                        else resolved_workspace
+                    )
+                    resolved_repo_key = (
+                        raw_repo_key.strip()
+                        if isinstance(raw_repo_key, str) and raw_repo_key.strip()
+                        else None
+                    )
+                    rooms.append(
+                        PeerProjectRoomView(
+                            id=room_id,
+                            name=name if isinstance(name, str) else "",
+                            workspacePath=resolved_workspace,
+                            rawWorkspacePath=resolved_raw_workspace,
+                            repositoryKey=resolved_repo_key,
+                        )
+                    )
+                return rooms
+        except PeerError:
+            raise
+        except (httpx.RequestError, TimeoutError):
+            raise PeerError(503, "peer_offline") from None
+        except (ValueError, RecursionError):
+            raise PeerError(502, "invalid_peer_response") from None
 
     async def create_pairing(
         self,

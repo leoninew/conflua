@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import socket
 from dataclasses import dataclass
 from typing import Literal
@@ -14,14 +15,21 @@ from conflua.application.dto.remote_peers import (
     CreatePeerRequest,
     PeerError,
     PeerPairingTicket,
+    PeerProjectsResponse,
     RemotePeerTargetView,
 )
-from conflua.interfaces.http.dependencies import RemotePeersDependency
+from conflua.application.rooms.queries import RoomReader
+from conflua.domain.rooms.models import Room
+from conflua.interfaces.http.dependencies import (
+    RemotePeerProjectsDependency,
+    RemotePeersDependency,
+)
 from conflua.interfaces.http.errors import error_json_response
 
 router = APIRouter(prefix="/local/remote-peers", tags=["local-remote-peers"])
 
 Peers = RemotePeersDependency
+PeerProjects = RemotePeerProjectsDependency
 
 
 def peer_error(request: Request, exc: PeerError) -> JSONResponse:
@@ -77,9 +85,34 @@ class PeerClaimResponse:
     target: RemotePeerTargetView
 
 
+async def _load_local_rooms(request: Request) -> list[Room]:
+    dependencies = getattr(request.app.state, "http_dependencies", None)
+    if dependencies is None:
+        return []
+    reader = RoomReader(
+        dependencies.scope,
+        repository_resolver=getattr(dependencies, "repository_resolver", None),
+    )
+    return await asyncio.to_thread(reader.rooms)
+
+
 @router.get("")
 def list_targets(peers: Peers) -> PeerDirectoryResponse:
     return PeerDirectoryResponse(peers.list_targets(), _local_hostname())
+
+
+@router.get("/projects")
+async def list_projects(
+    request: Request,
+    peer_projects: PeerProjects,
+    refresh: bool = False,
+) -> PeerProjectsResponse:
+    local_rooms = await _load_local_rooms(request)
+    return await peer_projects.list_projects(
+        local_label=_local_hostname(),
+        local_rooms=local_rooms,
+        refresh=refresh,
+    )
 
 
 @router.post("/prepare")

@@ -209,6 +209,7 @@ def test_guards_precede_routing_and_body_validation(
             ("POST", f"{ROOT}/one/pairing/two/claim"),
             ("POST", "/local/remote-proxy/one/api/app"),
             ("GET", ROOT),
+            ("GET", f"{ROOT}/projects"),
             ("GET", f"{ROOT}/one/access"),
             ("GET", f"{ROOT}/one/pairing/two"),
             ("GET", "/local/remote-proxy/one/api/app"),
@@ -567,3 +568,168 @@ def test_http_lan_ip_drift_reprepares_without_409_deadlock_and_returns_409_on_st
         remaining_ids = {t["targetId"] for t in remaining}
         assert remaining_ids == {pc1_lan["targetId"], pc2_gate["targetId"]}
         assert pc2_lan["targetId"] not in remaining_ids
+
+
+def test_http_local_remote_peers_projects_contract_and_secret_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from pydantic import SecretStr
+
+    from conflua.application.capabilities.ports import CapabilityDriver
+    from conflua.application.delivery.ports import DeliveryDriver
+    from conflua.application.dto.remote_peers import CreatePeerRequest
+    from conflua.application.members.sessions import SessionDriver
+    from conflua.bootstrap.http import build_app
+    from conflua.bootstrap.settings import DatabaseSettings, DataSettings
+
+    repo_dir = tmp_path / "workspace-conflua"
+    (repo_dir / ".git").mkdir(parents=True)
+    (repo_dir / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = git@github.com:Preflite/Conflua.git\n',
+        encoding="utf-8",
+    )
+    non_git_dir = tmp_path / "workspace-plain"
+    non_git_dir.mkdir()
+
+    secret_lan = "super-secret-lan-token"
+    secret_gate = "super-secret-gate-token"
+    remote_room_calls = 0
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        nonlocal remote_room_calls
+        if request.method == "GET" and request.url.path == "/api/room":
+            remote_room_calls += 1
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "remote-room-1",
+                        "name": "Conflua",
+                        "workspacePath": "/Users/me/conflua",
+                        "rawWorkspacePath": "/Users/me/conflua",
+                        "repositoryKey": "github.com/preflite/conflua",
+                    }
+                ],
+            )
+        pytest.fail(f"Unexpected upstream request: {request.method} {request.url}")
+
+    monkeypatch.setattr(
+        "conflua.interfaces.http.local_remote_peers.socket.gethostname",
+        lambda: "DESKTOP-HOME",
+    )
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.create_remote_peer_client",
+        lambda: RemotePeerClient(transport=httpx.MockTransport(upstream)),
+    )
+
+    data_dir = tmp_path / "data"
+    base_settings = load_settings()
+    settings = base_settings.model_copy(
+        update={
+            "data": DataSettings(directory=data_dir),
+            "database": DatabaseSettings(
+                url=SecretStr(f"sqlite+pysqlite:///{(data_dir / 'conflua.db').as_posix()}")
+            ),
+            "remote_access": base_settings.remote_access.model_copy(update={"visible": False}),
+        }
+    )
+    app = build_app(
+        settings=settings,
+        session_driver=Mock(spec=SessionDriver),
+        queue_driver=Mock(spec=DeliveryDriver),
+        capability_driver=Mock(spec=CapabilityDriver),
+        enable_local_remote_access=True,
+        remote_user_root=tmp_path / "remote-root",
+    )
+
+    caplog.set_level(logging.DEBUG)
+    with TestClient(app, headers={"Origin": "http://localhost:9000"}) as client:
+        created_git = client.post(
+            "/api/room", json={"name": "Conflua", "workspacePath": str(repo_dir)}
+        )
+        assert created_git.status_code == 201
+        assert created_git.json()["repositoryKey"] == "github.com/preflite/conflua"
+
+        created_plain = client.post(
+            "/api/room", json={"name": "Plain", "workspacePath": str(non_git_dir)}
+        )
+        assert created_plain.status_code == 201
+        assert created_plain.json()["repositoryKey"] is None
+
+        # Seed authorized LAN + Gate targets for the same peer device
+        peers_service = app.state.remote_peers
+        gate = peers_service._store.upsert_peer(
+            CreatePeerRequest("gate", "https://gate.example", "dev-mac", label="MacBook Pro")
+        )
+        gate = peers_service._store.save_peer_access(
+            gate, "dev-mac", "authorized", "g-gate", secret_gate
+        )
+        lan = peers_service._store.upsert_peer(
+            CreatePeerRequest("lan", "http://192.168.1.33:9080", "dev-mac")
+        )
+        lan = peers_service._store.save_peer_access(
+            lan, "dev-mac", "authorized", "g-lan", secret_lan
+        )
+
+        resp = client.get(f"{ROOT}/projects")
+        assert resp.status_code == 200
+        assert resp.headers.get("cache-control") == "no-store"
+        body = resp.json()
+        assert set(body) == {"localDevice", "peers"}
+        assert set(body["localDevice"]) == {"serverDeviceId", "label", "rooms"}
+        assert body["localDevice"]["serverDeviceId"]
+        assert body["localDevice"]["label"] == "DESKTOP-HOME"
+        local_rooms_by_name = {room["name"]: room for room in body["localDevice"]["rooms"]}
+        assert set(local_rooms_by_name["Conflua"]) == {
+            "id",
+            "name",
+            "workspacePath",
+            "rawWorkspacePath",
+            "repositoryKey",
+        }
+        assert local_rooms_by_name["Conflua"]["repositoryKey"] == "github.com/preflite/conflua"
+        assert local_rooms_by_name["Plain"]["repositoryKey"] is None
+
+        assert len(body["peers"]) == 1
+        peer = body["peers"][0]
+        assert set(peer) == {
+            "deviceKey",
+            "serverDeviceId",
+            "label",
+            "liveStatus",
+            "preferredTargetId",
+            "targetIds",
+            "rooms",
+            "syncedAt",
+        }
+        assert peer["deviceKey"] == "device:dev-mac"
+        assert peer["serverDeviceId"] == "dev-mac"
+        assert peer["label"] == "MacBook Pro"
+        assert peer["liveStatus"] == "online"
+        assert peer["preferredTargetId"] == lan.target_id
+        assert peer["targetIds"] == [lan.target_id, gate.target_id]
+        assert peer["rooms"][0]["repositoryKey"] == "github.com/preflite/conflua"
+        assert peer["syncedAt"] and peer["syncedAt"].endswith("Z")
+        assert remote_room_calls == 2
+
+        # Cached hit does not call upstream again; refresh=true forces re-fetch
+        cached = client.get(f"{ROOT}/projects")
+        assert cached.status_code == 200
+        assert remote_room_calls == 2
+
+        refreshed = client.get(f"{ROOT}/projects?refresh=true")
+        assert refreshed.status_code == 200
+        assert remote_room_calls == 4
+
+        # Secret boundary: grant tokens never leak in response or logs
+        for text in (resp.text, cached.text, refreshed.text, caplog.text):
+            assert secret_lan not in text
+            assert secret_gate not in text
+            assert "grantToken" not in text
+
+        # Deleting device clears peer_projects cache
+        assert client.delete(f"{ROOT}/{gate.target_id}?scope=device").status_code == 204
+        assert app.state.remote_peer_projects.cached_device_keys() == frozenset()
+        after_delete = client.get(f"{ROOT}/projects")
+        assert after_delete.status_code == 200
+        assert after_delete.json()["peers"] == []

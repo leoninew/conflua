@@ -1,4 +1,4 @@
-import { deviceCachePrefix, roomCacheKey } from "@/services/cacheKeys";
+import { deviceCachePrefix, remoteCacheKey, roomCacheKey } from "@/services/cacheKeys";
 
 function removeByPrefix(prefix: string): void {
   if (typeof window === "undefined" || !prefix) {
@@ -33,4 +33,38 @@ export function removeDeviceCacheStorage(scope: { kind: "peer" | "instance"; id:
     return;
   }
   removeByPrefix(prefix);
+  if (scope.kind === "instance") {
+    removeRemoteProjectIndexEntry(id);
+  }
+}
+
+export function removeRemoteProjectIndexEntry(serverDeviceId: string): void {
+  const id = serverDeviceId.trim();
+  if (typeof window === "undefined" || !id) {
+    return;
+  }
+  try {
+    const storage = window.localStorage;
+    const key = remoteCacheKey("project-index");
+    const raw = storage.getItem(key);
+    if (!raw) {
+      return;
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return;
+    }
+    const record = { ...(parsed as Record<string, unknown>) };
+    if (!(id in record)) {
+      return;
+    }
+    delete record[id];
+    if (Object.keys(record).length === 0) {
+      storage.removeItem(key);
+    } else {
+      storage.setItem(key, JSON.stringify(record));
+    }
+  } catch {
+    // Ignore storage access or malformed JSON errors.
+  }
 }

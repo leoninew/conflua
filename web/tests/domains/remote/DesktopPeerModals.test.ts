@@ -296,6 +296,20 @@ describe("DesktopPeerDialog, DesktopPeerPairingModal, and DesktopPeerModals cont
     modals.handlePairingSelected(undefined);
     expect(switchTarget).toHaveBeenCalledWith(undefined);
 
+    // 4b. Shuttle pairing forwards roomId + repositoryKey destination on completion
+    switchTarget.mockClear();
+    switcher.openPairing(draftPeer, false, {
+      navigateOnSuccess: true,
+      roomId: "room-shuttle-9",
+      repositoryKey: "github.com/preflite/conflua",
+    });
+    modals.handlePairingSelected(persistedChatPeer);
+    expect(switchTarget).toHaveBeenCalledWith(persistedChatPeer, {
+      roomId: "room-shuttle-9",
+      repositoryKey: "github.com/preflite/conflua",
+    });
+    expect(switcher.pairingDestination.value).toBeUndefined();
+
     // 5. Local connection addresses modal opens and closes via modals controller without switching targets
     switchTarget.mockClear();
     expect(modals.localLabel.value).toBe("LOCAL-PC");

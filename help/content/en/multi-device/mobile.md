@@ -25,6 +25,7 @@ The Android app is built specifically for multi-PC workflows and mobile networks
 ## Everyday Mobile Interactions
 
 - **Compact top bar**: Switch projects, switch devices, or open settings from one row; switch between chat, members, and tasks via tabs (pinch-to-zoom works on the task DAG).
+- **Cross-device project shuttle**: When the same Git repository (matched by normalized remote URL) exists on multiple PCs you have visited in the Android app—or paired under the same GATE origin in a mobile browser—a shuttle button appears to the **left of the top-bar device icon**. Tap it to open a bottom sheet and jump directly to the same project on another PC without hunting for it again.
 - **Collapsible composer & tap-to-reply**: Collapse the composer when reading; tapping an agent’s message when no recipients are selected picks that sender and expands the composer automatically.
 - **Browse PC folders & upload photos**: Browse the remote PC’s folders when creating Projects, and attach images straight from your phone gallery.
 

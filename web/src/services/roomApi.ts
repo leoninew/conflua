@@ -1,6 +1,7 @@
 import { ApiClientError, HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 import type { SessionBinding } from "@/services/api";
 import type { ChannelStatus } from "@/services/channelApi";
+import { DEVICE_HEADER, isValidServerDeviceId } from "@/services/remoteContext";
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
 
 export type AgentRuntime = "codex" | "antigravity" | "grok" | "claude";
@@ -292,6 +293,7 @@ export type Room = {
   workspacePath: string;
   rawWorkspacePath: string;
   description: string;
+  repositoryKey?: string | null;
 };
 
 export type CreateRoom = { name: string; workspacePath: string };
@@ -382,6 +384,28 @@ export async function fetchSessionBindings(
 
 export async function fetchRooms(): Promise<Room[]> {
   const { data } = await apiClient.get<Room[]>("/api/room");
+  return data;
+}
+
+export async function fetchRoomsForGateDevice(
+  serverDeviceId: string,
+  signal?: AbortSignal,
+): Promise<Room[]> {
+  const trimmed = serverDeviceId.trim();
+  if (!isValidServerDeviceId(trimmed)) {
+    throw new ApiClientError("Conflicting or invalid target device identifier.", "http_error", {
+      code: "invalid_device_routing",
+      status: 400,
+    });
+  }
+  const { data } = await apiClient.get<Room[]>("/api/room", {
+    headers: { [DEVICE_HEADER]: trimmed },
+    signal,
+    timeout: 8_000,
+  });
+  if (!Array.isArray(data)) {
+    throw new ApiClientError("Invalid rooms response.", "contract_mismatch");
+  }
   return data;
 }
 

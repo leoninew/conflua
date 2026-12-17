@@ -70,7 +70,9 @@ public final class DeviceConnectionControllerTest {
         final List<DeviceConnectionController.ProvisionalEndpoint> provisionalActivations =
             new CopyOnWriteArrayList<>();
         final List<String> dispatchedDetails = new CopyOnWriteArrayList<>();
+        final List<String> projectSwitchResults = new CopyOnWriteArrayList<>();
         final List<StartupFailure> startupFailures = new CopyOnWriteArrayList<>();
+        int offlinePanelPendingCalls = 0;
         final CountDownLatch resultLatch;
 
         FakeHost(ServerProfiles profiles, int expectedEvents) {
@@ -102,7 +104,9 @@ public final class DeviceConnectionControllerTest {
         public void refreshOfflineProfiles() {}
 
         @Override
-        public void setOfflinePanelPending(String deviceId) {}
+        public void setOfflinePanelPending(String deviceId) {
+            offlinePanelPendingCalls++;
+        }
 
         @Override
         public void applyActivation(DeviceRecords.DeviceSelection selection) {
@@ -119,6 +123,12 @@ public final class DeviceConnectionControllerTest {
         @Override
         public void dispatchActionResult(String detailJson) {
             dispatchedDetails.add(detailJson);
+            resultLatch.countDown();
+        }
+
+        @Override
+        public void dispatchProjectSwitchResult(String detailJson) {
+            projectSwitchResults.add(detailJson);
             resultLatch.countDown();
         }
 
@@ -612,6 +622,210 @@ public final class DeviceConnectionControllerTest {
             assertEquals(GatewayReachabilityProbe.ERROR_PERMISSION_DENIED, failure.errorCode);
             assertEquals("Local network permission required", failure.message);
             assertTrue(failure.permissionDenied);
+        } finally {
+            controller.shutdown();
+        }
+    }
+
+    @Test
+    public void connectDeviceProjectSelectsSmartRouteWithSafeTargetPathWithoutLocalHub() throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        DeviceRecords.DeviceSelection current = profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://conflua.preflite.cn", "pc-01", "Office PC", true, true
+        );
+        DeviceRecords.DeviceSelection targetGate = profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://conflua.preflite.cn", "pc-02", "Home PC", true, false
+        );
+        DeviceRecords.DeviceSelection targetLan = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.30:9082", "pc-02", "", false, false
+        );
+        profiles.syncEndpointState("gate", targetGate.endpoint.origin, "pc-02", "Home PC", "authorized");
+        profiles.syncEndpointState("lan", targetLan.endpoint.origin, "pc-02", "Home PC", "authorized");
+
+        FakeHost host = new FakeHost(profiles, 1);
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> new GatewayReachabilityProbe.Result(
+                true, null, 200, null, "pc-02", "Home PC", "authorized", true, true
+            ),
+            Executors.newCachedThreadPool()
+        );
+        try {
+            assertTrue(controller.connectDeviceProject("missing-id", "room_01", "github.com/a/b")
+                .contains("\"error\":\"not_found\""));
+            assertTrue(controller.connectDeviceProject(targetGate.device.id, "../bad", "github.com/a/b")
+                .contains("\"error\":\"invalid_room_id\""));
+            assertTrue(controller.connectDeviceProject(targetGate.device.id, "room_01", "")
+                .contains("\"error\":\"invalid_repository_key\""));
+            assertTrue(controller.connectDeviceProject(targetGate.device.id, "room_01", "github.com/a/b\n")
+                .contains("\"error\":\"invalid_repository_key\""));
+
+            String pending = controller.connectDeviceProject(
+                targetGate.device.id, "0SROOM_02", "github.com/preflite/conflua"
+            );
+            Map<String, Object> pendingMap = SimpleJson.parseObject(pending);
+            assertNotNull(pendingMap);
+            assertEquals(Boolean.TRUE, pendingMap.get("ok"));
+            assertEquals(Boolean.TRUE, pendingMap.get("pending"));
+            assertTrue(((String) pendingMap.get("requestId")).startsWith("device-"));
+
+            assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));
+            assertEquals(0, host.offlinePanelPendingCalls);
+            assertEquals(0, host.dispatchedDetails.size());
+            assertEquals(0, host.projectSwitchResults.size());
+            assertEquals(1, host.activations.size());
+
+            DeviceRecords.DeviceSelection selection = host.activations.get(0);
+            assertEquals("lan", selection.endpoint.mode);
+            assertTrue(selection.originChanged);
+            assertEquals(
+                "/room/0SROOM_02?repo=github.com%2Fpreflite%2Fconflua",
+                selection.targetEntryPath
+            );
+            assertEquals(
+                "http://192.168.1.30:9082/room/0SROOM_02?repo=github.com%2Fpreflite%2Fconflua",
+                DeviceTargetRoutePolicy.buildEntryUrl(selection.endpoint, selection.targetEntryPath)
+            );
+            assertFalse(current.device.id.equals(profiles.activeDeviceId()));
+        } finally {
+            controller.shutdown();
+        }
+    }
+
+    @Test
+    public void connectDeviceProjectDispatchesFailureEventWithoutLeavingCurrentDeviceWhenOffline()
+        throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        DeviceRecords.DeviceSelection current = profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://conflua.preflite.cn", "pc-01", "Office PC", true, true
+        );
+        DeviceRecords.DeviceSelection target = profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://conflua.preflite.cn", "pc-02", "Home PC", true, false
+        );
+        profiles.addOrMergeDeviceEndpoint("lan", "http://192.168.1.30:9082", "pc-02", "", false, false);
+
+        FakeHost host = new FakeHost(profiles, 1);
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> GatewayReachabilityProbe.Result.accessFailure(
+                GatewayReachabilityProbe.ERROR_TIMEOUT, 0, "Timed out", false
+            ),
+            Executors.newCachedThreadPool()
+        );
+        try {
+            String pending = controller.connectDeviceProject(
+                target.device.id, "0SROOM_02", "github.com/preflite/conflua"
+            );
+            Map<String, Object> pendingMap = SimpleJson.parseObject(pending);
+            assertNotNull(pendingMap);
+            String requestId = (String) pendingMap.get("requestId");
+
+            assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));
+            assertEquals(0, host.activations.size());
+            assertEquals(0, host.startupFailures.size());
+            assertEquals(0, host.dispatchedDetails.size());
+            assertEquals(0, host.offlinePanelPendingCalls);
+            assertEquals(current.device.id, profiles.activeDeviceId());
+            assertEquals(1, host.projectSwitchResults.size());
+
+            Map<String, Object> detail = SimpleJson.parseObject(host.projectSwitchResults.get(0));
+            assertNotNull(detail);
+            assertEquals(requestId, detail.get("requestId"));
+            assertEquals(Boolean.FALSE, detail.get("ok"));
+            assertEquals(target.device.id, detail.get("deviceId"));
+            assertEquals("device_offline", detail.get("error"));
+            assertEquals("Device offline", detail.get("message"));
+        } finally {
+            controller.shutdown();
+        }
+    }
+
+    @Test
+    public void connectDeviceProjectFallsBackToGateSameOriginWhenLanOffline() throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://conflua.preflite.cn", "pc-01", "Office PC", true, true
+        );
+        DeviceRecords.DeviceSelection target = profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://conflua.preflite.cn", "pc-02", "Home PC", true, false
+        );
+        profiles.addOrMergeDeviceEndpoint("lan", "http://192.168.1.30:9082", "pc-02", "", false, false);
+
+        FakeHost host = new FakeHost(profiles, 1);
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> "lan".equals(endpoint.mode)
+                ? GatewayReachabilityProbe.Result.accessFailure(
+                    GatewayReachabilityProbe.ERROR_UNREACHABLE, 0, "Refused", false
+                )
+                : new GatewayReachabilityProbe.Result(
+                    true, null, 200, null, "pc-02", "Home PC", "authorized", true, true
+                ),
+            Executors.newCachedThreadPool()
+        );
+        try {
+            controller.connectDeviceProject(
+                target.device.id, "room_home", "github.com/preflite/conflua"
+            );
+            assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));
+            assertEquals(1, host.activations.size());
+            DeviceRecords.DeviceSelection selection = host.activations.get(0);
+            assertEquals("gate", selection.endpoint.mode);
+            assertFalse(selection.originChanged);
+            assertEquals(
+                "https://conflua.preflite.cn/room/room_home?repo=github.com%2Fpreflite%2Fconflua&device=pc-02",
+                DeviceTargetRoutePolicy.buildEntryUrl(selection.endpoint, selection.targetEntryPath)
+            );
+        } finally {
+            controller.shutdown();
+        }
+    }
+
+    @Test
+    public void connectDeviceProjectPermissionDeniedDispatchesFailureEventOnLanOnlyDevice() throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        DeviceRecords.DeviceSelection current = profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://conflua.preflite.cn", "pc-01", "Office PC", true, true
+        );
+        DeviceRecords.DeviceSelection lanOnly = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.40:9082", "", "Studio LAN", true, false
+        );
+
+        FakeHost host = new FakeHost(profiles, 1);
+        host.permissionNeeded = true;
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> {
+                throw new AssertionError("Should not probe when permission denied");
+            },
+            Executors.newCachedThreadPool()
+        );
+        try {
+            String pending = controller.connectDeviceProject(
+                lanOnly.device.id, "room_lan", "github.com/preflite/conflua"
+            );
+            assertTrue(pending.contains("\"pending\":true"));
+            assertEquals(1, host.permissionRequests);
+            assertTrue(controller.onLocalNetworkPermissionResult(false));
+            assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));
+
+            assertEquals(0, host.activations.size());
+            assertEquals(0, host.startupFailures.size());
+            assertEquals(0, host.dispatchedDetails.size());
+            assertEquals(0, host.offlinePanelPendingCalls);
+            assertEquals(current.device.id, profiles.activeDeviceId());
+            assertEquals(1, host.projectSwitchResults.size());
+
+            Map<String, Object> detail = SimpleJson.parseObject(host.projectSwitchResults.get(0));
+            assertNotNull(detail);
+            assertEquals(Boolean.FALSE, detail.get("ok"));
+            assertEquals(lanOnly.device.id, detail.get("deviceId"));
+            assertEquals(GatewayReachabilityProbe.ERROR_PERMISSION_DENIED, detail.get("error"));
+            assertEquals("Local network permission required", detail.get("message"));
         } finally {
             controller.shutdown();
         }

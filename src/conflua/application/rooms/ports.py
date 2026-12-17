@@ -18,6 +18,10 @@ from conflua.application.dto.rooms import (
 from conflua.domain.rooms.models import Member, Message, Room, RoomChangeKind
 
 
+class RepositoryKeyResolver(Protocol):
+    def resolve(self, workspace_path: str) -> str | None: ...
+
+
 class RoomRepository(Protocol):
     def rooms(self) -> list[Room]: ...
     def room(self, room_id: str) -> Room: ...

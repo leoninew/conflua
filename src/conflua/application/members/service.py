@@ -55,6 +55,7 @@ from conflua.application.persistence import (
     resolve_active_channel,
     save_room_state,
 )
+from conflua.application.rooms.ports import RepositoryKeyResolver
 from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.identifiers import new_tsid
 from conflua.domain.rooms.errors import RoomConflictError, RoomInputError
@@ -97,6 +98,7 @@ class MemberService:
         allowed_models_provider: Callable[[AgentRuntime], Sequence[str]] | None = None,
         session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH,
         observation_checkpoint: timedelta = OBSERVATION_CHECKPOINT,
+        repository_resolver: RepositoryKeyResolver | None = None,
     ) -> None:
         self.scope = scope
         self.guard = guard
@@ -106,6 +108,7 @@ class MemberService:
         self.allowed_models_provider = allowed_models_provider
         self._session_name_max_length = session_name_max_length
         self._observation_checkpoint = observation_checkpoint
+        self._repository_resolver = repository_resolver
         self._presence = MemberPresenceService(
             scope,
             driver,
@@ -122,6 +125,7 @@ class MemberService:
             allowed_models_provider=allowed_models_provider,
             session_name_max_length=session_name_max_length,
             observation_checkpoint=observation_checkpoint,
+            repository_resolver=repository_resolver,
         )
         self._presence_lock = self._presence._presence_lock
         self.unavailable_presence_sessions = self._presence.unavailable_presence_sessions
@@ -221,7 +225,12 @@ class MemberService:
                 changed = ChangedMember(
                     **member.model_dump(),
                     channel_id=source_channel_id,
-                    metadata=build_metadata(repos, room_id, source_channel_id),
+                    metadata=build_metadata(
+                        repos,
+                        room_id,
+                        source_channel_id,
+                        repository_resolver=self._repository_resolver,
+                    ),
                 )
                 session_id = member.session_id
         if session_name is None:
@@ -235,7 +244,12 @@ class MemberService:
                 raise MemberUpdatePartialError(changed, exc) from exc
             raise
         with self.scope.read() as repos:
-            changed.metadata = build_metadata(repos, room_id, source_channel_id)
+            changed.metadata = build_metadata(
+                repos,
+                room_id,
+                source_channel_id,
+                repository_resolver=self._repository_resolver,
+            )
         return changed
 
     def _migrate_member(
@@ -301,7 +315,12 @@ class MemberService:
         changed = ChangedMember(
             **migrated.model_dump(),
             channel_id=target_state.channel_id,
-            metadata=build_metadata(repos, room_id, source_state.channel_id),
+            metadata=build_metadata(
+                repos,
+                room_id,
+                source_state.channel_id,
+                repository_resolver=self._repository_resolver,
+            ),
         )
         return changed, migrated.session_id
 
@@ -322,7 +341,13 @@ class MemberService:
                 )
             save_room_state(repos, state, original)
             return ChangedMember(
-                **member.model_dump(), metadata=build_metadata(repos, room_id, state.channel_id)
+                **member.model_dump(),
+                metadata=build_metadata(
+                    repos,
+                    room_id,
+                    state.channel_id,
+                    repository_resolver=self._repository_resolver,
+                ),
             )
 
     def remove_member(
@@ -479,7 +504,13 @@ class MemberService:
                 self._bind_session_info(state, member.id, info, observed_at=now)
             save_room_state(repos, state, original)
             return ChangedMember(
-                **member.model_dump(), metadata=build_metadata(repos, room_id, state.channel_id)
+                **member.model_dump(),
+                metadata=build_metadata(
+                    repos,
+                    room_id,
+                    state.channel_id,
+                    repository_resolver=self._repository_resolver,
+                ),
             )
 
     def bind(self, room_id: str, member_id: str, request: BindMember) -> ChangedMember:
@@ -503,7 +534,13 @@ class MemberService:
             target = self._bind_session_info(state, member_id, info, observed_at=datetime.now(UTC))
             save_room_state(repos, state, original)
             return ChangedMember(
-                **target.model_dump(), metadata=build_metadata(repos, room_id, state.channel_id)
+                **target.model_dump(),
+                metadata=build_metadata(
+                    repos,
+                    room_id,
+                    state.channel_id,
+                    repository_resolver=self._repository_resolver,
+                ),
             )
 
     def _binding_info(self, session_id: str, *, runtime: AgentRuntime | None = None) -> SessionInfo:
@@ -529,7 +566,13 @@ class MemberService:
             target = unbind_member_session(state, member_id, at=datetime.now(UTC))
             save_room_state(repos, state, original)
             return ChangedMember(
-                **target.model_dump(), metadata=build_metadata(repos, room_id, state.channel_id)
+                **target.model_dump(),
+                metadata=build_metadata(
+                    repos,
+                    room_id,
+                    state.channel_id,
+                    repository_resolver=self._repository_resolver,
+                ),
             )
 
     def close_session(self, session_id: str) -> ClosedSession:

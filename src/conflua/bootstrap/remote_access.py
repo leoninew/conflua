@@ -22,6 +22,7 @@ from conflua.application.dto.remote_access import (
     UpdateGatewayRequest,
 )
 from conflua.application.dto.remote_peers import PeerError
+from conflua.application.remote_access.peer_projects import RemotePeerProjectsService
 from conflua.application.remote_access.peer_service import RemotePeerService
 from conflua.application.remote_access.service import (
     RemoteAccessService,
@@ -127,12 +128,15 @@ def mount_remote_peers(app: FastAPI, user_root: Path) -> None:
         client = create_remote_peer_client()
         try:
             peers = RemotePeerService(peer_store, client, device_identity=device_identity)
+            peer_projects = RemotePeerProjectsService(peers, client)
             server.state.remote_peers = peers
+            server.state.remote_peer_projects = peer_projects
             proxy = create_remote_peer_proxy(peers)
             server.state.remote_proxy = proxy
             try:
                 yield
             finally:
+                peer_projects.clear()
                 await proxy.aclose()
         finally:
             client.clear()

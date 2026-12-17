@@ -12,6 +12,7 @@ from conflua.application.images.ports import ImageStore
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import Repositories
 from conflua.application.preferences.service import PreferencesService
+from conflua.application.rooms.ports import RepositoryKeyResolver
 from conflua.application.terminal.service import SessionTerminalService
 from conflua.application.transactions import OperationGuard, RepositoryScope
 from conflua.domain.rooms.models import AgentRuntime
@@ -38,6 +39,7 @@ class HttpDependencies:
     allowed_models_provider: Callable[[AgentRuntime], Sequence[str]] | None = None
     terminal_service: SessionTerminalService | None = None
     session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH
+    repository_resolver: RepositoryKeyResolver | None = None
 
 
 class AppInfo(BaseModel):

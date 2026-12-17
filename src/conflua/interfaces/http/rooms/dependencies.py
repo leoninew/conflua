@@ -6,7 +6,7 @@ from starlette.requests import HTTPConnection
 from conflua.application.delivery.ports import QueueDriver
 from conflua.application.images.service import ImageService
 from conflua.application.messages.service import MessageService
-from conflua.application.rooms.ports import RoomQueries
+from conflua.application.rooms.ports import RepositoryKeyResolver, RoomQueries
 from conflua.application.rooms.queries import RoomReader
 from conflua.application.rooms.service import RoomService
 from conflua.interfaces.http.dependencies import LimitsConfigDependency, get_http_dependencies
@@ -19,12 +19,23 @@ from conflua.interfaces.http.persistence import (
 )
 
 
+def get_repository_resolver(connection: HTTPConnection) -> RepositoryKeyResolver | None:
+    dependencies = getattr(connection.app.state, "http_dependencies", None)
+    return getattr(dependencies, "repository_resolver", None)
+
+
+RepositoryResolverDependency = Annotated[
+    RepositoryKeyResolver | None, Depends(get_repository_resolver)
+]
+
+
 def get_room_service(
     scope: RequestScopeDependency,
     guard: OperationGuardDependency,
     channel_id: ChannelIdDependency,
+    repository_resolver: RepositoryResolverDependency = None,
 ) -> RoomService:
-    return RoomService(scope, guard, channel_id=channel_id)
+    return RoomService(scope, guard, channel_id=channel_id, repository_resolver=repository_resolver)
 
 
 RoomServiceDependency = Annotated[RoomService, Depends(get_room_service)]
@@ -44,8 +55,9 @@ def get_room_clear_service(
     scope: IndependentScopeDependency,
     guard: OperationGuardDependency,
     channel_id: ChannelIdDependency,
+    repository_resolver: RepositoryResolverDependency = None,
 ) -> RoomService:
-    return RoomService(scope, guard, channel_id=channel_id)
+    return RoomService(scope, guard, channel_id=channel_id, repository_resolver=repository_resolver)
 
 
 RoomClearServiceDependency = Annotated[RoomService, Depends(get_room_clear_service)]
@@ -80,26 +92,34 @@ def get_queue_driver(connection: HTTPConnection) -> QueueDriver:
 QueueDriverDependency = Annotated[QueueDriver, Depends(get_queue_driver)]
 
 
-def get_room_queries(scope: RequestScopeDependency, channel_id: ChannelIdDependency) -> RoomQueries:
-    return RoomReader(scope, channel_id=channel_id)
+def get_room_queries(
+    scope: RequestScopeDependency,
+    channel_id: ChannelIdDependency,
+    repository_resolver: RepositoryResolverDependency = None,
+) -> RoomQueries:
+    return RoomReader(scope, channel_id=channel_id, repository_resolver=repository_resolver)
 
 
 RoomQueriesDependency = Annotated[RoomQueries, Depends(get_room_queries)]
 
 
 def get_management_room_queries(
-    scope: RequestManagementScopeDependency, channel_id: ChannelIdDependency
+    scope: RequestManagementScopeDependency,
+    channel_id: ChannelIdDependency,
+    repository_resolver: RepositoryResolverDependency = None,
 ) -> RoomQueries:
-    return RoomReader(scope, channel_id=channel_id)
+    return RoomReader(scope, channel_id=channel_id, repository_resolver=repository_resolver)
 
 
 ManagementRoomQueriesDependency = Annotated[RoomQueries, Depends(get_management_room_queries)]
 
 
 def get_event_queries(
-    scope: IndependentScopeDependency, channel_id: ChannelIdDependency
+    scope: IndependentScopeDependency,
+    channel_id: ChannelIdDependency,
+    repository_resolver: RepositoryResolverDependency = None,
 ) -> RoomQueries:
-    return RoomReader(scope, channel_id=channel_id)
+    return RoomReader(scope, channel_id=channel_id, repository_resolver=repository_resolver)
 
 
 EventQueriesDependency = Annotated[RoomQueries, Depends(get_event_queries)]

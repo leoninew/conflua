@@ -75,6 +75,18 @@ export default {
     codeHint: "On {name}, open Settings → Connection and approve the request showing this code.",
     needsPairing: "Pair again to resume work on {name}.",
   },
+  shuttle: {
+    title: "Project devices",
+    buttonLabel: "Devices",
+    buttonAria: "Open this project on another device ({count} devices)",
+    menuAria: "Devices with this project",
+    current: "Current",
+    unauthorized: "Pair required",
+    fallbackToast:
+      "This project was not found on the target device. Opened the default project instead.",
+    permissionDenied: "Local network permission is required to connect to {name}.",
+    sslError: "Could not verify the SSL certificate for {name}.",
+  },
   remoteAccess: {
     authTitle: "Authorization",
     refreshAdapters: "Refresh adapters",

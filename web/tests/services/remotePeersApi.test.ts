@@ -4,6 +4,7 @@ import {
   checkPeerAccess,
   claimPeerPairing,
   deletePeer,
+  fetchPeerProjectsIndex,
   listPeerDirectory,
   pollPeerPairing,
   preparePeer,
@@ -125,4 +126,80 @@ it("forwards optional scope query param on deletePeer for endpoint and device re
   expect(remove).toHaveBeenNthCalledWith(2, "/local/remote-peers/peer-2", {
     params: { scope: "endpoint" },
   });
+});
+
+it("fetches and validates peer projects index with refresh parameter", async () => {
+  const controller = new AbortController();
+  const payload = {
+    localDevice: {
+      serverDeviceId: "dev-local",
+      label: " DESKTOP-HOME ",
+      rooms: [
+        {
+          id: "room-1",
+          name: "Conflua",
+          workspacePath: "D:/work/conflua",
+          rawWorkspacePath: "D:\\work\\conflua",
+          repositoryKey: "github.com/preflite/conflua",
+        },
+        {
+          id: "room-legacy",
+          name: "Legacy",
+          workspacePath: "D:/work/legacy",
+        },
+      ],
+    },
+    peers: [
+      {
+        deviceKey: "device:dev-mac",
+        serverDeviceId: "dev-mac",
+        label: "MacBook Pro",
+        liveStatus: "online",
+        preferredTargetId: "peer-lan-1",
+        targetIds: ["peer-lan-1", "peer-gate-1"],
+        rooms: [
+          {
+            id: "room-mac-1",
+            name: "Conflua",
+            workspacePath: "/Users/me/conflua",
+            rawWorkspacePath: "/Users/me/conflua",
+            repositoryKey: "github.com/preflite/conflua",
+          },
+        ],
+        syncedAt: "2026-12-17T00:52:00Z",
+      },
+    ],
+  };
+  const get = vi
+    .spyOn(apiClient, "get")
+    .mockResolvedValueOnce({ data: payload })
+    .mockResolvedValueOnce({ data: { localDevice: null, peers: [] } })
+    .mockResolvedValueOnce({
+      data: {
+        localDevice: { serverDeviceId: "dev-local", label: "Home", rooms: [] },
+        peers: [{ deviceKey: "bad", serverDeviceId: "", label: "Bad", liveStatus: "bogus" }],
+      },
+    });
+
+  const index = await fetchPeerProjectsIndex({ refresh: true, signal: controller.signal });
+  expect(get).toHaveBeenNthCalledWith(1, "/local/remote-peers/projects", {
+    params: { refresh: true },
+    signal: controller.signal,
+  });
+  expect(index.localDevice.label).toBe("DESKTOP-HOME");
+  expect(index.localDevice.rooms[1]).toEqual({
+    id: "room-legacy",
+    name: "Legacy",
+    workspacePath: "D:/work/legacy",
+    rawWorkspacePath: "D:/work/legacy",
+    repositoryKey: null,
+  });
+  expect(index.peers[0]).toMatchObject({
+    deviceKey: "device:dev-mac",
+    liveStatus: "online",
+    preferredTargetId: "peer-lan-1",
+  });
+
+  await expect(fetchPeerProjectsIndex()).rejects.toMatchObject({ kind: "contract_mismatch" });
+  await expect(fetchPeerProjectsIndex()).rejects.toMatchObject({ kind: "contract_mismatch" });
 });

@@ -20,6 +20,38 @@ export type RemotePeerDirectory = {
   localLabel: string;
 };
 
+export type PeerProjectRoom = {
+  id: string;
+  name: string;
+  workspacePath: string;
+  rawWorkspacePath: string;
+  repositoryKey: string | null;
+};
+
+export type PeerProjectsLiveStatus = "online" | "offline" | "unauthorized";
+
+export type LocalDeviceProjects = {
+  serverDeviceId: string;
+  label: string;
+  rooms: PeerProjectRoom[];
+};
+
+export type RemotePeerProjectsGroup = {
+  deviceKey: string;
+  serverDeviceId: string;
+  label: string;
+  liveStatus: PeerProjectsLiveStatus;
+  preferredTargetId: string;
+  targetIds: string[];
+  rooms: PeerProjectRoom[];
+  syncedAt: string | null;
+};
+
+export type PeerProjectsIndex = {
+  localDevice: LocalDeviceProjects;
+  peers: RemotePeerProjectsGroup[];
+};
+
 type NewPeer = Pick<RemotePeerTargetView, "mode" | "baseUrl"> & {
   label?: string;
   serverDeviceId?: string;
@@ -155,4 +187,125 @@ export async function claimPeerPairing(id: string, requestId: string, signal?: A
     return invalid();
   }
   return targetView(data.target);
+}
+
+function peerProjectRoom(value: unknown): PeerProjectRoom {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return invalid();
+  }
+  const raw = value as Record<string, unknown>;
+  const id = typeof raw.id === "string" ? raw.id.trim() : "";
+  const name = typeof raw.name === "string" ? raw.name : null;
+  const workspacePath = typeof raw.workspacePath === "string" ? raw.workspacePath : null;
+  const rawWorkspacePath =
+    raw.rawWorkspacePath === undefined
+      ? workspacePath
+      : typeof raw.rawWorkspacePath === "string"
+        ? raw.rawWorkspacePath
+        : null;
+  const repositoryKey =
+    raw.repositoryKey === undefined || raw.repositoryKey === null
+      ? null
+      : typeof raw.repositoryKey === "string"
+        ? raw.repositoryKey.trim() || null
+        : undefined;
+  if (
+    !id ||
+    name === null ||
+    workspacePath === null ||
+    rawWorkspacePath === null ||
+    repositoryKey === undefined
+  ) {
+    return invalid();
+  }
+  return {
+    id,
+    name,
+    workspacePath,
+    rawWorkspacePath,
+    repositoryKey,
+  };
+}
+
+function peerProjectsGroup(value: unknown): RemotePeerProjectsGroup {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return invalid();
+  }
+  const raw = value as Record<string, unknown>;
+  const deviceKey = typeof raw.deviceKey === "string" ? raw.deviceKey.trim() : "";
+  const serverDeviceId = typeof raw.serverDeviceId === "string" ? raw.serverDeviceId.trim() : null;
+  const label = typeof raw.label === "string" ? raw.label.trim() : null;
+  const liveStatus = raw.liveStatus;
+  const preferredTargetId =
+    raw.preferredTargetId === undefined || raw.preferredTargetId === null
+      ? ""
+      : typeof raw.preferredTargetId === "string"
+        ? raw.preferredTargetId.trim()
+        : null;
+  const syncedAt =
+    raw.syncedAt === undefined || raw.syncedAt === null
+      ? null
+      : typeof raw.syncedAt === "string"
+        ? raw.syncedAt.trim() || null
+        : undefined;
+  if (
+    !deviceKey ||
+    serverDeviceId === null ||
+    label === null ||
+    (liveStatus !== "online" && liveStatus !== "offline" && liveStatus !== "unauthorized") ||
+    preferredTargetId === null ||
+    !Array.isArray(raw.targetIds) ||
+    !raw.targetIds.every((item) => typeof item === "string" && item.trim().length > 0) ||
+    !Array.isArray(raw.rooms) ||
+    syncedAt === undefined
+  ) {
+    return invalid();
+  }
+  return {
+    deviceKey,
+    serverDeviceId,
+    label,
+    liveStatus,
+    preferredTargetId,
+    targetIds: raw.targetIds.map((item) => item.trim()),
+    rooms: raw.rooms.map((room) => peerProjectRoom(room)),
+    syncedAt,
+  };
+}
+
+export async function fetchPeerProjectsIndex(options?: {
+  refresh?: boolean;
+  signal?: AbortSignal;
+}): Promise<PeerProjectsIndex> {
+  const { data } = await apiClient.get(`${collection}/projects`, {
+    params: { refresh: Boolean(options?.refresh) },
+    signal: options?.signal,
+  });
+  if (
+    !data ||
+    typeof data !== "object" ||
+    Array.isArray(data) ||
+    !data.localDevice ||
+    typeof data.localDevice !== "object" ||
+    Array.isArray(data.localDevice) ||
+    !Array.isArray(data.peers)
+  ) {
+    return invalid();
+  }
+  const local = data.localDevice as Record<string, unknown>;
+  if (
+    typeof local.serverDeviceId !== "string" ||
+    typeof local.label !== "string" ||
+    !Array.isArray(local.rooms)
+  ) {
+    return invalid();
+  }
+  return {
+    localDevice: {
+      serverDeviceId: local.serverDeviceId.trim(),
+      label: local.label.trim(),
+      rooms: local.rooms.map((room: unknown) => peerProjectRoom(room)),
+    },
+    peers: data.peers.map((peer: unknown) => peerProjectsGroup(peer)),
+  };
 }

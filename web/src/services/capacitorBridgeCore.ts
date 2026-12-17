@@ -7,7 +7,12 @@ import type {
   AndroidDeviceIdentity,
   AndroidDevicePairingProof,
 } from "@/services/capacitorShellCrypto";
-import type { AndroidDeviceActionResult, AndroidShellInfo } from "@/services/capacitorShellInfo";
+import type {
+  AndroidDeviceActionResult,
+  AndroidDeviceProjectConnectResult,
+  AndroidDeviceProjectsIndex,
+  AndroidShellInfo,
+} from "@/services/capacitorShellInfo";
 import type { LanguagePreference, ThemePreference } from "@/services/preferencesApi";
 import { isDesktopShell } from "@/services/remoteContext";
 
@@ -20,6 +25,16 @@ export interface AndroidShellBridge {
     label: string,
     authState: string,
   ) => string | AndroidDeviceActionResult;
+  syncDeviceProjects?: (
+    deviceIdOrServerDeviceId: string,
+    projectsJson: string,
+  ) => string | { ok: boolean; error?: string };
+  getDeviceProjectsIndex?: () => string | AndroidDeviceProjectsIndex | null | undefined;
+  connectDeviceProject?: (
+    deviceId: string,
+    roomId: string,
+    repositoryKey: string,
+  ) => string | AndroidDeviceProjectConnectResult | null | undefined;
   openConnections?: () => void;
   openConnectionsWithNotice?: (deviceId: string, errorCode: string, message: string) => void;
   openClientSettings?: () => void;

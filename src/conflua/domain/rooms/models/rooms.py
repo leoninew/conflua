@@ -23,6 +23,7 @@ class Room(RoomModel):
     raw_workspace_path: str
     description: str
     archived_at: datetime | None = None
+    repository_key: str | None = None
 
 
 class Channel(RoomModel):

@@ -39,15 +39,15 @@ def get_member_service(
     channel_id: ChannelIdDependency,
     session_name_max_length: SessionNameMaxLengthDependency = DEFAULT_SESSION_NAME_MAX_LENGTH,
 ) -> MemberService:
+    http_dependencies = get_http_dependencies(connection)
     return MemberService(
         scope,
         guard,
         driver,
         channel_id=channel_id,
-        allowed_models_provider=getattr(
-            get_http_dependencies(connection), "allowed_models_provider", None
-        ),
+        allowed_models_provider=getattr(http_dependencies, "allowed_models_provider", None),
         session_name_max_length=session_name_max_length,
+        repository_resolver=getattr(http_dependencies, "repository_resolver", None),
     )
 
 

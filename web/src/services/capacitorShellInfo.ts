@@ -53,6 +53,43 @@ export interface AndroidShellInfo {
 }
 
 export const ANDROID_CLIENT_PREFERENCES_CHANGED_EVENT = "conflua-client-preferences-changed";
+export const ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT = "conflua-device-project-switch-result";
+
+export interface AndroidDeviceProjectSummary {
+  id: string;
+  name: string;
+  workspacePath: string;
+  repositoryKey: string;
+}
+
+export interface AndroidDeviceProjectsEntry {
+  deviceId: string;
+  serverDeviceId: string;
+  label: string;
+  isActive: boolean;
+  projects: AndroidDeviceProjectSummary[];
+}
+
+export interface AndroidDeviceProjectsIndex {
+  ok: boolean;
+  devices: AndroidDeviceProjectsEntry[];
+}
+
+export interface AndroidDeviceProjectConnectResult {
+  ok: boolean;
+  pending?: boolean;
+  requestId?: string;
+  error?: string;
+  message?: string;
+}
+
+export interface AndroidDeviceProjectSwitchResultDetail {
+  requestId?: string;
+  ok: boolean;
+  deviceId: string;
+  error?: string;
+  message?: string;
+}
 
 export interface AndroidClientPreferencesChangedDetail {
   theme: ThemePreference;
@@ -409,4 +446,183 @@ export function notifyAndroidAppReady(): boolean {
     shell.notifyAppReady();
     return true;
   }, false);
+}
+
+function parseDeviceProjectSummary(value: unknown): AndroidDeviceProjectSummary | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const id = typeof raw.id === "string" ? raw.id.trim() : "";
+  const repositoryKey = typeof raw.repositoryKey === "string" ? raw.repositoryKey.trim() : "";
+  if (!id || !repositoryKey) {
+    return null;
+  }
+  const name = typeof raw.name === "string" ? raw.name.trim() : "";
+  const workspacePath = typeof raw.workspacePath === "string" ? raw.workspacePath.trim() : "";
+  return {
+    id,
+    name: name || id,
+    workspacePath,
+    repositoryKey,
+  };
+}
+
+function parseDeviceProjectsEntry(value: unknown): AndroidDeviceProjectsEntry | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const deviceId = typeof raw.deviceId === "string" ? raw.deviceId.trim() : "";
+  if (!deviceId) {
+    return null;
+  }
+  const serverDeviceId = typeof raw.serverDeviceId === "string" ? raw.serverDeviceId.trim() : "";
+  const label = typeof raw.label === "string" ? raw.label.trim() : "";
+  const projects = Array.isArray(raw.projects)
+    ? raw.projects
+        .map(parseDeviceProjectSummary)
+        .filter((item): item is AndroidDeviceProjectSummary => item !== null)
+    : [];
+  return {
+    deviceId,
+    serverDeviceId,
+    label: label || serverDeviceId || deviceId,
+    isActive: raw.isActive === true,
+    projects,
+  };
+}
+
+export function canUseAndroidDeviceProjects(): boolean {
+  const shell = getAndroidShell();
+  return (
+    typeof shell?.syncDeviceProjects === "function" &&
+    typeof shell?.getDeviceProjectsIndex === "function" &&
+    typeof shell?.connectDeviceProject === "function"
+  );
+}
+
+export function syncAndroidDeviceProjects(
+  deviceIdOrServerDeviceId: string,
+  projects: readonly AndroidDeviceProjectSummary[],
+): { ok: boolean; error?: string } {
+  try {
+    const shell = getAndroidShell();
+    if (typeof shell?.syncDeviceProjects !== "function") {
+      return { ok: false, error: "unavailable" };
+    }
+    const sanitized = projects
+      .map((item) => ({
+        id: item.id.trim(),
+        name: item.name.trim(),
+        workspacePath: item.workspacePath.trim(),
+        repositoryKey: item.repositoryKey.trim(),
+      }))
+      .filter((item) => item.id.length > 0 && item.repositoryKey.length > 0);
+    const body = parseBridgeJsonRecord(
+      shell.syncDeviceProjects(deviceIdOrServerDeviceId.trim(), JSON.stringify(sanitized)),
+    );
+    if (!body) {
+      return { ok: false, error: "invalid_response" };
+    }
+    const ok = body.ok === true;
+    const error =
+      typeof body.error === "string" && body.error.trim() ? body.error.trim() : undefined;
+    if (ok) {
+      bumpAndroidShellRevision();
+    }
+    return {
+      ok,
+      ...(error ? { error } : {}),
+    };
+  } catch {
+    return { ok: false, error: "bridge_error" };
+  }
+}
+
+export function getAndroidDeviceProjectsIndex(): AndroidDeviceProjectsIndex | null {
+  void androidShellRevision.value;
+  return callAndroidBridge((shell) => {
+    if (typeof shell.getDeviceProjectsIndex !== "function") {
+      return null;
+    }
+    const body = parseBridgeJsonRecord(shell.getDeviceProjectsIndex());
+    if (!body || body.ok !== true || !Array.isArray(body.devices)) {
+      return null;
+    }
+    const devices = body.devices
+      .map(parseDeviceProjectsEntry)
+      .filter((item): item is AndroidDeviceProjectsEntry => item !== null);
+    return { ok: true, devices };
+  }, null);
+}
+
+export function connectAndroidDeviceProject(
+  deviceId: string,
+  roomId: string,
+  repositoryKey: string,
+): AndroidDeviceProjectConnectResult {
+  try {
+    const shell = getAndroidShell();
+    if (typeof shell?.connectDeviceProject !== "function") {
+      return { ok: false, error: "unavailable" };
+    }
+    const body = parseBridgeJsonRecord(
+      shell.connectDeviceProject(deviceId.trim(), roomId.trim(), repositoryKey.trim()),
+    );
+    if (!body) {
+      return { ok: false, error: "invalid_response" };
+    }
+    const ok = body.ok === true;
+    const pending = body.pending === true ? true : undefined;
+    const requestId =
+      typeof body.requestId === "string" && body.requestId.trim()
+        ? body.requestId.trim()
+        : undefined;
+    const error =
+      typeof body.error === "string" && body.error.trim() ? body.error.trim() : undefined;
+    const message =
+      typeof body.message === "string" && body.message.trim() ? body.message.trim() : undefined;
+    return {
+      ok,
+      ...(pending !== undefined ? { pending } : {}),
+      ...(requestId ? { requestId } : {}),
+      ...(error ? { error } : {}),
+      ...(message ? { message } : {}),
+    };
+  } catch {
+    return { ok: false, error: "bridge_error" };
+  }
+}
+
+export function parseAndroidDeviceProjectSwitchResult(
+  rawDetail: unknown,
+): AndroidDeviceProjectSwitchResultDetail | null {
+  const body = parseBridgeJsonRecord(rawDetail);
+  if (!body || typeof body.ok !== "boolean") {
+    return null;
+  }
+  const deviceId = typeof body.deviceId === "string" ? body.deviceId.trim() : "";
+  const requestId =
+    typeof body.requestId === "string" && body.requestId.trim() ? body.requestId.trim() : undefined;
+  const error = typeof body.error === "string" && body.error.trim() ? body.error.trim() : undefined;
+  const message =
+    typeof body.message === "string" && body.message.trim() ? body.message.trim() : undefined;
+  return {
+    ok: body.ok,
+    deviceId,
+    ...(requestId ? { requestId } : {}),
+    ...(error ? { error } : {}),
+    ...(message ? { message } : {}),
+  };
+}
+
+export function onAndroidDeviceProjectSwitchResult(
+  listener: (detail: AndroidDeviceProjectSwitchResultDetail) => void,
+): () => void {
+  return subscribeAndroidWindowEvent(
+    ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT,
+    parseAndroidDeviceProjectSwitchResult,
+    listener,
+  );
 }

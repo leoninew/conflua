@@ -9,6 +9,8 @@ public final class AndroidShellBridge {
 
         ServerProfiles profiles();
 
+        DeviceConnectionController connectionController();
+
         DeviceIdentityStore ensureDeviceIdentityStore();
 
         AndroidSpeechBridge ensureSpeechBridge();
@@ -158,6 +160,52 @@ public final class AndroidShellBridge {
             host.refreshOfflineProfiles();
         }
         return "{\"ok\":true,\"shellInfo\":" + host.shellInfoJson() + "}";
+    }
+
+    @JavascriptInterface
+    public String syncDeviceProjects(String deviceIdOrServerDeviceId, String projectsJson) {
+        try {
+            ServerProfiles profiles = host.profiles();
+            if (profiles == null) {
+                return DeviceConnectionController.errorJson("unavailable");
+            }
+            String error = profiles.syncDeviceProjects(deviceIdOrServerDeviceId, projectsJson);
+            if (error != null) {
+                return DeviceConnectionController.errorJson(error);
+            }
+            return "{\"ok\":true}";
+        } catch (RuntimeException error) {
+            host.logWarning("syncDeviceProjects failed: " + error.getClass().getSimpleName());
+            return DeviceConnectionController.errorJson("internal_error");
+        }
+    }
+
+    @JavascriptInterface
+    public String getDeviceProjectsIndex() {
+        try {
+            ServerProfiles profiles = host.profiles();
+            if (profiles == null) {
+                return DeviceConnectionController.errorJson("unavailable");
+            }
+            return profiles.buildDeviceProjectsIndexJson();
+        } catch (RuntimeException error) {
+            host.logWarning("getDeviceProjectsIndex failed: " + error.getClass().getSimpleName());
+            return DeviceConnectionController.errorJson("internal_error");
+        }
+    }
+
+    @JavascriptInterface
+    public String connectDeviceProject(String deviceId, String roomId, String repositoryKey) {
+        try {
+            DeviceConnectionController controller = host.connectionController();
+            if (controller == null) {
+                return DeviceConnectionController.errorJson("unavailable");
+            }
+            return controller.connectDeviceProject(deviceId, roomId, repositoryKey);
+        } catch (RuntimeException error) {
+            host.logWarning("connectDeviceProject failed: " + error.getClass().getSimpleName());
+            return DeviceConnectionController.errorJson("internal_error");
+        }
     }
 
     @JavascriptInterface

@@ -342,3 +342,23 @@ def test_metadata_includes_sorted_active_joined_channels_on_sessions(
         }
     ]
     assert sessions_by_id["coordinator-session"].joined_channels == []
+
+
+def test_room_reader_injects_repository_key_in_rooms_metadata_and_snapshot(
+    room_scope: MagicMock, repositories: Mock
+) -> None:
+    resolver = Mock()
+    resolver.resolve.return_value = "github.com/preflite/conflua"
+    reader = RoomReader(room_scope, repository_resolver=resolver)
+
+    rooms = reader.rooms()
+    assert len(rooms) == 1
+    assert rooms[0].repository_key == "github.com/preflite/conflua"
+    assert rooms[0].model_dump(by_alias=True)["repositoryKey"] == "github.com/preflite/conflua"
+
+    metadata = reader.metadata("conflua")
+    assert metadata.room.repository_key == "github.com/preflite/conflua"
+
+    snapshot = reader.for_channel("channel-default").snapshot("conflua")
+    assert snapshot.room.repository_key == "github.com/preflite/conflua"
+    assert resolver.resolve.call_count == 3
