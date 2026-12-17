@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, Mock
 from PIL import Image
 from pytest import MonkeyPatch
 
+from conflua.application.dto.preferences import ResolvedLanguage
 from conflua.bootstrap.desktop_tray import (
     TRAY_TOOLTIP_MAX_LENGTH,
     NullTrayController,
@@ -50,8 +51,10 @@ def test_render_tray_icon_bytes_handles_png_fallback_and_unread_dot(tmp_path: Pa
         assert img_normal.size == (64, 64)
         assert img_unread.size == (64, 64)
         # Bottom-right dot center at (50, 50) should be orange in unread icon.
-        assert img_unread.getpixel((50, 50))[:3] == (249, 115, 22)
-        assert img_normal.getpixel((50, 50)) != img_unread.getpixel((50, 50))
+        unread_pixel = img_unread.getpixel((50, 50))
+        assert isinstance(unread_pixel, tuple)
+        assert unread_pixel[:3] == (249, 115, 22)
+        assert img_normal.getpixel((50, 50)) != unread_pixel
 
 
 def test_format_tray_tooltip_truncates_safely() -> None:
@@ -126,12 +129,12 @@ def test_winforms_tray_controller_lifecycle_menu_and_unread_updates() -> None:
         left_mouse_button="LEFT",
         icon_from_bytes=make_icon,
     )
-    current_lang = ["zh-CN"]
+    current_lang: list[ResolvedLanguage] = ["zh-CN"]
     on_show = Mock()
     on_quit = Mock()
     controller = WinFormsTrayController(
         base_icon_path=None,
-        language=lambda: current_lang[0],  # type: ignore[return-value]
+        language=lambda: current_lang[0],
         on_show=on_show,
         on_quit=on_quit,
         bindings_loader=lambda: bindings,

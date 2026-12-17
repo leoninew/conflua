@@ -135,11 +135,12 @@ def test_runtime_endpoint_info_and_activation_request(
             return FakeResponse()
 
     proxy_handlers: list[dict[str, str]] = []
-    monkeypatch.setattr(
-        urllib.request,
-        "ProxyHandler",
-        lambda proxies=None: proxy_handlers.append(proxies or {}) or Mock(),
-    )
+
+    def fake_proxy_handler(proxies: dict[str, str] | None = None) -> Mock:
+        proxy_handlers.append(proxies or {})
+        return Mock()
+
+    monkeypatch.setattr(urllib.request, "ProxyHandler", fake_proxy_handler)
     monkeypatch.setattr(urllib.request, "build_opener", lambda *_args: FakeOpener())
 
     assert request_existing_instance_activation(tmp_path, timeout_seconds=1.5) is True

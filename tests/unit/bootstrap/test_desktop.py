@@ -20,6 +20,7 @@ from conflua.application.dto.desktop import DesktopExitSessionFailure, Published
 from conflua.bootstrap import desktop
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.desktop import LocalApiServer
+from conflua.bootstrap.desktop_bridge import activate_desktop_window
 from conflua.bootstrap.desktop_runtime import (
     ACTIVATION_TOKEN_HEADER,
     DesktopInstanceAlreadyRunningError,
@@ -814,12 +815,12 @@ def test_activate_desktop_window_restores_and_focuses_safely(monkeypatch: Monkey
     log = Mock()
     monkeypatch.setattr(sys, "platform", "linux")
 
-    desktop.activate_desktop_window(window, log)
+    activate_desktop_window(window, log)
     window.restore.assert_called_once_with()
     window.show.assert_called_once_with()
 
     window.show.side_effect = RuntimeError("gui error")
-    desktop.activate_desktop_window(window, log)
+    activate_desktop_window(window, log)
     log.warning.assert_called_once()
 
 
