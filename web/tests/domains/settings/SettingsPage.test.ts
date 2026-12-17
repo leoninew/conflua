@@ -1,15 +1,64 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h, type SetupContext } from "vue";
+import { createSSRApp, h, ref, type SetupContext } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
 import type { AgentSetupItem } from "@/services/agentSetupApi";
+import type * as remoteAccessBridge from "@/services/remoteAccessBridge";
 import { resetRemoteContextForTest } from "@/services/remoteContext";
 import { fetchSessionModels } from "@/services/roomApi";
 import type * as roomApi from "@/services/roomApi";
 import { useAgentSetupStore } from "@/stores/agentSetup";
+
+const { remoteAccessAvailable, peerSwitcherAvailable } = vi.hoisted(() => ({
+  remoteAccessAvailable: { value: false },
+  peerSwitcherAvailable: { value: false },
+}));
+
+vi.mock("@/services/remoteAccessBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof remoteAccessBridge>();
+  return {
+    ...actual,
+    useRemoteAccessBridge: () => ({
+      ...actual.useRemoteAccessBridge(),
+      available: ref(remoteAccessAvailable.value),
+      snapshot: ref(null),
+    }),
+  };
+});
+
+vi.mock("@/domains/remote/desktopPeerSwitcher", () => {
+  const createState = () => ({
+    available: ref(peerSwitcherAvailable.value),
+    localLabel: ref(""),
+    targets: ref([]),
+    liveStatuses: ref({}),
+    peersRevision: ref(0),
+    managing: ref(false),
+    localAddressesOpen: ref(false),
+    addNavigateOnSuccess: ref(true),
+    pairing: ref(undefined),
+    pairingAutoStart: ref(false),
+    pairingNavigateOnSuccess: ref(true),
+    pairingDestination: ref(undefined),
+    setLiveStatus: vi.fn(),
+    pruneLiveStatuses: vi.fn(),
+    probeTargetStatus: vi.fn(),
+    notifyPeersChanged: vi.fn(),
+    openAddDialog: vi.fn(),
+    openLocalAddresses: vi.fn(),
+    closeLocalAddresses: vi.fn(),
+    openPairing: vi.fn(),
+    closePairing: vi.fn(),
+    select: vi.fn(),
+  });
+  return {
+    useOptionalDesktopPeerSwitcher: createState,
+    useDesktopPeerSwitcher: createState,
+  };
+});
 
 vi.mock("reka-ui", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -85,6 +134,8 @@ function makeItem(
 
 describe("SettingsPage single-agent focus view", () => {
   beforeEach(() => {
+    remoteAccessAvailable.value = false;
+    peerSwitcherAvailable.value = false;
     resetRemoteContextForTest();
     setActivePinia(createPinia());
     vi.mocked(fetchSessionModels).mockResolvedValue([]);
@@ -294,5 +345,67 @@ describe("SettingsPage single-agent focus view", () => {
     const mobileDesktopHtml = await renderToString(mobileDesktopApp);
     expect(mobileDesktopHtml).not.toContain('href="#settings-desktop-shell"');
     expect(mobileDesktopHtml).not.toContain('id="settings-desktop-shell"');
+  });
+
+  it("renders an icon for every settings sidebar navigation item across general, connection, and agents groups", async () => {
+    remoteAccessAvailable.value = true;
+    peerSwitcherAvailable.value = true;
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/settings", component: SettingsPage }],
+    });
+    await router.push("/settings");
+    await router.isReady();
+
+    vi.stubGlobal("window", {
+      pywebview: { api: {} },
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+
+    const app = createSSRApp({
+      render: () => h(SettingsPage),
+    });
+    app.use(pinia);
+    app.use(router);
+    app.use(createAppI18n("zh-CN"));
+    const html = await renderToString(app);
+
+    const expectedSectionIds = [
+      "appearance",
+      "language",
+      "auto-read",
+      "alerts",
+      "user-name",
+      "shortcuts",
+      "desktop-shell",
+      "about",
+      "remote-lan",
+      "remote-gateways",
+      "remote-hosts",
+      "remote-auth",
+      "codex",
+      "antigravity",
+      "grok",
+      "claude",
+    ];
+
+    for (const id of expectedSectionIds) {
+      const linkMatch = html.match(
+        new RegExp(
+          `<a[^>]*href="#settings-${id}"[^>]*class="settings-index-link"[^>]*>[\\s\\S]*?<\\/a>`,
+        ),
+      );
+      expect(linkMatch, `nav link for #settings-${id} should exist`).toBeTruthy();
+      expect(linkMatch![0], `nav link for #settings-${id} should contain an icon`).toContain(
+        "<svg",
+      );
+    }
   });
 });

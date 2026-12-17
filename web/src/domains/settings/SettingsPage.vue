@@ -207,18 +207,18 @@
       id: "general",
       label: "settings.tabGeneral",
       items: [
-        { id: "appearance", label: "settings.appearanceTitle" },
-        { id: "language", label: "settings.language" },
-        { id: "auto-read", label: "settings.autoReadTitle" },
+        { id: "appearance", label: "settings.appearanceTitle", icon: "palette" },
+        { id: "language", label: "settings.language", icon: "language" },
+        { id: "auto-read", label: "settings.autoReadTitle", icon: "volume" },
         { id: "alerts", label: "alerts.navLabel", icon: "bell" },
-        { id: "user-name", label: "settings.userName" },
+        { id: "user-name", label: "settings.userName", icon: "user" },
         ...(showShortcutsCard.value
           ? [{ id: "shortcuts", label: "shortcuts.settings.navLabel", icon: "keyboard" as const }]
           : []),
         ...(showDesktopShellCard.value
           ? [{ id: "desktop-shell", label: "desktopShell.navLabel", icon: "monitor" as const }]
           : []),
-        { id: "about", label: "appMenu.about" },
+        { id: "about", label: "appMenu.about", icon: "info" },
       ],
     },
     ...(hasConnectionGroup.value
@@ -229,18 +229,29 @@
             items: [
               ...(remoteAccess.available.value
                 ? [
-                    { id: "remote-lan", label: "remoteAccess.lanTitle" },
-                    { id: "remote-gateways", label: "gateways.relayTitle" },
+                    { id: "remote-lan", label: "remoteAccess.lanTitle", icon: "network" as const },
+                    {
+                      id: "remote-gateways",
+                      label: "gateways.relayTitle",
+                      icon: "globe" as const,
+                    },
                   ]
                 : []),
               ...(showRemoteHostsCard.value
-                ? [{ id: "remote-hosts", label: "peers.connectionsTitle" }]
+                ? [
+                    {
+                      id: "remote-hosts",
+                      label: "peers.connectionsTitle",
+                      icon: "monitor-cloud" as const,
+                    },
+                  ]
                 : []),
               ...(remoteAccess.available.value
                 ? [
                     {
                       id: "remote-auth",
                       label: "remoteAccess.authTitle",
+                      icon: "shield" as const,
                       badge: pendingCount.value > 0 ? pendingCount.value : undefined,
                     },
                   ]
