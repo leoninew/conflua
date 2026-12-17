@@ -6,6 +6,7 @@ Each **Project** points to one folder on a host computer, and each **Channel** g
 
 - **Quick switch**: Click the **All Projects** icon next to `+` in the top bar or press `Cmd/Ctrl + K` to search by name or path, select with `↑ / ↓` and `Enter`, drag to reorder, rename, or delete inline. Use `Cmd/Ctrl + [` / `]` to cycle active channels in the current project, or press `Cmd/Ctrl + /` for the full PC shortcuts guide.
 - **Picking folders**: On local desktop, Conflua opens your native OS folder picker. On mobile, Web, or while controlling a remote PC, it opens a built-in folder browser for the remote PC (and auto-fills an empty Project name from the chosen folder).
+- **Open in file manager / terminal (local desktop only)**: When running inside the local desktop app (not controlling a remote PC), the `...` menu on project tabs, project overview rows, and sidebar channels (default, custom, and archived) includes **Open in file manager** and **Open in terminal** for that project or worktree folder. These entries are hidden in browsers, on mobile, and during remote control sessions.
 - **Remembers where you left off**: Each device remembers its last Project, active channel, and **Chat / Tasks** tab per Project.
 
 ![Multi-project top bar, expandable Archived channel list, and New Channel dialog with Git worktree option](../../illustrations/desktop-projects-channels-en.png)
@@ -30,7 +31,7 @@ If creation status shows unconfirmed, click **Check Creation Result** instead of
 
 ## Ordering, Archiving & Restoring
 
-Drag channel rows in the sidebar to reorder them; hover or tap to open the `...` menu (default channels support **Clear Messages**; other channels also support Edit, Archive, and Delete).
+Drag channel rows in the sidebar to reorder them; hover or tap to open the `...` menu (default channels support **Export Markdown** and **Clear Messages**; custom channels also support Edit, Archive, and Delete, and archived channels can be exported too). Inactive channels and projects with unsent drafts show a subtle pencil indicator.
 
 1. Switch to another channel, then click **Archive** on the channel you want to retire.
 2. The dialog checks **Also close sessions not bound to other channels** by default (sessions still used in other active channels stay open). Uncheck if you want to keep them running.

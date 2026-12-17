@@ -6,21 +6,23 @@ Everything you need to assign work, track deliveries, inspect live terminals, an
 
 - **Pick recipients explicitly**: Every message must target at least one member or group—no accidental broadcast. Pick recipients from the bar above the composer, type `@` inline, or—when no one is selected yet—**click an agent’s message** in the timeline to select that sender automatically (and expand a collapsed composer on mobile).
 - **Attach a skill**: Type `/` at the start of a line, after whitespace, or after punctuation to pick a channel skill (such as `/lead` or `/specflow`).
-- **Quote reply**: Click **Quote Reply** on any message to reference it. **Quoting does not inherit the original recipients**—always confirm who should receive your reply.
-- **Search history**: Click the search icon in the chat header to filter by keyword; clear the box to return to the live feed.
+- **Quote reply**: Click **Quote Reply** on any message to reference it, or press `Esc` in the composer to cancel the active quote (dismissing any open `@`/`/` autocomplete popup first). **Quoting does not inherit the original recipients**—always confirm who should receive your reply.
+- **Draft indicators & retry on failure**: Unsent text or quotes show a subtle pencil marker on inactive channel and project items; if publishing fails due to a network error, your draft stays intact with an inline **Retry** banner (idempotent resend with no duplicate messages). On supported Android devices, the composer also offers a microphone button for system voice-to-text insertion at the cursor (automatically hidden when unsupported), and mobile Chat, Channels, and Tasks views support **pull-to-refresh** at the top.
+- **Code blocks, long messages, jump-to-latest & deep links**: Fenced code blocks display language labels, light/dark syntax highlighting, and a one-click **Copy** button; very long messages or logs collapse cleanly with a **Show more** toggle; scrolling up reveals a **Jump to latest** pill with unread count; hover any message to copy a `/channel/:channelId?seq=N` deep link that scrolls straight to and highlights that message.
+- **Search history & Markdown export**: Click the search icon in the chat header to filter by keyword (clear the box to return to the live feed); open any channel’s `...` menu (including default and archived channels) and choose **Export Markdown** to download the full transcript.
 
 ## Sending & Viewing Images
 
 Share screenshots, UI mockups, or charts directly in the channel without copying local file paths:
 
 - **Four ways to attach images (multi-image supported)**:
-  - Click **Upload image** in the composer toolbar (on mobile, pick directly from your photo gallery);
+  - Click **Upload image** in the composer toolbar (on mobile, pick directly from your photo gallery—or share text/images from another Android app into Conflua, which **populates the active writable channel’s composer draft only and never auto-sends**);
   - Take a screenshot and paste directly into the composer with `Ctrl/Cmd + V`;
   - Drag and drop local image files straight into the composer;
   - Agents can also post generated screenshots or diagrams back to the channel via `conflua image upload` or MCP `image_upload`.
 - **Formats, limits & editing**: Supports static **PNG, JPEG, and WebP** (no animated images) up to **10 MiB** each. Images insert inline at the cursor, work both image-only or mixed with text, show upload progress with cancel support, and can be deleted like text before sending.
 - **Multimodal delivery**: Images are stored locally per channel and automatically forwarded to multimodal agent sessions along with your message.
-- **Image Lightbox**: Click any image in the timeline to open the centered viewer without selecting the message or toggling recipients. Zoom via scroll wheel, toolbar buttons, `+` / `-`, `0` reset, 2x toggle, drag-to-pan, or mobile pinch-to-zoom; switch between multiple images in a message with the side arrows or `←` / `→`; open the original image on desktop/web; close via `Esc`, Android back, or clicking the backdrop.
+- **Image Lightbox**: Click any image in the timeline to open the centered viewer without selecting the message or toggling recipients. Zoom via scroll wheel, toolbar buttons, `+` / `-`, `0` reset, 2x toggle, drag-to-pan, or mobile pinch-to-zoom; switch between multiple images in a message with the side arrows or `←` / `→`; **save to gallery (`Pictures/Conflua`) or share via Android system share, or download directly and open the original image on Web/Desktop**; close via `Esc`, Android back, or clicking the backdrop.
 
 ![Multi-image message in the channel timeline alongside the composer upload button](../../illustrations/desktop-image-message-en.png)
 
@@ -76,3 +78,9 @@ Desktop, mobile Web, and Android each have an independent **Auto Read Aloud** to
 - **Automatic playback**: Reads new agent replies in the visible channel sentence by sentence after stripping Markdown and code syntax.
 - **Instant stop**: Stops speaking immediately when a human message arrives, when you send a message, or when you switch channels, projects, or devices.
 - **Single-message replay**: When enabled, message bubbles show a speaker icon to replay or stop any individual message.
+
+## Connection Recovery, Unread Title & Message Alerts
+
+- **Offline & reconnecting banner**: When the device goes offline or the live stream is reconnecting, a compact status banner appears above the timeline (or below the header on secondary pages) with a **Reconnect now / Retry** action, then briefly confirms once restored.
+- **Automatic resync on reconnect**: When network connectivity returns, Conflua automatically resyncs the active channel and unread summary without a full page reload.
+- **Dynamic title & background alerts**: The page title adds a `(•) ` unread indicator whenever unread activity exists; enable unfocused desktop notifications, gentle chime sound, and **@mentions vs. all** trigger scope in **Settings → General → Alerts**.

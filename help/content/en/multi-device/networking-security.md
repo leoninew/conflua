@@ -13,7 +13,8 @@ Every computer running Conflua keeps its own code, chat history, and agents loca
 
 ![Adding Devices, Pairing & Seamless Switching](../../illustrations/conflua-pairing-flow-en.png)
 
-1. **Request pairing**: Paste the host PC’s LAN or GATE address on another PC, Android app, or mobile browser. Once confirmed online, click **Request Pairing** to show a 6-digit code.
+1. **Request pairing**: Paste the host PC’s LAN or GATE address on another PC, Android app, or mobile browser—or in Android **Connections / Add Device**, tap **Scan QR** (requests camera permission on demand, with manual entry fallback if denied or unavailable) to scan the LAN / GATE QR code shown in the host PC’s **Local connection addresses** dialog. Once confirmed online, click **Request Pairing** to show a 6-digit code.
+   - **QR code security boundary**: QR codes are generated offline on the host PC and **encode only the standard connection URL** (LAN or GATE)—they **never** carry long-lived credentials, private keys, or auto-approval tokens. Android validates scanned payloads with the same URL security policy as manual entry, and first-time devices still require manual approval on the host PC.
 2. **Approve on the host PC**:
    - A banner appears at the top of the host PC (closing the banner only hides it locally and does not cancel the request).
    - Open **Settings → Connection → Authorization** on the host PC, check the **6-digit code**, **method (`LAN` / `GATE`)**, and **device name**, then click **Approve**.

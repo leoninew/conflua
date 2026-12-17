@@ -7,10 +7,10 @@ Where settings take effect, how in-app updates work, and where Conflua stores yo
 ![Settings & Data Isolation Boundaries](../../illustrations/conflua-settings-boundary-en.png)
 
 - **Desktop Settings**: Whether you are working locally or controlling a remote PC, **Settings** always configures the **PC in front of you**—never the remote PC, and without disconnecting your remote session.
-- **Mobile Settings**: Tapping the gear icon only edits **phone-local preferences** (theme, language, voice read-aloud, default pairing label, and updates) and never affects any host PC.
+- **Mobile Settings**: Tapping the gear icon only edits **phone-local preferences** (theme, language, voice read-aloud, message alerts, Android’s **Keep connection in background** toggle, default pairing label, and updates) and never affects any host PC.
 
 Desktop Settings has three sections:
-1. **General**: Theme, language, Auto Read Aloud, your display name in channels, PC **Keyboard Shortcuts**, and **About & Updates**.
+1. **General**: Theme (including desktop UI zoom), language, Auto Read Aloud, Message Alerts, Desktop shell close behavior, your display name in channels, PC **Keyboard Shortcuts**, and **About & Updates**.
 2. **Connection**: LAN adapter & port (clear adapter to stop LAN listening), GATE relays, connected remote PCs, and **Authorization**.
 3. **Agents**: Executable path, permission policy, allowed model list, and proxy for Codex, Antigravity, Grok Build, and Claude Code.
 
@@ -36,6 +36,21 @@ Desktop and PC browsers include default shortcuts for frequent navigation and wo
 
 - **Customize or disable**: Open **Settings → General → Keyboard Shortcuts** (or Client Settings in a remote PC browser) to record a new combo (with inline conflict replacement), press `Backspace / Delete` or click **Disable** to unset a binding, reset a single item, or restore all defaults.
 - **Storage scope**: Custom shortcut bindings are stored locally on the current PC client and never overwrite remote hosts.
+
+## Message Alerts (Client-Local Preferences)
+
+Configure incoming reply alerts under **Settings → General → Alerts** (or Client Settings). Alert preferences stay local to the current browser/client and never overwrite other devices:
+
+- **Desktop notifications**: Sends a system notification when Conflua is unfocused, in the background, or viewing a different channel (clicking the notification focuses the app and opens that message). Turning it on requests browser permission when needed and surfaces status hints if blocked or unsupported. In the **Android App**, matching background replies post native system notifications that open the target device’s channel and message directly (Android 13+ requests runtime permission on demand, and declining never blocks other features).
+- **Android background keep-alive (off by default)**: Android local settings include an opt-in **Keep connection in background** toggle (off by default). When enabled, Conflua maintains its connection with a low-priority ongoing notification that can be stopped anytime from Settings or the notification’s **Stop** action—with zero third-party cloud push, preserving your private self-hosted architecture.
+- **Arrival chime**: Plays a subtle two-tone Web Audio chime when matching agent replies arrive, with a **Preview** button to test playback right away.
+- **Trigger scope**: Whenever notifications or chime are enabled, choose between **Only on @mentions** (default) and **All new agent replies**.
+
+## Desktop UI Zoom, Window Memory & System Tray
+
+- **UI Zoom (85%–130%)**: Adjust scale in **Settings → General → Theme** or press `Ctrl/Cmd + +`, `-`, or `0` to zoom in, zoom out, or reset to `100%` (saved locally on the desktop client).
+- **Window Geometry & Single Instance**: Desktop automatically remembers window size, position, and maximized state (and safely recenters onto the primary display if an external monitor was unplugged). Launching a second desktop instance brings the existing window to the front.
+- **System Tray & Close Behavior**: Keep Conflua in the system tray with an unread dot indicator and tray menu (**Open Conflua** / **Quit Conflua**). Under **Settings → General → Desktop shell**, choose what clicking the close button does: **Ask every time** (default), **Minimize to tray**, or **Exit application**.
 
 ## In-App Updates
 
