@@ -106,37 +106,6 @@ gate-build:
 portal-build:
 	node portal/scripts/build.mjs
 
-ifeq ($(OS),Windows_NT)
-  ifeq ($(origin ANDROID_JAVA_HOME),undefined)
-    ifneq ($(wildcard D:/ProgramFiles/Android/jdk-21),)
-      ANDROID_JAVA_HOME := D:\ProgramFiles\Android\jdk-21
-    endif
-  endif
-  ifeq ($(origin ANDROID_HOME),undefined)
-    ifneq ($(wildcard D:/ProgramFiles/Android/Sdk),)
-      ANDROID_HOME := D:\ProgramFiles\Android\Sdk
-      export ANDROID_HOME
-    endif
-  endif
-  ifeq ($(origin ANDROID_SDK_ROOT),undefined)
-    ifdef ANDROID_HOME
-      ANDROID_SDK_ROOT := $(ANDROID_HOME)
-      export ANDROID_SDK_ROOT
-    endif
-  endif
-endif
-
-ANDROID_JAVA_HOME ?= $(JAVA_HOME)
-ANDROID_EXE_EXT := $(if $(filter Windows_NT,$(OS)),.exe,)
-ANDROID_GRADLEW := $(if $(filter Windows_NT,$(OS)),MSYS_NO_PATHCONV=1 cmd.exe /c gradlew.bat,./gradlew)
-ANDROID_SDK_UNIX := $(subst \,/,$(ANDROID_HOME))
-ANDROID_ADB := $(if $(ANDROID_SDK_UNIX),$(ANDROID_SDK_UNIX)/platform-tools/adb$(ANDROID_EXE_EXT),adb$(ANDROID_EXE_EXT))
-ANDROID_ADB_ARGS := $(if $(strip $(serial)),-s "$(serial)",)
-ANDROID_GRADLE_TASK := $(if $(filter release,$(variant)),assembleRelease,$(if $(filter debug,$(variant)),assembleDebug,))
-ANDROID_APK_PATH := $(if $(filter release,$(variant)),mobile/android/app/build/outputs/apk/release/app-release.apk,mobile/android/app/build/outputs/apk/debug/app-debug.apk)
-
-android-test android-build android-install: export JAVA_HOME := $(if $(filter Windows_NT,$(OS)),$(subst /,\,$(ANDROID_JAVA_HOME)),$(ANDROID_JAVA_HOME))
-
 android-deps:
 	cd mobile && $(PNPM) install --frozen-lockfile
 
@@ -145,18 +114,10 @@ android-sync:
 	cd mobile && $(PNPM) run cap:sync
 
 android-test: android-sync
-	cd mobile/android && $(ANDROID_GRADLEW) testDebugUnitTest $(ANDROID_GRADLE_FLAGS)
+	uv run --locked --no-sync python scripts/android_run.py test --profile "$(profile)" --gradle-flags "$(ANDROID_GRADLE_FLAGS)"
 
 android-build: android-sync
-	@test -n "$(ANDROID_GRADLE_TASK)" || { printf "Unsupported variant '%s' (expected debug or release)\n" "$(variant)" >&2; exit 1; }
-	cd mobile/android && $(ANDROID_GRADLEW) $(ANDROID_GRADLE_TASK) $(ANDROID_GRADLE_FLAGS)
-	@if [ "$(variant)" = "release" ] && [ ! -f "$(ANDROID_APK_PATH)" ] && [ -f "mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk" ]; then \
-		printf "Built unsigned Release APK: mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk\n"; \
-	else \
-		test -f "$(ANDROID_APK_PATH)" || { printf "APK not found: %s\n" "$(ANDROID_APK_PATH)" >&2; exit 1; }; \
-		printf "Built APK: %s\n" "$(ANDROID_APK_PATH)"; \
-	fi
+	uv run --locked --no-sync python scripts/android_run.py build --profile "$(profile)" --variant "$(variant)" --gradle-flags "$(ANDROID_GRADLE_FLAGS)"
 
 android-install: android-build
-	@test -f "$(ANDROID_APK_PATH)" || { printf "Installable signed APK not found: %s\n" "$(ANDROID_APK_PATH)" >&2; exit 1; }
-	"$(ANDROID_ADB)" $(ANDROID_ADB_ARGS) install -r "$(ANDROID_APK_PATH)"
+	uv run --locked --no-sync python scripts/android_run.py install --profile "$(profile)" --variant "$(variant)" --serial "$(serial)"

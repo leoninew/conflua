@@ -249,3 +249,31 @@ def test_fastapi_dependencies_expose_app_config_slices(tmp_path: Path) -> None:
     assert get_limits_config(resolved) == config.limits
     assert get_session_config(resolved) == config.session
     assert get_logging_config(resolved) == config.logging
+
+
+def test_load_settings_ignores_android_build_variables_in_profile_dotenv(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    env_file = tmp_path / ".env.dev"
+    env_file.write_text(
+        "\n".join(
+            [
+                "ANDROID_JAVA_HOME=/opt/jdk-21",
+                "ANDROID_HOME=/opt/android-sdk",
+                "CONFLUA_ANDROID_KEYSTORE_PATH=data/conflua-debug.jks",
+                "CONFLUA_ANDROID_KEYSTORE_PASSWORD=secret",
+                "CONFLUA_ANDROID_KEY_ALIAS=conflua-debug",
+                "CONFLUA_ANDROID_KEY_PASSWORD=secret",
+                "CONFLUA_ANDROID_VERSION_NAME=0.1.0",
+                "CONFLUA_ANDROID_VERSION_CODE=1000",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CONFLUA_ANDROID_KEY_ALIAS", "override-alias")
+    load_settings.cache_clear()
+
+    settings = load_settings(tmp_path, default_config=CONFIG_FILE, profile="dev")
+
+    assert settings.profile == "dev"
