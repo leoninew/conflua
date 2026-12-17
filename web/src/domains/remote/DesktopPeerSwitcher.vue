@@ -12,16 +12,16 @@
   </AppTooltip>
   <div v-else class="desktop-peer-menubar" :class="{ 'is-rail': rail }">
     <DropdownMenuRoot :modal="false" @update:open="refreshMenu">
-      <AppTooltip v-if="rail" :text="triggerTitle">
-        <DropdownMenuTrigger
-          class="icon-button room-panel-restore desktop-peer-rail-trigger"
-          :class="{ 'is-remote': Boolean(activePeer) }"
-          :disabled="connecting"
-          :aria-label="`${t('peers.switcher')} · ${activeDisplayName}`"
-        >
-          <AppIcon :name="activeIcon" />
-        </DropdownMenuTrigger>
-      </AppTooltip>
+      <DropdownMenuTrigger
+        v-if="rail"
+        class="icon-button room-panel-restore desktop-peer-rail-trigger"
+        :class="{ 'is-remote': Boolean(activePeer) }"
+        :disabled="connecting"
+        :title="triggerTitle"
+        :aria-label="`${t('peers.switcher')} · ${activeDisplayName}`"
+      >
+        <AppIcon :name="activeIcon" />
+      </DropdownMenuTrigger>
       <DropdownMenuTrigger
         v-else
         class="remote-instance-button"

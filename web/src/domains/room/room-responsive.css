@@ -4,8 +4,15 @@
     gap: 8px;
     padding: 10px 12px;
   }
+  .conversation-tabs {
+    order: 1;
+  }
+  .conversation-title-actions {
+    order: 2;
+  }
   .conversation-title,
   .conversation-actions {
+    order: 3;
     flex-basis: 100%;
     max-width: none;
   }
@@ -146,7 +153,8 @@
 
 @media (max-width: 1024px) {
   .details-toggle,
-  .detail-drawer-close {
+  .detail-drawer-close,
+  .conversation-title-actions.is-details-only {
     display: inline-flex;
   }
   .detail-clear-selection {
@@ -178,9 +186,11 @@
     min-height: 36px;
   }
   .conversation-tabs {
+    order: 1;
     flex-wrap: nowrap;
     flex: 1 1 auto;
     min-width: 0;
+    min-height: 36px;
     gap: 14px;
     overflow-x: auto;
     scrollbar-width: none;
@@ -198,6 +208,7 @@
     padding-top: 4px;
   }
   .conversation-title-actions {
+    order: 2;
     min-height: 36px;
   }
   .task-create-toggle {
@@ -210,6 +221,7 @@
     min-height: 32px;
   }
   .conversation-search-actions {
+    order: 3;
     display: flex;
     flex-basis: 100%;
     max-width: none;

@@ -280,8 +280,23 @@ describe("useProjectShuttle", () => {
     await flushPromises();
 
     expect(host.shuttle.mode.value).toBe("desktop");
+    expect(host.shuttle.loading.value).toBe(false);
     expect(host.shuttle.visible.value).toBe(true);
     expect(host.shuttle.deviceCount.value).toBe(3);
+
+    // Fresh cache: opening the menu within TTL skips redundant backend probe.
+    const callsAfterInitialLoad = fetchPeerProjectsIndexMock.mock.calls.length;
+    host.shuttle.refreshOnOpen();
+    await flushPromises();
+    expect(fetchPeerProjectsIndexMock).toHaveBeenCalledTimes(callsAfterInitialLoad);
+
+    // Explicit manual refresh forces refresh: true.
+    host.shuttle.refreshNow();
+    await flushPromises();
+    expect(fetchPeerProjectsIndexMock).toHaveBeenCalledTimes(callsAfterInitialLoad + 1);
+    expect(fetchPeerProjectsIndexMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ refresh: true }),
+    );
 
     // 1. Same device, second local checkout navigates directly via router
     const localEntry = host.shuttle.entries.value.find((e) => e.key === "local")!;
@@ -319,6 +334,89 @@ describe("useProjectShuttle", () => {
       message: { key: "remote.unreachableToast", params: { device: "MacBook Pro" } },
     });
 
+    host.unmount();
+  });
+
+  it("exposes loading state while initial peer projects index is pending and hides it once resolved", async () => {
+    const peerMac = desktopPeer({
+      targetId: "peer-mac-1",
+      label: "MacBook Pro",
+      serverDeviceId: "dev-mac",
+      status: "authorized",
+    });
+    listPeerDirectoryMock.mockResolvedValue({
+      targets: [peerMac],
+      localLabel: "HOME-PC",
+    });
+    let resolveProjects!: (value: unknown) => void;
+    fetchPeerProjectsIndexMock.mockReturnValue(
+      new Promise((resolve) => {
+        resolveProjects = resolve;
+      }),
+    );
+
+    const router = createTestRouter();
+    await router.push({ name: "room-entry", params: { roomId: "r-local-1" } });
+    await router.isReady();
+
+    const roomsStore = useRoomsStore();
+    roomsStore.rooms = [
+      {
+        id: "r-local-1",
+        name: "Conflua",
+        workspacePath: "D:/work/conflua",
+        rawWorkspacePath: "D:\\work\\conflua",
+        description: "",
+        repositoryKey: "github.com/preflite/conflua",
+      },
+    ];
+    roomsStore.recentRoomId = "r-local-1";
+
+    const host = mountShuttleHost({ router, withDesktopSwitcher: true });
+    await flushPromises();
+
+    expect(host.shuttle.visible.value).toBe(false);
+    expect(host.shuttle.loading.value).toBe(true);
+
+    resolveProjects({
+      localDevice: {
+        serverDeviceId: "dev-local",
+        label: "HOME-PC",
+        rooms: [
+          {
+            id: "r-local-1",
+            name: "Conflua",
+            workspacePath: "D:/work/conflua",
+            rawWorkspacePath: "D:\\work\\conflua",
+            repositoryKey: "github.com/preflite/conflua",
+          },
+        ],
+      },
+      peers: [
+        {
+          deviceKey: "device:dev-mac",
+          serverDeviceId: "dev-mac",
+          label: "MacBook Pro",
+          liveStatus: "online",
+          preferredTargetId: "peer-mac-1",
+          targetIds: ["peer-mac-1"],
+          rooms: [
+            {
+              id: "r-mac-1",
+              name: "Conflua",
+              workspacePath: "/Users/me/conflua",
+              rawWorkspacePath: "/Users/me/conflua",
+              repositoryKey: "github.com/preflite/conflua",
+            },
+          ],
+          syncedAt: "2026-12-17T01:00:00Z",
+        },
+      ],
+    });
+    await flushPromises();
+
+    expect(host.shuttle.loading.value).toBe(false);
+    expect(host.shuttle.visible.value).toBe(true);
     host.unmount();
   });
 

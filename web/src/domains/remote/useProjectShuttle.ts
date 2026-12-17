@@ -66,6 +66,7 @@ export type ProjectShuttleSourceMode = "desktop" | "android" | "gate" | "none";
 export interface ProjectShuttleState {
   mode: ComputedRef<ProjectShuttleSourceMode>;
   visible: ComputedRef<boolean>;
+  loading: ComputedRef<boolean>;
   repositoryKey: ComputedRef<string | null>;
   repositoryShortName: ComputedRef<string>;
   entries: ComputedRef<ShuttleDeviceEntry[]>;
@@ -73,11 +74,13 @@ export interface ProjectShuttleState {
   refreshing: Ref<boolean>;
   switchingKey: Ref<string | null>;
   refreshOnOpen: () => void;
+  refreshNow: () => void;
   shuttleTo: (entry: ShuttleDeviceEntry, room: ShuttleRoomItem) => Promise<boolean>;
 }
 
 const projectShuttleKey: InjectionKey<ProjectShuttleState> = Symbol("project device shuttle");
 const ANDROID_SWITCH_TIMEOUT_MS = 25_000;
+const INDEX_FRESH_MS = 15_000;
 
 function safeBrowserStorage(): JSONStorage | null {
   try {
@@ -103,11 +106,16 @@ export function provideProjectShuttle(options: {
   const androidIndex = ref<AndroidDeviceProjectsIndex | null>(null);
   const gateProjectIndex = ref<GateProjectIndexMap>(readGateProjectIndex(safeBrowserStorage()));
   const gateLiveStatuses = ref<Record<string, ShuttleLiveStatus>>({});
+  const desktopLoading = ref(false);
+  const gateLoading = ref(false);
   const refreshing = ref(false);
   const switchingKey = ref<string | null>(null);
 
   let desktopFetchController: AbortController | undefined;
   let gateFetchController: AbortController | undefined;
+  let desktopFetchedAt = 0;
+  let gateFetchedAt = 0;
+  let lastPeersRevision = peerSwitcher?.peersRevision.value ?? 0;
   let lastAndroidSyncSignature = "";
   let initialGateFetchedForScope = "";
   let pendingAndroidSwitch:
@@ -192,6 +200,35 @@ export function provideProjectShuttle(options: {
   const visible = computed(() => hasCrossDeviceShuttleTargets(entries.value));
   const deviceCount = computed(() => entries.value.length);
 
+  const hasDesktopCandidatePeers = computed(
+    () => mode.value === "desktop" && (peerSwitcher?.targets.value.length ?? 0) > 0,
+  );
+  const hasGateCandidatePeers = computed(() => {
+    if (mode.value !== "gate" || !remote.serverDeviceId.value) {
+      return false;
+    }
+    return remote.knownInstances.value.some(
+      (item) => item.serverDeviceId !== remote.serverDeviceId.value,
+    );
+  });
+  const loading = computed(() => {
+    if (
+      !options.canRunWorkspaceSession.value ||
+      !isWorkspaceRoute.value ||
+      !repositoryKey.value ||
+      visible.value
+    ) {
+      return false;
+    }
+    if (mode.value === "desktop") {
+      return desktopLoading.value && hasDesktopCandidatePeers.value;
+    }
+    if (mode.value === "gate") {
+      return gateLoading.value && hasGateCandidatePeers.value;
+    }
+    return false;
+  });
+
   function clearPendingAndroidSwitch(): void {
     if (pendingAndroidSwitch) {
       clearTimeout(pendingAndroidSwitch.timer);
@@ -247,26 +284,50 @@ export function provideProjectShuttle(options: {
     showAndroidSwitchFailureToast(label, detail.error);
   });
 
-  async function loadDesktopProjects(refresh: boolean): Promise<void> {
+  function isDesktopIndexFresh(): boolean {
+    return desktopIndex.value !== null && Date.now() - desktopFetchedAt < INDEX_FRESH_MS;
+  }
+
+  function isGateIndexFresh(): boolean {
+    return gateFetchedAt > 0 && Date.now() - gateFetchedAt < INDEX_FRESH_MS;
+  }
+
+  async function loadDesktopProjects(optionsArg: {
+    forceRefresh: boolean;
+    showRefreshState: boolean;
+    restartIfInFlight?: boolean;
+  }): Promise<void> {
     if (mode.value !== "desktop" || !options.canRunWorkspaceSession.value) {
+      return;
+    }
+    if (!optionsArg.forceRefresh && isDesktopIndexFresh()) {
+      return;
+    }
+    if (!optionsArg.forceRefresh && !optionsArg.restartIfInFlight && desktopLoading.value) {
       return;
     }
     desktopFetchController?.abort();
     const controller = new AbortController();
     desktopFetchController = controller;
-    if (refresh) {
+    desktopLoading.value = true;
+    if (optionsArg.showRefreshState) {
       refreshing.value = true;
     }
     try {
-      const next = await fetchPeerProjectsIndex({ refresh, signal: controller.signal });
+      const next = await fetchPeerProjectsIndex({
+        refresh: optionsArg.forceRefresh,
+        signal: controller.signal,
+      });
       if (!controller.signal.aborted) {
         desktopIndex.value = next;
+        desktopFetchedAt = Date.now();
       }
     } catch {
       // Gracefully degrade if backend is older or temporarily unreachable.
     } finally {
       if (desktopFetchController === controller) {
         desktopFetchController = undefined;
+        desktopLoading.value = false;
         refreshing.value = false;
       }
     }
@@ -311,7 +372,10 @@ export function provideProjectShuttle(options: {
     androidIndex.value = getAndroidDeviceProjectsIndex();
   }
 
-  async function refreshGateOtherDevices(force: boolean): Promise<void> {
+  async function refreshGateOtherDevices(optionsArg: {
+    force: boolean;
+    showRefreshState: boolean;
+  }): Promise<void> {
     if (mode.value !== "gate" || !options.canRunWorkspaceSession.value) {
       return;
     }
@@ -326,7 +390,11 @@ export function provideProjectShuttle(options: {
       return;
     }
     const scopeKey = `${currentId}|${others.join(",")}`;
-    if (!force && initialGateFetchedForScope === scopeKey) {
+    if (
+      !optionsArg.force &&
+      initialGateFetchedForScope === scopeKey &&
+      (isGateIndexFresh() || gateLoading.value)
+    ) {
       return;
     }
     initialGateFetchedForScope = scopeKey;
@@ -334,7 +402,8 @@ export function provideProjectShuttle(options: {
     gateFetchController?.abort();
     const controller = new AbortController();
     gateFetchController = controller;
-    if (force) {
+    gateLoading.value = true;
+    if (optionsArg.showRefreshState) {
       refreshing.value = true;
     }
 
@@ -370,9 +439,13 @@ export function provideProjectShuttle(options: {
           }
         }),
       );
+      if (!controller.signal.aborted) {
+        gateFetchedAt = Date.now();
+      }
     } finally {
       if (gateFetchController === controller) {
         gateFetchController = undefined;
+        gateLoading.value = false;
         refreshing.value = false;
       }
     }
@@ -387,7 +460,7 @@ export function provideProjectShuttle(options: {
       .join("|"),
   );
 
-  // Desktop local mode: fetch peer projects index on workspace entry, room switch, or peers update.
+  // Desktop local mode: prefetch peer projects index on workspace entry, peers change, or stale room switch.
   watch(
     [
       mode,
@@ -397,15 +470,28 @@ export function provideProjectShuttle(options: {
       () => activePeer.value?.targetId,
       () => peerSwitcher?.peersRevision.value ?? 0,
     ],
-    ([currentMode, allowed, inWorkspace]) => {
+    ([currentMode, allowed, inWorkspace, , , peersRevision]) => {
       if (currentMode !== "desktop" || !allowed || !inWorkspace) {
         if (currentMode !== "desktop") {
           desktopFetchController?.abort();
+          desktopLoading.value = false;
           desktopIndex.value = null;
+          desktopFetchedAt = 0;
         }
         return;
       }
-      void loadDesktopProjects(false);
+      const peersChanged = peersRevision !== lastPeersRevision;
+      lastPeersRevision = peersRevision;
+      if (peersChanged) {
+        desktopFetchedAt = 0;
+      }
+      if (peersChanged || !isDesktopIndexFresh()) {
+        void loadDesktopProjects({
+          forceRefresh: false,
+          showRefreshState: false,
+          restartIfInFlight: peersChanged,
+        });
+      }
     },
     { immediate: true },
   );
@@ -467,13 +553,15 @@ export function provideProjectShuttle(options: {
     ([currentMode, allowed, inWorkspace]) => {
       if (currentMode !== "gate") {
         gateFetchController?.abort();
+        gateLoading.value = false;
+        gateFetchedAt = 0;
         initialGateFetchedForScope = "";
         return;
       }
       // Keep in-memory index aligned after forgetInstance removes entries from storage.
       gateProjectIndex.value = readGateProjectIndex(safeBrowserStorage());
       if (allowed && inWorkspace) {
-        void refreshGateOtherDevices(false);
+        void refreshGateOtherDevices({ force: false, showRefreshState: false });
       }
     },
     { immediate: true },
@@ -481,11 +569,27 @@ export function provideProjectShuttle(options: {
 
   function refreshOnOpen(): void {
     if (mode.value === "desktop") {
-      void loadDesktopProjects(true);
+      if (!isDesktopIndexFresh()) {
+        void loadDesktopProjects({ forceRefresh: true, showRefreshState: true });
+      }
     } else if (mode.value === "android") {
       syncAndroidProjectsNow();
     } else if (mode.value === "gate") {
-      void refreshGateOtherDevices(true);
+      if (!isGateIndexFresh()) {
+        void refreshGateOtherDevices({ force: true, showRefreshState: true });
+      }
+    }
+  }
+
+  function refreshNow(): void {
+    if (mode.value === "desktop") {
+      desktopFetchedAt = 0;
+      void loadDesktopProjects({ forceRefresh: true, showRefreshState: true });
+    } else if (mode.value === "android") {
+      syncAndroidProjectsNow();
+    } else if (mode.value === "gate") {
+      gateFetchedAt = 0;
+      void refreshGateOtherDevices({ force: true, showRefreshState: true });
     }
   }
 
@@ -676,6 +780,7 @@ export function provideProjectShuttle(options: {
   const state: ProjectShuttleState = {
     mode,
     visible,
+    loading,
     repositoryKey,
     repositoryShortName,
     entries,
@@ -683,6 +788,7 @@ export function provideProjectShuttle(options: {
     refreshing,
     switchingKey,
     refreshOnOpen,
+    refreshNow,
     shuttleTo,
   };
   provide(projectShuttleKey, state);

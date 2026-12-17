@@ -80,6 +80,9 @@ export default {
     buttonLabel: "Devices",
     buttonAria: "Open this project on another device ({count} devices)",
     menuAria: "Devices with this project",
+    loading: "Loading available devices…",
+    refresh: "Refresh device status",
+    refreshing: "Refreshing device status…",
     current: "Current",
     unauthorized: "Pair required",
     fallbackToast:

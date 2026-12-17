@@ -72,31 +72,21 @@ export function formatRepositoryShortName(repositoryKey: string | null | undefin
   return normalized;
 }
 
-function statusSortRank(status: ShuttleLiveStatus): number {
-  switch (status) {
-    case "online":
-      return 0;
-    case "checking":
-      return 1;
-    case "unknown":
-      return 2;
-    case "unauthorized":
-      return 3;
-    case "offline":
-      return 4;
-  }
-}
-
 function sortShuttleEntries(entries: ShuttleDeviceEntry[]): ShuttleDeviceEntry[] {
   return [...entries].sort((left, right) => {
-    if (left.isCurrentDevice !== right.isCurrentDevice) {
-      return left.isCurrentDevice ? -1 : 1;
+    const leftIsLocal = left.switchPayload.kind === "local";
+    const rightIsLocal = right.switchPayload.kind === "local";
+    if (leftIsLocal !== rightIsLocal) {
+      return leftIsLocal ? -1 : 1;
     }
-    const statusDiff = statusSortRank(left.liveStatus) - statusSortRank(right.liveStatus);
-    if (statusDiff !== 0) {
-      return statusDiff;
+    const labelDiff = left.label.localeCompare(right.label, undefined, {
+      numeric: true,
+      sensitivity: "base",
+    });
+    if (labelDiff !== 0) {
+      return labelDiff;
     }
-    return left.label.localeCompare(right.label);
+    return left.key.localeCompare(right.key);
   });
 }
 

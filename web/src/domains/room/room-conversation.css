@@ -12,6 +12,9 @@
 .message-details-heading {
   border-bottom: 1px solid hsl(var(--border));
 }
+.conversation-heading {
+  gap: 6px;
+}
 .conversation-heading,
 .room-details-panel .message-details-heading {
   padding-block: 8px;
@@ -35,8 +38,10 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-left: auto;
   flex-shrink: 0;
+}
+.conversation-title-actions.is-details-only {
+  display: none;
 }
 .conversation-title-actions > .details-toggle {
   flex-shrink: 0;
@@ -46,6 +51,9 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
+  padding-right: 6px;
+  margin-right: auto;
+  flex-shrink: 0;
 }
 .conversation-tab {
   padding: 4px 2px;

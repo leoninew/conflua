@@ -210,32 +210,49 @@ describe("projectShuttle pure model", () => {
     });
 
     expect(hasCrossDeviceShuttleTargets(entries)).toBe(true);
+    // Stable ordering: local pinned first, peers ordered by label regardless of active device or live status.
     expect(entries.map((entry) => entry.key)).toEqual([
-      "device:dev-mac",
       "local",
       "device:dev-linux",
+      "device:dev-mac",
     ]);
     expect(entries[0]).toMatchObject({
-      isCurrentDevice: true,
-      modeIcon: "network",
-      liveStatus: "online",
-    });
-    expect(entries[0].rooms).toMatchObject([
-      { id: "r-mac-1", isCurrentRoom: true },
-      { id: "r-mac-2", isCurrentRoom: false },
-    ]);
-    expect(entries[0].rooms[1].pathSummary).toContain("conflua-pr");
-    expect(entries[1]).toMatchObject({
       key: "local",
       isCurrentDevice: false,
       modeIcon: "monitor",
       liveStatus: "online",
     });
-    expect(entries[2]).toMatchObject({
+    expect(entries[1]).toMatchObject({
       key: "device:dev-linux",
       modeIcon: "globe",
       liveStatus: "offline",
     });
+    expect(entries[2]).toMatchObject({
+      key: "device:dev-mac",
+      isCurrentDevice: true,
+      modeIcon: "network",
+      liveStatus: "online",
+    });
+    expect(entries[2].rooms).toMatchObject([
+      { id: "r-mac-1", isCurrentRoom: true },
+      { id: "r-mac-2", isCurrentRoom: false },
+    ]);
+    expect(entries[2].rooms[1].pathSummary).toContain("conflua-pr");
+
+    // Switching active device back to local preserves the exact same device order.
+    const entriesWhenLocal = buildDesktopShuttleEntries({
+      currentRepositoryKey: "github.com/preflite/conflua",
+      currentRoomId: "r-local-1",
+      activePeerTarget: undefined,
+      index,
+      targets: [lanPeer, gatePeer],
+      localFallbackLabel: "Local",
+    });
+    expect(entriesWhenLocal.map((entry) => entry.key)).toEqual([
+      "local",
+      "device:dev-linux",
+      "device:dev-mac",
+    ]);
   });
 
   it("builds Android shuttle entries using native index and shell endpoint metadata", () => {

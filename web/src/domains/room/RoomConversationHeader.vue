@@ -1,61 +1,17 @@
 <template>
   <header class="room-panel-heading conversation-heading">
-    <div class="conversation-title">
-      <TabsList class="conversation-tabs" :aria-label="t('room.mainTabs')">
-        <template v-if="mobile">
-          <TabsTrigger value="channels" class="conversation-tab">{{
-            t("channel.label")
-          }}</TabsTrigger>
-          <TabsTrigger value="members" class="conversation-tab">{{
-            t("sidebar.members")
-          }}</TabsTrigger>
-        </template>
-        <TabsTrigger value="chat" class="conversation-tab">{{ t("room.title") }}</TabsTrigger>
-        <TabsTrigger value="tasks" class="conversation-tab">{{ t("tasks.panel") }}</TabsTrigger>
-      </TabsList>
-      <div
-        v-if="activeMainTab === 'chat' || activeMainTab === 'tasks'"
-        class="conversation-title-actions"
-      >
-        <ProjectDeviceShuttle
-          v-if="!mobile"
-          variant="desktop"
-          :compact="activeMainTab === 'chat' && searchExpanded"
-        />
-        <button
-          v-if="activeMainTab === 'chat' && !searchExpanded"
-          type="button"
-          class="icon-button search-toggle"
-          :aria-label="t('room.openSearch')"
-          :title="t('room.openSearch')"
-          aria-expanded="false"
-          @click="emit('open-search')"
-        >
-          <AppIcon name="search" />
-        </button>
-        <button
-          v-if="activeMainTab === 'tasks' && !isArchivedChannel"
-          type="button"
-          class="icon-button task-create-toggle"
-          :disabled="taskCreateDisabled"
-          :aria-label="t('tasks.create')"
-          :title="t('tasks.create')"
-          @click="emit('create-task')"
-        >
-          <AppIcon name="plus" />
-        </button>
-        <AppButton
-          variant="plain"
-          class="icon-button details-toggle"
-          :aria-label="t('sidebar.openRight')"
-          :title="t('sidebar.openDetails')"
-          :aria-expanded="drawerOpen"
-          @click="emit('open-drawer')"
-        >
-          <AppIcon name="panel-right-open" />
-        </AppButton>
-      </div>
-    </div>
+    <TabsList class="conversation-tabs" :aria-label="t('room.mainTabs')">
+      <template v-if="mobile">
+        <TabsTrigger value="channels" class="conversation-tab">{{
+          t("channel.label")
+        }}</TabsTrigger>
+        <TabsTrigger value="members" class="conversation-tab">{{
+          t("sidebar.members")
+        }}</TabsTrigger>
+      </template>
+      <TabsTrigger value="chat" class="conversation-tab">{{ t("room.title") }}</TabsTrigger>
+      <TabsTrigger value="tasks" class="conversation-tab">{{ t("tasks.panel") }}</TabsTrigger>
+    </TabsList>
     <div
       v-if="activeMainTab === 'chat' && searchExpanded"
       class="conversation-actions conversation-search-actions"
@@ -141,6 +97,45 @@
         </div>
       </form>
     </div>
+    <div
+      v-if="activeMainTab === 'chat' || activeMainTab === 'tasks'"
+      class="conversation-title-actions"
+      :class="{ 'is-details-only': !hasPrimaryAction }"
+    >
+      <button
+        v-if="activeMainTab === 'chat' && !searchExpanded"
+        type="button"
+        class="icon-button search-toggle"
+        :aria-label="t('room.openSearch')"
+        :title="t('room.openSearch')"
+        aria-expanded="false"
+        @click="emit('open-search')"
+      >
+        <AppIcon name="search" />
+      </button>
+      <button
+        v-if="activeMainTab === 'tasks' && !isArchivedChannel"
+        type="button"
+        class="icon-button task-create-toggle"
+        :disabled="taskCreateDisabled"
+        :aria-label="t('tasks.create')"
+        :title="t('tasks.create')"
+        @click="emit('create-task')"
+      >
+        <AppIcon name="plus" />
+      </button>
+      <ProjectDeviceShuttle v-if="!mobile" variant="desktop" />
+      <AppButton
+        variant="plain"
+        class="icon-button details-toggle"
+        :aria-label="t('sidebar.openRight')"
+        :title="t('sidebar.openDetails')"
+        :aria-expanded="drawerOpen"
+        @click="emit('open-drawer')"
+      >
+        <AppIcon name="panel-right-open" />
+      </AppButton>
+    </div>
   </header>
 </template>
 
@@ -153,6 +148,7 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
   import ProjectDeviceShuttle from "@/domains/remote/ProjectDeviceShuttle.vue";
+  import { useOptionalProjectShuttle } from "@/domains/remote/useProjectShuttle";
   import type { RoomMainTab } from "@/domains/room/useRoomPanel";
 
   const props = defineProps<{
@@ -185,7 +181,15 @@
   }>();
 
   const { t } = useI18n();
+  const shuttle = useOptionalProjectShuttle();
   const searchForm = ref<HTMLFormElement>();
+
+  const hasPrimaryAction = computed(
+    () =>
+      (props.activeMainTab === "chat" && !props.searchExpanded) ||
+      (props.activeMainTab === "tasks" && !props.isArchivedChannel) ||
+      (!props.mobile && Boolean(shuttle?.visible.value || shuttle?.loading.value)),
+  );
 
   const searchCountLabel = computed(() => {
     if (props.searchLoading) {
