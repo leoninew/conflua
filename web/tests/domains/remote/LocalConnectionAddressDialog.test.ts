@@ -20,6 +20,7 @@ import { renderQrSvg } from "@/utils/qrCode";
 const bridgeSnapshot = ref<LocalConnectionAddressSnapshot | null>(null);
 const bridgeError = ref<string | null>(null);
 const bridgeRefresh = vi.fn().mockResolvedValue(undefined);
+const copyTextMock = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@/services/remoteAccessBridge", () => ({
   useRemoteAccessBridge: () => ({
@@ -27,6 +28,10 @@ vi.mock("@/services/remoteAccessBridge", () => ({
     error: bridgeError,
     refresh: bridgeRefresh,
   }),
+}));
+
+vi.mock("@/utils/clipboard", () => ({
+  copyText: (...args: unknown[]) => copyTextMock(...args),
 }));
 
 vi.mock("vue-router", () => ({
@@ -111,15 +116,17 @@ async function renderDialog(locale: "zh-CN" | "en" = "zh-CN"): Promise<string> {
   return renderToString(app);
 }
 
-describe("LocalConnectionAddressDialog QR code display", () => {
+describe("LocalConnectionAddressDialog simplified single-card layout", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     bridgeSnapshot.value = null;
     bridgeError.value = null;
     bridgeRefresh.mockClear();
+    copyTextMock.mockReset();
+    copyTextMock.mockResolvedValue(undefined);
   });
 
-  it("hides QR card completely when neither LAN nor GATE URL is available", async () => {
+  it("omits redundant list/channel-pill/hint and renders unavailable message without QR when no URL is available", async () => {
     bridgeSnapshot.value = makeSnapshot({
       lan: {
         enabled: false,
@@ -138,13 +145,19 @@ describe("LocalConnectionAddressDialog QR code display", () => {
       connectionStatus: "disconnected",
     });
 
-    const html = await renderDialog();
-    expect(html).not.toContain("local-address-qr-card");
+    const html = await renderDialog("zh-CN");
+    expect(html).not.toContain("local-address-group");
+    expect(html).not.toContain("local-address-qr-channel");
+    expect(html).not.toContain("local-address-qr-hint");
+    expect(html).toContain("local-address-qr-card");
+    expect(html).toContain("local-address-qr-tabs");
     expect(html).not.toContain('role="img"');
-    expect(html).not.toContain("local-address-qr-tabs");
+    expect(html).not.toContain("local-address-copy");
+    expect(html).toContain("device-live-status");
+    expect(html).toContain("局域网访问已停用，可在连接设置中开启。");
   });
 
-  it("renders single-channel QR without segmented tabs and encodes exact raw URL only", async () => {
+  it("renders status indicator, copy button, and exact raw URL inside QR card without redundant elements", async () => {
     const gateUrl = "https://gate.example.com/remote/pair?device=pc-home-01";
     bridgeSnapshot.value = makeSnapshot({
       lan: {
@@ -161,22 +174,26 @@ describe("LocalConnectionAddressDialog QR code display", () => {
         serverDeviceId: "pc-home-01",
         pairingUrl: gateUrl,
       },
-      connectionStatus: "connected",
+      connectionStatus: "connecting",
     });
 
     const html = await renderDialog("zh-CN");
     const expectedSvg = renderQrSvg(gateUrl);
+    expect(html).not.toContain("local-address-group");
+    expect(html).not.toContain("local-address-qr-channel");
+    expect(html).not.toContain("local-address-qr-hint");
     expect(html).toContain("local-address-qr-card");
+    expect(html).toContain("local-address-qr-tabs");
     expect(html).toContain('aria-label="网关 连接二维码"');
     expect(html).toContain(expectedSvg.pathData);
-    expect(html).toContain('fill="#ffffff"');
-    expect(html).toContain('fill="#0f172a"');
-    expect(html).toContain("使用手机端 Conflua 扫码连接，首次连接仍需在本机确认授权。");
-    expect(html).not.toContain("local-address-qr-tabs");
+    expect(html).toContain('data-spinner="true"');
+    expect(html).toContain('aria-label="复制网关连接地址"');
+    expect(html).toContain('data-icon="copy"');
+    expect(html).toContain(gateUrl);
     expect(html).not.toContain("token=");
   });
 
-  it("prioritizes online LAN > online GATE > first available URL and exposes channel switcher when both exist", async () => {
+  it("prioritizes online LAN > online GATE > first available URL by default", async () => {
     const lanUrl = "http://192.168.1.20:9082";
     const gateUrl = "https://gate.example.com/remote/pair?device=pc-home-01";
 
@@ -184,9 +201,9 @@ describe("LocalConnectionAddressDialog QR code display", () => {
     bridgeSnapshot.value = makeSnapshot();
     const lanDefaultHtml = await renderDialog("en");
     expect(lanDefaultHtml).toContain("local-address-qr-tabs");
-    expect(lanDefaultHtml).toContain('data-icon="qr-code"');
     expect(lanDefaultHtml).toContain('aria-label="LAN connection QR code"');
     expect(lanDefaultHtml).toContain(renderQrSvg(lanUrl).pathData);
+    expect(lanDefaultHtml).toContain('aria-label="Copy LAN connection address"');
 
     // LAN offline/error with URL present, GATE online -> defaults to GATE
     bridgeSnapshot.value = makeSnapshot({
@@ -203,10 +220,10 @@ describe("LocalConnectionAddressDialog QR code display", () => {
     const gatePreferredHtml = await renderDialog("en");
     expect(gatePreferredHtml).toContain('aria-label="GATE connection QR code"');
     expect(gatePreferredHtml).toContain(renderQrSvg(gateUrl).pathData);
-    expect(gatePreferredHtml).toContain("local-address-qr-tabs");
+    expect(gatePreferredHtml).toContain('aria-label="Copy GATE connection address"');
   });
 
-  it("allows interactive channel selection and resets channel override when dialog reopens", async () => {
+  it("switches between LAN and GATE interactively, copies active URL, shows unavailable state on disabled tab, and resets on reopen", async () => {
     const lanUrl = "http://192.168.1.20:9082";
     const gateUrl = "https://gate.example.com/remote/pair?device=pc-home-01";
     bridgeSnapshot.value = makeSnapshot();
@@ -280,12 +297,34 @@ describe("LocalConnectionAddressDialog QR code display", () => {
 
     expect(setupState?.activeQrChannel).toBe("lan");
     expect(setupState?.activeQrUrl).toBe(lanUrl);
+    expect(setupState?.activeStatusLabel).toBe("在线");
 
     (setupState?.selectQrChannel as (ch: "lan" | "gate") => void)("gate");
     await nextTick();
     expect(setupState?.activeQrChannel).toBe("gate");
     expect(setupState?.activeQrUrl).toBe(gateUrl);
+    expect(setupState?.activeStatusLabel).toBe("在线");
 
+    await (setupState?.copyAddress as (url: string) => Promise<void>)(gateUrl);
+    expect(copyTextMock).toHaveBeenCalledWith(gateUrl);
+    expect(setupState?.copiedUrl).toBe(gateUrl);
+
+    // Switching to an unavailable channel stays on that tab and exposes its unavailable message
+    bridgeSnapshot.value = makeSnapshot({
+      config: {
+        enabled: false,
+        gateUrl: "",
+        serverDeviceId: "",
+        pairingUrl: null,
+      },
+      connectionStatus: "disconnected",
+    });
+    await nextTick();
+    expect(setupState?.activeQrChannel).toBe("gate");
+    expect(setupState?.activeQrUrl).toBeNull();
+    expect(setupState?.activeUnavailableMessage).toBe("网关访问已停用，可在连接设置中启用网关。");
+
+    // Reopening resets selected tab to highest-priority available channel (LAN)
     open.value = false;
     await nextTick();
     open.value = true;
