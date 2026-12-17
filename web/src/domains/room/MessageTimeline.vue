@@ -211,19 +211,20 @@
                     v-html="renderedContent"
                   ></div>
                 </div>
-                <button
-                  v-if="showCollapseToggle"
-                  type="button"
-                  class="message-collapse-toggle"
-                  :aria-expanded="!isCollapsed"
-                  @click.stop="toggleMessageExpanded(message.id)"
-                >
-                  {{
-                    isCollapsed
-                      ? t("timeline.expandMessage", { lines: lineCount })
-                      : t("timeline.collapseMessage")
-                  }}
-                </button>
+                <div v-if="showCollapseToggle" class="message-collapse-actions">
+                  <button
+                    type="button"
+                    class="message-collapse-toggle"
+                    :aria-expanded="!isCollapsed"
+                    @click.stop="toggleMessageExpanded(message.id)"
+                  >
+                    {{
+                      isCollapsed
+                        ? t("timeline.expandMessage", { lines: lineCount })
+                        : t("timeline.collapseMessage")
+                    }}
+                  </button>
+                </div>
               </div>
             </div>
           </article>

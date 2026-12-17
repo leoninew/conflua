@@ -829,10 +829,15 @@
   -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
   mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
 }
+.message-collapse-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
 .message-collapse-toggle {
   display: inline-flex;
   align-items: center;
-  margin-top: 6px;
+  margin-left: auto;
   padding: 2px 10px;
   border: 1px solid hsl(var(--border));
   border-radius: 999px;

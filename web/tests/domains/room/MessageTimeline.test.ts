@@ -427,15 +427,24 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     expect(html).toContain("复制</span>");
     expect(html).toContain('aria-label="复制消息 #1 链接"');
 
+    const codeArticle = extractArticle(html, "msg-code");
+    expect(codeArticle).not.toContain("message-collapse-actions");
+
     const longArticle = extractArticle(html, "msg-long");
     expect(longArticle).toContain("is-collapsed");
     expect(longArticle).toContain("message-content-shell");
+    expect(longArticle).toContain(
+      '<div class="message-collapse-actions"><button type="button" class="message-collapse-toggle"',
+    );
     expect(longArticle).toContain("展开全部（25 行）");
     expect(longArticle).not.toContain("is-jump-target");
 
     const targetArticle = extractArticle(html, "msg-target");
     expect(targetArticle).toContain("is-jump-target");
     expect(targetArticle).not.toContain("is-collapsed");
+    expect(targetArticle).toContain(
+      '<div class="message-collapse-actions"><button type="button" class="message-collapse-toggle"',
+    );
     expect(targetArticle).toContain('aria-expanded="true"');
     expect(targetArticle).toContain("收起长消息");
 
